@@ -45,12 +45,16 @@ fn escape_leaves_the_schedule_form_before_the_page() {
     run_pass(&ctx, &mut state, Vec::new());
     run_pass(&ctx, &mut state, Vec::new());
     assert!(ctx.text_edit_focused(), "the cursor starts in the task");
+    state.sidebar_filter = "sidebar query".into();
 
     run_pass(&ctx, &mut state, key_press(Key::Escape));
     assert!(state.schedules.editor.is_some(), "the first press only leaves the field");
     run_pass(&ctx, &mut state, key_press(Key::Escape));
     assert!(state.schedules.editor.is_none());
+    assert_eq!(state.sidebar_filter, "sidebar query");
     assert_eq!(state.active_view, ActiveView::Schedules);
+    run_pass(&ctx, &mut state, key_press(Key::Escape));
+    assert!(state.sidebar_filter.is_empty());
     run_pass(&ctx, &mut state, key_press(Key::Escape));
     assert_eq!(state.active_view, ActiveView::Conversation);
 }

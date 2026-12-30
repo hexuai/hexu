@@ -52,6 +52,25 @@ enum PostAction {
     OpenOwnerAvatarPicker,
 }
 
+pub(in crate::ui) fn close_focused_reply(ctx: &egui::Context, state: &mut AppState) -> bool {
+    if !state.show_right_explorer || state.focus_mode || state.explorer.active_tab != state::ExplorerTab::Board {
+        return false;
+    }
+    let target = ctx.data(|data| data.get_temp::<ComposerTarget>(board::composer_target_key()));
+    let Some(target) = target else { return false };
+    if target.thread.is_none()
+        || target.thread != state.board.detail
+        || state.board.workspace.as_deref() != Some(target.workspace.as_str())
+        || state.explorer_workspace_id() != Some(target.workspace.as_str())
+        || !ctx.memory(|m| m.had_focus_last_frame(target.field) || m.has_focus(target.field))
+    {
+        return false;
+    }
+    state.board.detail = None;
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("board focus search", target.workspace)), true));
+    true
+}
+
 pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let Some(workspace) = state.board.workspace.clone() else {
         if !matches!(state.connection, ConnectionState::Connected(_)) {
@@ -638,6 +657,9 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 ui.available_width(),
             );
             name_field(&field, hint);
+            if ui.data_mut(|data| data.remove_temp::<bool>(egui::Id::unique(("board focus search", &workspace)))).is_some() {
+                field.request_focus();
+            }
             changed = field.changed();
         });
         if changed {
@@ -711,16 +733,18 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         let feed_empty = board.feed.as_ref().is_none_or(|f| f.posts.is_empty());
         if board.matches.is_empty() {
             if feed_empty {
-                empty_state(
+                if empty_state(
                     ui,
                     p,
                     Icon::MessageSquare,
                     "No posts yet",
                     "Share a brief or mention an agent to start.",
-                    None,
-                );
+                    Some(TextButton::new(ButtonKind::Primary, "Write a post")),
+                ) && let Some(field) = composer_field {
+                    ui.memory_mut(|memory| memory.request_focus(field));
+                }
             } else {
-                empty_state(
+                if empty_state(
                     ui,
                     p,
                     Icon::Search,
@@ -731,8 +755,13 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                         }
                         None => "Try a different search.".to_owned(),
                     },
-                    None,
-                );
+                    Some(TextButton::new(ButtonKind::Secondary, "Clear filter")),
+                ) {
+                    board.query.clear();
+                    board.active_swarm_thread = None;
+                    board.filter();
+                    ui.ctx().request_repaint();
+                }
             }
         } else {
             let agents = &state.agents;
@@ -2365,6 +2394,50 @@ mod tests {
         )
         .unwrap();
         json!({ "id": id, "time": time.to_string(), "author": "Parser", "agentId": "parser", "recipients": [], "text": text })
+    }
+
+    #[test]
+    fn escape_from_a_focused_board_reply_keeps_its_draft_and_focuses_search() {
+        let mut page = Page::new(json!([post(1, 1, "Release notes")]));
+        page.state.board.detail = Some(1);
+        page.settle();
+        let target = page.ctx.data(|data| data.get_temp::<ComposerTarget>(board::composer_target_key())).unwrap();
+        page.ctx.memory_mut(|m| m.request_focus(target.field));
+        page.draw(vec![egui::Event::Text("Draft reply".into())]);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0))),
+            events: crate::ui::tests::key_press(Key::Escape),
+            ..Default::default()
+        };
+        page.ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            crate::ui::shortcuts::handle_shortcuts(&ctx, &mut page.state);
+            show_right_explorer(ui, &mut page.state);
+        }).drop_without_applying_deltas();
+        assert!(page.state.board.detail.is_none());
+        assert_eq!(page.state.board.thread_drafts[&("w".into(), 1)].text, "Draft reply");
+        page.draw(vec![egui::Event::Text("Release".into())]);
+        assert_eq!(page.state.board.query, "Release");
+    }
+
+    #[test]
+    fn filtered_board_offers_to_restore_posts() {
+        let mut page = Page::new(json!([post(1, 1, "Release notes")]));
+        page.state.board.query = "absent".into();
+        page.state.board.filter();
+        assert!(page.has("No matching posts"));
+        page.click("Clear filter");
+        assert!(page.state.board.query.is_empty());
+        assert!(page.has("Release notes"));
+    }
+
+    #[test]
+    fn empty_board_action_focuses_the_post_composer() {
+        let mut page = Page::new(json!([]));
+        assert!(page.has("No posts yet"));
+        page.click("Write a post");
+        page.draw(vec![egui::Event::Text("First post".into())]);
+        assert_eq!(page.state.board.drafts["w"].text, "First post");
     }
 
     #[test]

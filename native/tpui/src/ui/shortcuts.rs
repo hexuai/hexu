@@ -675,10 +675,16 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         {
             if state.dictation.is_recording() || state.dictation.is_transcribing() {
                 cancel_dictation = true;
+            } else if explorer::board::close_focused_reply(ctx, state) {
+                // Only the reply closed.
             } else if state.active_view == ActiveView::Conversation && find::close_bar(state) {
                 // Only the bar closed.
             } else if state.block_details.is_some() {
                 state.block_details = None;
+            } else if state.active_view == ActiveView::Schedules && state.schedules.editor.is_some() {
+                if !was_editing {
+                    state.schedules.editor = None;
+                }
             } else if !state.sidebar_filter.is_empty() {
                 state.sidebar_filter.clear();
                 state.sidebar_tree.mark_dirty();
@@ -688,10 +694,6 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 // Back from the past, or from the chosen agent.
             } else if state.active_view == ActiveView::Processes && state.process_page.step_back() {
                 // Only the details of a figure closed.
-            } else if state.active_view == ActiveView::Schedules && state.schedules.editor.is_some() {
-                if !was_editing {
-                    state.schedules.editor = None;
-                }
             } else if state.active_view == ActiveView::Spydr && state.spydr.view.step_back() {
                 // Back to the tree.
             } else if state.active_view != ActiveView::Conversation {
