@@ -1671,7 +1671,7 @@ fn link_directory(target: &Path, path: &Path) -> io::Result<()> {
 
 /// Swaps what two paths name, in one step.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn exchange(one: &Path, other: &Path) -> io::Result<()> {
+pub(crate) fn exchange(one: &Path, other: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
     let one = std::ffi::CString::new(one.as_os_str().as_bytes())?;
     let other = std::ffi::CString::new(other.as_os_str().as_bytes())?;

@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -378,6 +379,13 @@ describe("stageBundledPlugins", () => {
     const staged = stageBundledPlugins(repoPluginsDir, dest);
 
     expect(staged).toContain("paseo-manager");
+    const manager = join(dest, "paseo-manager");
+    const runtime = readdirSync(manager, { recursive: true })
+      .filter((name) => statSync(join(manager, name)).isFile())
+      .map((name) => name.replaceAll("\\", "/"))
+      .sort();
+    const manifest = resolve(import.meta.dir, "../native/tpui/manager-files.txt");
+    expect(readFileSync(manifest, "utf8").trim().split(/\r?\n/)).toEqual(runtime);
     expect(staged).toContain("sortie");
     expect(staged).toContain("cua-driver");
     expect(existsSync(join(dest, "paseo-manager", "paseo-plugin.json"))).toBe(true);

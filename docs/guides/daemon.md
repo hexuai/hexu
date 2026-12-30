@@ -63,7 +63,9 @@ The [bundled plugins](../../plugins/) include Computer Use, aliases, cleanup, Da
 - **Existing Paseo home.** Before migration, the current launcher skips plugin and configuration changes on install, daemon update and rollback. Apply the plugin step in [`tp migrate`](#migrate-from-paseo-or-paseo-bun) or explicitly run `tp plugins sync [--home <path>]` to register the plugins without switching daemons.
 - **Updates.** The launcher refreshes directories marked `.turbopaseo-bundled` and preserves enablement choices. It tracks IDs in `<PASEO_HOME>/plugins/.turbopaseo-seeded.json` (mode `0600`). It skips user-installed plugins and previously seeded plugins whose directory or configuration entry you removed.
 
-Plugin sync leaves the running daemon unchanged. Run [`tp restart`](#commands) on a TurboPaseo daemon to load changes.
+If Manager is missing when TPUI connects to a compatible local daemon, TPUI installs and enables it from `<PASEO_HOME>/plugins/.tpui/paseo-manager/` without a restart. TPUI sets `pluginsEnabled` only if unset and no other configured plugin would start. TPUI leaves disabled plugins off and remembers removals per daemon. Newer TPUI releases reload only their own unmodified Manager copies.
+
+`tp plugins sync` leaves the running daemon unchanged. Run [`tp restart`](#commands) on a TurboPaseo daemon to load changes.
 
 ## Use `tpui` with an existing Paseo or Paseo Bun daemon
 

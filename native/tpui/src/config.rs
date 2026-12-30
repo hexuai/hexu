@@ -1132,6 +1132,9 @@ pub struct AppConfig {
     /// Pins the persistent Manager chat row at the very top of the left sidebar.
     #[serde(default = "default_true")]
     pub manager_pinned: bool,
+    /// If Manager disappears after being listed on this daemon, treat it as removed.
+    #[serde(default)]
+    pub manager_seen_on: BTreeSet<String>,
     /// Optional custom display name for the persistent Manager assistant (empty falls back to "Manager").
     #[serde(default)]
     pub manager_name: String,
@@ -1331,6 +1334,7 @@ impl Default for AppConfig {
             explorer_files_view: FilesViewMode::Tree,
             sidebar_show_agents: false,
             manager_pinned: true,
+            manager_seen_on: BTreeSet::new(),
             manager_name: String::new(),
             bundle_workspaces: true,
             focus_sets: Vec::new(),

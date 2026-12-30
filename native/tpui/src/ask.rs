@@ -46,6 +46,8 @@ pub enum Ask {
     CheckPluginUpdates,
     UpdatePlugin { id: String, proposal: Value },
     InstallPlugin(String),
+    EnablePluginsForManager(String),
+    InstallManager(String),
     /// Keep a typed command locally until the plugin answers.
     Daybreak { agent_id: String, value: bool, command: Option<String>, seq: u64 },
     /// The messages waiting for an agent, and every change of them from now on.
@@ -99,6 +101,10 @@ impl Ask {
             Self::UpdatePlugin { proposal, .. } => json!({"type":"plugin.source.update.apply.request", "proposals":[proposal]}),
             Self::PluginRegistry => json!({"type": "plugin.registry.list.request"}),
             Self::InstallPlugin(source) => json!({"type": "plugin.source.install.request", "source": source}),
+            Self::EnablePluginsForManager(_) => {
+                return crate::protocol::build_set_daemon_config(request_id, &json!({"pluginsEnabled": true}));
+            }
+            Self::InstallManager(path) => json!({"type": "plugin.directory.install.request", "path": path}),
             Self::Daybreak { agent_id, value, .. } => {
                 return crate::protocol::build_plugin_rpc_invoke(
                     request_id, "paseo-daybreak", "daybreak.toggle", json!({ "agentId": agent_id, "value": value }),
