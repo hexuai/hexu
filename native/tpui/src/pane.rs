@@ -467,6 +467,7 @@ struct Look {
     winxp: bool,
     colors: [Color32; 4],
     terminal_theme: crate::config::TerminalTheme,
+    split_pane_gap: u8,
     /// Times are at most this old where a part does not tell that it shows one.
     minute: i64,
 }
@@ -566,6 +567,7 @@ impl Panes {
                 winxp: p.winxp,
                 colors: [p.surface0, p.surface_sidebar, p.foreground, p.accent_bright],
                 terminal_theme: state.config.terminal_theme,
+                split_pane_gap: state.config.split_pane_gap,
                 minute: state.frame_now_secs / 60,
             };
             let turns = i.smooth_scroll_delta();

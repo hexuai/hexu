@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 pub const DEFAULT_DAEMON_URL: &str = "ws://127.0.0.1:6767/ws";
+pub const DEFAULT_SPLIT_PANE_GAP: u8 = 2;
+pub const MAX_SPLIT_PANE_GAP: u8 = 12;
 pub const DEFAULT_UI_FONT_SIZE: f32 = 14.0;
 pub const DEFAULT_CONTENT_FONT_SIZE: f32 = 15.0;
 pub const DEFAULT_CODE_FONT_SIZE: f32 = 12.0;
@@ -961,6 +963,10 @@ impl PluginUiMode {
     }
 }
 
+const fn default_split_pane_gap() -> u8 {
+    DEFAULT_SPLIT_PANE_GAP
+}
+
 fn default_ui_font_size() -> f32 {
     DEFAULT_UI_FONT_SIZE
 }
@@ -1098,6 +1104,8 @@ pub struct AppConfig {
     /// Independent color scheme for terminals (defaults to White on Black).
     #[serde(default)]
     pub terminal_theme: TerminalTheme,
+    #[serde(default = "default_split_pane_gap")]
+    pub split_pane_gap: u8,
     #[serde(default = "default_ui_font_size")]
     pub ui_font_size: f32,
     #[serde(default = "default_content_font_size")]
@@ -1325,6 +1333,7 @@ impl Default for AppConfig {
             titlebar_style: TitlebarStyle::Custom,
             active_plugin_theme: None,
             terminal_theme: TerminalTheme::Dark,
+            split_pane_gap: DEFAULT_SPLIT_PANE_GAP,
             ui_font_size: DEFAULT_UI_FONT_SIZE,
             content_font_size: DEFAULT_CONTENT_FONT_SIZE,
             code_font_size: DEFAULT_CODE_FONT_SIZE,
@@ -1596,6 +1605,7 @@ impl AppConfig {
     /// Clamps numeric fields to valid Paseo bounds.
     pub fn clamp(&mut self) {
         self.max_fps = self.max_fps.map(clamp_max_fps);
+        self.split_pane_gap = self.split_pane_gap.min(MAX_SPLIT_PANE_GAP);
         self.ui_font_size = self
             .ui_font_size
             .clamp(*UI_FONT_RANGE.start(), *UI_FONT_RANGE.end());
@@ -2274,6 +2284,26 @@ fn read_official_storage_key(target_key: &str) -> Option<serde_json::Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn split_pane_gap_defaults_for_older_config_json() {
+        let config: AppConfig = serde_json::from_str(r#"{ "ui_font_size": 16.0 }"#).unwrap();
+        assert_eq!(config.ui_font_size, 16.0);
+        assert_eq!(config.split_pane_gap, 2);
+        assert_eq!(AppConfig::default().split_pane_gap, 2);
+    }
+
+    #[test]
+    fn split_pane_gap_round_trips_and_clamps() {
+        for gap in [0, 7, 12, 255] {
+            let mut config: AppConfig =
+                serde_json::from_value(json!({ "split_pane_gap": gap })).unwrap();
+            config.clamp();
+            let saved: AppConfig =
+                serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+            assert_eq!(saved.split_pane_gap, gap.min(12));
+        }
+    }
 
     fn host(id: &str, ws_url: &str) -> SavedHost {
         SavedHost { id: id.into(), label: id.into(), ws_url: ws_url.into(), ..SavedHost::default() }

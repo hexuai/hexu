@@ -125,7 +125,7 @@ Use **Logs and diagnostics** to copy logs, run [`tp doctor`](daemon.md#diagnosti
 
 Select **+** to open a libghostty-vt terminal or embedded browser. Clients on one daemon, including mobile and Standard Paseo 0.23.0, share terminals. Size and colors follow the last active client.
 
-Drag an agent, terminal, browser or Computer Use tab to a pane edge to split the view. Drop a pane header on another pane’s center to swap them. Right-click a tab to split, replace a tab with **Show in place of**, or close a pane.
+Drag an agent, terminal, browser or Computer Use tab to a pane edge to split the view. Drop a pane header on another pane’s center to swap them. Right-click a tab to split, replace a tab with **Show in place of**, or close a pane. Drag the boundary to resize panes. In **Settings → Text and layout**, set **Split pane gap** from 0 to 12 px. The reset button restores 2 px.
 
 | Action | Default shortcut (use Cmd for Ctrl on macOS) |
 | --- | --- |
