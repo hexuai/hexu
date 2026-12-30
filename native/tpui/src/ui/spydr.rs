@@ -1827,16 +1827,19 @@ fn model_selects(
     id: &str,
     choice: &mut ModelChoice,
 ) {
-    // The columns of the form's other pair.
     let room = ui.available_width();
-    let width = if room < 460.0 { room } else { (room - 12.0) * 0.5 };
+    let (layout, width) = if room < 460.0 {
+        (Layout::top_down(Align::Min), room)
+    } else {
+        (Layout::left_to_right(Align::Min), (room - 12.0) * 0.5)
+    };
     let label = |ui: &mut Ui, text: &str| {
         ui.set_width(width);
         ui.label(muted(p, text));
         ui.add_space(4.0);
     };
     ui.push_id(id, |ui| {
-        ui.horizontal_wrapped(|ui| {
+        ui.with_layout(layout, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(12.0, 8.0);
             let name = provider_name(providers, &choice.provider);
             let text = if choice.provider.is_empty() { "Choose a provider" } else { &name };
@@ -2086,7 +2089,11 @@ mod tests {
         assert!(!app.settle().iter().any(|(text, _)| text.starts_with("High workload.")));
         settings.concurrency = 8;
         app.state.spydr.set_settings(settings);
-        assert!(warns(&app.settle()));
+        let launch = app.settle();
+        let provider = find(&launch, "Provider").unwrap();
+        let model = find(&launch, "Model").unwrap();
+        assert!(model.top() > provider.bottom() && model.right() <= app.size.x);
+        assert!(warns(&launch));
         assert!(warns(&app.click("Settings")));
     }
 
