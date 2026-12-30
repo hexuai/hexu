@@ -98,6 +98,9 @@ pub(super) fn fade_ends(ui: &Ui, view: Rect, hidden: f32, widths: impl Iterator<
     let clear = shell.gamma_multiply(0.0);
     let mut x = view.left() - hidden;
     for width in widths {
+        if x >= view.right() {
+            break;
+        }
         let tab = egui::Rangef::new(x, x + width);
         x += width + GAP;
         if tab.min < view.left() - 1.0 && tab.max > view.left() {
@@ -129,6 +132,14 @@ pub(super) fn fit_widths(widths: &mut [f32], room: f32, narrowest: f32) -> bool 
     if widths.iter().sum::<f32>() <= room {
         return true;
     }
+    // If even the narrowest tab exceeds the first share, the sort cannot change the cap.
+    let share = room / widths.len() as f32;
+    if share <= narrowest && widths.iter().all(|w| *w > share) {
+        for width in &mut *widths {
+            *width = width.min(narrowest);
+        }
+        return widths.iter().sum::<f32>() <= room;
+    }
     let mut sorted = widths.to_vec();
     sorted.sort_by(f32::total_cmp);
     // Tabs narrower than their share leave the rest of it to the others.
@@ -150,7 +161,7 @@ pub(super) fn fit_widths(widths: &mut [f32], room: f32, narrowest: f32) -> bool 
 
 /// Selects tab `by` positions from current (wrapping).
 pub fn step_tab(state: &mut AppState, by: isize) {
-    let tabs = state.tab_groups.visual_tabs(&state.displayed_workspace_tabs());
+    let tabs = state.tab_groups.visual_tabs(state.displayed_workspace_tab_ids().iter().copied());
     if tabs.is_empty() {
         return;
     }
@@ -164,7 +175,7 @@ pub fn step_tab(state: &mut AppState, by: isize) {
 
 /// Selects a tab by number, starting at 1. Number 9 selects the last tab.
 pub fn jump_to_tab(state: &mut AppState, number: usize) {
-    let tabs = state.tab_groups.visual_tabs(&state.displayed_workspace_tabs());
+    let tabs = state.tab_groups.visual_tabs(state.displayed_workspace_tab_ids().iter().copied());
     let tab = if number == 9 {
         tabs.last()
     } else {
@@ -183,7 +194,14 @@ fn urgent(statuses: impl Iterator<Item = AgentStatus>) -> Option<AgentStatus> {
             AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Unread
         )
     };
-    statuses.filter(calls).min()
+    let mut best = None;
+    for status in statuses.filter(calls) {
+        if status == AgentStatus::NeedsInput {
+            return Some(status);
+        }
+        best = Some(best.map_or(status, |old: AgentStatus| old.min(status)));
+    }
+    best
 }
 
 /// Group chip label (adds count when collapsed).
@@ -222,14 +240,14 @@ fn measure_group_chip(ui: &Ui, p: &Palette, group: &TabGroup, visible_count: usi
 /// Flat horizontal strip item (group chip or visible tab).
 enum StripSlot<'a> {
     GroupChip {
-        group_id: String,
+        group_id: &'a String,
         members: &'a [String],
         width: f32,
         collapsed: bool,
     },
     Tab {
-        id: String,
-        group_id: Option<String>,
+        id: &'a String,
+        group_id: Option<&'a str>,
         group_color: Option<Color32>,
         tab_idx: usize,
     },
@@ -320,14 +338,15 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
         .show_dock(ui, fit::DockEdge::Left, 240.0, frame, visibility, |ui| {
             let panel_rect = ui.max_rect();
             let rail_drag = tab_drag::vertical_tab_bar_drag(ui.ctx(), state, panel_rect);
-            let raw_tabs = state.displayed_workspace_tabs();
-            let (entries, pins) = state.tab_groups.strip_with_pins(&raw_tabs);
+            let raw_tabs = state.displayed_workspace_tab_ids();
+            let (entries, pins) = state.tab_groups.strip_with_pins(raw_tabs.iter().copied());
+            let raw_count = raw_tabs.len();
             let count = entries.iter().map(|entry| entry.tabs().len()).sum::<usize>();
             let last = entries.last().and_then(|entry| entry.tabs().last());
             let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
             let density = state.config.density;
             ui.spacing_mut().item_spacing.y = 0.0;
-            show_left_header(ui, state, &p, raw_tabs.len() + usize::from(state.has_spydr_tab()));
+            show_left_header(ui, state, &p, raw_count + usize::from(state.has_spydr_tab()));
             ui.add_space(density.sidebar_section_gap());
             let tools_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
             super::spydr::show_left_tab(ui, state, &p, tools_width);
@@ -348,7 +367,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             }
             let selected = state.selected_agent_tab();
             if entries.is_empty() {
-                let label = if state.tab_filter_query().is_some() && !state.workspace_tabs().is_empty() {
+                let label = if state.tab_filter_query().is_some() && !state.workspace_tab_ids().is_empty() {
                     "No matching tabs"
                 } else {
                     "No open tabs"
@@ -357,26 +376,26 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                 return;
             }
 
-            let mut slots: Vec<StripSlot> =
-                Vec::with_capacity(entries.len());
+            let lookup = state.tab_groups.group_lookup();
+            let mut slots: Vec<StripSlot> = Vec::with_capacity(entries.len());
             for entry in &entries {
                 match entry {
                     StripEntry::Tab(id) => {
                         slots.push(StripSlot::Tab {
-                            id: id.clone(),
+                            id,
                             group_id: None,
                             group_color: None,
                             tab_idx: 0,
                         });
                     }
                     StripEntry::Group { group_id, members } => {
-                        let Some(group) = state.tab_groups.get(group_id) else {
+                        let Some(group) = lookup(group_id) else {
                             continue;
                         };
                         let collapsed = group.collapsed;
                         let gcolor = group.color.color(p.dark);
                         slots.push(StripSlot::GroupChip {
-                            group_id: group_id.clone(),
+                            group_id,
                             members,
                             width: 0.0,
                             collapsed,
@@ -384,8 +403,8 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                         if !collapsed {
                             for id in members {
                                 slots.push(StripSlot::Tab {
-                                    id: id.clone(),
-                                    group_id: Some(group_id.clone()),
+                                    id,
+                                    group_id: Some(group_id),
                                     group_color: Some(gcolor),
                                     tab_idx: 0,
                                 });
@@ -407,7 +426,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             });
             let auto_scroll_id = ui.scope_id().with("left_tabs_drag_scroll");
             let drag_scroll: Option<f32> = ui.data_mut(|d| d.remove_temp(auto_scroll_id));
-            let mut slot_rects: Vec<Rect> = Vec::with_capacity(slots.len());
+            let mut slot_rects = Vec::with_capacity(if rail_drag.is_some() { slots.len() } else { 0 });
 
             let row_h = ui_row(density.sidebar_row_height());
             let group_h = ui_row(density.sidebar_row_height().min(32.0));
@@ -434,14 +453,17 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                 collapsed,
                                 ..
                             } => {
-                                let Some(group) = state.tab_groups.get(group_id) else {
-                                    slot_rects.push(Rect::NOTHING);
+                                let group_id = *group_id;
+                                let Some(group) = lookup(group_id) else {
+                                    if rail_drag.is_some() {
+                                        slot_rects.push(Rect::NOTHING);
+                                    }
                                     continue;
                                 };
                                 let is_dragged_group = rail_drag.as_ref().is_some_and(|rd| {
                                     matches!(&rd.source, DragSource::Group { group_id: gid } if gid == group_id)
                                 });
-                                if !slot_rects.is_empty() {
+                                if index != 0 {
                                     ui.add_space(density.sidebar_group_gap());
                                 }
                                 let y = ui.cursor().top();
@@ -464,7 +486,9 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                     is_dragged_group || drop_target_chip,
                                     true,
                                 );
-                                slot_rects.push(rect);
+                                if rail_drag.is_some() {
+                                    slot_rects.push(rect);
+                                }
                                 action = asked.or(action.take());
                                 if group.collapsed
                                     && reveal
@@ -479,6 +503,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                 group_color,
                                 ..
                             } => {
+                                let id = *id;
                                 let indent = if group_id.is_some() { 14.0 } else { 0.0 };
                                 let active = selected == Some(id.as_str());
                                 let in_split = state.is_split() && split_visible.contains(id);
@@ -504,9 +529,13 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                     is_only: count == 1,
                                     vertical: true,
                                 };
-                                let (from, before, top) =
-                                    (motion::mark(ui), pill.place(), ui.cursor().top());
-                                let (key, place) = (strip_id.with(id), top - content_top);
+                                let (key, place) = (strip_id.with(id), ui.cursor().top() - content_top);
+                                let shift = if dragged_in_rail.is_none() {
+                                    let dy = flow::toward(key, place, 0.3) - place;
+                                    (dy != 0.0).then(|| (Vec2::new(0.0, dy), motion::mark(ui), pill.place()))
+                                } else {
+                                    None
+                                };
                                 let rect = ui
                                     .horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -549,16 +578,12 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                             rect
                                         } else {
                                             let (rect, asked, preview_hover) =
-                                                show_tab(ui, state, &p, &pill, &tab);
+                                                show_tab(ui, state, &p, &pill, &tab, shift.is_some());
                                             if preview_hover {
                                                 hovered_tab = Some((id.clone(), rect));
                                             }
                                             action = asked.or(action.take());
-                                            let by = Vec2::new(
-                                                0.0,
-                                                flow::toward(key, place, 0.3) - place,
-                                            );
-                                            if by.y != 0.0 {
+                                            if let Some((by, from, before)) = shift {
                                                 motion::shift(
                                                     ui,
                                                     from,
@@ -573,7 +598,9 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                         }
                                     })
                                     .inner;
-                                slot_rects.push(rect);
+                                if rail_drag.is_some() {
+                                    slot_rects.push(rect);
+                                }
                             }
                         }
                     }
@@ -599,6 +626,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                 );
             }
 
+            drop(lookup);
             if let Some(rd) = rail_drag {
                 tab_drag::set_hovered_collapsed_group(ui.ctx(), hovered_collapsed_group.clone());
                 let hidden_top = scroll_out.state.clamped_offset().y;
@@ -616,12 +644,12 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                     ui.ctx().request_repaint();
                 }
                 if (state.tab_filter_query().is_none()
-                    || raw_tabs.len() == state.workspace_tabs().len())
+                    || raw_count == state.workspace_tab_ids().len())
                     && apply_vertical_bar_reorder(
                         state,
                         &rd,
                         &entries,
-                        &entries.iter().flat_map(StripEntry::tabs).cloned().collect::<Vec<_>>(),
+                        count,
                         &slots,
                         &slot_rects,
                         scroll_out.inner_rect,
@@ -640,12 +668,13 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
 /// The room in which every open tab shows its whole title.
 pub fn whole_width(ui: &Ui, state: &AppState, p: &Palette) -> f32 {
     let mut width = 0.0;
-    let (entries, pins) = state.tab_groups.strip_with_pins(&state.displayed_workspace_tabs());
+    let lookup = state.tab_groups.group_lookup();
+    let (entries, pins) = state.tab_groups.strip_with_pins(state.displayed_workspace_tab_ids().iter().copied());
     for (index, entry) in entries.into_iter().enumerate() {
         match entry {
             StripEntry::Tab(id) => width += tab_width(ui, state, &id, index < pins) + GAP,
             StripEntry::Group { group_id, members } => {
-                let Some(group) = state.tab_groups.get(&group_id) else {
+                let Some(group) = lookup(&group_id) else {
                     continue;
                 };
                 width += measure_group_chip(ui, p, group, members.len()) + GAP;
@@ -672,18 +701,20 @@ pub fn show_tabs(
     // Scrolls the tabs also beside them.
     crate::pane::wheel(bar, true);
     let bar_drag = tab_drag::tab_bar_drag(ui.ctx(), state, bar);
-    let raw_tabs = state.displayed_workspace_tabs();
+    let raw_tabs = state.displayed_workspace_tab_ids();
     if raw_tabs.is_empty() || right - left < 40.0 {
         return left;
     }
+    let raw_count = raw_tabs.len();
     let selected = state.selected_agent_tab().map(str::to_owned);
     let split_visible: HashSet<String> = state.split_visible_agents().into_iter().collect();
 
-    let (entries, pins) = state.tab_groups.strip_with_pins(&raw_tabs);
+    let (entries, pins) = state.tab_groups.strip_with_pins(raw_tabs.iter().copied());
     let count = entries.iter().map(|entry| entry.tabs().len()).sum::<usize>();
     let last_tab = entries.last().and_then(|entry| entry.tabs().last());
 
     // Flatten visible slots so group chips keep their exact width and visible tabs share the rest.
+    let lookup = state.tab_groups.group_lookup();
     let mut slots: Vec<StripSlot> = Vec::with_capacity(entries.len());
     let mut tab_widths = Vec::with_capacity(entries.len());
     let mut chip_total_w = 0.0f32;
@@ -693,14 +724,14 @@ pub fn show_tabs(
                 let tab_idx = tab_widths.len();
                 tab_widths.push(tab_width(ui, state, id, index < pins));
                 slots.push(StripSlot::Tab {
-                    id: id.clone(),
+                    id,
                     group_id: None,
                     group_color: None,
                     tab_idx,
                 });
             }
             StripEntry::Group { group_id, members } => {
-                let Some(group) = state.tab_groups.get(group_id) else {
+                let Some(group) = lookup(group_id) else {
                     continue;
                 };
                 let chip_w = measure_group_chip(ui, p, group, members.len());
@@ -708,7 +739,7 @@ pub fn show_tabs(
                 let collapsed = group.collapsed;
                 let gcolor = group.color.color(p.dark);
                 slots.push(StripSlot::GroupChip {
-                    group_id: group_id.clone(),
+                    group_id,
                     members,
                     width: chip_w,
                     collapsed,
@@ -718,8 +749,8 @@ pub fn show_tabs(
                         let tab_idx = tab_widths.len();
                         tab_widths.push(tab_width(ui, state, id, false));
                         slots.push(StripSlot::Tab {
-                            id: id.clone(),
-                            group_id: Some(group_id.clone()),
+                            id,
+                            group_id: Some(group_id),
                             group_color: Some(gcolor),
                             tab_idx,
                         });
@@ -769,7 +800,7 @@ pub fn show_tabs(
     let mut action = None;
     let page_id = Id::unique("tabs_page");
     let page: Option<f32> = ui.data_mut(|d| d.remove_temp(page_id));
-    let mut slot_rects: Vec<Rect> = Vec::with_capacity(slots.len());
+    let mut slot_rects = Vec::with_capacity(if bar_drag.is_some() { slots.len() } else { 0 });
     let mut floating_tab: Option<(Rect, String, bool, bool, bool, Option<Color32>)> = None;
     let mut hovered_collapsed_group: Option<String> = None;
     let mut hovered_tab: Option<(String, Rect)> = None;
@@ -824,7 +855,8 @@ pub fn show_tabs(
                             if let Some((_, c, x0, x1, y)) = active_span.take() {
                                 group_spans.push((c, x0, x1, y));
                             }
-                            if let Some(group) = state.tab_groups.get(group_id) {
+                            let group_id = *group_id;
+                            if let Some(group) = lookup(group_id) {
                                 let is_dragged_group = bar_drag.as_ref().is_some_and(|bd| {
                                     matches!(&bd.source, DragSource::Group { group_id: gid } if gid == group_id)
                                 });
@@ -851,7 +883,9 @@ pub fn show_tabs(
                                     is_dragged_group || drop_target_chip,
                                     false,
                                 );
-                                slot_rects.push(rect);
+                                if bar_drag.is_some() {
+                                    slot_rects.push(rect);
+                                }
                                 if asked.is_some() {
                                     action = asked;
                                 }
@@ -865,7 +899,9 @@ pub fn show_tabs(
                                     ));
                                 }
                             } else {
-                                slot_rects.push(Rect::NOTHING);
+                                if bar_drag.is_some() {
+                                    slot_rects.push(Rect::NOTHING);
+                                }
                             }
                         }
                         StripSlot::Tab {
@@ -874,6 +910,7 @@ pub fn show_tabs(
                             group_color,
                             tab_idx,
                         } => {
+                            let id = *id;
                             let is_active = selected.as_deref() == Some(id.as_str());
                             let in_split = state.is_split() && split_visible.contains(id);
                             let in_broadcast = targeted(id);
@@ -898,7 +935,7 @@ pub fn show_tabs(
                                 is_only: count == 1,
                                 vertical: false,
                             };
-                            let (from, before, left) = (motion::mark(ui), pill.place(), ui.cursor().left());
+                            let left = ui.cursor().left();
                             let (key, place) = (strip.with(id), left - content_left);
                             let (rect, asked) = if let Some(bd) = dragged_in_bar {
                                 let (rect, _) = ui.allocate_exact_size(
@@ -931,15 +968,17 @@ pub fn show_tabs(
                                 ));
                                 (rect, None)
                             } else {
-                                let (rect, asked, preview_hover) =
-                                    show_tab(ui, state, p, &pill, &tab);
-                                if preview_hover {
-                                    hovered_tab = Some((id.clone(), rect));
-                                }
                                 let by = Vec2::new(flow::toward(key, place, 0.3) - place, 0.0);
                                 let start = if stays { 0.0 } else { tab.width };
                                 let width = flow::toward_from(key.with("width"), start, tab.width, 0.3);
-                                if by.x != 0.0 || width != tab.width {
+                                let shift = (by.x != 0.0 || width != tab.width)
+                                    .then(|| (motion::mark(ui), pill.place()));
+                                let (rect, asked, preview_hover) =
+                                    show_tab(ui, state, p, &pill, &tab, shift.is_some());
+                                if preview_hover {
+                                    hovered_tab = Some((id.clone(), rect));
+                                }
+                                if let Some((from, before)) = shift {
                                     let clip = ui
                                         .clip_rect()
                                         .with_min_x(left + by.x)
@@ -952,7 +991,9 @@ pub fn show_tabs(
                                 }
                                 (rect, asked)
                             };
-                            slot_rects.push(rect);
+                            if bar_drag.is_some() {
+                                slot_rects.push(rect);
+                            }
                             if asked.is_some() {
                                 action = asked;
                             }
@@ -1007,6 +1048,7 @@ pub fn show_tabs(
     let hidden_left = output.state.clamped_offset().x;
     let hidden_right = output.content_size.x - view.width() - hidden_left;
 
+    drop(lookup);
     if let Some(bd) = bar_drag {
         tab_drag::set_hovered_collapsed_group(ui.ctx(), hovered_collapsed_group.clone());
         if scrolls {
@@ -1021,12 +1063,12 @@ pub fn show_tabs(
             }
         }
         // Reordering the strip needs every open tab to preserve the full order.
-        if (state.tab_filter_query().is_none() || raw_tabs.len() == state.workspace_tabs().len())
+        if (state.tab_filter_query().is_none() || raw_count == state.workspace_tab_ids().len())
             && apply_bar_reorder(
                 state,
                 &bd,
                 &entries,
-                &entries.iter().flat_map(StripEntry::tabs).cloned().collect::<Vec<_>>(),
+                count,
                 &slots,
                 &slot_rects,
                 row,
@@ -1047,36 +1089,27 @@ pub fn show_tabs(
     }
     if arrows {
         let mut x = -hidden_left;
-        let (mut before, mut after) = (Vec::new(), Vec::new());
+        let (mut before, mut after) = (None, None);
         for slot in &slots {
             let w = width_of(slot);
             let middle = x + w * 0.5;
-            match slot {
-                StripSlot::Tab { id, .. } => {
-                    let st = state.agents[id].snapshot.agent_status();
-                    if middle < 0.0 {
-                        before.push(st);
-                    } else if middle > view.width() {
-                        after.push(st);
-                    }
-                }
-                StripSlot::GroupChip {
-                    members,
-                    collapsed: true,
-                    ..
-                } => {
-                    for id in members.iter() {
-                        let st = state.agents[id].snapshot.agent_status();
-                        if middle < 0.0 {
-                            before.push(st);
-                        } else if middle > view.width() {
-                            after.push(st);
-                        }
-                    }
-                }
-                StripSlot::GroupChip { .. } => {}
-            }
             x += w + GAP;
+            let side = if middle < 0.0 && hidden_left > 1.0 {
+                &mut before
+            } else if middle > view.width() && hidden_right > 1.0 {
+                &mut after
+            } else {
+                continue;
+            };
+            if *side == Some(AgentStatus::NeedsInput) {
+                continue;
+            }
+            let ids = match slot {
+                StripSlot::Tab { id, .. } => std::slice::from_ref(*id),
+                StripSlot::GroupChip { members, collapsed: true, .. } => *members,
+                StripSlot::GroupChip { .. } => continue,
+            };
+            *side = urgent(side.iter().copied().chain(ids.iter().map(|id| state.agents[id].snapshot.agent_status())));
         }
         let step = (view.width() * 0.8).max(NARROWEST);
         let sides = [
@@ -1097,7 +1130,7 @@ pub fn show_tabs(
                 step,
             ),
         ];
-        for (icon, tip, x, hidden, statuses, step) in sides {
+        for (icon, tip, x, hidden, status, step) in sides {
             let center = Pos2::new(x, cy);
             if hidden <= 1.0 {
                 let faint = p.foreground_extra_muted.gamma_multiply(0.45);
@@ -1112,7 +1145,7 @@ pub fn show_tabs(
                 ui.data_mut(|d| d.insert_temp(page_id, step));
                 ui.ctx().request_repaint();
             }
-            if let Some(status) = urgent(statuses.into_iter()) {
+            if let Some(status) = status {
                 let at = center + Vec2::new(8.0, -8.0);
                 ui.painter().circle(at, 3.5, dot_color(p, status), (1.5, shell));
             }
@@ -1212,8 +1245,23 @@ pub(super) fn paint_classic_tab(ui: &Ui, p: &Palette, rect: Rect, active: bool, 
     }
 }
 
-fn move_in_list(list: &[String], item: &str, anchor: &str, after: bool) -> Vec<String> {
-    let mut out: Vec<String> = list.iter().filter(|id| id.as_str() != item).cloned().collect();
+/// Materialize an owned order only when dragging actually crosses a reorder threshold.
+fn flatten_strip(entries: &[StripEntry], count: usize, swap: Option<(usize, usize)>) -> Vec<String> {
+    let mut out = Vec::with_capacity(count);
+    for i in 0..entries.len() {
+        let at = match swap {
+            Some((a, b)) if i == a => b,
+            Some((a, b)) if i == b => a,
+            _ => i,
+        };
+        out.extend_from_slice(entries[at].tabs());
+    }
+    out
+}
+
+fn move_in_list(entries: &[StripEntry], count: usize, item: &str, anchor: &str, after: bool) -> Vec<String> {
+    let mut out = Vec::with_capacity(count);
+    out.extend(entries.iter().flat_map(StripEntry::tabs).filter(|id| id.as_str() != item).cloned());
     if let Some(pos) = out.iter().position(|id| id == anchor) {
         let idx = if after { pos + 1 } else { pos };
         out.insert(idx, item.to_owned());
@@ -1241,7 +1289,7 @@ fn apply_bar_reorder(
     state: &mut AppState,
     bd: &TabBarDrag,
     entries: &[StripEntry],
-    visual_tabs: &[String],
+    count: usize,
     slots: &[StripSlot<'_>],
     slot_rects: &[Rect],
     row: Rect,
@@ -1254,7 +1302,7 @@ fn apply_bar_reorder(
         DragSource::Tab { id: drag_id } => {
             let Some(cur_idx) = slots
                 .iter()
-                .position(|s| matches!(s, StripSlot::Tab { id, .. } if id == drag_id))
+                .position(|s| matches!(s, StripSlot::Tab { id, .. } if *id == drag_id))
             else {
                 return false;
             };
@@ -1279,7 +1327,7 @@ fn apply_bar_reorder(
                         ..
                     } if pinned == state.tab_groups.is_pinned(next_id)
                         && drag_center_x > next_rect.center().x => {
-                        let new_visual = move_in_list(visual_tabs, drag_id, next_id, true);
+                        let new_visual = move_in_list(entries, count, drag_id, next_id, true);
                         let target_group = next_gid.as_deref().map(|gid| {
                             let idx = member_pos_without(state, gid, next_id, drag_id) + 1;
                             (gid, idx)
@@ -1295,8 +1343,8 @@ fn apply_bar_reorder(
                     } if !pinned => {
                         if !*collapsed && drag_center_x > next_rect.center().x {
                             let new_visual = members.first().map_or_else(
-                                || visual_tabs.to_vec(),
-                                |first| move_in_list(visual_tabs, drag_id, first, false),
+                                || flatten_strip(entries, count, None),
+                                |first| move_in_list(entries, count, drag_id, first, false),
                             );
                             state.reorder_tab(drag_id, new_visual, Some((next_gid.as_str(), 0)));
                             return true;
@@ -1306,7 +1354,7 @@ fn apply_bar_reorder(
                             && drag_center_x > next_rect.right()
                             && let Some(last) = members.last()
                         {
-                            let new_visual = move_in_list(visual_tabs, drag_id, last, true);
+                            let new_visual = move_in_list(entries, count, drag_id, last, true);
                             state.reorder_tab(drag_id, new_visual, None);
                             return true;
                         }
@@ -1315,7 +1363,7 @@ fn apply_bar_reorder(
                 }
             } else if cur_gid.is_some() && raw_left + drag_w > cur_rect.right() + 18.0 {
                 // Pulled a grouped tab past the right edge of the strip to leave its group.
-                state.reorder_tab(drag_id, visual_tabs.to_vec(), None);
+                state.reorder_tab(drag_id, flatten_strip(entries, count, None), None);
                 return true;
             }
 
@@ -1329,7 +1377,7 @@ fn apply_bar_reorder(
                         ..
                     } if pinned == state.tab_groups.is_pinned(prev_id)
                         && drag_center_x < prev_rect.center().x => {
-                        let new_visual = move_in_list(visual_tabs, drag_id, prev_id, false);
+                        let new_visual = move_in_list(entries, count, drag_id, prev_id, false);
                         let target_group = prev_gid.as_deref().map(|gid| {
                             let idx = member_pos_without(state, gid, prev_id, drag_id);
                             (gid, idx)
@@ -1345,8 +1393,8 @@ fn apply_bar_reorder(
                         if !*collapsed && drag_center_x < prev_rect.center().x {
                             let anchor = members.iter().find(|m| m.as_str() != drag_id);
                             let new_visual = anchor.map_or_else(
-                                || visual_tabs.to_vec(),
-                                |a| move_in_list(visual_tabs, drag_id, a, false),
+                                || flatten_strip(entries, count, None),
+                                |a| move_in_list(entries, count, drag_id, a, false),
                             );
                             state.reorder_tab(drag_id, new_visual, None);
                             return true;
@@ -1356,7 +1404,7 @@ fn apply_bar_reorder(
                             && drag_center_x < prev_rect.left()
                             && let Some(first) = members.first()
                         {
-                            let new_visual = move_in_list(visual_tabs, drag_id, first, false);
+                            let new_visual = move_in_list(entries, count, drag_id, first, false);
                             state.reorder_tab(drag_id, new_visual, None);
                             return true;
                         }
@@ -1377,11 +1425,8 @@ fn apply_bar_reorder(
                         spans.push((r.left(), r.right()));
                         slot_i += 1;
                     }
-                    StripEntry::Group { group_id, members } => {
-                        let collapsed = state
-                            .tab_groups
-                            .get(group_id)
-                            .is_some_and(|g| g.collapsed);
+                    StripEntry::Group { members, .. } => {
+                        let collapsed = matches!(slots.get(slot_i), Some(StripSlot::GroupChip { collapsed: true, .. }));
                         let count = if collapsed { 1 } else { 1 + members.len() };
                         let first = slot_rects.get(slot_i).copied().unwrap_or(Rect::NOTHING);
                         let last = slot_rects
@@ -1413,16 +1458,7 @@ fn apply_bar_reorder(
             if let Some(other) = swap_with
                 && !matches!(&entries[other], StripEntry::Tab(id) if state.tab_groups.is_pinned(id))
             {
-                let mut reordered = entries.to_vec();
-                reordered.swap(e_idx, other);
-                let mut flat = Vec::with_capacity(visual_tabs.len());
-                for entry in reordered {
-                    match entry {
-                        StripEntry::Tab(id) => flat.push(id),
-                        StripEntry::Group { members, .. } => flat.extend(members),
-                    }
-                }
-                state.set_workspace_tab_order(flat);
+                state.set_workspace_tab_order(flatten_strip(entries, count, Some((e_idx, other))));
                 return true;
             }
             false
@@ -1436,7 +1472,7 @@ fn apply_vertical_bar_reorder(
     state: &mut AppState,
     rd: &VerticalTabDrag,
     entries: &[StripEntry],
-    visual_tabs: &[String],
+    count: usize,
     slots: &[StripSlot<'_>],
     slot_rects: &[Rect],
     view: Rect,
@@ -1449,7 +1485,7 @@ fn apply_vertical_bar_reorder(
         DragSource::Tab { id: drag_id } => {
             let Some(cur_idx) = slots
                 .iter()
-                .position(|s| matches!(s, StripSlot::Tab { id, .. } if id == drag_id))
+                .position(|s| matches!(s, StripSlot::Tab { id, .. } if *id == drag_id))
             else {
                 return false;
             };
@@ -1474,7 +1510,7 @@ fn apply_vertical_bar_reorder(
                         ..
                     } if pinned == state.tab_groups.is_pinned(next_id)
                         && drag_center_y > next_rect.center().y => {
-                        let new_visual = move_in_list(visual_tabs, drag_id, next_id, true);
+                        let new_visual = move_in_list(entries, count, drag_id, next_id, true);
                         let target_group = next_gid.as_deref().map(|gid| {
                             let idx = member_pos_without(state, gid, next_id, drag_id) + 1;
                             (gid, idx)
@@ -1490,8 +1526,8 @@ fn apply_vertical_bar_reorder(
                     } if !pinned => {
                         if !*collapsed && drag_center_y > next_rect.center().y {
                             let new_visual = members.first().map_or_else(
-                                || visual_tabs.to_vec(),
-                                |first| move_in_list(visual_tabs, drag_id, first, false),
+                                || flatten_strip(entries, count, None),
+                                |first| move_in_list(entries, count, drag_id, first, false),
                             );
                             state.reorder_tab(drag_id, new_visual, Some((next_gid.as_str(), 0)));
                             return true;
@@ -1501,7 +1537,7 @@ fn apply_vertical_bar_reorder(
                             && drag_center_y > next_rect.bottom()
                             && let Some(last) = members.last()
                         {
-                            let new_visual = move_in_list(visual_tabs, drag_id, last, true);
+                            let new_visual = move_in_list(entries, count, drag_id, last, true);
                             state.reorder_tab(drag_id, new_visual, None);
                             return true;
                         }
@@ -1509,7 +1545,7 @@ fn apply_vertical_bar_reorder(
                     _ => {}
                 }
             } else if cur_gid.is_some() && raw_top + drag_h > cur_rect.bottom() + 18.0 {
-                state.reorder_tab(drag_id, visual_tabs.to_vec(), None);
+                state.reorder_tab(drag_id, flatten_strip(entries, count, None), None);
                 return true;
             }
 
@@ -1523,7 +1559,7 @@ fn apply_vertical_bar_reorder(
                         ..
                     } if pinned == state.tab_groups.is_pinned(prev_id)
                         && drag_center_y < prev_rect.center().y => {
-                        let new_visual = move_in_list(visual_tabs, drag_id, prev_id, false);
+                        let new_visual = move_in_list(entries, count, drag_id, prev_id, false);
                         let target_group = prev_gid.as_deref().map(|gid| {
                             let idx = member_pos_without(state, gid, prev_id, drag_id);
                             (gid, idx)
@@ -1539,8 +1575,8 @@ fn apply_vertical_bar_reorder(
                         if !*collapsed && drag_center_y < prev_rect.center().y {
                             let anchor = members.iter().find(|m| m.as_str() != drag_id);
                             let new_visual = anchor.map_or_else(
-                                || visual_tabs.to_vec(),
-                                |a| move_in_list(visual_tabs, drag_id, a, false),
+                                || flatten_strip(entries, count, None),
+                                |a| move_in_list(entries, count, drag_id, a, false),
                             );
                             state.reorder_tab(drag_id, new_visual, None);
                             return true;
@@ -1550,7 +1586,7 @@ fn apply_vertical_bar_reorder(
                             && drag_center_y < prev_rect.top()
                             && let Some(first) = members.first()
                         {
-                            let new_visual = move_in_list(visual_tabs, drag_id, first, false);
+                            let new_visual = move_in_list(entries, count, drag_id, first, false);
                             state.reorder_tab(drag_id, new_visual, None);
                             return true;
                         }
@@ -1570,11 +1606,8 @@ fn apply_vertical_bar_reorder(
                         spans.push((r.top(), r.bottom()));
                         slot_i += 1;
                     }
-                    StripEntry::Group { group_id, members } => {
-                        let collapsed = state
-                            .tab_groups
-                            .get(group_id)
-                            .is_some_and(|g| g.collapsed);
+                    StripEntry::Group { members, .. } => {
+                        let collapsed = matches!(slots.get(slot_i), Some(StripSlot::GroupChip { collapsed: true, .. }));
                         let count = if collapsed { 1 } else { 1 + members.len() };
                         let first = slot_rects.get(slot_i).copied().unwrap_or(Rect::NOTHING);
                         let last = slot_rects
@@ -1606,16 +1639,7 @@ fn apply_vertical_bar_reorder(
             if let Some(other) = swap_with
                 && !matches!(&entries[other], StripEntry::Tab(id) if state.tab_groups.is_pinned(id))
             {
-                let mut reordered = entries.to_vec();
-                reordered.swap(e_idx, other);
-                let mut flat = Vec::with_capacity(visual_tabs.len());
-                for entry in reordered {
-                    match entry {
-                        StripEntry::Tab(id) => flat.push(id),
-                        StripEntry::Group { members, .. } => flat.extend(members),
-                    }
-                }
-                state.set_workspace_tab_order(flat);
+                state.set_workspace_tab_order(flatten_strip(entries, count, Some((e_idx, other))));
                 return true;
             }
             false
@@ -2844,6 +2868,7 @@ fn show_tab(
     p: &Palette,
     pill: &Pill,
     tab: &Tab<'_>,
+    moving: bool,
 ) -> (Rect, Option<Action>, bool) {
     let Tab { id, entry, active, .. } = *tab;
     let mut action = None;
@@ -2965,7 +2990,12 @@ fn show_tab(
             ui.painter().rect_filled(rail, CornerRadius::same(1), color);
         }
     }
-    paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 16.0, cy));
+    // Animated tabs can move into the clip after painting. Keep their full draw, and
+    // leave room for completion sparks on settled tabs. Input and focus still run for all.
+    let paint = moving || hot || ui.clip_rect().expand(48.0).intersects(rect);
+    if paint {
+        paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 16.0, cy));
+    }
     let background = entry.snapshot.background_tasks();
     let pinned = tab.pinned;
     let runs_on = tab.strip_cut && !pinned && background == 0;
@@ -2977,16 +3007,23 @@ fn show_tab(
     };
     let at = Pos2::new(rect.left() + MARK_W, cy);
     let width = tab.width - MARK_W - tail + 1.0;
-    let cut = (!tab.vertical || ui.is_rect_visible(rect))
-        && paint_title(ui.painter(), state, at, width, entry, tab.vertical, color);
-    if background > 0 {
+    let cut = if !paint {
+        if !tab.vertical {
+            fit::lacks(ui.painter(), |measure| measure(title, &ui_font(Weight::Regular, 13.0)) - width);
+        }
+        false
+    } else {
+        (!tab.vertical || ui.is_rect_visible(rect))
+            && paint_title(ui.painter(), state, at, width, entry, tab.vertical, color)
+    };
+    if paint && background > 0 {
         let center = Pos2::new(rect.right() - tail + BACKGROUND_W * 0.5, cy);
         paint_background_badge(ui.ctx(), ui.painter(), p, center);
     }
     if runs_on && hot && !(active && bare) {
         cover_title_end(ui, rect, fill);
     }
-    if pinned {
+    if paint && pinned {
         let at = Pos2::new(rect.right() - 31.0, cy);
         paint_icon(ui, Icon::Pin, at, 12.0, p.accent_bright);
     }
@@ -3227,6 +3264,7 @@ fn show_all_tabs(
             ui.set_width(MENU_WIDTH);
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                let lookup = state.tab_groups.group_lookup();
                 for (index, entry) in entries.iter().enumerate() {
                     match entry {
                         StripEntry::Tab(id) => {
@@ -3238,7 +3276,7 @@ fn show_all_tabs(
                             action = asked.or(action.take());
                         }
                         StripEntry::Group { group_id, members } => {
-                            if let Some(group) = state.tab_groups.get(group_id) {
+                            if let Some(group) = lookup(group_id) {
                                 let (hrect, _) = ui.allocate_exact_size(
                                     Vec2::new(ui.available_width(), ui_row(22.0)),
                                     Sense::hover(),
@@ -3674,6 +3712,55 @@ mod tests {
     }
 
     #[test]
+    fn drag_order_keeps_collapsed_members_and_removes_all_copies_of_the_moved_tab() {
+        let entries = [
+            StripEntry::Tab("a".into()),
+            StripEntry::Group { group_id: "g".into(), members: vec!["c".into(), "b".into()] },
+            StripEntry::Tab("a".into()),
+        ];
+        assert_eq!(flatten_strip(&entries, 4, None), ["a", "c", "b", "a"]);
+        assert_eq!(flatten_strip(&entries, 4, Some((0, 1))), ["c", "b", "a", "a"]);
+        assert_eq!(move_in_list(&entries, 4, "a", "b", false), ["c", "a", "b"]);
+        assert_eq!(move_in_list(&entries, 4, "a", "missing", true), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn settled_tab_strip_skips_far_titles_but_can_reveal_the_last_tab() {
+        let (ctx, mut state) = state_with_workspaces(256);
+        let draw = |state: &mut AppState| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(920.0, 80.0))),
+                time: Some(ctx.input(|i| i.time) + 0.1),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let bar = ui.max_rect();
+                let palette = state.palette;
+                show_tabs(ui, state, &palette, bar, 0.0..=920.0, 40.0);
+            });
+            out.textures_delta.clear();
+            out.shapes.into_iter().map(|s| s.shape).collect::<Vec<_>>()
+        };
+        for _ in 0..6 {
+            draw(&mut state);
+        }
+        let start = draw(&mut state);
+        let first = texts(&start);
+        assert!(first.iter().any(|text| text.starts_with("main task 0")));
+        assert!(first.len() < 32, "{} texts for a 920 px strip", first.len());
+        let last = state.visual_workspace_tabs().pop().unwrap();
+        let title = state.agents[&last].snapshot.display_title().to_owned();
+        state.select_agent(last);
+        for _ in 0..12 {
+            draw(&mut state);
+        }
+        let end = draw(&mut state);
+        let final_titles = texts(&end);
+        assert!(final_titles.contains(&title.as_str()), "{final_titles:?}");
+        assert!(!final_titles.contains(&"main task 0"));
+    }
+
+    #[test]
     fn tabs_shrink_from_the_widest_before_the_strip_scrolls() {
         let mut widths = [120.0, 200.0, 220.0];
         assert!(fit_widths(&mut widths, 600.0, NARROWEST));
@@ -3713,6 +3800,10 @@ mod tests {
         assert_eq!(urgent([Idle, Running].into_iter()), None);
         assert_eq!(urgent([Unread, Failed, Running].into_iter()), Some(Failed));
         assert_eq!(urgent([Unread, NeedsInput].into_iter()), Some(NeedsInput));
+        let mut visits = 0;
+        let statuses = std::iter::repeat_n(NeedsInput, 10_000).inspect(|_| visits += 1);
+        assert_eq!(urgent(statuses), Some(NeedsInput));
+        assert_eq!(visits, 1);
     }
 
     #[test]

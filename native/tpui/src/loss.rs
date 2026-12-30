@@ -270,27 +270,27 @@ impl AppState {
 
     /// Stops the active work of an agent. Its tab closes once any stoppable background tasks end.
     fn stop_work_and_close_tab(&mut self, agent_id: String) {
-        let mut cancel_targets = Vec::new();
         let active_self = self.agents.get(&agent_id).is_some_and(|a| {
             a.snapshot.is_running()
                 || a.snapshot.has_pending_permissions()
                 || self.active_provider_subagents(&agent_id) > 0
         });
-        if active_self {
-            cancel_targets.push(agent_id.clone());
+        let children = self.subagents.descendants(&agent_id).filter(|id| {
+            self.agents.get(*id).is_some_and(|a| a.snapshot.is_running() || a.snapshot.has_pending_permissions())
+        });
+        let mut cancelled = 0;
+        for id in active_self.then_some(agent_id.as_str()).into_iter().chain(children) {
+            self.send_cmd(UiCommand::CancelAgent { agent_id: id.to_owned() });
+            cancelled += 1;
         }
-        self.collect_unfinished_subagents(&agent_id, &mut cancel_targets);
-        for id in &cancel_targets {
-            self.send_cmd(UiCommand::CancelAgent { agent_id: id.clone() });
-        }
-        if !cancel_targets.is_empty() {
+        if cancelled > 0 {
             self.cancelling_closed_tabs.insert(agent_id.clone());
         }
         let items = self.background_work.get(&agent_id).into_iter().flatten();
         let stopped: Vec<_> = items.filter(|item| item.is_running() && item.is_stoppable()).cloned().collect();
         if stopped.is_empty() {
-            if !cancel_targets.is_empty() {
-                self.show_toast(format!("Stopping {}", plural(cancel_targets.len(), "agent")));
+            if cancelled > 0 {
+                self.show_toast(format!("Stopping {}", plural(cancelled, "agent")));
             }
             self.close_tab(&agent_id);
             return;
@@ -501,7 +501,7 @@ impl AppState {
         } else if agent.is_running() {
             losses.push(Loss::work(format!("The {what} still works and will be stopped")));
         }
-        match self.unfinished_below(agent_id) + self.active_provider_subagents(agent_id) {
+        match self.unfinished_descendants(agent_id).count() + self.active_provider_subagents(agent_id) {
             0 => {}
             1 => losses.push(Loss::work("Its working subagent will be stopped".to_owned())),
             below => losses.push(Loss::work(format!("Its {below} working subagents will be stopped"))),
@@ -525,7 +525,7 @@ impl AppState {
         if background > 0 {
             losses.push(Loss::work(format!("{} will be stopped", plural(background, "background task"))));
         }
-        match self.unfinished_below(agent_id) + self.active_provider_subagents(agent_id) {
+        match self.unfinished_descendants(agent_id).count() + self.active_provider_subagents(agent_id) {
             0 => {}
             1 => losses.push(Loss::work("Its working subagent will be stopped".to_owned())),
             below => losses.push(Loss::work(format!("Its {below} working subagents will be stopped"))),
@@ -533,26 +533,12 @@ impl AppState {
         losses
     }
 
-    pub(crate) fn unfinished_below(&self, agent_id: &str) -> usize {
-        // Mutual-parent cycles have no owner, preventing loops.
-        let owned = self.subagents.of(agent_id).iter().filter(|id| self.subagents.owner(id).is_some());
-        owned
-            .map(|id| {
-                let works = self.agents.get(id).is_some_and(|a| !a.snapshot.is_finished());
-                usize::from(works) + self.unfinished_below(id)
-            })
-            .sum()
-    }
-
-    fn collect_unfinished_subagents(&self, agent_id: &str, out: &mut Vec<String>) {
-        // Mutual-parent cycles have no owner, preventing loops.
-        let owned = self.subagents.of(agent_id).iter().filter(|id| self.subagents.owner(id).is_some());
-        for id in owned {
-            if self.agents.get(id).is_some_and(|a| a.snapshot.is_running() || a.snapshot.has_pending_permissions()) {
-                out.push(id.clone());
-            }
-            self.collect_unfinished_subagents(id, out);
-        }
+    pub(crate) fn unfinished_descendants<'a>(&'a self, agent_id: &str) -> impl Iterator<Item = &'a str> + use<'a> {
+        self.subagents.descendants(agent_id).filter(|id| {
+            #[cfg(test)]
+            tests::CHECKED.set(tests::CHECKED.get() + 1);
+            self.agents.get(*id).is_some_and(|a| !a.snapshot.is_finished())
+        })
     }
 
     fn unfinished_in(&self, workspace_id: &str) -> usize {
@@ -793,6 +779,42 @@ mod tests {
         state.answer_loss_question(true);
         assert!(!is_open(&state));
         assert!(all(&mut sent).iter().any(|cmd| matches!(cmd, UiCommand::CancelAgent { agent_id } if agent_id == "child")));
+    }
+
+    thread_local! {
+        pub(super) static CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn tab_checks_stop_at_first_work_but_confirmation_counts_all_and_cancels_in_order() {
+        let (mut state, mut sent) = state(true);
+        for (id, parent, status) in [
+            ("a", "idle", "running"),
+            ("b", "idle", "running"),
+            ("c", "a", "idle"),
+            ("d", "c", "running"),
+            ("e", "a", "idle"),
+        ] {
+            let mut child = state.agents["idle"].clone();
+            child.snapshot.id = id.into();
+            child.snapshot.status = status.into();
+            child.snapshot.labels = Some([(crate::subagents::PARENT_LABEL.to_owned(), parent.into())].into());
+            child.snapshot.waiting_on = (id == "e").then_some(1);
+            state.agents.insert(id.into(), child);
+        }
+        state.rebuild_sorted_agents();
+        state.open_tabs = vec!["idle".into()];
+        CHECKED.set(0);
+        assert!(state.tab_has_active_work("idle"));
+        assert_eq!(CHECKED.get(), 1);
+        state.ask_to_close_tab("idle");
+        assert_eq!(texts(&state), ["Its 4 working subagents will be stopped"]);
+        state.answer_loss_question(true);
+        let cancelled: Vec<_> = all(&mut sent).into_iter().filter_map(|cmd| match cmd {
+            UiCommand::CancelAgent { agent_id } => Some(agent_id),
+            _ => None,
+        }).collect();
+        assert_eq!(cancelled, ["a", "d", "b"]);
     }
 
     #[test]

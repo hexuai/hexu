@@ -284,6 +284,8 @@ pub struct AppState {
     /// Last hostname reported by the active daemon URL, kept across transient reconnects
     /// so the sidebar layout does not jump when the connection flickers.
     last_connected_hostname: Option<String>,
+    pub(crate) reconnecting: bool,
+    pub(crate) host_presence: HashMap<String, crate::protocol::HostStatus>,
     pub rtt: Option<Duration>,
     subscriptions_asked: Option<Instant>,
     /// Recent round trips, oldest first.
@@ -703,6 +705,8 @@ impl AppState {
             settings_password_draft: daemon_password.clone().unwrap_or_default(),
             connection: ConnectionState::Connecting(daemon_url.clone()),
             last_connected_hostname: None,
+            reconnecting: false,
+            host_presence: HashMap::new(),
             daemon_url,
             daemon_password,
             rtt: None,
@@ -1000,6 +1004,7 @@ impl AppState {
             self.show_toast("Refreshing");
         } else {
             let (url, password) = (self.daemon_url.clone(), self.daemon_password.clone());
+            self.reconnecting = false;
             self.connection = ConnectionState::Connecting(url.clone());
             self.send_cmd(UiCommand::Reconnect { url, password });
         }
@@ -1211,6 +1216,8 @@ impl AppState {
         let shown = self.selected_agent_id.clone();
         self.swap_draft(shown.as_deref(), None);
         self.clear_host_state();
+        self.reconnecting = false;
+        self.host_presence.clear();
         self.lan.peers.clear();
         self.lan.incoming.clear();
         self.lan.starting_discovery_id = None;

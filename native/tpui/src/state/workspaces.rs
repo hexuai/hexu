@@ -106,20 +106,21 @@ pub(crate) struct WorkspaceArchiveSnapshot {
 }
 
 /// Add placed agents in first-seen order, then move the explicitly ordered tabs to the front.
-fn merge_workspace_tabs<'a, T: Clone + Eq + std::hash::Hash + 'a>(
+fn merge_workspace_tabs<'a, T: Eq + std::hash::Hash + 'a>(
     defaults: impl Iterator<Item = &'a T>,
     placed: impl Iterator<Item = &'a T>,
-    custom: &[T],
-) -> Vec<T> {
+    mut belongs: impl FnMut(&T) -> bool,
+    selected: Option<&'a T>,
+    custom: &'a [T],
+) -> Vec<&'a T> {
     let capacity = defaults.size_hint().1.unwrap_or_default();
     let mut placed = placed.peekable();
-    let first = placed.next();
     // Usually only the selected agent needs checking.
     if custom.is_empty() && placed.peek().is_none() {
         let mut tabs = Vec::with_capacity(capacity);
-        tabs.extend(defaults.cloned());
-        if let Some(id) = first && !tabs.contains(id) {
-            tabs.push(id.clone());
+        tabs.extend(defaults);
+        if let Some(id) = selected && !tabs.contains(&id) {
+            tabs.push(id);
         }
         return tabs;
     }
@@ -127,14 +128,22 @@ fn merge_workspace_tabs<'a, T: Clone + Eq + std::hash::Hash + 'a>(
     let mut ids = Vec::with_capacity(capacity);
     ids.extend(defaults);
     let mut present: HashSet<_> = ids.iter().copied().collect();
-    ids.extend(first.into_iter().chain(placed).filter(|id| present.insert(*id)));
-    let mut tabs = Vec::with_capacity(ids.len());
-    if custom.is_empty() {
-        tabs.extend(ids.into_iter().cloned());
-    } else {
-        tabs.extend(custom.iter().filter(|id| present.remove(*id)).cloned());
-        tabs.extend(ids.into_iter().filter(|id| present.contains(*id)).cloned());
+    // Grouped tabs already in the workspace need no lookup in the full agent map.
+    for id in placed {
+        if !present.contains(id) && belongs(id) {
+            present.insert(id);
+            ids.push(id);
+        }
     }
+    if let Some(id) = selected && present.insert(id) {
+        ids.push(id);
+    }
+    if custom.is_empty() {
+        return ids;
+    }
+    let mut tabs = Vec::with_capacity(ids.len());
+    tabs.extend(custom.iter().filter(|id| present.remove(*id)));
+    tabs.extend(ids.into_iter().filter(|id| present.contains(*id)));
     tabs
 }
 
@@ -192,25 +201,41 @@ impl AppState {
     /// The agents with a tab in the active workspace. A subagent has one while it is selected, and
     /// for as long as it is grouped, pinned or shown in a pane.
     pub fn workspace_tabs(&self) -> Vec<String> {
+        self.workspace_tab_ids().into_iter().cloned().collect()
+    }
+
+    /// The command palette only distinguishes no tabs, one tab and more than one.
+    pub(crate) fn workspace_tab_count_up_to_two(&self) -> usize {
+        if let Some(ws) = &self.selected_workspace_id {
+            if self.agents_in(ws).iter().filter(|id| !self.closed_tabs.contains(*id)).nth(1).is_some() {
+                return 2;
+            }
+            return self.workspace_tab_ids().len().min(2);
+        }
+        let manager = self.pinned_manager_agent();
+        self.open_tabs.iter()
+            .filter(|id| manager != Some(id.as_str()) && !self.closed_tabs.contains(*id))
+            .take(2).count()
+    }
+
+    pub(crate) fn workspace_tab_ids(&self) -> Vec<&String> {
         let manager = self.pinned_manager_agent();
         if let Some(ws_id) = self.selected_workspace_id.as_deref() {
             let defaults = self.agents_in(ws_id).iter().filter(|id| !self.closed_tabs.contains(*id));
             let grouped = self.tab_groups.groups.iter().flat_map(|group| &group.members);
             let panes = self.split_visible_agents();
-            let placed = grouped.chain(self.tab_groups.pinned_tabs()).chain(&panes).filter(|id| {
-                let agent = self.agents.get(*id);
-                agent.is_some_and(|agent| agent.snapshot.workspace_id.as_deref() == Some(ws_id))
-            });
-            let selected = self.selected_agent_id.iter().filter(|id| self.agents.contains_key(*id));
-            let placed = placed.chain(selected)
-                .filter(|id| manager != Some(id.as_str()) && !self.closed_tabs.contains(*id));
+            let panes = panes.iter().filter_map(|id| self.agents.get_key_value(id).map(|(id, _)| id));
+            let placed = grouped.chain(self.tab_groups.pinned_tabs()).chain(panes);
+            let open = |id: &String| manager != Some(id.as_str()) && !self.closed_tabs.contains(id);
+            let belongs = |id: &String| open(id) && self.agents.get(id)
+                .is_some_and(|agent| agent.snapshot.workspace_id.as_deref() == Some(ws_id));
+            let selected = self.selected_agent_id.as_ref().filter(|id| open(id) && self.agents.contains_key(*id));
             let custom = self.tab_order.get(ws_id).map(Vec::as_slice).unwrap_or_default();
-            return merge_workspace_tabs(defaults, placed, custom);
+            return merge_workspace_tabs(defaults, placed, belongs, selected, custom);
         }
         self.open_tabs
             .iter()
             .filter(|id| manager != Some(id.as_str()) && !self.closed_tabs.contains(*id))
-            .cloned()
             .collect()
     }
 
@@ -559,12 +584,23 @@ mod tests {
 
     #[test]
     fn placements_append_once_and_custom_order_only_moves_present_tabs() {
-        let tabs = |placed: &[u8], order: &[u8]| merge_workspace_tabs([1, 2, 3].iter(), placed.iter(), order);
+        let tabs = |placed: &[u8], order: &[u8]| {
+            merge_workspace_tabs([1, 2, 3].iter(), placed.iter(), |_| true, None, order)
+                .into_iter().copied().collect::<Vec<_>>()
+        };
         assert_eq!(tabs(&[], &[]), [1, 2, 3]);
         assert_eq!(tabs(&[2], &[]), [1, 2, 3]);
         assert_eq!(tabs(&[4], &[]), [1, 2, 3, 4]);
         assert_eq!(tabs(&[2, 4, 5, 4], &[]), [1, 2, 3, 4, 5]);
         assert_eq!(tabs(&[2, 4, 5, 4], &[9, 4, 2, 4]), [4, 2, 1, 3, 5]);
+    }
+
+    #[test]
+    fn selection_can_append_an_agent_excluded_from_placements() {
+        let tabs = merge_workspace_tabs(
+            [1, 2].iter(), [5, 4, 3, 4, 1].iter(), |id| *id == 3, Some(&5), &[4, 2, 2],
+        );
+        assert_eq!(tabs, [&2, &1, &3, &5]);
     }
 
     #[test]
@@ -590,7 +626,7 @@ mod tests {
         let ids: Vec<_> = (0..10_000).map(Id).collect();
         for custom in [&[][..], ids.as_slice()] {
             CHECKS.set(0);
-            let tabs = merge_workspace_tabs(ids.iter(), ids.iter().rev(), custom);
+            let tabs = merge_workspace_tabs(ids.iter(), ids.iter().rev(), |_| panic!("redundant lookup"), None, custom);
             assert!(tabs.iter().map(|id| id.0).eq(0..ids.len()));
             assert!(CHECKS.get() < 10 * ids.len(), "{} comparisons", CHECKS.get());
         }

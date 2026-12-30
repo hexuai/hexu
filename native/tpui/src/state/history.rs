@@ -1,10 +1,10 @@
 #[cfg(test)]
 mod tests;
 
-use super::{AgentTimeline, AppState, Reading, reading_key};
+use super::{AgentTimeline, Agents, AppState, Reading, reading_key};
 use crate::client::{TimelinePage, UiCommand};
 use crate::session::recall;
-use std::collections::{BinaryHeap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// History page size.
@@ -53,6 +53,41 @@ fn subscription_ids<'a>(open: &'a [String], extra: impl Iterator<Item = &'a str>
     ids.extend_from_slice(open);
     ids.extend(added.into_iter().map(str::to_owned));
     ids
+}
+
+/// Only a loaded but stale conversation needs a tab lookup. Tabs may have changed
+/// since the queue was built, so share the index only while draining it here.
+fn next_prefetch<'a>(
+    queue: &mut VecDeque<String>,
+    agents: &Agents,
+    timelines: &HashMap<String, AgentTimeline>,
+    tabs: impl Iterator<Item = &'a String> + Clone,
+) -> Option<String> {
+    if queue.is_empty() || timelines.values().any(AgentTimeline::is_actively_fetching) {
+        return None;
+    }
+    let mut checks = 0;
+    let mut index = None;
+    while let Some(id) = queue.pop_front() {
+        if let Some(tl) = timelines.get(&id).filter(|tl| tl.loaded) {
+            if tl.current {
+                continue;
+            }
+            checks += 1;
+            let open = if checks <= 8 {
+                tabs.clone().any(|tab| *tab == id)
+            } else {
+                index.get_or_insert_with(|| tabs.clone().collect::<HashSet<_>>()).contains(&id)
+            };
+            if !open {
+                continue;
+            }
+        }
+        if agents.contains_key(&id) {
+            return Some(id);
+        }
+    }
+    None
 }
 
 impl AppState {
@@ -128,6 +163,14 @@ impl AppState {
         }
     }
 
+    fn warm_requests<'a>(&self, ids: impl Iterator<Item = &'a String>) -> Vec<(String, u32)> {
+        let request = |id: &String| (id.clone(), Self::timeline_fetch_limit(id));
+        if self.timelines.is_empty() {
+            return ids.map(request).collect();
+        }
+        ids.filter(|id| !self.timelines.get(*id).is_some_and(|tl| tl.loaded)).map(request).collect()
+    }
+
     /// Pre-warms restored conversations from local SQLite / disk cache before the daemon connects.
     pub fn warm_restored_timelines(&mut self) {
         let mut urgent = Vec::new();
@@ -144,12 +187,7 @@ impl AppState {
                 self.request_cached_timeline(id);
             }
         }
-        let open: Vec<(String, u32)> = self
-            .open_tabs
-            .iter()
-            .filter(|id| !urgent.contains(id) && !self.timelines.get(*id).is_some_and(|tl| tl.loaded))
-            .map(|id| (id.clone(), Self::timeline_fetch_limit(id)))
-            .collect();
+        let open = self.warm_requests(self.open_tabs.iter().filter(|id| !urgent.contains(id)));
         if !open.is_empty() {
             let url = self.daemon_url.clone();
             if let Some(worker) = self.ensure_timeline_cache() {
@@ -159,15 +197,7 @@ impl AppState {
     }
 
     pub fn warm_workspace_timelines(&mut self, workspace_id: &str) {
-        let agents: Vec<(String, u32)> = self
-            .workspace_agents(workspace_id)
-            .into_iter()
-            .filter(|id| !self.timelines.get(id).is_some_and(|tl| tl.loaded))
-            .map(|id| {
-                let limit = Self::timeline_fetch_limit(&id);
-                (id, limit)
-            })
-            .collect();
+        let agents = self.warm_requests(self.agents_in(workspace_id).iter());
         if !agents.is_empty() {
             let url = self.daemon_url.clone();
             if let Some(worker) = self.ensure_timeline_cache() {
@@ -266,11 +296,7 @@ impl AppState {
                 warm_ids.push(id);
             }
         }
-        let warm_batch = warm_ids
-            .into_iter()
-            .filter(|id| !self.timelines.get(*id).is_some_and(|tl| tl.loaded))
-            .map(|id| (id.clone(), Self::timeline_fetch_limit(id)))
-            .collect();
+        let warm_batch = self.warm_requests(warm_ids.into_iter());
         let next = next.into_iter().take(AHEAD).map(|(.., id)| id);
         (self.open_tabs.iter().chain(next).cloned().collect(), warm_batch)
     }
@@ -290,16 +316,13 @@ impl AppState {
 
     /// Prefetches one queued chat at a time so newly opened chats don't wait.
     pub(super) fn load_next_timeline(&mut self) {
-        if self.timelines.values().any(AgentTimeline::is_actively_fetching) {
-            return;
-        }
-        while let Some(id) = self.timelines_to_load.pop_front() {
-            let is_open = self.open_tabs.contains(&id);
-            let is_ready = |tl: &AgentTimeline| tl.loaded && (tl.current || !is_open);
-            if self.agents.contains_key(&id) && !self.timelines.get(&id).is_some_and(is_ready) {
-                self.fetch_timeline(&id);
-                return;
-            }
+        if let Some(id) = next_prefetch(
+            &mut self.timelines_to_load,
+            &self.agents,
+            &self.timelines,
+            self.open_tabs.iter(),
+        ) {
+            self.fetch_timeline(&id);
         }
     }
 

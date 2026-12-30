@@ -464,11 +464,11 @@ impl Command {
             | Self::NextSplitPane
             | Self::PrevSplitPane
             | Self::BroadcastSplitPanes => state.is_split_visible(),
-            Self::ToggleBroadcastAll => !state.visual_workspace_tabs().is_empty(),
+            Self::ToggleBroadcastAll => state.workspace_tab_count_up_to_two() > 0,
             Self::ClearBroadcast => state.broadcast.active,
             Self::AnswerRequest { .. } => state.waits_for_approval(),
             Self::CloseOtherTabs | Self::NextTab | Self::PrevTab => {
-                state.selected_agent_id.is_some() && state.workspace_tabs().len() > 1
+                state.selected_agent_id.is_some() && state.workspace_tab_count_up_to_two() > 1
             }
             Self::NextFocusSet => !state.config.focus_sets.is_empty(),
             Self::ReopenClosedTabs => {
@@ -1385,6 +1385,7 @@ impl PaletteStateKey {
             .selected_agent_id
             .as_deref()
             .is_some_and(|id| state.tab_groups.group_of(id).is_some());
+        let tabs = state.workspace_tab_count_up_to_two();
         Self {
             profiles: state.supports_profiles().then_some(state.profile_revision),
             subscriptions_revision: state.subscriptions_revision,
@@ -1406,8 +1407,8 @@ impl PaletteStateKey {
             aot_count: state.aot_plugins.loaded_outputs().count(),
             plugins_revision: state.plugins_revision,
             workspace_names: state.config.workspace_names,
-            ws_tabs_gt_one: state.selected_agent_id.is_some() && state.workspace_tabs().len() > 1,
-            visual_tabs_non_empty: !state.visual_workspace_tabs().is_empty(),
+            ws_tabs_gt_one: state.selected_agent_id.is_some() && tabs > 1,
+            visual_tabs_non_empty: tabs > 0,
             selected_pinned,
             selected_running,
             selected_in_group,

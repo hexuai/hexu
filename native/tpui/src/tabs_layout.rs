@@ -115,7 +115,7 @@ impl StripEntry {
 
 #[cfg(test)]
 thread_local! {
-    static MEMBERSHIP_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static MEMBERSHIP_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,7 +187,24 @@ impl TabGroupsState {
     }
 
     pub fn get(&self, group_id: &str) -> Option<&TabGroup> {
+        #[cfg(test)]
+        MEMBERSHIP_SCANS.set(MEMBERSHIP_SCANS.get() + 1);
         self.groups.iter().find(|g| g.id == group_id)
+    }
+
+    /// Resolve repeated group IDs in one strip pass. The first matching group wins.
+    pub fn group_lookup<'a>(&'a self) -> impl Fn(&str) -> Option<&'a TabGroup> {
+        let index = (self.groups.len() > 8).then(|| {
+            let mut groups = HashMap::with_capacity(self.groups.len());
+            for group in &self.groups {
+                groups.entry(group.id.as_str()).or_insert(group);
+            }
+            groups
+        });
+        move |id| match &index {
+            Some(groups) => groups.get(id).copied(),
+            None => self.get(id),
+        }
     }
 
     pub fn get_mut(&mut self, group_id: &str) -> Option<&mut TabGroup> {
@@ -284,21 +301,27 @@ impl TabGroupsState {
     }
 
     /// Places pinned tabs first, then groups the remaining tabs by their first visible member.
+    #[cfg(test)]
     pub fn ordered_strip(&self, raw_tabs: &[String]) -> Vec<StripEntry> {
         self.strip_with_pins(raw_tabs).0
     }
 
     /// Also returns how many leading entries are pinned, for measuring and painting the strip.
-    pub fn strip_with_pins(&self, raw_tabs: &[String]) -> (Vec<StripEntry>, usize) {
-        if raw_tabs.is_empty() || (self.groups.is_empty() && self.pinned.is_empty()) {
-            return (raw_tabs.iter().cloned().map(StripEntry::Tab).collect(), 0);
+    pub fn strip_with_pins<'a>(
+        &self,
+        raw_tabs: impl IntoIterator<Item = &'a String, IntoIter: ExactSizeIterator + Clone>,
+    ) -> (Vec<StripEntry>, usize) {
+        let raw_tabs = raw_tabs.into_iter();
+        let count = raw_tabs.len();
+        if count == 0 || (self.groups.is_empty() && self.pinned.is_empty()) {
+            return (raw_tabs.cloned().map(StripEntry::Tab).collect(), 0);
         }
         enum Placement<'a> {
             Free,
             Pinned,
             Group(&'a TabGroup),
         }
-        let mut places: HashMap<_, _> = raw_tabs.iter().map(|id| (id, Placement::Free)).collect();
+        let mut places: HashMap<_, _> = raw_tabs.clone().map(|id| (id, Placement::Free)).collect();
         let mut out = Vec::with_capacity(if self.groups.is_empty() { raw_tabs.len() } else { 0 });
         for id in &self.pinned {
             if let Some(place) = places.get_mut(id) {
@@ -321,7 +344,7 @@ impl TabGroupsState {
                 Placement::Pinned => {}
                 Placement::Free => out.push(StripEntry::Tab(tab.clone())),
                 Placement::Group(group) if emitted.insert(group.id.as_str()) => {
-                    let mut members = Vec::with_capacity(group.members.len().min(raw_tabs.len()));
+                    let mut members = Vec::with_capacity(group.members.len().min(count));
                     members.extend(group.members.iter()
                         .filter(|&id| matches!(places.get(id), Some(Placement::Group(_))))
                         .cloned());
@@ -334,9 +357,16 @@ impl TabGroupsState {
     }
 
     /// Visual tab order matching `ordered_strip`, used for Ctrl+Tab and Alt+1..9.
-    pub fn visual_tabs(&self, raw_tabs: &[String]) -> Vec<String> {
+    pub fn visual_tabs<'a>(
+        &self,
+        raw_tabs: impl IntoIterator<Item = &'a String, IntoIter: ExactSizeIterator + Clone>,
+    ) -> Vec<String> {
+        let raw_tabs = raw_tabs.into_iter();
+        if self.groups.is_empty() && self.pinned.is_empty() {
+            return raw_tabs.cloned().collect();
+        }
         let mut out = Vec::with_capacity(raw_tabs.len());
-        for entry in self.ordered_strip(raw_tabs) {
+        for entry in self.strip_with_pins(raw_tabs).0 {
             match entry {
                 StripEntry::Tab(id) => out.push(id),
                 StripEntry::Group { members, .. } => out.extend(members),
@@ -1597,6 +1627,22 @@ impl BroadcastState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strip_indexes_many_groups_once_and_keeps_the_first_duplicate() {
+        let mut groups = TabGroupsState::default();
+        for i in 0..1024 {
+            groups.create_group(None, Some(i.to_string()));
+        }
+        groups.groups[1023].id = groups.groups[0].id.clone();
+        MEMBERSHIP_SCANS.set(0);
+        let lookup = groups.group_lookup();
+        for group in &groups.groups[..1023] {
+            assert!(std::ptr::eq(lookup(&group.id).unwrap(), group));
+        }
+        assert!(lookup("missing").is_none());
+        assert_eq!(MEMBERSHIP_SCANS.get(), 0);
+    }
 
     #[test]
     fn large_broadcasts_and_pin_reorders_preserve_order_without_per_tab_scans() {

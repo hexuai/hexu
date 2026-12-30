@@ -17,7 +17,7 @@ use crate::display::parse_iso_secs;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
     AgentFeature, AgentOptionControl, AgentPermissionRequest, AgentSnapshot, AttentionReason,
-    BranchItem, CheckoutStatus, DaemonConfig, DaemonStatus, FileEntry, LanDiscoveredPeer,
+    BranchItem, CheckoutStatus, DaemonConfig, DaemonStatus, FileEntry, HostPresence, LanDiscoveredPeer,
     LanPairingIncoming, LanPairingResult, LanPairingStarted, LocalSpeechModel, PluginNotification,
     ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry, ProviderSubagentDescriptor,
     ScheduleRun, ScheduleSummary, ServerInfo, TerminalInfo, TimelineCursor, TimelineEntryPayload,
@@ -27,7 +27,7 @@ use crate::protocol::{
     build_lan_discovery_list, build_lan_pairing_pending_list, build_plugin_list,
     build_project_icon_get, build_project_list, build_release_subscription,
     build_set_event_subscriptions_with_clipboard, build_speech_local_models_list,
-    controls_from_features, options_from_features,
+    controls_from_features, options_from_features, wrap_session,
 };
 use base64::Engine as _;
 use crossbeam_channel::Sender;
@@ -188,6 +188,14 @@ pub(super) fn handle_inbound_session_value(
                     }
                 }
                 let lan_pairing = info.features.lan_pairing;
+                requests.hosts_subscription = None;
+                let observe_hosts = info.features.connected_hosts.then(|| {
+                    wrap_session(json!({
+                        "type": "hosts.list.request",
+                        "requestId": next_req_id("hosts"),
+                        "observe": true,
+                    }))
+                });
                 let server_id = info.server_id.clone();
                 requests.connected_server_id = Some(server_id.clone());
                 let force_full = std::mem::take(&mut requests.needs_full_refresh_on_reconnect);
@@ -256,6 +264,7 @@ pub(super) fn handle_inbound_session_value(
                             &host.identity.instance_id,
                         ));
                     }
+                    resume_reqs.extend(observe_hosts);
                     resume_reqs.extend(resend_payloads);
                     return Some(resume_reqs);
                 }
@@ -281,6 +290,7 @@ pub(super) fn handle_inbound_session_value(
                         &host.identity.instance_id,
                     ));
                 }
+                initial.extend(observe_hosts);
                 initial.extend(resend_payloads);
                 return Some(initial);
             } else if status_kind == "plugin_settings_changed" {
@@ -747,6 +757,18 @@ pub(super) fn handle_inbound_session_value(
             if let Ok(status) = serde_json::from_value::<DaemonStatus>(payload.clone()) {
                 requests.aux_bootstrap_done |= AUX_DAEMON_STATUS;
                 emit(tx, ctx, DaemonEvent::DaemonStatus(status));
+            }
+        }
+        "hosts.list.response" | "hosts.changed" => {
+            let initial = msg_type == "hosts.list.response";
+            let subscription = payload.get("subscriptionId").and_then(Value::as_str);
+            if (initial || subscription.is_some() && subscription == requests.hosts_subscription.as_deref())
+                && let Some(hosts) = payload.pointer("/directory/hosts").and_then(readable::<HostPresence>)
+            {
+                emit(tx, ctx, DaemonEvent::HostPresenceUpdated(hosts));
+            }
+            if initial {
+                return replace_subscription(&mut requests.hosts_subscription, payload);
             }
         }
         "lan.discovery.list.response" => {
