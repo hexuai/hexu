@@ -1,15 +1,21 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  agentManage,
+  agentsBulkAction,
+  agentsDetach,
   agentsSearch,
   contextSnapshot,
   ensureAgent,
   getStatus,
+  inboxAction,
+  inboxList,
   memoryForget,
   memoryList,
   memoryRecall,
   memoryRemember,
   pollUiActions,
   queueUiAction,
+  scheduleAction,
   setName,
   setPinned,
   setPluginEnabled,
@@ -19,6 +25,7 @@ import {
   sortieSessions,
   updateUiState,
   watchUiActions,
+  workspaceAction,
 } from "./shared/contracts";
 import {
   buildManagerStatus,
@@ -28,6 +35,14 @@ import {
   setPluginEnabledAction,
   UiBridge,
 } from "./server/actions";
+import {
+  bulkAgentAction,
+  detachSubagentsAction,
+  manageAgentAction,
+  scheduleActionHandler,
+  workspaceActionHandler,
+} from "./server/agent-ops";
+import { inboxActionHandler, listInboxAction } from "./server/inbox";
 import {
   buildManagerAgentTools,
   buildManagerSystemPrompt,
@@ -145,6 +160,34 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(agentsSearch, async (input, { paseo }) => {
     return searchAgentsAction(paseo, bridge, input);
+  });
+
+  server.handle(agentsDetach, async (input, { paseo }) => {
+    return detachSubagentsAction(paseo, store, bridge, input);
+  });
+
+  server.handle(agentsBulkAction, async (input, { paseo }) => {
+    return bulkAgentAction(paseo, store, bridge, input);
+  });
+
+  server.handle(workspaceAction, async (input, { paseo }) => {
+    return workspaceActionHandler(paseo, store, bridge, input);
+  });
+
+  server.handle(agentManage, async (input, { paseo }) => {
+    return manageAgentAction(paseo, store, bridge, input);
+  });
+
+  server.handle(scheduleAction, async (input, { paseo }) => {
+    return scheduleActionHandler(paseo, bridge, input);
+  });
+
+  server.handle(inboxList, async (input, { paseo }) => {
+    return listInboxAction(paseo, store, input);
+  });
+
+  server.handle(inboxAction, async (input, { paseo }) => {
+    return inboxActionHandler(paseo, store, bridge, input);
   });
 
   server.handle(sortieSessions, async (input, { paseo }) => {

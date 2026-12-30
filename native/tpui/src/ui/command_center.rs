@@ -6,6 +6,7 @@ use crate::clipboard::write_clipboard_text;
 use crate::config::{ContentWidthPreset, DensityPreset, SidebarSort};
 use crate::diff_cache::with_explorer_state;
 use crate::icons::{FileIcon, Icon};
+use crate::keybindings::ShortcutAction;
 use crate::session::kept_scroll;
 use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
@@ -22,6 +23,7 @@ use egui::{
     Vec2, text::LayoutJob, text::TextWrapping,
 };
 use fastframe_fonts::Weight;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -61,6 +63,7 @@ enum Command {
     SplitWithTerminal,
     SplitWithBrowser,
     SplitWithCua,
+    ToggleMaximizePane,
     CloseSplitPane,
     UnsplitAll,
     NextSplitPane,
@@ -100,6 +103,7 @@ enum Command {
     ZoomReset,
     Refresh,
     Settings,
+    ExperimentalSettings,
     SetupWizard,
     FeatureTour,
     LocalDaemonControl,
@@ -269,10 +273,11 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
             if matches!(command, Command::Open(_)) && !usable {
                 continue;
             }
+            let shortcut = command.shortcut(state);
             let row = MenuRow {
                 icon: Some(command.icon()),
                 label: command.menu_label(state),
-                shortcut: command.shortcut(state),
+                shortcut: &shortcut,
                 selected: command.is_checked(state),
                 ..Default::default()
             };
@@ -287,7 +292,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 86] = [
+    const ALL: [Self; 87] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -303,6 +308,7 @@ impl Command {
         Self::SplitWithTerminal,
         Self::SplitWithBrowser,
         Self::SplitWithCua,
+        Self::ToggleMaximizePane,
         Self::CloseSplitPane,
         Self::UnsplitAll,
         Self::NextSplitPane,
@@ -377,8 +383,9 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 14] = [
+    const SYSTEM: [Self; 15] = [
         Self::Settings,
+        Self::ExperimentalSettings,
         Self::SetupWizard,
         Self::FeatureTour,
         Self::LocalDaemonControl,
@@ -444,7 +451,8 @@ impl Command {
             }
             Self::SplitWithBrowser => state.browser.handle.is_some(),
             Self::SplitWithCua => state.cua_available(),
-            Self::CloseSplitPane
+            Self::ToggleMaximizePane
+            | Self::CloseSplitPane
             | Self::UnsplitAll
             | Self::NextSplitPane
             | Self::PrevSplitPane
@@ -480,6 +488,13 @@ impl Command {
                     "Pin current workspace"
                 }
             }
+            Self::ToggleMaximizePane => {
+                if state.is_split_pane_maximized() {
+                    "Restore split layout"
+                } else {
+                    "Maximize active pane"
+                }
+            }
             _ => self.label(),
         }
     }
@@ -501,6 +516,7 @@ impl Command {
             Self::SplitWithTerminal => "Split with terminal",
             Self::SplitWithBrowser => "Split with browser",
             Self::SplitWithCua => "Split with Computer Use",
+            Self::ToggleMaximizePane => "Maximize / restore split pane",
             Self::CloseSplitPane => "Close pane",
             Self::UnsplitAll => "Show only this pane",
             Self::NextSplitPane => "Next pane",
@@ -575,6 +591,7 @@ impl Command {
             Self::ZoomReset => "Reset zoom",
             Self::Refresh => "Refresh",
             Self::Settings => "Settings",
+            Self::ExperimentalSettings => "Open Experimental settings",
             Self::SetupWizard => "Setup wizard",
             Self::FeatureTour => "Feature tour",
             Self::LocalDaemonControl => "Local daemon: Control panel (tp)",
@@ -587,7 +604,7 @@ impl Command {
             Self::Stroll => "Go for a paseo",
             Self::ToggleVibeMode => "Vibe mode",
             Self::ToggleYoloMode => "Toggle YOLO mode",
-            Self::Restart => "Restart Paseo",
+            Self::Restart => "Restart TurboPaseo",
         }
     }
 
@@ -608,6 +625,7 @@ impl Command {
             Self::SplitWithTerminal => "split pane terminal shell side by side",
             Self::SplitWithBrowser => "split pane browser web preview side by side",
             Self::SplitWithCua => "split pane cua computer use desktop side by side",
+            Self::ToggleMaximizePane => "zoom maximize restore expand collapse split pane fullscreen",
             Self::CloseSplitPane => "pane unsplit close",
             Self::UnsplitAll => "unsplit exit single pane maximize close split",
             Self::NextSplitPane => "pane switch cycle focus split",
@@ -673,6 +691,7 @@ impl Command {
             Self::ZoomReset => "scale 100% default",
             Self::Refresh => "reload sync daemon reconnect",
             Self::Settings => "preferences config options",
+            Self::ExperimentalSettings => "experimental preview beta labs flags aot porffor compiled plugins catalog settings",
             Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate tour features showcase",
             Self::FeatureTour => "explore showcase features tour themes vista aero liquid glass win2k split panes spydr graph arena cua sortie vibe voice resources statistics onboarding",
             Self::LocalDaemonControl => "tp daemon control status limits config releases migrate",
@@ -707,6 +726,7 @@ impl Command {
             Self::SplitWithTerminal => Icon::SquareTerminal,
             Self::SplitWithBrowser => Icon::Globe,
             Self::SplitWithCua => Icon::Monitor,
+            Self::ToggleMaximizePane => Icon::Maximize2,
             Self::UnsplitAll => Icon::SquareMinus,
             Self::NextSplitPane => Icon::ArrowRight,
             Self::PrevSplitPane => Icon::ArrowLeft,
@@ -765,7 +785,7 @@ impl Command {
             Self::ZoomIn | Self::ZoomOut | Self::ZoomReset => Icon::Type,
             Self::Refresh => Icon::RefreshCw,
             Self::Settings => Icon::Settings,
-            Self::SetupWizard | Self::FeatureTour => Icon::Sparkles,
+            Self::ExperimentalSettings | Self::SetupWizard | Self::FeatureTour => Icon::Sparkles,
             Self::LocalDaemonControl => Icon::SquareTerminal,
             Self::LocalDaemonStart => Icon::Play,
             Self::LocalDaemonStop => Icon::CircleStop,
@@ -780,39 +800,49 @@ impl Command {
         }
     }
 
-    fn shortcut(self, state: &AppState) -> &'static str {
+    fn shortcut(self, state: &AppState) -> Cow<'static, str> {
+        let kb = &state.config.keybindings;
+        let mapped = |action: ShortcutAction| Cow::Owned(kb.display_for(action));
         match self {
-            Self::NewWorkspace => "Ctrl+N",
-            Self::NewAgentInWorkspace => "Ctrl+T",
-            Self::CloseTab => "Ctrl+W",
-            Self::CloseSplitPane => "Ctrl+Shift+W",
-            Self::UnsplitAll => "Ctrl+Alt+\\",
-            Self::SplitHorizontal => "Ctrl+\\",
-            Self::SplitVertical => "Ctrl+Shift+\\",
-            Self::NextSplitPane => "Ctrl+]",
-            Self::PrevSplitPane => "Ctrl+[",
-            Self::NewTabGroup => "Ctrl+Shift+G",
-            Self::ToggleBroadcastAll => "Ctrl+Shift+M",
-            Self::NextAttention => "Ctrl+Shift+I",
-            Self::StepWorkspace { back: true } if !cfg!(target_os = "macos") => "Alt+Left",
-            Self::StepWorkspace { back: false } if !cfg!(target_os = "macos") => "Alt+Right",
-            Self::NextTab => "Ctrl+Tab",
-            Self::PrevTab => "Ctrl+Shift+Tab",
-            Self::FocusComposer => "Ctrl+L",
-            Self::ToggleDictation => "Ctrl+D",
-            Self::ToggleSidebar => "Ctrl+B",
-            Self::ToggleExplorer => "Ctrl+E",
-            Self::Find => "Ctrl+F",
-            Self::AnswerRequest { allow: true } => "Alt+Enter",
-            Self::AnswerRequest { allow: false } => "Alt+Shift+Backspace",
-            Self::ToggleFocus => "Ctrl+Shift+F",
-            Self::CycleTheme => "Ctrl+Alt+T",
-            Self::Stroll => "Ctrl+Shift+P",
-            Self::ToggleVibeMode => "Ctrl+Shift+J",
-            Self::ToggleZen => "Ctrl+Shift+H",
-            Self::ToggleQuickTerminal => "Ctrl+`",
-            Self::Open(Page::Tasks) if state.config.use_better_paseo_kanban() => "Ctrl+Shift+Y",
-            _ => "",
+            Self::NewWorkspace => mapped(ShortcutAction::NewWorkspace),
+            Self::NewAgentInWorkspace => mapped(ShortcutAction::NewAgent),
+            Self::CloseTab => mapped(ShortcutAction::CloseTab),
+            Self::ToggleMaximizePane => mapped(ShortcutAction::ToggleMaximizePane),
+            Self::CloseSplitPane => mapped(ShortcutAction::CloseSplitPane),
+            Self::UnsplitAll => mapped(ShortcutAction::UnsplitAll),
+            Self::SplitHorizontal => mapped(ShortcutAction::SplitRight),
+            Self::SplitVertical => mapped(ShortcutAction::SplitDown),
+            Self::NextSplitPane => mapped(ShortcutAction::NextSplitPane),
+            Self::PrevSplitPane => mapped(ShortcutAction::PrevSplitPane),
+            Self::NewTabGroup => mapped(ShortcutAction::NewTabGroup),
+            Self::ToggleBroadcastAll => mapped(ShortcutAction::ToggleBroadcast),
+            Self::NextAttention => mapped(ShortcutAction::NextAttention),
+            Self::StepWorkspace { back: true } if !cfg!(target_os = "macos") => {
+                Cow::Borrowed("Alt+Left")
+            }
+            Self::StepWorkspace { back: false } if !cfg!(target_os = "macos") => {
+                Cow::Borrowed("Alt+Right")
+            }
+            Self::NextTab => Cow::Borrowed("Ctrl+Tab"),
+            Self::PrevTab => Cow::Borrowed("Ctrl+Shift+Tab"),
+            Self::FocusComposer => mapped(ShortcutAction::FocusComposer),
+            Self::ToggleDictation => mapped(ShortcutAction::ToggleDictation),
+            Self::ToggleSidebar => mapped(ShortcutAction::ToggleSidebar),
+            Self::ToggleExplorer => mapped(ShortcutAction::ToggleExplorer),
+            Self::Find => Cow::Borrowed("Ctrl+F"),
+            Self::AnswerRequest { allow: true } => Cow::Borrowed("Alt+Enter"),
+            Self::AnswerRequest { allow: false } => Cow::Borrowed("Alt+Shift+Backspace"),
+            Self::ToggleFocus => mapped(ShortcutAction::FocusMode),
+            Self::CycleTheme => mapped(ShortcutAction::CycleTheme),
+            Self::Stroll => mapped(ShortcutAction::Stroll),
+            Self::ToggleVibeMode => mapped(ShortcutAction::VibeMode),
+            Self::ToggleZen => mapped(ShortcutAction::ZenMode),
+            Self::ToggleQuickTerminal => mapped(ShortcutAction::QuickTerminal),
+            Self::Settings => mapped(ShortcutAction::OpenSettings),
+            Self::Open(Page::Tasks) if state.config.use_better_paseo_kanban() => {
+                mapped(ShortcutAction::OpenTasks)
+            }
+            _ => Cow::Borrowed(""),
         }
     }
 
@@ -831,6 +861,7 @@ impl Command {
             Self::ToggleZen => state.config.zen_mode,
             Self::ToggleYoloMode => state.yolo_mode,
             Self::ToggleBroadcastAll => state.broadcast.active,
+            Self::ToggleMaximizePane => state.is_split_pane_maximized(),
             Self::UnsplitAll => state.is_split(),
             _ => false,
         }
@@ -869,6 +900,10 @@ impl Command {
             Self::ToggleVibeMode if state.vibe.active => Some(("On".into(), true)),
             Self::ToggleVibeMode if state.vibe.minimized => Some(("Minimized".into(), true)),
             Self::ToggleZen if state.config.zen_mode => Some(("On".into(), true)),
+            Self::ExperimentalSettings => {
+                let count = crate::ui::settings::enabled_experimental_count(&state.config);
+                (count > 0).then(|| (format!("{count} on"), true))
+            }
             Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
             Self::ToggleBroadcastAll if state.broadcast.active => Some((
                 format!("{} tabs", state.broadcast_valid_targets().len()),
@@ -1034,6 +1069,7 @@ fn search_conversations(ctx: &egui::Context, state: &mut AppState, scope: Comman
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Item {
+    Account { id: String, title: String, icon: Icon, action: super::plugins::AccountAction },
     Workspace(String),
     Agent(String),
     Conversation { agent_id: String, seq: u64 },
@@ -1084,7 +1120,7 @@ impl Item {
             Self::DiffFile { path, .. } => path.rsplit('/').next().unwrap_or(path),
             Self::ExplorerFile { name, .. } => name,
             Self::Command(command) => command.label_for(state),
-            Self::AotScreen { title, .. } | Self::AotCommand { title, .. } => title,
+            Self::Account { title, .. } | Self::AotScreen { title, .. } | Self::AotCommand { title, .. } => title,
             Self::Theme(kind) => kind.name(),
             Self::PluginTheme { name, .. } => name,
         }
@@ -1132,6 +1168,7 @@ impl Item {
             Self::Theme(_) | Self::PluginTheme { .. } => {
                 Some("Live preview, Esc reverts".to_owned())
             }
+            Self::Account { .. } => Some("Subscriptions".into()),
             Self::AotScreen { plugin_id, .. } | Self::AotCommand { plugin_id, .. } => {
                 Some(format!("Plugin: {}", state.plugin_name(plugin_id)))
             }
@@ -1258,6 +1295,7 @@ struct ScoredItem {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PaletteStateKey {
+    subscriptions_revision: u64,
     conversation_revision: u64,
     agents_version: u64,
     workspaces_version: u64,
@@ -1322,6 +1360,7 @@ impl PaletteStateKey {
             .as_deref()
             .is_some_and(|id| state.tab_groups.group_of(id).is_some());
         Self {
+            subscriptions_revision: state.subscriptions_revision,
             conversation_revision: state.command_center.conversation_search.revision,
             agents_version: state.agents_version,
             workspaces_version: state.workspaces_version,
@@ -1957,6 +1996,34 @@ fn matching_sections_with_hint(
                 });
             }
         }
+        if state.use_builtin_subscriptions() && state.has_plugin(crate::accounts::PLUGIN) {
+            use super::plugins::AccountAction;
+            for a in &state.subscriptions.accounts {
+                let pending = a.next_agent_until.is_some();
+                let provider = crate::display::provider_label(&a.family);
+                let mut add = |title: String, icon, action| {
+                    if let Some(score) =
+                        matcher.candidate_words(&title, &["account", a.email.as_deref().unwrap_or_default()])
+                    {
+                        commands.push(ScoredItem {
+                            score,
+                            row: RowRef::Owned(Item::Account { id: a.id.clone(), title, icon, action }),
+                        });
+                    }
+                };
+                if pending || a.selectable(false) {
+                    let verb = if pending { "Cancel next agent on" } else { "Use for next agent on" };
+                    add(format!("{verb} {provider} · {}", a.label), Icon::SquarePlus, AccountAction::SetNext(!pending));
+                }
+                if !a.is_default && a.selectable(false) {
+                    add(
+                        format!("Make {} the default {provider} account", a.label),
+                        Icon::Star,
+                        AccountAction::SetDefault,
+                    );
+                }
+            }
+        }
         sort_scored(&mut commands, has_query);
 
         if state.config.experimental_aot_plugins {
@@ -2340,7 +2407,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
 
     let enter_hint = match selected_item.as_ref() {
         Some(Item::Command(c)) if state.command_center.confirming && c.asks_first() => "confirm",
-        Some(Item::Command(_)) | Some(Item::AotCommand { .. }) => "run",
+        Some(Item::Command(_)) | Some(Item::Account { .. } | Item::AotCommand { .. }) => "run",
         Some(Item::Theme(_) | Item::PluginTheme { .. }) => "apply",
         Some(Item::DiffFile { .. }) => "view diff",
         Some(Item::Conversation { .. }) => "open match",
@@ -3375,7 +3442,7 @@ fn paint_item(
                             .max_rect(rect.with_max_x(right))
                             .layout(egui::Layout::right_to_left(egui::Align::Center)),
                     );
-                    key_cap(&mut child, p, shortcut);
+                    key_cap(&mut child, p, &shortcut);
                     right = child.cursor().right() - 8.0;
                 }
                 if let Some((badge_text, accent)) = command.status_badge(state) {
@@ -3403,9 +3470,7 @@ fn paint_item(
             right = paint_inline_pill(ui, p, right, cy, Tone::Neutral, "Screen");
             paint_highlighted_text(ui.painter(), left, cy, right - left, label, matches, p);
         }
-        Item::AotCommand {
-            title: label, icon, ..
-        } => {
+        Item::Account { title: label, icon, .. } | Item::AotCommand { title: label, icon, .. } => {
             paint_icon(ui, *icon, icon_at, 16.0, p.foreground_muted);
             right = paint_inline_pill(ui, p, right, cy, Tone::Neutral, "Plugin");
             paint_highlighted_text(ui.painter(), left, cy, right - left, label, matches, p);
@@ -3558,20 +3623,10 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             }
             return;
         }
-        Item::AotScreen {
-            plugin_id,
-            screen_id,
-            ..
-        } => return state.open_aot_screen(plugin_id, screen_id),
-        Item::AotCommand {
-            plugin_id,
-            command_id,
-            ..
-        } => {
-            let command = crate::plugin_aot::PluginUiEvent::Command {
-                id: command_id,
-                args: String::new(),
-            };
+        Item::AotScreen { plugin_id, screen_id, .. } => return state.open_aot_screen(plugin_id, screen_id),
+        Item::Account { id, action, .. } => return super::plugins::apply_account_action(state, id, &action),
+        Item::AotCommand { plugin_id, command_id, .. } => {
+            let command = crate::plugin_aot::PluginUiEvent::Command { id: command_id, args: String::new() };
             state.dispatch_aot_event(&plugin_id, &command, ctx);
             return;
         }
@@ -3669,6 +3724,9 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             let content =
                 crate::tabs_layout::PaneContent::cua(state.selected_workspace_id.clone());
             state.open_content_in_split(content, crate::tabs_layout::SplitAxis::Horizontal);
+        }
+        Command::ToggleMaximizePane => {
+            state.toggle_maximize_split_pane(None);
         }
         Command::CloseSplitPane => {
             if let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane) {
@@ -3818,6 +3876,14 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
+        Command::ExperimentalSettings => {
+            if state.config.settings_level < crate::config::SettingsLevel::Experimental {
+                state.config.settings_level = crate::config::SettingsLevel::Experimental;
+                state.config.save();
+            }
+            crate::ui::settings::open_experimental_section();
+            state.active_view = ActiveView::Settings;
+        }
         Command::SetupWizard => super::setup::open(state),
         Command::FeatureTour => super::setup::open_tour(state),
         Command::LocalDaemonControl => {
@@ -4180,5 +4246,40 @@ mod tests {
         run(&ctx, &mut state, Item::Command(Command::LocalDaemonRestart));
         assert_eq!(state.active_view, ActiveView::Settings);
         assert!(state.daemon_control.has_modal(), "Restart from palette must ask confirmation");
+    }
+
+    #[test]
+    fn experimental_settings_palette_command_opens_settings() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        for query in ["experimental", "porffor", "plugin catalog"] {
+            let matches = matching_items(&state, query);
+            let cmds: Vec<Command> = matches
+                .into_iter()
+                .flat_map(|(_, items)| items)
+                .filter_map(|item| match item {
+                    Item::Command(cmd) => Some(cmd),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                cmds.contains(&Command::ExperimentalSettings),
+                "query {query:?} did not match ExperimentalSettings in {cmds:?}"
+            );
+        }
+
+        assert_eq!(Command::ExperimentalSettings.status_badge(&state), None);
+        state.config.experimental_aot_plugins = true;
+        assert_eq!(
+            Command::ExperimentalSettings.status_badge(&state),
+            Some(("1 on".into(), true))
+        );
+
+        state.config.settings_level = crate::config::SettingsLevel::Simple;
+        run(&ctx, &mut state, Item::Command(Command::ExperimentalSettings));
+        assert_eq!(state.active_view, ActiveView::Settings);
+        assert_eq!(
+            state.config.settings_level,
+            crate::config::SettingsLevel::Experimental
+        );
     }
 }

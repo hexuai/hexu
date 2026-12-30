@@ -2620,6 +2620,7 @@ fn create(title: &str, place: &Path, workspace_id: Option<&str>, run: &Run, imag
             model: run.choice.model.clone(),
             mode_id: run.mode.clone(),
             thinking_option_id: run.choice.thinking.clone(),
+            provider_options: serde_json::Map::new(),
             subscription_account_id: None,
             daybreak: None,
             initial_prompt: Some(run.prompt.clone()),

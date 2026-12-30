@@ -140,6 +140,77 @@ fn daybreak_rechecks_the_target_chat_for_native_and_compiled_controls() {
 }
 
 #[test]
+fn eligible_daybreak_gates_on_plugin_provider_hw_key_and_model() {
+    use crate::plugins::{
+        DAYBREAK_ELIGIBLE_KEY, DAYBREAK_ERROR_KEY, DAYBREAK_KEY, DAYBREAK_PENDING_KEY,
+        DAYBREAK_UNSUPPORTED_KEY,
+    };
+    let (mut state, _sent) = daybreak_chat();
+
+    // Missing hardware-key confirmation hides eligible Daybreak, while chat_daybreak still
+    // exposes the blocked reason when paseo-daybreak is active.
+    {
+        let meta = &mut state.agents.get_mut("a").unwrap().snapshot.metadata;
+        meta.insert(DAYBREAK_KEY.into(), json!(true));
+        meta.insert(DAYBREAK_PENDING_KEY.into(), json!(true));
+        meta.insert(DAYBREAK_ERROR_KEY.into(), json!("Sign in again"));
+    }
+    assert!(state.eligible_daybreak("a").is_none());
+    let blocked = state.chat_daybreak("a").expect("active plugin exposes unavailable reason");
+    assert!(!blocked.eligible());
+    assert!(blocked.blocked.unwrap().contains("hardware-key"));
+
+    // Confirmed hardware-key login makes Daybreak eligible.
+    state
+        .agents
+        .get_mut("a")
+        .unwrap()
+        .snapshot
+        .metadata
+        .insert(DAYBREAK_ELIGIBLE_KEY.into(), json!(true));
+    let db = state.eligible_daybreak("a").expect("confirmed HW-key session");
+    assert!(db.eligible() && db.enabled());
+
+    // Unsupported model hides eligible Daybreak, while chat_daybreak exposes model reason.
+    {
+        let snap = &mut state.agents.get_mut("a").unwrap().snapshot;
+        snap.model = Some("codex/gpt-unsupported".into());
+        snap.metadata.insert(DAYBREAK_UNSUPPORTED_KEY.into(), json!(["gpt-unsupported"]));
+    }
+    assert!(state.eligible_daybreak("a").is_none());
+    let model_blocked = state.chat_daybreak("a").expect("unsupported model exposes reason");
+    assert!(!model_blocked.eligible());
+    assert!(model_blocked.blocked.unwrap().contains("model"));
+    state.agents.get_mut("a").unwrap().snapshot.model = Some("codex/gpt-supported".into());
+    assert!(state.eligible_daybreak("a").is_some());
+
+    // Non-Codex provider hides Daybreak completely.
+    state.agents.get_mut("a").unwrap().snapshot.provider = "claude".into();
+    assert!(state.chat_daybreak("a").is_none());
+    assert!(state.eligible_daybreak("a").is_none());
+    state.agents.get_mut("a").unwrap().snapshot.provider = "codex".into();
+    assert!(state.eligible_daybreak("a").is_some());
+
+    // Disabling built-in Daybreak UI hides it completely.
+    state.config.builtin_plugin_uis.daybreak = false;
+    assert!(state.chat_daybreak("a").is_none());
+    assert!(state.eligible_daybreak("a").is_none());
+    state.config.builtin_plugin_uis.daybreak = true;
+
+    // Disabling or removing paseo-daybreak plugin hides it completely.
+    state.plugins[0].enabled = false;
+    assert!(state.chat_daybreak("a").is_none());
+    assert!(state.eligible_daybreak("a").is_none());
+    state.plugins[0].enabled = true;
+    state.plugins[0].status = "failed".into();
+    assert!(state.chat_daybreak("a").is_none());
+    assert!(state.eligible_daybreak("a").is_none());
+    state.plugins.clear();
+    assert!(state.chat_daybreak("a").is_none());
+    assert!(state.eligible_daybreak("a").is_none());
+}
+
+#[test]
 fn the_compiled_page_of_computer_use_gets_its_own_answers() {
     let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
     let (events, event_rx) = crossbeam_channel::unbounded();

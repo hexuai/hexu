@@ -445,6 +445,22 @@ impl Palette {
         }
     }
 
+    /// Translucent selection highlight fill for document text.
+    pub fn text_selection_fill(&self) -> Color32 {
+        if self.win2k || self.winxp {
+            let c = self.surface_selected;
+            return Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 88);
+        }
+        // An accent as bright as the text needs a fainter tint behind it.
+        let accent = self.accent_tint(1.0);
+        let tint = match (self.dark, contrast(accent, self.foreground) < 2.0) {
+            (true, true) => 48,
+            (true, false) => 105,
+            (false, _) => 64,
+        };
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), tint)
+    }
+
     /// Terminal text selection highlight fill.
     pub fn terminal_selection(&self) -> Color32 {
         if self.win2k {
@@ -1488,15 +1504,7 @@ pub fn apply_palette(
         v.widgets.active.fg_stroke = Stroke::new(1.0, p.foreground);
         v.widgets.active.corner_radius = CornerRadius::same(6);
 
-        // An accent as bright as the text needs a fainter tint behind it.
-        let accent = p.accent_tint(1.0);
-        let tint = match (p.dark, contrast(accent, p.foreground) < 2.0) {
-            (true, true) => 48,
-            (true, false) => 105,
-            (false, _) => 64,
-        };
-        v.selection.bg_fill =
-            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), tint);
+        v.selection.bg_fill = p.text_selection_fill();
         // The colour of selected text.
         v.selection.stroke = Stroke::new(1.0, p.foreground);
         v.text_cursor.stroke = Stroke::new(1.0, p.foreground);

@@ -59,6 +59,8 @@ pub struct ServerFeatures {
     #[serde(default, rename = "terminal-palette-ownership")]
     pub terminal_palette_ownership: bool,
     #[serde(default)]
+    pub terminal_stream_resume: bool,
+    #[serde(default)]
     pub speech_settings: bool,
     #[serde(default)]
     pub lan_pairing: bool,
@@ -76,12 +78,24 @@ pub struct ServerFeatures {
     /// Daemon supports `daemon.database.compact.request` maintenance RPC.
     #[serde(default)]
     pub database_compaction: bool,
+    /// Daemon exposes `controls` + `options` and `provider.controls.list.request`.
+    #[serde(default)]
+    pub provider_option_controls: bool,
+    /// Daemon supports `agent.config.apply.request`.
+    #[serde(default)]
+    pub agent_config_apply: bool,
     /// Daemon supports `network.tunnel.create_ticket.request` and binary TCP tunneling.
     #[serde(default)]
     pub network_tunnel: bool,
     /// Daemon supports reverse loopback listeners (`ReverseListen`) over network tunnels.
     #[serde(default)]
     pub reverse_network_tunnel: bool,
+    /// Daemon supports `file.upload.request` + binary file transfer frames.
+    #[serde(default)]
+    pub uploaded_image_attachments: bool,
+    /// Daemon supports opt-in cross-host clipboard sync (`clipboard.sync.publish` / `clipboard.sync.update`).
+    #[serde(default)]
+    pub clipboard_sync: bool,
     #[serde(default)]
     pub turbopaseo: u8,
 }
@@ -1256,6 +1270,352 @@ pub struct AgentMetric {
     pub tone: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentOptionChoice {
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DesktopTrigger {
+    Icon,
+    Label,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AgentOptionControl {
+    #[serde(rename_all = "camelCase")]
+    Toggle {
+        #[serde(default)]
+        key: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        tooltip: Option<String>,
+        #[serde(default)]
+        icon: Option<String>,
+        #[serde(default)]
+        default_value: Option<bool>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Select {
+        #[serde(default)]
+        key: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        tooltip: Option<String>,
+        #[serde(default)]
+        icon: Option<String>,
+        #[serde(default)]
+        desktop_trigger: Option<DesktopTrigger>,
+        #[serde(default)]
+        default_value: Option<String>,
+        #[serde(default)]
+        choices: Vec<AgentOptionChoice>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+impl AgentOptionControl {
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            Self::Toggle { key, .. } | Self::Select { key, .. } if !key.is_empty() => Some(key),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Toggle { label, key, .. } | Self::Select { label, key, .. } => {
+                if label.is_empty() { key } else { label }
+            }
+            Self::Unknown => "",
+        }
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        match self {
+            Self::Toggle { description, .. } | Self::Select { description, .. } => {
+                description.as_deref().filter(|s| !s.trim().is_empty())
+            }
+            Self::Unknown => None,
+        }
+    }
+
+    pub fn tooltip(&self) -> &str {
+        match self {
+            Self::Toggle { tooltip, .. } | Self::Select { tooltip, .. } => tooltip
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| self.label()),
+            Self::Unknown => "",
+        }
+    }
+
+    pub fn icon(&self) -> Option<&str> {
+        match self {
+            Self::Toggle { icon, .. } | Self::Select { icon, .. } => {
+                icon.as_deref().filter(|s| !s.trim().is_empty())
+            }
+            Self::Unknown => None,
+        }
+    }
+
+    pub fn read_toggle(&self, options: &serde_json::Map<String, Value>) -> bool {
+        let Self::Toggle { key, default_value, .. } = self else {
+            return false;
+        };
+        options
+            .get(key)
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| default_value.unwrap_or(false))
+    }
+
+    pub fn read_select<'a>(&'a self, options: &'a serde_json::Map<String, Value>) -> Option<&'a str> {
+        let Self::Select { key, default_value, choices, .. } = self else {
+            return None;
+        };
+        if let Some(value) = options.get(key).and_then(Value::as_str)
+            && choices.iter().any(|choice| choice.value == value)
+        {
+            return Some(value);
+        }
+        default_value.as_deref()
+    }
+
+    pub fn is_active(&self, options: &serde_json::Map<String, Value>) -> bool {
+        match self {
+            Self::Toggle { .. } => self.read_toggle(options),
+            Self::Select { default_value, .. } => {
+                let Some(value) = self.read_select(options) else {
+                    return false;
+                };
+                if let Some(def) = default_value.as_deref() {
+                    return value != def;
+                }
+                !is_inactive_select_value(value)
+            }
+            Self::Unknown => false,
+        }
+    }
+}
+
+fn is_inactive_select_value(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "default" | "standard" | "normal" | "off" | "false" | "disabled" | "none"
+    )
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyAgentSelectOption {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub is_default: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AgentFeature {
+    #[serde(rename_all = "camelCase")]
+    Toggle {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        tooltip: Option<String>,
+        #[serde(default)]
+        icon: Option<String>,
+        #[serde(default)]
+        value: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Select {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        tooltip: Option<String>,
+        #[serde(default)]
+        icon: Option<String>,
+        #[serde(default)]
+        desktop_trigger: Option<DesktopTrigger>,
+        #[serde(default)]
+        value: Option<String>,
+        #[serde(default)]
+        options: Vec<LegacyAgentSelectOption>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// Converts legacy `features` descriptors into `controls`, matching `paseo/packages/protocol/src/option-controls.ts`.
+pub fn controls_from_features(features: &[AgentFeature]) -> Vec<AgentOptionControl> {
+    features
+        .iter()
+        .filter_map(|feature| match feature {
+            AgentFeature::Toggle { id, label, description, tooltip, icon, .. } => {
+                Some(AgentOptionControl::Toggle {
+                    key: id.clone(),
+                    label: label.clone(),
+                    description: description.clone(),
+                    tooltip: tooltip.clone(),
+                    icon: icon.clone(),
+                    default_value: None,
+                })
+            }
+            AgentFeature::Select {
+                id,
+                label,
+                description,
+                tooltip,
+                icon,
+                desktop_trigger,
+                options,
+                ..
+            } => {
+                let default_value = options
+                    .iter()
+                    .find(|option| option.is_default == Some(true))
+                    .map(|option| option.id.clone());
+                Some(AgentOptionControl::Select {
+                    key: id.clone(),
+                    label: label.clone(),
+                    description: description.clone(),
+                    tooltip: tooltip.clone(),
+                    icon: icon.clone(),
+                    desktop_trigger: *desktop_trigger,
+                    default_value,
+                    choices: options
+                        .iter()
+                        .map(|option| AgentOptionChoice {
+                            value: option.id.clone(),
+                            label: option.label.clone(),
+                            description: option.description.clone(),
+                        })
+                        .collect(),
+                })
+            }
+            AgentFeature::Unknown => None,
+        })
+        .collect()
+}
+
+/// Extracts an options map from legacy `features`, matching `paseo/packages/protocol/src/option-controls.ts`.
+pub fn options_from_features(features: &[AgentFeature]) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    for feature in features {
+        match feature {
+            AgentFeature::Toggle { id, value, .. } => {
+                map.insert(id.clone(), Value::Bool(*value));
+            }
+            AgentFeature::Select { id, value, .. } => {
+                map.insert(
+                    id.clone(),
+                    value.as_ref().map_or(Value::Null, |v| Value::String(v.clone())),
+                );
+            }
+            AgentFeature::Unknown => {}
+        }
+    }
+    map
+}
+
+/// Reconciles selected draft/staged provider options against newly available controls so options
+/// that are no longer offered or choices unavailable on the new model reset cleanly.
+pub fn reconcile_provider_options(
+    previous_controls: &[AgentOptionControl],
+    controls: &[AgentOptionControl],
+    options: &mut serde_json::Map<String, Value>,
+) {
+    let has_control = |key: &str| controls.iter().any(|c| c.key() == Some(key));
+    for prev in previous_controls {
+        if let Some(key) = prev.key()
+            && !has_control(key)
+        {
+            options.remove(key);
+        }
+    }
+    for builtin_key in [
+        "service_tier",
+        "serviceTier",
+        "fast_mode",
+        "fast-mode",
+        "fastMode",
+        "fast",
+        "speed",
+        "tier",
+        "ultrafast",
+        "ultracode",
+        "plan_mode",
+        "auto_accept",
+        "agent",
+    ] {
+        if !has_control(builtin_key) {
+            options.remove(builtin_key);
+        }
+    }
+    for control in controls {
+        match control {
+            AgentOptionControl::Select { key, choices, .. } => {
+                if let Some(val) = options.get(key) {
+                    let valid = val
+                        .as_str()
+                        .is_some_and(|s| choices.iter().any(|c| c.value == s));
+                    if !valid {
+                        options.remove(key);
+                    }
+                }
+            }
+            AgentOptionControl::Toggle { key, .. } => {
+                if let Some(val) = options.get(key)
+                    && !val.is_boolean()
+                {
+                    options.remove(key);
+                }
+            }
+            AgentOptionControl::Unknown => {}
+        }
+    }
+}
+
+/// Cache key for `provider.controls.list.request` / `list_provider_features_request`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ProviderControlsKey {
+    pub provider: String,
+    pub cwd: String,
+    pub model: Option<String>,
+    pub mode_id: Option<String>,
+    pub thinking_option_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSnapshot {
@@ -1269,6 +1629,12 @@ pub struct AgentSnapshot {
     pub workspace_id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub controls: Option<Vec<AgentOptionControl>>,
+    #[serde(default)]
+    pub options: Option<serde_json::Map<String, Value>>,
+    #[serde(default)]
+    pub features: Option<Vec<AgentFeature>>,
     #[serde(default)]
     pub thinking_option_id: Option<String>,
     #[serde(default)]
@@ -1425,6 +1791,49 @@ pub struct AgentProgress {
 }
 
 impl AgentSnapshot {
+    /// Populates `controls` and `options` from legacy `features` when the daemon predates `controls`.
+    pub fn normalize_option_controls(&mut self) {
+        if let Some(features) = &self.features {
+            if self.controls.is_none() {
+                self.controls = Some(controls_from_features(features));
+            }
+            if self.options.is_none() {
+                self.options = Some(options_from_features(features));
+            }
+        }
+    }
+
+    /// Preserves previously fetched `controls` and `options` across TP binary updates that omit
+    /// those fields, as long as provider and model remain unchanged.
+    pub fn preserve_option_controls_from(&mut self, previous: &Self) {
+        self.normalize_option_controls();
+        let same_runtime = self.provider == previous.provider && self.model == previous.model;
+        if self.controls.is_none() && self.options.is_none() && same_runtime {
+            self.controls = previous.controls.clone();
+            self.options = previous.options.clone();
+        }
+    }
+
+    pub fn effective_controls(&self) -> std::borrow::Cow<'_, [AgentOptionControl]> {
+        if let Some(controls) = &self.controls {
+            std::borrow::Cow::Borrowed(controls.as_slice())
+        } else if let Some(features) = &self.features {
+            std::borrow::Cow::Owned(controls_from_features(features))
+        } else {
+            std::borrow::Cow::Borrowed(&[])
+        }
+    }
+
+    pub fn effective_options(&self) -> std::borrow::Cow<'_, serde_json::Map<String, Value>> {
+        if let Some(options) = &self.options {
+            std::borrow::Cow::Borrowed(options)
+        } else if let Some(features) = &self.features {
+            std::borrow::Cow::Owned(options_from_features(features))
+        } else {
+            std::borrow::Cow::Owned(serde_json::Map::new())
+        }
+    }
+
     /// Parses `metadata["paseo.progress"]` if the agent reported progress.
     pub fn progress(&self) -> Option<AgentProgress> {
         let obj = self.metadata.get(AGENT_PROGRESS_METADATA_KEY)?.as_object()?;
@@ -2797,26 +3206,150 @@ pub fn wrap_session(message: Value) -> String {
 /// `alerts` says whether this window can tell the user what an agent wants. The daemon tells their
 /// phone otherwise.
 pub fn build_set_event_subscriptions(request_id: &str, alerts: bool) -> String {
+    build_set_event_subscriptions_with_clipboard(request_id, alerts, false)
+}
+
+/// Builds a `session.events.set_subscription.request`, opting into `"clipboard.sync.update"` only
+/// when the daemon advertises `features.clipboardSync` and the user enabled clipboard sync.
+pub fn build_set_event_subscriptions_with_clipboard(
+    request_id: &str,
+    alerts: bool,
+    clipboard_sync: bool,
+) -> String {
+    let mut events = vec![
+        "project.update",
+        "providers_snapshot_update",
+        "agent_attention_required",
+        "agent_permission_request",
+        "agent_permission_resolved",
+        "checkout_status_update",
+        "agent.provider_subagents.update",
+        "agent.background_work.update",
+        "status.server_info",
+        "status.daemon_config_changed",
+        "status.plugin_catalog_changed",
+        "status.plugin_settings_changed",
+        "plugin.notification",
+    ];
+    if clipboard_sync {
+        events.push("clipboard.sync.update");
+    }
     wrap_session(json!({
         "type": "session.events.set_subscription.request",
         "requestId": request_id,
         "notifications": alerts,
-        "events": [
-            "project.update",
-            "providers_snapshot_update",
-            "agent_attention_required",
-            "agent_permission_request",
-            "agent_permission_resolved",
-            "checkout_status_update",
-            "agent.provider_subagents.update",
-            "agent.background_work.update",
-            "status.server_info",
-            "status.daemon_config_changed",
-            "status.plugin_catalog_changed",
-            "status.plugin_settings_changed",
-            "plugin.notification"
-        ]
+        "events": events,
     }))
+}
+
+/// A file uploaded to the daemon's staging directory via `file.upload.request`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UploadedFileAttachment {
+    pub id: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size: u64,
+    pub path: String,
+}
+
+/// Binary opcodes matching `@getpaseo/protocol/binary-frames/file-transfer-wire.ts`.
+pub const FILE_TRANSFER_OPCODE_BEGIN: u8 = 0x10;
+pub const FILE_TRANSFER_OPCODE_CHUNK: u8 = 0x11;
+pub const FILE_TRANSFER_OPCODE_END: u8 = 0x12;
+
+pub fn build_file_upload_request(
+    request_id: &str,
+    file_name: &str,
+    mime_type: &str,
+    size: u64,
+    modified_at: &str,
+) -> String {
+    wrap_session(json!({
+        "type": "file.upload.request",
+        "fileName": file_name,
+        "mimeType": mime_type,
+        "size": size,
+        "modifiedAt": modified_at,
+        "requestId": request_id,
+    }))
+}
+
+pub fn encode_file_transfer_begin(
+    request_id: &str,
+    file_name: &str,
+    mime_type: &str,
+    size: u64,
+    modified_at: &str,
+) -> Result<Vec<u8>, String> {
+    let req_bytes = request_id.as_bytes();
+    if req_bytes.is_empty() || req_bytes.len() > u8::MAX as usize {
+        return Err("File transfer requestId length out of bounds".into());
+    }
+    let metadata = serde_json::to_vec(&json!({
+        "mime": mime_type,
+        "size": size,
+        "encoding": "binary",
+        "modifiedAt": modified_at,
+        "fileName": file_name,
+    }))
+    .map_err(|e| e.to_string())?;
+    if metadata.len() > u16::MAX as usize {
+        return Err("File transfer metadata is too long".into());
+    }
+    let mut out = Vec::with_capacity(2 + req_bytes.len() + 2 + metadata.len());
+    out.push(FILE_TRANSFER_OPCODE_BEGIN);
+    out.push(req_bytes.len() as u8);
+    out.extend_from_slice(req_bytes);
+    out.extend_from_slice(&(metadata.len() as u16).to_be_bytes());
+    out.extend_from_slice(&metadata);
+    Ok(out)
+}
+
+pub fn encode_file_transfer_chunk(request_id: &str, chunk: &[u8]) -> Result<Vec<u8>, String> {
+    let req_bytes = request_id.as_bytes();
+    if req_bytes.is_empty() || req_bytes.len() > u8::MAX as usize {
+        return Err("File transfer requestId length out of bounds".into());
+    }
+    let mut out = Vec::with_capacity(2 + req_bytes.len() + chunk.len());
+    out.push(FILE_TRANSFER_OPCODE_CHUNK);
+    out.push(req_bytes.len() as u8);
+    out.extend_from_slice(req_bytes);
+    out.extend_from_slice(chunk);
+    Ok(out)
+}
+
+pub fn encode_file_transfer_end(request_id: &str) -> Result<Vec<u8>, String> {
+    let req_bytes = request_id.as_bytes();
+    if req_bytes.is_empty() || req_bytes.len() > u8::MAX as usize {
+        return Err("File transfer requestId length out of bounds".into());
+    }
+    let mut out = Vec::with_capacity(2 + req_bytes.len());
+    out.push(FILE_TRANSFER_OPCODE_END);
+    out.push(req_bytes.len() as u8);
+    out.extend_from_slice(req_bytes);
+    Ok(out)
+}
+
+pub fn build_clipboard_sync_publish(
+    origin_id: &str,
+    origin_label: Option<&str>,
+    content_hash: &str,
+    text: &str,
+    sent_at_ms: u64,
+) -> String {
+    let mut msg = json!({
+        "type": "clipboard.sync.publish",
+        "originId": origin_id,
+        "contentHash": content_hash,
+        "text": text,
+        "byteLength": text.len(),
+        "sentAtMs": sent_at_ms,
+    });
+    if let Some(label) = origin_label.filter(|s| !s.is_empty()) {
+        msg["originLabel"] = json!(label);
+    }
+    wrap_session(msg)
 }
 
 /// Tells the daemon what the user looks at and when they were last there, from which it works out
@@ -3374,6 +3907,8 @@ pub struct CreateAgentParams {
     pub model: Option<String>,
     pub mode_id: Option<String>,
     pub thinking_option_id: Option<String>,
+    #[serde(default)]
+    pub provider_options: serde_json::Map<String, Value>,
     pub subscription_account_id: Option<String>,
     /// Whether a new Codex chat uses Daybreak. Without it, `paseo-daybreak` decides.
     pub daybreak: Option<bool>,
@@ -3435,6 +3970,9 @@ pub fn build_create_agent_with_key(
     }
     if let Some(ref thinking) = params.thinking_option_id {
         config["thinkingOptionId"] = json!(thinking);
+    }
+    if !params.provider_options.is_empty() {
+        config["providerOptions"] = Value::Object(params.provider_options.clone());
     }
     if let Some(ref title) = params.title {
         config["title"] = json!(title);
@@ -3638,6 +4176,9 @@ pub fn build_workspace_create_with_key(
         if let Some(ref thinking) = ag.thinking_option_id {
             config["thinkingOptionId"] = json!(thinking);
         }
+        if !ag.provider_options.is_empty() {
+            config["providerOptions"] = Value::Object(ag.provider_options.clone());
+        }
         let mut agent_obj = json!({ "config": config });
         if let Some(metadata) = ag.metadata() {
             agent_obj["metadata"] = metadata;
@@ -3836,6 +4377,92 @@ pub fn build_set_thinking_for_provider(
     wrap_session(msg)
 }
 
+pub fn build_fetch_agent(request_id: &str, agent_id: &str) -> String {
+    wrap_session(json!({
+        "type": "fetch_agent_request",
+        "requestId": request_id,
+        "agentId": agent_id
+    }))
+}
+
+pub fn build_provider_controls_list(
+    request_id: &str,
+    key: &ProviderControlsKey,
+    provider_options: &serde_json::Map<String, Value>,
+    legacy: bool,
+) -> String {
+    let mut draft = json!({
+        "provider": key.provider,
+        "cwd": key.cwd,
+    });
+    if let Some(ref mode_id) = key.mode_id {
+        draft["modeId"] = json!(mode_id);
+    }
+    if let Some(ref model) = key.model {
+        draft["model"] = json!(model);
+    }
+    if let Some(ref thinking) = key.thinking_option_id {
+        draft["thinkingOptionId"] = json!(thinking);
+    }
+    if !provider_options.is_empty() {
+        let field = if legacy { "featureValues" } else { "providerOptions" };
+        draft[field] = Value::Object(provider_options.clone());
+    }
+    let msg_type = if legacy {
+        "list_provider_features_request"
+    } else {
+        "provider.controls.list.request"
+    };
+    wrap_session(json!({
+        "type": msg_type,
+        "requestId": request_id,
+        "draftConfig": draft
+    }))
+}
+
+pub fn build_set_agent_feature_for_provider(
+    request_id: &str,
+    agent_id: &str,
+    feature_id: &str,
+    value: &Value,
+    expected_provider: Option<&str>,
+) -> String {
+    let mut msg = json!({
+        "type": "set_agent_feature_request",
+        "requestId": request_id,
+        "agentId": agent_id,
+        "featureId": feature_id,
+        "value": value
+    });
+    if let Some(provider) = expected_provider.filter(|p| !p.is_empty()) {
+        msg["expectedProvider"] = json!(provider);
+    }
+    wrap_session(msg)
+}
+
+pub fn build_apply_agent_options_for_provider(
+    request_id: &str,
+    agent_id: &str,
+    key: &str,
+    value: &Value,
+    expected_provider: Option<&str>,
+) -> String {
+    let mut options = serde_json::Map::new();
+    options.insert(key.to_owned(), value.clone());
+    let mut msg = json!({
+        "type": "agent.config.apply.request",
+        "requestId": request_id,
+        "agentId": agent_id,
+        "config": {
+            "options": Value::Object(options)
+        }
+    });
+    if let Some(provider) = expected_provider.filter(|p| !p.is_empty()) {
+        msg["expectedProvider"] = json!(provider);
+    }
+    wrap_session(msg)
+}
+
 pub fn build_permission_response(
     agent_id: &str,
     request_id: &str,
@@ -4017,12 +4644,29 @@ pub fn build_terminal_colors(terminal_id: &str, colors: TerminalColors, claim: b
 }
 
 pub fn build_subscribe_terminal(request_id: &str, terminal_id: &str, rows: u16, cols: u16) -> String {
-    wrap_session(json!({
+    build_subscribe_terminal_with_resume(request_id, terminal_id, rows, cols, None)
+}
+
+pub fn build_subscribe_terminal_with_resume(
+    request_id: &str,
+    terminal_id: &str,
+    rows: u16,
+    cols: u16,
+    resume: Option<(&str, u64)>,
+) -> String {
+    let mut message = json!({
         "type": "subscribe_terminal_request",
         "requestId": request_id,
         "terminalId": terminal_id,
         "restore": { "mode": "full-snapshot", "size": { "rows": rows, "cols": cols } }
-    }))
+    });
+    if let Some((stream_epoch, offset)) = resume {
+        message["resume"] = json!({
+            "streamEpoch": stream_epoch,
+            "offset": offset,
+        });
+    }
+    wrap_session(message)
 }
 
 pub fn build_unsubscribe_terminal(terminal_id: &str) -> String {
@@ -4040,11 +4684,17 @@ pub fn build_terminal_resize(terminal_id: &str, rows: u16, cols: u16, claim: boo
     }))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalFrame {
     Output(Vec<u8>),
     Restore(Vec<u8>),
-    ReplayBegin { rows: u16, cols: u16 },
+    ReplayBegin {
+        rows: u16,
+        cols: u16,
+        stream_epoch: Option<String>,
+        stream_offset: Option<u64>,
+        preamble_bytes: u64,
+    },
     ReplayData(Vec<u8>),
     ReplayEnd,
 }
@@ -4057,12 +4707,35 @@ pub fn decode_terminal_frame(frame: &[u8]) -> Option<(u8, TerminalFrame)> {
         0x05 => TerminalFrame::Restore(payload.to_vec()),
         0x06 => {
             #[derive(Deserialize)]
-            struct Geometry { rows: u16, cols: u16 }
-            let Geometry { rows, cols } = serde_json::from_slice(payload).ok()?;
+            #[serde(rename_all = "camelCase")]
+            struct Geometry {
+                rows: u16,
+                cols: u16,
+                #[serde(default)]
+                stream_epoch: Option<String>,
+                #[serde(default)]
+                stream_offset: Option<u64>,
+                #[serde(default)]
+                preamble_bytes: u64,
+            }
+            let Geometry {
+                rows,
+                cols,
+                stream_epoch,
+                stream_offset,
+                preamble_bytes,
+            } = serde_json::from_slice(payload).ok()?;
             if rows == 0 || cols == 0 || usize::from(rows) * usize::from(cols) > 512 * 256 {
                 return None;
             }
-            TerminalFrame::ReplayBegin { rows, cols }
+            let stream_epoch = stream_epoch.filter(|s| !s.is_empty());
+            TerminalFrame::ReplayBegin {
+                rows,
+                cols,
+                stream_epoch,
+                stream_offset,
+                preamble_bytes,
+            }
         }
         0x07 => TerminalFrame::ReplayData(payload.to_vec()),
         0x08 if payload.is_empty() => TerminalFrame::ReplayEnd,
@@ -4495,6 +5168,7 @@ mod tests {
                 model: Some("claude-opus-4".into()),
                 mode_id: None,
                 thinking_option_id: Some("high".into()),
+                provider_options: serde_json::Map::new(),
                 subscription_account_id: Some("work".into()),
                 daybreak: Some(false),
                 initial_prompt: Some("Hi".into()),
@@ -4528,6 +5202,7 @@ mod tests {
                 model: None,
                 mode_id: None,
                 thinking_option_id: None,
+                provider_options: serde_json::Map::new(),
                 subscription_account_id: None,
                 daybreak: None,
                 initial_prompt: None,
@@ -4773,5 +5448,356 @@ mod tests {
         let subs: Value = serde_json::from_str(&build_set_event_subscriptions("sub-1", true)).unwrap();
         let events = subs["message"]["events"].as_array().unwrap();
         assert!(events.iter().any(|v| v.as_str() == Some("project.update")));
+        assert!(!events.iter().any(|v| v.as_str() == Some("clipboard.sync.update")));
+
+        let subs_cb: Value = serde_json::from_str(
+            &build_set_event_subscriptions_with_clipboard("sub-2", true, true),
+        )
+        .unwrap();
+        let cb_events = subs_cb["message"]["events"].as_array().unwrap();
+        assert!(cb_events.iter().any(|v| v.as_str() == Some("clipboard.sync.update")));
+    }
+
+    #[test]
+    fn encodes_file_transfer_frames_and_clipboard_publish_wire_format() {
+        let req: Value = serde_json::from_str(&build_file_upload_request(
+            "up-1",
+            "photo.png",
+            "image/png",
+            42,
+            "2026-12-30T00:00:00Z",
+        ))
+        .unwrap();
+        assert_eq!(req["message"]["type"], "file.upload.request");
+        assert_eq!(req["message"]["fileName"], "photo.png");
+        assert_eq!(req["message"]["size"], 42);
+
+        let begin = encode_file_transfer_begin(
+            "up-1",
+            "photo.png",
+            "image/png",
+            42,
+            "2026-12-30T00:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(begin[0], FILE_TRANSFER_OPCODE_BEGIN);
+        assert_eq!(begin[1], 4);
+        assert_eq!(&begin[2..6], b"up-1");
+        let meta_len = u16::from_be_bytes([begin[6], begin[7]]) as usize;
+        let meta: Value = serde_json::from_slice(&begin[8..8 + meta_len]).unwrap();
+        assert_eq!(meta["mime"], "image/png");
+        assert_eq!(meta["encoding"], "binary");
+        assert_eq!(meta["fileName"], "photo.png");
+
+        let chunk = encode_file_transfer_chunk("up-1", b"abc").unwrap();
+        assert_eq!(chunk, [FILE_TRANSFER_OPCODE_CHUNK, 4, b'u', b'p', b'-', b'1', b'a', b'b', b'c']);
+
+        let end = encode_file_transfer_end("up-1").unwrap();
+        assert_eq!(end, [FILE_TRANSFER_OPCODE_END, 4, b'u', b'p', b'-', b'1']);
+
+        let pub_msg: Value = serde_json::from_str(&build_clipboard_sync_publish(
+            "orig-1",
+            Some("studio"),
+            "deadbeef",
+            "hello",
+            1234,
+        ))
+        .unwrap();
+        assert_eq!(pub_msg["message"]["type"], "clipboard.sync.publish");
+        assert_eq!(pub_msg["message"]["originId"], "orig-1");
+        assert_eq!(pub_msg["message"]["originLabel"], "studio");
+        assert_eq!(pub_msg["message"]["byteLength"], 5);
+    }
+
+    #[test]
+    fn terminal_stream_resume_protocol_backwards_compatible() {
+        // Older daemon omits terminalStreamResume -> defaults to false.
+        let legacy: ServerFeatures = serde_json::from_value(json!({})).unwrap();
+        assert!(!legacy.terminal_stream_resume);
+        let modern: ServerFeatures =
+            serde_json::from_value(json!({ "terminalStreamResume": true })).unwrap();
+        assert!(modern.terminal_stream_resume);
+
+        // Request without resume omits the field; request with resume includes epoch and offset.
+        let plain: Value =
+            serde_json::from_str(&build_subscribe_terminal("r1", "t1", 24, 80)).unwrap();
+        assert!(plain["message"].get("resume").is_none());
+
+        let resumed: Value = serde_json::from_str(&build_subscribe_terminal_with_resume(
+            "r2",
+            "t1",
+            24,
+            80,
+            Some(("ep-1", 4096)),
+        ))
+        .unwrap();
+        assert_eq!(
+            resumed["message"]["resume"],
+            json!({ "streamEpoch": "ep-1", "offset": 4096 })
+        );
+
+        // ReplayBegin frame decodes both legacy (no stream metadata) and modern payloads.
+        let mut legacy_frame = vec![0x06, 3];
+        legacy_frame.extend_from_slice(br#"{"rows":24,"cols":80,"retainedHistoryLines":10}"#);
+        let (slot, frame) = decode_terminal_frame(&legacy_frame).unwrap();
+        assert_eq!(slot, 3);
+        assert_eq!(
+            frame,
+            TerminalFrame::ReplayBegin {
+                rows: 24,
+                cols: 80,
+                stream_epoch: None,
+                stream_offset: None,
+                preamble_bytes: 0,
+            }
+        );
+
+        let mut modern_frame = vec![0x06, 4];
+        modern_frame.extend_from_slice(
+            br#"{"rows":30,"cols":120,"retainedHistoryLines":50,"streamEpoch":"abc","streamOffset":999,"preambleBytes":8}"#,
+        );
+        let (slot, frame) = decode_terminal_frame(&modern_frame).unwrap();
+        assert_eq!(slot, 4);
+        assert_eq!(
+            frame,
+            TerminalFrame::ReplayBegin {
+                rows: 30,
+                cols: 120,
+                stream_epoch: Some("abc".into()),
+                stream_offset: Some(999),
+                preamble_bytes: 8,
+            }
+        );
+    }
+
+    #[test]
+    fn deserializes_agent_controls_options_and_legacy_features_fallback() {
+        let modern_json = json!({
+            "id": "a-modern",
+            "provider": "codex",
+            "cwd": "/repo",
+            "model": "gpt-6.2-sol",
+            "status": "idle",
+            "controls": [
+                {
+                    "type": "select",
+                    "key": "service_tier",
+                    "label": "Speed",
+                    "icon": "zap",
+                    "desktopTrigger": "icon",
+                    "defaultValue": "default",
+                    "choices": [
+                        { "value": "default", "label": "Standard" },
+                        { "value": "flex", "label": "Flex", "description": "Slower processing, reduced usage" },
+                        { "value": "fast", "label": "Fast" },
+                        { "value": "ultrafast", "label": "Ultrafast" }
+                    ]
+                },
+                {
+                    "type": "toggle",
+                    "key": "plan_mode",
+                    "label": "Plan",
+                    "icon": "list-todo",
+                    "defaultValue": false
+                },
+                {
+                    "type": "future_widget",
+                    "key": "ignored"
+                }
+            ],
+            "options": {
+                "service_tier": "ultrafast",
+                "plan_mode": true
+            }
+        });
+        let modern: AgentSnapshot = serde_json::from_value(modern_json).unwrap();
+        let controls = modern.effective_controls();
+        let options = modern.effective_options();
+        assert_eq!(controls.len(), 3);
+        assert_eq!(controls[0].key(), Some("service_tier"));
+        assert_eq!(controls[0].read_select(&options), Some("ultrafast"));
+        assert!(controls[0].is_active(&options));
+        assert_eq!(controls[1].key(), Some("plan_mode"));
+        assert!(controls[1].read_toggle(&options));
+        assert!(controls[1].is_active(&options));
+        assert!(matches!(controls[2], AgentOptionControl::Unknown));
+
+        // Legacy daemon sending only `features` without `controls` or `options`.
+        let legacy_json = json!({
+            "id": "a-legacy",
+            "provider": "codex",
+            "cwd": "/repo",
+            "model": "gpt-6.2-sol",
+            "status": "idle",
+            "features": [
+                {
+                    "type": "select",
+                    "id": "service_tier",
+                    "label": "Speed",
+                    "icon": "zap",
+                    "value": "fast",
+                    "options": [
+                        { "id": "default", "label": "Standard", "isDefault": true },
+                        { "id": "flex", "label": "Flex" },
+                        { "id": "fast", "label": "Fast" },
+                        { "id": "ultrafast", "label": "Ultrafast" }
+                    ]
+                },
+                {
+                    "type": "toggle",
+                    "id": "fast_mode",
+                    "label": "Fast",
+                    "icon": "zap",
+                    "value": true
+                }
+            ]
+        });
+        let mut legacy: AgentSnapshot = serde_json::from_value(legacy_json).unwrap();
+        assert!(legacy.controls.is_none());
+        assert!(legacy.options.is_none());
+        assert_eq!(legacy.effective_controls().len(), 2);
+        assert_eq!(
+            legacy.effective_controls()[0].read_select(&legacy.effective_options()),
+            Some("fast")
+        );
+        legacy.normalize_option_controls();
+        let controls = legacy.controls.as_ref().unwrap();
+        let options = legacy.options.as_ref().unwrap();
+        assert_eq!(controls[0].read_select(options), Some("fast"));
+        assert!(controls[1].read_toggle(options));
+    }
+
+    #[test]
+    fn reconcile_provider_options_resets_unavailable_tiers_and_keeps_account() {
+        let sol_controls = vec![AgentOptionControl::Select {
+            key: "service_tier".into(),
+            label: "Speed".into(),
+            description: None,
+            tooltip: None,
+            icon: Some("zap".into()),
+            desktop_trigger: Some(DesktopTrigger::Icon),
+            default_value: Some("default".into()),
+            choices: vec![
+                AgentOptionChoice { value: "default".into(), label: "Standard".into(), description: None },
+                AgentOptionChoice { value: "fast".into(), label: "Fast".into(), description: None },
+                AgentOptionChoice { value: "ultrafast".into(), label: "Ultrafast".into(), description: None },
+            ],
+        }];
+        let astra_controls = vec![AgentOptionControl::Select {
+            key: "service_tier".into(),
+            label: "Speed".into(),
+            description: None,
+            tooltip: None,
+            icon: Some("zap".into()),
+            desktop_trigger: Some(DesktopTrigger::Icon),
+            default_value: Some("default".into()),
+            choices: vec![
+                AgentOptionChoice { value: "default".into(), label: "Standard".into(), description: None },
+                AgentOptionChoice { value: "fast".into(), label: "Fast".into(), description: None },
+            ],
+        }];
+
+        let mut opts = serde_json::Map::new();
+        opts.insert("service_tier".into(), json!("ultrafast"));
+        opts.insert("account".into(), json!("acct-1"));
+        reconcile_provider_options(&sol_controls, &astra_controls, &mut opts);
+        assert!(opts.get("service_tier").is_none(), "ultrafast must reset on model without it");
+        assert_eq!(opts.get("account"), Some(&json!("acct-1")));
+
+        // Switching to a model with no speed control clears service_tier too.
+        opts.insert("service_tier".into(), json!("fast"));
+        reconcile_provider_options(&astra_controls, &[], &mut opts);
+        assert!(opts.get("service_tier").is_none());
+        assert_eq!(opts.get("account"), Some(&json!("acct-1")));
+    }
+
+    #[test]
+    fn build_option_rpcs_and_create_agent_provider_options() {
+        let mut provider_options = serde_json::Map::new();
+        provider_options.insert("service_tier".into(), json!("ultrafast"));
+        let create_raw = build_create_agent(
+            "c1",
+            &CreateAgentParams {
+                provider: "codex".into(),
+                cwd: "/repo".into(),
+                workspace_id: Some("ws-1".into()),
+                model: Some("gpt-6.2-sol".into()),
+                mode_id: None,
+                thinking_option_id: None,
+                provider_options: provider_options.clone(),
+                subscription_account_id: None,
+                daybreak: None,
+                initial_prompt: Some("Hello".into()),
+                client_message_id: None,
+                images: Vec::new(),
+                agent_id: None,
+                title: None,
+                sandbox: None,
+            },
+        );
+        let create: Value = serde_json::from_str(&create_raw).unwrap();
+        assert_eq!(
+            create["message"]["config"]["providerOptions"],
+            json!({ "service_tier": "ultrafast" })
+        );
+
+        let key = ProviderControlsKey {
+            provider: "codex".into(),
+            cwd: "/repo".into(),
+            model: Some("gpt-6.2-sol".into()),
+            mode_id: None,
+            thinking_option_id: Some("high".into()),
+        };
+        let list_modern: Value = serde_json::from_str(&build_provider_controls_list(
+            "ctrls-1",
+            &key,
+            &provider_options,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(list_modern["message"]["type"], "provider.controls.list.request");
+        assert_eq!(list_modern["message"]["draftConfig"]["provider"], "codex");
+        assert_eq!(list_modern["message"]["draftConfig"]["model"], "gpt-6.2-sol");
+        assert_eq!(
+            list_modern["message"]["draftConfig"]["providerOptions"],
+            json!({ "service_tier": "ultrafast" })
+        );
+
+        let list_legacy: Value = serde_json::from_str(&build_provider_controls_list(
+            "ctrls-2",
+            &key,
+            &provider_options,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(list_legacy["message"]["type"], "list_provider_features_request");
+        assert_eq!(
+            list_legacy["message"]["draftConfig"]["featureValues"],
+            json!({ "service_tier": "ultrafast" })
+        );
+
+        let apply: Value = serde_json::from_str(&build_apply_agent_options_for_provider(
+            "opt-1",
+            "a1",
+            "service_tier",
+            &json!("fast"),
+            Some("codex"),
+        ))
+        .unwrap();
+        assert_eq!(apply["message"]["type"], "agent.config.apply.request");
+        assert_eq!(apply["message"]["config"]["options"]["service_tier"], "fast");
+        assert_eq!(apply["message"]["expectedProvider"], "codex");
+
+        let feat: Value = serde_json::from_str(&build_set_agent_feature_for_provider(
+            "opt-2",
+            "a1",
+            "service_tier",
+            &json!("fast"),
+            Some("codex"),
+        ))
+        .unwrap();
+        assert_eq!(feat["message"]["type"], "set_agent_feature_request");
+        assert_eq!(feat["message"]["featureId"], "service_tier");
+        assert_eq!(feat["message"]["value"], "fast");
     }
 }

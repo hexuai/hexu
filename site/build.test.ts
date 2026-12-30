@@ -2,7 +2,18 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { anchors, benchmarks, copyBadges, docUrl, downloads, themeNote, validateTour, type Release } from "./build.ts";
+import {
+  anchors,
+  benchmarks,
+  copyBadges,
+  docUrl,
+  downloads,
+  selectLatestReleases,
+  themeNote,
+  validateTour,
+  type Release,
+} from "./build.ts";
+import { demos } from "./scenes.ts";
 import { tour } from "./tour.ts";
 
 test("every tour stop has a valid duration and every screenshot and guide heading exists", () => {
@@ -16,6 +27,23 @@ test("every tour stop has a valid duration and every screenshot and guide headin
   }
 });
 
+test("the showcase and tour share lightweight video and poster pairs", async () => {
+  const html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
+  const cards = [...html.matchAll(/\{\{demo (\w+)\}\}/g)].map(match => match[1]);
+  const clips = tour.flatMap(chapter => chapter.steps.flatMap(step => "demo" in step ? [step.demo] : []));
+  const names = Object.keys(demos).sort();
+  expect(cards.sort()).toEqual(names);
+  expect(clips.sort()).toEqual(names);
+  for (const name of names) {
+    const path = join(import.meta.dir, "demos", name);
+    const video = Bun.file(path + ".webm");
+    expect(video.size, name).toBeLessThanOrEqual(500 * 1024);
+    expect(await video.slice(0, 4).bytes(), name).toEqual(Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3));
+    const poster = await new Bun.Image(await Bun.file(path + ".webp").arrayBuffer()).metadata();
+    expect(poster.width / poster.height, name).toBeCloseTo(1152 / 752, 2);
+  }
+});
+
 test("bad tour references and empty stops fail before publishing", () => {
   const chapter = tour[0];
   expect(() => validateTour([{ ...chapter, guide: "tpui.md#missing-tour-section" }])).toThrow("no heading");
@@ -25,14 +53,22 @@ test("bad tour references and empty stops fail before publishing", () => {
   expect(() => validateTour([{ ...chapter, steps: [{ ...step, seconds: 0 }] }])).toThrow("Invalid timing");
 });
 
-const release = (...names: string[]): Release => ({
-  tag_name: "v1.0.0",
+const releaseWithTag = (
+  tag_name: string,
+  names: string[],
+  opts: { draft?: boolean; prerelease?: boolean } = {},
+): Release => ({
+  tag_name,
+  draft: opts.draft,
+  prerelease: opts.prerelease,
   assets: names.map((name) => ({
     name,
     size: 5_000_000,
-    browser_download_url: `https://github.com/maci0/turbopaseo/releases/download/v1.0.0/${name}`,
+    browser_download_url: `https://github.com/maci0/turbopaseo/releases/download/${tag_name}/${name}`,
   })),
 });
+
+const release = (...names: string[]): Release => releaseWithTag("v1.0.0", names);
 
 test("only files of the release get a link", () => {
   const html = downloads(release("tp-linux-x64"));
@@ -47,6 +83,39 @@ test("a release with TPUI files offers them without the note", () => {
   expect(html).toContain("TurboPaseo.app disk image");
   expect(html).toContain("v1.0.0/tpui-windows-x64.exe");
   expect(html).not.toContain("has no separate TPUI files");
+});
+
+test("selects decoupled tpui-v* and v*-tp-* releases independently and links each asset to its release", () => {
+  const list: Release[] = [
+    releaseWithTag("tpui-v1.0.2", ["tpui-linux-x64.AppImage"], { draft: true }),
+    releaseWithTag("tpui-v1.0.2-rc1", ["tpui-linux-x64.AppImage"], { prerelease: true }),
+    releaseWithTag("tpui-v1.0.1", ["tpui-linux-x64", "tpui-linux-x64.AppImage", "tpui-windows-x64.exe", "tpui-macos.dmg"]),
+    releaseWithTag("tpui-v1.0.0", ["tpui-linux-x64", "tpui-macos.dmg"]),
+    releaseWithTag("v0.23.0-tp-12", [
+      "tp-linux-x64",
+      "tp-darwin-arm64",
+      "tp-windows-x64.exe",
+      "tpui-linux-x64",
+      "tpui-macos.dmg",
+    ]),
+  ];
+  const { daemon, ui } = selectLatestReleases(list);
+  expect(daemon.tag_name).toBe("v0.23.0-tp-12");
+  expect(ui.tag_name).toBe("tpui-v1.0.1");
+
+  const html = downloads(daemon, ui);
+  expect(html).toContain("releases/download/tpui-v1.0.1/tpui-linux-x64.AppImage");
+  expect(html).toContain("releases/download/tpui-v1.0.1/tpui-windows-x64.exe");
+  expect(html).toContain("releases/download/tpui-v1.0.1/tpui-macos.dmg");
+  expect(html).toContain("releases/download/v0.23.0-tp-12/tp-linux-x64");
+  expect(html).toContain("releases/download/v0.23.0-tp-12/tp-darwin-arm64");
+  expect(html).toContain("releases/download/v0.23.0-tp-12/tp-windows-x64.exe");
+  expect(html).not.toContain("has no separate TPUI files");
+
+  // Falls back cleanly to the latest daemon release when no tpui-v* release exists yet.
+  const legacy = selectLatestReleases([list[4]]);
+  expect(legacy.daemon.tag_name).toBe("v0.23.0-tp-12");
+  expect(legacy.ui.tag_name).toBe("v0.23.0-tp-12");
 });
 
 test("an address outside the repository is refused", () => {

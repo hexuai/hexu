@@ -1563,7 +1563,7 @@ pub fn show_inline_image(
         let caption = egui::RichText::new(alt)
             .font(ui_font(Weight::Regular, 12.0))
             .color(p.foreground_muted);
-        ui.add(egui::Label::new(caption).selectable(true));
+        ui.add(egui::Label::new(caption).selectable(false));
     }
 }
 

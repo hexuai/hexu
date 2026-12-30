@@ -22,6 +22,12 @@ import { observeDaemon, restart } from "./daemon.ts";
 import { daemonConfig, listenOwnership, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
 import { replaceFile, replaceLink } from "./files.ts";
+import {
+  detectSortieBinary,
+  hasBundledPlugins,
+  isUnmigratedExistingPaseoHome,
+  syncBundledPlugins,
+} from "./plugins.ts";
 import { CONFIG, read } from "./settings.ts";
 
 export type Severity = "blocker" | "warning" | "info";
@@ -3520,7 +3526,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
         category: "home",
         severity: "info",
         summary: "Deprecated daemon.serviceProxy key present in config.json",
-        detail: "daemon.serviceProxy is ignored by Paseo 0.23.0-tp and will be removed in a future release.",
+        detail: "Paseo ignores daemon.serviceProxy.",
         path: configPath,
         source: "paseo-home",
         fixable: false,
@@ -3683,6 +3689,57 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
       action_id: null,
       manual_command: null,
     });
+  }
+
+  // Bundled plugins left unseeded on an unmigrated existing Paseo home
+  if (activeRelease) {
+    const releaseDir = join(opt, activeRelease);
+    if (hasBundledPlugins(releaseDir) && isUnmigratedExistingPaseoHome(ctx.paseoHome)) {
+      const tag = readTagFile(join(releaseDir, ".tp-tag")) ?? activeRelease;
+      const pluginsDir = join(ctx.paseoHome, "plugins");
+      const writable = isUserWritablePath(ctx.paseoHome, ctx);
+      const actionId = "plugins.sync_bundled";
+      addFinding({
+        id: "plugins.bundled_unseeded",
+        category: "plugins",
+        severity: "info",
+        summary: `TurboPaseo bundled plugins have not been seeded into ${pluginsDir} yet`,
+        detail: "tp install leaves existing Paseo homes untouched until migration. Syncing copies bundled plugins into <home>/plugins and registers new ones in config.json without overwriting user-installed plugins.",
+        path: pluginsDir,
+        source: "plugins",
+        fixable: writable,
+        action_id: writable ? actionId : null,
+        manual_command: writable ? null : "tp plugins sync",
+      });
+      if (writable) {
+        actions.push({
+          id: actionId,
+          finding_id: "plugins.bundled_unseeded",
+          kind: "sync_bundled_plugins",
+          summary: `Seed TurboPaseo bundled plugins into ${pluginsDir}`,
+          path: pluginsDir,
+          backup_path: null,
+          interrupts_daemon: false,
+          reversible: true,
+          apply: () => {
+            const sync = syncBundledPlugins({
+              releaseDir,
+              paseoHome: ctx.paseoHome,
+              tag,
+              hasSortieBinary: () => detectSortieBinary(ctx.env, ctx.homeDir, ctx.platform),
+            });
+            const parts: string[] = [];
+            if (sync.seeded.length > 0) parts.push(`seeded ${sync.seeded.join(", ")}`);
+            if (sync.updated.length > 0) parts.push(`updated ${sync.updated.join(", ")}`);
+            if (sync.skippedUser.length > 0) parts.push(`preserved user-installed ${sync.skippedUser.join(", ")}`);
+            return {
+              backupPath: null,
+              detail: parts.length > 0 ? parts.join("; ") : "bundled plugins up to date",
+            };
+          },
+        });
+      }
+    }
   }
 
   // External plugins needing clang on native daemon

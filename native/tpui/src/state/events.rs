@@ -2,8 +2,8 @@
 mod tests;
 
 use super::agents::{
-    note_quota_stop, note_status, timeline_ended_with_quota_stop, timeline_item_clears_quota_stop,
-    timeline_item_quota_stop_at,
+    CachedProviderControls, note_quota_stop, note_status, timeline_ended_with_quota_stop,
+    timeline_item_clears_quota_stop, timeline_item_quota_stop_at,
 };
 use super::index::waiting_background_work;
 use super::plugins::SUBSCRIPTIONS_INTERVAL;
@@ -18,7 +18,7 @@ use crate::client::{ArchiveTarget, DaemonEvent, TerminalSlot, UiCommand, shown_a
 use crate::compaction;
 use crate::diff_cache::with_explorer_state;
 use crate::display::plural;
-use crate::protocol::{ParsedDiffFile, TimelineItem};
+use crate::protocol::{ParsedDiffFile, TimelineItem, reconcile_provider_options};
 use crate::tabs_layout::PaneContent;
 use crate::ui::explorer;
 use serde_json::json;
@@ -145,7 +145,8 @@ impl AppState {
                 | DaemonEvent::Rtt(_)
                 | DaemonEvent::HistoryRead { .. }
                 | DaemonEvent::ArchivedAgentsListed { .. }
-                | DaemonEvent::TerminalFrame { .. } => None,
+                | DaemonEvent::TerminalFrame { .. }
+                | DaemonEvent::TerminalResumed { .. } => None,
                 DaemonEvent::TimelineLoaded { agent_id, .. } | DaemonEvent::TimelineFailed { agent_id, .. } => {
                     self.note_history(agent_id);
                     None
@@ -235,6 +236,10 @@ impl AppState {
                     let connected_server_id = (!info.server_id.is_empty()).then(|| info.server_id.clone());
                     self.connection = ConnectionState::Connected(info);
                     self.sync_port_forward_connection();
+                    if self.config.clipboard_sync.enabled && !self.clipboard_sync.paused {
+                        self.sync_clipboard_subscription();
+                    }
+                    self.changes.pane(crate::pane::Pane::Sidebar);
                     // The daemon ended them with the connection before.
                     self.aot_subs.clear();
                     self.aot_subs_lost.clear();
@@ -253,11 +258,14 @@ impl AppState {
                     }
                     self.provider_subagent_listed.clear();
                     self.provider_subagent_rate_limit_checked.clear();
+                    self.provider_controls_in_flight.clear();
+                    self.fetched_agent_controls.clear();
                     self.subscribe_timelines();
                     let mut fetched = Vec::new();
                     if let Some(id) = self.selected_agent_id.clone() {
                         self.fetch_timeline(&id);
                         self.ensure_provider_subagents_listed(&id);
+                        self.ensure_agent_controls_loaded(&id);
                         fetched.push(id);
                     }
                     for id in self.split_visible_agents() {
@@ -322,9 +330,11 @@ impl AppState {
                     self.alias_not_saved("the connection dropped. Check the list once it is back.");
                     self.terminal_dock.observing = None;
                     self.terminal_dock.ready = false;
+                    self.terminal_dock.reconnecting = self.terminal_dock.shown.is_some();
                     for dock in self.split_terminal_docks.values_mut() {
                         dock.observing = None;
                         dock.ready = false;
+                        dock.reconnecting = dock.shown.is_some();
                     }
                     self.pending_terminal_pane = None;
                     if std::mem::take(&mut self.terminal_tabs.creating) {
@@ -335,6 +345,8 @@ impl AppState {
                     self.quick_terminal.disconnect();
                     self.yolo_approved.clear();
                     self.in_flight_switches.clear();
+                    self.provider_controls_in_flight.clear();
+                    self.fetched_agent_controls.clear();
 
                     self.cleanup.provider_failed += self.cleanup.provider_pending.len();
                     self.cleanup.provider_pending.clear();
@@ -587,10 +599,10 @@ impl AppState {
                     }
                 }
                 DaemonEvent::AgentSkillsReconciled { installed: 0 } => {
-                    self.show_toast("No Paseo skills are selected on this daemon");
+                    self.show_toast("No built-in skills are selected on this daemon");
                 }
                 DaemonEvent::AgentSkillsReconciled { installed } => {
-                    self.show_toast(format!("Installed {}", plural(installed, "Paseo skill")));
+                    self.show_toast(format!("Installed {}", plural(installed, "built-in skill")));
                     if !self.skills.busy() {
                         self.skills.refresh(ctx, false);
                     }
@@ -718,10 +730,54 @@ impl AppState {
                         self.new_workspace.provider = first_enabled.provider.clone();
                         self.new_workspace.model = None;
                         self.new_workspace.thinking_option_id = None;
+                        self.new_workspace.provider_options.clear();
                         self.new_workspace.subscription_account_id = None;
                     }
                     self.providers = list;
+                    self.provider_controls_cache.clear();
+                    self.provider_controls_order.clear();
+                    self.provider_controls_in_flight.clear();
                     self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::ProviderControlsLoaded {
+                    key,
+                    controls,
+                    options,
+                    error,
+                } => {
+                    self.provider_controls_in_flight.remove(&key);
+                    let previous = self
+                        .provider_controls_cache
+                        .get(&key)
+                        .map(|c| c.controls.clone())
+                        .unwrap_or_default();
+                    let entry = CachedProviderControls {
+                        controls: controls.clone(),
+                        default_options: options,
+                        error: error.clone(),
+                    };
+                    self.insert_provider_controls_cache(key.clone(), entry);
+                    if error.is_none() {
+                        if self.new_workspace_controls_key() == key {
+                            reconcile_provider_options(
+                                &previous,
+                                &controls,
+                                &mut self.new_workspace.provider_options,
+                            );
+                        }
+                        let matching_switches: Vec<String> = self
+                            .staged_switches
+                            .keys()
+                            .filter(|aid| self.staged_switch_controls_key(aid).as_ref() == Some(&key))
+                            .cloned()
+                            .collect();
+                        for aid in matching_switches {
+                            if let Some(sw) = self.staged_switches.get_mut(&aid) {
+                                reconcile_provider_options(&previous, &controls, &mut sw.provider_options);
+                            }
+                        }
+                    }
+                    self.changes.pane(crate::pane::Pane::Composer);
                 }
                 DaemonEvent::WorkspacesSnapshot {
                     workspaces,
@@ -822,19 +878,27 @@ impl AppState {
                     budget_snapshot = budgets_enabled;
                     self.spydr.on_listed();
                     self.bug_reports.on_listed();
-                    self.agents.clear();
+                    let previous_agents = std::mem::take(&mut self.agents);
                     // What the contexts did while disconnected is unknown.
                     self.compacting = compaction::Compacting::default();
                     if let ConnectionState::Connected(info) = &self.connection {
                         self.compacting.read(&info.server_id, ctx);
                     }
-                    for (snap, proj) in list {
+                    for (mut snap, proj) in list {
                         if snap.archived_at.is_some() {
                             continue;
+                        }
+                        if let Some(prev) = previous_agents.get(&snap.id) {
+                            snap.preserve_option_controls_from(&prev.snapshot);
+                        } else {
+                            snap.normalize_option_controls();
                         }
                         self.compacting.observe(&snap);
                         let entry = self.agent_entry(snap, proj);
                         self.agents.insert(entry.snapshot.id.clone(), entry);
+                    }
+                    if let Some(selected_id) = self.selected_agent_id.clone() {
+                        self.ensure_agent_controls_loaded(&selected_id);
                     }
                     if self.yolo_mode {
                         let live: HashSet<(String, String)> = self
@@ -930,6 +994,7 @@ impl AppState {
                         let was_waiting = waiting_background_work(&entry.snapshot);
                         let before = entry.snapshot.agent_status();
                         let prev_provider = delta.provider.is_some().then(|| entry.snapshot.provider.clone());
+                        let prev_model = delta.model.is_some().then(|| entry.snapshot.model.clone());
                         if let Some(proj) = delta.project.take() {
                             entry.project = Some(proj);
                         }
@@ -944,6 +1009,12 @@ impl AppState {
                         let now_running = entry.snapshot.is_running();
                         let now_waiting = waiting_background_work(&entry.snapshot);
                         let provider_changed = prev_provider.is_some_and(|p| p != entry.snapshot.provider);
+                        let model_changed = prev_model.is_some_and(|m| m != entry.snapshot.model);
+                        if provider_changed || model_changed {
+                            entry.snapshot.controls = None;
+                            entry.snapshot.options = None;
+                            entry.snapshot.features = None;
+                        }
                         if provider_changed || (!was_running && now_running) {
                             entry.snapshot.rate_limit_notice_at = None;
                         }
@@ -958,6 +1029,13 @@ impl AppState {
                                 was_waiting != now_waiting,
                                 was_running != now_running,
                             ));
+                        }
+                        if provider_changed || model_changed {
+                            let id = entry.snapshot.id.clone();
+                            self.fetched_agent_controls.remove(&id);
+                            if self.selected_agent_id.as_deref() == Some(id.as_str()) {
+                                self.ensure_agent_controls_loaded(&id);
+                            }
                         }
                     } else {
                         let proj = delta.project.take();
@@ -1009,8 +1087,11 @@ impl AppState {
                             let existing_proj =
                                 proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
                             let mut schedule_signal = None;
+                            let mut runtime_changed = false;
                             if let Some(before) = self.agents.get(&snap.id) {
                                 let previous = &before.snapshot;
+                                runtime_changed = snap.provider != previous.provider || snap.model != previous.model;
+                                snap.preserve_option_controls_from(previous);
                                 let was_running = previous.is_running();
                                 let was_waiting = waiting_background_work(previous);
                                 let now_running = snap.is_running();
@@ -1028,7 +1109,11 @@ impl AppState {
                                         was_running != now_running,
                                     ));
                                 }
+                            } else {
+                                snap.normalize_option_controls();
                             }
+                            let needs_controls = snap.controls.is_none();
+                            let snap_id = snap.id.clone();
                             let mut entry = self.agent_entry(snap, existing_proj);
                             let id = entry.snapshot.id.clone();
                             // Do not re-show permission cards whose response is currently in flight.
@@ -1040,6 +1125,12 @@ impl AppState {
                                 });
                             }
                             self.agents.insert(id.clone(), entry);
+                            if runtime_changed {
+                                self.fetched_agent_controls.remove(&snap_id);
+                            }
+                            if needs_controls && self.selected_agent_id.as_deref() == Some(snap_id.as_str()) {
+                                self.ensure_agent_controls_loaded(&snap_id);
+                            }
                             if let Some((aid, waiting_changed, running_changed)) = schedule_signal {
                                 self.maybe_refresh_schedules_for_agent(
                                     &aid,
@@ -1293,11 +1384,17 @@ impl AppState {
                             }
                             _ => false,
                         };
-                        if (matches!(live.item, TimelineItem::ToolCall { .. })
-                            && self.selected_agent_id.as_deref() == Some(agent_id.as_str()))
-                            || (affects_explorer_tasks
-                                && (self.selected_agent_id.as_deref() == Some(agent_id.as_str())
-                                    || in_selected_ws))
+                        let is_selected = self.selected_agent_id.as_deref() == Some(agent_id.as_str());
+                        if is_selected
+                            && matches!(
+                                live.item,
+                                TimelineItem::ToolCall { .. } | TimelineItem::UserMessage { .. }
+                            )
+                        {
+                            self.changes.pane(crate::pane::Pane::Composer);
+                        }
+                        if (matches!(live.item, TimelineItem::ToolCall { .. }) && is_selected)
+                            || (affects_explorer_tasks && (is_selected || in_selected_ws))
                         {
                             self.changes.pane(crate::pane::Pane::Explorer);
                         }
@@ -1610,6 +1707,129 @@ impl AppState {
                     };
                     self.remote_images.insert(path, state);
                 }
+                DaemonEvent::FileUploadProgress {
+                    upload_id,
+                    file_name,
+                    bytes_sent,
+                    total_bytes,
+                } => {
+                    if !self.active_uploads.contains_key(&upload_id) {
+                        continue;
+                    }
+                    if total_bytes > 0 {
+                        let pct = ((bytes_sent as f64 / total_bytes as f64) * 100.0)
+                            .round()
+                            .clamp(0.0, 100.0) as u32;
+                        self.show_toast(format!("Uploading {file_name} ({pct}%)"));
+                    } else {
+                        self.show_toast(format!("Uploading {file_name}..."));
+                    }
+                }
+                DaemonEvent::FileUploadFinished {
+                    upload_id,
+                    target,
+                    result,
+                } => {
+                    let fallback_name = self.active_uploads.remove(&upload_id);
+                    match result {
+                        Ok(file) => match target {
+                            crate::client::UploadTarget::Terminal { terminal_id } => {
+                                let escaped = crate::clipboard::shell_escape_path(&file.path);
+                                self.paste_text_into_terminal(&terminal_id, &escaped);
+                                self.show_toast(format!("Uploaded {} to terminal", file.file_name));
+                            }
+                            crate::client::UploadTarget::Composer { in_new_workspace } => {
+                                let remote_path = std::path::PathBuf::from(&file.path);
+                                if self.insert_composer_path(&remote_path, in_new_workspace) {
+                                    if !in_new_workspace {
+                                        self.active_view = ActiveView::Conversation;
+                                    }
+                                    self.focus_composer = true;
+                                    self.cursor_to_end = true;
+                                }
+                                self.show_toast(format!("Uploaded {}", file.file_name));
+                            }
+                        },
+                        Err(err) => {
+                            let label = fallback_name.as_deref().unwrap_or("file");
+                            self.show_toast(format!("Failed to upload {label}: {err}"));
+                        }
+                    }
+                }
+                DaemonEvent::DroppedLocalImagesRead {
+                    images,
+                    non_image_paths,
+                    in_new_workspace,
+                    in_report,
+                } => {
+                    let mut attached_imgs = 0usize;
+                    for (raw, is_png) in images {
+                        if self.attach_image_bytes(raw, is_png) {
+                            attached_imgs += 1;
+                        }
+                    }
+                    let mut attached_paths = 0usize;
+                    if !in_report && !self.is_remote_host() {
+                        for path in &non_image_paths {
+                            if self.insert_composer_path(path, in_new_workspace) {
+                                attached_paths += 1;
+                            }
+                        }
+                    }
+                    if attached_imgs > 0 || attached_paths > 0 {
+                        if !in_new_workspace && !in_report {
+                            self.active_view = ActiveView::Conversation;
+                        }
+                        if !in_report {
+                            self.focus_composer = true;
+                            self.cursor_to_end |= attached_paths > 0;
+                        }
+                        let img_label = plural(attached_imgs, "image");
+                        let file_label = plural(attached_paths, "file");
+                        self.show_toast(match (attached_imgs, attached_paths) {
+                            (_, 0) => format!("Attached {img_label}"),
+                            (0, _) => format!("Attached {file_label}"),
+                            _ => format!("Attached {img_label} and {file_label}"),
+                        });
+                    }
+                }
+                DaemonEvent::ClipboardSyncReceived {
+                    origin_id,
+                    origin_label,
+                    content_hash,
+                    text,
+                    byte_length,
+                    sent_at_ms,
+                } => {
+                    let decision = self.clipboard_sync.evaluate_inbound(
+                        crate::clipboard_sync::InboundClipboardUpdate {
+                            origin_id,
+                            origin_label,
+                            content_hash,
+                            text,
+                            byte_length,
+                            sent_at_ms,
+                        },
+                        &self.config.clipboard_sync,
+                    );
+                    match decision {
+                        crate::clipboard_sync::InboundDecision::Apply {
+                            text,
+                            origin_label,
+                            ..
+                        } => {
+                            ctx.copy_text(text.clone());
+                            self.clipboard_sync_worker.write_remote_text(text);
+                            self.changes.pane(crate::pane::Pane::Sidebar);
+                            self.show_toast(format!("Clipboard synced from {origin_label}"));
+                        }
+                        crate::clipboard_sync::InboundDecision::SkipOversized { .. }
+                        | crate::clipboard_sync::InboundDecision::SkipSensitive { .. } => {
+                            self.changes.pane(crate::pane::Pane::Sidebar);
+                        }
+                        _ => {}
+                    }
+                }
                 DaemonEvent::CheckoutStatus(status) => {
                     let cwd = status.cwd.clone();
                     self.checkout_status_requested.remove(&cwd);
@@ -1862,6 +2082,11 @@ impl AppState {
                     }
                 }
                 DaemonEvent::TerminalFrame { generation, frame } => self.apply_terminal_frame(generation, frame),
+                DaemonEvent::TerminalResumed {
+                    generation,
+                    stream_epoch,
+                    stream_offset,
+                } => self.apply_terminal_resumed(generation, stream_epoch, stream_offset),
                 DaemonEvent::TerminalEnded { generation, error } => {
                     let slot = self.slot_for_terminal_generation(generation);
                     if let Some(slot) = slot {
@@ -1874,6 +2099,9 @@ impl AppState {
                             dock.grid = None;
                         }
                         dock.ready = false;
+                        dock.reconnecting = false;
+                        dock.stream_cursor = None;
+                        dock.pending_input.clear();
                         let id = dock.observing.clone();
                         match error {
                             Some(error) if !quick || error != "Terminal not found" => {
@@ -2054,7 +2282,7 @@ impl AppState {
                     } else if method == "yolo.disable" {
                         self.show_toast(format!("The paseo-yolo plugin is still on: {reason}"));
                     } else if plugin_id == crate::accounts::PLUGIN && method == "subscriptions.agents.account" {
-                        self.account_changes.switching_agents.clear();
+                        self.finish_account_switch(true);
                         self.show_toast(format!("Account switch failed: {reason}"));
                         if matches!(self.connection, ConnectionState::Connected(_)) {
                             self.send_cmd(UiCommand::PluginRpc {
@@ -2326,6 +2554,9 @@ impl AppState {
             }
         } else if workspaces_listed && std::mem::take(&mut self.open_first_later) {
             self.open_first();
+        }
+        if listed || workspaces_listed || agents_dirty || workspaces_dirty {
+            self.resolve_pending_deep_link(listed, workspaces_listed);
         }
         if warm {
             self.queue_timelines();

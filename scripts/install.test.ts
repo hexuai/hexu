@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -23,10 +23,15 @@ const files = new Map<string, Buffer>();
 let tags: string[] = [];
 let latest = "";
 let broken = "";
+let apiReleases: Array<{ tag_name: string; draft?: boolean; prerelease?: boolean; assets: Array<{ name: string }> }> | null = null;
 
 const server = createServer((request, response) => {
   const path = request.url!;
   if (broken !== "" && path.includes(broken)) return response.writeHead(500).end();
+  if (path.startsWith(`/repos${REPO}/releases`)) {
+    if (apiReleases === null) return response.writeHead(404).end();
+    return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(apiReleases));
+  }
   if (path === `${REPO}/releases/latest`) {
     return response.writeHead(302, { location: `http://${request.headers.host}${REPO}/releases/tag/${latest}` }).end();
   }
@@ -55,24 +60,38 @@ function image(version: string, status = 0, bundleName = "TurboPaseo.app"): Buff
   return readFileSync(file);
 }
 
-function release(tag: string, assets: Record<string, Buffer | string>): void {
-  tags.unshift(tag);
-  latest = tag;
+function release(
+  tag: string,
+  assets: Record<string, Buffer | string>,
+  opts: { makeLatest?: boolean; draft?: boolean; prerelease?: boolean } = {},
+): void {
+  const isLatest = opts.makeLatest ?? true;
+  if (!opts.draft && !opts.prerelease) tags.unshift(tag);
+  if (isLatest) latest = tag;
   for (const [name, content] of Object.entries(assets)) {
     const bytes = Buffer.from(content);
     const sum = createHash("sha256").update(bytes).digest("hex");
     files.set(`${REPO}/releases/download/${tag}/${name}`, bytes);
     files.set(`${REPO}/releases/download/${tag}/${name}.sha256`, Buffer.from(`${sum}  ${name}\n`));
   }
+  if (apiReleases !== null) {
+    apiReleases.unshift({
+      tag_name: tag,
+      draft: opts.draft ?? false,
+      prerelease: opts.prerelease ?? false,
+      assets: Object.keys(assets).flatMap((name) => [{ name }, { name: `${name}.sha256` }]),
+    });
+  }
 }
 
 /** A tp that writes down its arguments. */
 const tp = (tag: string) => `#!/bin/sh\necho "${tag} $1 \${2##*/}" >> "$TP_PREFIX/calls"\n`;
 
-function reset(): void {
+function reset(enableApi = false): void {
   files.clear();
   tags = [];
   broken = "";
+  apiReleases = enableApi ? [] : null;
 }
 
 type InstallFixture = {
@@ -268,4 +287,256 @@ test("says that nothing is there for macOS", async () => {
   const done = await install();
   assert.equal(done.status, 1);
   assert.match(done.output, new RegExp(`No release has ${TP} yet`));
+});
+
+test("resolves decoupled tpui-v* release alongside /releases/latest daemon release on macOS", async () => {
+  reset(true);
+  release("v0.23.0-tp-12", { [TP]: tp("v0.23.0-tp-12"), [PASEO]: "daemon", [DMG]: image("0.23.0-tp-12") });
+  release("tpui-v1.0.0", { [DMG]: image("1.0.0") }, { makeLatest: false });
+  release("tpui-v1.0.1", { "tpui-linux-x64": "linux-only" }, { makeLatest: false });
+  release("tpui-v1.0.2", { [DMG]: image("draft-ui") }, { makeLatest: false, draft: true });
+  release("tpui-v1.0.2-rc1", { [DMG]: image("pre-ui") }, { makeLatest: false, prerelease: true });
+
+  const done = await install();
+  assert.equal(done.status, 0, done.output);
+  assert.equal(done.calls, "v0.23.0-tp-12 install \n");
+  assert.equal(done.version, "1.0.0");
+  assert.equal(JSON.parse(done.record!).tag, "tpui-v1.0.0");
+});
+
+test("falls back cleanly to /releases/latest when the releases API is unavailable", async () => {
+  reset(true);
+  release("v0.23.0-tp-12", { [TP]: tp("v0.23.0-tp-12"), [PASEO]: "daemon", [DMG]: image("0.23.0-tp-12") });
+  release("tpui-v1.0.0", { [DMG]: image("1.0.0") }, { makeLatest: false });
+  apiReleases = null; // Simulate GitHub API 404/unavailable.
+
+  const done = await install();
+  assert.equal(done.status, 0, done.output);
+  assert.equal(done.calls, "v0.23.0-tp-12 install \n");
+  assert.equal(done.version, "0.23.0-tp-12");
+  assert.equal(JSON.parse(done.record!).tag, "v0.23.0-tp-12");
+});
+
+test("installs newer decoupled tpui-v* binary on Linux x64 when /releases/latest is an older daemon tag", async () => {
+  if (IS_MAC) return;
+  reset(true);
+  const home = mkdtempSync(join(root, "linux-home-"));
+  const linuxBin = join(root, "linux-bin");
+  mkdirSync(linuxBin, { recursive: true });
+  program(join(linuxBin, "uname"), 'case "$1" in -s) echo Linux ;; *) echo x86_64 ;; esac');
+
+  const linuxTp = `#!/bin/sh
+mkdir -p "$TP_PREFIX/opt/turbopaseo/paseo-0.23.0/bin" "$TP_PREFIX/bin"
+ln -sfn paseo-0.23.0 "$TP_PREFIX/opt/turbopaseo/current"
+printf '#!/bin/sh\\necho tpui-old\\n' > "$TP_PREFIX/opt/turbopaseo/current/tpui"
+chmod 755 "$TP_PREFIX/opt/turbopaseo/current/tpui"
+printf 'v0.23.0-tp-12\\n' > "$TP_PREFIX/opt/turbopaseo/current/.tp-tpui-tag"
+ln -sfn "$TP_PREFIX/opt/turbopaseo/current/tpui" "$TP_PREFIX/bin/tpui"
+echo "v0.23.0-tp-12 $1" >> "$TP_PREFIX/calls"
+`;
+  const linuxUiNew = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "tpui 1.0.1"; exit 0; fi
+if [ "$1" = "desktop-files" ]; then exit 0; fi
+echo "tpui-1.0.1"
+`;
+  release("v0.23.0-tp-12", { "tp-linux-x64": linuxTp, "tpui-linux-x64": "#!/bin/sh\necho old\n" });
+  release("tpui-v1.0.0", { "tpui-linux-x64": "#!/bin/sh\necho 1.0.0\n" }, { makeLatest: false });
+  release("tpui-v1.0.1", { "tpui-linux-x64": linuxUiNew }, { makeLatest: false });
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    TP_PREFIX: join(home, "prefix"),
+    TP_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    PATH: `${linuxBin}:${process.env.PATH}`,
+  };
+  const child = spawn("sh", [], { env, stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.end(readFileSync(SCRIPT));
+  let output = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => (output += data));
+  const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  assert.equal(status, 0, output);
+  assert.equal(readFileSync(join(home, "prefix", "calls"), "utf8"), "v0.23.0-tp-12 install\n");
+  assert.equal(
+    readFileSync(join(home, "prefix", "opt", "turbopaseo", "current", ".tp-tpui-tag"), "utf8").trim(),
+    "tpui-v1.0.1",
+  );
+  assert.equal(
+    execFileSync(join(home, "prefix", "bin", "tpui"), ["--version"], { encoding: "utf8" }).trim(),
+    "tpui 1.0.1",
+  );
+});
+
+test("macOS install.sh leaves existing Paseo.app and LaunchAgents untouched", async () => {
+  reset();
+  release("v1-1", { [TP]: tp("v1-1"), [PASEO]: "daemon", [DMG]: image("one") });
+  const home = mkdtempSync(join(root, "home-mac-existing-"));
+  const appsDir = join(home, "Applications");
+  const paseoAppExe = join(appsDir, "Paseo.app", "Contents", "MacOS", "Paseo");
+  const launchAgentsDir = join(home, "Library", "LaunchAgents");
+  const launchAgentPlist = join(launchAgentsDir, "sh.paseo.daemon.plist");
+  mkdirSync(join(appsDir, "Paseo.app", "Contents", "MacOS"), { recursive: true });
+  mkdirSync(launchAgentsDir, { recursive: true });
+  const origPaseoApp = Buffer.from("#!/bin/sh\necho regular-paseo-app\n");
+  const origPlist = Buffer.from("<plist><dict><key>Label</key><string>sh.paseo.daemon</string></dict></plist>\n");
+  writeFileSync(paseoAppExe, origPaseoApp);
+  chmodSync(paseoAppExe, 0o755);
+  writeFileSync(launchAgentPlist, origPlist);
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    TP_PREFIX: join(home, ".local"),
+    TP_SYSTEM_APPLICATIONS: join(home, "nonexistent-system-apps"),
+    TP_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    PATH: `${IS_MAC ? "" : `${join(root, "bin")}:`}${process.env.PATH}`,
+  };
+  const child = spawn("sh", [], { env, stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.end(readFileSync(SCRIPT));
+  let output = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => (output += data));
+  const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  assert.equal(status, 0, output);
+  assert.equal(Buffer.compare(readFileSync(paseoAppExe), origPaseoApp), 0);
+  assert.equal(Buffer.compare(readFileSync(launchAgentPlist), origPlist), 0);
+  assert.equal(existsSync(join(appsDir, "TurboPaseo.app", "Contents", "MacOS", "TPUI")), true);
+});
+
+test("install.sh + tp install preserves an existing regular Paseo install byte-for-byte while installing side-by-side", async () => {
+  if (process.platform === "win32") return;
+  const realHost =
+    process.platform === "darwin"
+      ? process.arch === "x64"
+        ? "darwin-x64"
+        : "darwin-arm64"
+      : process.platform === "linux" && process.arch === "x64"
+        ? "linux-x64"
+        : "";
+  if (realHost === "") return;
+
+  const tpEntry = join(import.meta.dirname, "..", "tp", "index.ts");
+  const tpWrapper = `#!/bin/sh\nexec "${process.execPath}" "${tpEntry}" "$@"\n`;
+  const makeMockPaseo = (ver: string) =>
+    [
+      "#!/bin/sh",
+      'case "$1" in --unpack=*) ;; *) exit 1 ;; esac',
+      'mkdir "${1#--unpack=}" && cd "${1#--unpack=}" || exit 1',
+      `printf '#!/bin/sh\\necho paseo-tp-${ver}\\n' > paseo-tp`,
+      "chmod 755 paseo-tp",
+      'printf \'{"version":"0.23.0"}\' > package.json',
+      "mkdir -p plugins/sortie plugins/paseo-alias",
+      'printf \'{"id":"sortie"}\' > plugins/sortie/paseo-plugin.json',
+      `printf 'sortie-${ver}\\n' > plugins/sortie/index.server.ts`,
+      'printf \'{"id":"paseo-alias"}\' > plugins/paseo-alias/paseo-plugin.json',
+      `printf 'alias-${ver}\\n' > plugins/paseo-alias/index.server.ts`,
+      "",
+    ].join("\n");
+  const mockLinuxUi = [
+    "#!/bin/sh",
+    'case "$1" in',
+    '  --version) echo "tpui 0.23.0"; exit 0 ;;',
+    "  desktop-files)",
+    '    printf \'[Desktop Entry]\\nName=TurboPaseo\\nExec=tpui\\nIcon=tpui\\n\' > "$2/turbopaseo.desktop"',
+    '    : > "$2/tpui.png"',
+    "    exit 0 ;;",
+    "  *) exit 1 ;;",
+    "esac",
+    "",
+  ].join("\n");
+
+  const runRealInstallSh = async (home: string) => {
+    const prefix = join(home, ".local");
+    const env = {
+      ...process.env,
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      TP_PREFIX: prefix,
+      PASEO_HOME: join(home, ".paseo"),
+      TP_SYSTEM_APPLICATIONS: join(home, "nonexistent-system-apps"),
+      TP_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    };
+    const child = spawn("sh", [], { env, stdio: ["pipe", "pipe", "pipe"] });
+    child.stdin.end(readFileSync(SCRIPT));
+    let output = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => (output += data));
+    const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    return { status, output, prefix };
+  };
+
+  reset();
+  const assetsV1: Record<string, Buffer | string> = {
+    [`tp-${realHost}`]: tpWrapper,
+    [`paseo-tp-${realHost}`]: makeMockPaseo("v1"),
+  };
+  if (realHost === "linux-x64") assetsV1["tpui-linux-x64"] = mockLinuxUi;
+  if (IS_MAC) assetsV1[DMG] = image("v1");
+  release("v0.23.0-tp-1", assetsV1);
+
+  // 1. Existing regular Paseo installation: every existing file stays byte-for-byte untouched.
+  const existingHome = mkdtempSync(join(root, "real-existing-"));
+  const existingBin = join(existingHome, ".local", "bin", "paseo");
+  const existingConfig = join(existingHome, ".paseo", "config.json");
+  const existingDb = join(existingHome, ".paseo", "paseo.db");
+  const existingService = join(existingHome, ".config", "systemd", "user", "paseo.service");
+  const existingDesktop = join(existingHome, ".local", "share", "applications", "paseo.desktop");
+
+  mkdirSync(join(existingHome, ".local", "bin"), { recursive: true });
+  mkdirSync(join(existingHome, ".paseo"), { recursive: true });
+  mkdirSync(join(existingHome, ".config", "systemd", "user"), { recursive: true });
+  mkdirSync(join(existingHome, ".local", "share", "applications"), { recursive: true });
+
+  const origBin = Buffer.from("#!/bin/sh\necho regular-paseo\n");
+  const origConfig = Buffer.from('{\n  "version": 1,\n  "daemon": { "listen": "127.0.0.1:6767" }\n}\n');
+  const origDb = Buffer.from("SQLite format 3\0regular-paseo-db");
+  const origService = Buffer.from("[Unit]\nDescription=Regular Paseo\n[Service]\nExecStart=/usr/bin/paseo daemon run\n");
+  const origDesktop = Buffer.from("[Desktop Entry]\nName=Paseo\nExec=paseo\n");
+
+  writeFileSync(existingBin, origBin);
+  chmodSync(existingBin, 0o755);
+  writeFileSync(existingConfig, origConfig);
+  writeFileSync(existingDb, origDb);
+  writeFileSync(existingService, origService);
+  writeFileSync(existingDesktop, origDesktop);
+
+  const existingDone = await runRealInstallSh(existingHome);
+  assert.equal(existingDone.status, 0, existingDone.output);
+  assert.equal(Buffer.compare(readFileSync(existingBin), origBin), 0, "~/.local/bin/paseo must stay untouched");
+  assert.equal(lstatSync(existingBin).isSymbolicLink(), false);
+  assert.equal(Buffer.compare(readFileSync(existingConfig), origConfig), 0, "~/.paseo/config.json must stay untouched");
+  assert.equal(Buffer.compare(readFileSync(existingDb), origDb), 0, "~/.paseo/paseo.db must stay untouched");
+  assert.equal(Buffer.compare(readFileSync(existingService), origService), 0, "paseo.service must stay untouched");
+  assert.equal(Buffer.compare(readFileSync(existingDesktop), origDesktop), 0, "paseo.desktop must stay untouched");
+  assert.equal(existsSync(join(existingHome, ".paseo", "plugins")), false, "~/.paseo/plugins must not be created");
+  assert.match(existingDone.output, /existing Paseo installation detected/);
+  assert.match(existingDone.output, /tp migrate/);
+  assert.match(existingDone.output, /tp plugins sync/);
+
+  // Side-by-side TurboPaseo binaries installed cleanly.
+  assert.equal(existsSync(join(existingDone.prefix, "bin", "tp")), true);
+  assert.equal(existsSync(join(existingDone.prefix, "bin", "paseo-tp")), true);
+  if (realHost === "linux-x64") {
+    assert.equal(existsSync(join(existingDone.prefix, "bin", "tpui")), true);
+    assert.equal(existsSync(join(existingDone.prefix, "share", "applications", "turbopaseo.desktop")), true);
+  }
+
+  // 2. Fresh home: install.sh seeds bundled plugins normally.
+  const freshHome = mkdtempSync(join(root, "real-fresh-"));
+  const freshDone = await runRealInstallSh(freshHome);
+  assert.equal(freshDone.status, 0, freshDone.output);
+  assert.equal(readFileSync(join(freshHome, ".paseo", "plugins", "sortie", "index.server.ts"), "utf8"), "sortie-v1\n");
+  assert.equal(existsSync(join(freshHome, ".paseo", "plugins", ".turbopaseo-seeded.json")), true);
+  assert.equal(existsSync(join(freshHome, ".paseo", "config.json")), true);
+
+  // 3. Already TurboPaseo-seeded home: subsequent release updates bundled plugins normally.
+  const assetsV2: Record<string, Buffer | string> = {
+    [`tp-${realHost}`]: tpWrapper,
+    [`paseo-tp-${realHost}`]: makeMockPaseo("v2"),
+  };
+  if (realHost === "linux-x64") assetsV2["tpui-linux-x64"] = mockLinuxUi;
+  if (IS_MAC) assetsV2[DMG] = image("v2");
+  release("v0.23.0-tp-2", assetsV2);
+
+  const updateDone = await runRealInstallSh(freshHome);
+  assert.equal(updateDone.status, 0, updateDone.output);
+  assert.equal(readFileSync(join(freshHome, ".paseo", "plugins", "sortie", "index.server.ts"), "utf8"), "sortie-v2\n");
 });

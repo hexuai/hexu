@@ -27,7 +27,7 @@ use crate::ui::settings;
 use crate::ui::subagents::state_color;
 use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu,
+    ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, context_menu,
     hairline,
     has_open_menu, hover_fill, lines_tooltip, menu_row, menu_separator, muted, paint_cached_text, paint_hover, paint_icon, paint_project_icon,
     paint_status_badge, paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, search_field,
@@ -917,8 +917,12 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
     }
 
+    let new_ws_key = state
+        .config
+        .keybindings
+        .display_for(crate::keybindings::ShortcutAction::NewWorkspace);
     let new = IconButton::new(Icon::SquarePen, "New workspace")
-        .shortcut("Ctrl+N")
+        .shortcut(&new_ws_key)
         .active(state.active_view == ActiveView::NewWorkspace && state.starts_agent_in().is_none());
     if new
         .show_at(ui, p, Pos2::new(right, cy), id.with("new"))
@@ -926,8 +930,9 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     {
         state.open_new_agent_in_workspace(None);
     }
+    let palette_key = super::palette_keys(state);
     let search = IconButton::new(Icon::Search, "Command palette")
-        .shortcut(super::palette_keys(state))
+        .shortcut(&palette_key)
         .active(state.command_center.open);
     if search
         .show_at(ui, p, Pos2::new(search_center_x, cy), id.with("search"))
@@ -941,7 +946,7 @@ fn priority(status: AgentStatus) -> u8 {
     AppState::attention_priority(status)
 }
 
-pub(super) fn next_attention(state: &mut AppState) {
+pub(crate) fn next_attention(state: &mut AppState) {
     let fallback;
     let rows: &[(String, AgentStatus)] = if state.attention_rows_fresh() {
         &state.attention_rows
@@ -1001,6 +1006,11 @@ fn attention_row(
     let p = &p.when_selected(selected);
     let hot = resp.hovered() || resp.has_focus();
     paint_row_fill(ui, p, pill, resp.id, slot, selected, hot, compact);
+    super::ping::mark_viewport(
+        ui,
+        &format!("agent.{id}"),
+        slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+    );
     let tasks = super::composer::latest_todos(state, id).unwrap_or_default();
     let agent_progress = agent.progress();
     let running = status == AgentStatus::Running;
@@ -1466,11 +1476,12 @@ impl<'a> NavRow<'a> {
         let p = &p.in_row(active);
         paint_row_fill(ui, p, pill, resp.id, slot, active, hot, compact);
         if indent == 0.0 {
-            super::ping::mark(
-                ui,
-                &format!("sidebar.fold.{}", label.to_ascii_lowercase()),
-                slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
-            );
+            let fold_rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
+            let lower = label.to_ascii_lowercase();
+            super::ping::mark(ui, &format!("sidebar.fold.{lower}"), fold_rect);
+            if lower == "finished" {
+                super::ping::mark(ui, "sidebar.fold.inbox", fold_rect);
+            }
         }
         let tint = if active || hot { p.foreground } else { p.foreground_muted };
         let cy = slot.center().y;
@@ -1964,6 +1975,9 @@ fn show_list(
 
     let group_busy = (!state.busy_workspaces.is_empty() || !state.busy_agents.is_empty())
         .then(|| tree.compute_group_busy(state));
+    if let Some(wait) = state.jump_hints.remaining(ui.input(|i| i.time)) {
+        crate::pane::changes_in_duration(std::time::Duration::from_secs_f64(wait));
+    }
     let jumps: Vec<String> = if state.jump_hints.shown {
         tree.jump_targets().map(ToOwned::to_owned).collect()
     } else {
@@ -2062,14 +2076,17 @@ fn show_list(
     }
 }
 
-/// The number that opens the row with Ctrl, in the place of its age. Returns its width.
+/// The 1-9 workspace jump badge shown while Cmd/Ctrl is held. Returns its width.
 fn paint_jump_number(ui: &Ui, p: &Palette, slot: Rect, cy: f32, number: usize) -> f32 {
     let size = ui_row(18.0);
     let center = Pos2::new(slot.right() - TRAILING_X - size * 0.5, cy);
     let cap = Rect::from_center_size(center, Vec2::splat(size));
-    ui.painter().rect(cap, CornerRadius::same(5), p.surface1, Stroke::new(1.0, p.border_accent), egui::StrokeKind::Inside);
-    let font = ui_font(Weight::Medium, 11.0);
-    paint_cached_text(ui.painter(), center, Align2::CENTER_CENTER, number.to_string(), font, p.foreground);
+    let fill = p.surface_sidebar.blend(Tone::Accent.badge_fill(p));
+    let stroke = p.accent.gamma_multiply(0.55);
+    let text_color = p.status_text(p.accent_bright, fill);
+    ui.painter().rect(cap, CornerRadius::same(5), fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    let font = ui_font(Weight::SemiBold, 11.0);
+    paint_cached_text(ui.painter(), center, Align2::CENTER_CENTER, number.to_string(), font, text_color);
     size
 }
 
@@ -2562,7 +2579,9 @@ fn draw_workspace_row(
     );
 
     let mut right = slot.right() - TRAILING_X;
-    if hovered {
+    if let Some(number) = jump {
+        right -= paint_jump_number(ui, p, slot, title_y, number) + 8.0;
+    } else if hovered {
         let step = if compact { 20.0 } else { 24.0 };
         let edge = if compact { 11.0 } else { 14.0 };
         right = slot.right() - ROW_INSET_X - if compact { 4.0 } else { 6.0 } - 3.0 * step;
@@ -2586,8 +2605,6 @@ fn draw_workspace_row(
         {
             actions.archive_workspace = Some(workspace_id.clone());
         }
-    } else if let Some(number) = jump {
-        right -= paint_jump_number(ui, p, slot, title_y, number) + 8.0;
     } else if let Some(cpu) = state.busy_workspaces.get(workspace_id) {
         let cores = state.processes.snapshot.cores;
         right -= paint_cpu_use(ui, p, right, title_y, *cpu, cores) + 8.0;
@@ -2867,7 +2884,9 @@ fn draw_agent_row(
         slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
     );
     let mut right = slot.right() - TRAILING_X;
-    if hovered {
+    if let Some(number) = jump {
+        right -= paint_jump_number(ui, p, slot, title_y, number) + 8.0;
+    } else if hovered {
         let btn_count = if fallback_mode { 2.0 } else { 1.0 };
         let step = if compact { 20.0 } else { 24.0 };
         let edge = if compact { 11.0 } else { 14.0 };
@@ -2895,8 +2914,6 @@ fn draw_agent_row(
         {
             actions.archive_agent = Some(agent_id.clone());
         }
-    } else if let Some(number) = jump {
-        right -= paint_jump_number(ui, p, slot, title_y, number) + 8.0;
     } else if let Some(cpu) = state.busy_agents.get(agent_id) {
         let cores = state.processes.snapshot.cores;
         right -= paint_cpu_use(ui, p, right, title_y, *cpu, cores) + 8.0;
@@ -3397,11 +3414,35 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         }
     }
 
-    let host_right = if crate::alerts::SUPPORTED {
+    let mut host_right = if crate::alerts::SUPPORTED {
         alert_x - 16.0
     } else {
         bar.right() - ROW_INSET_X
     };
+    if state.config.clipboard_sync.enabled {
+        let clip_x = host_right - 14.0;
+        let supported = state.features().clipboard_sync;
+        let paused = state.clipboard_sync.paused;
+        let summary = state
+            .clipboard_sync
+            .summary_text(&state.config.clipboard_sync, supported);
+        let action_hint = if paused {
+            "Click to resume."
+        } else {
+            "Click to pause."
+        };
+        let tooltip = format!("Clipboard sync · {summary}. {action_hint}");
+        if IconButton::new(Icon::ClipboardPaste, &tooltip)
+            .small()
+            .accent(!paused && supported)
+            .active(paused)
+            .show_at(ui, p, Pos2::new(clip_x, host_y), id.with("clipboard_sync"))
+            .clicked()
+        {
+            state.toggle_clipboard_sync_paused();
+        }
+        host_right = clip_x - 16.0;
+    }
     let host = Rect::from_min_max(
         Pos2::new(bar.left() + ROW_INSET_X, host_y - ui_row(28.0) * 0.5),
         Pos2::new(host_right, host_y + ui_row(28.0) * 0.5),

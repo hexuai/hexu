@@ -77,6 +77,26 @@ impl AppState {
         self.config.builtin_plugin_uis.use_daybreak()
     }
 
+    /// Daybreak state for an existing Codex chat whenever `paseo-daybreak` is active and its
+    /// built-in UI is enabled, including unavailable sessions so the Mode menu can explain why.
+    pub fn chat_daybreak(&self, agent_id: &str) -> Option<crate::plugins::DaybreakState<'_>> {
+        if !self.use_builtin_daybreak() || !self.has_plugin("paseo-daybreak") {
+            return None;
+        }
+        let agent = self.agents.get(agent_id)?;
+        if agent.snapshot.provider != "codex" {
+            return None;
+        }
+        Some(crate::plugins::daybreak_state(&agent.snapshot))
+    }
+
+    /// Daybreak state for an existing chat only when `paseo-daybreak` is active, its built-in UI
+    /// is enabled, the chat is Codex, and the session is confirmed hardware-key eligible on a
+    /// supported model.
+    pub fn eligible_daybreak(&self, agent_id: &str) -> Option<crate::plugins::DaybreakState<'_>> {
+        self.chat_daybreak(agent_id).filter(|db| db.eligible())
+    }
+
     fn daybreak_change(&self, agent_id: &str, value: Option<bool>) -> Result<bool, &'static str> {
         let Some(agent) = self.agents.get(agent_id).filter(|a| a.snapshot.provider == "codex") else {
             return Err("Daybreak requires Codex");
@@ -848,9 +868,12 @@ impl AppState {
     }
 
     pub fn refresh_subscriptions_usage(&mut self) {
-        if self.subscriptions_refreshing
-            || !matches!(self.connection, ConnectionState::Connected(_))
-        {
+        self.refresh_usage_for(json!({}));
+    }
+
+    pub fn refresh_usage_for(&mut self, mut input: serde_json::Value) {
+        input["refreshUsage"] = json!(true);
+        if self.subscriptions_refreshing || !matches!(self.connection, ConnectionState::Connected(_)) {
             return;
         }
         self.subscriptions_refreshing = true;
@@ -858,7 +881,7 @@ impl AppState {
         self.send_cmd(UiCommand::PluginRpc {
             plugin_id: "paseo-subscriptions".into(),
             method: "subscriptions.state".into(),
-            input: json!({ "refreshUsage": true }),
+            input,
         });
     }
 
@@ -919,11 +942,9 @@ impl AppState {
                 }
             }
             ("paseo-subscriptions", "subscriptions.agents.account") => {
-                self.account_changes.switching_agents.clear();
-                if let Some(failed) = output
-                    .get("failed")
-                    .and_then(serde_json::Value::as_array)
-                    .filter(|arr| !arr.is_empty())
+                self.finish_account_switch(output["failed"].as_array().is_some_and(|v| !v.is_empty()));
+                if let Some(failed) =
+                    output.get("failed").and_then(serde_json::Value::as_array).filter(|arr| !arr.is_empty())
                 {
                     let detail = failed
                         .first()

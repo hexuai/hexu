@@ -1,6 +1,6 @@
 # TPUI
 
-Use TPUI to manage workspaces, agents, diffs, terminals and browser tabs on Paseo 0.23.0, Paseo Bun or TurboPaseo. The desktop client uses Rust (`egui` and `wgpu`) without Electron or a WebView. Screenshots show demo data.
+Use TPUI to manage workspaces, agents, diffs, terminals and browser tabs on Paseo 0.23.x, Paseo Bun or TurboPaseo. The desktop client uses Rust (`egui` and `wgpu`) without Electron or a WebView. Screenshots show demo data.
 
 [All documentation](../README.md) · [Daemon guide](daemon.md) · [Mobile clients](../../native/tpui/mobile/)
 
@@ -47,7 +47,7 @@ The wizard shows commands for missing dependencies. It leaves installation to yo
 
 In **Settings**, press **Ctrl+F** (**Cmd+F** on macOS) to search all levels. Use the up and down arrows to select a result. **Enter** opens the group and **Esc** clears the search.
 
-**Standard** is the default. **Simple** shows everyday controls and **Expert** shows all sections. Choosing a result marked **Switch to Standard** or **Switch to Expert** changes the saved level. Lowering the level keeps hidden values.
+**Standard** is the default. **Simple** shows everyday controls, **Expert** shows all stable sections, and **Experimental** adds opt-in preview features. Choosing a result marked **Switch to Standard**, **Switch to Expert**, or **Switch to Experimental** changes the saved level. Lowering the level keeps hidden values.
 
 Select a sample in **Text and layout** to focus its size slider. Adjust it with the arrow keys. **Appearance** and **Sidebar** share the same density setting. The **Chat** preview uses the reading width from **Text and layout** and the agent steps from **Better Paseo**.
 
@@ -63,6 +63,7 @@ TPUI restores tabs, groups and splits for each daemon. Open **?** in the sidebar
 
 Open via **Settings → Local daemon**, sidebar host switcher, **Settings → Connection**, or **Ctrl+K → Local daemon** (wraps [`tp`](daemon.md#commands)):
 - **Lifecycle:** state, PID, listen address, release tag, active Linux cgroup limits; **Start**, **Restart**, **Stop** (last two confirm and warn on active agents).
+- **Daemon runtime:** detects installed **TurboPaseo (native)** and **Standard Paseo** builds with version, path, and active badge; confirmed switching stops the running daemon and starts the selected runtime on port 6767, with one-click retry or restore if startup fails.
 - **Config:** edit/reset `memory`, `cpu`, `swap`, `tasks`, `sandbox`, mounts (limits apply next start/restart; mounts require stop+start).
 - **Diagnostics:** copy `tp logs`, run `tp doctor` / `tp migrate --dry-run` (confirmed safe fixes without `--include-daemon`).
 - **Installed releases** lists local versions. TPUI asks for confirmation before running `tp rollback`.
@@ -102,7 +103,7 @@ Use the sidebar to switch workspaces and see which agents need attention.
 
 ### Workspace board
 
-**Board** (right pane) posts workspace updates (<=4,000 chars, Shift+Enter newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install Paseo skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.0-tp/skills/paseo-board/SKILL.md).
+**Board** (right pane) posts workspace updates (<=4,000 chars, Shift+Enter newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install Paseo skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.2-tp/skills/paseo-board/SKILL.md).
 
 ![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](../images/screenshots/tpui-board.png)
 
@@ -125,7 +126,11 @@ Filter the sidebar to open a workspace directly, or use Map and Sweep to review 
 - Multi-word filter matches name, project, branch, or agent (`holiday films`).
 - **Group by → Activity** sorts by visit/message, folding >=1-week quiet.
 - **Workspaces** focus set scopes list (from filter/right-click); filter/inbox cover all.
-- **Tools → Map** tiles workspaces by project (oldest first, type to search); **Tools → Sweep** triages >=1-week quiet (`K` keep 90 d, `S` snooze 1 w, `A` archive, `O` open).
+- **Tools → Map** tiles workspaces by project, oldest first. Type to search.
+- **Tools → Sweep** lists unpinned, idle workspaces quiet for at least a week. Filter by working tree status or choose **No agents**. The progress bar covers all filters.
+  - Select a row in **Up next** or browse with `←` and `→`. Press `N` to skip without deciding.
+  - Press `K` to keep a workspace out of Sweep for 90 days or `S` to snooze it for one week. Press `Z` to undo the last Keep or Snooze in this session.
+  - Press `O` to open the workspace or `A` to review and confirm archiving.
 - Keys: `Ctrl+1..9` open first 9 (hold Ctrl for numbers); `Alt+Left/Right` & mouse side buttons (`Ctrl+Cmd+arrow` macOS) visit history; `Alt+Q` cycles last 8 (`Q` steps, release opens).
 - Palette **Conversations** drops filler words ("the one where") and searches the 2 longest terms (daemon exact-phrase match).
 
@@ -153,9 +158,9 @@ Open a conversation to review a turn, inspect the files it changed or check what
 - **Processes** (beside **Disk**): workspace agent-spawned processes (**By agent** collapsing identical siblings, or **Tree**); filter command/PID/`:port`, toggle **All**/**Active**/**Ports**, sort **CPU**/**RAM**/**Name**/**Ports**, expand/collapse all; inspect cmdline/PID/PPID/folder/uptime/ports; confirmed kill per process/tree/group/agent.
 - **Execution timeline** jumps to messages/tools/failures (1 timestamp = milestone); **Reply details** shows provider metrics; gauge opens **Turn statistics** + session totals; context meter marks compaction thresholds; **?** footer shows latency, layout time, protocol.
 
-| Changes beside the conversation | Subscriptions and their limits |
+| Changes beside the conversation | [Subscriptions and their limits](#subscriptions) |
 | --- | --- |
-| ![Changed files in a side panel](../images/screenshots/tpui-changes.png) | ![Usage of each account](../images/screenshots/tpui-subscriptions.png) |
+| ![Changed files in a side panel](../images/screenshots/tpui-changes.png) | ![Claude and Codex accounts with five-hour, weekly and model limits](../images/screenshots/tpui-subscriptions.png) |
 
 | Task board | Schedules and heartbeats |
 | --- | --- |
@@ -215,7 +220,17 @@ See [bundled plugins](daemon.md#bundled-plugins) for installation and [Manager](
 - **YOLO mode** (sidebar; hide in **Settings → Plugins**): auto-approve 15 min, 30 min, 1 h, or **Until turned off** (timer, **Add 15 min**, **Keep on**); `/yolo`, `/yolo off`, `/yolo log`. Shows if the daemon's `paseo-yolo` is on and can turn it off; for its UI open row → **Plugin UI** → **Turn on** (compile if prompted).
 - **Aliases** (`paseo-alias`): lists slash commands (search at >=6); appears after save, keeping form text+error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
 - **Daybreak / nested:** `paseo-daybreak` adds Codex **Daybreak** on New workspace (even with **Plugin UI**; other compiled-plugin composer items show in chats only). `nested-workspaces` is web-only (TPUI nests natively).
-- **Subscriptions** (`paseo-subscriptions`): accounts/limits, **Add account** (Claude, Codex, Grok Build, Antigravity, Muse Code), re-auth/rename/remove/confirmed banked reset; API keys, Azure/Bedrock/Vertex, proxies, shared session folders, and order stay on plugin page.
+- **Settings → Experimental** (unlocked by the 4th **Settings level**, **Experimental**, after `Simple`/`Standard`/`Expert`; also discoverable via Settings search or `Ctrl+K` **Open Experimental settings**, which switches the level to **Experimental**) surfaces opt-in preview toggles (**Porffor AOT compiled plugins**, **Official daemon plugin catalog**) with immediate persistence and **Reset all experimental features** when any flag is enabled.
+
+### Subscriptions
+
+With `paseo-subscriptions` enabled on the daemon, open **Subscriptions** to compare accounts and choose which one an agent uses.
+
+1. Select **Add account** and a provider. Sign in or choose a supported API or cloud credential. API accounts bill by usage.
+2. Check the account card for sign-in errors, usage and reset times. The bars show the percentage used. **Max** marks an account’s configured quota ceiling.
+3. Use the star to set the provider default or choose an account for the next agent. In an existing chat, use the composer’s account picker or send `/account` followed by the account label.
+
+Open the card menu to rename an account, configure its proxy or change its routing priority. **Subscription settings** controls when agents move and whether interrupted turns resume. **Registry backups** lets you select a saved registry to restore.
 
 ## Bug reports
 

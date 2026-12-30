@@ -309,7 +309,7 @@ fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &AppState) {
             None => (
                 Icon::FolderGit2,
                 "Separate Git checkout",
-                "Paseo creates its own worktree",
+                "The daemon creates its own worktree",
                 false,
             ),
         }
@@ -856,6 +856,23 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     // The daemon decides whether the login may use it once the chat has started.
     let request = |requested| DaybreakState { requested, blocked: None, pending: false, error: None };
     let daybreak = state.offers_daybreak_for_draft().then(|| state.new_workspace.daybreak.unwrap_or(true));
+    let controls_key = state.new_workspace_controls_key();
+    let draft_options_snapshot = state.new_workspace.provider_options.clone();
+    let cached_controls = state.ensure_provider_controls_loaded(controls_key, &draft_options_snapshot);
+    let (option_controls, effective_options) = match cached_controls {
+        Some(c) if c.error.is_none() => {
+            let mut merged = c.default_options;
+            for (k, v) in &state.new_workspace.provider_options {
+                if v.is_null() {
+                    merged.remove(k);
+                } else {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+            (c.controls, merged)
+        }
+        _ => (Vec::new(), state.new_workspace.provider_options.clone()),
+    };
     let AppState { providers, new_workspace: draft, subscriptions, .. } = state;
     let entry = providers.iter().find(|e| e.provider == draft.provider);
     let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
@@ -866,7 +883,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let thinking_options = selected_model
         .and_then(|m| m.thinking_options.as_deref())
         .unwrap_or(&[]);
-    let route_family = use_subscriptions
+    let route_family = (use_subscriptions && subscriptions.show_composer_pill)
         .then(|| subscriptions.providers.get(&draft.provider))
         .flatten();
     let accounts: Vec<&SubscriptionAccount> = route_family
@@ -874,7 +891,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             subscriptions
                 .accounts
                 .iter()
-                .filter(|a| a.family == *family && !a.disabled)
+                .filter(|a| a.family == *family && a.selectable(subscriptions.auto_switch))
                 .collect()
         })
         .unwrap_or_default();
@@ -898,13 +915,35 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         pills.push(pill(Icon::Brain, None, text.clone(), format!("Thinking: {text}")));
         pills.len() - 1
     });
+    let resolved_model_id = selected_model
+        .map(|m| m.id.as_str())
+        .or(draft.model.as_deref())
+        .unwrap_or("");
+    let option_entries: Vec<(usize, &crate::protocol::AgentOptionControl)> = option_controls
+        .iter()
+        .filter_map(|control| {
+            let pill = super::composer::option_control_pill(
+                p,
+                &draft.provider,
+                resolved_model_id,
+                control,
+                &effective_options,
+            )?;
+            pills.push(pill);
+            Some((pills.len() - 1, control))
+        })
+        .collect();
     let chosen_account = match draft.subscription_account_id.as_deref() {
         Some(id) => accounts.iter().find(|a| a.id == id),
-        None => accounts.iter().find(|a| a.is_default),
+        None => route_family
+            .and_then(|family| subscriptions.next_account.get(family).or_else(|| subscriptions.paced_next.get(family)))
+            .and_then(|id| accounts.iter().find(|a| a.id == *id))
+            .or_else(|| accounts.iter().find(|a| a.next_agent_until.is_some()))
+            .or_else(|| accounts.iter().find(|a| a.is_default)),
     }
     .copied();
     let active_sub = chosen_account.filter(|a| !a.is_api());
-    let used = active_sub.and_then(|a| a.max_used_percent());
+    let used = active_sub.and_then(super::composer::current_usage);
     let account_at = (!accounts.is_empty()).then(|| {
         let base = chosen_account.map_or("Account", |a| a.label.as_str());
         let text = match used {
@@ -933,7 +972,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             "The new Codex chat does not use Daybreak (click to turn on)"
         };
         let mut switch = pill(Icon::Sunrise, None, text.to_owned(), tip.to_owned());
-        switch.tint = is_on.then_some(p.accent_bright);
+        switch.tint = Some(if is_on { p.dot_running } else { p.status_danger });
         pills.push(switch);
         pills.len() - 1
     });
@@ -954,8 +993,14 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let model_style = style(1, model_menu_width(ui, &draft.provider, models, true));
     let mut picked_provider = None;
     let mut picked_thinking: Option<Option<String>> = None;
+    let mut picked_option: Option<(String, String, serde_json::Value)> = None;
     let mut picked_account: Option<Option<String>> = None;
     let mut refresh_usage = false;
+    let may_open_menu = ui.input(|i| {
+        i.pointer.any_released()
+            || i.key_pressed(egui::Key::Enter)
+            || i.key_pressed(egui::Key::Space)
+    });
     select(ui, p, "new_ws_provider", text(0), style(0, 260.0), |ui| {
         picked_provider = provider_menu(ui, p, providers, &draft.provider);
     });
@@ -986,6 +1031,22 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             }
         });
     }
+    for (i, control) in option_entries {
+        if let Some(change) = super::composer::show_option_control(
+            ui,
+            p,
+            "new_ws_opt",
+            &draft.provider,
+            resolved_model_id,
+            control,
+            &effective_options,
+            &pills[i],
+            widths[i],
+            may_open_menu,
+        ) {
+            picked_option = Some(change);
+        }
+    }
     if let Some(i) = account_at {
         let details: Vec<_> = accounts.iter().map(|a| account_detail(a)).collect();
         let rows = accounts.iter().zip(&details);
@@ -1002,7 +1063,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             let follows_default = draft.subscription_account_id.is_none();
             let row = MenuRow {
                 icon: Some(Icon::Undo2),
-                label: "Follow the default",
+                label: "Automatic",
                 selected: follows_default,
                 ..Default::default()
             };
@@ -1011,12 +1072,14 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             }
             menu_separator(ui, p);
             for (account, detail) in rows {
-                let gauge = account.max_used_percent().map(|pct| quota_gauge(p, pct));
+                let gauge = super::composer::current_usage(account).map(|pct| quota_gauge(p, pct));
+                let summary = super::composer::picker_summary(account);
                 let row = MenuRow {
                     icon: gauge.is_none().then_some(Icon::CircleUserRound),
                     gauge,
                     label: &account.label,
-                    detail,
+                    detail: summary.as_deref().unwrap_or(detail),
+                    usage_note: if summary.is_some() { detail } else { "" },
                     selected: draft.subscription_account_id.as_deref() == Some(account.id.as_str()),
                     ..Default::default()
                 };
@@ -1031,12 +1094,22 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     {
         draft.daybreak = Some(!is_on);
     }
+    let mut controls_input_changed = false;
     if let Some(model) = picked_model {
         draft.model = model;
         draft.thinking_option_id = None;
+        controls_input_changed = true;
     }
     if let Some(thinking) = picked_thinking {
         draft.thinking_option_id = thinking;
+        controls_input_changed = true;
+    }
+    if let Some((key, _, value)) = picked_option {
+        if value.is_null() {
+            draft.provider_options.remove(&key);
+        } else {
+            draft.provider_options.insert(key, value);
+        }
     }
     if let Some(account) = picked_account {
         draft.subscription_account_id = account;
@@ -1045,8 +1118,16 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         draft.provider = provider;
         draft.model = None;
         draft.thinking_option_id = None;
+        draft.provider_options.clear();
         draft.subscription_account_id = None;
         draft.daybreak = None;
+        controls_input_changed = true;
+    }
+    if controls_input_changed {
+        state.reconcile_draft_options_if_cached(&option_controls);
+        let next_key = state.new_workspace_controls_key();
+        let next_opts = state.new_workspace.provider_options.clone();
+        state.ensure_provider_controls_loaded(next_key, &next_opts);
     }
     if refresh_usage {
         state.refresh_subscriptions_usage();

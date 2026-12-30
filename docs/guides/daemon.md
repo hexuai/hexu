@@ -18,8 +18,9 @@ Follow the [installation steps for your platform](../../README.md#try-the-experi
 The script installs `tp`, which installs the latest available [release](https://github.com/maci0/turbopaseo/releases). Both verify `.sha256` assets. The installation prefix defaults to `~/.local`. Set `TP_PREFIX` to change it.
 
 - The daemon lives in `opt/turbopaseo/paseo-<version>-porffor-<host>/` under the prefix.
-- The launcher creates `bin/paseo-tp` and, when available, `bin/paseo`. Windows uses `bin/paseo-tp.cmd` and `bin/paseo.cmd`.
-- Linux x64 adds `bin/tpui` and a desktop entry. Windows x64 adds `bin/tpui.cmd`. For the Linux AppImage option, see [installation and update flags](#updates-and-rollback).
+- The launcher creates `bin/paseo-tp` and, on fresh or migrated homes when available, `bin/paseo`. Windows uses `bin/paseo-tp.cmd` and `bin/paseo.cmd`.
+- Linux x64 adds `bin/tpui` and a desktop entry (`turbopaseo.desktop`). Windows x64 adds `bin/tpui.cmd`. For the Linux AppImage option, see [installation and update flags](#updates-and-rollback).
+- When `~/.paseo` already belongs to an unmigrated Paseo installation, `install.sh` and `tp install` install side by side and leave existing `bin/paseo`, `config.json`, `plugins/`, daemons, and service units untouched until you run `tp migrate` or `tp plugins sync`.
 
 macOS 13+: `install.sh` installs or updates `TurboPaseo.app` in `/Applications` (or `~/Applications` if `/Applications` is not writable), migrating any existing `TPUI.app` (falling back to newest release with macOS assets, or erroring after installing `tp`+daemon if none exist). `tp update` updates installed `TurboPaseo.app` or migrates `TPUI.app` (`tp update --only tpui` installs/updates from `tpui-macos.dmg`); `tp remove` keeps it.
 
@@ -33,6 +34,7 @@ Without `tp`, run `./paseo-tp-linux-x64 daemon start` (unpacks to `~/.local/shar
 `paseo-tp` bundles server-backed plugins under [`plugins/`](../../plugins/), including `cua-driver`, `paseo-alias`, `paseo-cleanup`, `paseo-daybreak`, [`paseo-manager`](../../plugins/paseo-manager/README.md), `paseo-subscriptions`, `paseo-yolo` and [`sortie`](../../plugins/sortie/README.md). `tp install`, `tp update`, and `tp plugins sync [--home <path>]` copy them to `<PASEO_HOME>/plugins/<id>/` and register new ones as directory plugins in `config.json`:
 - **Fresh:** seeds the bundled plugins, marks `.turbopaseo-bundled`, records IDs in `<PASEO_HOME>/plugins/.turbopaseo-seeded.json` (`0600`), sets `pluginsEnabled` if unset.
 - **Updates:** refreshes `.turbopaseo-bundled` dirs, keeping `config.json` flags (e.g. `enabled: false`).
+- **Existing unmigrated Paseo home:** `tp install`, `tp update`, and `tp rollback` leave `config.json` and `plugins/` untouched when `<PASEO_HOME>` already has Paseo data without TurboPaseo plugin markers. Run `tp migrate` or `tp plugins sync` to seed bundled plugins explicitly.
 - **Skipped:** user-installed IDs (no `.turbopaseo-bundled`, in `sources.json`, or other path) and user-removed previously seeded plugins (missing dir or `config.json` entry).
 
 `tp plugins sync` leaves the running daemon unchanged. Run [`tp restart`](#commands) to load the updates.
@@ -67,7 +69,7 @@ To undo a migration on the default home, run `tp stop` or revert the service’s
 
 ## Commands
 
-Use `tp help <command>` for options or `tp schema <command>` for a machine-readable command description. The lifecycle, diagnostics, migration, configuration, update and plugin sync commands accept `--home <path>` for the daemon home (default `PASEO_HOME` or `~/.paseo`).
+Use `tp help <command>` for options or `tp schema <command>` for a machine-readable command description. The lifecycle, diagnostics, migration, configuration, update, SSH and plugin sync commands accept `--home <path>` for the daemon home (default `PASEO_HOME` or `~/.paseo`).
 
 | Command | Effect |
 | --- | --- |
@@ -78,6 +80,7 @@ Use `tp help <command>` for options or `tp schema <command>` for a machine-reada
 | `tp config` | List settings. Use `tp config get <name>`, `tp config set <name> <value>` or `tp config unset <name>` to inspect, change or reset one. |
 | [`tp migrate`](#migrate-from-paseo-or-paseo-bun) | Inspect conflicts and choose which fixes to apply. |
 | [`tp plugins sync`](#bundled-plugins) | Refresh bundled plugins. |
+| [`tp ssh <host>`](#connect-over-ssh-tp-ssh) | Connect to a remote daemon via `~/.ssh/config` without manual relay pairing. Use `tp ssh --list` to list configured aliases. |
 
 **Check the target before using `--force`.** It allows `stop`, `reload` and `restart` to act on a daemon from another installation.
 
@@ -107,6 +110,16 @@ After installation or an update without `--apply`, use [`tp restart`](#commands)
 Both installation and update accept `--appimage` on Linux x64. The installer verifies the SHA-256 of `transcribe.cpp` (Vulkan and CPU on Linux and Windows, Metal on Apple Silicon, CPU on Intel Macs). See `transcribe.json` for the version.
 
 The launcher warns about an existing foreign `bin/paseo` and leaves it alone. Use `paseo-tp` in that case. It refuses to replace a foreign `bin/paseo-tp`. Both command names survive rollback.
+
+## Connect over SSH (`tp ssh`)
+
+`tp ssh <host>` connects to a remote Paseo daemon using your existing `ssh` client and `~/.ssh/config` (`Host` aliases, `User`, `Port`, `IdentityFile`, `ProxyJump`, `Include`, and the SSH agent) without manual relay pairing.
+
+1. **List configured SSH aliases:** run `tp ssh --list` (or `tp ssh --list --json`). Wildcard and negated `Host` patterns (`*`, `?`, `!`) are skipped while inherited defaults apply with OpenSSH first-match-wins order.
+2. **Connect to a remote host:** run `tp ssh <host>`. `tp` checks whether `paseo-tp` is installed and running on the remote host, opens (or reuses) a persistent background `ssh -f -N -L` tunnel on a deterministic local port (`16767`..`17766`, override with `--port`), registers the forwarded endpoint in `<PASEO_HOME>/hosts.json` for TPUI discovery, and launches `tpui --url ws://127.0.0.1:<port>/ws` in interactive TTY runs (pass `--no-open` to skip launching `tpui`).
+3. **Install or start remotely:** pass `--bootstrap` (`tp ssh <host> --bootstrap`) to install TurboPaseo on the remote host if missing and start its daemon before establishing the tunnel.
+
+Use `--remote-port <port>` to override auto-detected remote daemon ports, `--config <path>` (or `TP_SSH_CONFIG`) to read an alternate SSH config file, and `--json` for structured output. Non-interactive and `--json` runs pass `-o BatchMode=yes` to `ssh` and never prompt.
 
 ## Memory and CPU limits
 

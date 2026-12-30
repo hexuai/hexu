@@ -33,6 +33,45 @@ pub const CODE_FONT_RANGE: std::ops::RangeInclusive<f32> = 9.0..=22.0;
 pub const DEFAULT_USER_BUBBLE_PERCENT: u8 = 60;
 pub const USER_BUBBLE_RANGE: std::ops::RangeInclusive<u8> = 40..=100;
 
+/// Default maximum UTF-8 clipboard sync payload size, in KiB.
+pub const DEFAULT_CLIPBOARD_SYNC_MAX_KIB: u32 = 256;
+pub const CLIPBOARD_SYNC_MAX_KIB_RANGE: std::ops::RangeInclusive<u32> = 16..=1024;
+pub const CLIPBOARD_SYNC_SIZE_PRESETS_KIB: [u32; 4] = [64, 256, 512, 1024];
+
+/// Opt-in cross-host clipboard synchronization settings (disabled by default for privacy).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ClipboardSyncConfig {
+    /// Whether copying text broadcasts to other opted-in clients on the connected Paseo daemon.
+    pub enabled: bool,
+    /// Maximum UTF-8 payload size to sync in KiB.
+    pub max_kib: u32,
+    /// Skip payloads that look like private keys, API tokens, or credentials.
+    pub exclude_sensitive: bool,
+}
+
+impl Default for ClipboardSyncConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_kib: DEFAULT_CLIPBOARD_SYNC_MAX_KIB,
+            exclude_sensitive: true,
+        }
+    }
+}
+
+impl ClipboardSyncConfig {
+    pub const fn max_bytes(&self) -> usize {
+        (self.max_kib as usize) * 1024
+    }
+
+    pub fn clamp(&mut self) {
+        self.max_kib = self
+            .max_kib
+            .clamp(*CLIPBOARD_SYNC_MAX_KIB_RANGE.start(), *CLIPBOARD_SYNC_MAX_KIB_RANGE.end());
+    }
+}
+
 /// How long Space must be held in an empty message box before dictation starts, in milliseconds.
 pub const DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS: u32 = 2000;
 pub const SPACE_HOLD_DICTATION_DELAY_MS_RANGE: std::ops::RangeInclusive<u32> = 200..=5000;
@@ -957,12 +996,48 @@ fn default_daemon_url() -> String {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "SettingsLevelWire")]
 pub enum SettingsLevel {
     Simple,
     #[default]
     Standard,
     Expert,
+    Experimental,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SettingsLevelWire {
+    Simple,
+    Expert,
+    #[serde(alias = "labs", alias = "preview")]
+    Experimental,
+    #[serde(other)]
+    Standard,
+}
+
+impl From<SettingsLevelWire> for SettingsLevel {
+    fn from(wire: SettingsLevelWire) -> Self {
+        match wire {
+            SettingsLevelWire::Simple => Self::Simple,
+            SettingsLevelWire::Standard => Self::Standard,
+            SettingsLevelWire::Expert => Self::Expert,
+            SettingsLevelWire::Experimental => Self::Experimental,
+        }
+    }
+}
+
+impl SettingsLevel {
+    pub const ALL: [Self; 4] = [Self::Simple, Self::Standard, Self::Expert, Self::Experimental];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Simple => "Simple",
+            Self::Standard => "Standard",
+            Self::Expert => "Expert",
+            Self::Experimental => "Experimental",
+        }
+    }
 }
 
 /// How the window titlebar and frame decorations are drawn.
@@ -1097,6 +1172,10 @@ pub struct AppConfig {
     /// How long Space must be held in an empty message box before dictation starts, in milliseconds.
     #[serde(default = "default_space_hold_dictation_delay_ms")]
     pub space_hold_dictation_delay_ms: u32,
+    /// Temporarily mutes system audio output while dictation is recording and restores the prior
+    /// mute state when recording ends.
+    #[serde(default = "default_true")]
+    pub mute_output_while_dictating: bool,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
     pub better_paseo: BetterPaseoConfig,
@@ -1146,9 +1225,15 @@ pub struct AppConfig {
     pub daemon_url: String,
     #[serde(default)]
     pub hosts: Vec<SavedHost>,
+    /// Opt-in cross-host clipboard sync (OFF by default).
+    #[serde(default)]
+    pub clipboard_sync: ClipboardSyncConfig,
     /// Owner's avatar preference for the Workspace Board (default JRPG, custom seed, or image).
     #[serde(default)]
     pub owner_avatar: OwnerAvatarConfig,
+    /// User-customized keyboard shortcuts and multi-key chords.
+    #[serde(default)]
+    pub keybindings: crate::keybindings::KeybindingsConfig,
 }
 
 /// Persisted Owner avatar configuration for the Workspace Board.
@@ -1260,6 +1345,7 @@ impl Default for AppConfig {
             bug_reports: crate::bug_reports::Settings::default(),
             chat_display: ChatDisplay::Full,
             space_hold_dictation_delay_ms: DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS,
+            mute_output_while_dictating: true,
             auto_expand_reasoning: false,
             better_paseo: BetterPaseoConfig::default(),
             builtin_plugin_uis: BuiltinPluginUisConfig::default(),
@@ -1288,7 +1374,9 @@ impl Default for AppConfig {
                 is_relay: false,
                 status: "local".into(),
             }],
+            clipboard_sync: ClipboardSyncConfig::default(),
             owner_avatar: OwnerAvatarConfig::Default,
+            keybindings: crate::keybindings::KeybindingsConfig::default(),
         }
     }
 }
@@ -1493,6 +1581,7 @@ impl AppConfig {
         self.better_paseo.details_zoom_percent =
             self.better_paseo.details_zoom_percent.clamp(60, 190);
         self.bug_reports.clamp();
+        self.clipboard_sync.clamp();
         if self.daemon_url.trim().is_empty() {
             self.daemon_url = DEFAULT_DAEMON_URL.to_owned();
         }
@@ -2525,6 +2614,38 @@ mod tests {
     }
 
     #[test]
+    fn settings_level_orders_and_roundtrips_with_aliases_and_fallback() {
+        assert!(SettingsLevel::Simple < SettingsLevel::Standard);
+        assert!(SettingsLevel::Standard < SettingsLevel::Expert);
+        assert!(SettingsLevel::Expert < SettingsLevel::Experimental);
+        assert_eq!(SettingsLevel::default(), SettingsLevel::Standard);
+
+        for level in SettingsLevel::ALL {
+            let cfg = AppConfig {
+                settings_level: level,
+                ..AppConfig::default()
+            };
+            let encoded = serde_json::to_string(&cfg).expect("serialize settings_level");
+            let decoded: AppConfig = serde_json::from_str(&encoded).expect("deserialize settings_level");
+            assert_eq!(decoded.settings_level, level, "{level:?}");
+        }
+
+        for (raw, expected) in [
+            ("simple", SettingsLevel::Simple),
+            ("standard", SettingsLevel::Standard),
+            ("expert", SettingsLevel::Expert),
+            ("experimental", SettingsLevel::Experimental),
+            ("labs", SettingsLevel::Experimental),
+            ("preview", SettingsLevel::Experimental),
+            ("futureUnknownLevel", SettingsLevel::Standard),
+        ] {
+            let json = format!(r#"{{"settingsLevel":"{raw}"}}"#);
+            let cfg: AppConfig = serde_json::from_str(&json).expect(raw);
+            assert_eq!(cfg.settings_level, expected, "{raw}");
+        }
+    }
+
+    #[test]
     fn link_open_target_defaults_to_external_and_roundtrips() {
         let legacy: AppConfig = serde_json::from_str("{}").expect("legacy config");
         assert_eq!(legacy.link_open_target, LinkOpenTarget::ExternalBrowser);
@@ -2675,5 +2796,43 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clipboard_sync_config_defaults_off_clamps_and_roundtrips() {
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.clipboard_sync.enabled);
+        assert_eq!(cfg.clipboard_sync.max_kib, DEFAULT_CLIPBOARD_SYNC_MAX_KIB);
+        assert!(cfg.clipboard_sync.exclude_sensitive);
+
+        // Missing field in legacy JSON stays OFF by default.
+        let legacy: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.clipboard_sync.enabled);
+        assert_eq!(legacy.clipboard_sync.max_kib, 256);
+
+        cfg.clipboard_sync.enabled = true;
+        cfg.clipboard_sync.max_kib = 99999;
+        cfg.clipboard_sync.exclude_sensitive = false;
+        cfg.clamp();
+        assert_eq!(cfg.clipboard_sync.max_kib, *CLIPBOARD_SYNC_MAX_KIB_RANGE.end());
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        let decoded: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.clipboard_sync, cfg.clipboard_sync);
+    }
+
+    #[test]
+    fn mute_output_while_dictating_defaults_true_and_persists_false() {
+        let from_empty: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(from_empty.mute_output_while_dictating);
+
+        let mut cfg = AppConfig::default();
+        assert!(cfg.mute_output_while_dictating);
+        cfg.mute_output_while_dictating = false;
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"muteOutputWhileDictating\":false"));
+        let reloaded: AppConfig = serde_json::from_str(&json).unwrap();
+        assert!(!reloaded.mute_output_while_dictating);
     }
 }

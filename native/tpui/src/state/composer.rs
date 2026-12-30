@@ -172,6 +172,14 @@ impl AppState {
             return;
         }
 
+        if !has_images
+            && self.use_builtin_subscriptions()
+            && self.has_plugin(crate::accounts::PLUGIN)
+            && (text == "/account" || text.starts_with("/account "))
+        {
+            return self.account_command(text["/account".len()..].trim());
+        }
+
         if !has_images && let Some((plugin_id, command)) = self.plugin_command_in(&text) {
             self.composer_text.clear();
             self.plugin_events.push((plugin_id, command));
@@ -587,16 +595,12 @@ impl AppState {
         }
         let subscription_account_id = self.new_workspace.subscription_account_id.clone().filter(|id| {
             self.use_builtin_subscriptions()
-                && self
-                    .subscriptions
-                    .providers
-                    .get(&self.new_workspace.provider)
-                    .is_some_and(|family| {
-                        self.subscriptions
-                            .accounts
-                            .iter()
-                            .any(|a| a.id == *id && a.family == *family && !a.disabled)
-                    })
+                && self.subscriptions.providers.get(&self.new_workspace.provider).is_some_and(|family| {
+                    self.subscriptions
+                        .accounts
+                        .iter()
+                        .any(|a| a.id == *id && a.family == *family && a.selectable(self.subscriptions.auto_switch))
+                })
         });
         let daybreak = self.new_workspace.daybreak.filter(|_| self.offers_daybreak_for_draft());
         let initial_prompt = Some(prompt.clone()).filter(|prompt| !prompt.is_empty());
@@ -609,6 +613,7 @@ impl AppState {
             model: self.new_workspace.model.clone(),
             mode_id: self.new_workspace.mode_id.clone(),
             thinking_option_id: self.new_workspace.thinking_option_id.clone(),
+            provider_options: self.new_workspace.provider_options.clone(),
             subscription_account_id,
             daybreak,
             initial_prompt,

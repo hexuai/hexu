@@ -1,6 +1,6 @@
-use crate::client::{DaemonClientHandle, DaemonEvent, TimelinePage};
+use crate::client::{DaemonClientHandle, DaemonEvent, TimelinePage, UiCommand};
 use crate::config::AppConfig;
-use crate::protocol::{TimelineCursor, TimelineItem, UploadedImage};
+use crate::protocol::{ServerInfo, TimelineCursor, TimelineItem, UploadedImage};
 use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState, TimelineRowKind};
 use crate::theme::ThemeKind;
 use std::sync::Arc;
@@ -186,4 +186,154 @@ fn a_file_of_the_agents_folder_is_mentioned_by_its_path_there() {
     state.selected_agent_id = Some("a".into());
     state.handle_dropped_paths(&["/repo/docs/plan.md".into(), "/elsewhere/plan.md".into()]);
     assert_eq!(state.composer_text, "@docs/plan.md @/elsewhere/plan.md ");
+}
+
+#[test]
+fn local_terminal_drop_inserts_escaped_path_instantly_and_remote_drop_uploads() {
+    let ctx = egui::Context::default();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut local_state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    local_state.handle_dropped_paths_for_target(
+        &[std::path::PathBuf::from("/tmp/my file.txt")],
+        Some("term-local".into()),
+    );
+    let mut local_inputs = Vec::new();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let UiCommand::SendTerminalInput { terminal_id, data } = cmd {
+            local_inputs.push((terminal_id, data));
+        }
+    }
+    assert_eq!(local_inputs, vec![("term-local".into(), "'/tmp/my file.txt'".into())]);
+
+    // Remote host with feature enabled uploads via UploadFile and inserts remote path on reply.
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut remote_state = AppState::new(
+        "ws://192.168.1.50:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let mut info = ServerInfo::default();
+    info.server_id = "remote-1".into();
+    info.features.uploaded_image_attachments = true;
+    remote_state.connection = ConnectionState::Connected(info);
+
+    remote_state.handle_dropped_paths_for_target(
+        &[std::path::PathBuf::from("/Users/maci/report.pdf")],
+        Some("term-remote".into()),
+    );
+    let upload_id = match cmd_rx.try_recv().expect("UploadFile command") {
+        UiCommand::UploadFile { upload_id, target, source } => {
+            assert_eq!(
+                target,
+                crate::client::UploadTarget::Terminal {
+                    terminal_id: "term-remote".into()
+                }
+            );
+            assert!(matches!(source, crate::client::UploadSource::Path(_)));
+            upload_id
+        }
+        other => panic!("expected UploadFile, got {other:?}"),
+    };
+
+    event_tx
+        .send(DaemonEvent::FileUploadFinished {
+            upload_id,
+            target: crate::client::UploadTarget::Terminal {
+                terminal_id: "term-remote".into(),
+            },
+            result: Ok(crate::protocol::UploadedFileAttachment {
+                id: "upload_1".into(),
+                file_name: "report.pdf".into(),
+                mime_type: "application/pdf".into(),
+                size: 128,
+                path: "/home/remote/.paseo/uploads/upload_1/my report.pdf".into(),
+            }),
+        })
+        .unwrap();
+    remote_state.drain_daemon_events(&ctx);
+    match cmd_rx.try_recv().expect("SendTerminalInput after upload") {
+        UiCommand::SendTerminalInput { terminal_id, data } => {
+            assert_eq!(terminal_id, "term-remote");
+            assert_eq!(data, "'/home/remote/.paseo/uploads/upload_1/my report.pdf'");
+        }
+        other => panic!("expected SendTerminalInput, got {other:?}"),
+    }
+
+    // Legacy remote daemon without uploaded_image_attachments refuses safely.
+    let mut legacy_info = ServerInfo::default();
+    legacy_info.server_id = "remote-old".into();
+    legacy_info.features.uploaded_image_attachments = false;
+    remote_state.connection = ConnectionState::Connected(legacy_info);
+    remote_state.handle_dropped_paths_for_target(
+        &[std::path::PathBuf::from("/Users/maci/nope.txt")],
+        Some("term-remote".into()),
+    );
+    assert!(cmd_rx.try_recv().is_err());
+}
+
+#[test]
+fn opt_in_clipboard_sync_publishes_and_applies_without_ping_pong() {
+    let ctx = egui::Context::default();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut cfg = AppConfig::default();
+    assert!(!cfg.clipboard_sync.enabled, "clipboard sync must default to off");
+    cfg.clipboard_sync.enabled = true;
+
+    let mut state = AppState::new(
+        "ws://192.168.1.50:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        cfg,
+    );
+    let mut info = ServerInfo::default();
+    info.server_id = "remote-1".into();
+    info.features.clipboard_sync = true;
+    state.connection = ConnectionState::Connected(info);
+
+    state.on_local_clipboard_copy("cross-host text");
+    let published_hash = match cmd_rx.try_recv().expect("ClipboardSyncPublish") {
+        UiCommand::ClipboardSyncPublish {
+            content_hash, text, ..
+        } => {
+            assert_eq!(text, "cross-host text");
+            content_hash
+        }
+        other => panic!("expected ClipboardSyncPublish, got {other:?}"),
+    };
+
+    // Re-copying identical text does not emit a duplicate publish.
+    state.on_local_clipboard_copy("cross-host text");
+    assert!(cmd_rx.try_recv().is_err());
+
+    // Remote update from another host applies and suppresses immediate echo back.
+    let incoming_text = "from workstation";
+    event_tx
+        .send(DaemonEvent::ClipboardSyncReceived {
+            origin_id: "other-tpui".into(),
+            origin_label: Some("Workstation".into()),
+            content_hash: crate::clipboard_sync::content_hash(incoming_text),
+            text: incoming_text.into(),
+            byte_length: incoming_text.len(),
+            sent_at_ms: 42,
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_ne!(state.clipboard_sync.last_hash.as_deref(), Some(published_hash.as_str()));
+    state.on_local_clipboard_copy(incoming_text);
+    assert!(cmd_rx.try_recv().is_err(), "applied remote clipboard must not ping-pong back");
 }

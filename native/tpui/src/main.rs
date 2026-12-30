@@ -14,6 +14,7 @@ mod budgets;
 mod bug_reports;
 mod client;
 mod clipboard;
+mod clipboard_sync;
 mod compaction;
 mod config;
 mod cron;
@@ -23,6 +24,7 @@ mod cpu_limit;
 mod crash;
 mod cua;
 mod daemon_socket;
+mod deep_link;
 mod device_auth;
 mod dictation;
 mod diff_cache;
@@ -47,6 +49,7 @@ mod icons;
 #[cfg(target_os = "linux")]
 mod io_throttle;
 mod jrpg_avatar;
+mod keybindings;
 mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
@@ -198,6 +201,7 @@ impl eframe::egui_wgpu::CallbackTrait for WgpuDrawProbe {
 struct PaseoApp {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tabbar: Option<tabbar::Server>,
+    deep_link_server: Option<deep_link::Server>,
     state: AppState,
     ctx: egui::Context,
     /// `None` if no session storage path exists.
@@ -226,6 +230,7 @@ impl PaseoApp {
         session: Option<(PathBuf, Session)>,
         preload: StartupPreload,
         bench_startup: bool,
+        initial_deep_link: Option<deep_link::DeepLink>,
     ) -> Self {
         startup_perf::mark("app_new_start");
 
@@ -346,6 +351,9 @@ impl PaseoApp {
                 info
             });
         }
+        if let Some(link) = initial_deep_link {
+            state.handle_deep_link(link, &cc.egui_ctx);
+        }
         startup_perf::mark("app_new_end");
         Self {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -354,6 +362,13 @@ impl PaseoApp {
             } else {
                 tabbar::Server::start(cc.egui_ctx.clone())
                     .map_err(|err| log::warn!("could not start tab bar control: {err}"))
+                    .ok()
+            },
+            deep_link_server: if bench_startup {
+                None
+            } else {
+                deep_link::Server::start(cc.egui_ctx.clone())
+                    .map_err(|err| log::debug!("could not start deep-link listener: {err}"))
                     .ok()
             },
             state,
@@ -488,6 +503,14 @@ impl eframe::App for PaseoApp {
         if let Some(tabbar) = &self.tabbar {
             tabbar.poll(&mut self.state);
         }
+        if let Some(server) = &self.deep_link_server {
+            for link in server.poll() {
+                self.state.handle_deep_link(link, ctx);
+            }
+        }
+        for link in deep_link::drain_platform_incoming(ctx) {
+            self.state.handle_deep_link(link, ctx);
+        }
         // Input clock freezes while hidden.
         let hidden = self.shown_at == Some(ctx.input(|i| i.time)) && ctx.current_pass_index() == 0;
         if hidden {
@@ -576,6 +599,8 @@ impl eframe::App for PaseoApp {
 
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = self.state.dictation.stop_all();
+        dictation::flush_output_mute();
         self.state.shutdown_browser();
         self.wayland_dnd_guard = None;
         if self.bench_startup {
@@ -590,6 +615,7 @@ impl eframe::App for PaseoApp {
 
 struct CliArgs {
     url: Option<String>,
+    deep_link: Option<String>,
     password: Option<String>,
     theme: Option<ThemeKind>,
     titlebar: Option<TitlebarStyle>,
@@ -605,7 +631,12 @@ struct CliArgs {
 }
 
 fn parse_args() -> CliArgs {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from(iter: impl IntoIterator<Item = String>) -> CliArgs {
     let mut url = std::env::var("PASEO_DAEMON_URL").ok();
+    let mut deep_link = None;
     let mut password = std::env::var("PASEO_DAEMON_PASSWORD").ok();
     let mut theme = None;
     let mut titlebar = None;
@@ -620,12 +651,17 @@ fn parse_args() -> CliArgs {
     let mut aot_plugins = std::env::var("TPUI_AOT_PLUGINS")
         .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
 
-    let mut args = std::env::args().skip(1).peekable();
+    let mut args = iter.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--url" => {
                 if let Some(v) = args.next() {
                     url = Some(v);
+                }
+            }
+            "--open-url" => {
+                if let Some(v) = args.next() {
+                    deep_link = Some(v);
                 }
             }
             "--password" => {
@@ -690,12 +726,16 @@ fn parse_args() -> CliArgs {
                 eprintln!("This build has no {flag}. Some benchmarks need --features bench.");
                 std::process::exit(2);
             }
+            candidate if deep_link.is_none() && deep_link::looks_like_deep_link(candidate) => {
+                deep_link = Some(candidate.to_owned());
+            }
             _ => {}
         }
     }
 
     CliArgs {
         url,
+        deep_link,
         password,
         theme,
         titlebar,
@@ -1244,6 +1284,23 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    let initial_deep_link = if let Some(raw_url) = args.deep_link.as_deref() {
+        match deep_link::parse(raw_url) {
+            Ok(parsed) => {
+                if !args.bench_startup && deep_link::try_forward_to_running(raw_url) {
+                    return Ok(());
+                }
+                Some(parsed)
+            }
+            Err(err) => {
+                log::warn!("ignoring invalid deep link argument: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     if let Some(dir) = session::state_dir().filter(|_| config.builtin_plugin_uis.use_bug_reports()) {
         crash::install(&dir);
     }
@@ -1328,6 +1385,7 @@ fn main() -> eframe::Result {
                 session,
                 preload,
                 bench_startup,
+                initial_deep_link,
             )))
         }),
     );
@@ -1359,6 +1417,21 @@ mod vsync_tests {
         let off = with_vsync(surface, false);
         assert_eq!(off, SurfaceConfig { present_mode: PresentMode::AutoNoVsync, ..surface });
         assert_eq!(with_vsync(off, true), surface);
+    }
+
+    #[test]
+    fn cli_parses_positional_and_flag_deep_links() {
+        let positional = super::parse_args_from(["paseo://agent/ag-1".to_owned()]);
+        assert_eq!(positional.deep_link.as_deref(), Some("paseo://agent/ag-1"));
+
+        let flagged = super::parse_args_from([
+            "--open-url".to_owned(),
+            "paseo://workspace/ws-2".to_owned(),
+        ]);
+        assert_eq!(flagged.deep_link.as_deref(), Some("paseo://workspace/ws-2"));
+
+        let non_paseo = super::parse_args_from(["https://example.com".to_owned()]);
+        assert_eq!(non_paseo.deep_link, None);
     }
 
     #[test]

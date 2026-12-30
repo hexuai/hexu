@@ -29,7 +29,10 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use agents::QUIET_WORKING_THRESHOLD_SECS;
+pub(crate) use agents::{
+    CachedProviderControls, FOREGROUND_WAIT_WARNING_SECS, ForegroundWaitInfo, ForegroundWaitTarget,
+    QUIET_WORKING_THRESHOLD_SECS,
+};
 pub(crate) use appearance::{CommandCenterState, CommandScope, PreviewTheme};
 pub(crate) use attachments::{RemoteImageState, UserImage};
 pub(crate) use browser::BrowserUiState;
@@ -46,10 +49,13 @@ pub(crate) use resources::RemoteResourcesState;
 #[cfg(test)]
 pub(crate) use schedules::ScheduleLogsState;
 pub(crate) use schedules::{ScheduleDerivedState, ScheduleDraft, SchedulesState};
-pub(crate) use terminal::{TerminalDock, TerminalTabs};
+pub(crate) use terminal::{
+    MAX_PENDING_TERMINAL_INPUT_AGE, MAX_PENDING_TERMINAL_INPUT_BYTES, PendingTerminalInput,
+    TerminalDock, TerminalStreamCursor, TerminalTabs,
+};
 pub(crate) use timeline::{
-    AgentTimeline, Reading, TaskStatus, TimelineRow, TimelineRowKind, open_key, reading_key,
-    tool_label,
+    AgentTimeline, Reading, TaskStatus, TimelineRow, TimelineRowKind, is_shell_tool_call,
+    is_tool_running_status, open_key, reading_key, tool_label,
 };
 #[cfg(test)]
 pub(crate) use timeline::{Restoring, ToolTiming};
@@ -362,6 +368,8 @@ pub struct AppState {
     pub focus_set: Option<String>,
     pub visits: crate::navigate::Visits,
     pub jump_hints: crate::navigate::JumpHints,
+    pub chord_state: crate::keybindings::ChordState,
+    pub keybinding_recorder: Option<crate::keybindings::ShortcutRecorder>,
     pub switcher: Option<crate::navigate::Switcher>,
     pub sweep_later: crate::navigate::SweepLater,
     /// Monotonic counter bumped whenever `sweep_later` or workspace visits change so the Sweep
@@ -375,6 +383,8 @@ pub struct AppState {
     pub tools_open: bool,
 
     pub timelines: HashMap<String, AgentTimeline>,
+    /// Pending `(agent_id, row_id)` jump requested from outside the timeline (e.g. composer pill).
+    pub pending_timeline_jump: Option<(String, u64)>,
     /// Agents whose history is loaded before anyone opens it.
     timelines_to_load: VecDeque<String>,
     /// Lazily spawned background worker for local SQLite + persistent disk conversation caching.
@@ -416,6 +426,13 @@ pub struct AppState {
     new_workspace_sent_prompt: Option<(String, String)>,
     /// Uploaded image bytes fetched from a remote daemon, keyed by daemon path.
     pub remote_images: HashMap<String, RemoteImageState>,
+    /// Monotonic ID for remote file uploads triggered by drag-and-drop or paste.
+    pub next_upload_id: u64,
+    /// In-flight remote file uploads (`upload_id -> file_name`).
+    pub active_uploads: HashMap<u64, String>,
+    /// Runtime state for opt-in global cross-host clipboard sync.
+    pub clipboard_sync: crate::clipboard_sync::ClipboardSyncState,
+    pub(super) clipboard_sync_worker: crate::clipboard_sync::ClipboardSyncWorker,
 
     pub show_left_sidebar: bool,
     pub left_sidebar_width: f32,
@@ -471,9 +488,16 @@ pub struct AppState {
     pub client_msg_seq: u64,
     /// Unanswered sent messages `(agent, draft)` by message ID.
     unanswered: HashMap<String, UnansweredEntry>,
-    /// In-flight optimistic model/mode/thinking requests awaiting daemon acknowledgement.
+    /// In-flight optimistic model/mode/thinking/option requests awaiting daemon acknowledgement.
     pending_control_requests: HashMap<String, PendingControlRequest>,
     next_control_seq: u64,
+    /// Bounded cache of `provider.controls.list` responses keyed by `(provider, cwd, model, mode, thinking)`.
+    provider_controls_cache: HashMap<crate::protocol::ProviderControlsKey, CachedProviderControls>,
+    provider_controls_order: std::collections::VecDeque<crate::protocol::ProviderControlsKey>,
+    provider_controls_in_flight: HashSet<crate::protocol::ProviderControlsKey>,
+    pub(crate) provider_controls_hits: u64,
+    /// Active agents whose full controls/options have been requested or loaded for `(provider, model)`.
+    fetched_agent_controls: HashMap<String, (String, Option<String>)>,
     pub find: crate::ui::find::Find,
     /// The messages that wait for the agent on screen.
     pub queue: crate::queue::MessageQueue,
@@ -596,6 +620,8 @@ pub struct AppState {
     pub(crate) space_hold: Option<crate::ui::SpaceHold>,
     /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
     pub dictation: crate::dictation::DictationController,
+    /// Deferred `paseo://` deep link waiting for initial host/workspace/agent snapshots.
+    pub pending_deep_link: Option<crate::deep_link::DeepLink>,
     /// The agents as a record that plays their work.
     pub vibe: crate::ui::vibe::VibeState,
     /// An update that a restart puts to use.
@@ -652,6 +678,7 @@ impl AppState {
         config.theme = theme;
         config.daemon_url = daemon_url.clone();
         let show_hud = config.show_fps_hud;
+        let mute_output_while_dictating = config.mute_output_while_dictating;
         let max_fps = config.max_fps;
         // Started in a project, the app offers it. A desktop entry starts it in the home folder.
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -731,6 +758,8 @@ impl AppState {
             focus_set: None,
             visits: crate::navigate::Visits::default(),
             jump_hints: crate::navigate::JumpHints::default(),
+            chord_state: crate::keybindings::ChordState::default(),
+            keybinding_recorder: None,
             switcher: None,
             sweep_later: crate::navigate::SweepLater::default(),
             workspace_map: crate::ui::workspace_map::WorkspaceMap::default(),
@@ -740,6 +769,7 @@ impl AppState {
             working_open: false,
             tools_open: false,
             timelines: HashMap::new(),
+            pending_timeline_jump: None,
             timelines_to_load: VecDeque::new(),
             timeline_cache: None,
             hovered_agent: None,
@@ -770,6 +800,10 @@ impl AppState {
             new_workspace_images: Vec::new(),
             new_workspace_sent_prompt: None,
             remote_images: HashMap::new(),
+            next_upload_id: 1,
+            active_uploads: HashMap::new(),
+            clipboard_sync: crate::clipboard_sync::ClipboardSyncState::default(),
+            clipboard_sync_worker: crate::clipboard_sync::ClipboardSyncWorker::new(),
             show_left_sidebar: true,
             left_sidebar_width: 280.0,
             show_right_explorer: false,
@@ -813,6 +847,11 @@ impl AppState {
             unanswered: HashMap::new(),
             pending_control_requests: HashMap::new(),
             next_control_seq: 0,
+            provider_controls_cache: HashMap::new(),
+            provider_controls_order: std::collections::VecDeque::new(),
+            provider_controls_in_flight: HashSet::new(),
+            provider_controls_hits: 0,
+            fetched_agent_controls: HashMap::new(),
             find: crate::ui::find::Find::default(),
             queue: crate::queue::MessageQueue::default(),
             slash_commands: HashMap::new(),
@@ -893,7 +932,10 @@ impl AppState {
             yolo_approved: HashSet::new(),
             yolo_audit_log: VecDeque::new(),
             yolo_total_approved: 0,
-            dictation: crate::dictation::DictationController::new(),
+            dictation: crate::dictation::DictationController::with_mute_output(
+                mute_output_while_dictating,
+            ),
+            pending_deep_link: None,
             space_hold: None,
             vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,
@@ -956,6 +998,190 @@ impl AppState {
             .filter(|relay| !relay.is_empty() && relay != &host.ws_url)
             .map(|relay| (relay, host.password.clone()));
         self.connect_to_inner(host.ws_url.clone(), host.password.clone());
+    }
+
+    fn find_saved_host(&self, query: &str) -> Option<crate::config::SavedHost> {
+        self.config
+            .hosts
+            .iter()
+            .find(|h| {
+                h.id == query
+                    || h.server_id.as_deref() == Some(query)
+                    || h.label.eq_ignore_ascii_case(query)
+                    || h.is_at(query)
+            })
+            .cloned()
+    }
+
+    fn is_connected_to_host(&self, host: &crate::config::SavedHost) -> bool {
+        if host.is_at(&self.daemon_url) {
+            return true;
+        }
+        if let ConnectionState::Connected(info) = &self.connection
+            && host.server_id.as_deref() == Some(info.server_id.as_str())
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Routes a validated `paseo://` deep link safely without executing external commands.
+    pub fn handle_deep_link(&mut self, link: crate::deep_link::DeepLink, ctx: &egui::Context) {
+        use crate::deep_link::DeepLink;
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.command_center.open = false;
+
+        match link {
+            DeepLink::Focus => {}
+            DeepLink::Pair { link } => {
+                self.pending_deep_link = None;
+                self.settings_url_draft = link;
+                self.settings_password_draft.clear();
+                crate::ui::settings::open_connection_section();
+                self.open_view(ActiveView::Settings);
+                self.show_toast("Pairing link loaded. Review and click Save and reconnect.");
+            }
+            DeepLink::Host { host } => {
+                self.pending_deep_link = None;
+                if let Some(saved) = self.find_saved_host(&host) {
+                    let label = saved.label.clone();
+                    if !self.is_connected_to_host(&saved) {
+                        self.connect_to_saved_host(&saved);
+                    }
+                    self.show_toast(format!("Switching to {label}"));
+                } else {
+                    crate::ui::settings::open_connection_section();
+                    self.open_view(ActiveView::Settings);
+                    self.show_toast(format!("Saved host \"{host}\" not found"));
+                }
+            }
+            DeepLink::Agent { host, agent_id } => {
+                if let Some(host_query) = host {
+                    match self.find_saved_host(&host_query) {
+                        Some(saved) if !self.is_connected_to_host(&saved) => {
+                            self.pending_deep_link = Some(DeepLink::Agent {
+                                host: None,
+                                agent_id,
+                            });
+                            let label = saved.label.clone();
+                            self.connect_to_saved_host(&saved);
+                            self.show_toast(format!("Switching to {label}"));
+                            return;
+                        }
+                        Some(_) => {}
+                        None => {
+                            crate::ui::settings::open_connection_section();
+                            self.open_view(ActiveView::Settings);
+                            self.show_toast(format!("Saved host \"{host_query}\" not found"));
+                            return;
+                        }
+                    }
+                }
+                if self.agents.contains_key(&agent_id) {
+                    self.pending_deep_link = None;
+                    self.select_agent(agent_id);
+                } else if !matches!(self.connection, ConnectionState::Connected(_))
+                    || self.agents.is_empty()
+                {
+                    self.pending_deep_link = Some(DeepLink::Agent {
+                        host: None,
+                        agent_id,
+                    });
+                } else {
+                    self.pending_deep_link = None;
+                    self.show_toast(format!("Agent \"{agent_id}\" not found"));
+                }
+            }
+            DeepLink::Workspace { host, workspace_id } => {
+                if let Some(host_query) = host {
+                    match self.find_saved_host(&host_query) {
+                        Some(saved) if !self.is_connected_to_host(&saved) => {
+                            self.pending_deep_link = Some(DeepLink::Workspace {
+                                host: None,
+                                workspace_id,
+                            });
+                            let label = saved.label.clone();
+                            self.connect_to_saved_host(&saved);
+                            self.show_toast(format!("Switching to {label}"));
+                            return;
+                        }
+                        Some(_) => {}
+                        None => {
+                            crate::ui::settings::open_connection_section();
+                            self.open_view(ActiveView::Settings);
+                            self.show_toast(format!("Saved host \"{host_query}\" not found"));
+                            return;
+                        }
+                    }
+                }
+                if self.workspaces.contains_key(&workspace_id) {
+                    self.pending_deep_link = None;
+                    self.select_workspace(workspace_id);
+                } else if !matches!(self.connection, ConnectionState::Connected(_))
+                    || self.workspaces.is_empty()
+                {
+                    self.pending_deep_link = Some(DeepLink::Workspace {
+                        host: None,
+                        workspace_id,
+                    });
+                } else {
+                    self.pending_deep_link = None;
+                    self.show_toast(format!("Workspace \"{workspace_id}\" not found"));
+                }
+            }
+            DeepLink::BugReport { case_id } => {
+                self.pending_deep_link = None;
+                self.open_view(ActiveView::BugReports);
+                self.bug_reports.open_case = Some(case_id);
+            }
+            DeepLink::Terminal { terminal_id } => {
+                self.pending_deep_link = None;
+                self.open_alert(crate::alerts::AlertTarget::Terminal(terminal_id), None, ctx);
+            }
+            DeepLink::Settings { section } => {
+                self.pending_deep_link = None;
+                if let Some(name) = section {
+                    let prev_level = self.config.settings_level;
+                    let _ = crate::ui::settings::open_section_by_name(
+                        &name,
+                        &mut self.config.settings_level,
+                    );
+                    if self.config.settings_level != prev_level {
+                        self.config.save();
+                    }
+                }
+                self.open_view(ActiveView::Settings);
+            }
+        }
+    }
+
+    fn resolve_pending_deep_link(&mut self, agents_listed: bool, workspaces_listed: bool) {
+        use crate::deep_link::DeepLink;
+
+        match self.pending_deep_link.clone() {
+            Some(DeepLink::Agent { agent_id, .. }) => {
+                if self.agents.contains_key(&agent_id) {
+                    self.pending_deep_link = None;
+                    self.command_center.open = false;
+                    self.select_agent(agent_id);
+                } else if agents_listed {
+                    self.pending_deep_link = None;
+                    self.show_toast(format!("Agent \"{agent_id}\" not found"));
+                }
+            }
+            Some(DeepLink::Workspace { workspace_id, .. }) => {
+                if self.workspaces.contains_key(&workspace_id) {
+                    self.pending_deep_link = None;
+                    self.command_center.open = false;
+                    self.select_workspace(workspace_id);
+                } else if workspaces_listed {
+                    self.pending_deep_link = None;
+                    self.show_toast(format!("Workspace \"{workspace_id}\" not found"));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn connect_to_inner(&mut self, url: String, password: Option<String>) {
@@ -1091,6 +1317,80 @@ impl AppState {
         }
     }
 
+    pub fn is_remote_host(&self) -> bool {
+        !self.daemon_url.trim().is_empty() && !crate::local_diff::is_local_daemon(&self.daemon_url)
+    }
+
+    /// Updates the daemon's `"clipboard.sync.update"` subscription to match user opt-in and pause.
+    pub fn sync_clipboard_subscription(&mut self) {
+        let active = self.config.clipboard_sync.enabled && !self.clipboard_sync.paused;
+        self.send_cmd(UiCommand::SetClipboardSync(active));
+        self.changes.pane(crate::pane::Pane::Sidebar);
+    }
+
+    /// Toggles temporary clipboard sync pause without changing the saved Settings opt-in.
+    pub fn toggle_clipboard_sync_paused(&mut self) {
+        if !self.config.clipboard_sync.enabled {
+            return;
+        }
+        self.clipboard_sync.paused = !self.clipboard_sync.paused;
+        self.sync_clipboard_subscription();
+        self.show_toast(if self.clipboard_sync.paused {
+            "Clipboard sync paused"
+        } else {
+            "Clipboard sync resumed"
+        });
+    }
+
+    /// Evaluates locally copied UTF-8 text and publishes it if opt-in clipboard sync is active.
+    pub fn on_local_clipboard_copy(&mut self, text: &str) {
+        match self.clipboard_sync.prepare_outbound(
+            text,
+            &self.config.clipboard_sync,
+            self.features().clipboard_sync,
+        ) {
+            crate::clipboard_sync::OutboundDecision::Publish(payload) => {
+                self.send_cmd(UiCommand::ClipboardSyncPublish {
+                    origin_id: payload.origin_id,
+                    origin_label: Some(payload.origin_label),
+                    content_hash: payload.content_hash,
+                    text: payload.text,
+                    sent_at_ms: payload.sent_at_ms,
+                });
+                self.changes.pane(crate::pane::Pane::Sidebar);
+            }
+            crate::clipboard_sync::OutboundDecision::SkipOversized { .. }
+            | crate::clipboard_sync::OutboundDecision::SkipSensitive { .. } => {
+                self.changes.pane(crate::pane::Pane::Sidebar);
+            }
+            _ => {}
+        }
+    }
+
+    /// Requests a one-shot background read of the OS clipboard (no polling, off the UI thread).
+    pub fn request_local_clipboard_sync_read(&self, ctx: &egui::Context) {
+        if self
+            .clipboard_sync
+            .is_active(&self.config.clipboard_sync, self.features().clipboard_sync)
+        {
+            self.clipboard_sync_worker.request_read(Some(ctx.clone()));
+        }
+    }
+
+    /// Drains local copy events and triggers a one-shot OS clipboard read when the window gains focus.
+    pub fn poll_clipboard_sync_frame(&mut self, ctx: &egui::Context, focused: bool) {
+        for text in crate::clipboard::take_local_copied_texts() {
+            self.on_local_clipboard_copy(&text);
+        }
+        for text in self.clipboard_sync_worker.drain_reads() {
+            self.on_local_clipboard_copy(&text);
+        }
+        if focused && !self.clipboard_sync.was_focused {
+            self.request_local_clipboard_sync_read(ctx);
+        }
+        self.clipboard_sync.was_focused = focused;
+    }
+
     pub fn submit_daemon_config_patch(&mut self, patch: serde_json::Value) {
         self.pending_daemon_config_saves = self.pending_daemon_config_saves.saturating_add(1);
         self.send_cmd(UiCommand::SetDaemonConfig(patch));
@@ -1102,10 +1402,15 @@ impl AppState {
         self.bug_reports.disconnected();
         self.unanswered.clear();
         self.pending_control_requests.clear();
+        self.provider_controls_cache.clear();
+        self.provider_controls_order.clear();
+        self.provider_controls_in_flight.clear();
+        self.fetched_agent_controls.clear();
         self.pending_archives.clear();
         self.pending_detaches.clear();
         self.pending_permission_responses.clear();
         self.pending_workspace_archives.clear();
+        self.sweep = Default::default();
         self.pending_workspace_pins.clear();
         self.pending_project_removals.clear();
         self.daybreak_in_flight.clear();
@@ -1135,6 +1440,7 @@ impl AppState {
         self.creating = false;
         self.new_workspace_sent_prompt = None;
         self.remote_images.clear();
+        self.active_uploads.clear();
         self.new_workspace.workspace_id = None;
         self.new_workspace.set_project(None, String::new());
         self.sorted_workspace_ids.clear();
@@ -1163,7 +1469,9 @@ impl AppState {
         self.cancelling_closed_tabs.clear();
         self.tab_groups = TabGroupsState::default();
         self.split_layout = None;
+        self.terminal_dock = TerminalDock::default();
         self.split_terminal_docks.clear();
+        self.quick_terminal.dock = TerminalDock::default();
         self.pending_terminal_pane = None;
         self.browser.pane_url_drafts.clear();
         self.browser.pending_split_pane = None;
@@ -1207,6 +1515,8 @@ impl AppState {
         self.yolo_approved.clear();
         self.yolo_audit_log.clear();
         self.yolo_total_approved = 0;
+        self.account_changes = Default::default();
+        self.account_dialog = None;
         self.subscriptions = SubscriptionsStateView::default();
         self.subscriptions_refreshing = false;
         self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);

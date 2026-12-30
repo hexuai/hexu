@@ -57,6 +57,9 @@ Use the [desktop guide](docs/guides/tpui.md) to set up TPUI and learn its shortc
     <td width="50%" valign="top"><a href="docs/guides/tpui.md#agent-arena"><img src="docs/images/screenshots/tpui-arena.png" alt="Agent arena showing the winner of a round above both answers"></a><br><strong>Agent arena</strong> has two agents answer a question and a third judge them.</td>
     <td width="50%" valign="top"><a href="docs/guides/tpui.md#resources-and-cleanup"><img src="docs/images/screenshots/tpui-resources.png" alt="Resources showing CPU, memory and disk use by project and agent"></a><br><strong>Resources</strong> shows what each project and agent uses.</td>
   </tr>
+  <tr>
+    <td colspan="2"><a href="docs/guides/tpui.md#subscriptions"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/tpui-subscriptions.png"><img src="docs/images/screenshots/tpui-subscriptions-light.png" alt="Claude and Codex account cards with usage bars, reset times and routing priorities" width="100%"></picture></a><br><strong>Subscriptions</strong> shows which accounts have quota left and which one the next agent will use.</td>
+  </tr>
 </table>
 
 [Mobile clients](native/tpui/mobile/) · [macOS builds](native/tpui/macos/) · [On-demand Blender and SolidCraft MCP proxy](scripts/mcp-on-demand/README.md)
@@ -84,7 +87,7 @@ On separate runtime tests, warm median `checkoutDiff` took 43.25–43.31 ms on n
 
 ## Porffor port
 
-Build from the pinned [Paseo fork](https://github.com/maci0/paseo/tree/0.23.0-tp). Use a C/C++ toolchain, `pkg-config`, Node 24 or newer, and libuv and OpenSSL development headers. Packaging also needs Zig and zstd.
+Build from the pinned [Paseo fork](https://github.com/maci0/paseo/tree/0.23.2-tp). Use a C/C++ toolchain, `pkg-config`, Node 24 or newer, and libuv and OpenSSL development headers. Packaging also needs Zig and zstd.
 
 ```sh
 git submodule sync
@@ -97,7 +100,7 @@ make dist            # release files in dist/ (UI= leaves out TPUI)
 
 The first build applies `patches/porffor/` to the pinned compiler in `.scratch/porffor/`. Set `PORF` to use another compiler, `PORFFOR_OPT` for C flags or `PORFFOR_JOBS` for parallelism (default 4). `make porffor-latest` updates the pin and runs the same smoke checks as the [daily workflow](.github/workflows/porffor-latest.yml).
 
-[Port notes and verification](docs/guides/porffor-port.md) · [Desktop build requirements](docs/guides/tpui.md#install-or-build) · [Release checks](docs/releases/releases.md)
+[Port notes and verification](docs/guides/porffor-port.md) · [Porffor patches](docs/guides/porffor-patches.md) · [Desktop build requirements](docs/guides/tpui.md#install-or-build) · [Release checks](docs/releases/releases.md)
 
 ## Docs
 

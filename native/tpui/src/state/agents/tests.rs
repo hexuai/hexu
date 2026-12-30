@@ -724,3 +724,506 @@ fn control_requests_revert_optimistic_state_on_error_and_timeout_without_clobber
     state.finish_control_request(&first_req, Some("stale timeout".into()), None);
     assert_eq!(state.agents["a1"].snapshot.model.as_deref(), Some("model-c"));
 }
+
+#[test]
+fn foreground_wait_detects_running_shell_and_tool_calls_and_tracks_warning() {
+    use crate::protocol::ToolCallDetail;
+    use crate::state::{FOREGROUND_WAIT_WARNING_SECS, ForegroundWaitTarget};
+
+    let mut state = AppState::new(
+        "http://127.0.0.1:6767".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        None,
+        AppConfig::default(),
+    );
+    let mut snap = AgentSnapshot {
+        id: "a1".into(),
+        provider: "claude".into(),
+        cwd: "/repo".into(),
+        status: "running".into(),
+        updated_at: Some("2026-12-30T10:00:00Z".into()),
+        ..Default::default()
+    };
+    let t0 = parse_iso_secs("2026-12-30T10:00:00Z").unwrap();
+    state
+        .agents
+        .insert("a1".into(), AgentEntry::from_snapshot(snap.clone(), None));
+
+    // Stale running tool call from an earlier turn must be ignored once a new UserMessage starts.
+    let mut tl = AgentTimeline::new("a1");
+    tl.push_item(
+        TimelineItem::ToolCall {
+            call_id: "old-call".into(),
+            name: "Bash".into(),
+            mcp: None,
+            status: "running".into(),
+            error: None,
+            detail: Some(ToolCallDetail {
+                kind: "shell".into(),
+                command: Some("sleep 999".into()),
+                ..Default::default()
+            }),
+            metadata: None,
+        },
+        "2026-12-30T09:50:00Z",
+        Some(1),
+    );
+    tl.push_item(
+        TimelineItem::UserMessage {
+            text: "run tests".into(),
+            message_id: None,
+            client_message_id: None,
+            images: Vec::new(),
+        },
+        "2026-12-30T09:59:55Z",
+        Some(2),
+    );
+    state.timelines.insert("a1".into(), tl);
+    assert!(
+        state.foreground_wait_for("a1", t0 + 10).is_none(),
+        "abandoned running tool from prior turn must not trigger foreground wait"
+    );
+
+    // Active shell tool call in current turn strips `cd /repo && ` and tracks elapsed + warning.
+    state.timelines.get_mut("a1").unwrap().push_item(
+        TimelineItem::ToolCall {
+            call_id: "call-1".into(),
+            name: "Bash".into(),
+            mcp: None,
+            status: "running".into(),
+            error: None,
+            detail: Some(ToolCallDetail {
+                kind: "shell".into(),
+                command: Some("cd /repo && cargo test --locked".into()),
+                ..Default::default()
+            }),
+            metadata: None,
+        },
+        "2026-12-30T10:00:00Z",
+        Some(3),
+    );
+    let row_id = state.timelines["a1"].rows.last().unwrap().id;
+
+    let early = state
+        .foreground_wait_for("a1", t0 + FOREGROUND_WAIT_WARNING_SECS - 1)
+        .expect("should detect running shell call");
+    assert!(early.is_command);
+    assert_eq!(early.short_summary, "cargo test --locked");
+    assert_eq!(early.elapsed_secs, FOREGROUND_WAIT_WARNING_SECS - 1);
+    assert_eq!(early.quiet_secs, FOREGROUND_WAIT_WARNING_SECS - 1);
+    assert!(!early.warning);
+    assert_eq!(early.target, ForegroundWaitTarget::TimelineRow(row_id));
+
+    let warned = state
+        .foreground_wait_for("a1", t0 + 42)
+        .expect("should still detect running shell call");
+    assert_eq!(warned.elapsed_secs, 42);
+    assert_eq!(warned.quiet_secs, 42);
+    assert!(warned.warning);
+
+    // New streaming output resets quiet_secs (clearing warning) while preserving elapsed_secs.
+    state.timelines.get_mut("a1").unwrap().push_item(
+        TimelineItem::ToolCall {
+            call_id: "call-1".into(),
+            name: "Bash".into(),
+            mcp: None,
+            status: "running".into(),
+            error: None,
+            detail: Some(ToolCallDetail {
+                kind: "shell".into(),
+                command: Some("cd /repo && cargo test --locked".into()),
+                output: Some("running 12 tests...".into()),
+                ..Default::default()
+            }),
+            metadata: None,
+        },
+        "2026-12-30T10:00:35Z",
+        Some(4),
+    );
+    let refreshed = state
+        .foreground_wait_for("a1", t0 + 42)
+        .expect("should detect running shell call after streaming update");
+    assert_eq!(refreshed.elapsed_secs, 42);
+    assert_eq!(refreshed.quiet_secs, 7);
+    assert!(!refreshed.warning);
+
+    // Completing the tool call hides foreground wait.
+    state.timelines.get_mut("a1").unwrap().push_item(
+        TimelineItem::ToolCall {
+            call_id: "call-1".into(),
+            name: "Bash".into(),
+            mcp: None,
+            status: "completed".into(),
+            error: None,
+            detail: Some(ToolCallDetail {
+                kind: "shell".into(),
+                command: Some("cd /repo && cargo test --locked".into()),
+                output: Some("ok".into()),
+                ..Default::default()
+            }),
+            metadata: None,
+        },
+        "2026-12-30T10:00:45Z",
+        Some(5),
+    );
+    assert!(state.foreground_wait_for("a1", t0 + 46).is_none());
+
+    // Non-shell running tool call falls back to the tool name.
+    state.timelines.get_mut("a1").unwrap().push_item(
+        TimelineItem::ToolCall {
+            call_id: "call-2".into(),
+            name: "WebFetch".into(),
+            mcp: None,
+            status: "running".into(),
+            error: None,
+            detail: Some(ToolCallDetail {
+                kind: "fetch".into(),
+                url: Some("https://example.com/docs".into()),
+                ..Default::default()
+            }),
+            metadata: None,
+        },
+        "2026-12-30T10:01:00Z",
+        Some(6),
+    );
+    let non_shell = state
+        .foreground_wait_for("a1", t0 + 78)
+        .expect("should detect non-shell running tool");
+    assert!(!non_shell.is_command);
+    assert_eq!(non_shell.tool_name, "Fetch");
+    assert_eq!(non_shell.elapsed_secs, 18);
+    assert!(!non_shell.warning);
+
+    // Agent waiting on permission or idle returns None.
+    snap.pending_permissions = Some(vec![
+        serde_json::from_value(serde_json::json!({ "id": "p1", "kind": "tool", "name": "Bash" }))
+            .unwrap(),
+    ]);
+    state
+        .agents
+        .insert("a1".into(), AgentEntry::from_snapshot(snap.clone(), None));
+    assert!(state.foreground_wait_for("a1", t0 + 90).is_none());
+
+    snap.pending_permissions = None;
+    snap.status = "idle".into();
+    state
+        .agents
+        .insert("a1".into(), AgentEntry::from_snapshot(snap, None));
+    assert!(state.foreground_wait_for("a1", t0 + 90).is_none());
+}
+
+#[test]
+fn foreground_wait_falls_back_to_process_telemetry_and_jump_expands_row() {
+    use crate::processes::{Owner, ProcessInfo};
+    use crate::state::ForegroundWaitTarget;
+
+    let mut state = AppState::new(
+        "http://127.0.0.1:6767".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        None,
+        AppConfig::default(),
+    );
+    let t0 = parse_iso_secs("2026-12-30T10:00:00Z").unwrap();
+    let mut snap = AgentSnapshot {
+        id: "a1".into(),
+        provider: "claude".into(),
+        cwd: "/repo".into(),
+        status: "running".into(),
+        updated_at: Some("2026-12-30T10:00:00Z".into()),
+        ..Default::default()
+    };
+    state
+        .agents
+        .insert("a1".into(), AgentEntry::from_snapshot(snap.clone(), None));
+
+    let make_proc = |pid: u32, parent: u32, started_at: i64, name: &str, args: &str, owner: Owner| {
+        ProcessInfo {
+            live_cwd: None,
+            pid,
+            parent,
+            started: 0,
+            started_at,
+            name: name.into(),
+            args: args.into(),
+            owner,
+            cpu: 0.0,
+            memory: 0,
+            disk: crate::processes::DiskUse::default(),
+            net: crate::processes::NetUse::default(),
+            gpu: 0.0,
+            vram: 0,
+            listening_ports: Vec::new(),
+            active_connections: Vec::new(),
+            open_scratch_paths: Vec::new(),
+            threads: 0,
+            open_fds: 0,
+        }
+    };
+    state.processes.snapshot.processes = vec![
+        make_proc(10, 1, t0 - 60, "paseo", "", Owner::Paseo),
+        make_proc(
+            20,
+            10,
+            t0 - 30,
+            "claude",
+            "",
+            Owner::Agent { id: "a1".into(), cwd: None, workspace: None },
+        ),
+        make_proc(
+            21,
+            20,
+            t0,
+            "cargo",
+            "build --release",
+            Owner::Agent { id: "a1".into(), cwd: None, workspace: None },
+        ),
+    ];
+
+    let wait = state
+        .foreground_wait_for("a1", t0 + 35)
+        .expect("should fall back to live child process telemetry");
+    assert!(wait.is_command);
+    assert_eq!(wait.short_summary, "cargo build --release");
+    assert_eq!(wait.elapsed_secs, 35);
+    assert!(wait.warning);
+    assert_eq!(wait.target, ForegroundWaitTarget::Process { pid: 21 });
+
+    // Background tasks suppress process-only fallback so background work is not mislabeled.
+    snap.background_work = Some(crate::protocol::BackgroundWorkSummary {
+        count: 1,
+        running_count: Some(1),
+    });
+    state
+        .agents
+        .insert("a1".into(), AgentEntry::from_snapshot(snap, None));
+    assert!(state.foreground_wait_for("a1", t0 + 35).is_none());
+
+    // jump_to_timeline_row expands the target row, clears stick_to_bottom, and queues jump.
+    let mut tl = AgentTimeline::new("a1");
+    tl.stick_to_bottom = true;
+    tl.push_item(
+        TimelineItem::ToolCall {
+            call_id: "call-jump".into(),
+            name: "Bash".into(),
+            mcp: None,
+            status: "running".into(),
+            error: None,
+            detail: None,
+            metadata: None,
+        },
+        "2026-12-30T10:00:00Z",
+        Some(1),
+    );
+    let row_id = tl.rows[0].id;
+    state.timelines.insert("a1".into(), tl);
+    state.jump_to_timeline_row("a1", row_id);
+    assert_eq!(state.pending_timeline_jump, Some(("a1".into(), row_id)));
+    assert!(!state.timelines["a1"].stick_to_bottom);
+    assert!(matches!(
+        state.timelines["a1"].rows[0].kind,
+        crate::state::TimelineRowKind::ToolCall { expanded: true, .. }
+    ));
+}
+
+#[test]
+fn timeline_stream_tool_call_invalidates_composer_pane() {
+    let ctx = egui::Context::default();
+    let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "http://127.0.0.1:6767".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.selected_agent_id = Some("a1".into());
+    let mut tl = AgentTimeline::new("a1");
+    tl.loaded = true;
+    state.timelines.insert("a1".into(), tl);
+    let _ = std::mem::take(&mut state.changes);
+
+    event_tx
+        .send(DaemonEvent::TimelineStreamItem {
+            agent_id: "a1".into(),
+            live: crate::client::LiveItem {
+                item: TimelineItem::ToolCall {
+                    call_id: "c1".into(),
+                    name: "Bash".into(),
+                    mcp: None,
+                    status: "running".into(),
+                    error: None,
+                    detail: None,
+                    metadata: None,
+                },
+                timestamp: "2026-12-30T10:00:00Z".into(),
+                at: None,
+                turn_id: None,
+                turn_metrics: Vec::new(),
+            },
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    let mut expected = crate::pane::Changes::default();
+    expected.rows("a1", 0);
+    expected.pane(crate::pane::Pane::Composer);
+    expected.pane(crate::pane::Pane::Explorer);
+    assert_eq!(
+        state.changes, expected,
+        "live tool call stream item for selected agent must invalidate Pane::Composer and Pane::Explorer"
+    );
+}
+
+#[test]
+fn request_set_option_works_for_modern_and_legacy_daemons_across_harnesses() {
+    let ctx = egui::Context::default();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "http://127.0.0.1:6767".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let mut info = ServerInfo::default();
+    info.features.provider_option_controls = true;
+    info.features.agent_config_apply = true;
+    state.connection = ConnectionState::Connected(info);
+
+    // 1. Modern daemon: Codex service_tier select uses agent.config.apply, reverts on failure, refreshes on success.
+    let mut codex_snap: AgentSnapshot = serde_json::from_value(json!({
+        "id": "a-codex",
+        "provider": "codex",
+        "cwd": "/repo",
+        "model": "gpt-6.2-sol",
+        "status": "idle",
+        "controls": [{
+            "type": "select",
+            "key": "service_tier",
+            "label": "Speed",
+            "defaultValue": "default",
+            "choices": [
+                { "value": "default", "label": "Standard" },
+                { "value": "fast", "label": "Fast" },
+                { "value": "ultrafast", "label": "Ultrafast" }
+            ]
+        }],
+        "options": { "service_tier": "default" }
+    }))
+    .unwrap();
+    codex_snap.normalize_option_controls();
+    state
+        .agents
+        .insert("a-codex".into(), AgentEntry::from_snapshot(codex_snap, None));
+
+    state.request_set_option("a-codex", "service_tier".into(), "Speed".into(), json!("fast"));
+    assert_eq!(
+        state.agents["a-codex"].snapshot.options.as_ref().and_then(|o| o.get("service_tier")),
+        Some(&json!("fast"))
+    );
+    let req_id = match cmd_rx.try_recv().unwrap() {
+        UiCommand::SetOption {
+            request_id,
+            agent_id,
+            key,
+            value,
+            expected_provider,
+            use_config_apply,
+        } => {
+            assert_eq!(agent_id, "a-codex");
+            assert_eq!(key, "service_tier");
+            assert_eq!(value, json!("fast"));
+            assert_eq!(expected_provider.as_deref(), Some("codex"));
+            assert!(use_config_apply);
+            request_id
+        }
+        other => panic!("expected SetOption, got {other:?}"),
+    };
+
+    event_tx
+        .send(DaemonEvent::AgentControlAnswered {
+            request_id: req_id,
+            error: Some("tier unavailable".into()),
+            notice: None,
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(
+        state.agents["a-codex"].snapshot.options.as_ref().and_then(|o| o.get("service_tier")),
+        Some(&json!("default"))
+    );
+    assert!(state.toast.as_ref().is_some_and(|(msg, _)| msg.contains("tier unavailable")));
+
+    state.request_set_option("a-codex", "service_tier".into(), "Speed".into(), json!("ultrafast"));
+    let req_id2 = match cmd_rx.try_recv().unwrap() {
+        UiCommand::SetOption { request_id, value, .. } => {
+            assert_eq!(value, json!("ultrafast"));
+            request_id
+        }
+        other => panic!("expected SetOption, got {other:?}"),
+    };
+    event_tx
+        .send(DaemonEvent::AgentControlAnswered {
+            request_id: req_id2,
+            error: None,
+            notice: None,
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(matches!(
+        cmd_rx.try_recv().unwrap(),
+        UiCommand::FetchAgent { ref agent_id } if agent_id == "a-codex"
+    ));
+
+    // 2. Legacy daemon (without providerOptionControls): Claude fast_mode toggle uses set_agent_feature_request.
+    state.connection = ConnectionState::Connected(ServerInfo::default());
+    let mut claude_snap: AgentSnapshot = serde_json::from_value(json!({
+        "id": "a-claude",
+        "provider": "claude",
+        "cwd": "/repo",
+        "model": "claude-opus-5-5",
+        "status": "idle",
+        "features": [{
+            "type": "toggle",
+            "id": "fast_mode",
+            "label": "Fast",
+            "icon": "zap",
+            "value": false
+        }]
+    }))
+    .unwrap();
+    claude_snap.normalize_option_controls();
+    state
+        .agents
+        .insert("a-claude".into(), AgentEntry::from_snapshot(claude_snap, None));
+
+    state.request_set_option("a-claude", "fast_mode".into(), "Fast".into(), json!(true));
+    assert_eq!(
+        state.agents["a-claude"].snapshot.options.as_ref().and_then(|o| o.get("fast_mode")),
+        Some(&json!(true))
+    );
+    match cmd_rx.try_recv().unwrap() {
+        UiCommand::SetOption {
+            agent_id,
+            key,
+            value,
+            expected_provider,
+            use_config_apply,
+            ..
+        } => {
+            assert_eq!(agent_id, "a-claude");
+            assert_eq!(key, "fast_mode");
+            assert_eq!(value, json!(true));
+            assert_eq!(expected_provider.as_deref(), Some("claude"));
+            assert!(!use_config_apply, "legacy daemon must use set_agent_feature_request");
+        }
+        other => panic!("expected SetOption, got {other:?}"),
+    }
+}

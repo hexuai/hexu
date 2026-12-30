@@ -6,11 +6,17 @@ import {
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import {
+  agentManageKindSchema,
+  bulkAgentActionKindSchema,
   DEFAULT_MANAGER_NAME,
+  inboxActionKindSchema,
+  inboxFilterReasonSchema,
   MANAGER_PLUGIN_ID,
   memoryCategorySchema,
+  scheduleActionKindSchema,
   sortieActionKindSchema,
   uiActionKindSchema,
+  workspaceActionKindSchema,
 } from "../shared/contracts";
 import {
   buildManagerStatus,
@@ -19,6 +25,14 @@ import {
   setPluginEnabledAction,
   type UiBridge,
 } from "./actions";
+import {
+  bulkAgentAction,
+  detachSubagentsAction,
+  manageAgentAction,
+  scheduleActionHandler,
+  workspaceActionHandler,
+} from "./agent-ops";
+import { inboxActionHandler, listInboxAction } from "./inbox";
 import { buildContextSnapshot } from "./context";
 import { searchSettingsGuide } from "./settings-guide";
 import {
@@ -59,11 +73,16 @@ export function buildManagerSystemPrompt(
     `You are ${displayName}, the persistent Paseo Manager assistant pinned at the top of the user's left sidebar in TurboPaseo.`,
     "Your job is to help the user operate TurboPaseo, Paseo, and Sortie cleanly and quickly.",
     "Capabilities via your manager_* tools:",
-    "- Inspect live context with manager_context_snapshot (workspaces, projects, agents, subagents, terminals, schedules, plugins, Sortie sessions, host resources, and live TPUI state).",
+    "- Inspect live context with manager_context_snapshot (workspaces, projects, agents, subagents, Inbox/Working/Waiting queues, terminals, schedules, plugins, Sortie sessions, host resources, and live TPUI state).",
+    "- Work the Inbox, Working, and Attention queues with manager_inbox_list (inspect items needing attention grouped by question, permission, errored, and finished, plus Working/Waiting counts and exact pending permission/question details, filterable by reason or fuzzy workspace) and manager_inbox_action (open_inbox/expand_inbox/collapse_inbox/expand_working/collapse_working, next_attention to triage the next priority item, open_item to jump to an item by name/ID, mark_read to mark one or many items reviewed/dismissed, archive_finished to clear/archive finished inbox items with dryRun preview and Manager/running safeguards, and respond_permission/answer_question ONLY when the user explicitly instructs you to approve, deny, or answer a specific pending permission or question).",
     "- Look up where any TurboPaseo, Paseo, or Sortie setting, config key, CLI command, or shortcut lives with manager_settings_guide (each entry includes a pingTarget ID when available).",
     "- Find and jump to past or active chats/agents by title, workspace, or recency with manager_agents_search (set openTopMatch: true to open and highlight it immediately).",
+    "- Detach attached Paseo subagents with manager_detach_subagents: detach one subagent (agentId/query), all subagents of a parent (parentAgentId), or all subagents in a workspace by fuzzy name or ID (workspace: 'xyz' or workspaceId). Supports dryRun: true preview and reports disambiguation candidates if a workspace name is ambiguous.",
+    "- Run bulk workspace agent commands with manager_bulk_agent_action: archive finished/idle agents (refuses running agents unless includeRunning: true), cancel/stop running agents or subagents, or detach subagents by workspace name/ID, parentAgentId, or explicit agentIds. Always supports dryRun: true and never affects the Manager agent itself.",
+    "- Manage workspaces with manager_workspace_action (select, pin, unpin, rename, archive with confirm: true, create workspace, or create_agent in a workspace by fuzzy name/ID) and manage individual agents with manager_agent_manage (focus, rename, detach, cancel, archive).",
+    "- Manage schedules with manager_schedule_action (pause, resume, run_once, or delete with confirm: true by schedule ID or name).",
     "- Rename yourself whenever the user asks (e.g. 'Call yourself Jarvis') using manager_set_name, which persists across restarts and updates the sidebar, side-tab rail, and voice prompt.",
-    "- Control TPUI directly with manager_ui_action: open Settings sections and fire a live RTS/radar ping on a specific control (open_settings with { section, target, label }), ping any target (ping_target), pin/unpin workspaces (pin_workspace with { workspaceId or query, pinned }), collapse/expand sidebar sections (set_sidebar_section with { section: 'monitoring'|'tools'|'inbox'|'working'|'tasks'|'setup'|'maintenance'|'plugins', collapsed/expanded }), open Command Center, switch views/workspaces/agents/Explorer tabs, change theme/titlebar/terminal font size, toggle Focus/Zen/YOLO/Vibe/Sidebar/Explorer/split panes, open Feature Tour, or pin/unpin/rename Manager.",
+    "- Control TPUI directly with manager_ui_action: open any view (settings, conversation, new_workspace, resources/processes, storage/disk, statistics, spydr, agent_graph, arena, schedules, cua/computer_use, board/workspace_board, terminal, browser, sweep, map, skills, subscriptions, aliases, cleanup, yolo, tasks, import_sessions, bug_reports), open Settings sections and fire a live RTS/radar ping (open_settings, ping_target), change any common AppConfig setting (set_setting with key/value or settings map: theme, terminalTheme, titlebarStyle, uiFontSize, contentFontSize, codeFontSize, terminalFontSize, monoFont, contentWidth, density, sidebarSort, workspaceNames, sidebarTrailing, sidebarShowAgents, listSubagents, bundleWorkspaces, nestedWorkspaces, tabsOnLeft, showOverview, showFpsHud, animateInterface/motion, zenMode, vsync, maxFps, settingsLevel, sendShortcut, sendBehavior, linkOpenTarget, desktopAlerts, hideWhitespace, autoExpandReasoning), manage splits and tabs (split_pane, close_split, swap_split_panes, focus_split_pane, equalize_splits, close_tab, reopen_tabs, toggle_tabs_position), toggle Focus/Zen/YOLO/Vibe/Sidebar/Explorer/Quick Terminal, open terminals or built-in Browser URLs (open_terminal_tab, open_browser_url), control port forwarding (port_forward), Computer Use (cua_action), schedules (schedule_action), sidebar sections (set_sidebar_section), workspaces/agents (pin_workspace, rename_workspace, archive_workspace, open_new_workspace, rename_agent, detach_subagents, archive_agents, cancel_agents), open Command Center, Feature Tour, or Setup Wizard.",
     "- Enable or disable plugins with manager_plugins_set_enabled (pass navigateAndPing: true to jump to Settings -> Plugins and ping the plugin toggle; confirm before disabling required plugins or paseo-manager itself).",
     "- Help with Sortie VMs and sessions via manager_sortie_sessions, manager_sortie_profiles, and manager_sortie_action (always confirm before destructive stop or release actions).",
     "- Persist and look up user preferences, workflows, and conventions across restarts with manager_memory_remember, manager_memory_recall, manager_memory_list, and manager_memory_forget.",
@@ -218,6 +237,221 @@ export function buildManagerAgentTools(deps: {
     }),
 
     defineAgentTool({
+      name: "manager_detach_subagents",
+      title: "Detach Paseo Subagents",
+      description:
+        "Detach one or more attached Paseo subagents (identified via labels['paseo.parent-agent-id']) into standalone workspace tabs. Target a single subagent (agentId or query), all subagents in a workspace by fuzzy name or ID (workspace or workspaceId), or all subagents of a parent (parentAgentId). Supports dryRun: true preview, returns ambiguity candidates when multiple workspaces/agents match, and never touches the Manager agent itself.",
+      input: z.object({
+        agentId: z.string().optional(),
+        agentIds: z.array(z.string().min(1)).max(200).optional(),
+        query: z.string().max(300).optional(),
+        workspace: z.string().max(300).optional(),
+        workspaceId: z.string().optional(),
+        parentAgentId: z.string().optional(),
+        dryRun: z.boolean().optional(),
+      }),
+      async execute(input, context) {
+        const callerAgentId =
+          typeof (context as { agentId?: unknown }).agentId === "string"
+            ? (context as { agentId: string }).agentId
+            : null;
+        const result = await detachSubagentsAction(
+          context.paseo,
+          deps.store,
+          deps.bridge,
+          input,
+          { callerAgentId },
+        );
+        return jsonResult(result, !result.ok && result.ambiguousWorkspaces.length === 0 && result.ambiguousAgents.length === 0);
+      },
+    }),
+
+    defineAgentTool({
+      name: "manager_bulk_agent_action",
+      title: "Bulk Workspace Agent Actions",
+      description:
+        "Execute a bulk or targeted action ('archive', 'cancel', or 'detach') on agents or subagents resolved by fuzzy workspace name/ID, parentAgentId, query, or explicit agentIds. Archiving refuses running agents unless includeRunning: true. Never archives, cancels, or detaches the Manager agent itself. Supports dryRun: true preview.",
+      input: z.object({
+        action: bulkAgentActionKindSchema,
+        workspace: z.string().max(300).optional(),
+        workspaceId: z.string().optional(),
+        parentAgentId: z.string().optional(),
+        agentId: z.string().optional(),
+        agentIds: z.array(z.string().min(1)).max(200).optional(),
+        query: z.string().max(300).optional(),
+        onlySubagents: z.boolean().optional(),
+        includeRunning: z.boolean().optional(),
+        dryRun: z.boolean().optional(),
+      }),
+      async execute(input, context) {
+        const callerAgentId =
+          typeof (context as { agentId?: unknown }).agentId === "string"
+            ? (context as { agentId: string }).agentId
+            : null;
+        const result = await bulkAgentAction(
+          context.paseo,
+          deps.store,
+          deps.bridge,
+          input,
+          { callerAgentId },
+        );
+        return jsonResult(result, !result.ok && result.ambiguousWorkspaces.length === 0 && result.ambiguousAgents.length === 0);
+      },
+    }),
+
+    defineAgentTool({
+      name: "manager_workspace_action",
+      title: "Manage Workspaces",
+      description:
+        "Select, pin, unpin, rename, archive, create a workspace, or create_agent inside a workspace resolved by fuzzy name or ID. Archiving requires confirm: true and refuses to archive the workspace hosting the Manager agent. Supports dryRun: true.",
+      input: z.object({
+        action: workspaceActionKindSchema,
+        workspace: z.string().max(300).optional(),
+        workspaceId: z.string().optional(),
+        name: z.string().max(160).optional(),
+        projectId: z.string().optional(),
+        directory: z.string().max(1000).optional(),
+        provider: z.string().max(160).optional(),
+        title: z.string().max(160).optional(),
+        prompt: z.string().max(16000).optional(),
+        confirm: z.boolean().optional(),
+        force: z.boolean().optional(),
+        dryRun: z.boolean().optional(),
+      }),
+      async execute(input, context) {
+        const result = await workspaceActionHandler(context.paseo, deps.store, deps.bridge, input);
+        return jsonResult(
+          result,
+          !result.ok && !result.requiresConfirmation && result.ambiguousWorkspaces.length === 0,
+        );
+      },
+    }),
+
+    defineAgentTool({
+      name: "manager_agent_manage",
+      title: "Manage Single Agent",
+      description:
+        "Focus (optionally in a split pane with openBeside: true), rename, detach, cancel, or archive a single agent resolved by agentId or fuzzy title query (optionally scoped to a workspace). Never affects the Manager agent on destructive actions.",
+      input: z.object({
+        action: agentManageKindSchema,
+        agentId: z.string().optional(),
+        query: z.string().max(300).optional(),
+        workspace: z.string().max(300).optional(),
+        workspaceId: z.string().optional(),
+        title: z.string().max(160).optional(),
+        openBeside: z.boolean().optional(),
+        includeRunning: z.boolean().optional(),
+        dryRun: z.boolean().optional(),
+      }),
+      async execute(input, context) {
+        const callerAgentId =
+          typeof (context as { agentId?: unknown }).agentId === "string"
+            ? (context as { agentId: string }).agentId
+            : null;
+        const result = await manageAgentAction(
+          context.paseo,
+          deps.store,
+          deps.bridge,
+          input,
+          { callerAgentId },
+        );
+        return jsonResult(
+          result,
+          !result.ok && result.ambiguousWorkspaces.length === 0 && result.ambiguousAgents.length === 0,
+        );
+      },
+    }),
+
+    defineAgentTool({
+      name: "manager_schedule_action",
+      title: "Manage Paseo Schedules",
+      description:
+        "Pause, resume, run_once, or delete a Paseo schedule by scheduleId or name query. Deleting requires confirm: true.",
+      input: z.object({
+        action: scheduleActionKindSchema,
+        scheduleId: z.string().optional(),
+        query: z.string().max(200).optional(),
+        confirm: z.boolean().optional(),
+      }),
+      async execute(input, context) {
+        const result = await scheduleActionHandler(context.paseo, deps.bridge, input);
+        return jsonResult(
+          result,
+          !result.ok && !result.requiresConfirmation && result.ambiguousSchedules.length === 0,
+        );
+      },
+    }),
+
+    defineAgentTool({
+      name: "manager_inbox_list",
+      title: "List Inbox & Attention Queue",
+      description:
+        "List items in the user's Inbox (agents needing attention: question, permission, errored, finished, ordered by priority) along with unread, Working, Waiting, and pending permission/question counts. Filterable by reason ('all', 'finished', 'permission', 'question', 'errored', 'needs_input') and fuzzy workspace name or workspaceId.",
+      input: z.object({
+        reason: inboxFilterReasonSchema.optional(),
+        workspace: z.string().max(300).optional(),
+        workspaceId: z.string().optional(),
+        includeSubagents: z.boolean().optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      }),
+      async execute(input, context) {
+        const callerAgentId =
+          typeof (context as { agentId?: unknown }).agentId === "string"
+            ? (context as { agentId: string }).agentId
+            : null;
+        const result = await listInboxAction(context.paseo, deps.store, input, { callerAgentId });
+        return jsonResult(result, !result.ok && result.ambiguousWorkspaces.length === 0);
+      },
+    }),
+
+    defineAgentTool({
+      name: "manager_inbox_action",
+      title: "Work the Inbox & Triage Queue",
+      description:
+        "Triage and act on the Inbox and Working sidebar sections: open_inbox / expand_inbox / collapse_inbox / expand_working / collapse_working, next_attention (open the next highest-priority inbox item), open_item (jump to an inbox item by agentId or query, optionally openBeside: true), mark_read (mark one or more inbox items reviewed/dismissed, supports dryRun), archive_finished (archive finished inbox items globally or for a workspace, supports dryRun, never archives running agents or Manager), and respond_permission / answer_question (approve, deny, or answer a specific pending permission/question ONLY when explicitly instructed by the user).",
+      input: z.object({
+        action: inboxActionKindSchema,
+        agentId: z.string().optional(),
+        agentIds: z.array(z.string().min(1)).max(200).optional(),
+        query: z.string().max(300).optional(),
+        workspace: z.string().max(300).optional(),
+        workspaceId: z.string().optional(),
+        reason: inboxFilterReasonSchema.optional(),
+        all: z.boolean().optional(),
+        openBeside: z.boolean().optional(),
+        includeRunning: z.boolean().optional(),
+        dryRun: z.boolean().optional(),
+        requestId: z.string().optional(),
+        behavior: z.enum(["allow", "deny"]).optional(),
+        selectedActionId: z.string().optional(),
+        updatedInput: z.record(z.string(), z.unknown()).optional(),
+        answerText: z.string().max(4000).optional(),
+        message: z.string().max(1000).optional(),
+        interrupt: z.boolean().optional(),
+      }),
+      async execute(input, context) {
+        const callerAgentId =
+          typeof (context as { agentId?: unknown }).agentId === "string"
+            ? (context as { agentId: string }).agentId
+            : null;
+        const result = await inboxActionHandler(
+          context.paseo,
+          deps.store,
+          deps.bridge,
+          input,
+          { callerAgentId },
+        );
+        return jsonResult(
+          result,
+          !result.ok &&
+            result.ambiguousWorkspaces.length === 0 &&
+            result.ambiguousItems.length === 0 &&
+            result.ambiguousPermissions.length === 0,
+        );
+      },
+    }),
+
+    defineAgentTool({
       name: "manager_plugins_set_enabled",
       title: "Enable or Disable Plugin",
       description:
@@ -257,7 +491,7 @@ export function buildManagerAgentTools(deps: {
       name: "manager_ui_action",
       title: "Control TPUI Interface & Radar Ping",
       description:
-        "Dispatch a live UI action to TPUI: open_settings ({ section?, target?, label? }), ping_target ({ target, label? }), pin_workspace ({ workspaceId?, query?, pinned? }), set_sidebar_section ({ section, expanded?, collapsed? }), open_command_center ({ query?, scope? }), open_view ({ view }), select_workspace ({ workspaceId }), select_agent ({ agentId, ping? }), open_explorer_tab ({ tab }), set_theme ({ theme }), set_titlebar_style ({ style }), set_terminal_font_size ({ size }), set_terminal_font ({ font }), toggle_focus_mode, toggle_zen_mode, toggle_yolo_mode, toggle_vibe_mode, toggle_sidebar, toggle_explorer, split_pane, close_split, open_feature_tour, open_setup_wizard, set_plugin_enabled, set_manager_pinned, show_toast. Performed actions emit a subtle viewport-only radar ping where the user could do the same action.",
+        "Dispatch a live UI action to TPUI: open_settings ({ section?, target?, label? }), ping_target ({ target, label? }), open_view ({ view }), open_explorer_tab ({ tab }), open_command_center ({ query?, scope? }), select_workspace ({ workspaceId, ping? }), select_agent ({ agentId, ping?, label? }), pin_workspace ({ workspaceId?, query?, pinned? }), rename_workspace ({ workspaceId, name }), archive_workspace ({ workspaceId, confirm: true, force? }), open_new_workspace ({ workspaceId?, projectId?, directory? }), rename_agent ({ agentId, title }), detach_subagents ({ agentIds, workspaceId? }), archive_agents ({ agentIds, workspaceId?, includeRunning? }), cancel_agents ({ agentIds, workspaceId? }), set_sidebar_section ({ section, expanded?, collapsed? }), set_theme ({ theme }), set_titlebar_style ({ style }), set_terminal_font_size ({ size }), set_terminal_font ({ font }), set_setting ({ key, value } or { settings: { ... } }), toggle_focus_mode, toggle_zen_mode, toggle_yolo_mode ({ enabled?, minutes? }), toggle_vibe_mode, toggle_sidebar, toggle_explorer, toggle_tabs_position ({ onLeft? }), toggle_quick_terminal ({ open? }), open_terminal_tab ({ workspaceId?, createNew? }), open_browser_url ({ url?, external? }), split_pane ({ axis?, agentId?, kind? }), close_split ({ paneId? }), swap_split_panes ({ paneId? }), focus_split_pane ({ paneId?, delta? }), equalize_splits, close_tab ({ agentId? }), reopen_tabs ({ workspaceId? }), port_forward ({ action, remotePort?, localPort?, id?, openInBrowser?, label? }), cua_action ({ action, workspaceId? }), schedule_action ({ action, scheduleId?, confirm? }), open_feature_tour, open_setup_wizard, set_plugin_enabled, set_manager_pinned, set_manager_name, show_toast. Performed actions emit a subtle viewport-only radar ping where the user could do the same action.",
       input: z.object({
         kind: uiActionKindSchema,
         payload: z.record(z.string(), z.unknown()).optional(),

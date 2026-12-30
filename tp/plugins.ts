@@ -20,6 +20,82 @@ import { acquireLockFile, flushDir, flushFile, flushTree } from "./files.ts";
 
 export const BUNDLED_MARKER = ".turbopaseo-bundled";
 export const SEEDED_STATE_FILE = ".turbopaseo-seeded.json";
+export const LEGACY_BUNDLED_STATE_FILE = ".turbopaseo-bundled-plugins.json";
+
+const EXISTING_PASEO_HOME_MARKERS = [
+  "config.json",
+  "paseo.db",
+  "daemon.sqlite",
+  "daemon.pid",
+  "paseo.pid",
+  "daemon.sock",
+  "paseo.sock",
+];
+
+function pathExists(filePath: string): boolean {
+  try {
+    lstatSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true when `paseoHome` already has TurboPaseo bundled-plugin tracking
+ * state or any plugin directory marked with `.turbopaseo-bundled`.
+ */
+export function hasTurboPaseoPluginState(paseoHome: string): boolean {
+  const home = resolve(paseoHome);
+  const pluginsDir = join(home, "plugins");
+  if (
+    existsSync(join(pluginsDir, SEEDED_STATE_FILE)) ||
+    existsSync(join(home, SEEDED_STATE_FILE)) ||
+    existsSync(join(pluginsDir, LEGACY_BUNDLED_STATE_FILE)) ||
+    existsSync(join(home, LEGACY_BUNDLED_STATE_FILE))
+  ) {
+    return true;
+  }
+  if (!existsSync(pluginsDir)) return false;
+  let entries: string[];
+  try {
+    entries = readdirSync(pluginsDir);
+  } catch {
+    return false;
+  }
+  for (const name of entries) {
+    if (name.startsWith(".")) continue;
+    const entryDir = join(pluginsDir, name);
+    try {
+      if (lstatSync(entryDir).isDirectory() && existsSync(join(entryDir, BUNDLED_MARKER))) {
+        return true;
+      }
+    } catch {
+      // Ignore disappearing or unreadable entries.
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when `paseoHome` already has regular Paseo data (`config.json`,
+ * `paseo.db`, `daemon.sqlite`, `daemon.pid`, `paseo.pid`, `daemon.sock`, or
+ * `paseo.sock`) and does not yet carry TurboPaseo bundled-plugin markers.
+ */
+export function isUnmigratedExistingPaseoHome(paseoHome: string): boolean {
+  const home = resolve(paseoHome);
+  if (!existsSync(home)) return false;
+  if (hasTurboPaseoPluginState(home)) return false;
+  for (const name of EXISTING_PASEO_HOME_MARKERS) {
+    if (pathExists(join(home, name))) return true;
+  }
+  return false;
+}
+
+/** Returns true when `releaseDir` contains at least one bundled plugin. */
+export function hasBundledPlugins(releaseDir: string): boolean {
+  return discoverBundledPlugins(releaseDir).length > 0;
+}
 
 const PLUGIN_ID_RE = /^[a-z][a-z0-9-]*$/;
 const IS_WIN = process.platform === "win32";
@@ -30,6 +106,186 @@ export interface SyncBundledPluginsOptions {
   tag: string;
   /** Override detection of whether the `sortie` CLI binary is installed. */
   hasSortieBinary?: () => boolean;
+  /** Override detection of whether an eligible Daybreak hardware-key session is present. */
+  hasDaybreakSession?: () => boolean;
+}
+
+const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const JWT_SEGMENT_RE = /^[\w-]+$/;
+
+function isAbsolutePath(pathStr: string): boolean {
+  return pathStr.startsWith("/") || /^[A-Za-z]:[\\/]/.test(pathStr) || pathStr.startsWith("\\\\");
+}
+
+function decodeBase64UrlToUtf8(input: string): string | null {
+  if (input.length === 0) return null;
+  const bytes: number[] = [];
+  let buf = 0;
+  let bits = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (ch === "=") break;
+    const idx = BASE64URL_ALPHABET.indexOf(ch);
+    if (idx < 0) return null;
+    buf = (buf << 6) | idx;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((buf >> bits) & 0xff);
+    }
+  }
+  let out = "";
+  let i = 0;
+  while (i < bytes.length) {
+    const b0 = bytes[i++]!;
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+    } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
+      const b1 = bytes[i++]!;
+      if ((b1 & 0xc0) !== 0x80) return null;
+      const cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+      if (cp < 0x80) return null;
+      out += String.fromCharCode(cp);
+    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+      const b1 = bytes[i++]!;
+      const b2 = bytes[i++]!;
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return null;
+      const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+      if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) return null;
+      out += String.fromCharCode(cp);
+    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+      const b1 = bytes[i++]!;
+      const b2 = bytes[i++]!;
+      const b3 = bytes[i++]!;
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) return null;
+      const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+      if (cp < 0x10000 || cp > 0x10ffff) return null;
+      const offset = cp - 0x10000;
+      out += String.fromCharCode(0xd800 + (offset >> 10), 0xdc00 + (offset & 0x3ff));
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+function hasEligibleDaybreakCodexHome(codexDir: string, nowSec: number): boolean {
+  try {
+    const auth: unknown = JSON.parse(readFileSync(join(codexDir, "auth.json"), "utf8"));
+    if (!isPlainObject(auth) || auth.auth_mode !== "chatgpt" || auth.OPENAI_API_KEY) return false;
+    const tokens = auth.tokens;
+    if (!isPlainObject(tokens)) return false;
+    const token = tokens.access_token;
+    const accountId = tokens.account_id;
+    if (typeof token !== "string" || typeof accountId !== "string" || accountId.trim().length === 0) {
+      return false;
+    }
+    const parts = token.split(".");
+    if (parts.length !== 3) return false;
+    if (!JWT_SEGMENT_RE.test(parts[0]!) || !JWT_SEGMENT_RE.test(parts[1]!) || !JWT_SEGMENT_RE.test(parts[2]!)) {
+      return false;
+    }
+    const headerStr = decodeBase64UrlToUtf8(parts[0]!);
+    const payloadStr = decodeBase64UrlToUtf8(parts[1]!);
+    if (headerStr === null || payloadStr === null) return false;
+    const header: unknown = JSON.parse(headerStr);
+    const claims: unknown = JSON.parse(payloadStr);
+    if (!isPlainObject(header) || header.alg !== "RS256" || !isPlainObject(claims)) return false;
+    if (claims.iss !== "https://auth.openai.com") return false;
+    if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp <= nowSec) return false;
+    if (
+      claims.nbf !== undefined &&
+      (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf) || claims.nbf > nowSec)
+    ) {
+      return false;
+    }
+    if (typeof claims.session_id !== "string" || claims.session_id.trim().length === 0) return false;
+    const account = claims["https://api.openai.com/auth"];
+    if (!isPlainObject(account) || account.chatgpt_account_id !== accountId) return false;
+    const methods = account.amr ?? claims.amr;
+    if (!Array.isArray(methods)) return false;
+    let hasHwk = false;
+    for (const method of methods) {
+      if (typeof method !== "string") return false;
+      if (method === "hwk") hasHwk = true;
+    }
+    if (!hasHwk) return false;
+
+    const modelsDoc: unknown = JSON.parse(readFileSync(join(codexDir, "models_cache.json"), "utf8"));
+    if (!isPlainObject(modelsDoc) || !Array.isArray(modelsDoc.models)) return false;
+    for (const model of modelsDoc.models) {
+      if (!isPlainObject(model) || typeof model.slug !== "string" || model.slug.length === 0) continue;
+      const programs = model.available_access_programs;
+      if (!isPlainObject(programs) || programs.daybreak_availability !== "available") continue;
+      if (!Array.isArray(programs.cyber)) continue;
+      if (programs.cyber.includes("daybreak_blue") || programs.cyber.includes("daybreak_red")) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks whether a Codex home on this machine has a hardware-key ChatGPT sign-in
+ * (`amr` includes `"hwk"`) and Daybreak model access (`daybreak_blue` or
+ * `daybreak_red`), matching `paseo-daybreak/server/auth.mts`. Used to decide the
+ * initial `enabled` flag when seeding the bundled `paseo-daybreak` plugin for
+ * the first time.
+ */
+export function detectDaybreakSession(
+  env: Record<string, string | undefined> = process.env,
+  home?: string,
+  paseoHome?: string,
+  nowSec: number = Date.now() / 1000,
+): boolean {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (dir: string): void => {
+    if (dir.length === 0 || !isAbsolutePath(dir) || seen.has(dir)) return;
+    seen.add(dir);
+    candidates.push(dir);
+  };
+
+  if (!env.CODEX_API_KEY && !env.OPENAI_API_KEY) {
+    let homeDir = home ?? env.HOME;
+    if (homeDir === undefined) {
+      try {
+        homeDir = homedir();
+      } catch {
+        homeDir = "";
+      }
+    }
+    const defaultCodex = env.CODEX_HOME || (homeDir.length > 0 ? join(homeDir, ".codex") : "");
+    addCandidate(defaultCodex);
+  }
+
+  if (paseoHome && paseoHome.length > 0) {
+    const subsHomes = join(resolve(paseoHome), "paseo-subscriptions", "data", "homes");
+    if (existsSync(subsHomes)) {
+      try {
+        for (const entry of readdirSync(subsHomes)) {
+          const full = join(subsHomes, entry);
+          try {
+            if (lstatSync(full).isDirectory()) {
+              addCandidate(full);
+            }
+          } catch {
+            // Skip unreadable entries.
+          }
+        }
+      } catch {
+        // Ignore unreadable subscriptions homes directory.
+      }
+    }
+  }
+
+  for (const dir of candidates) {
+    if (hasEligibleDaybreakCodexHome(dir, nowSec)) return true;
+  }
+  return false;
 }
 
 /**
@@ -518,14 +774,25 @@ export function syncBundledPlugins(options: SyncBundledPluginsOptions): SyncBund
           ? { ...baseConfig.plugins }
           : {};
         let sortieAvailable: boolean | undefined;
+        let daybreakAvailable: boolean | undefined;
         const defaultEnabledFor = (id: string): boolean => {
-          if (id !== "sortie") return true;
-          if (sortieAvailable === undefined) {
-            sortieAvailable = options.hasSortieBinary
-              ? options.hasSortieBinary()
-              : detectSortieBinary();
+          if (id === "sortie") {
+            if (sortieAvailable === undefined) {
+              sortieAvailable = options.hasSortieBinary
+                ? options.hasSortieBinary()
+                : detectSortieBinary();
+            }
+            return sortieAvailable;
           }
-          return sortieAvailable;
+          if (id === "paseo-daybreak") {
+            if (daybreakAvailable === undefined) {
+              daybreakAvailable = options.hasDaybreakSession
+                ? options.hasDaybreakSession()
+                : detectDaybreakSession(process.env, undefined, paseoHome);
+            }
+            return daybreakAvailable;
+          }
+          return true;
         };
         for (const entry of newConfigEntries) {
           if (mergedPlugins[entry.id] === undefined) {
@@ -549,7 +816,10 @@ export function syncBundledPlugins(options: SyncBundledPluginsOptions): SyncBund
 
   const nextSeededList = [...seededSet].sort();
   const nextSeededKey = nextSeededList.join("\n");
-  if (seededSet.size > 0 && (!seededStateExisted || nextSeededKey !== initialSeededKey)) {
+  const shouldWriteState =
+    (seededSet.size > 0 && (!seededStateExisted || nextSeededKey !== initialSeededKey)) ||
+    (skippedUser.length > 0 && !seededStateExisted && !configParseError);
+  if (shouldWriteState) {
     ensurePrivateDir(paseoHome);
     ensurePrivateDir(pluginsDir);
     writePrivateFile(
