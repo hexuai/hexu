@@ -2149,10 +2149,12 @@ fn paint_tab_preview_card(
         y += 4.0;
         let mut tx = x0;
         for (tag, color) in extra_tags {
-            let g = painter.layout_no_wrap(tag, ui_font(Weight::Medium, 10.5), color);
+            let fill = color.gamma_multiply(0.14);
+            let ink = p.status_text(color, p.surface1.blend(fill));
+            let g = painter.layout_no_wrap(tag, ui_font(Weight::Medium, 10.5), ink);
             let tw = g.size().x + 10.0;
             let pill = Rect::from_min_size(Pos2::new(tx, y), Vec2::new(tw, 16.0));
-            painter.rect_filled(pill, CornerRadius::same(4), color.gamma_multiply(0.14));
+            painter.rect_filled(pill, CornerRadius::same(4), fill);
             painter.rect_stroke(
                 pill,
                 CornerRadius::same(4),
@@ -2165,7 +2167,7 @@ fn paint_tab_preview_card(
                     (pill.center().y - g.size().y * 0.5).round(),
                 ),
                 g,
-                color,
+                ink,
             );
             tx += tw + 5.0;
         }

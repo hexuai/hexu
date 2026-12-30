@@ -266,7 +266,7 @@ pub(super) fn show_broadcast_picker(
     let font = ui_font(Weight::Medium, 12.0);
     let count_galley = count_text
         .as_ref()
-        .map(|t| ui.painter().layout_no_wrap(t.clone(), font.clone(), p.accent_bright));
+        .map(|t| ui.painter().layout_no_wrap(t.clone(), font.clone(), p.accent_text()));
     let height = ui_row(CONTROL_HEIGHT).min(DISC);
     let width = match &count_galley {
         Some(g) => (8.0 + 14.0 + 4.0 + g.size().x + 8.0).ceil(),
@@ -297,7 +297,7 @@ pub(super) fn show_broadcast_picker(
     }
 
     let tint = if active {
-        p.accent_bright
+        p.accent_text()
     } else if hot {
         p.foreground
     } else {

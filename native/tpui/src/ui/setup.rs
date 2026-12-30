@@ -1180,7 +1180,7 @@ fn layout(ui: &mut Ui, p: &Palette, d: &mut AppConfig, scene: &mut Scene) {
         toggle(ui, p, "Tabs on the left", "With the sidebar closed, put tabs on the left instead of on top.", &mut d.tabs_on_left);
         toggle(ui, p, "Motion", "Animate transitions and highlights.", &mut d.animate_interface);
         if d.animate_interface {
-            let row = toggle(ui, p, "Home animation", "Animate the new conversation screen.", &mut d.animate_home);
+            let row = toggle(ui, p, "Home animation", "Animate the logo on the New workspace page.", &mut d.animate_home);
             let row = row.with_max_x(ui.max_rect().right()).expand2(Vec2::new(16.0, 12.0));
             is_about_home = d.animate_home != had_home_animation || ui.rect_contains_pointer(row);
         }

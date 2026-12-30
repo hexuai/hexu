@@ -2963,7 +2963,7 @@ fn show_scope_bar(
                 s,
                 ui_mono(11.0),
                 if active {
-                    p.accent_bright
+                    p.accent_text()
                 } else {
                     p.foreground_extra_muted
                 },

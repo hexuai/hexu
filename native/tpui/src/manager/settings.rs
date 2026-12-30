@@ -9,7 +9,7 @@ const SECTIONS: &[(&str, &str)] = &[
         "Appearance",
         "theme activePluginTheme titlebarStyle zenMode animateInterface animateHome arenaVisualizations vsync maxFps showFpsHud splitPaneGap",
     ),
-    ("Animations & Effects", "animationEffects.*"),
+    ("Animations & effects", "animationEffects.*"),
     (
         "Fonts",
         "uiFontSize contentFontSize codeFontSize terminalFontSize monoFont",
