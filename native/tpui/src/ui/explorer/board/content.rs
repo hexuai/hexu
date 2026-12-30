@@ -4,19 +4,21 @@ use crate::protocol::WorkspaceDescriptor;
 use crate::state::{AgentEntry, AgentTimeline, TimelineRowKind};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
-use crate::ui::widgets::{ButtonKind, MenuRow, TextButton, menu_caption, menu_row, menu_separator, muted, tooltip, truncated_galley};
-use egui::{Color32, Id, Ui};
+use crate::ui::widgets::{ButtonKind, MenuRow, TextButton, menu_caption, menu_row, menu_separator, middle_elided_galley, muted, tooltip, truncated_galley};
+use egui::{Color32, FontId, Id, Ui};
 use fastframe_fonts::Weight;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+
+type Cut = fn(&egui::Painter, &str, FontId, Color32, f32) -> Arc<egui::Galley>;
 
 pub(super) fn render_extras(ui: &mut Ui, p: &Palette, extras: &[Extra], root: Option<&str>) {
     ui.spacing_mut().item_spacing.y = 4.0;
     for extra in extras {
         match extra {
             Extra::InvalidAttachment => {
-                ui.label(muted(p, "Invalid attachment reference"));
+                ui.label(muted(p, "Broken attachment link"));
             }
             Extra::Reference { label, target } => {
                 let icon = match target {
@@ -24,7 +26,7 @@ pub(super) fn render_extras(ui: &mut Ui, p: &Palette, extras: &[Extra], root: Op
                     Reference::Conversation { row: None, .. } => Icon::MessageSquare,
                     _ => Icon::Link,
                 };
-                if chip(ui, p, icon, label, true).clicked() {
+                if chip(ui, p, icon, label, true, truncated_galley).clicked() {
                     crate::board::request_reference(ui.ctx(), target.clone());
                 }
             }
@@ -40,16 +42,18 @@ pub(super) fn render_extras(ui: &mut Ui, p: &Palette, extras: &[Extra], root: Op
     }
 }
 
-fn chip(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, enabled: bool) -> egui::Response {
+/// `cut` lays out the label in the width that is left.
+fn chip(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, enabled: bool, cut: Cut) -> egui::Response {
     let button = |label| TextButton::new(ButtonKind::Secondary, label).icon(icon).enabled(enabled);
     let room = (ui.available_width() - button("").width(ui)).max(1.0);
-    let cut = truncated_galley(ui.painter(), label, ui_font(Weight::Medium, 13.0), Color32::PLACEHOLDER, room);
-    let response = button(cut.text()).show(ui, p);
+    let cut = cut(ui.painter(), label, ui_font(Weight::Medium, 13.0), Color32::PLACEHOLDER, room);
+    let shown: String = cut.rows.iter().map(|row| row.text()).collect();
+    let response = button(&shown).show(ui, p);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, enabled && ui.is_enabled(), label)
     });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if cut.elided { tooltip(response, p, label, None) } else { response }
+    if shown == label { response } else { tooltip(response, p, label, None) }
 }
 
 pub(super) fn attachment_chip(ui: &mut Ui, p: &Palette, file: &Attachment, root: Option<&str>) {
@@ -65,7 +69,7 @@ pub(super) fn attachment_chip(ui: &mut Ui, p: &Palette, file: &Attachment, root:
         file.name,
         crate::diff_cache::format_file_size(file.size)
     );
-    let button = chip(ui, p, icon, &label, root.is_some());
+    let button = chip(ui, p, icon, &label, root.is_some(), middle_elided_galley);
     if root.is_none() {
         button
             .on_disabled_hover_text("Open this board on its workspace host to access attachments");
