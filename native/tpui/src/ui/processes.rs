@@ -4876,8 +4876,8 @@ fn show_port_forward_form(
         ui.spacing_mut().item_spacing = Vec2::splat(GAP);
         if !can_reverse {
             draft.is_reverse = false;
-            ui.label(muted(p, "To this computer only"))
-                .on_hover_text("Reverse forwarding requires TurboPaseo on the remote host.");
+            let note = ui.label(muted(p, "To this computer only"));
+            tooltip(note, p, "Reverse forwarding requires TurboPaseo on the remote host", None);
         } else if let Some(is_reverse) = segmented_control(ui, p, &sides, draft.is_reverse) {
             draft.is_reverse = is_reverse;
             draft.is_focused = false;

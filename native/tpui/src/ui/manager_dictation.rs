@@ -8,7 +8,7 @@ use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, confirm_dialog, growing_field_with_id,
-    text_field,
+    text_field, tooltip,
 };
 use egui::{Id, Key, Modifiers, Pos2, RichText, Role, Ui, WidgetInfo};
 use fastframe_fonts::Weight;
@@ -139,9 +139,8 @@ fn show_context(
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            let details = TextButton::new(ButtonKind::Ghost, label)
-                                .show(ui, p)
-                                .on_hover_text("Preview attachment");
+                            let details = TextButton::new(ButtonKind::Ghost, label).show(ui, p);
+                            let details = tooltip(details, p, "Preview attachment", None);
                             if details.clicked() {
                                 *preview = (*preview != Some(item)).then_some(item);
                             }
@@ -150,7 +149,7 @@ fn show_context(
                             close.widget_info(|| {
                                 WidgetInfo::labeled(Role::Button, ui.is_enabled(), &name)
                             });
-                            if close.on_hover_text(name).clicked() {
+                            if tooltip(close, p, &name, None).clicked() {
                                 remove = Some(item);
                             }
                         });
