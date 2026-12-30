@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./context";
 import type { z } from "zod";
 import type { browserAction, layoutAction, viewsAction, SurfaceResult } from "../shared/surface";
 import type { UiBridge } from "./actions";

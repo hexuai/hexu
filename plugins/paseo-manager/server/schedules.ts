@@ -2,7 +2,7 @@ import type {
   PaseoApi,
   PaseoScheduleCreateOptions,
   PaseoScheduleUpdateOptions,
-} from "@getpaseo/client";
+} from "./context";
 import type { z } from "zod";
 import type { scheduleAction, scheduleInput } from "../shared/contracts";
 import { listAllAgents } from "./agent-ops";

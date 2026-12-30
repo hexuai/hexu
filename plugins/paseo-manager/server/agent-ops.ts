@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./context";
 import {
   MANAGER_PLUGIN_ID,
   type AgentActionFailure,

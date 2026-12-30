@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./context";
 import type { SpydrStateSnapshot } from "../shared/contracts";
 import { UiBridge } from "./actions";
 import { buildManagerAgentTools, buildManagerSystemPrompt } from "./agent-tools";

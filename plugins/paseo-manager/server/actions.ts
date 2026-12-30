@@ -2,7 +2,7 @@ import { agentSnapshot } from "./agent-ops";
 import { UiRequests } from "./ui-request";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./context";
 import {
   MANAGER_PLUGIN_ID,
   uiStateSnapshotSchema,

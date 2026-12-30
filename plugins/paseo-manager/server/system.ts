@@ -1,5 +1,5 @@
 import { arch, freemem, loadavg, platform, totalmem, uptime } from "node:os";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./context";
 import { z } from "zod";
 import { microvmAction, type subscriptionsAction, type systemAction, type SurfaceResult } from "../shared/surface";
 import type { UiBridge } from "./actions";

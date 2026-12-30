@@ -187,12 +187,18 @@ fn home_overrides_and_logs() {
         r#"{"daemon":{"listen":"127.0.0.1:23827"}}"#,
     );
     let j = f.data(&["status", "--home", "custom"]);
-    assert_eq!(j["home"], json!(f.path("custom")));
+    assert_eq!(
+        j["home"],
+        json!(f.path("custom").canonicalize().unwrap_or_else(|_| f.path("custom")))
+    );
     assert_eq!(j["configured_endpoint"], "127.0.0.1:23827");
     let j = f.data(&["logs", "--home", "custom", "--lines", "2"]);
     assert_eq!(j["text"], "line2\nline3\n");
     let j = f.data(&["status"]);
-    assert_eq!(j["home"], json!(f.path("test home")));
+    assert_eq!(
+        j["home"],
+        json!(f.path("test home").canonicalize().unwrap_or_else(|_| f.path("test home")))
+    );
     assert!(j["daemon"].is_null());
     let j = data(
         f.cmd(&["status"])
@@ -201,7 +207,10 @@ fn home_overrides_and_logs() {
             .output()
             .unwrap(),
     );
-    assert_eq!(j["home"], json!(f.path(".paseo")));
+    assert_eq!(
+        j["home"],
+        json!(f.path(".paseo").canonicalize().unwrap_or_else(|_| f.path(".paseo")))
+    );
 }
 #[cfg(unix)]
 fn private(path: &Path) {

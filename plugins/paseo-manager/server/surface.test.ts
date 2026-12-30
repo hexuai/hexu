@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./context";
 import { z } from "zod";
 import {
   browserAction,

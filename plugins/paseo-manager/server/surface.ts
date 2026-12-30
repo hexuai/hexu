@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./context";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import type { z } from "zod";
 import {
