@@ -229,7 +229,11 @@ impl AppState {
             .collect()
     }
 
-    pub(crate) fn tab_ids_for_workspace(&self, ws_id: &str, selected: Option<&String>) -> Vec<&String> {
+    pub(crate) fn tab_ids_for_workspace<'a>(
+        &'a self,
+        ws_id: &str,
+        selected: Option<&'a String>,
+    ) -> Vec<&'a String> {
         let manager = self.pinned_manager_agent();
         let defaults = self.agents_in(ws_id).iter().filter(|id| !self.closed_tabs.contains(*id));
         let grouped = self.tab_groups.groups.iter().flat_map(|group| &group.members);
