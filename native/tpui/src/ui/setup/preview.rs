@@ -573,7 +573,7 @@ fn paint_composer(painter: &Painter, p: &Palette, d: &AppConfig, scene: Scene, a
         text(painter, area.left() + 2.0, button.center().y, area.width() - 32.0, &how, Weight::Regular, p.foreground);
         return;
     }
-    painter.rect(area, 7, p.surface1, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
+    painter.rect(area, if p.nextstep { 0 } else { 7 }, p.surface1, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
     if scene != Scene::Home && d.animate_interface && !motion::is_calm() {
         composer_light::show_sample(painter, p, area, 7);
     }
