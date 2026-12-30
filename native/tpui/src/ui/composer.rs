@@ -5049,6 +5049,8 @@ mod tests {
                 option_values: &empty_options,
                 accounts: &[],
                 account: None,
+                subscriptions: &Default::default(),
+                route: None,
                 refreshing_usage: false,
                 session_metrics: &[],
                 follows_default: true,
