@@ -1395,6 +1395,12 @@ impl<'a> TextButton<'a> {
         let held = resp.is_pointer_button_down_on() && resp.hovered();
         let hovered = resp.hovered();
         let focused = resp.has_focus();
+        let mut painter = ui.painter().clone();
+        // Without a frame it fades like every other control.
+        let is_flat = !ui.is_enabled() && !matches!(self.kind, ButtonKind::Ghost | ButtonKind::GhostDanger);
+        if is_flat {
+            painter.set_opacity(painter.opacity() / ui.visuals().disabled_alpha());
+        }
         let kind = match self.kind {
             ButtonKind::Primary => XpButtonKind::Primary,
             ButtonKind::Secondary => XpButtonKind::Standard,
@@ -1405,10 +1411,13 @@ impl<'a> TextButton<'a> {
         let own = p.on_own_surface();
         if self.kind == ButtonKind::GhostDanger && !(held || hovered || focused) {
             // Keep ghost danger transparent until hovered/focused.
+        } else if is_flat {
+            winxp::paint_disabled_button(&painter, rect);
         } else {
             winxp::paint_button(ui.painter(), rect, kind, hovered, held, focused, false);
         }
         let text = match self.kind {
+            _ if is_flat => winxp::DISABLED_TEXT,
             ButtonKind::Primary => Color32::WHITE,
             ButtonKind::Danger | ButtonKind::GhostDanger if hovered || held => Color32::WHITE,
             ButtonKind::Danger | ButtonKind::GhostDanger => own.status_danger,
@@ -1419,21 +1428,21 @@ impl<'a> TextButton<'a> {
         let (mut x, cy) = (rect.left() + pad + shift, rect.center().y + shift);
         let mark = Pos2::new(x + 7.0, cy);
         if self.busy {
-            paint_spinner(ui.painter(), mark, 5.5, text, ui.input(|i| i.time));
+            paint_spinner(&painter, mark, 5.5, text, ui.input(|i| i.time));
             x += 20.0;
         } else if let Some(icon) = self.icon {
-            paint_icon(ui, icon, mark, 14.0, text);
+            paint_icon_at(ui.ctx(), &painter, icon, mark, 14.0, text);
             x += 20.0;
         }
-        let y = row_galley_top(ui.painter(), cy, &galley);
-        if self.kind == ButtonKind::Primary {
-            ui.painter().galley_with_override_text_color(
+        let y = row_galley_top(&painter, cy, &galley);
+        if self.kind == ButtonKind::Primary && !is_flat {
+            painter.galley_with_override_text_color(
                 Pos2::new(x + 1.0, y + 1.0),
                 Arc::clone(&galley),
                 Color32::from_rgba_premultiplied(12, 48, 12, 160),
             );
         }
-        ui.painter().galley_with_override_text_color(Pos2::new(x, y), galley, text);
+        painter.galley_with_override_text_color(Pos2::new(x, y), galley, text);
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.label));
     }
 }
@@ -2591,7 +2600,7 @@ pub fn select(
 fn menu_scroll_bar(ui: &mut Ui, p: &Palette) {
     let scroll = &mut ui.spacing_mut().scroll;
     scroll.floating = false;
-    if p.win2k {
+    if p.win2k || p.winxp {
         return;
     }
     scroll.foreground_color = false;

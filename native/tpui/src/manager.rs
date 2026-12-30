@@ -491,7 +491,7 @@ impl ManagerState {
             let drained: Vec<PendingMemoryOp> = self.memory.pending_ops.drain().map(|(_, op)| op).collect();
             for op in drained {
                 self.memory
-                    .rollback_op(op, "Connection dropped before memory change could be saved.".into());
+                    .rollback_op(op, "Connection dropped before memory change could be saved".into());
             }
         }
         if self.ensuring {
@@ -503,7 +503,7 @@ impl ManagerState {
                 self.dictation.text = prompt;
                 self.dictation.open = true;
             }
-            self.error = Some("Connection dropped before Manager chat could open.".into());
+            self.error = Some("Connection dropped before Manager chat could open".into());
         }
     }
 
@@ -1247,17 +1247,23 @@ impl AppState {
         let key = normalize_memory_key(&draft.key);
         let value = draft.value.trim().to_owned();
         if key.is_empty() {
-            self.manager.memory.error = Some("Key must include at least one letter or digit.".into());
+            self.manager.memory.error = Some("Key must include at least one letter or digit".into());
             self.changes.pane(Pane::Explorer);
             return;
         }
         if value.is_empty() {
-            self.manager.memory.error = Some("Fact value cannot be empty.".into());
+            self.manager.memory.error = Some("Fact value cannot be empty".into());
+            self.changes.pane(Pane::Explorer);
+            return;
+        }
+        let is_taken = |e: &ManagerMemoryEntry| e.key == key && original_key.as_deref() != Some(e.key.as_str());
+        if self.manager.memory.entries.iter().any(is_taken) {
+            self.manager.memory.error = Some(format!("There already is a fact named {key}"));
             self.changes.pane(Pane::Explorer);
             return;
         }
         if !self.manager_available() {
-            self.manager.memory.error = Some("Manager plugin is not connected.".into());
+            self.manager.memory.error = Some("Manager plugin is not connected".into());
             self.changes.pane(Pane::Explorer);
             return;
         }
@@ -1340,7 +1346,7 @@ impl AppState {
     /// Optimistically deletes a memory fact via `manager.memory.forget`, rolling back on failure.
     pub(crate) fn delete_manager_memory(&mut self, key: String) {
         if !self.manager_available() {
-            self.manager.memory.error = Some("Manager plugin is not connected.".into());
+            self.manager.memory.error = Some("Manager plugin is not connected".into());
             self.changes.pane(Pane::Explorer);
             return;
         }
@@ -1418,7 +1424,7 @@ impl AppState {
     /// Opens the centered Manager Dictation overlay and starts voice dictation if connected.
     pub(crate) fn open_manager_dictation(&mut self, ctx: &egui::Context) {
         if !self.manager_available() {
-            self.show_toast("Manager plugin is not enabled or connected.");
+            self.show_toast("Manager plugin is not enabled or connected");
             return;
         }
         self.manager.dictation.open = true;
@@ -1504,7 +1510,7 @@ impl AppState {
         if !self.manager_available() {
             self.manager.dictation.text = prompt;
             self.manager.dictation.open = true;
-            self.show_toast("Could not send to Manager: plugin is not connected.");
+            self.show_toast("Could not send to Manager: plugin is not connected");
             return;
         }
         if let Some(agent_id) = self.manager.agent_id.clone() {
@@ -1577,7 +1583,7 @@ impl AppState {
             return;
         }
         if !self.manager_available() {
-            let msg = "Manager plugin is not connected.";
+            let msg = "Manager plugin is not connected";
             self.manager.error = Some(msg.to_owned());
             self.show_toast(msg);
             return;
@@ -1733,7 +1739,7 @@ impl AppState {
                             }
                         }
                         Ok(_) => {
-                            let msg = "Manager plugin returned an empty agent ID.";
+                            let msg = "Manager plugin returned an empty agent ID";
                             self.manager.error = Some(msg.to_owned());
                             if let Some(prompt) = pending_prompt {
                                 self.manager.dictation.text = prompt;
@@ -4530,6 +4536,15 @@ mod tests {
         );
         assert_eq!(state.manager.memory.edit_draft, bad_draft);
         assert!(state.manager.memory.error.as_deref().unwrap_or("").contains("disk full"));
+
+        // A new fact does not replace one that has its name.
+        while rx.try_recv().is_ok() {}
+        let same_name = ManagerMemoryDraft { key: "Sortie Profile".into(), ..bad_draft };
+        state.save_manager_memory(None, same_name, true);
+        assert_eq!(state.manager.memory.entries.len(), 1);
+        assert!(state.manager.memory.entries[0].value.starts_with("Always"));
+        assert!(state.manager.memory.error.as_deref().is_some_and(|e| e.contains("sortie_profile")));
+        assert!(rx.try_recv().is_err());
 
         // Compress button sends a compression prompt straight to the Manager agent.
         state.compress_manager_memories(&ctx);

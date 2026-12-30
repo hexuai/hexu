@@ -28,7 +28,7 @@ mod tests;
 
 use crate::state::AppState;
 use crate::ui::widgets;
-use crate::{flow, motion};
+use crate::{flow, motion, win2k};
 use eframe::egui_wgpu;
 use egui::emath::TSTransform;
 use egui::epaint::{ClippedShape, Primitive, RectShape, TextShape};
@@ -799,6 +799,8 @@ struct Kept {
     zones: Vec<(Rect, bool)>,
     scrubs: Vec<Rect>,
     wheels: Vec<(Rect, Vec2b)>,
+    /// See [`win2k::dress_part`].
+    bars: Vec<win2k::Bar>,
     /// The pointer was over it, or over a widget of it.
     hot: bool,
     /// Pointer was inside when last shown.
@@ -1000,6 +1002,7 @@ impl Kept {
             let (rect, cursor_rect) = (ime.rect.translate(by), ime.cursor_rect.translate(by));
             ctx.output_mut(|o| o.ime = Some(IMEOutput { rect, cursor_rect, ..ime }));
         }
+        win2k::add_part_bars(&self.bars, by, clip);
         if let Some(due) = self.due {
             ctx.request_repaint_after(Duration::from_secs_f64((due - f.now).max(1e-9)));
         }
@@ -1300,6 +1303,7 @@ struct Recording {
 struct Around {
     painted: PaintList,
     discards: usize,
+    bars: usize,
     notes: Option<Notes>,
     asked: Option<Duration>,
     widgets: (usize, usize),
@@ -1352,6 +1356,7 @@ fn find(ui: &Ui, what: Part) -> Result<Rc<Kept>, Recording> {
         Box::new(Around {
             painted: ctx.graphics_mut(|g| std::mem::take(g.entry(layer))),
             discards: discards(ctx),
+            bars: win2k::part_bar_count(),
             notes: NOTES.replace(Some(Notes::default())),
             asked: ASKED.take(),
             widgets: widget_counts(ctx, layer),
@@ -1399,7 +1404,8 @@ impl Recording {
             widgets::keep_animated();
         }
         let mut painted = ctx.graphics_mut(|g| std::mem::replace(g.entry(layer), around.painted));
-        let shapes = take_shapes(&mut painted);
+        let mut shapes = take_shapes(&mut painted);
+        win2k::dress_part(ctx, layer, &mut shapes);
         let (first, floating) = around.widgets;
         let (last, floats) = widget_counts(ctx, layer);
         // Frees its place on the GPU for what comes now.
@@ -1482,6 +1488,7 @@ impl Recording {
             zones: notes.zones,
             scrubs: notes.scrubs,
             wheels: notes.wheels,
+            bars: win2k::part_bars_after(around.bars),
             hits: hits_of(&reads.widgets),
             reads: reads.widgets,
             cursors: reads.cursors,

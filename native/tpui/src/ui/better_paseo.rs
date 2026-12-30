@@ -10,7 +10,7 @@ use crate::display::{
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::MdStyle;
 use crate::protocol::{
-    AgentSnapshot, AgentStatus, PermissionAnswer, ProviderSnapshotEntry, ProviderSubagentDescriptor, TodoItem,
+    AgentPermissionRequest, AgentSnapshot, AgentStatus, PermissionAnswer, ProviderSnapshotEntry, ProviderSubagentDescriptor, TodoItem,
     ToolCallDetail, thinking_label,
 };
 use crate::session::{recall, remember, remember_flag};
@@ -35,6 +35,7 @@ use crate::ui::widgets::{
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
     tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
 };
+use crate::win2k;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers, Pos2, Rangef, Rect,
     Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -1641,7 +1642,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         });
         let area = ui.available_rect_before_wrap();
         let show_shortcuts = area.width() >= 640.0 && area.height() >= 360.0;
-        let shortcuts_h = if show_shortcuts { ui_row(26.0) } else { 0.0 };
+        let shortcuts_h = if show_shortcuts { ui_row(CONTROL_HEIGHT) } else { 0.0 };
         let lanes_height = (area.height() - shortcuts_h).max(120.0);
         let open = visible_lanes.iter().filter(|&&lane| !folded[lane as usize]).count();
         let gaps = LANE_GAP * visible_lanes.len().saturating_sub(1) as f32;
@@ -1655,7 +1656,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 // The scroll bar gets the space it needs below the lanes.
-                let bar = if total > area.width() { 12.0 } else { 0.0 };
+                let bar = if total > area.width() { win2k::scroll_bar_room().max(12.0) } else { 0.0 };
                 let size = Vec2::new(total, (lanes_height - bar).max(80.0));
                 let (row, _) = ui.allocate_exact_size(size, Sense::hover());
                 let mut left = row.left();
@@ -1791,6 +1792,8 @@ fn board_step(
 }
 
 const LANE_GAP: f32 = 12.0;
+/// Between the buttons that answer an agent.
+const BUTTON_GAP: f32 = 6.0;
 const LANE_HEADER: f32 = 36.0;
 const FOLDED_LANE: f32 = 36.0;
 /// The narrowest and widest a lane gets.
@@ -1863,7 +1866,6 @@ fn show_lane_cards(
         // Keeps the fade off the lane's border and round corners.
         lane_rect.max - Vec2::new(1.0, 6.0),
     );
-    let card_w = lane_rect.width() - 2.0 * CARD_GAP;
     let mut event = None;
     let builder = egui::UiBuilder::new()
         .id_salt(("bp_lane", lane.key()))
@@ -1879,6 +1881,9 @@ fn show_lane_cards(
         };
         let area = egui::ScrollArea::vertical().scroll_bar_visibility(bar);
         area.auto_shrink([false, false]).show(ui, |ui| {
+            // A bar that takes room stands beside the cards.
+            let is_beside = ui.available_width() < list.width();
+            let card_w = if is_beside { ui.available_width() - 4.0 } else { lane_rect.width() - 2.0 * CARD_GAP };
             let lane_idx = lane as usize;
             let clip = ui.clip_rect();
             let cull_top = clip.top() - 120.0;
@@ -2111,8 +2116,14 @@ fn task_card(
     if let Some(command) = &command {
         height += 4.0 + command.size().y + 2.0 * COMMAND_PAD;
     }
+    let answers = request.map_or_else(Vec::new, card_answers);
+    // Buttons too wide for the text column start at the edge of the card, or stand one below the other.
+    let widths = answers.iter().map(|(kind, label, _)| TextButton::new(*kind, label).width(ui) + BUTTON_GAP);
+    let answers_w = widths.sum::<f32>() - BUTTON_GAP;
+    let is_stacked = answers_w > width - 2.0 * PAD;
+    let button_rows = if is_stacked { answers.len() as f32 } else { 1.0 };
     if request.is_some() {
-        height += 6.0 + ui_row(CONTROL_HEIGHT) + 4.0;
+        height += 6.0 + button_rows * (ui_row(CONTROL_HEIGHT) + BUTTON_GAP) - BUTTON_GAP + 4.0;
     }
     if context_fill.is_some() {
         height += 6.0;
@@ -2184,33 +2195,25 @@ fn task_card(
     }
     if let Some(request) = request {
         y += 6.0;
-        let row = Rect::from_min_size(Pos2::new(left, y), Vec2::new(text_w, ui_row(CONTROL_HEIGHT)));
-        let builder = egui::UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center));
-        let mut buttons = ui.new_child(builder);
-        buttons.spacing_mut().item_spacing.x = 6.0;
-        // The form for a question and the text of a plan are in the conversation.
-        let opens = match request.kind.as_str() {
-            "question" => Some("Answer"),
-            "plan" => Some("Review"),
-            _ => None,
-        };
-        if let Some(label) = opens
-            && TextButton::new(ButtonKind::Primary, label).show(&mut buttons, p).clicked()
-        {
-            action = Some(KanbanAction::OpenAgent(id.to_owned()));
-        }
-        let allow = request.auto_approve_answer().map(|answer| (ButtonKind::Primary, request.allow_label(), answer));
-        let deny = (ButtonKind::Danger, "Deny", PermissionAnswer::Deny { action_id: None, message: None });
-        for (kind, label, answer) in allow.into_iter().chain([deny]).filter(|_| opens.is_none()) {
-            if TextButton::new(kind, label).show(&mut buttons, p).clicked() {
-                action = Some(KanbanAction::RespondPermission {
-                    agent_id: id.to_owned(),
-                    request_id: request.id.clone(),
-                    answer,
+        let row_h = ui_row(CONTROL_HEIGHT);
+        let mut at = Pos2::new(if answers_w > text_w { rect.left() + PAD } else { left }, y);
+        for (kind, label, answer) in answers {
+            let button = TextButton::new(kind, label);
+            let size = Vec2::new(button.width(ui), row_h);
+            let mut place = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, size)));
+            if button.show(&mut place, p).clicked() {
+                action = Some(match answer {
+                    Some(answer) => KanbanAction::RespondPermission {
+                        agent_id: id.to_owned(),
+                        request_id: request.id.clone(),
+                        answer,
+                    },
+                    None => KanbanAction::OpenAgent(id.to_owned()),
                 });
             }
+            at += if is_stacked { Vec2::new(0.0, row_h + BUTTON_GAP) } else { Vec2::new(size.x + BUTTON_GAP, 0.0) };
         }
-        y += row.height() + 4.0;
+        y += button_rows * (row_h + BUTTON_GAP) - BUTTON_GAP + 4.0;
     }
 
     let cy = y + foot * 0.5;
@@ -2285,6 +2288,19 @@ fn task_card(
 }
 
 /// Card actions laid out right-to-left.
+/// The buttons of a card that waits for the user. One without an answer opens the conversation, which
+/// has the form for a question and the text of a plan.
+fn card_answers(request: &AgentPermissionRequest) -> Vec<(ButtonKind, &str, Option<PermissionAnswer>)> {
+    match request.kind.as_str() {
+        "question" => return vec![(ButtonKind::Primary, "Answer", None)],
+        "plan" => return vec![(ButtonKind::Primary, "Review", None)],
+        _ => {}
+    }
+    let allow = request.auto_approve_answer().map(|answer| (ButtonKind::Primary, request.allow_label(), Some(answer)));
+    let deny = (ButtonKind::Danger, "Deny", Some(PermissionAnswer::Deny { action_id: None, message: None }));
+    allow.into_iter().chain([deny]).collect()
+}
+
 fn task_buttons(
     snap: &AgentSnapshot,
     status: AgentStatus,
@@ -3317,6 +3333,40 @@ mod tests {
         assert!(find("psql -f migrations/042.sql").is_some(), "no command");
         let shown = find(&error).expect("no error");
         assert!(shown.rows.len() > 1 && shown.rows.len() <= 3 && !shown.elided, "{}", shown.rows.len());
+    }
+
+    #[test]
+    fn answer_buttons_stay_inside_a_narrow_card() {
+        let (ctx, mut state) = test_ctx_and_state();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        state.agents.get_mut("agent-0").expect("agent").snapshot.status = "idle".into();
+        for theme in [ThemeKind::Light, ThemeKind::WinXp] {
+            let p = Palette::for_theme(theme);
+            for label in ["Allow once", "Allow for this session"] {
+                let request = serde_json::json!({
+                    "id": "p", "name": "Bash", "kind": "tool", "title": "Run database migration",
+                    "detail": { "type": "shell", "command": "psql -f migrations/042.sql" },
+                    "actions": [{ "id": "a", "label": label, "behavior": "allow" }],
+                });
+                let request = serde_json::from_value(request).expect("request");
+                state.agents.get_mut("agent-0").expect("agent").snapshot.pending_permissions = Some(vec![request]);
+                let mut card = Rect::NOTHING;
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    card = task_card(ui, &state, &p, "agent-0", KanbanLane::Waiting, 182.0, false, 0).0;
+                });
+                out.textures_delta.clear();
+                for wanted in [label, "Deny"] {
+                    let text = out.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == wanted => Some(text.visual_bounding_rect()),
+                        _ => None,
+                    });
+                    let text = text.unwrap_or_else(|| panic!("no {wanted}"));
+                    let is_inside = card.left() + 16.0 < text.left() && text.right() < card.right() - 16.0;
+                    let is_above_foot = text.bottom() < card.bottom() - 24.0;
+                    assert!(is_inside && is_above_foot, "{theme:?} {wanted}: {text:?} in {card:?}");
+                }
+            }
+        }
     }
 
     #[test]

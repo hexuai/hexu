@@ -36,9 +36,9 @@ const SOON: Duration = Duration::from_secs(3600);
 const LISTED: usize = 6;
 
 /// Between the card and the right edge of the conversation, whose scroll bar takes room in the
-/// Windows 2000 theme.
+/// classic Windows themes.
 fn right_margin() -> f32 {
-    if win2k::is_active() { win2k::SCROLL_BAR + 4.0 } else { MARGIN }
+    if win2k::scroll_bar_room() > 0.0 { win2k::SCROLL_BAR + 4.0 } else { MARGIN }
 }
 
 /// What the card takes off the right of the conversation.

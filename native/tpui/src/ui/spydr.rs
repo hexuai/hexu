@@ -1676,9 +1676,9 @@ fn ranked_presets(ui: &mut Ui, p: &Palette, providers: &[&ProviderSnapshotEntry]
             format!("{} / {} ({:.0}{unit}, {price})", m.provider, m.id, m.score)
         };
         let summary = match (worker, other) {
-            (Some(w), Some(o)) => format!("Worker — {}. Other roles — {}.", describe(w, "%"), describe(o, " Elo")),
-            (Some(w), None) => format!("All roles — {} based on terminal work only.", describe(w, "%")),
-            _ => format!("All roles — {} based on GDPval only.", describe(default, " Elo")),
+            (Some(w), Some(o)) => format!("Worker: {}. Other roles: {}.", describe(w, "%"), describe(o, " Elo")),
+            (Some(w), None) => format!("All roles: {} based on terminal work only.", describe(w, "%")),
+            _ => format!("All roles: {} based on GDPval only.", describe(default, " Elo")),
         };
         setting_row(ui, p, title, &summary, |ui| {
             if TextButton::new(ButtonKind::Secondary, button).show(ui, p).clicked() {

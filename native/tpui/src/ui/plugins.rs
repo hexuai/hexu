@@ -1446,7 +1446,7 @@ fn cleanup_card_head(
         let radius = CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 };
         let resp = opening_row(ui, p, head, slot.id.with("open"), title, radius);
         open = resp.clicked();
-        tooltip(resp, p, "Open the agent's chat", None);
+        tooltip(resp, p, "Open the agent’s chat", None);
         right = head.right() - OPENS_W;
     }
     let mut ended = false;

@@ -505,6 +505,66 @@ fn a_kept_scroll_bar_stays_highlighted() {
 }
 
 #[test]
+fn the_arrows_of_a_windows_xp_scroll_bar_follow_a_kept_row() {
+    use crate::{theme, winxp};
+    const ARROW: Color32 = win2k::rgb(0x4D_61_85);
+    winxp::set_active(true);
+    let mut window = Window::new();
+    let palette = theme::Palette::for_theme(theme::ThemeKind::WinXp);
+    theme::apply_palette(&window.ctx, "test", palette, &fastframe_text::detect());
+    let (painted, scrolled) = (Cell::new(0), Cell::new(0.0));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            stays_live();
+            ui.add_space(100.0 - scrolled.get());
+            row(ui, row_part("scrolls"), |ui| {
+                painted.set(painted.get() + 1);
+                let list = egui::ScrollArea::vertical().max_height(80.0).auto_shrink(false);
+                list.show(ui, |ui| ui.allocate_space(vec2(100.0, 2000.0)));
+                1.0
+            });
+            0.0
+        });
+        win2k::dress(ui.ctx());
+    };
+    fn top_arrow(shape: &Shape) -> f32 {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().map(top_arrow).fold(f32::INFINITY, f32::min),
+            Shape::Mesh(mesh) => {
+                let marks = mesh.vertices.iter().filter(|v| v.color == ARROW);
+                marks.map(|v| v.pos.y).fold(f32::INFINITY, f32::min)
+            }
+            _ => f32::INFINITY,
+        }
+    }
+    let arrows = |window: &Window| {
+        let top = |s: &ClippedShape| top_arrow(&s.shape) + s.transform_after_tessellation.translation.y;
+        window.shapes.iter().map(top).fold(f32::INFINITY, f32::min)
+    };
+    let scrolls = |window: &Window, pos: Pos2| {
+        let event = Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+        let mut input = RawInput { time: Some(window.time), events: vec![event], ..Default::default() };
+        win2k::steer_scroll_bars(&window.ctx, &mut input);
+        win2k::undress(&window.ctx);
+        matches!(input.events.as_slice(), [Event::MouseWheel { .. }])
+    };
+    window.settle(body);
+    let top = arrows(&window);
+    assert!((100.0..120.0).contains(&top), "an arrow at {top}");
+    let press = pos2(VIEW.right() - 8.0, top + 2.0);
+    assert!(scrolls(&window, press));
+    painted.set(0);
+    scrolled.set(40.0);
+    window.frame(Vec::new(), body);
+    assert_eq!(painted.get(), 0, "the row was kept");
+    assert_eq!(arrows(&window), top - 40.0);
+    assert!(scrolls(&window, press - vec2(0.0, 40.0)));
+    window.frame(Vec::new(), body);
+    assert!(!scrolls(&window, press + vec2(0.0, 60.0)), "nothing is there any more");
+    winxp::set_active(false);
+}
+
+#[test]
 fn a_tooltip_waits_for_the_pointer_without_painting_its_part() {
     let button = |ui: &mut Ui| drop(ui.add_sized([200.0, 40.0], egui::Button::new("Button")).on_hover_text("Tooltip"));
     // How often a second of movement painted it, and how long after that the tooltip came.

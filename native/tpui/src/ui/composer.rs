@@ -74,10 +74,10 @@ fn handle_session_drop(response: &egui::Response, ui: &Ui, state: &mut AppState,
     }
 }
 
-/// Space on each side of the conversation and of the message box. The Windows 2000 theme keeps the
-/// text off its wide scroll bar.
+/// Space on each side of the conversation and of the message box. The classic Windows themes keep
+/// the text off their wide scroll bar.
 fn column_margin() -> f32 {
-    if win2k::is_active() { win2k::SCROLL_BAR + 8.0 } else { SIDE_MARGIN }
+    if win2k::scroll_bar_room() > 0.0 { win2k::SCROLL_BAR + 8.0 } else { SIDE_MARGIN }
 }
 
 /// One toolbar select: what it shows, and what it says when there is only room for its icon.
@@ -430,7 +430,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             if let Some(preview) = &alias_preview {
                 show_alias_preview(ui, &p, preview);
             }
-            show_dictation_strip(ui, state, &p);
+            show_dictation_strip(ui, state, &p, LISTENING, true);
             let broadcasting = state.broadcast.active && !broadcast_targets.is_empty();
             if broadcasting {
                 if let Some(act) = show_broadcast_bar(ui, state, &p, &broadcast_targets) {
@@ -4449,6 +4449,14 @@ pub fn cursor_char_index(ctx: &egui::Context, id: egui::Id) -> Option<usize> {
         .map(|r| r.primary.index.into())
 }
 
+/// Selects all of the `text` in the field `id`, which was already shown once.
+pub fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
+    let mut edit = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let end = egui::text::CCursor::new(text.chars().count());
+    edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::default(), end)));
+    egui::TextEdit::store_state(ctx, id, edit);
+}
+
 pub fn set_cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
     if egui::TextEdit::load_state(ctx, id).is_some() {
         set_cursor(ctx, id, text.chars().count());
@@ -4695,8 +4703,12 @@ pub fn dictation_disc(
     tooltip(resp, p, label, shortcut).clicked() && !transcribing
 }
 
-/// Live audio-reactive dictation status and partial transcript strip above the composer.
-pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+/// What [`show_dictation_strip`] says before the first word where Enter ends the recording.
+pub const LISTENING: &str = "Listening. Press Enter or Ctrl+D to insert the text.";
+
+/// Live audio-reactive dictation status and partial transcript strip above a message field.
+/// `listening` stands in it until the first word, and `escape` says whether Escape cancels it.
+pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette, listening: &str, escape: bool) {
     let recording = state.dictation.is_recording();
     let transcribing = state.dictation.is_transcribing();
     if !recording && !transcribing {
@@ -4754,14 +4766,11 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             // Right: confirm (Enter) and cancel (Esc) controls.
             let mut right_x = rect.right() - 12.0;
             let id = ui.scope_id().with("dictation_strip");
-            if IconButton::new(Icon::X, "Cancel dictation")
-                .small()
-                .shortcut("Esc")
-                .show_at(ui, p, Pos2::new(right_x, cy), id.with("cancel"))
-                .clicked()
-            {
-                cancel = true;
+            let mut stop = IconButton::new(Icon::X, "Cancel dictation").small();
+            if escape {
+                stop = stop.shortcut("Esc");
             }
+            cancel |= stop.show_at(ui, p, Pos2::new(right_x, cy), id.with("cancel")).clicked();
             right_x -= 26.0;
             if recording {
                 if IconButton::new(Icon::Check, "Insert dictation")
@@ -4782,7 +4791,7 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             let (display, color) = if !partial.is_empty() {
                 (partial.as_str(), p.foreground)
             } else if recording {
-                ("Listening. Press Enter or Ctrl+D to insert the text.", p.foreground_muted)
+                (listening, p.foreground_muted)
             } else {
                 ("Transcribing", p.foreground_muted)
             };

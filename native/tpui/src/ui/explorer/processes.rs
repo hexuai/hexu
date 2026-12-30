@@ -16,7 +16,7 @@ use crate::state::{ActiveView, AppState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::processes::{
     PortPillAction, apply_port_pill_action, command_line, cpu_tone, format_cpu, format_memory,
-    format_uptime, paint_interactive_ports, show_port_forwards_card,
+    format_uptime, has_port_forwards, paint_interactive_ports, show_port_forwards_card,
     show_process_details_with_parent,
 };
 use crate::ui::widgets::{
@@ -1840,13 +1840,13 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
     });
 
     if spawned_count == 0 {
-        if !state.port_forwards.forwards.is_empty() || !state.is_local_host() {
+        if has_port_forwards(state) {
             ui.add_space(6.0);
             egui::Frame::new()
                 .inner_margin(egui::Margin::symmetric(MARGIN as i8, 0))
                 .show(ui, |ui| {
                     if let Some(pa) =
-                        show_port_forwards_card(ui, state, &p, "explorer_port_forwards_empty", true)
+                        show_port_forwards_card(ui, state, &p, "explorer_port_forwards")
                     {
                         action = Some(ProcessRowAction::Port(pa));
                     }
@@ -1936,14 +1936,14 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
     hairline(ui, &p);
 
     if !state.port_forwards.forwards.is_empty()
-        || (!state.is_local_host() && quick_filter == ProcessQuickFilter::Ports)
+        || (quick_filter == ProcessQuickFilter::Ports && has_port_forwards(state))
     {
         ui.add_space(6.0);
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(MARGIN as i8, 0))
             .show(ui, |ui| {
                 if let Some(pa) =
-                    show_port_forwards_card(ui, state, &p, "explorer_port_forwards", true)
+                    show_port_forwards_card(ui, state, &p, "explorer_port_forwards")
                 {
                     action = Some(ProcessRowAction::Port(pa));
                 }

@@ -635,7 +635,7 @@ impl Worker {
             Ok(history) => {
                 if let Err(error) = self.link(&history, &expanded_places, &mut store.index, &mut listing) {
                     log::warn!("cannot read the history of the daemon: {error}");
-                    listing.problem = Some("Paseo's history could not be read.");
+                    listing.problem = Some("Paseo’s history could not be read.");
                 }
                 store.worked(&mut began);
             }
@@ -1374,7 +1374,7 @@ impl History {
     }
 
     pub(crate) fn open_file(path: &Path) -> Result<Self, &'static str> {
-        const UNREADABLE: &str = "Paseo's history could not be read.";
+        const UNREADABLE: &str = "Paseo’s history could not be read.";
         let unreadable = |error: rusqlite::Error| {
             log::warn!("cannot open the history of the daemon: {error}");
             UNREADABLE

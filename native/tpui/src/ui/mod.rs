@@ -399,6 +399,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         win2k_window::hide();
     }
     if !winxp && winxp::is_active() {
+        win2k::undress(&ctx);
         winxp_window::hide();
     }
     win2k::set_active(win2k);
@@ -488,7 +489,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         manager_dictation::show_rename_dialog(&ctx, state);
         show_toast(&ctx, state, toast_anchor);
         ping::paint_overlay(&ctx, &state.palette);
-        if win2k {
+        if win2k || winxp {
             win2k::dress(&ctx);
         }
         vibe::paint_overlay(&ctx, state, input_snap.now_time);
@@ -534,7 +535,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             state.setup = Some(wizard);
         }
         show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0));
-        if win2k {
+        if win2k || winxp {
             win2k::dress(&ctx);
         }
         if !ctx.will_discard() {
@@ -886,7 +887,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     state.panes.end(&ctx);
 
-    if win2k {
+    if win2k || winxp {
         win2k::dress(&ctx);
     }
     if state.palette.win2k != win2k || state.palette.winxp != winxp {
@@ -964,19 +965,7 @@ fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool
     if !state.show_left_sidebar || state.focus_mode {
         sheet.min.x += 2.0;
     }
-    // The active tab covers the edge of the sheet.
-    if p.win2k {
-        win2k::paint_bevel(ui.painter(), sheet, win2k::FACE, Edge::Raised);
-    } else if p.winxp {
-        let stops = [(0.0, winxp::WINDOW), (0.04, winxp::SURFACE_SOFT), (1.0, winxp::FACE)];
-        ui.painter().add(egui::Shape::mesh(winxp::vgrad_rounded_mesh(sheet, 0.0, 2.0, &stops)));
-        ui.painter().rect_stroke(
-            sheet,
-            CornerRadius { nw: 0, ne: 2, sw: 2, se: 2 },
-            Stroke::new(1.0, winxp::BORDER),
-            StrokeKind::Inside,
-        );
-    }
+    paint_sheet(ui.painter(), p, sheet, winxp::WINDOW);
     let spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     show_tab_rail(ui, state, p, tabs_on_left);
@@ -996,6 +985,24 @@ fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool
     }
     quick_terminal::show(ui.ctx(), state, page, page);
     toast_anchor
+}
+
+/// Paints the sheet that the tabs of a classic Windows theme stand on. The active tab covers its
+/// edge, so it comes first. In Windows XP it fades from `top` to the color of the window.
+fn paint_sheet(painter: &egui::Painter, p: &Palette, sheet: Rect, top: Color32) {
+    if p.win2k {
+        win2k::paint_bevel(painter, sheet, win2k::FACE, Edge::Raised);
+    } else if p.winxp {
+        let soft = if top == winxp::WINDOW { winxp::SURFACE_SOFT } else { top };
+        let stops = [(0.0, top), (0.04, soft), (1.0, winxp::FACE)];
+        painter.add(egui::Shape::mesh(winxp::vgrad_rounded_mesh(sheet, 0.0, 2.0, &stops)));
+        painter.rect_stroke(
+            sheet,
+            CornerRadius { nw: 0, ne: 2, sw: 2, se: 2 },
+            Stroke::new(1.0, winxp::BORDER),
+            StrokeKind::Inside,
+        );
+    }
 }
 
 fn across(x: f32) -> egui::emath::TSTransform {
