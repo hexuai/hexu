@@ -395,19 +395,9 @@ GitHub Linux x64 (`-O0` build), med 5 ([artifacts](https://github.com/maci0/turb
 
 2026-12-29, Linux (`perf_event_paranoid=1`) + macOS 27.3.1 arm64 (M4 Pro).
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="../images/charts/perf-wire-tp3-dark.svg"><img src="../images/charts/perf-wire-tp3-light.svg" alt="Bar charts comparing Standard Paseo JSON and TP3 wire benchmarks and Dict-Zstd encode latency. Exact values are in the table below." width="640"></picture><br><sub>Lower is better</sub></p>
+See the [network and wire protocol benchmarks](performance-network.md) for the JSON and TP3 comparison and the local transport test.
 
-| Benchmark | Standard Paseo JSON / baseline | TP3 / native | Improvement |
-| --- | ---: | ---: | ---: |
-| Full session wire payload | 377,452 B | 7,842 B | 48.1× smaller (-97.9%) |
-| Full session packet count | 769 pkts | 30 pkts | 25.6× fewer |
-| Cold 180-entry timeline | 57,676 B | 2,228 B (Zstd) | 25.9× smaller |
-| 3,638 B WAN frame | 3,638 B | 230 B (Dict-Zstd) | 15.8× smaller |
-| Dict-Zstd encode latency (4,125 B) | 42.97 µs (`node:zlib`) | 1.12 µs (`tp3_native.node`) | 38.4× faster |
-
-The native Dict-Zstd encode benchmark uses a persistent `ZSTD_CCtx`/`ZSTD_CDict` over 1,000 encodes. Live packet count fell from 764 to 29. With Zstd or LZ4, the WAN frame measured 311 B or 391 B, respectively. With DictDeflate or LZ4, the cold timeline measured 2,519 B or 4,593 B, respectively. A 200-entry SQLite WAL batch flushed in 1,466.9 µs in one transaction (7.33 µs per entry).
-
-- **Live cross-process test (`daemon_socket::tests::live_cross_process_memfd_shm_io_uring_and_zstd_e2e`, 0.01 s):** `tp3.sock` → `server_info` → `flushThenSendFds(SCM_RIGHTS)` → `memfd` + Tokio `AsyncFd` + multishot `io_uring` (`IORING_POLL_ADD_MULTI`) + zero-alloc `next_into()` + dict-Zstd (`libzstd` → `ruzstd::FrameDecoder`) + `DIFF_CHUNK (0x27)` / `QUEUE_UPDATE (0x28)` / `FS_FILE_UPDATE (0x29)` + `PING`/`PONG`.
+- **Batched SQLite WAL flush:** 200 entries in 1,466.9 µs in one transaction (7.33 µs per entry).
 - **Linux x86-64 PGO (`scripts/build-tpui-pgo.ts`, `bench-fast`, `perf stat tpui --bench`; ins / cyc / eframe / 120-agent / slide µs/f):** `BASE-1` `61,786,629,488 / 39,590,683,256 / 68.77 / 167.08 / 283.38`; `PGO-1` `55,974,070,929 / 26,484,830,987 / 81.29 / 118.43 / 128.75`; `BASE-2` `61,811,920,216 / 31,481,081,200 / 70.57 / 118.37 / 382.53`; `PGO-2` `56,071,961,335 / 27,811,744,682 / 61.38 / 94.83 / 152.94`.
 - **macOS M4 Pro PGO (7-run med, 925/925 `--bench-digest` sha256 `ad2c9e1a...`, Base → PGO µs/f):** default retained/eframe/HUD `68.15/65.95/23.34 → 59.71/58.08/19.19`; 120-agent/Kanban `98.36/136.78 → 87.00/117.44`; cache-bypassed timeline `114.62→102.57`; slide still/moving `132.94/142.41 → 114.73/124.44`; pooled theme `187.24→163.60`.
 - **`tp3_native.node` PGO+ThinLTO (`scripts/build-tp3-native.mjs`):** M4 Pro (`-mcpu=native`, 5 pairs, identical digests) `8,353.9→8,024.6 ms`; Linux Clang `-march=native` vs GCC `-O3` cyc `905.6/733.7→760.7/722.3M`, p50 `4.34/3.32→3.16/3.33 µs`. GCC PGO rejected (+1.8% ins, higher variance).

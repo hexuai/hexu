@@ -739,7 +739,7 @@ function generateReadmeCharts() {
 }
 
 function generateWireCharts(): void {
-  // Measurements from the TP3 wire benchmark in docs/performance/performance.md.
+  // Measurements from docs/performance/performance-network.md.
   const panels = [
     { title: "Full session wire payload", unit: "B", values: [377452, 7842], baseline: "Standard Paseo JSON", variant: "TP3", gain: "48.1× smaller (-97.9%)" },
     { title: "Full session packet count", unit: "pkts", values: [769, 30], baseline: "Standard Paseo JSON", variant: "TP3", gain: "25.6× fewer" },

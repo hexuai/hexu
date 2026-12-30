@@ -98,7 +98,7 @@ Separate [runtime tests](docs/performance/performance-runtime.md): warm median `
 
 ### Wire protocol: Standard Paseo JSON vs TP3
 
-[Benchmark details](docs/performance/performance.md#turbopaseo-binary-wire-v3-tp3--2-stage-pgo-tpui--tp3_nativenode)
+[Full network and wire protocol benchmarks](docs/performance/performance-network.md)
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/charts/perf-wire-tp3-dark.svg"><img src="docs/images/charts/perf-wire-tp3-light.svg" alt="Bar charts comparing Standard Paseo JSON and TP3 wire benchmarks and Dict-Zstd encode latency. Exact values are in the table below." width="640"></picture><br><sub>Lower is better</sub></p>
 
