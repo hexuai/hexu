@@ -42,7 +42,8 @@ impl Sheet {
         place: impl Fn(f32, f32) -> (Pos2, f32),
     ) {
         self.exposures(dark, frame, false, tint, |uv, color| {
-            let mut mesh = Mesh::with_texture(self.texture.id());
+            let mut mesh = mesh_for((cols + 1) * (rows + 1), cols * rows * 2);
+            mesh.texture_id = self.texture.id();
             for row in 0..=rows {
                 for col in 0..=cols {
                     let (u, v) = (col as f32 / cols as f32, row as f32 / rows as f32);
@@ -68,7 +69,8 @@ impl Sheet {
         // Black takes only the outline from the picture, and that is the same in each exposure.
         let ink = Color32::from_black_alpha((alpha * 255.0) as u8);
         self.exposures(0.0, frame, flip, ink, |uv, color| {
-            let mut mesh = Mesh::with_texture(self.texture.id());
+            let mut mesh = mesh_for(4, 2);
+            mesh.texture_id = self.texture.id();
             for (u, v, uv) in [(0.0, 0.0, uv.left_top()), (1.0, 0.0, uv.right_top()), (0.0, 1.0, uv.left_bottom()), (1.0, 1.0, uv.right_bottom())] {
                 mesh.vertices.push(egui::epaint::Vertex { pos: corner(u, v), uv, color });
             }

@@ -1,7 +1,7 @@
 //! The bay: what the water mirrors, the light on it, and the dolphins.
 
-use super::{COAST, Ripple, SHORE, Stage, art, chance};
-use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2};
+use super::{COAST, Ripple, SHORE, Stage, art, chance, mesh_for};
+use egui::{Color32, Painter, Pos2, Rect, Shape, Vec2};
 use std::f32::consts::PI;
 
 /// Seconds a leap takes, and from one visit of the dolphins to the next.
@@ -124,7 +124,7 @@ pub(super) fn paint_mirror(art: &art::Art, painter: &Painter, stage: &Stage, sea
 
 /// Short bright waves. Those under the sun or the moon at `at` shine most.
 pub(super) fn paint_glints(painter: &Painter, sea: Rect, at: Pos2, light: Color32, t: f32) {
-    let mut mesh = Mesh::default();
+    let mut mesh = mesh_for(190 * 4, 190 * 2);
     for i in 0..190_u32 {
         let depth = chance(i + 50);
         let below = i % 2 == 0;

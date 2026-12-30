@@ -488,14 +488,22 @@ fn small_glow(painter: &Painter, center: Pos2, radius: Vec2, color: Color32) {
     glow_with::<20, 4>(painter, center, radius, color);
 }
 
-fn glow_with<const SIDES: u32, const RINGS: u32>(painter: &Painter, center: Pos2, radius: Vec2, color: Color32) {
+/// An empty mesh with space for its points and triangles, so that it does not grow step by step.
+fn mesh_for(vertices: u32, triangles: u32) -> Mesh {
     let mut mesh = Mesh::default();
+    mesh.reserve_vertices(vertices as usize);
+    mesh.reserve_triangles(triangles as usize);
+    mesh
+}
+
+fn glow_with<const SIDES: u32, const RINGS: u32>(painter: &Painter, center: Pos2, radius: Vec2, color: Color32) {
+    let mut mesh = mesh_for(SIDES * (RINGS + 1), SIDES * RINGS * 2);
+    let ways: [Vec2; 48] = std::array::from_fn(|side| Vec2::angled(TAU * side as f32 / SIDES as f32) * radius);
     for ring in 0..=RINGS {
         let out = ring as f32 / RINGS as f32;
         let color = color.gamma_multiply((1.0 - out) * (1.0 - out));
         for side in 0..SIDES {
-            let way = Vec2::angled(TAU * side as f32 / SIDES as f32);
-            mesh.colored_vertex(center + way * radius * out, color);
+            mesh.colored_vertex(center + ways[side as usize] * out, color);
             if ring > 0 {
                 let [a, b] = [side, (side + 1) % SIDES].map(|side| (ring - 1) * SIDES + side);
                 mesh.add_triangle(a, b, a + SIDES);
@@ -680,7 +688,7 @@ fn paint_sky(
     gradient(painter, view.with_max_y(stage.horizon), top, low);
     let stars = ((stage.dark - 0.4) / 0.6).max(0.0);
     if stars > 0.0 {
-        let mut mesh = Mesh::default();
+        let mut mesh = mesh_for(230 * 4, 230 * 2);
         for i in 0..230_u32 {
             // Every third star is in the milky way.
             let (x, y) = if i % 3 == 0 {
@@ -953,6 +961,7 @@ fn errand_width(painter: &Painter, errand: &Errand) -> (std::sync::Arc<egui::Gal
 fn paint_errands(ui: &Ui, scene: &Scene, heads: &[(&str, Rect)], t: f32) {
     let mut fresh: Vec<(&Errand, Rect)> = heads
         .iter()
+        .filter(|(_, space)| ui.clip_rect().x_range().contains(space.center().x))
         .filter_map(|(id, space)| Some((scene.errands.get(*id)?, *space)))
         .filter(|(errand, _)| t - errand.since < ERRAND_LIFE)
         .collect();

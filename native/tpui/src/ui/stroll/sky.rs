@@ -1,6 +1,6 @@
 //! What happens in the sky: the moon of tonight, a hot-air balloon and fireworks.
 
-use super::{Stage, art, chance, glow};
+use super::{Stage, art, chance, glow, mesh_for};
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2};
 use std::f32::consts::{PI, TAU};
 
@@ -65,7 +65,8 @@ impl Fireworks {
     pub(super) fn paint(&self, painter: &Painter, stage: &Stage, t: f32) {
         // They stand out less by day.
         let shine = 0.62 + 0.38 * stage.dark;
-        let mut mesh = Mesh::default();
+        let sparks = self.rockets.len() as u32 * SPARKS * 4;
+        let mut mesh = mesh_for(sparks * 4, sparks * 2);
         for rocket in &self.rockets {
             let age = t - rocket.born;
             if age < 0.0 {
@@ -184,7 +185,7 @@ fn lit_span(phase: f32, half: f32) -> (f32, f32) {
 pub(super) fn paint_moon(painter: &Painter, at: Pos2, radius: f32, phase: f32, light: Color32) {
     painter.circle_filled(at, radius, light.gamma_multiply(0.1));
     const STEPS: u32 = 28;
-    let mut mesh = Mesh::default();
+    let mut mesh = mesh_for((STEPS + 1) * 2, STEPS * 2);
     for i in 0..=STEPS {
         let (sin, cos) = (PI * (i as f32 / STEPS as f32 - 0.5)).sin_cos();
         let (from, to) = lit_span(phase, cos * radius);
