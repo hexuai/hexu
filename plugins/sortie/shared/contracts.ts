@@ -36,6 +36,29 @@ const workspaceChoice = z.object({
   git: z.boolean(),
 });
 
+/** The load of one machine. Sizes are in bytes, and traffic is in bytes per second. */
+const machineLoad = z.object({
+  id: z.string(),
+  cpu: z.number(),
+  memoryUsed: z.number(),
+  memoryTotal: z.number(),
+  diskUsed: z.number(),
+  diskTotal: z.number(),
+  received: z.number(),
+  sent: z.number(),
+});
+
+/** Oldest first, and null where no machine had a reading. */
+const series = z.array(z.number().nullable());
+
+const load = z.object({
+  machines: z.array(machineLoad),
+  /** Percentages, except the network, which is in bytes per second. */
+  series: z.object({ cpu: series, memory: series, disk: series, network: series }),
+});
+
+export type MachineLoad = z.infer<typeof machineLoad>;
+export type Load = z.infer<typeof load>;
 export type WorkspaceChoice = z.infer<typeof workspaceChoice>;
 export type Failure = z.infer<typeof failure>;
 export type Session = z.infer<typeof session>;
@@ -62,6 +85,24 @@ export const readSavedLog = defineRpc({
   name: "sessions.saved-log",
   input: z.object({ id: z.string() }),
   output: z.object({ log: savedLog.nullable(), error: failure.nullable() }),
+});
+
+/** Machines that one request can measure, one page of the list. */
+export const maxMachines = 12;
+
+export const machinesLoad = defineRpc({
+  name: "sessions.load",
+  input: z.object({ ids: z.array(z.string()) }),
+  output: load.extend({
+    errors: z.array(z.object({ id: z.string(), message: z.string() })),
+  }),
+});
+
+/** The link signs in to Sortie Manager. Ask again while the answer is pending. */
+export const sortieManager = defineRpc({
+  name: "manager.open",
+  input: z.object({}),
+  output: z.object({ pending: z.boolean(), url: z.string(), error: failure.nullable() }),
 });
 
 export const workspaceChoices = defineRpc({
@@ -99,6 +140,7 @@ export const startTerminal = defineRpc({
     profile: z.string(),
     backend: z.string(),
     confirmation: z.string(),
+    requestId: z.string().optional(),
   }),
   output: z.object({ title: z.string(), error: failure.nullable() }),
 });

@@ -43,13 +43,15 @@ impl DatabaseCompactMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     PluginRegistry,
+    CheckPluginUpdates,
+    UpdatePlugin { id: String, proposal: Value },
     InstallPlugin(String),
     /// Keep a typed command locally until the plugin answers.
-    Daybreak { agent_id: String, value: bool, command: Option<String> },
+    Daybreak { agent_id: String, value: bool, command: Option<String>, seq: u64 },
     /// The messages waiting for an agent, and every change of them from now on.
     Queue { agent_id: String },
     /// Takes a waiting message back, into the message box if it is to be edited.
-    WithdrawQueued { agent_id: String, message_id: String, edit: bool },
+    WithdrawQueued { agent_id: String, message_id: String, edit: bool, fallback_text: Option<String> },
     /// Sends a waiting message now.
     PromoteQueued { agent_id: String, message_id: String, interrupt: bool },
     Commands(CommandTarget),
@@ -78,11 +80,23 @@ pub enum Ask {
     ImportSession { key: String, provider: String, handle: String, cwd: String, workspace_id: Option<String> },
     /// Runs safe SQLite maintenance on the daemon's `paseo.db`.
     CompactDaemonDatabase { mode: DatabaseCompactMode },
+    /// Adds or looks up the directory project used to group Bug Reports workspaces.
+    BugTriageAddProject { cwd: String },
+    /// Sets the custom name of the Bug Reports project (e.g. `"TurboPaseo Bug Triage"`).
+    BugTriageRenameProject { project_id: String, name: String },
+    /// Creates a dedicated workspace for a single bug case inside the Bug Reports project.
+    BugTriageCreateWorkspace { case_id: String, project_id: String, path: String, title: String },
+    /// Updates the title of an existing Bug Reports workspace when triage or issue filing refines it.
+    BugTriageRenameWorkspace { workspace_id: String, title: String },
+    /// Requests a short-lived ticket to open a multiplexed TCP network tunnel to the daemon.
+    NetworkTunnelTicket,
 }
 
 impl Ask {
     pub fn message(&self, request_id: &str) -> String {
         let mut message = match self {
+            Self::CheckPluginUpdates => json!({"type":"plugin.source.update.preview.request"}),
+            Self::UpdatePlugin { proposal, .. } => json!({"type":"plugin.source.update.apply.request", "proposals":[proposal]}),
             Self::PluginRegistry => json!({"type": "plugin.registry.list.request"}),
             Self::InstallPlugin(source) => json!({"type": "plugin.source.install.request", "source": source}),
             Self::Daybreak { agent_id, value, .. } => {
@@ -196,6 +210,32 @@ impl Ask {
                 "type": "daemon.database.compact.request",
                 "mode": mode.as_str(),
             }),
+            Self::BugTriageAddProject { cwd } => json!({
+                "type": "project.add.request",
+                "cwd": cwd,
+            }),
+            Self::BugTriageRenameProject { project_id, name } => json!({
+                "type": "project.rename.request",
+                "projectId": project_id,
+                "customName": name,
+            }),
+            Self::BugTriageCreateWorkspace { project_id, path, title, .. } => json!({
+                "type": "workspace.create.request",
+                "source": {
+                    "kind": "directory",
+                    "path": path,
+                    "projectId": project_id,
+                },
+                "title": Some(title.trim()).filter(|title| !title.is_empty()),
+            }),
+            Self::BugTriageRenameWorkspace { workspace_id, title } => json!({
+                "type": "workspace.title.set.request",
+                "workspaceId": workspace_id,
+                "title": title,
+            }),
+            Self::NetworkTunnelTicket => json!({
+                "type": "network.tunnel.create_ticket.request",
+            }),
         };
         message["requestId"] = json!(request_id);
         // The daemon takes an absent field for "not given", and refuses null.
@@ -221,6 +261,15 @@ mod tests {
     fn sent(ask: &Ask) -> Value {
         let text = ask.message("r1");
         serde_json::from_str::<Value>(&text).unwrap()["message"].clone()
+    }
+
+    #[test]
+    fn plugin_updates_round_trip_the_reviewed_target() {
+        let proposal = json!({"id":"tool","expected":{"revision":"1.0.0"},"target":{"version":"1.1.0"}});
+        assert_eq!(sent(&Ask::CheckPluginUpdates),
+            json!({"type":"plugin.source.update.preview.request","requestId":"r1"}));
+        assert_eq!(sent(&Ask::UpdatePlugin {id:"tool".into(), proposal:proposal.clone()}),
+            json!({"type":"plugin.source.update.apply.request","requestId":"r1","proposals":[proposal]}));
     }
 
     #[test]
@@ -315,6 +364,81 @@ mod tests {
         assert_eq!(
             sent(&Ask::CompactDaemonDatabase { mode: DatabaseCompactMode::Vacuum }),
             json!({ "type": "daemon.database.compact.request", "requestId": "r1", "mode": "vacuum" })
+        );
+    }
+
+    #[test]
+    fn bug_triage_project_and_workspace_requests_serialize_wire_fields() {
+        assert_eq!(
+            sent(&Ask::BugTriageAddProject { cwd: "/home/user/turbopaseo-bugs".into() }),
+            json!({
+                "type": "project.add.request",
+                "requestId": "r1",
+                "cwd": "/home/user/turbopaseo-bugs",
+            })
+        );
+        assert_eq!(
+            sent(&Ask::BugTriageRenameProject {
+                project_id: "prj_1".into(),
+                name: "TurboPaseo Bug Triage".into(),
+            }),
+            json!({
+                "type": "project.rename.request",
+                "requestId": "r1",
+                "projectId": "prj_1",
+                "customName": "TurboPaseo Bug Triage",
+            })
+        );
+        assert_eq!(
+            sent(&Ask::BugTriageCreateWorkspace {
+                case_id: "tpui-1".into(),
+                project_id: "prj_1".into(),
+                path: "/home/user/turbopaseo-bugs/tpui-1".into(),
+                title: "Tab strip jumps".into(),
+            }),
+            json!({
+                "type": "workspace.create.request",
+                "requestId": "r1",
+                "source": {
+                    "kind": "directory",
+                    "path": "/home/user/turbopaseo-bugs/tpui-1",
+                    "projectId": "prj_1",
+                },
+                "title": "Tab strip jumps",
+            })
+        );
+        assert_eq!(
+            sent(&Ask::BugTriageCreateWorkspace {
+                case_id: "tpui-1".into(),
+                project_id: "prj_1".into(),
+                path: "/home/user/turbopaseo-bugs/tpui-1".into(),
+                title: "   ".into(),
+            })
+            .get("title"),
+            None
+        );
+        assert_eq!(
+            sent(&Ask::BugTriageRenameWorkspace {
+                workspace_id: "wks_1".into(),
+                title: "#42 Tab strip jumps".into(),
+            }),
+            json!({
+                "type": "workspace.title.set.request",
+                "requestId": "r1",
+                "workspaceId": "wks_1",
+                "title": "#42 Tab strip jumps",
+            })
+        );
+    }
+
+    #[test]
+    fn network_tunnel_ticket_request_serializes_wire_type() {
+        assert_eq!(
+            sent(&Ask::NetworkTunnelTicket),
+            json!({
+                "type": "network.tunnel.create_ticket.request",
+                "requestId": "r1",
+            })
         );
     }
 }

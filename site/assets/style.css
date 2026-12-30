@@ -208,7 +208,7 @@ code {
   margin-block: 1.75rem clamp(2rem, 4vw, 3.25rem);
 }
 
-:where(.lead) > p {
+:where(.lead) > div:first-child > p {
   font-size: 1.1875rem;
 }
 

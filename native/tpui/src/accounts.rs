@@ -56,6 +56,13 @@ pub struct AccountChanges {
     before: Option<Vec<SubscriptionAccount>>,
     /// Sign-ins whose dialog was closed before the plugin named them.
     abandoned: u32,
+    /// In-flight dialog RPCs abandoned when a busy dialog was closed (`method` -> count),
+    /// preventing their late replies from corrupting a newly opened dialog.
+    abandoned_methods: std::collections::HashMap<String, u32>,
+    /// Number of optimistic account mutations currently awaiting plugin replies.
+    pub(crate) in_flight_mutations: u32,
+    /// Agents currently awaiting a `subscriptions.agents.account` switch reply.
+    pub(crate) switching_agents: std::collections::HashSet<String>,
 }
 
 impl AppState {
@@ -139,30 +146,53 @@ impl AppState {
 
     /// Does what the open dialog asks about.
     pub fn confirm_account_dialog(&mut self) {
+        let Some((method, input)) = self.account_dialog.as_ref().and_then(|dialog| {
+            let text = dialog.text.trim();
+            match (dialog.task, &dialog.login, &dialog.account_id) {
+                (AccountTask::SignIn, Some(login), _) => Some((
+                    "subscriptions.login.code",
+                    json!({ "loginId": login.id, "code": text }),
+                )),
+                (AccountTask::Rename, _, Some(id)) => {
+                    Some((dialog.task.method(), json!({ "accountId": id, "label": text })))
+                }
+                (AccountTask::Remove | AccountTask::Redeem, _, Some(id)) => {
+                    Some((dialog.task.method(), json!({ "accountId": id })))
+                }
+                _ => None,
+            }
+        }) else {
+            return;
+        };
         if !self.is_dialog_ready() {
             return;
         }
-        let Some(dialog) = &self.account_dialog else { return };
-        let text = dialog.text.trim();
-        let (method, input) = match (dialog.task, &dialog.login, &dialog.account_id) {
-            (AccountTask::SignIn, Some(login), _) => {
-                ("subscriptions.login.code", json!({ "loginId": login.id, "code": text }))
-            }
-            (AccountTask::Rename, _, Some(id)) => (dialog.task.method(), json!({ "accountId": id, "label": text })),
-            (AccountTask::Remove | AccountTask::Redeem, _, Some(id)) => (dialog.task.method(), json!({ "accountId": id })),
-            _ => return,
-        };
         self.ask_accounts(method, input);
     }
 
     pub fn close_account_dialog(&mut self) {
-        let Some(dialog) = self.account_dialog.take().filter(|dialog| dialog.task == AccountTask::SignIn) else { return };
-        match dialog.login {
-            Some(login) if login.is_open() => {
-                self.ask_accounts("subscriptions.login.cancel", json!({ "loginId": login.id }));
+        let Some(dialog) = self.account_dialog.take() else { return };
+        if dialog.task == AccountTask::SignIn {
+            match dialog.login {
+                Some(login) if login.is_open() => {
+                    if dialog.busy {
+                        *self
+                            .account_changes
+                            .abandoned_methods
+                            .entry("subscriptions.login.code".to_owned())
+                            .or_insert(0) += 1;
+                    }
+                    self.ask_accounts("subscriptions.login.cancel", json!({ "loginId": login.id }));
+                }
+                None if dialog.busy => self.account_changes.abandoned += 1,
+                _ => {}
             }
-            None if dialog.busy => self.account_changes.abandoned += 1,
-            _ => {}
+        } else if dialog.busy {
+            *self
+                .account_changes
+                .abandoned_methods
+                .entry(dialog.task.method().to_owned())
+                .or_insert(0) += 1;
         }
     }
 
@@ -186,6 +216,19 @@ impl AppState {
                 self.ask_accounts("subscriptions.login.cancel", json!({ "loginId": id }));
             }
             return;
+        }
+        if let Some(count) = self.account_changes.abandoned_methods.get_mut(method)
+            && *count > 0
+        {
+            *count -= 1;
+            if *count == 0 {
+                self.account_changes.abandoned_methods.remove(method);
+            }
+            return;
+        }
+        if method.starts_with("subscriptions.accounts.") {
+            self.account_changes.in_flight_mutations =
+                self.account_changes.in_flight_mutations.saturating_sub(1);
         }
         let is_code = method == "subscriptions.login.code";
         let dialog = self.account_dialog.as_mut();
@@ -239,6 +282,9 @@ impl AppState {
     /// The daemon will not answer what was asked before the connection dropped.
     pub fn accounts_disconnected(&mut self) {
         self.account_changes.abandoned = 0;
+        self.account_changes.abandoned_methods.clear();
+        self.account_changes.in_flight_mutations = 0;
+        self.account_changes.switching_agents.clear();
         if let Some(before) = self.account_changes.before.take() {
             self.subscriptions.accounts = before;
             self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);

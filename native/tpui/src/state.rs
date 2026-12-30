@@ -201,6 +201,8 @@ pub struct SchedulesState {
     pub logs: HashMap<String, ScheduleLogsState>,
     pub pending_actions: HashSet<String>,
     pub editor: Option<ScheduleDraft>,
+    pub next_save_seq: u64,
+    pub saving_seq: Option<u64>,
 }
 
 /// The schedule open in the editor.
@@ -220,6 +222,7 @@ pub struct ScheduleDraft {
     pub cwd: String,
     pub provider: String,
     pub saving: bool,
+    pub save_seq: u64,
     pub error: Option<String>,
     /// Puts the cursor into the task once.
     pub wants_focus: bool,
@@ -263,12 +266,14 @@ pub enum ExplorerTab {
     #[serde(alias = "Terminals", alias = "Browser")]
     Files,
     Changes,
+    Tasks,
     Disk,
     Processes,
     Subagents,
     Board,
     Sortie,
     Cua,
+    Memory,
 }
 
 /// How long a running agent can stay silent before the UI flags it as quiet/stalled.
@@ -787,6 +792,8 @@ pub struct AgentTimeline {
     call_id_index: HashMap<String, usize>,
     /// Index of the newest non-empty `Todo` row for O(1) `latest_todos`.
     latest_todo_row: Option<usize>,
+    /// Incrementally extracted tasks from task-mutating tool calls (`TodoWrite`, `update_steps`, etc.).
+    extracted_tasks: crate::ui::explorer::tasks::ExtractedTaskState,
     /// Index of the newest `User` row for O(1) `last_user` lookup.
     last_user_row: Option<usize>,
     /// Cached timestamp parse/format for repeated identical timestamps.
@@ -822,6 +829,7 @@ impl AgentTimeline {
             unconfirmed_sent: 0,
             call_id_index: HashMap::new(),
             latest_todo_row: None,
+            extracted_tasks: crate::ui::explorer::tasks::ExtractedTaskState::default(),
             last_user_row: None,
             last_ts_raw: String::new(),
             last_ts_secs: None,
@@ -835,6 +843,7 @@ impl AgentTimeline {
         self.unconfirmed_sent = 0;
         self.call_id_index.clear();
         self.latest_todo_row = None;
+        self.extracted_tasks.clear();
         self.last_user_row = None;
         let mut latest_secs = self.last_activity_secs;
         for (idx, row) in self.rows.iter().enumerate() {
@@ -848,8 +857,17 @@ impl AgentTimeline {
                     }
                     self.last_user_row = Some(idx);
                 }
-                TimelineRowKind::ToolCall { call_id, .. } if !call_id.is_empty() => {
-                    self.call_id_index.insert(call_id.clone(), idx);
+                TimelineRowKind::ToolCall {
+                    call_id,
+                    name,
+                    detail,
+                    ..
+                } => {
+                    if !call_id.is_empty() {
+                        self.call_id_index.insert(call_id.clone(), idx);
+                    }
+                    self.extracted_tasks
+                        .observe_tool_call(idx, call_id, name, detail.as_ref());
                 }
                 TimelineRowKind::Todo { items } if !items.is_empty() => {
                     self.latest_todo_row = Some(idx);
@@ -866,6 +884,23 @@ impl AgentTimeline {
         match &self.rows.get(idx)?.kind {
             TimelineRowKind::Todo { items } if !items.is_empty() => Some(items.as_slice()),
             _ => None,
+        }
+    }
+
+    /// Newest non-empty task list from either canonical `Todo` rows or task-mutating tool calls,
+    /// in O(1).
+    pub fn task_items(&self) -> &[TodoItem] {
+        let todo = self.latest_todo_row.and_then(|idx| match &self.rows.get(idx)?.kind {
+            TimelineRowKind::Todo { items } if !items.is_empty() => Some((idx, items.as_slice())),
+            _ => None,
+        });
+        let extracted = self.extracted_tasks.latest();
+        match (todo, extracted) {
+            (Some((t_idx, t_items)), Some((e_idx, e_items))) => {
+                if e_idx > t_idx { e_items } else { t_items }
+            }
+            (Some((_, items)), None) | (None, Some((_, items))) => items,
+            (None, None) => &[],
         }
     }
 
@@ -1004,6 +1039,7 @@ impl AgentTimeline {
         self.unconfirmed_sent = prepared.unconfirmed_sent;
         self.call_id_index = prepared.call_id_index;
         self.latest_todo_row = prepared.latest_todo_row;
+        self.extracted_tasks = prepared.extracted_tasks;
         self.last_user_row = prepared.last_user_row;
         self.last_ts_raw = prepared.last_ts_raw;
         self.last_ts_secs = prepared.last_ts_secs;
@@ -1075,6 +1111,7 @@ impl AgentTimeline {
         self.unconfirmed_sent = 0;
         self.call_id_index.clear();
         self.latest_todo_row = None;
+        self.extracted_tasks.clear();
         self.last_user_row = None;
         // What was sent since the page was asked for is not in it.
         let sent = if page.is_older {
@@ -1395,8 +1432,17 @@ impl AgentTimeline {
                 }
                 self.last_user_row = Some(idx);
             }
-            TimelineRowKind::ToolCall { call_id, .. } if !call_id.is_empty() => {
-                self.call_id_index.insert(call_id.clone(), idx);
+            TimelineRowKind::ToolCall {
+                call_id,
+                name,
+                detail,
+                ..
+            } => {
+                if !call_id.is_empty() {
+                    self.call_id_index.insert(call_id.clone(), idx);
+                }
+                self.extracted_tasks
+                    .observe_tool_call(idx, call_id, name, detail.as_ref());
             }
             TimelineRowKind::Todo { items } if !items.is_empty() => {
                 self.latest_todo_row = Some(idx);
@@ -1591,7 +1637,15 @@ impl AgentTimeline {
                     if error.is_some() {
                         *err = error;
                     }
+                    let updated_name = shown.clone();
+                    let updated_detail = det.clone();
                     set_metrics(&mut self.rows[existing_idx], turn_id, turn_metrics);
+                    self.extracted_tasks.observe_tool_call(
+                        existing_idx,
+                        &call_id,
+                        &updated_name,
+                        updated_detail.as_ref(),
+                    );
                     return;
                 }
                 let mut timing = ToolTiming::default();
@@ -2185,6 +2239,9 @@ pub struct NewWorkspaceDraft {
     /// The folder `branches` belongs to.
     #[serde(skip)]
     pub branches_cwd: String,
+    /// Stable client idempotency key reused across disconnect-retries of the same draft.
+    #[serde(skip)]
+    pub pending_idempotency_key: Option<String>,
 }
 
 impl NewWorkspaceDraft {
@@ -2226,6 +2283,297 @@ pub struct AddProjectState {
     pub error: Option<String>,
 }
 
+/// Maximum cached directory listings retained per workspace in the Explorer Files tree.
+pub const MAX_EXPLORER_CACHED_DIRS: usize = 512;
+/// Maximum number of workspaces whose directory listings are retained in the Explorer LRU.
+pub const MAX_EXPLORER_WORKSPACE_CACHES: usize = 8;
+/// Maximum expanded directories re-fetched at once on a manual refresh.
+const MAX_REFRESH_EXPANDED_DIRS: usize = 64;
+
+/// Normalizes a relative directory path from the daemon or UI (`""` for workspace root).
+pub fn normalize_explorer_dir_path(path: &str) -> String {
+    let trimmed = path.trim().trim_matches('/');
+    if trimmed.is_empty() || trimmed == "." {
+        String::new()
+    } else if let Some(rest) = trimmed.strip_prefix("./") {
+        rest.trim_matches('/').to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Normalizes a file or directory entry path relative to the workspace root.
+pub fn normalize_explorer_entry_path(parent_dir: &str, entry_path: &str, entry_name: &str) -> String {
+    let normalized = normalize_explorer_dir_path(entry_path);
+    if !normalized.is_empty() {
+        normalized
+    } else if parent_dir.is_empty() {
+        entry_name.to_owned()
+    } else {
+        format!("{parent_dir}/{entry_name}")
+    }
+}
+
+fn cmp_ascii_case_insensitive(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ba, bb) in a.bytes().zip(b.bytes()) {
+        let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CachedDirectory {
+    /// Pre-sorted entries (directories first, then ASCII case-insensitive name).
+    pub entries: Vec<FileEntry>,
+    pub error: Option<String>,
+    pub last_access: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FileTreeStore {
+    /// Cached directory listings keyed by normalized relative path (`""` = workspace root).
+    pub dirs: HashMap<String, CachedDirectory>,
+    /// Normalized directory paths currently expanded in Tree view.
+    pub expanded: BTreeSet<String>,
+    /// Normalized directory paths currently awaiting a `ListFiles` response.
+    pub loading: HashSet<String>,
+    /// Monotonic revision bumped on every mutation to `dirs`, `expanded`, or `loading`.
+    pub version: u64,
+    /// Monotonic access counter for LRU eviction when `dirs.len() > MAX_EXPLORER_CACHED_DIRS`.
+    access_clock: u64,
+}
+
+impl FileTreeStore {
+    fn bump(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    fn next_access(&mut self) -> u64 {
+        self.access_clock = self.access_clock.wrapping_add(1);
+        self.access_clock
+    }
+
+    pub fn get_dir(&self, dir: &str) -> Option<&CachedDirectory> {
+        self.dirs.get(dir)
+    }
+
+    pub fn is_expanded(&self, dir: &str) -> bool {
+        self.expanded.contains(dir)
+    }
+
+    pub fn is_loading(&self, dir: &str) -> bool {
+        self.loading.contains(dir)
+    }
+
+    /// Marks `dir` as in-flight and returns `true` only when a new RPC should be sent.
+    pub fn begin_loading(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if self.loading.insert(key) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Stores a directory listing response, sorting entries once and enforcing the cache bound.
+    pub fn apply_loaded(&mut self, raw_path: &str, mut entries: Vec<FileEntry>, error: Option<String>) {
+        let key = normalize_explorer_dir_path(raw_path);
+        self.loading.remove(&key);
+        for entry in &mut entries {
+            entry.path = normalize_explorer_entry_path(&key, &entry.path, &entry.name);
+        }
+        entries.sort_by(|a, b| {
+            let da = a.kind == "directory";
+            let db = b.kind == "directory";
+            db.cmp(&da).then_with(|| cmp_ascii_case_insensitive(&a.name, &b.name))
+        });
+        let stamp = self.next_access();
+        self.dirs.insert(
+            key,
+            CachedDirectory {
+                entries,
+                error,
+                last_access: stamp,
+            },
+        );
+        self.evict_if_needed();
+        self.bump();
+    }
+
+    fn evict_if_needed(&mut self) {
+        while self.dirs.len() > MAX_EXPLORER_CACHED_DIRS {
+            // Prefer evicting the least recently accessed collapsed non-root directory.
+            let victim = self
+                .dirs
+                .iter()
+                .filter(|(k, _)| !k.is_empty() && !self.expanded.contains(k.as_str()))
+                .min_by_key(|(_, v)| v.last_access)
+                .map(|(k, _)| k.clone())
+                .or_else(|| {
+                    self.dirs
+                        .iter()
+                        .filter(|(k, _)| !k.is_empty())
+                        .min_by_key(|(_, v)| v.last_access)
+                        .map(|(k, _)| k.clone())
+                });
+            match victim {
+                Some(key) => {
+                    self.dirs.remove(&key);
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// Expands `dir` and returns `true` if its children must be fetched from the daemon.
+    pub fn expand(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if key.is_empty() {
+            return false;
+        }
+        let inserted = self.expanded.insert(key.clone());
+        if self.dirs.contains_key(&key) {
+            let stamp = self.next_access();
+            if let Some(dir) = self.dirs.get_mut(&key) {
+                dir.last_access = stamp;
+            }
+            if inserted {
+                self.bump();
+            }
+            return false;
+        }
+        if inserted {
+            self.bump();
+        }
+        self.begin_loading(&key)
+    }
+
+    /// Collapses `dir` and returns whether state changed.
+    pub fn collapse(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if self.expanded.remove(&key) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Toggles `dir` and returns `(now_expanded, needs_fetch)`.
+    pub fn toggle_expand(&mut self, raw_dir: &str) -> (bool, bool) {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if key.is_empty() {
+            return (false, false);
+        }
+        if self.expanded.contains(&key) {
+            self.collapse(&key);
+            (false, false)
+        } else {
+            let needs_fetch = self.expand(&key);
+            (true, needs_fetch)
+        }
+    }
+
+    /// Collapses every expanded directory.
+    pub fn collapse_all(&mut self) -> bool {
+        if self.expanded.is_empty() {
+            false
+        } else {
+            self.expanded.clear();
+            self.bump();
+            true
+        }
+    }
+
+    /// Collapses `dir` and any expanded descendants underneath it.
+    pub fn collapse_subtree(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if key.is_empty() {
+            return self.collapse_all();
+        }
+        let before = self.expanded.len();
+        self.expanded.retain(|p| {
+            p != &key
+                && !p
+                    .strip_prefix(key.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        });
+        if self.expanded.len() != before {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Expands `dir` and each of its ancestor directories, returning any directories that need loading.
+    pub fn expand_path_and_ancestors(&mut self, raw_dir: &str) -> Vec<String> {
+        let key = normalize_explorer_dir_path(raw_dir);
+        let mut to_fetch = Vec::new();
+        if !self.dirs.contains_key("") && self.begin_loading("") {
+            to_fetch.push(String::new());
+        }
+        if key.is_empty() {
+            return to_fetch;
+        }
+        let mut acc = String::new();
+        for segment in key.split('/') {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(segment);
+            if self.expand(&acc) {
+                to_fetch.push(acc.clone());
+            }
+        }
+        to_fetch
+    }
+
+    /// Invalidates a single cached directory and marks it loading for a fresh fetch.
+    pub fn invalidate_dir(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        self.dirs.remove(&key);
+        self.loading.remove(&key);
+        self.bump();
+        self.begin_loading(&key)
+    }
+
+    /// Invalidates all cached listings for this workspace while keeping `expanded`,
+    /// returning the normalized directories to re-fetch (always including root `""`).
+    pub fn invalidate_all_keep_expanded(&mut self) -> Vec<String> {
+        self.dirs.clear();
+        self.loading.clear();
+        self.bump();
+        let mut to_fetch = Vec::new();
+        if self.begin_loading("") {
+            to_fetch.push(String::new());
+        }
+        let expanded_dirs: Vec<String> = self
+            .expanded
+            .iter()
+            .take(MAX_REFRESH_EXPANDED_DIRS)
+            .cloned()
+            .collect();
+        for dir in expanded_dirs {
+            if self.begin_loading(&dir) {
+                to_fetch.push(dir);
+            }
+        }
+        to_fetch
+    }
+
+    pub fn clear_loading(&mut self) {
+        if !self.loading.is_empty() {
+            self.loading.clear();
+            self.bump();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ExplorerState {
     pub active_tab: ExplorerTab,
@@ -2235,6 +2583,10 @@ pub struct ExplorerState {
     pub file_error: Option<String>,
     /// Answers the last `ListFiles` request. Until then an empty list is still loading.
     pub files_loaded: bool,
+    /// Per-workspace cached directory listings, expanded paths, and in-flight requests for Tree view.
+    pub file_tree: FileTreeStore,
+    /// Bounded LRU of recent workspace file tree caches keyed by `cwd`.
+    pub file_tree_lru: Vec<(String, FileTreeStore)>,
     pub preview_path: Option<String>,
     pub preview_content: String,
     pub preview_error: Option<String>,
@@ -2254,8 +2606,14 @@ pub struct ExplorerState {
     pub diff_subscribed: Option<(String, DiffCompare, bool)>,
     /// Whether the daemon has answered for the current diff epoch.
     pub daemon_diff_answered: bool,
-    /// Monotonic epoch incremented on cwd / whitespace / forced refresh to reject stale local reads.
+    /// Monotonic epoch incremented on cwd / whitespace / forced refresh to reject stale reads.
     pub diff_epoch: u64,
+    /// Last completed daemon revision's files by path for hydrating incremental `BEGIN` deltas
+    /// even after an interrupted revision.
+    pub committed_diff_files: HashMap<String, ParsedDiffFile>,
+    /// True while waiting for a forced non-incremental resync after an incremental revision lacked
+    /// committed hunks.
+    pub diff_resync_pending: bool,
     /// Recent `(cwd, compare, ignore_whitespace)` diff LRU for instant switching.
     pub diff_lru: Vec<(String, DiffCompare, bool, Vec<ParsedDiffFile>)>,
 }
@@ -2294,15 +2652,24 @@ impl ExplorerState {
         self.current_cwd.is_empty() || self.current_cwd == cwd
     }
 
-    /// True if a diff reply still matches active workspace and comparison endpoints.
-    fn takes_diff_answer(&self, cwd: &str, compare: &DiffCompare) -> bool {
+    /// True if a diff reply still matches active workspace, epoch, and comparison endpoints.
+    fn takes_diff_answer(&self, cwd: &str, compare: &DiffCompare, epoch: u64) -> bool {
         if !self.takes_answer_for(cwd) {
+            return false;
+        }
+        if epoch != 0 && self.diff_epoch != 0 && epoch != self.diff_epoch {
             return false;
         }
         match &self.diff_compare {
             Some(active) => active == compare,
             None => self.diff_epoch == 0,
         }
+    }
+
+    fn next_diff_epoch(&mut self) -> u64 {
+        let next = self.diff_epoch.wrapping_add(1);
+        self.diff_epoch = if next == 0 { 1 } else { next };
+        self.diff_epoch
     }
 
     pub fn rebuild_diff_index(&mut self) {
@@ -2312,6 +2679,19 @@ impl ExplorerState {
             self.diff_index.insert(file.path.clone(), idx);
         }
         self.diff_version = self.diff_version.wrapping_add(1);
+    }
+
+    fn save_file_tree_lru(&mut self) {
+        if self.current_cwd.is_empty()
+            || (self.file_tree.dirs.is_empty() && self.file_tree.expanded.is_empty())
+        {
+            return;
+        }
+        let mut snapshot = self.file_tree.clone();
+        snapshot.clear_loading();
+        self.file_tree_lru.retain(|(c, _)| c != &self.current_cwd);
+        self.file_tree_lru.insert(0, (self.current_cwd.clone(), snapshot));
+        self.file_tree_lru.truncate(MAX_EXPLORER_WORKSPACE_CACHES);
     }
 
     fn save_diff_lru(&mut self, ignore_whitespace: bool) {
@@ -2646,6 +3026,8 @@ pub struct TerminalDock {
     pub mouse_button: Option<egui::PointerButton>,
     pub mouse_cell: Option<(u16, u16)>,
     pub focus: Option<egui::Id>,
+    /// Whether this split terminal pane was active on the previous frame (for focus transitions).
+    pub was_active: bool,
     /// The next size and colours that go to the daemon take the terminal over.
     pub claim: bool,
     pub window_focused: bool,
@@ -2814,6 +3196,9 @@ pub struct AppState {
     pub jump_hints: crate::navigate::JumpHints,
     pub switcher: Option<crate::navigate::Switcher>,
     pub sweep_later: crate::navigate::SweepLater,
+    /// Monotonic counter bumped whenever `sweep_later` or workspace visits change so the Sweep
+    /// queue cache never freezes when an expired snooze is pruned on insert.
+    pub sweep_version: u64,
     pub workspace_map: crate::ui::workspace_map::WorkspaceMap,
     pub sweep: crate::ui::sweep::Sweep,
     pub session_import: crate::session_import::SessionImport,
@@ -2881,9 +3266,14 @@ pub struct AppState {
     checkout_status_requested: HashSet<String>,
     pub board: crate::board::Board,
     pub cua: crate::cua::CuaState,
+    pub manager: crate::manager::ManagerState,
     pub terminal_dock: TerminalDock,
     /// Per-split-pane terminal docks keyed by `pane_id`.
     pub split_terminal_docks: HashMap<u64, TerminalDock>,
+    /// Per-terminal OSC 133 / OSC 633 command lifecycle and exit-code tracking.
+    pub terminal_commands: HashMap<String, crate::terminal_osc::TerminalCommandTracker>,
+    /// Active remote and reverse TCP port forwards over Paseo's network tunnel.
+    pub port_forwards: crate::port_forward::PortForwardState,
     /// Split pane waiting for a newly created terminal to be assigned to it.
     pub pending_terminal_pane: Option<u64>,
     next_terminal_generation: u64,
@@ -2971,8 +3361,8 @@ pub struct AppState {
     pub aot_viewport_width: f32,
     aot_feed: AotFeed,
     sortie_running: Option<(String, usize)>,
-    /// The plugin by the number of a request that the daemon has not answered.
-    aot_calls: BTreeMap<u64, String>,
+    /// Requests of the compiled plugins that the daemon has not answered. Two plugins can use the same number.
+    aot_calls: BTreeSet<(String, u64)>,
     /// Answers for the next run of each plugin.
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
     /// What the compiled plugins listen to on this connection.
@@ -3063,6 +3453,40 @@ pub struct AppState {
     pub(crate) last_window_title: String,
     /// Reusable scratch buffer for formatting the window title without per-frame allocations.
     pub(crate) window_title_buf: String,
+    /// Optimistically dismissed permission requests kept until confirmed or rolled back.
+    pub(crate) pending_permission_responses: HashMap<(String, String), PendingPermissionResponse>,
+    /// Optimistically archived workspaces kept until daemon confirmation or rollback.
+    pub(crate) pending_workspace_archives: HashMap<String, WorkspaceArchiveSnapshot>,
+    /// Pre-mutation workspace pin state `(was_pinned_id, prev_pinned_at)` for rollback on error.
+    pub(crate) pending_workspace_pins: HashMap<String, (bool, Option<String>)>,
+    /// Last daemon-confirmed `DaemonConfig` for rollback on offline/disconnect/save failure.
+    pub(crate) confirmed_daemon_config: Option<DaemonConfig>,
+    /// Number of in-flight `SetDaemonConfig` saves awaiting daemon confirmation.
+    pub(crate) pending_daemon_config_saves: u32,
+    /// In-flight Daybreak toggles keyed by `agent_id` -> monotonic sequence number.
+    pub(crate) daybreak_in_flight: HashMap<String, u64>,
+    daybreak_seq: u64,
+    /// In-flight immediate provider switches keyed by `agent_id`.
+    pub(crate) in_flight_switches: HashMap<String, StagedProviderSwitch>,
+    /// In-flight project removals preventing duplicate `project.remove.request`.
+    pub(crate) pending_project_removals: HashSet<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PendingPermissionResponse {
+    pub request: AgentPermissionRequest,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct WorkspaceArchiveSnapshot {
+    pub workspace: Option<WorkspaceDescriptor>,
+    pub was_pinned: bool,
+    pub active_agent: Option<String>,
+    pub removed_agents: Vec<(String, AgentEntry)>,
+    pub open_tabs: Vec<String>,
+    pub tab_order: BTreeMap<String, Vec<String>>,
+    pub selected_workspace_id: Option<String>,
+    pub selected_agent_id: Option<String>,
 }
 
 /// What `paseo-yolo` answers about itself.
@@ -3239,8 +3663,11 @@ impl AppState {
             checkout_status_requested: HashSet::new(),
             board: Default::default(),
             cua: Default::default(),
+            manager: Default::default(),
             terminal_dock: TerminalDock::default(),
             split_terminal_docks: HashMap::new(),
+            terminal_commands: HashMap::new(),
+            port_forwards: crate::port_forward::PortForwardState::default(),
             pending_terminal_pane: None,
             next_terminal_generation: 0,
             terminal_tabs: TerminalTabs::default(),
@@ -3307,7 +3734,7 @@ impl AppState {
             aot_viewport_width: 1000.0,
             aot_feed: AotFeed::default(),
             sortie_running: None,
-            aot_calls: BTreeMap::new(),
+            aot_calls: BTreeSet::new(),
             aot_answers: BTreeMap::new(),
             aot_subs: BTreeSet::new(),
             aot_subs_lost: BTreeSet::new(),
@@ -3364,6 +3791,16 @@ impl AppState {
             last_reported_browser_workspace: None,
             last_window_title: crate::ui::APP_TITLE.to_owned(),
             window_title_buf: String::new(),
+            sweep_version: 0,
+            pending_permission_responses: HashMap::new(),
+            pending_workspace_archives: HashMap::new(),
+            pending_workspace_pins: HashMap::new(),
+            confirmed_daemon_config: None,
+            pending_daemon_config_saves: 0,
+            daybreak_in_flight: HashMap::new(),
+            daybreak_seq: 0,
+            in_flight_switches: HashMap::new(),
+            pending_project_removals: HashSet::new(),
         }
     }
 
@@ -3588,12 +4025,18 @@ impl AppState {
     }
 
     pub(crate) fn set_daybreak(&mut self, agent_id: &str, value: Option<bool>, from_command: bool) {
+        if !from_command && self.daybreak_in_flight.contains_key(agent_id) {
+            return self.show_toast("Daybreak is already changing for this chat");
+        }
         let value = match self.daybreak_change(agent_id, value) {
             Ok(value) => value,
             Err(reason) => return self.show_toast(reason),
         };
         let command = from_command.then(|| std::mem::take(&mut self.composer_text));
-        self.ask(Ask::Daybreak { agent_id: agent_id.to_owned(), value, command });
+        self.daybreak_seq = self.daybreak_seq.wrapping_add(1);
+        let seq = self.daybreak_seq;
+        self.daybreak_in_flight.insert(agent_id.to_owned(), seq);
+        self.ask(Ask::Daybreak { agent_id: agent_id.to_owned(), value, command, seq });
         self.show_toast(if value { "Turning Daybreak on" } else { "Turning Daybreak off" });
     }
 
@@ -3640,7 +4083,9 @@ impl AppState {
                 !self.config.experimental_aot_plugins
                     || self.selected_aot_screen.as_ref().is_none_or(|(id, _)| {
                         self.config.disabled_plugin_uis.contains(id)
-                            || (!self.plugins.is_empty()
+                            // The app draws this page itself.
+                            || (id != crate::cua::PLUGIN
+                                && !self.plugins.is_empty()
                                 && self.aot_plugins.status(id)
                                     == &crate::plugin_aot::AotLoadStatus::Idle)
                     })
@@ -3735,7 +4180,7 @@ impl AppState {
             .filter(|p| p.enabled && !p.path.is_empty())
             .filter_map(|p| {
                 let dir = std::path::PathBuf::from(&p.path);
-                crate::plugin_aot::find_client_entry(&dir).map(|_| (p.id.clone(), dir))
+                self.gallery.files.entries.get(&p.id).filter(|local| local.code).map(|_| (p.id.clone(), dir))
             })
             .collect();
         if targets.is_empty() {
@@ -3906,7 +4351,7 @@ impl AppState {
     /// Sends a compiled plugin's request, or rejects it when disconnected.
     fn ask_for_plugin(&mut self, plugin_id: &str, call: u64, request: UiCommand) {
         if matches!(self.connection, ConnectionState::Connected(_)) {
-            self.aot_calls.insert(call, plugin_id.to_owned());
+            self.aot_calls.insert((plugin_id.to_owned(), call));
             self.send_cmd(request);
         } else {
             self.answer_plugin(plugin_id.to_owned(), call, Err("Paseo is not connected".to_owned()));
@@ -4016,6 +4461,12 @@ impl AppState {
                         && let Err(err) = crate::browser::open_external_url(&url)
                     {
                         self.show_toast(format!("Could not open the link: {err}"));
+                    }
+                }
+                crate::plugin_aot::PluginEffect::OpenBrowser { url } => {
+                    // The address can hold a sign-in token, so the message leaves it out.
+                    if crate::browser::open_link_in_built_in_browser(ctx, &url).is_err() {
+                        self.show_toast("The plugin gave an address that is not a web page");
                     }
                 }
                 crate::plugin_aot::PluginEffect::OpenScreen { screen_id } => {
@@ -4487,10 +4938,18 @@ impl AppState {
         if let Some(change) = self.aliases.saving.take() {
             let verb = if change.text.is_some() { "saved" } else { "removed" };
             let error = format!("/{} was not {verb}: {reason}", change.name);
-            if let Some(command) = self.aliases.unsent.take()
-                && self.composer_text.is_empty()
-            {
-                self.composer_text = command;
+            if let Some((agent_id, command)) = self.aliases.unsent.take() {
+                if let Some(agent_id) = agent_id {
+                    self.restore_draft(
+                        &agent_id,
+                        ComposerDraft {
+                            text: command,
+                            images: Vec::new(),
+                        },
+                    );
+                } else if self.composer_text.is_empty() {
+                    self.composer_text = command;
+                }
             }
             if self.active_view != ActiveView::Aliases {
                 self.show_toast(error.clone());
@@ -4986,22 +5445,57 @@ impl AppState {
 
     pub fn pause_schedule(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::PauseSchedule { schedule_id });
     }
 
     pub fn resume_schedule(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::ResumeSchedule { schedule_id });
     }
 
     pub fn run_schedule_once(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::RunScheduleOnce { schedule_id });
     }
 
     pub fn delete_schedule(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::DeleteSchedule { schedule_id });
+    }
+
+    fn has_runnable_heartbeat(&self, agent_id: &str) -> bool {
+        self.schedules.items.iter().any(|s| {
+            matches!(&s.target, ScheduleTarget::Agent { agent_id: id } if id == agent_id)
+                && self.schedule_derived_state(s).is_runnable()
+        })
+    }
+
+    fn maybe_refresh_schedules_for_agent(
+        &mut self,
+        agent_id: &str,
+        waiting_changed: bool,
+        running_changed: bool,
+    ) {
+        if !matches!(self.connection, ConnectionState::Connected(_))
+            || self.client.is_none()
+            || self.schedules.loading
+        {
+            return;
+        }
+        let should_refresh =
+            waiting_changed || (running_changed && self.has_runnable_heartbeat(agent_id));
+        if should_refresh
+            && self
+                .schedules
+                .last_fetched
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            self.refresh_schedules();
+        }
     }
 
     /// Derives the displayed state of a schedule, matching Paseo's own precedence:
@@ -5137,6 +5631,22 @@ impl AppState {
             && self.has_plugin("sortie")
             && self.lists_compiled("sortie"))
             .then_some(*running)
+    }
+
+    pub(crate) fn sortie_explorer_open(&self) -> bool {
+        self.show_right_explorer
+            && !self.focus_mode
+            && self.explorer.active_tab == ExplorerTab::Sortie
+    }
+
+    pub(crate) fn show_sortie_composer_pill(&self) -> bool {
+        self.sortie_available()
+            && (self.sortie_running().is_some_and(|n| n > 0) || self.sortie_explorer_open())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sortie_running(&mut self, value: Option<(String, usize)>) {
+        self.sortie_running = value;
     }
 
     pub(crate) fn open_sortie_explorer(&mut self) {
@@ -5466,9 +5976,13 @@ impl AppState {
         max_events: usize,
     ) -> bool {
         let mut had_local = self.poll_local_diff_events(ctx);
+        if self.gallery.poll(ctx) {
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
         if had_local {
             self.changes.everything();
         }
+        had_local |= self.poll_port_forward_events(ctx);
         had_local |= self.poll_timeline_cache(ctx, max_budget);
         self.compacting.learn();
         let Some(rx) = self.client.as_ref().map(|c| c.event_rx.clone()) else {
@@ -5607,6 +6121,7 @@ impl AppState {
                     self.last_connected_hostname = Some(info.hostname.clone());
                     let connected_server_id = (!info.server_id.is_empty()).then(|| info.server_id.clone());
                     self.connection = ConnectionState::Connected(info);
+                    self.sync_port_forward_connection();
                     // The daemon ended them with the connection before.
                     self.aot_subs.clear();
                     self.aot_subs_lost.clear();
@@ -5663,6 +6178,18 @@ impl AppState {
                     log::warn!("no file dialog: {reason}");
                     self.show_toast("This desktop has no file dialog. Drop files here instead.");
                 }
+                DaemonEvent::BoardAvatarPicked(Ok(Some(png_base64))) => {
+                    self.config.owner_avatar = crate::config::OwnerAvatarConfig::Image { png_base64 };
+                    self.config.save();
+                    self.board.owner_avatar_rev = self.board.owner_avatar_rev.wrapping_add(1);
+                    self.board.avatar_error = None;
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
+                DaemonEvent::BoardAvatarPicked(Ok(None)) => {}
+                DaemonEvent::BoardAvatarPicked(Err(reason)) => {
+                    self.board.avatar_error = Some(reason);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
                 DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
                     let was_connecting = matches!(self.connection, ConnectionState::Connecting(_));
@@ -5677,6 +6204,7 @@ impl AppState {
                     self.spydr.disconnected();
                     self.bug_reports.disconnected();
                     self.connection = ConnectionState::Disconnected(reason);
+                    self.sync_port_forward_connection();
                     self.sortie_running = None;
                     self.alias_not_saved("the connection dropped. Check the list once it is back.");
                     self.terminal_dock.observing = None;
@@ -5686,9 +6214,14 @@ impl AppState {
                         dock.ready = false;
                     }
                     self.pending_terminal_pane = None;
-                    self.terminal_tabs.creating = false;
+                    if std::mem::take(&mut self.terminal_tabs.creating) {
+                        self.terminal_tabs.error =
+                            Some("The connection dropped before the terminal started".into());
+                    }
                     self.terminal_tabs.listed = false;
                     self.quick_terminal.disconnect();
+                    self.yolo_approved.clear();
+                    self.in_flight_switches.clear();
 
                     self.cleanup.provider_failed += self.cleanup.provider_pending.len();
                     self.cleanup.provider_pending.clear();
@@ -5697,13 +6230,19 @@ impl AppState {
                     self.remote_resources.in_flight = false;
                     self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
+                    self.explorer.file_tree.clear_loading();
+                    self.explorer.committed_diff_files.clear();
+                    self.explorer.diff_resync_pending = false;
                     self.checkout_status_requested.clear();
                     self.board.disconnect();
                     self.cua.disconnect();
+                    self.manager.disconnect();
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
                     if std::mem::take(&mut self.creating) {
+                        self.new_workspace_sent_prompt = None;
+                        self.finish_creating();
                         self.show_toast("The connection dropped before the daemon answered");
                     }
                     if std::mem::take(&mut self.subscriptions_refreshing) {
@@ -5715,12 +6254,15 @@ impl AppState {
                         let error = "The connection dropped before the daemon answered";
                         self.add_project.error = Some(error.to_owned());
                     }
-                    for (call, plugin_id) in std::mem::take(&mut self.aot_calls) {
+                    for (plugin_id, call) in std::mem::take(&mut self.aot_calls) {
                         let error = "The connection dropped before the daemon answered";
                         self.answer_plugin(plugin_id, call, Err(error.to_owned()));
                     }
                 }
-                DaemonEvent::BoardFeed { watch, result } => self.board.receive(watch, result),
+                DaemonEvent::BoardFeed { watch, result } => {
+                    self.board.receive(watch, result);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
                 DaemonEvent::CuaStatus { watch, result } => {
                     self.cua.receive(watch, result);
                     self.changes.pane(crate::pane::Pane::Explorer);
@@ -5729,14 +6271,40 @@ impl AppState {
                         self.changes.pane(crate::pane::Pane::Conversation);
                     }
                 }
+                DaemonEvent::CuaPicture { call, result } => self.receive_cua_picture(call, result),
+                DaemonEvent::ManagerEvent { watch, result } => {
+                    self.handle_manager_event(watch, result);
+                }
                 DaemonEvent::PluginCallAnswered {
                     plugin_id,
                     method,
                     call,
                     output,
                 } => {
-                    if plugin_id == crate::board::PLUGIN && method == "post" {
+                    // First, because a plugin with a page of the app can have a compiled one as well.
+                    if self.aot_calls.remove(&(plugin_id.clone(), call)) {
+                        if let Ok(output) = &output {
+                            self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
+                        }
+                        self.answer_plugin(plugin_id, call, output);
+                    } else if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if plugin_id == crate::board::PLUGIN && method == "pin" {
+                        self.board.pin_answered(call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if plugin_id == crate::cua::PLUGIN && method == "capture_preview" {
+                        // Only failures come this way.
+                        self.receive_cua_picture(call, output.and_then(crate::cua::read_picture));
+                    } else if plugin_id == crate::cua::PLUGIN && method == "send_input" {
+                        let error = self.cua.control.error.clone();
+                        if let Some(command) = self.cua.input_answered(call, output) {
+                            self.send_cmd(command);
+                        }
+                        if self.cua.control.error != error {
+                            self.changes.pane(crate::pane::Pane::Explorer);
+                            self.changes.pane(crate::pane::Pane::Conversation);
+                        }
                     } else if plugin_id == crate::cua::PLUGIN {
                         self.cua.answered(&method, call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
@@ -5744,16 +6312,13 @@ impl AppState {
                         if self.is_split_showing_cua() {
                             self.changes.pane(crate::pane::Pane::Conversation);
                         }
+                    } else if plugin_id == crate::manager::PLUGIN {
+                        self.handle_manager_call_answered(ctx, &method, call, output);
                     } else if plugin_id == "paseo-cleanup" && call == Self::CLEANUP_RELOAD {
                         if let Err(reason) = output {
                             self.cleanup.error =
                                 Some(format!("The subagents ended, but their agent did not reload: {reason}"));
                         }
-                    } else if self.aot_calls.remove(&call).is_some() {
-                        if let Ok(output) = &output {
-                            self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
-                        }
-                        self.answer_plugin(plugin_id, call, output);
                     }
                 }
                 DaemonEvent::PluginSubscription { plugin_id, sub, news } => {
@@ -5909,12 +6474,100 @@ impl AppState {
                     }
                 }
                 DaemonEvent::DaemonConfigLoaded(config) => {
-                    self.daemon_config = Some(config);
+                    self.confirmed_daemon_config = Some(config.clone());
+                    self.pending_daemon_config_saves =
+                        self.pending_daemon_config_saves.saturating_sub(1);
+                    if self.pending_daemon_config_saves == 0 {
+                        self.daemon_config = Some(config);
+                    }
                     if self.voice_models.loaded && !self.voice_models.loading {
                         self.voice_models.loading = true;
                         self.voice_models.last_poll = Some(Instant::now());
                         self.send_cmd(UiCommand::ListLocalSpeechModels);
                     }
+                }
+                DaemonEvent::DaemonConfigSaveFailed { error } => {
+                    self.pending_daemon_config_saves =
+                        self.pending_daemon_config_saves.saturating_sub(1);
+                    if self.pending_daemon_config_saves == 0
+                        && let Some(confirmed) = self.confirmed_daemon_config.clone()
+                    {
+                        self.daemon_config = Some(confirmed);
+                    }
+                    self.show_toast(format!("Settings not saved: {error}"));
+                }
+                DaemonEvent::PermissionRespondFailed {
+                    agent_id,
+                    request_id,
+                    error,
+                } => {
+                    self.yolo_approved.remove(&(agent_id.clone(), request_id.clone()));
+                    if let Some(saved) =
+                        self.pending_permission_responses.remove(&(agent_id.clone(), request_id))
+                    {
+                        let before_agent = self.agent_status(&agent_id);
+                        let ws_id = self
+                            .agents
+                            .get(&agent_id)
+                            .and_then(|e| e.snapshot.workspace_id.clone());
+                        let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
+                        if let Some(entry) = self.agents.get_mut(&agent_id) {
+                            let perms = entry
+                                .snapshot
+                                .pending_permissions
+                                .get_or_insert_with(Vec::new);
+                            if !perms.iter().any(|p| p.id == saved.request.id) {
+                                perms.push(saved.request);
+                            }
+                        }
+                        self.sidebar_tree.mark_dirty();
+                        self.note_agent_status_mutation(
+                            &agent_id,
+                            ws_id.as_deref(),
+                            before_agent,
+                            before_ws,
+                        );
+                    }
+                    self.show_toast(format!("Permission response failed: {error}"));
+                }
+                DaemonEvent::WorkspacePinFailed {
+                    workspace_id,
+                    pinned,
+                    error,
+                } => {
+                    if let Some((was_pinned, prev_pinned_at)) =
+                        self.pending_workspace_pins.remove(&workspace_id)
+                        && self.workspace_is_pinned(&workspace_id) == pinned
+                    {
+                        if was_pinned {
+                            self.pinned_ids.insert(workspace_id.clone());
+                        } else {
+                            self.pinned_ids.remove(&workspace_id);
+                        }
+                        if let Some(ws) = self.workspaces.get_mut(&workspace_id) {
+                            ws.pinned_at = prev_pinned_at;
+                        }
+                        self.rebuild_sorted_workspaces();
+                        self.sidebar_tree.mark_dirty();
+                    }
+                    self.show_toast(format!("Workspace pin failed: {error}"));
+                }
+                DaemonEvent::CancelAgentFailed { agent_id, error } => {
+                    if self.cancelling_closed_tabs.remove(&agent_id) {
+                        self.closed_tabs.remove(&agent_id);
+                        if self.agents.contains_key(&agent_id)
+                            && !self.open_tabs.contains(&agent_id)
+                        {
+                            self.open_tabs.push(agent_id);
+                        }
+                        self.changes.pane(crate::pane::Pane::Tabs);
+                        self.changes.pane(crate::pane::Pane::Sidebar);
+                    }
+                    self.show_toast(format!("Could not stop agent: {error}"));
+                }
+                DaemonEvent::SessionResumed => {
+                    self.spydr.on_listed();
+                    self.bug_reports.on_listed();
                 }
                 DaemonEvent::LocalSpeechModelsLoaded(result) => {
                     self.voice_models.loading = false;
@@ -6099,20 +6752,34 @@ impl AppState {
                     if budgets_enabled {
                         budget_updates.insert(delta.id.to_string());
                     }
+                    let mut schedule_signal = None;
                     if let Some(entry) = self.agents.get_mut(delta.id.as_ref()) {
                         let was_running = entry.snapshot.is_running();
+                        let was_waiting = waiting_background_work(&entry.snapshot);
                         let before = entry.snapshot.agent_status();
                         delta.apply_to(&mut entry.snapshot);
-                        if !was_running && entry.snapshot.is_running() {
+                        let now_running = entry.snapshot.is_running();
+                        let now_waiting = waiting_background_work(&entry.snapshot);
+                        if !was_running && now_running {
                             entry.snapshot.rate_limit_notice_at = None;
                         }
                         note_status(&entry.snapshot, before);
                         self.compacting.observe(&entry.snapshot);
+                        if was_waiting != now_waiting || was_running != now_running {
+                            schedule_signal = Some((
+                                entry.snapshot.id.clone(),
+                                was_waiting != now_waiting,
+                                was_running != now_running,
+                            ));
+                        }
                     } else {
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
                         let entry = self.agent_entry(snap, None);
                         self.agents.insert(id, entry);
+                    }
+                    if let Some((id, waiting_changed, running_changed)) = schedule_signal {
+                        self.maybe_refresh_schedules_for_agent(&id, waiting_changed, running_changed);
                     }
                     agents_dirty = true;
                 }
@@ -6120,6 +6787,7 @@ impl AppState {
                     if budgets_enabled {
                         budget_updates.insert(delta.id.clone());
                     }
+                    let mut schedule_signal = None;
                     if delta.archived_at.is_some() {
                         if self.agents.contains_key(&delta.id)
                             && self.pending_archives.contains(&ArchiveTarget::Agent(delta.id.clone()))
@@ -6137,6 +6805,7 @@ impl AppState {
                         }
                     } else if let Some(entry) = self.agents.get_mut(&delta.id) {
                         let was_running = entry.snapshot.is_running();
+                        let was_waiting = waiting_background_work(&entry.snapshot);
                         let before = entry.snapshot.agent_status();
                         let prev_provider = delta.provider.is_some().then(|| entry.snapshot.provider.clone());
                         if let Some(proj) = delta.project.take() {
@@ -6150,8 +6819,10 @@ impl AppState {
                         let renamed = delta.title.is_some();
                         let had_title = entry.snapshot.title.is_some();
                         delta.apply_to(&mut entry.snapshot);
+                        let now_running = entry.snapshot.is_running();
+                        let now_waiting = waiting_background_work(&entry.snapshot);
                         let provider_changed = prev_provider.is_some_and(|p| p != entry.snapshot.provider);
-                        if provider_changed || (!was_running && entry.snapshot.is_running()) {
+                        if provider_changed || (!was_running && now_running) {
                             entry.snapshot.rate_limit_notice_at = None;
                         }
                         note_status(&entry.snapshot, before);
@@ -6159,12 +6830,22 @@ impl AppState {
                             entry.title_lower = AgentEntry::search_text(&entry.snapshot, &entry.project_label);
                         }
                         self.compacting.observe(&entry.snapshot);
+                        if was_waiting != now_waiting || was_running != now_running {
+                            schedule_signal = Some((
+                                entry.snapshot.id.clone(),
+                                was_waiting != now_waiting,
+                                was_running != now_running,
+                            ));
+                        }
                     } else {
                         let proj = delta.project.take();
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
                         let entry = self.agent_entry(snap, proj);
                         self.agents.insert(id, entry);
+                    }
+                    if let Some((id, waiting_changed, running_changed)) = schedule_signal {
+                        self.maybe_refresh_schedules_for_agent(&id, waiting_changed, running_changed);
                     }
                     agents_dirty = true;
                 }
@@ -6205,18 +6886,45 @@ impl AppState {
                             }
                             let existing_proj =
                                 proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
+                            let mut schedule_signal = None;
                             if let Some(before) = self.agents.get(&snap.id) {
                                 let previous = &before.snapshot;
+                                let was_running = previous.is_running();
+                                let was_waiting = waiting_background_work(previous);
+                                let now_running = snap.is_running();
+                                let now_waiting = waiting_background_work(&snap);
                                 if snap.provider == previous.provider
-                                    && (!snap.is_running() || previous.is_running())
+                                    && (!now_running || was_running)
                                 {
                                     snap.rate_limit_notice_at = previous.rate_limit_notice_at;
                                 }
                                 note_status(&snap, previous.agent_status());
+                                if was_waiting != now_waiting || was_running != now_running {
+                                    schedule_signal = Some((
+                                        snap.id.clone(),
+                                        was_waiting != now_waiting,
+                                        was_running != now_running,
+                                    ));
+                                }
                             }
-                            let entry = self.agent_entry(snap, existing_proj);
+                            let mut entry = self.agent_entry(snap, existing_proj);
                             let id = entry.snapshot.id.clone();
+                            // Do not re-show permission cards whose response is currently in flight.
+                            if let Some(perms) = &mut entry.snapshot.pending_permissions {
+                                perms.retain(|p| {
+                                    !self
+                                        .pending_permission_responses
+                                        .contains_key(&(id.clone(), p.id.clone()))
+                                });
+                            }
                             self.agents.insert(id.clone(), entry);
+                            if let Some((aid, waiting_changed, running_changed)) = schedule_signal {
+                                self.maybe_refresh_schedules_for_agent(
+                                    &aid,
+                                    waiting_changed,
+                                    running_changed,
+                                );
+                            }
                             if self.yolo_mode {
                                 let live: HashSet<String> = self
                                     .agents
@@ -6322,13 +7030,18 @@ impl AppState {
                     self.sidebar_tree.mark_dirty();
                     let on_page = self.finish_creating();
                     if let (Some(error), None) = (&error, &agent) {
-                        // Keep message on page and continue with a workspace agent.
+                        // Keep message on page and target the created workspace even if the user
+                        // briefly navigated away, so retrying never creates a duplicate workspace.
+                        self.new_workspace_sent_prompt = None;
+                        self.new_workspace.pending_idempotency_key = None;
+                        self.new_workspace.workspace_id = Some(ws_id.clone());
                         self.show_toast(format!("The workspace is there without an agent: {error}"));
                         if on_page {
                             self.open_new_agent_in_workspace(Some(ws_id));
                         }
                         continue;
                     }
+                    self.new_workspace.pending_idempotency_key = None;
                     let agent_id = agent.map(|snap| {
                         let id = self.accept_new_agent(snap, error);
                         self.active_agent_by_workspace.insert(ws_id.clone(), id.clone());
@@ -6438,14 +7151,31 @@ impl AppState {
                         self.refresh_subscriptions();
                     }
                     self.arena.on_live(&agent_id, &live.item);
+                    let in_selected_ws = self.explorer_workspace_id().is_some_and(|ws| {
+                        self.agents
+                            .get(&agent_id)
+                            .and_then(|a| a.snapshot.workspace_id.as_deref())
+                            == Some(ws)
+                    });
                     if let Some(tl) = self.timelines.get_mut(&agent_id) {
                         match tl.first_changed_by(&live) {
                             Some(first) => self.changes.rows(&agent_id, first),
                             None => self.changes.everything(),
                         }
-                        // The changes panel lists what the turn edited.
-                        if matches!(live.item, TimelineItem::ToolCall { .. })
-                            && self.selected_agent_id.as_deref() == Some(agent_id.as_str())
+                        // The changes panel lists what the turn edited, and the tasks panel tracks
+                        // live todo snapshots and task-mutating tool calls in the workspace.
+                        let affects_explorer_tasks = match &live.item {
+                            TimelineItem::Todo { .. } => true,
+                            TimelineItem::ToolCall { name, .. } => {
+                                crate::ui::explorer::tasks::is_task_tool_name(name)
+                            }
+                            _ => false,
+                        };
+                        if (matches!(live.item, TimelineItem::ToolCall { .. })
+                            && self.selected_agent_id.as_deref() == Some(agent_id.as_str()))
+                            || (affects_explorer_tasks
+                                && (self.selected_agent_id.as_deref() == Some(agent_id.as_str())
+                                    || in_selected_ws))
                         {
                             self.changes.pane(crate::pane::Pane::Explorer);
                         }
@@ -6577,12 +7307,17 @@ impl AppState {
                         self.set_provider_subagent_rate_limited(&key, rate_limited, true);
                     }
                     let tl_id = format!("{}:{}", key.0, key.1);
+                    let mut has_tasks = false;
                     if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
                         tl.load(&tl_id, page);
                         tl.current = true;
+                        has_tasks = !tl.task_items().is_empty();
                     }
                     if self.viewing_provider_subagent.as_ref() == Some(&key) {
                         self.changes.pane(crate::pane::Pane::Conversation);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if has_tasks && self.selected_agent_id.as_deref() == Some(key.0.as_str()) {
+                        self.changes.pane(crate::pane::Pane::Explorer);
                     }
                 }
                 DaemonEvent::ProviderSubagentTimelineFailed {
@@ -6609,21 +7344,51 @@ impl AppState {
                     } else if timeline_item_clears_quota_stop(&live.item) {
                         self.set_provider_subagent_rate_limited(&key, false, false);
                     }
+                    let affects_tasks = match &live.item {
+                        TimelineItem::Todo { .. } => true,
+                        TimelineItem::ToolCall { name, .. } => {
+                            crate::ui::explorer::tasks::is_task_tool_name(name)
+                        }
+                        _ => false,
+                    };
                     if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
                         tl.push_live(live);
                     }
                     if self.viewing_provider_subagent.as_ref() == Some(&key) {
                         self.changes.pane(crate::pane::Pane::Conversation);
+                        if affects_tasks {
+                            self.changes.pane(crate::pane::Pane::Explorer);
+                        }
+                    } else if affects_tasks
+                        && self.selected_agent_id.as_deref() == Some(key.0.as_str())
+                    {
+                        self.changes.pane(crate::pane::Pane::Explorer);
                     }
                 }
                 DaemonEvent::PermissionRequested { agent_id, request } => {
-                    if self.yolo_mode
+                    if self
+                        .pending_permission_responses
+                        .contains_key(&(agent_id.clone(), request.id.clone()))
+                    {
+                        // Already responding to this permission request.
+                    } else if self.yolo_mode
+                        && !matches!(self.connection, ConnectionState::Disconnected(_))
                         && !self.bug_reports.is_kept_in(&agent_id)
                         && let Some(answer) = request.auto_approve_answer()
                     {
                         if self.yolo_approved.insert((agent_id.clone(), request.id.clone())) {
                             self.record_yolo_approval(&agent_id, &request, &answer);
-                            self.respond_permission(&agent_id, &request.id, answer);
+                            self.pending_permission_responses.insert(
+                                (agent_id.clone(), request.id.clone()),
+                                PendingPermissionResponse {
+                                    request: request.clone(),
+                                },
+                            );
+                            self.send_cmd(UiCommand::RespondPermission {
+                                agent_id,
+                                request_id: request.id,
+                                answer,
+                            });
                         }
                     } else if self.agents.contains_key(&agent_id) {
                         let before_agent = self.agent_status(&agent_id);
@@ -6648,6 +7413,8 @@ impl AppState {
                     request_id,
                 } => {
                     self.yolo_approved.remove(&(agent_id.clone(), request_id.clone()));
+                    self.pending_permission_responses
+                        .remove(&(agent_id.clone(), request_id.clone()));
                     let before_agent = self.agent_status(&agent_id);
                     let ws_id = self
                         .agents
@@ -6676,10 +7443,28 @@ impl AppState {
                         continue;
                     }
                     self.explorer.current_cwd = cwd;
-                    self.explorer.current_path = path;
-                    self.explorer.files = entries;
-                    self.explorer.file_error = error;
-                    self.explorer.files_loaded = true;
+                    let dir_key = normalize_explorer_dir_path(&path);
+                    self.explorer
+                        .file_tree
+                        .apply_loaded(&dir_key, entries.clone(), error.clone());
+                    let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
+                    let matches_active_folder = dir_key == active_folder;
+                    if matches_active_folder
+                        || (self.config.explorer_files_view == crate::config::FilesViewMode::Tree
+                            && dir_key.is_empty()
+                            && active_folder.is_empty())
+                    {
+                        self.explorer.current_path = dir_key.clone();
+                        self.explorer.files = self
+                            .explorer
+                            .file_tree
+                            .get_dir(&dir_key)
+                            .map(|d| d.entries.clone())
+                            .unwrap_or(entries);
+                        self.explorer.file_error = error;
+                        self.explorer.files_loaded = true;
+                    }
+                    self.changes.pane(crate::pane::Pane::Explorer);
                 }
                 DaemonEvent::FileContentLoaded {
                     cwd,
@@ -6693,6 +7478,7 @@ impl AppState {
                     self.explorer.preview_path = Some(path);
                     self.explorer.preview_error = error;
                     self.explorer.preview_content = content;
+                    self.changes.pane(crate::pane::Pane::Explorer);
                 }
                 DaemonEvent::UploadedImageLoaded { path, bytes, error } => {
                     let state = match (bytes, error) {
@@ -6712,17 +7498,24 @@ impl AppState {
                         self.sync_explorer_for_selected();
                     }
                 }
-                DaemonEvent::DiffLoaded { cwd, compare, files, error, complete } => {
-                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
+                DaemonEvent::DiffLoaded { cwd, compare, epoch, files, error, complete } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
                         continue;
                     }
                     // What was read before has the lines that these files still lack.
                     if !complete && !self.explorer.diff_files.is_empty() {
                         continue;
                     }
+                    self.explorer.diff_resync_pending = false;
                     self.explorer.daemon_diff_answered = true;
                     if error.is_some() {
                         self.explorer.diff_subscribed = None;
+                        self.explorer.committed_diff_files.clear();
+                    } else if complete {
+                        self.explorer.committed_diff_files = files
+                            .iter()
+                            .map(|f| (f.path.clone(), f.clone()))
+                            .collect();
                     }
                     self.explorer.diff_loaded = complete;
                     self.explorer.current_cwd = cwd;
@@ -6733,12 +7526,18 @@ impl AppState {
                     self.explorer.diff_error = error;
                     self.explorer.rebuild_diff_index();
                 }
-                DaemonEvent::DiffListed { cwd, compare, mut files, incremental } => {
-                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
+                DaemonEvent::DiffListed { cwd, compare, epoch, mut files, incremental } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
                         continue;
                     }
+                    if incremental && self.explorer.diff_resync_pending {
+                        continue;
+                    }
+                    if !incremental {
+                        self.explorer.diff_resync_pending = false;
+                    }
                     self.explorer.daemon_diff_answered = true;
-                    self.explorer.current_cwd = cwd;
+                    self.explorer.current_cwd = cwd.clone();
                     self.explorer.diff_error = None;
                     with_explorer_state(explorer::view_id(), |view| {
                         view.replace_files(&self.explorer.diff_files, &files);
@@ -6749,21 +7548,40 @@ impl AppState {
                             .map(|f| (f.path.clone(), f))
                             .collect();
                     let carry_hydrated = !self.explorer.diff_loaded;
+                    let mut needs_full_resync = false;
                     for file in &mut files {
                         if file.is_binary {
                             continue;
                         }
                         if incremental && !file.is_loading() {
-                            if let Some(prev) = prev_by_path.remove(&file.path) {
-                                file.hunks = prev.hunks;
+                            let source = self
+                                .explorer
+                                .committed_diff_files
+                                .get(&file.path)
+                                .or_else(|| prev_by_path.get(&file.path));
+                            let expects_hunks = file.additions > 0 || file.deletions > 0;
+                            if let Some(prev) = source
+                                && !prev.is_loading()
+                                && prev.additions == file.additions
+                                && prev.deletions == file.deletions
+                                && (prev.status.as_deref() == Some("too_large")
+                                    || !prev.hunks.is_empty()
+                                    || !expects_hunks)
+                            {
+                                file.hunks = prev.hunks.clone();
                                 if prev.status.as_deref() == Some("too_large") {
-                                    file.status = prev.status;
+                                    file.status = prev.status.clone();
                                 }
+                            } else if expects_hunks {
+                                file.status = Some(ParsedDiffFile::LOADING.to_owned());
+                                needs_full_resync = true;
                             }
                         } else if carry_hydrated
                             && file.is_loading()
                             && let Some(prev) = prev_by_path.remove(&file.path)
                             && !prev.is_loading()
+                            && prev.additions == file.additions
+                            && prev.deletions == file.deletions
                             && (!prev.hunks.is_empty() || prev.status.as_deref() == Some("too_large"))
                         {
                             // Preserve speculative local file hunks until daemon bodies overwrite them.
@@ -6774,9 +7592,22 @@ impl AppState {
                     self.explorer.diff_files = files;
                     self.explorer.diff_loaded = false;
                     self.explorer.rebuild_diff_index();
+                    if needs_full_resync && !self.explorer.diff_resync_pending {
+                        let next_epoch = self.explorer.next_diff_epoch();
+                        self.explorer.diff_resync_pending = true;
+                        self.explorer.committed_diff_files.clear();
+                        self.local_diff_pending_file = None;
+                        self.send_cmd(UiCommand::FetchDiff {
+                            cwd,
+                            compare,
+                            ignore_whitespace: self.config.hide_whitespace,
+                            force: true,
+                            epoch: next_epoch,
+                        });
+                    }
                 }
-                DaemonEvent::DiffBodies { cwd, compare, updates } => {
-                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
+                DaemonEvent::DiffBodies { cwd, compare, epoch, updates } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
                         continue;
                     }
                     self.explorer.daemon_diff_answered = true;
@@ -6785,23 +7616,28 @@ impl AppState {
                             && let Some(file) = self.explorer.diff_files.get_mut(idx)
                         {
                             file.hunks = hunks;
-                            if file.is_loading() {
+                            if file.is_loading() || file.status.as_deref() == Some("too_large") {
                                 file.status = None;
                             }
                         }
                     }
                     self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
                 }
-                DaemonEvent::DiffFinished { cwd, compare, omitted, error } => {
-                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
+                DaemonEvent::DiffFinished { cwd, compare, epoch, omitted, error } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
                         continue;
                     }
+                    if error.is_none() && self.explorer.diff_resync_pending {
+                        continue;
+                    }
+                    self.explorer.diff_resync_pending = false;
                     self.explorer.daemon_diff_answered = true;
                     self.explorer.current_cwd = cwd;
                     if error.is_some() {
                         self.explorer.diff_subscribed = None;
                         self.explorer.diff_files.clear();
                         self.explorer.diff_index.clear();
+                        self.explorer.committed_diff_files.clear();
                     } else {
                         for file in &mut self.explorer.diff_files {
                             if file.is_loading() {
@@ -6816,6 +7652,12 @@ impl AppState {
                                 file.hunks.clear();
                             }
                         }
+                        self.explorer.committed_diff_files = self
+                            .explorer
+                            .diff_files
+                            .iter()
+                            .map(|f| (f.path.clone(), f.clone()))
+                            .collect();
                     }
                     self.explorer.diff_loaded = true;
                     self.explorer.diff_error = error;
@@ -6928,6 +7770,9 @@ impl AppState {
                 }
 
                 DaemonEvent::PluginsListed(list) => {
+                    self.gallery.files.scan(ctx, &list, crate::local_diff::is_local_daemon(&self.daemon_url));
+                    self.gallery.revision = Default::default();
+                    self.changes.pane(crate::pane::Pane::Conversation);
                     self.plugins = list;
                     for sub in std::mem::take(&mut self.aot_subs_lost) {
                         self.aot_subs.remove(&sub);
@@ -6935,6 +7780,8 @@ impl AppState {
                 }
                 DaemonEvent::PluginCatalogLoaded(list) => {
                     self.plugin_catalog = list;
+                    self.gallery.revision = Default::default();
+                    self.changes.pane(crate::pane::Pane::Conversation);
                 }
                 DaemonEvent::PluginLogsLoaded { plugin_id, entries } => {
                     self.plugin_logs.insert(plugin_id, entries);
@@ -7084,7 +7931,17 @@ impl AppState {
                         log::warn!("could not ask paseo-yolo for its state: {reason}");
                     } else if method == "yolo.disable" {
                         self.show_toast(format!("The paseo-yolo plugin is still on: {reason}"));
-                    } else if plugin_id == crate::accounts::PLUGIN && method != "subscriptions.agents.account" {
+                    } else if plugin_id == crate::accounts::PLUGIN && method == "subscriptions.agents.account" {
+                        self.account_changes.switching_agents.clear();
+                        self.show_toast(format!("Account switch failed: {reason}"));
+                        if matches!(self.connection, ConnectionState::Connected(_)) {
+                            self.send_cmd(UiCommand::PluginRpc {
+                                plugin_id: crate::accounts::PLUGIN.into(),
+                                method: "subscriptions.state".into(),
+                                input: json!({ "refreshUsage": false }),
+                            });
+                        }
+                    } else if plugin_id == crate::accounts::PLUGIN {
                         self.account_answered(&method, Err(&reason));
                     } else if method == "settings.aliases.read" {
                         // Every connection asks for them, also where the plugin is not installed.
@@ -7111,22 +7968,40 @@ impl AppState {
                     self.schedules.loaded = true;
                     self.schedules.loading = false;
                     self.schedules.error = None;
+                    self.changes.pane(crate::pane::Pane::Composer);
                 }
                 DaemonEvent::SchedulesFailed(err) => {
                     self.schedules.loading = false;
                     self.schedules.error = Some(err);
                 }
                 DaemonEvent::ScheduleSaved(Ok(schedule)) => {
-                    self.schedules.editor = None;
+                    let matches_open = self.schedules.saving_seq.is_none()
+                        || self
+                            .schedules
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| Some(e.save_seq) == self.schedules.saving_seq);
+                    self.schedules.saving_seq = None;
+                    if matches_open {
+                        self.schedules.editor = None;
+                    }
                     let existing = self.schedules.items.iter_mut().find(|s| s.id == schedule.id);
                     match existing {
                         Some(existing) => *existing = schedule,
                         None => self.schedules.items.push(schedule),
                     }
+                    self.changes.pane(crate::pane::Pane::Composer);
                     self.show_toast("Schedule saved");
                 }
                 DaemonEvent::ScheduleSaved(Err(reason)) => {
-                    if let Some(editor) = &mut self.schedules.editor {
+                    let matches_open = self.schedules.saving_seq.is_none()
+                        || self
+                            .schedules
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| Some(e.save_seq) == self.schedules.saving_seq);
+                    self.schedules.saving_seq = None;
+                    if matches_open && let Some(editor) = &mut self.schedules.editor {
                         editor.saving = false;
                         editor.error = Some(reason);
                     } else {
@@ -7150,11 +8025,13 @@ impl AppState {
                     }
                     self.schedules.loaded = true;
                     self.schedules.error = None;
+                    self.changes.pane(crate::pane::Pane::Composer);
                 }
                 DaemonEvent::ScheduleDeleted(id) => {
                     self.schedules.pending_actions.remove(&id);
                     self.schedules.items.retain(|s| s.id != id);
                     self.schedules.logs.remove(&id);
+                    self.changes.pane(crate::pane::Pane::Composer);
                     self.show_toast("Schedule deleted");
                 }
                 DaemonEvent::ScheduleLogsLoaded { schedule_id, runs } => {
@@ -7177,6 +8054,7 @@ impl AppState {
                     reason,
                 } => {
                     self.schedules.pending_actions.remove(&schedule_id);
+                    self.changes.pane(crate::pane::Pane::Composer);
                     self.show_toast(reason);
                 }
                 DaemonEvent::DictationAck {
@@ -7247,6 +8125,7 @@ impl AppState {
                 } => {
                     let sent = self.unanswered.remove(&client_message_id);
                     if let Some(entry) = sent {
+                        self.in_flight_switches.remove(&entry.agent_id);
                         if let Some(error) = error {
                             self.take_back(
                                 &client_message_id,
@@ -7385,9 +8264,7 @@ impl AppState {
                 }
             }
         }
-        if self.show_right_explorer {
-            self.sync_explorer_for_selected();
-        }
+        self.sync_explorer_after_agent_selection();
         self.open_view(view);
         self.subscribe_timelines();
     }
@@ -7418,7 +8295,7 @@ impl AppState {
         });
     }
 
-    fn handle_plugin_rpc_response(
+    pub(crate) fn handle_plugin_rpc_response(
         &mut self,
         plugin_id: &str,
         method: &str,
@@ -7460,7 +8337,11 @@ impl AppState {
                 }
             }
             ("paseo-subscriptions", "subscriptions.state") => {
-                if let Ok(view) = serde_json::from_value::<SubscriptionsStateView>(output) {
+                // Skip overwriting optimistic account edits with a stale background poll
+                // that was in flight while an account mutation was submitted.
+                if self.account_changes.in_flight_mutations == 0
+                    && let Ok(view) = serde_json::from_value::<SubscriptionsStateView>(output)
+                {
                     self.subscriptions = view;
                     self.accounts_read();
                     self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
@@ -7469,6 +8350,36 @@ impl AppState {
                     self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
                     self.show_toast("Usage refreshed");
                 }
+            }
+            ("paseo-subscriptions", "subscriptions.agents.account") => {
+                self.account_changes.switching_agents.clear();
+                if let Some(failed) = output
+                    .get("failed")
+                    .and_then(serde_json::Value::as_array)
+                    .filter(|arr| !arr.is_empty())
+                {
+                    let detail = failed
+                        .first()
+                        .and_then(|item| item.get("error").and_then(serde_json::Value::as_str))
+                        .unwrap_or("account reload failed");
+                    self.show_toast(format!("Account switch failed: {detail}"));
+                } else if let Some(continued_id) = output
+                    .pointer("/continuedIn/agentId")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.show_toast(format!("Account switched (continued in chat {continued_id})"));
+                } else if output
+                    .get("deferred")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|arr| !arr.is_empty())
+                {
+                    self.show_toast("Account switch will apply after the running turn ends");
+                }
+                self.send_cmd(UiCommand::PluginRpc {
+                    plugin_id: "paseo-subscriptions".into(),
+                    method: "subscriptions.state".into(),
+                    input: json!({ "refreshUsage": false }),
+                });
             }
             ("paseo-subscriptions", _) => {
                 self.account_answered(method, Ok(&output));
@@ -7663,13 +8574,25 @@ impl AppState {
 
     pub fn request_set_model(&mut self, agent_id: &str, model_id: Option<String>) {
         let request_id = self.next_control_request_id("model");
-        let previous = self.agents.get_mut(agent_id).map(|entry| {
-            let prev = entry.snapshot.model.clone();
+        // Preserve the daemon-confirmed baseline from any earlier in-flight request so chained
+        // double-failures never revert to an unconfirmed intermediate model.
+        let inherited_previous = self
+            .pending_control_requests
+            .values()
+            .filter(|p| p.agent_id == agent_id)
+            .find_map(|p| match &p.change {
+                PendingControlChange::Model { previous, .. } => Some(previous.clone()),
+                _ => None,
+            });
+        let info = self.agents.get_mut(agent_id).map(|entry| {
+            let prev = inherited_previous.unwrap_or_else(|| entry.snapshot.model.clone());
             let ws = entry.snapshot.workspace_id.clone();
+            let provider = entry.snapshot.provider.clone();
             entry.snapshot.model = model_id.clone();
-            (prev, ws)
+            (prev, ws, provider)
         });
-        if let Some((previous, workspace)) = previous {
+        let expected_provider = info.as_ref().map(|(_, _, p)| p.clone());
+        if let Some((previous, workspace, _)) = info {
             self.pending_control_requests.insert(
                 request_id.clone(),
                 PendingControlRequest {
@@ -7687,18 +8610,29 @@ impl AppState {
             request_id,
             agent_id: agent_id.to_owned(),
             model_id,
+            expected_provider,
         });
     }
 
     pub fn request_set_mode(&mut self, agent_id: &str, mode_id: String) {
         let request_id = self.next_control_request_id("mode");
-        let previous = self.agents.get_mut(agent_id).map(|entry| {
-            let prev = entry.snapshot.current_mode_id.clone();
+        let inherited_previous = self
+            .pending_control_requests
+            .values()
+            .filter(|p| p.agent_id == agent_id)
+            .find_map(|p| match &p.change {
+                PendingControlChange::Mode { previous, .. } => Some(previous.clone()),
+                _ => None,
+            });
+        let info = self.agents.get_mut(agent_id).map(|entry| {
+            let prev = inherited_previous.unwrap_or_else(|| entry.snapshot.current_mode_id.clone());
             let ws = entry.snapshot.workspace_id.clone();
+            let provider = entry.snapshot.provider.clone();
             entry.snapshot.current_mode_id = Some(mode_id.clone());
-            (prev, ws)
+            (prev, ws, provider)
         });
-        if let Some((previous, workspace)) = previous {
+        let expected_provider = info.as_ref().map(|(_, _, p)| p.clone());
+        if let Some((previous, workspace, _)) = info {
             self.pending_control_requests.insert(
                 request_id.clone(),
                 PendingControlRequest {
@@ -7716,20 +8650,39 @@ impl AppState {
             request_id,
             agent_id: agent_id.to_owned(),
             mode_id,
+            expected_provider,
         });
     }
 
     pub fn request_set_thinking(&mut self, agent_id: &str, thinking_option_id: Option<String>) {
         let request_id = self.next_control_request_id("think");
-        let previous = self.agents.get_mut(agent_id).map(|entry| {
-            let prev = entry.snapshot.thinking_option_id.clone();
-            let prev_eff = entry.snapshot.effective_thinking_option_id.clone();
+        let inherited_previous = self
+            .pending_control_requests
+            .values()
+            .filter(|p| p.agent_id == agent_id)
+            .find_map(|p| match &p.change {
+                PendingControlChange::Thinking {
+                    previous,
+                    previous_effective,
+                    ..
+                } => Some((previous.clone(), previous_effective.clone())),
+                _ => None,
+            });
+        let info = self.agents.get_mut(agent_id).map(|entry| {
+            let (prev, prev_eff) = inherited_previous.unwrap_or_else(|| {
+                (
+                    entry.snapshot.thinking_option_id.clone(),
+                    entry.snapshot.effective_thinking_option_id.clone(),
+                )
+            });
             let ws = entry.snapshot.workspace_id.clone();
+            let provider = entry.snapshot.provider.clone();
             entry.snapshot.thinking_option_id = thinking_option_id.clone();
             entry.snapshot.effective_thinking_option_id = thinking_option_id.clone();
-            (prev, prev_eff, ws)
+            (prev, prev_eff, ws, provider)
         });
-        if let Some((previous, previous_effective, workspace)) = previous {
+        let expected_provider = info.as_ref().map(|(_, _, _, p)| p.clone());
+        if let Some((previous, previous_effective, workspace, _)) = info {
             self.pending_control_requests.insert(
                 request_id.clone(),
                 PendingControlRequest {
@@ -7748,6 +8701,7 @@ impl AppState {
             request_id,
             agent_id: agent_id.to_owned(),
             thinking_option_id,
+            expected_provider,
         });
     }
 
@@ -8462,6 +9416,7 @@ impl AppState {
 
     pub fn select_workspace(&mut self, workspace_id: String) {
         self.selected_workspace_id = Some(workspace_id.clone());
+        self.sweep_version = self.sweep_version.wrapping_add(1);
         self.active_view = ActiveView::Conversation;
         self.changes.pane(crate::pane::Pane::Sidebar);
         self.warm_workspace_timelines(&workspace_id);
@@ -8479,8 +9434,21 @@ impl AppState {
         }
     }
 
+    pub fn submit_daemon_config_patch(&mut self, patch: serde_json::Value) {
+        self.pending_daemon_config_saves = self.pending_daemon_config_saves.saturating_add(1);
+        self.send_cmd(UiCommand::SetDaemonConfig(patch));
+    }
+
     pub fn toggle_workspace_pin(&mut self, workspace_id: String) {
-        let now_pinned = !self.workspace_is_pinned(&workspace_id);
+        let was_pinned = self.workspace_is_pinned(&workspace_id);
+        let prev_pinned_at = self
+            .workspaces
+            .get(&workspace_id)
+            .and_then(|ws| ws.pinned_at.clone());
+        self.pending_workspace_pins
+            .entry(workspace_id.clone())
+            .or_insert((was_pinned, prev_pinned_at));
+        let now_pinned = !was_pinned;
         if now_pinned {
             self.pinned_ids.insert(workspace_id.clone());
         } else {
@@ -8499,22 +9467,41 @@ impl AppState {
     /// Archives a workspace at once. `force` says that the user agreed to what is lost with it.
     pub fn archive_workspace(&mut self, workspace_id: String, force: bool) {
         let page = self.active_view;
-        self.workspaces.remove(&workspace_id);
-        self.pinned_ids.remove(&workspace_id);
-        self.active_agent_by_workspace.remove(&workspace_id);
-        for command in self.arena.close_workspace(&workspace_id) {
-            self.send_cmd(command);
-        }
-        let removed_agents: Vec<String> = self
+        let snapshot_open_tabs = self.open_tabs.clone();
+        let snapshot_tab_order = self.tab_order.clone();
+        let snapshot_selected_ws = self.selected_workspace_id.clone();
+        let snapshot_selected_agent = self.selected_agent_id.clone();
+        let workspace = self.workspaces.remove(&workspace_id);
+        let was_pinned = self.pinned_ids.remove(&workspace_id);
+        let active_agent = self.active_agent_by_workspace.remove(&workspace_id);
+        // Defer `arena.close_workspace` until the daemon confirms the archive so a rejected
+        // archive never cancels live Arena runs.
+        let removed_agent_ids: Vec<String> = self
             .agents
             .iter()
             .filter(|(_, a)| a.snapshot.workspace_id.as_deref() == Some(&workspace_id))
             .map(|(id, _)| id.clone())
             .collect();
-        for aid in removed_agents {
-            self.agents.remove(&aid);
+        let mut removed_agents = Vec::with_capacity(removed_agent_ids.len());
+        for aid in removed_agent_ids {
+            if let Some(entry) = self.agents.remove(&aid) {
+                removed_agents.push((aid.clone(), entry));
+            }
             self.forget_tab(&aid);
         }
+        self.pending_workspace_archives.insert(
+            workspace_id.clone(),
+            WorkspaceArchiveSnapshot {
+                workspace,
+                was_pinned,
+                active_agent,
+                removed_agents,
+                open_tabs: snapshot_open_tabs,
+                tab_order: snapshot_tab_order,
+                selected_workspace_id: snapshot_selected_ws,
+                selected_agent_id: snapshot_selected_agent,
+            },
+        );
         if self.selected_workspace_id.as_deref() == Some(&workspace_id) {
             self.selected_workspace_id = None;
             self.selected_agent_id = None;
@@ -8533,6 +9520,41 @@ impl AppState {
         let several = self.tell_archived("Workspace") > 1;
         let can_undo = self.features().workspace_archive_undo && !several;
         self.toast_undo = Some(workspace_id).filter(|_| can_undo);
+    }
+
+    pub(crate) fn restore_failed_workspace_archive(&mut self, workspace_id: &str) {
+        let Some(snap) = self.pending_workspace_archives.remove(workspace_id) else {
+            return;
+        };
+        if let Some(ws) = snap.workspace {
+            self.workspaces.entry(workspace_id.to_owned()).or_insert(ws);
+        }
+        if snap.was_pinned {
+            self.pinned_ids.insert(workspace_id.to_owned());
+        }
+        if let Some(active) = snap.active_agent {
+            self.active_agent_by_workspace
+                .entry(workspace_id.to_owned())
+                .or_insert(active);
+        }
+        for (aid, entry) in snap.removed_agents {
+            self.agents.entry(aid).or_insert(entry);
+        }
+        for tab in snap.open_tabs {
+            if self.agents.contains_key(&tab) && !self.open_tabs.contains(&tab) {
+                self.open_tabs.push(tab);
+            }
+        }
+        for (ws_id, order) in snap.tab_order {
+            self.tab_order.entry(ws_id).or_insert(order);
+        }
+        if snap.selected_workspace_id.as_deref() == Some(workspace_id) {
+            self.selected_workspace_id = snap.selected_workspace_id;
+            self.selected_agent_id = snap.selected_agent_id;
+        }
+        self.rebuild_sorted_agents();
+        self.rebuild_sorted_workspaces();
+        self.sidebar_tree.mark_dirty();
     }
 
     /// Opens new-agent page for a workspace, or new-workspace page.
@@ -8946,6 +9968,7 @@ impl AppState {
 
         let old_agent_status = self.agent_status(&snap.id);
         let old_was_running = before.snapshot.is_running();
+        let old_waiting = waiting_background_work(&before.snapshot);
         let old_attention_pos = if old_agent_status != AgentStatus::Idle && self.attention_rows_fresh() {
             let probe = (snap.id.clone(), old_agent_status);
             self.attention_rows
@@ -8972,7 +9995,15 @@ impl AppState {
         let entry = self.agent_entry(snap, existing_proj);
         let id = entry.snapshot.id.clone();
         let new_is_running = entry.snapshot.is_running();
+        let new_waiting = waiting_background_work(&entry.snapshot);
         self.agents.insert(id.clone(), entry);
+        if old_waiting != new_waiting || old_was_running != new_is_running {
+            self.maybe_refresh_schedules_for_agent(
+                &id,
+                old_waiting != new_waiting,
+                old_was_running != new_is_running,
+            );
+        }
         if old_was_running != new_is_running {
             if new_is_running {
                 if !self.running_agent_ids.iter().any(|existing| existing == &id) {
@@ -9374,6 +10405,29 @@ impl AppState {
     pub fn clear_host_state(&mut self) {
         self.arena.disconnected();
         self.spydr.disconnected();
+        self.bug_reports.disconnected();
+        self.unanswered.clear();
+        self.pending_control_requests.clear();
+        self.pending_archives.clear();
+        self.pending_detaches.clear();
+        self.pending_permission_responses.clear();
+        self.pending_workspace_archives.clear();
+        self.pending_workspace_pins.clear();
+        self.pending_project_removals.clear();
+        self.daybreak_in_flight.clear();
+        self.in_flight_switches.clear();
+        self.pinned_ids.clear();
+        self.toast_undo = None;
+        self.queue = Default::default();
+        self.stopping_work.clear();
+        self.background_work.clear();
+        self.confirmed_daemon_config = None;
+        self.pending_daemon_config_saves = 0;
+        self.daemon_db_compact.in_flight = false;
+        self.daemon_db_compact.mode = None;
+        self.daemon_db_compact.seq = self.daemon_db_compact.seq.wrapping_add(1);
+        self.account_changes.switching_agents.clear();
+        self.account_changes.in_flight_mutations = 0;
         self.rtt = None;
         self.rtt_history.clear();
         self.agent_data.reset_host();
@@ -9557,7 +10611,7 @@ impl AppState {
             .and_then(|a| crate::subagents::parent_id(&a.snapshot))
             .map(ToOwned::to_owned)
             .filter(|p| p != id && self.agents.contains_key(p) && !self.closed_tabs.contains(p));
-        self.drop_tab(id);
+        let remaining_split_content = self.drop_tab(id);
         if self.selected_agent_id.as_deref() == Some(id) {
             let remaining: Vec<String> = visible_before
                 .into_iter()
@@ -9581,6 +10635,12 @@ impl AppState {
                 }
             }
         }
+        if !self.is_split()
+            && let Some(content) = remaining_split_content
+            && !content.is_agent()
+        {
+            self.open_single_content(content);
+        }
         self.subscribe_timelines();
     }
 
@@ -9595,29 +10655,35 @@ impl AppState {
     }
 
     /// Removes tab from strip (keeps draft for reopening via sidebar).
-    fn drop_tab(&mut self, id: &str) {
+    /// Returns the surviving split pane content if closing this tab collapsed a split layout.
+    fn drop_tab(&mut self, id: &str) -> Option<PaneContent> {
         self.closed_tabs.insert(id.to_owned());
         self.closing_tabs.remove(id);
         self.open_tabs.retain(|t| t != id);
         self.tab_groups.remove_tab(id);
         self.tab_groups.unpin(id);
         self.broadcast.remove_target(id);
+        let mut remaining_single = None;
         if let Some(mut layout) = self.split_layout.take() {
             let mut keep_split = true;
             while let Some(pane_id) = layout.pane_for_agent(id) {
-                if layout.close_pane(pane_id).is_some() {
+                if let Some(rem) = layout.close_pane_content(pane_id) {
                     keep_split = false;
+                    remaining_single = rem;
                     break;
                 }
             }
             if keep_split {
                 self.split_layout = Some(layout);
+            } else {
+                self.clear_split_docks();
             }
         }
         forget(&reading_key(id));
         if let Some(tl) = self.timelines.get_mut(id) {
             tl.current = false;
         }
+        remaining_single
     }
 
     /// Brings back the closed tabs of a workspace.
@@ -9935,7 +11001,7 @@ impl AppState {
             return;
         }
         if let Some(pane_id) = target_pane
-            && self.split_layout.is_some()
+            && self.is_split_visible()
         {
             self.active_view = ActiveView::Conversation;
             let shown_in = self
@@ -9950,7 +11016,7 @@ impl AppState {
                 self.set_split_pane_content(pane_id, content);
                 return;
             }
-            let left_behind = shown_in.and_then(|_| self.next_unshown_tab().map(PaneContent::agent));
+            let left_behind = shown_in.and_then(|_| self.next_unshown_content(Some(&content)));
             if let Some(layout) = &mut self.split_layout {
                 layout.split_pane_content_at(pane_id, zone, Some(content.clone()));
                 if left_behind.is_some() {
@@ -9975,8 +11041,11 @@ impl AppState {
             self.open_single_content(content);
             return;
         }
-        if existing.as_ref() == Some(&content) {
-            existing = self.next_unshown_tab().map(PaneContent::agent).or(existing);
+        if existing.as_ref().is_some_and(|e| e.same_target(&content)) {
+            existing = self.next_unshown_content(Some(&content)).or(existing);
+        }
+        if self.split_layout.is_some() {
+            self.clear_split_docks();
         }
         self.active_view = ActiveView::Conversation;
         self.split_layout = Some(SplitLayout::new_split_content_at(
@@ -10011,8 +11080,19 @@ impl AppState {
             .as_mut()
             .is_some_and(|layout| layout.move_pane(source_pane, target_pane, zone));
         if changed {
+            if zone == SplitDropZone::Center {
+                let a = self.browser.pane_url_drafts.remove(&source_pane);
+                let b = self.browser.pane_url_drafts.remove(&target_pane);
+                if let Some(draft) = b {
+                    self.browser.pane_url_drafts.insert(source_pane, draft);
+                }
+                if let Some(draft) = a {
+                    self.browser.pane_url_drafts.insert(target_pane, draft);
+                }
+            }
             self.sync_selection_to_active_pane();
             self.subscribe_timelines();
+            self.changes.everything();
         }
     }
 
@@ -10100,6 +11180,20 @@ impl AppState {
         self.split_layout.is_some()
     }
 
+    /// Whether a multi-pane split layout is currently visible on screen.
+    pub fn is_split_visible(&self) -> bool {
+        self.active_view == ActiveView::Conversation && self.split_layout.is_some()
+    }
+
+    fn clear_split_docks(&mut self) {
+        let pane_ids: Vec<u64> = self.split_terminal_docks.keys().copied().collect();
+        for pid in pane_ids {
+            self.observe_terminal_slot(TerminalSlot::SplitPane(pid), None, 24, 80);
+        }
+        self.split_terminal_docks.clear();
+        self.browser.pane_url_drafts.clear();
+    }
+
     /// Whether the panels show a workspace only in the list of the sidebar.
     fn only_lists(&self, workspace: &str) -> bool {
         let is_in_it = |id: &String| {
@@ -10116,6 +11210,17 @@ impl AppState {
         self.changes.rows(agent, 0);
         if self.shows_conversation(agent) {
             [Pane::Composer, Pane::Explorer, Pane::Tabs].into_iter().for_each(|pane| self.changes.pane(pane));
+        } else if self.explorer_workspace_id().is_some_and(|ws| {
+            self.agents
+                .get(agent)
+                .and_then(|a| a.snapshot.workspace_id.as_deref())
+                == Some(ws)
+        }) && self
+            .timelines
+            .get(agent)
+            .is_some_and(|tl| !tl.task_items().is_empty())
+        {
+            self.changes.pane(Pane::Explorer);
         }
     }
 
@@ -10166,6 +11271,12 @@ impl AppState {
                 return;
             }
             self.changes.pane(crate::pane::Pane::Tabs);
+            if self.explorer.active_tab == ExplorerTab::Tasks
+                && self.explorer_workspace_id().is_some()
+                && entry.snapshot.workspace_id.as_deref() == self.explorer_workspace_id()
+            {
+                self.changes.pane(crate::pane::Pane::Explorer);
+            }
         }
         let entry = &self.agents[id];
         self.changes.listed(id, entry.snapshot.workspace_id.as_deref());
@@ -10193,11 +11304,7 @@ impl AppState {
     pub fn split_has_agent_pane(&self) -> bool {
         self.split_layout
             .as_ref()
-            .is_some_and(|layout| {
-                layout.has_agent_pane()
-                    || (self.selected_agent_id.is_some()
-                        && layout.pane_ids().into_iter().any(|id| layout.content_of_pane(id).is_none()))
-            })
+            .is_some_and(SplitLayout::has_agent_pane)
     }
 
     pub fn is_split_showing_terminal(&self) -> bool {
@@ -10234,26 +11341,68 @@ impl AppState {
                 .is_some_and(PaneContent::is_browser)
     }
 
-    /// Picks the next open tab not already shown on screen, to populate a newly opened split pane.
-    fn next_unshown_tab(&self) -> Option<String> {
-        let shown: HashSet<String> = if let Some(layout) = &self.split_layout {
-            layout.visible_agents().into_iter().collect()
+    /// Picks the next open tab (Agent, Terminal, or Browser) not currently visible on screen.
+    fn next_unshown_content(&self, exclude: Option<&PaneContent>) -> Option<PaneContent> {
+        let mut shown: Vec<PaneContent> = if self.is_split_visible() {
+            self.split_visible_contents()
         } else {
-            self.selected_agent_id.iter().cloned().collect()
+            self.current_view_content().into_iter().collect()
         };
+        if let Some(ex) = exclude {
+            shown.push(ex.clone());
+        }
+        let is_shown = |cand: &PaneContent| shown.iter().any(|s| s.same_target(cand));
+
+        // 1. Prefer an unshown agent tab (starting after selected_agent_id, including selected_agent_id
+        // itself when it is not currently visible, e.g. while viewing Terminal or Browser).
         let visual = self.visual_workspace_tabs();
         if let Some(cur) = self.selected_agent_id.as_deref()
-            && let Some(pos) = visual.iter().position(|id| id == cur)
+            && self.agents.contains_key(cur)
         {
-            let mut after = visual[pos + 1..].iter().chain(&visual[..pos]);
-            if let Some(found) = after.find(|id| self.agents.contains_key(*id) && !shown.contains(*id)) {
-                return Some(found.clone());
+            let cur_content = PaneContent::agent(cur);
+            if !is_shown(&cur_content) {
+                return Some(cur_content);
+            }
+            if let Some(pos) = visual.iter().position(|id| id == cur) {
+                let mut after = visual[pos + 1..].iter().chain(&visual[..pos]);
+                if let Some(found) = after.find(|id| {
+                    self.agents.contains_key(*id) && !is_shown(&PaneContent::agent((*id).clone()))
+                }) {
+                    return Some(PaneContent::agent(found.clone()));
+                }
             }
         }
-        visual
-            .into_iter()
-            .chain(self.open_tabs.iter().cloned())
-            .find(|id| self.agents.contains_key(id) && !shown.contains(id))
+        for id in visual.into_iter().chain(self.open_tabs.iter().cloned()) {
+            let cand = PaneContent::agent(id);
+            if self.is_valid_pane_content(&cand) && !is_shown(&cand) {
+                return Some(cand);
+            }
+        }
+
+        // 2. Unshown workspace terminal tabs.
+        if cfg!(tpui_ghostty) && self.selected_directory().is_some() {
+            let ws = self
+                .terminal_tabs
+                .workspace
+                .clone()
+                .or_else(|| self.selected_workspace_id.clone());
+            for term in self.tab_terminals() {
+                let cand = PaneContent::terminal(Some(term.id.clone()), ws.clone());
+                if !is_shown(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+
+        // 3. Unshown browser tabs.
+        for tab in &self.browser.tabs {
+            let cand = PaneContent::browser(Some(tab.browser_id.clone()));
+            if !is_shown(&cand) {
+                return Some(cand);
+            }
+        }
+
+        None
     }
 
     fn ensure_agent_loaded_for_pane(&mut self, agent_id: &str) {
@@ -10276,15 +11425,21 @@ impl AppState {
 
     /// Splits the active pane or single view along `axis` with `target` (or the next unshown tab).
     pub fn split_active_content(&mut self, axis: SplitAxis, target: Option<PaneContent>) {
+        let was_split_visible = self.is_split_visible();
         let first_before = self.current_view_content();
         let second = target
             .filter(|c| self.is_valid_pane_content(c))
-            .or_else(|| self.next_unshown_tab().map(PaneContent::agent));
+            .or_else(|| self.next_unshown_content(first_before.as_ref()));
         self.active_view = ActiveView::Conversation;
-        if let Some(layout) = &mut self.split_layout {
+        if was_split_visible
+            && let Some(layout) = &mut self.split_layout
+        {
             let active = layout.active_pane;
             layout.split_pane_content(active, axis, second.clone());
         } else {
+            if self.split_layout.is_some() {
+                self.clear_split_docks();
+            }
             self.split_layout = Some(SplitLayout::new_split_content(
                 first_before.clone(),
                 second.clone(),
@@ -10307,21 +11462,55 @@ impl AppState {
         self.split_active_content(axis, target_agent.map(PaneContent::agent));
     }
 
-    /// Opens `content` in a split beside the current view, focusing it if already shown in a pane.
+    /// Splits a tab from its right-click menu ("Split right" / "Split down").
+    /// If `content` is already shown in a visible split pane, splits that pane; if it is the
+    /// currently visible single view, splits it with the next unshown tab; otherwise opens
+    /// `content` beside the current view or active pane.
+    pub fn split_content_tab(&mut self, content: PaneContent, axis: SplitAxis) {
+        if !self.is_valid_pane_content(&content) {
+            return;
+        }
+        if self.is_split_visible()
+            && let Some(pane_id) = self
+                .split_layout
+                .as_ref()
+                .and_then(|layout| layout.pane_for_content(&content))
+        {
+            self.split_pane_with_content(pane_id, axis, None);
+            return;
+        }
+        if !self.is_split_visible()
+            && self
+                .current_view_content()
+                .as_ref()
+                .is_some_and(|cur| cur.same_target(&content))
+        {
+            self.split_active_content(axis, None);
+        } else {
+            self.split_active_content(axis, Some(content));
+        }
+    }
+
+    /// Opens `content` in a split beside the current view, focusing it if already shown in a visible pane.
     pub fn open_content_in_split(&mut self, content: PaneContent, axis: SplitAxis) {
         if !self.is_valid_pane_content(&content) {
             return;
         }
-        if let Some(pane_id) = self
-            .split_layout
-            .as_ref()
-            .and_then(|layout| layout.pane_for_content(&content))
+        if self.is_split_visible()
+            && let Some(pane_id) = self
+                .split_layout
+                .as_ref()
+                .and_then(|layout| layout.pane_for_content(&content))
         {
-            self.active_view = ActiveView::Conversation;
             self.focus_split_pane(pane_id);
             return;
         }
-        if self.split_layout.is_none() && self.current_view_content().as_ref() == Some(&content) {
+        if !self.is_split_visible()
+            && self
+                .current_view_content()
+                .as_ref()
+                .is_some_and(|cur| cur.same_target(&content))
+        {
             self.split_active_content(axis, None);
         } else {
             self.split_active_content(axis, Some(content));
@@ -10335,11 +11524,14 @@ impl AppState {
         axis: SplitAxis,
         target: Option<PaneContent>,
     ) {
-        self.active_view = ActiveView::Conversation;
+        let was_split_visible = self.is_split_visible();
         let second = target
             .filter(|c| self.is_valid_pane_content(c))
-            .or_else(|| self.next_unshown_tab().map(PaneContent::agent));
-        if let Some(layout) = &mut self.split_layout {
+            .or_else(|| self.next_unshown_content(None));
+        self.active_view = ActiveView::Conversation;
+        if was_split_visible
+            && let Some(layout) = &mut self.split_layout
+        {
             layout.split_pane_content(pane_id, axis, second.clone());
             if let Some(ref content) = second {
                 self.ensure_content_loaded_for_pane(content);
@@ -10361,14 +11553,43 @@ impl AppState {
     pub fn apply_split_preset_contents(&mut self, contents: Vec<PaneContent>, preset: SplitPreset) {
         let mut valid = Vec::new();
         for c in contents {
-            if self.is_valid_pane_content(&c) && !valid.contains(&c) {
+            if self.is_valid_pane_content(&c) && !valid.iter().any(|v: &PaneContent| v.same_target(&c)) {
                 valid.push(c);
             }
         }
         if valid.len() < 2 {
             for id in self.visual_workspace_tabs() {
                 let candidate = PaneContent::agent(id);
-                if self.is_valid_pane_content(&candidate) && !valid.contains(&candidate) {
+                if self.is_valid_pane_content(&candidate)
+                    && !valid.iter().any(|v| v.same_target(&candidate))
+                {
+                    valid.push(candidate);
+                    if valid.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+        }
+        if valid.len() < 2 && cfg!(tpui_ghostty) && self.selected_directory().is_some() {
+            let ws = self
+                .terminal_tabs
+                .workspace
+                .clone()
+                .or_else(|| self.selected_workspace_id.clone());
+            for term in self.tab_terminals() {
+                let candidate = PaneContent::terminal(Some(term.id.clone()), ws.clone());
+                if !valid.iter().any(|v| v.same_target(&candidate)) {
+                    valid.push(candidate);
+                    if valid.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+        }
+        if valid.len() < 2 {
+            for tab in &self.browser.tabs {
+                let candidate = PaneContent::browser(Some(tab.browser_id.clone()));
+                if !valid.iter().any(|v| v.same_target(&candidate)) {
                     valid.push(candidate);
                     if valid.len() >= 2 {
                         break;
@@ -10383,6 +11604,9 @@ impl AppState {
         let Some(layout) = SplitLayout::from_preset_contents(&valid, preset) else {
             return;
         };
+        if self.split_layout.is_some() {
+            self.clear_split_docks();
+        }
         self.active_view = ActiveView::Conversation;
         self.split_layout = Some(layout);
         for content in &valid {
@@ -10439,7 +11663,14 @@ impl AppState {
             return;
         }
         layout.active_pane = pane_id;
+        let focused_term = match layout.content_of_pane(pane_id) {
+            Some(PaneContent::Terminal { id, .. }) => id.clone(),
+            _ => None,
+        };
         self.sync_selection_to_active_pane();
+        if let Some(tid) = focused_term {
+            self.focus_terminal_tab(&tid);
+        }
         self.changes.pane(crate::pane::Pane::Conversation);
         self.changes.pane(crate::pane::Pane::Tabs);
     }
@@ -10486,7 +11717,7 @@ impl AppState {
                 .workspace
                 .clone()
                 .filter(|id| self.workspaces.contains_key(id));
-            let colors = crate::protocol::TerminalColors::from(&self.palette);
+            let colors = crate::protocol::TerminalColors::from(&self.terminal_palette());
             self.send_cmd(UiCommand::CreateTerminal {
                 cwd,
                 workspace,
@@ -10624,9 +11855,7 @@ impl AppState {
                 agent_id: agent_id.clone(),
             });
         }
-        if self.show_right_explorer {
-            self.sync_explorer_for_selected();
-        }
+        self.sync_explorer_after_agent_selection();
     }
 
     pub fn toggle_broadcast_target(&mut self, agent_id: &str) {
@@ -11200,9 +12429,7 @@ impl AppState {
                 agent_id: agent_id.clone(),
             });
         }
-        if self.show_right_explorer {
-            self.sync_explorer_for_selected();
-        }
+        self.sync_explorer_after_agent_selection();
     }
 
     /// The directory of the selected workspace, or of the selected agent when it has none.
@@ -11244,6 +12471,7 @@ impl AppState {
                 self.observe_terminal_slot(TerminalSlot::SplitPane(pid), None, 24, 80);
             }
             self.split_terminal_docks.clear();
+            self.pending_terminal_pane = None;
             self.quick_terminal.leave();
             if cwd.is_none() && self.terminal_tabs.listed {
                 self.send_cmd(UiCommand::WatchTerminals(None));
@@ -11315,6 +12543,8 @@ impl AppState {
         };
         let tab = self.tab_terminals().position(|terminal| terminal.id == id);
         self.terminal_tabs.entries.remove(index);
+        self.terminal_commands.remove(id);
+        self.dismiss_alert(&format!("terminal:{id}"));
         self.quick_terminal.closed(id);
         if self.terminal_tabs.selected.as_deref() == Some(id) {
             let next = tab.and_then(|at| self.tab_terminals().nth(at)).or_else(|| self.tab_terminals().last());
@@ -11364,18 +12594,29 @@ impl AppState {
             self.terminal_tabs.error = None;
             // The daemon rejects unknown workspace IDs and looks up workspaces by folder.
             let workspace = self.terminal_tabs.workspace.clone().filter(|id| self.workspaces.contains_key(id));
-            let colors = crate::protocol::TerminalColors::from(&self.palette);
+            let colors = crate::protocol::TerminalColors::from(&self.terminal_palette());
             self.send_cmd(UiCommand::CreateTerminal { cwd, workspace, rows: 24, cols: 80, colors, quick: None });
         }
     }
 
+    /// Resolves the active terminal color scheme (independent of the app theme unless `MatchApp`).
+    pub fn terminal_palette(&self) -> crate::theme::TerminalPalette {
+        crate::theme::TerminalPalette::resolve(self.config.terminal_theme, &self.palette)
+    }
+
+    /// Whether keys go to a terminal, or to the desktop of an agent.
     pub fn terminal_has_focus(&self, ctx: &egui::Context) -> bool {
         let has_focus = |dock: &TerminalDock| dock.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)));
-        let split_focused = self.active_view == ActiveView::Conversation
-            && self.is_split()
-            && self.split_terminal_docks.values().any(has_focus);
+        let split_focused = self.is_split_visible()
+            && self
+                .split_layout
+                .as_ref()
+                .filter(|layout| layout.active_content().is_some_and(PaneContent::is_terminal))
+                .and_then(|layout| self.split_terminal_docks.get(&layout.active_pane))
+                .is_some_and(has_focus);
         (self.active_view == ActiveView::Terminal && has_focus(&self.terminal_dock)
             || split_focused
+            || self.cua.control.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
             || self.quick_terminal.open_id().is_some() && has_focus(&self.quick_terminal.dock))
             && !egui::Popup::is_any_open(ctx)
     }
@@ -11451,20 +12692,46 @@ impl AppState {
     }
 
     fn apply_terminal_frame(&mut self, generation: u64, frame: crate::protocol::TerminalFrame) {
-        #[cfg(not(tpui_ghostty))]
-        let _ = (generation, frame);
-
+        use crate::protocol::TerminalFrame::*;
+        let Some(slot) = self.slot_for_terminal_generation(generation) else {
+            return;
+        };
         #[cfg(tpui_ghostty)]
-        {
-            use crate::protocol::TerminalFrame::*;
-            let Some(slot) = self.slot_for_terminal_generation(generation) else {
-                return;
-            };
-            let is_split = matches!(slot, TerminalSlot::SplitPane(_));
+        let is_split = matches!(slot, TerminalSlot::SplitPane(_));
+        let (terminal_id, was_ready) = {
             let dock = self.dock_for_slot_mut(slot);
             if generation != dock.generation {
                 return;
             }
+            (dock.observing.clone(), dock.ready)
+        };
+
+        // Feed OSC 133 / OSC 633 command lifecycle scanner without affecting ANSI rendering.
+        if let Some(ref tid) = terminal_id {
+            match &frame {
+                ReplayBegin { .. } => {
+                    if let Some(tracker) = self.terminal_commands.get_mut(tid) {
+                        tracker.reset_for_replay();
+                    }
+                }
+                Restore(data) => {
+                    let tracker = self.terminal_commands.entry(tid.clone()).or_default();
+                    tracker.reset_for_replay();
+                    self.record_terminal_osc_bytes(tid, data, false);
+                }
+                ReplayData(data) => {
+                    self.record_terminal_osc_bytes(tid, data, false);
+                }
+                Output(data) => {
+                    self.record_terminal_osc_bytes(tid, data, was_ready);
+                }
+                ReplayEnd => {}
+            }
+        }
+
+        #[cfg(tpui_ghostty)]
+        {
+            let dock = self.dock_for_slot_mut(slot);
             let mut reply_cmd = None;
             match frame {
                 ReplayBegin { rows, cols } => {
@@ -11535,6 +12802,348 @@ impl AppState {
         }
     }
 
+    pub fn terminal_command_status(&self, terminal_id: &str) -> crate::terminal_osc::TerminalCommandStatus {
+        self.terminal_commands
+            .get(terminal_id)
+            .map_or(crate::terminal_osc::TerminalCommandStatus::Idle, |t| t.status)
+    }
+
+    pub fn focus_terminal_tab(&mut self, terminal_id: &str) {
+        self.dismiss_alert(&format!("terminal:{terminal_id}"));
+        if let Some(tracker) = self.terminal_commands.get_mut(terminal_id)
+            && tracker.clear_done_on_focus()
+        {
+            self.changes.pane(crate::pane::Pane::Tabs);
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
+    }
+
+    pub fn is_terminal_focused(&self, terminal_id: &str) -> bool {
+        if !self.presence.window_focused() {
+            return false;
+        }
+        if self.quick_terminal.open_id() == Some(terminal_id) {
+            return true;
+        }
+        match self.active_view {
+            ActiveView::Terminal => self.terminal_tabs.selected.as_deref() == Some(terminal_id),
+            ActiveView::Conversation => self.split_layout.as_ref().is_some_and(|layout| {
+                matches!(
+                    layout.content_of_pane(layout.active_pane),
+                    Some(PaneContent::Terminal { id: Some(tid), .. }) if tid == terminal_id
+                )
+            }),
+            _ => false,
+        }
+    }
+
+    fn record_terminal_osc_bytes(&mut self, terminal_id: &str, bytes: &[u8], live: bool) {
+        let now = Instant::now();
+        let (changed, completed) = {
+            let tracker = self.terminal_commands.entry(terminal_id.to_owned()).or_default();
+            tracker.feed(bytes, live, now)
+        };
+        if changed {
+            self.changes.pane(crate::pane::Pane::Tabs);
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
+        for done in completed {
+            if let Some(duration) = done.duration {
+                self.notify_terminal_command_finished(terminal_id, done.exit_code, duration);
+            }
+        }
+    }
+
+    /// True when the active daemon connection is on this local machine.
+    pub fn is_local_host(&self) -> bool {
+        let url = self.daemon_url.trim();
+        let local_url = crate::local_diff::is_local_daemon(url)
+            || url.starts_with("tp3+unix://")
+            || url.starts_with("tp3+shm://");
+        if !local_url {
+            return false;
+        }
+        match &self.connection {
+            ConnectionState::Connected(info) if !info.hostname.is_empty() => {
+                self.processes.runs_here(&info.hostname)
+            }
+            _ => true,
+        }
+    }
+
+    pub fn ensure_port_forward_manager(&mut self, ctx: &egui::Context) {
+        if self.port_forwards.handle.is_some() {
+            return;
+        }
+        let (handle, rx) = crate::port_forward::spawn_port_forward_manager(ctx.clone());
+        self.port_forwards.handle = Some(handle);
+        self.port_forwards.events = Some(rx);
+        self.sync_port_forward_connection();
+    }
+
+    pub fn sync_port_forward_connection(&mut self) {
+        let Some(handle) = &self.port_forwards.handle else {
+            return;
+        };
+        let (connected, server_id, supports_tunnel, supports_reverse) = match &self.connection {
+            ConnectionState::Connected(info) => (
+                true,
+                (!info.server_id.is_empty()).then(|| info.server_id.clone()),
+                info.features.network_tunnel,
+                info.features.reverse_network_tunnel,
+            ),
+            _ => (false, None, false, false),
+        };
+        if !connected {
+            self.port_forwards.ticket_in_flight = false;
+        }
+        handle.send(crate::port_forward::PortForwardCommand::DaemonConnectionChanged {
+            connected,
+            daemon_url: self.daemon_url.clone(),
+            server_id,
+            supports_tunnel,
+            supports_reverse,
+        });
+    }
+
+    pub fn start_forward_port(
+        &mut self,
+        ctx: &egui::Context,
+        remote_port: u16,
+        open_in_browser: bool,
+        label: Option<String>,
+    ) {
+        if let Some(existing) = self.port_forwards.find_forward_for_remote_port(remote_port) {
+            if open_in_browser
+                && matches!(existing.status, crate::port_forward::PortForwardStatus::Active)
+            {
+                let url = existing.local_http_url();
+                self.open_in_paseo_browser(url);
+                return;
+            }
+        }
+        if !self.features().network_tunnel {
+            self.show_toast("Remote daemon does not support port forwarding");
+            return;
+        }
+        self.ensure_port_forward_manager(ctx);
+        if let Some(handle) = &self.port_forwards.handle {
+            handle.send(crate::port_forward::PortForwardCommand::StartForward {
+                remote_port,
+                local_port: None,
+                open_in_browser,
+                label,
+            });
+        }
+    }
+
+    pub fn start_reverse_port(
+        &mut self,
+        ctx: &egui::Context,
+        local_port: u16,
+        remote_port: u16,
+        label: Option<String>,
+    ) {
+        if !self.features().reverse_network_tunnel {
+            self.show_toast("Update the remote daemon to support reverse port forwarding");
+            return;
+        }
+        self.ensure_port_forward_manager(ctx);
+        if let Some(handle) = &self.port_forwards.handle {
+            handle.send(crate::port_forward::PortForwardCommand::StartReverse {
+                local_port,
+                remote_port,
+                label,
+            });
+        }
+    }
+
+    pub fn stop_port_forward(&mut self, id: u64) {
+        if let Some(handle) = &self.port_forwards.handle {
+            handle.send(crate::port_forward::PortForwardCommand::Stop { id });
+        }
+    }
+
+    fn poll_port_forward_events(&mut self, _ctx: &egui::Context) -> bool {
+        let mut events = Vec::new();
+        if let Some(rx) = &self.port_forwards.events {
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        if events.is_empty() {
+            return false;
+        }
+        for ev in events {
+            match ev {
+                crate::port_forward::PortForwardEvent::Changed(list) => {
+                    self.port_forwards.forwards = list;
+                    self.port_forwards.version = self.port_forwards.version.wrapping_add(1);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                    if self.active_view == ActiveView::Processes {
+                        self.changes.everything();
+                    }
+                }
+                crate::port_forward::PortForwardEvent::RequestTicket => {
+                    if !self.port_forwards.ticket_in_flight
+                        && matches!(self.connection, ConnectionState::Connected(_))
+                    {
+                        self.port_forwards.ticket_in_flight = true;
+                        self.ask(crate::ask::Ask::NetworkTunnelTicket);
+                    }
+                }
+                crate::port_forward::PortForwardEvent::ReadyToOpen { url, .. } => {
+                    self.open_in_paseo_browser(url);
+                }
+                crate::port_forward::PortForwardEvent::Toast(msg) => {
+                    self.show_toast(msg);
+                }
+            }
+        }
+        true
+    }
+
+    /// Requests a directory listing for `dir` in the current workspace, deduplicating in-flight RPCs.
+    pub fn request_explorer_dir(&mut self, dir: &str) {
+        let Some(cwd) = (!self.explorer.current_cwd.is_empty())
+            .then(|| self.explorer.current_cwd.clone())
+            .or_else(|| self.selected_directory().map(ToOwned::to_owned))
+        else {
+            return;
+        };
+        if self.explorer.current_cwd.is_empty() {
+            self.explorer.current_cwd = cwd.clone();
+        }
+        let key = normalize_explorer_dir_path(dir);
+        if self.explorer.file_tree.begin_loading(&key) {
+            let path = (!key.is_empty()).then_some(key);
+            self.send_cmd(UiCommand::ListFiles { cwd, path });
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Toggles expand/collapse for `dir` in the Files tree, lazy-loading children if uncached.
+    pub fn toggle_explorer_tree_dir(&mut self, dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(dir);
+        let (now_expanded, needs_fetch) = self.explorer.file_tree.toggle_expand(&key);
+        if needs_fetch && !self.explorer.current_cwd.is_empty() {
+            self.send_cmd(UiCommand::ListFiles {
+                cwd: self.explorer.current_cwd.clone(),
+                path: (!key.is_empty()).then_some(key),
+            });
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+        now_expanded
+    }
+
+    /// Expands `dir` in the Files tree, lazy-loading children if uncached.
+    pub fn expand_explorer_tree_dir(&mut self, dir: &str) {
+        let key = normalize_explorer_dir_path(dir);
+        if self.explorer.file_tree.expand(&key) && !self.explorer.current_cwd.is_empty() {
+            self.send_cmd(UiCommand::ListFiles {
+                cwd: self.explorer.current_cwd.clone(),
+                path: (!key.is_empty()).then_some(key),
+            });
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+
+    /// Collapses `dir` in the Files tree.
+    pub fn collapse_explorer_tree_dir(&mut self, dir: &str) {
+        if self.explorer.file_tree.collapse(dir) {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Collapses `dir` and all expanded descendants in the Files tree.
+    pub fn collapse_explorer_tree_subtree(&mut self, dir: &str) {
+        if self.explorer.file_tree.collapse_subtree(dir) {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Collapses all expanded directories in the Files tree.
+    pub fn collapse_all_explorer_tree_dirs(&mut self) {
+        if self.explorer.file_tree.collapse_all() {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Invalidates cached children of `dir` and re-fetches it from the daemon.
+    pub fn refresh_explorer_tree_dir(&mut self, dir: &str) {
+        let key = normalize_explorer_dir_path(dir);
+        if self.explorer.file_tree.invalidate_dir(&key) && !self.explorer.current_cwd.is_empty() {
+            self.send_cmd(UiCommand::ListFiles {
+                cwd: self.explorer.current_cwd.clone(),
+                path: (!key.is_empty()).then_some(key),
+            });
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+
+    /// Navigates Folder view to `dir` (`None` or `""` for workspace root), reusing cached entries if present.
+    pub fn open_explorer_folder(&mut self, dir: Option<String>) {
+        let key = dir
+            .as_deref()
+            .map(normalize_explorer_dir_path)
+            .unwrap_or_default();
+        self.explorer.preview_path = None;
+        self.explorer.preview_error = None;
+        self.explorer.current_path = key.clone();
+        if let Some(cached) = self.explorer.file_tree.get_dir(&key).cloned() {
+            self.explorer.files = cached.entries;
+            self.explorer.file_error = cached.error;
+            self.explorer.files_loaded = true;
+        } else {
+            self.explorer.files.clear();
+            self.explorer.file_error = None;
+            self.explorer.files_loaded = false;
+            self.request_explorer_dir(&key);
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+
+    /// Switches between Tree and Folder views in the Files tab, persisting the preference and
+    /// preserving cached directory listings.
+    pub fn set_explorer_files_view(
+        &mut self,
+        mode: crate::config::FilesViewMode,
+        focus_dir: Option<String>,
+    ) {
+        let changed_mode = self.config.explorer_files_view != mode;
+        if changed_mode {
+            self.config.explorer_files_view = mode;
+            self.config.save();
+        }
+        match mode {
+            crate::config::FilesViewMode::Folder => {
+                let target = focus_dir.or_else(|| {
+                    let cur = normalize_explorer_dir_path(&self.explorer.current_path);
+                    (!cur.is_empty()).then_some(cur)
+                });
+                self.open_explorer_folder(target);
+            }
+            crate::config::FilesViewMode::Tree => {
+                self.explorer.preview_path = None;
+                self.explorer.preview_error = None;
+                let target = focus_dir.unwrap_or_else(|| {
+                    normalize_explorer_dir_path(&self.explorer.current_path)
+                });
+                let to_fetch = self.explorer.file_tree.expand_path_and_ancestors(&target);
+                if !self.explorer.current_cwd.is_empty() {
+                    let cwd = self.explorer.current_cwd.clone();
+                    for dir in to_fetch {
+                        self.send_cmd(UiCommand::ListFiles {
+                            cwd: cwd.clone(),
+                            path: (!dir.is_empty()).then_some(dir),
+                        });
+                    }
+                }
+                self.changes.pane(crate::pane::Pane::Explorer);
+            }
+        }
+    }
+
     /// Switches Changes comparison scope and refreshes the diff subscription.
     pub fn set_diff_scope(&mut self, scope: DiffScope) {
         if self.explorer.diff_scope == scope {
@@ -11550,8 +13159,10 @@ impl AppState {
             return;
         };
         let ignore_whitespace = self.config.hide_whitespace;
+        let mut released_prev_diff_sub = false;
         if self.explorer.current_cwd != cwd {
             let had_prev_cwd = !self.explorer.current_cwd.is_empty();
+            released_prev_diff_sub = self.explorer.diff_subscribed.is_some();
             let previous = &mut self.explorer;
             if had_prev_cwd {
                 self.workspace_panels.insert(previous.current_cwd.clone(), WorkspacePanel {
@@ -11562,9 +13173,12 @@ impl AppState {
                 });
             }
             self.explorer.save_diff_lru(ignore_whitespace);
+            self.explorer.save_file_tree_lru();
             let mut lru = std::mem::take(&mut self.explorer.diff_lru);
+            let mut file_tree_lru = std::mem::take(&mut self.explorer.file_tree_lru);
             let diff_version = self.explorer.diff_version.wrapping_add(1);
-            let diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
+            let diff_epoch = self.explorer.next_diff_epoch();
+            let next_tree_version = self.explorer.file_tree.version.wrapping_add(1);
             let saved = self.workspace_panels.remove(&cwd);
             let next_tab = saved.as_ref().map_or(self.explorer.active_tab, |s| s.tab);
             let next_scope = saved.as_ref().map_or(
@@ -11584,9 +13198,18 @@ impl AppState {
                     })
                     .map(|pos| lru.remove(pos).3)
             });
+            let mut next_file_tree = file_tree_lru
+                .iter()
+                .position(|(c, _)| c == &cwd)
+                .map(|pos| file_tree_lru.remove(pos).1)
+                .unwrap_or_default();
+            next_file_tree.clear_loading();
+            next_file_tree.version = next_file_tree.version.max(next_tree_version).wrapping_add(1);
             self.explorer = ExplorerState {
                 active_tab: next_tab,
                 current_cwd: cwd.clone(),
+                file_tree: next_file_tree,
+                file_tree_lru,
                 diff_version,
                 diff_epoch,
                 diff_scope: next_scope,
@@ -11597,24 +13220,72 @@ impl AppState {
                 self.explorer.current_path = saved.path;
                 self.explorer.preview_path = saved.preview;
             }
+            let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
+            if let Some(cached_dir) = self.explorer.file_tree.get_dir(&active_folder).cloned() {
+                self.explorer.files = cached_dir.entries;
+                self.explorer.file_error = cached_dir.error;
+                self.explorer.files_loaded = true;
+            }
             if let Some(files) = cached {
                 self.explorer.diff_compare = expected_compare;
                 self.explorer.diff_files = files;
                 self.explorer.rebuild_diff_index();
             }
             self.local_diff_pending_file = None;
+            if next_tab != ExplorerTab::Changes && released_prev_diff_sub {
+                self.send_cmd(UiCommand::ReleaseDiff);
+                released_prev_diff_sub = false;
+            }
         }
         match self.explorer.active_tab {
             ExplorerTab::Files => {
-                let path = Some(self.explorer.current_path.clone()).filter(|p| !p.is_empty());
                 if let Some(path) = self.explorer.preview_path.clone()
                     && !explorer::is_raster_image_path(&path)
                 {
                     let cwd = cwd.clone();
                     self.send_cmd(UiCommand::ReadFile { cwd, path });
                 }
-                self.explorer.files_loaded = false;
-                self.send_cmd(UiCommand::ListFiles { cwd, path });
+                let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
+                if force {
+                    self.explorer.files_loaded = false;
+                    self.explorer.file_error = None;
+                    let mut to_fetch = self.explorer.file_tree.invalidate_all_keep_expanded();
+                    if self.config.explorer_files_view == crate::config::FilesViewMode::Folder
+                        && !active_folder.is_empty()
+                        && self.explorer.file_tree.begin_loading(&active_folder)
+                    {
+                        to_fetch.push(active_folder);
+                    }
+                    for dir in to_fetch {
+                        self.send_cmd(UiCommand::ListFiles {
+                            cwd: cwd.clone(),
+                            path: (!dir.is_empty()).then_some(dir),
+                        });
+                    }
+                } else {
+                    if self.explorer.file_tree.get_dir("").is_none() {
+                        self.explorer.files_loaded = false;
+                    }
+                    if self.explorer.file_tree.begin_loading("") {
+                        self.send_cmd(UiCommand::ListFiles {
+                            cwd: cwd.clone(),
+                            path: None,
+                        });
+                    }
+                    if self.config.explorer_files_view == crate::config::FilesViewMode::Folder
+                        && !active_folder.is_empty()
+                    {
+                        if self.explorer.file_tree.get_dir(&active_folder).is_none() {
+                            self.explorer.files_loaded = false;
+                        }
+                        if self.explorer.file_tree.begin_loading(&active_folder) {
+                            self.send_cmd(UiCommand::ListFiles {
+                                cwd,
+                                path: Some(active_folder),
+                            });
+                        }
+                    }
+                }
             }
             ExplorerTab::Changes => {
                 let scope = self.explorer.diff_scope;
@@ -11629,14 +13300,19 @@ impl AppState {
                     DiffScope::All | DiffScope::Committed => {
                         let Some(status) = known_status else {
                             // Wait for daemon checkout status so All/Committed diffs against the right base ref.
+                            let drop_sub = released_prev_diff_sub
+                                || self.explorer.diff_subscribed.take().is_some();
+                            if drop_sub {
+                                self.send_cmd(UiCommand::ReleaseDiff);
+                            }
                             if self.explorer.diff_compare.is_some() {
                                 self.explorer.save_diff_lru(ignore_whitespace);
                                 self.explorer.diff_files.clear();
                                 self.explorer.diff_index.clear();
                                 self.explorer.diff_compare = None;
-                                self.explorer.diff_subscribed = None;
-                                self.explorer.diff_epoch =
-                                    self.explorer.diff_epoch.wrapping_add(1);
+                                self.explorer.committed_diff_files.clear();
+                                self.explorer.diff_resync_pending = false;
+                                self.explorer.next_diff_epoch();
                                 self.explorer.rebuild_diff_index();
                             }
                             self.explorer.diff_error = None;
@@ -11648,14 +13324,16 @@ impl AppState {
                     }
                 };
                 let Some(compare) = compare else {
-                    if self.explorer.diff_subscribed.take().is_some() {
+                    if released_prev_diff_sub || self.explorer.diff_subscribed.take().is_some() {
                         self.send_cmd(UiCommand::ReleaseDiff);
                     }
                     self.explorer.diff_compare = None;
                     self.explorer.diff_files.clear();
+                    self.explorer.committed_diff_files.clear();
+                    self.explorer.diff_resync_pending = false;
                     self.explorer.diff_error = None;
                     self.explorer.diff_loaded = true;
-                    self.explorer.diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
+                    self.explorer.next_diff_epoch();
                     self.explorer.rebuild_diff_index();
                     self.local_diff_pending_file = None;
                     return;
@@ -11686,9 +13364,10 @@ impl AppState {
                     self.explorer.diff_files = files;
                     self.explorer.rebuild_diff_index();
                 }
-                self.explorer.diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
-                let epoch = self.explorer.diff_epoch;
+                let epoch = self.explorer.next_diff_epoch();
                 self.explorer.daemon_diff_answered = false;
+                self.explorer.committed_diff_files.clear();
+                self.explorer.diff_resync_pending = false;
                 self.explorer.diff_compare = Some(compare.clone());
                 self.explorer.diff_subscribed =
                     Some((cwd.clone(), compare.clone(), ignore_whitespace));
@@ -11701,6 +13380,7 @@ impl AppState {
                     compare: compare.clone(),
                     ignore_whitespace,
                     force,
+                    epoch,
                 });
                 if self.explorer.diff_files.is_empty()
                     && crate::local_diff::is_local_daemon(&self.daemon_url)
@@ -11710,6 +13390,37 @@ impl AppState {
                         .get_or_insert_with(crate::local_diff::LocalDiffWorker::new)
                         .request_list(epoch, cwd, compare, ignore_whitespace, None);
                 }
+            }
+            ExplorerTab::Tasks => {
+                if let Some((parent_id, sub_id)) = self.viewing_provider_subagent.clone() {
+                    if force
+                        || self
+                            .provider_subagent_timelines
+                            .get(&(parent_id.clone(), sub_id.clone()))
+                            .is_none_or(|tl| !tl.loaded && !tl.fetching)
+                    {
+                        self.fetch_provider_subagent_timeline(&parent_id, &sub_id);
+                    }
+                } else if let Some(agent_id) = self.selected_agent_id.clone() {
+                    if force
+                        || self
+                            .timelines
+                            .get(&agent_id)
+                            .is_none_or(|tl| !tl.loaded && !tl.fetching)
+                    {
+                        self.fetch_timeline(&agent_id);
+                    }
+                    if force
+                        && self.features().agent_background_work
+                        && self
+                            .agents
+                            .get(&agent_id)
+                            .is_some_and(|a| a.snapshot.background_tasks() > 0)
+                    {
+                        self.list_background_work(&agent_id);
+                    }
+                }
+                self.changes.pane(crate::pane::Pane::Explorer);
             }
             ExplorerTab::Subagents => {
                 if let Some(agent_id) = self.selected_agent_id.clone() {
@@ -11740,6 +13451,11 @@ impl AppState {
             }
             // [`Self::poll_worktrees`] reads them.
             ExplorerTab::Disk | ExplorerTab::Sortie => {}
+            ExplorerTab::Memory => {
+                if force || !self.manager.memory.loaded {
+                    self.refresh_manager_memories();
+                }
+            }
         }
     }
 
@@ -11840,16 +13556,30 @@ impl AppState {
                     }
                     if let Some(&idx) = self.explorer.diff_index.get(&path)
                         && let Some(file) = self.explorer.diff_files.get_mut(idx)
-                        && file.is_loading()
                     {
+                        let needs_rescue = file.status.is_none()
+                            && !file.is_binary
+                            && file.hunks.is_empty()
+                            && (file.additions > 0 || file.deletions > 0);
+                        if !file.is_loading() && !needs_rescue {
+                            continue;
+                        }
                         if is_binary {
                             file.is_binary = true;
                             file.status = Some("binary".to_owned());
                         } else if too_large {
                             file.status = Some("too_large".to_owned());
-                        } else {
+                        } else if !hunks.is_empty() || (file.additions == 0 && file.deletions == 0)
+                        {
                             file.hunks = hunks;
                             file.status = None;
+                        } else {
+                            continue;
+                        }
+                        if self.explorer.diff_loaded && self.explorer.diff_error.is_none() {
+                            self.explorer
+                                .committed_diff_files
+                                .insert(file.path.clone(), file.clone());
                         }
                         self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
                         changed = true;
@@ -11870,12 +13600,14 @@ impl AppState {
         if trimmed.is_empty() {
             return;
         }
-        self.select_agent(agent_id);
-        let saved_text = std::mem::replace(&mut self.composer_text, trimmed);
-        let saved_images = std::mem::take(&mut self.pasted_images);
-        self.send_composer_message();
-        self.composer_text = saved_text;
-        self.pasted_images = saved_images;
+        self.select_agent(agent_id.clone());
+        self.dispatch_message_to_agent(
+            agent_id,
+            trimmed,
+            Vec::new(),
+            ComposerDraft::default(),
+            self.config.send_behavior,
+        );
         self.show_toast("Prompt sent");
     }
 
@@ -11979,7 +13711,10 @@ impl AppState {
             if let Some(error) = self.aliases.error.clone() {
                 return self.show_toast(error);
             }
-            self.aliases.unsent = Some(std::mem::take(&mut self.composer_text));
+            self.aliases.unsent = Some((
+                self.selected_agent_id.clone(),
+                std::mem::take(&mut self.composer_text),
+            ));
             return;
         }
 
@@ -12168,6 +13903,10 @@ impl AppState {
         if !self.supports_imperative_provider_switch() {
             return;
         }
+        if self.in_flight_switches.contains_key(agent_id) {
+            self.show_toast("Provider switch is already in progress for this chat");
+            return;
+        }
         let Some(agent) = self.agents.get(agent_id) else {
             return;
         };
@@ -12182,6 +13921,7 @@ impl AppState {
         else {
             return;
         };
+        self.in_flight_switches.insert(agent_id.to_owned(), sw.clone());
         let client_message_id = format!("ui-sw-{}", self.client_msg_seq);
         self.client_msg_seq += 1;
         self.unanswered.insert(
@@ -12380,8 +14120,19 @@ impl AppState {
             WorkspaceSource::Directory { path: cwd, project_id }
         };
         let title = filled(&draft.title);
+        let idempotency_key = Some(
+            self.new_workspace
+                .pending_idempotency_key
+                .get_or_insert_with(crate::browser::new_uuid_v4)
+                .clone(),
+        );
         let agent = Some(params);
-        self.send_cmd(UiCommand::CreateWorkspace(CreateWorkspaceParams { source, title, agent }));
+        self.send_cmd(UiCommand::CreateWorkspace(CreateWorkspaceParams {
+            source,
+            title,
+            agent,
+            idempotency_key,
+        }));
     }
 
     pub fn respond_permission(
@@ -12390,25 +14141,37 @@ impl AppState {
         request_id: &str,
         answer: PermissionAnswer,
     ) {
-        // Dismiss the permission card in the frame of the click, before the daemon answers.
+        let key = (agent_id.to_owned(), request_id.to_owned());
+        if self.pending_permission_responses.contains_key(&key) {
+            return;
+        }
+        if matches!(self.connection, ConnectionState::Disconnected(_)) {
+            self.show_toast("Not connected. Permission response was not sent.");
+            return;
+        }
+        // Dismiss the permission card in the frame of the click, keeping a copy so failure or
+        // disconnect restores both the card and any typed question answers.
         let before_agent = self.agent_status(agent_id);
         let ws_id = self
             .agents
             .get(agent_id)
             .and_then(|e| e.snapshot.workspace_id.clone());
         let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
-        let mut changed = false;
+        let mut removed = None;
         if let Some(entry) = self.agents.get_mut(agent_id)
             && let Some(perms) = &mut entry.snapshot.pending_permissions
+            && let Some(pos) = perms.iter().position(|p| p.id == request_id)
         {
-            let before = perms.len();
-            perms.retain(|p| p.id != request_id);
-            if perms.len() != before {
-                changed = true;
-                self.sidebar_tree.mark_dirty();
-            }
+            removed = Some(perms.remove(pos));
+            self.sidebar_tree.mark_dirty();
         }
-        if changed {
+        if let Some(req) = removed {
+            self.pending_permission_responses.insert(
+                key,
+                PendingPermissionResponse {
+                    request: req,
+                },
+            );
             self.note_agent_status_mutation(agent_id, ws_id.as_deref(), before_agent, before_ws);
         }
         self.send_cmd(UiCommand::RespondPermission {
@@ -12532,6 +14295,8 @@ impl AppState {
                     if self.vibe.active {
                         let now = ctx.input(|i| i.time);
                         crate::ui::vibe::handle_final_transcript(ctx, self, text, now);
+                    } else if self.manager.dictation.open {
+                        self.handle_manager_dictation_final(ctx, text);
                     } else {
                         self.insert_dictated_text(&text);
                     }
@@ -12607,9 +14372,13 @@ impl AppState {
         self.apply_dictation_actions(ctx, acts);
     }
 
-    /// Opens Vibe Mode.
+    /// Opens Vibe Mode, or restores it if it is currently minimized.
     pub fn enter_vibe_mode(&mut self, ctx: &egui::Context) {
         if self.vibe.active {
+            return;
+        }
+        if self.vibe.minimized {
+            self.restore_vibe_mode(ctx);
             return;
         }
         self.command_center.open = false;
@@ -12618,7 +14387,7 @@ impl AppState {
         self.active_view = ActiveView::Conversation;
         let acts = self.dictation.cancel_current();
         self.apply_dictation_actions(ctx, acts);
-        let hands_free = self.vibe.enter(ctx);
+        let hands_free = self.vibe.enter(ctx, self.config.animates_interface());
         let mut busy: Vec<_> = self
             .agents
             .iter()
@@ -12638,15 +14407,50 @@ impl AppState {
             self.dictation.listen_mode = ListenMode::HandsFree;
             self.dictation.start_mic(Some(ctx.clone()));
         }
+        self.changes.pane(crate::pane::Pane::Sidebar);
     }
 
-    /// Leaves Vibe Mode, closes the microphone, and restores the window.
-    pub fn exit_vibe_mode(&mut self, ctx: &egui::Context) {
+    /// Minimizes fullscreen Vibe Mode into the footer dock orb while keeping the music playing.
+    pub fn minimize_vibe_mode(&mut self, ctx: &egui::Context) {
         if !self.vibe.active {
             return;
         }
         let acts = self.dictation.stop_all();
         self.apply_dictation_actions(ctx, acts);
+        self.vibe.minimize(ctx, &self.palette, self.config.animates_interface());
+        self.changes.pane(crate::pane::Pane::Sidebar);
+    }
+
+    /// Reopens minimized Vibe Mode in fullscreen without restarting the music.
+    pub fn restore_vibe_mode(&mut self, ctx: &egui::Context) {
+        if !self.vibe.minimized {
+            return;
+        }
+        self.command_center.open = false;
+        self.add_project.open = false;
+        self.block_details = None;
+        self.active_view = ActiveView::Conversation;
+        let acts = self.dictation.cancel_current();
+        self.apply_dictation_actions(ctx, acts);
+        let hands_free = self.vibe.restore(ctx, self.config.animates_interface());
+        self.dictation.listen_mode = ListenMode::TapToTalk;
+        if hands_free {
+            self.dictation.listen_mode = ListenMode::HandsFree;
+            self.dictation.start_mic(Some(ctx.clone()));
+        }
+        self.changes.pane(crate::pane::Pane::Sidebar);
+    }
+
+    /// Leaves Vibe Mode (from fullscreen or minimized), closes the microphone, fades music out, and restores the window.
+    pub fn exit_vibe_mode(&mut self, ctx: &egui::Context) {
+        if !self.vibe.is_running() {
+            return;
+        }
+        let was_fullscreen_vibe = self.vibe.active;
+        if was_fullscreen_vibe {
+            let acts = self.dictation.stop_all();
+            self.apply_dictation_actions(ctx, acts);
+        }
         self.send_cmd(UiCommand::PlayFor(None));
         let summary = crate::ui::vibe::summary(self.vibe.band.tally());
         if !summary.is_empty() {
@@ -12657,17 +14461,21 @@ impl AppState {
         if was_following {
             self.subscribe_timelines();
         }
+        self.changes.pane(crate::pane::Pane::Sidebar);
     }
 
     pub fn toggle_zen_mode(&mut self, ctx: &egui::Context) {
         self.config.zen_mode = !self.config.zen_mode;
         self.config.save();
+        self.changes.pane(crate::pane::Pane::Sidebar);
         ctx.request_repaint();
     }
 
     pub fn toggle_vibe_mode(&mut self, ctx: &egui::Context) {
         if self.vibe.active {
             self.exit_vibe_mode(ctx);
+        } else if self.vibe.minimized {
+            self.restore_vibe_mode(ctx);
         } else {
             self.enter_vibe_mode(ctx);
         }
@@ -12774,7 +14582,10 @@ impl AppState {
 
     fn auto_approve_agent_permissions(&mut self, agent_id: &str) -> usize {
         // An agent in a sandbox asks for what is outside of it. That is for a person to decide.
-        if !self.yolo_mode || self.bug_reports.is_kept_in(agent_id) {
+        if !self.yolo_mode
+            || matches!(self.connection, ConnectionState::Disconnected(_))
+            || self.bug_reports.is_kept_in(agent_id)
+        {
             return 0;
         }
         let before_agent = self.agent_status(agent_id);
@@ -12791,12 +14602,18 @@ impl AppState {
             let mut kept = Vec::with_capacity(perms.len());
             for req in perms.drain(..) {
                 let key = (agent_id.to_owned(), req.id.clone());
-                if self.yolo_approved.contains(&key) {
+                if self.yolo_approved.contains(&key) || self.pending_permission_responses.contains_key(&key) {
                     dismissed_any = true;
                     continue;
                 }
                 if let Some(answer) = req.auto_approve_answer() {
-                    self.yolo_approved.insert(key);
+                    self.yolo_approved.insert(key.clone());
+                    self.pending_permission_responses.insert(
+                        key,
+                        PendingPermissionResponse {
+                            request: req.clone(),
+                        },
+                    );
                     to_send.push((req, answer));
                     dismissed_any = true;
                 } else {
@@ -12886,6 +14703,12 @@ pub fn format_compact_count(n: usize) -> String {
     } else {
         n.to_string()
     }
+}
+
+/// Background work items that wait rather than run (such as heartbeats).
+fn waiting_background_work(snap: &AgentSnapshot) -> usize {
+    snap.background_work
+        .map_or(0, |work| work.count.saturating_sub(work.running_count.unwrap_or(work.count)))
 }
 
 /// How long before `now` something happened, such as "5m" or "3d".
@@ -13856,6 +15679,53 @@ mod tests {
     }
 
     #[test]
+    fn the_compiled_page_of_computer_use_gets_its_own_answers() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }), AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(Default::default());
+        let ctx = egui::Context::default();
+        let ask = |state: &mut AppState, plugin: &str, method: &str, call: u64| {
+            let effect = crate::plugin_aot::PluginEffect::Rpc { method: method.into(), input: json!({}), call: Some(call) };
+            state.apply_aot_effects(plugin, vec![effect], &ctx);
+        };
+        let answered = |plugin: &str, method: &str, call: u64, output: Result<serde_json::Value, String>| {
+            events.send(DaemonEvent::PluginCallAnswered {
+                plugin_id: plugin.into(), method: method.into(), call, output,
+            }).unwrap();
+        };
+        let cua = crate::cua::PLUGIN;
+        // The page of the app has a request out, and the compiled page has three.
+        let _ = state.cua.control("refresh_diagnostics");
+        ask(&mut state, cua, "get_status", 1_000);
+        ask(&mut state, cua, "get_status", 1_001);
+        ask(&mut state, cua, "capture_preview", 1_002);
+        // Another plugin that uses the same number keeps its own.
+        ask(&mut state, "p", "x.get", 1_000);
+        answered(cua, "get_status", 1_000, Ok(json!({ "hints": [] })));
+        answered(cua, "get_status", 1_001, Err("The plugin is not running".into()));
+        answered(cua, "capture_preview", 1_002, Ok(json!({ "ok": true })));
+        answered("p", "x.get", 1_000, Ok(json!(1)));
+        state.drain_daemon_events(&ctx);
+        let mut answers = std::mem::take(&mut state.aot_answers);
+        assert_eq!(answers.remove(cua), Some(vec![
+            json!({ "call": 1_000, "output": { "hints": [] } }),
+            json!({ "call": 1_001, "error": "The plugin is not running" }),
+            json!({ "call": 1_002, "output": { "ok": true } }),
+        ]));
+        assert_eq!(answers.remove("p"), Some(vec![json!({ "call": 1_000, "output": 1 })]));
+        // They change nothing on the page of the app, which still waits for its own.
+        assert!(state.cua.action_error.is_none());
+        assert_eq!(state.cua.pending_call, Some(1));
+        answered(cua, "control", 1, Err("No driver".into()));
+        state.drain_daemon_events(&ctx);
+        assert_eq!((state.cua.pending_call, state.cua.action_error.as_deref()), (None, Some("No driver")));
+    }
+
+    #[test]
     fn a_request_of_a_plugin_is_always_answered() {
         let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
         let (events, event_rx) = crossbeam_channel::unbounded();
@@ -13996,6 +15866,25 @@ mod tests {
             json!({ "call": 1, "output": null }),
             json!({ "call": 2, "error": "The agent is not open" }),
         ]);
+    }
+
+    #[test]
+    fn a_plugin_opens_only_web_pages_in_the_built_in_browser() {
+        let ctx = egui::Context::default();
+        let url = "ws://127.0.0.1:6767/ws".to_owned();
+        let text = fastframe_text::detect();
+        let mut state = AppState::new(url, None, ThemeKind::PaseoDark, text, None, AppConfig::default());
+        let open = |url: &str| {
+            let effect = json!({ "kind": "openBrowser", "url": url });
+            vec![serde_json::from_value(effect).expect("effect")]
+        };
+        let link = "http://127.0.0.1:7777/login#secret";
+        state.apply_aot_effects("sortie", open(link), &ctx);
+        assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx).as_deref(), Some(link));
+        assert!(state.toast.is_none());
+        state.apply_aot_effects("sortie", open("file:///etc/passwd#secret"), &ctx);
+        assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx), None);
+        assert!(state.toast.as_ref().is_some_and(|toast| !toast.0.contains("secret")));
     }
 
     #[test]
@@ -15443,6 +17332,7 @@ mod tests {
         let diff = |cwd: &str, files: usize| DaemonEvent::DiffLoaded {
             cwd: cwd.into(),
             compare: DiffCompare::uncommitted(),
+            epoch: 0,
             files: vec![ParsedDiffFile::default(); files],
             error: None,
             complete: true,
@@ -15458,6 +17348,7 @@ mod tests {
         let names = |files: usize| DaemonEvent::DiffLoaded {
             cwd: "/w/new".into(),
             compare: DiffCompare::uncommitted(),
+            epoch: 0,
             files: vec![ParsedDiffFile::default(); files],
             error: None,
             complete: false,
@@ -15502,10 +17393,10 @@ mod tests {
             sent.try_recv(),
             Ok(UiCommand::FetchCheckoutStatus { cwd }) if cwd == "/w/a"
         ));
-        assert!(matches!(
-            sent.try_recv(),
-            Ok(UiCommand::FetchDiff { cwd, force: false, .. }) if cwd == "/w/a"
-        ));
+        let epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { cwd, force: false, epoch, .. }) if cwd == "/w/a" => epoch,
+            other => panic!("expected FetchDiff for /w/a, got {other:?}"),
+        };
         // Redundant sync while live subscription is active sends nothing.
         state.sync_explorer_for_selected();
         assert!(sent.try_recv().is_err());
@@ -15520,6 +17411,7 @@ mod tests {
             .send(DaemonEvent::DiffListed {
                 cwd: "/w/a".into(),
                 compare: cmp.clone(),
+                epoch,
                 files: vec![loading_file("a.rs"), loading_file("b.rs")],
                 incremental: false,
             })
@@ -15544,6 +17436,7 @@ mod tests {
             .send(DaemonEvent::DiffBodies {
                 cwd: "/w/a".into(),
                 compare: cmp.clone(),
+                epoch,
                 updates: vec![("a.rs".into(), vec![hunk])],
             })
             .unwrap();
@@ -15557,6 +17450,7 @@ mod tests {
             .send(DaemonEvent::DiffFinished {
                 cwd: "/w/a".into(),
                 compare: cmp.clone(),
+                epoch,
                 omitted: vec!["b.rs".into()],
                 error: None,
             })
@@ -15570,6 +17464,7 @@ mod tests {
             .send(DaemonEvent::DiffListed {
                 cwd: "/w/a".into(),
                 compare: cmp.clone(),
+                epoch,
                 files: vec![
                     ParsedDiffFile {
                         path: "a.rs".into(),
@@ -15591,6 +17486,7 @@ mod tests {
             .send(DaemonEvent::DiffFinished {
                 cwd: "/w/a".into(),
                 compare: cmp,
+                epoch,
                 omitted: Vec::new(),
                 error: None,
             })
@@ -15651,17 +17547,21 @@ mod tests {
         state.drain_daemon_events(&ctx);
 
         let expected_all = DiffCompare::all("refs/remotes/origin/main".into());
-        assert!(matches!(
-            sent.try_recv(),
-            Ok(UiCommand::FetchDiff { cwd, compare, force: false, .. })
-                if cwd == "/w" && compare == expected_all
-        ));
+        let all_epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { cwd, compare, force: false, epoch, .. })
+                if cwd == "/w" && compare == expected_all =>
+            {
+                epoch
+            }
+            other => panic!("expected All FetchDiff, got {other:?}"),
+        };
 
         // Diff files arrive for All scope.
         events
             .send(DaemonEvent::DiffLoaded {
                 cwd: "/w".into(),
                 compare: expected_all.clone(),
+                epoch: all_epoch,
                 files: vec![ParsedDiffFile {
                     path: "branch.rs".into(),
                     additions: 100,
@@ -15689,6 +17589,7 @@ mod tests {
             .send(DaemonEvent::DiffLoaded {
                 cwd: "/w".into(),
                 compare: expected_all,
+                epoch: all_epoch,
                 files: vec![ParsedDiffFile {
                     path: "stale.rs".into(),
                     ..Default::default()
@@ -15733,6 +17634,376 @@ mod tests {
         assert!(!state.explorer.diff_files[0].is_loading());
         assert!(state.explorer.diff_loaded);
         assert!(state.explorer.diff_version > v0);
+    }
+
+    fn make_d3_scan_hunk() -> crate::protocol::DiffHunk {
+        let mut lines = Vec::with_capacity(72);
+        lines.push(crate::protocol::DiffLine {
+            kind: std::borrow::Cow::Borrowed("context"),
+            content: "static int d3_scan_init(void) {".into(),
+            old_line_number: None,
+            new_line_number: None,
+        });
+        lines.push(crate::protocol::DiffLine {
+            kind: std::borrow::Cow::Borrowed("remove"),
+            content: "    return 0;".into(),
+            old_line_number: None,
+            new_line_number: None,
+        });
+        for i in 0..69 {
+            lines.push(crate::protocol::DiffLine {
+                kind: std::borrow::Cow::Borrowed("add"),
+                content: format!("    d3_scan_step({i});"),
+                old_line_number: None,
+                new_line_number: None,
+            });
+        }
+        lines.push(crate::protocol::DiffLine {
+            kind: std::borrow::Cow::Borrowed("context"),
+            content: "}".into(),
+            old_line_number: None,
+            new_line_number: None,
+        });
+        crate::protocol::DiffHunk {
+            header: Some("@@ -10,3 +10,71 @@ static int d3_scan_init(void)".into()),
+            old_start: Some(10),
+            new_start: Some(10),
+            lines,
+        }
+    }
+
+    #[test]
+    fn incremental_diff_after_interrupted_revision_keeps_committed_hunks() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ws: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wa", "workspaceDirectory": "/w/a" })).unwrap();
+        state.workspaces.insert("wa".into(), ws);
+        state.selected_workspace_id = Some("wa".into());
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::Uncommitted;
+        let cmp = DiffCompare::uncommitted();
+
+        state.sync_explorer_for_selected();
+        let _ = sent.try_recv(); // FetchCheckoutStatus
+        let epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { epoch, .. }) => epoch,
+            other => panic!("expected FetchDiff, got {other:?}"),
+        };
+
+        let path = "src/Develop/Units/d3/d3_scan.c";
+        // Rev 1 completes with +69 -1 hunks.
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: vec![ParsedDiffFile {
+                    path: path.into(),
+                    status: Some(ParsedDiffFile::LOADING.into()),
+                    additions: 69,
+                    deletions: 1,
+                    ..Default::default()
+                }],
+                incremental: false,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffBodies {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch,
+                updates: vec![(path.into(), vec![make_d3_scan_hunk()])],
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
+
+        // Rev 2 starts incrementally and marks d3_scan.c as loading, then gets interrupted (no DiffFinished).
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: vec![ParsedDiffFile {
+                    path: path.into(),
+                    status: Some(ParsedDiffFile::LOADING.into()),
+                    additions: 69,
+                    deletions: 1,
+                    ..Default::default()
+                }],
+                incremental: true,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.explorer.diff_files[0].is_loading());
+
+        // Rev 3 starts incrementally against committed Rev 1 with d3_scan.c unchanged (body = false).
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: vec![ParsedDiffFile {
+                    path: path.into(),
+                    status: None,
+                    additions: 69,
+                    deletions: 1,
+                    ..Default::default()
+                }],
+                incremental: true,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                compare: cmp,
+                epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let file = &state.explorer.diff_files[0];
+        assert!(!file.is_loading());
+        assert_eq!((file.additions, file.deletions), (69, 1));
+        assert_eq!(file.hunks.len(), 1, "must hydrate from committed Rev 1, not interrupted Rev 2");
+        assert!(sent.try_recv().is_err(), "no resync needed when committed snapshot matched");
+    }
+
+    #[test]
+    fn incremental_diff_without_committed_hunks_forces_resync_and_drops_stale_end() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ws: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wa", "workspaceDirectory": "/w/a" })).unwrap();
+        state.workspaces.insert("wa".into(), ws);
+        state.selected_workspace_id = Some("wa".into());
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::Uncommitted;
+        let cmp = DiffCompare::uncommitted();
+
+        state.sync_explorer_for_selected();
+        let _ = sent.try_recv(); // FetchCheckoutStatus
+        let epoch1 = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { epoch, .. }) => epoch,
+            other => panic!("expected FetchDiff, got {other:?}"),
+        };
+
+        let path = "src/Develop/Units/d3/d3_scan.c";
+        // Simulate an incremental BEGIN arriving while state has no committed hunks for d3_scan.c.
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch: epoch1,
+                files: vec![ParsedDiffFile {
+                    path: path.into(),
+                    status: None,
+                    additions: 69,
+                    deletions: 1,
+                    ..Default::default()
+                }],
+                incremental: true,
+            })
+            .unwrap();
+        // Queued END from the old desynced subscription arrives right behind it.
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch: epoch1,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        // File stays LOADING (never empty status=None) and forces a full resync on a new epoch.
+        assert!(state.explorer.diff_files[0].is_loading());
+        assert!(!state.explorer.diff_loaded);
+        let epoch2 = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { cwd, force: true, epoch, .. }) if cwd == "/w/a" => epoch,
+            other => panic!("expected forced FetchDiff resync, got {other:?}"),
+        };
+        assert_ne!(epoch2, epoch1);
+
+        // Forced non-incremental stream arrives and hydrates d3_scan.c.
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch: epoch2,
+                files: vec![ParsedDiffFile {
+                    path: path.into(),
+                    status: Some(ParsedDiffFile::LOADING.into()),
+                    additions: 69,
+                    deletions: 1,
+                    ..Default::default()
+                }],
+                incremental: false,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffBodies {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch: epoch2,
+                updates: vec![(path.into(), vec![make_d3_scan_hunk()])],
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                compare: cmp,
+                epoch: epoch2,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let file = &state.explorer.diff_files[0];
+        assert!(!file.is_loading());
+        assert!(state.explorer.diff_loaded);
+        assert_eq!(file.hunks.len(), 1);
+    }
+
+    #[test]
+    fn switching_to_files_workspace_or_pending_status_releases_diff_subscription() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ws_a: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wa", "workspaceDirectory": "/w/a" })).unwrap();
+        let ws_b: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wb", "workspaceDirectory": "/w/b" })).unwrap();
+        state.workspaces.insert("wa".into(), ws_a);
+        state.workspaces.insert("wb".into(), ws_b);
+        state.workspace_panels.insert(
+            "/w/b".into(),
+            WorkspacePanel {
+                tab: ExplorerTab::Files,
+                path: String::new(),
+                preview: None,
+                diff_scope: DiffScope::All,
+            },
+        );
+        state.selected_workspace_id = Some("wa".into());
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::Uncommitted;
+        state.sync_explorer_for_selected();
+        while sent.try_recv().is_ok() {}
+
+        // Switching to a workspace on Files tab must release /w/a's diff subscription.
+        state.selected_workspace_id = Some("wb".into());
+        state.sync_explorer_for_selected();
+        let cmds: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert!(
+            cmds.iter().any(|c| matches!(c, UiCommand::ReleaseDiff)),
+            "expected ReleaseDiff when switching to non-Changes workspace, got {cmds:?}"
+        );
+
+        // Switching back to /w/a and then changing scope to All without CheckoutStatus must also release.
+        state.selected_workspace_id = Some("wa".into());
+        state.sync_explorer_for_selected();
+        while sent.try_recv().is_ok() {}
+        state.set_diff_scope(DiffScope::All);
+        let cmds: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert!(
+            cmds.iter().any(|c| matches!(c, UiCommand::ReleaseDiff)),
+            "expected ReleaseDiff when waiting on CheckoutStatus for All scope, got {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn stale_diff_finished_from_previous_epoch_after_force_refresh_is_dropped() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ws: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wa", "workspaceDirectory": "/w/a" })).unwrap();
+        state.workspaces.insert("wa".into(), ws);
+        state.selected_workspace_id = Some("wa".into());
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::Uncommitted;
+        let cmp = DiffCompare::uncommitted();
+
+        state.sync_explorer_for_selected();
+        let _ = sent.try_recv(); // FetchCheckoutStatus
+        let epoch1 = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { epoch, .. }) => epoch,
+            other => panic!("expected FetchDiff, got {other:?}"),
+        };
+
+        // Start a force refresh (e.g. Refresh button or whitespace toggle) while a file is loading.
+        state.explorer.diff_files = vec![ParsedDiffFile {
+            path: "src/Develop/Units/d3/d3_scan.c".into(),
+            status: Some(ParsedDiffFile::LOADING.into()),
+            additions: 69,
+            deletions: 1,
+            ..Default::default()
+        }];
+        state.explorer.rebuild_diff_index();
+        state.refresh_explorer_for_selected();
+        while sent.try_recv().is_ok() {}
+
+        // Queued DiffFinished from epoch1 must be ignored so the loading file does not flip to empty.
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                compare: cmp,
+                epoch: epoch1,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.explorer.diff_files[0].is_loading());
+        assert!(!state.explorer.diff_loaded);
     }
 
     #[test]
@@ -17968,5 +20239,281 @@ mod tests {
         }
         assert!(subscribed, "reconnect must re-subscribe open tabs");
         assert!(fetched_a1, "reconnect must refresh the selected agent timeline");
+    }
+
+    fn atomicity_harness() -> (
+        AppState,
+        tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+        crossbeam_channel::Sender<DaemonEvent>,
+    ) {
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::TextRendering::default(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        (state, cmd_rx, event_tx)
+    }
+
+    fn atomicity_agent(id: &str, ws_id: Option<&str>) -> AgentSnapshot {
+        AgentSnapshot {
+            id: id.into(),
+            workspace_id: ws_id.map(str::to_owned),
+            provider: "claude".into(),
+            status: "idle".into(),
+            ..AgentSnapshot::default()
+        }
+    }
+
+    fn atomicity_workspace(id: &str, name: &str) -> WorkspaceDescriptor {
+        WorkspaceDescriptor {
+            id: id.into(),
+            name: name.into(),
+            ..WorkspaceDescriptor::default()
+        }
+    }
+
+    #[test]
+    fn atomicity_permission_rollback_double_submit_and_yolo_disconnect_recovery() {
+        let ctx = egui::Context::default();
+        let (mut state, mut cmd_rx, event_tx) = atomicity_harness();
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        let perm: AgentPermissionRequest = serde_json::from_value(serde_json::json!({
+            "id": "perm-1",
+            "kind": "tool",
+            "title": "Run bash",
+            "description": "ls"
+        }))
+        .unwrap();
+        let mut agent = atomicity_agent("a1", Some("ws1"));
+        agent.pending_permissions = Some(vec![perm.clone()]);
+        let entry = state.agent_entry(agent, None);
+        state.agents.insert("a1".into(), entry);
+
+        // First click dismisses card and sends one RespondPermission; rapid second click is ignored.
+        let allow = PermissionAnswer::Allow { action_id: None, updated_input: None };
+        state.respond_permission("a1", "perm-1", allow.clone());
+        state.respond_permission("a1", "perm-1", allow);
+        assert!(state.agents["a1"].snapshot.pending_permissions.as_ref().unwrap().is_empty());
+        let mut sent = 0;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if matches!(cmd, UiCommand::RespondPermission { .. }) {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, 1, "double-submit must be blocked while in flight");
+
+        // Failure restores the permission card cleanly.
+        event_tx
+            .send(DaemonEvent::PermissionRespondFailed {
+                agent_id: "a1".into(),
+                request_id: "perm-1".into(),
+                error: "connection dropped".into(),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(
+            state.agents["a1"].snapshot.pending_permissions.as_ref().unwrap().len(),
+            1,
+            "failed permission response must restore the card"
+        );
+
+        // YOLO mode: disconnect must clear yolo_approved so reconnect re-approves a still-pending card.
+        state.yolo_mode = true;
+        state.yolo_approved.insert(("a1".into(), "perm-1".into()));
+        event_tx
+            .send(DaemonEvent::Disconnected { reason: "drop".into() })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.yolo_approved.is_empty(), "disconnect must clear yolo_approved");
+
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        let mut snap = atomicity_agent("a1", Some("ws1"));
+        snap.pending_permissions = Some(vec![perm]);
+        event_tx.send(DaemonEvent::AgentUpsert(snap, None)).unwrap();
+        state.drain_daemon_events(&ctx);
+        let mut resent = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if matches!(cmd, UiCommand::RespondPermission { ref request_id, .. } if request_id == "perm-1") {
+                resent = true;
+            }
+        }
+        assert!(resent, "YOLO must re-send approval after reconnect rather than hiding the card");
+    }
+
+    #[test]
+    fn atomicity_workspace_pin_archive_cancel_and_control_double_failure_rollbacks() {
+        let ctx = egui::Context::default();
+        let (mut state, mut cmd_rx, event_tx) = atomicity_harness();
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        state.workspaces.insert("ws1".into(), atomicity_workspace("ws1", "One"));
+        let mut agent = atomicity_agent("a1", Some("ws1"));
+        agent.provider = "claude".into();
+        agent.model = Some("m1".into());
+        let entry = state.agent_entry(agent, None);
+        state.agents.insert("a1".into(), entry);
+        state.open_tabs.push("a1".into());
+        state.selected_workspace_id = Some("ws1".into());
+        state.selected_agent_id = Some("a1".into());
+
+        // 1. Workspace pin rollback on failure.
+        state.toggle_workspace_pin("ws1".into());
+        assert!(state.workspace_is_pinned("ws1"));
+        event_tx
+            .send(DaemonEvent::WorkspacePinFailed {
+                workspace_id: "ws1".into(),
+                pinned: true,
+                error: "disk full".into(),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.workspace_is_pinned("ws1"), "failed pin must revert");
+
+        // 2. Chained control double-failure (m1 -> m2 -> m3) must revert to confirmed m1, not m2,
+        //    and must carry expected_provider.
+        state.request_set_model("a1", Some("m2".into()));
+        state.request_set_model("a1", Some("m3".into()));
+        let mut ids = Vec::new();
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if let UiCommand::SetModel { request_id, expected_provider, .. } = cmd {
+                assert_eq!(expected_provider.as_deref(), Some("claude"));
+                ids.push(request_id);
+            }
+        }
+        assert_eq!(ids.len(), 2);
+        for req_id in ids {
+            event_tx
+                .send(DaemonEvent::AgentControlAnswered {
+                    request_id: req_id,
+                    error: Some("rejected".into()),
+                    notice: None,
+                })
+                .unwrap();
+        }
+        state.drain_daemon_events(&ctx);
+        assert_eq!(
+            state.agents["a1"].snapshot.model.as_deref(),
+            Some("m1"),
+            "double-failure must revert to daemon-confirmed m1, never unconfirmed m2"
+        );
+
+        // 3. Failed CancelAgent reopens a closed tab that was in cancelling_closed_tabs.
+        state.closed_tabs.insert("a1".into());
+        state.open_tabs.retain(|id| id != "a1");
+        state.cancelling_closed_tabs.insert("a1".into());
+        event_tx
+            .send(DaemonEvent::CancelAgentFailed {
+                agent_id: "a1".into(),
+                error: "cannot stop".into(),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.closed_tabs.contains("a1"));
+        assert!(state.open_tabs.contains(&"a1".to_owned()));
+
+        // 4. Failed workspace archive restores workspace, agents, and tabs cleanly.
+        state.archive_workspace("ws1".into(), false);
+        assert!(!state.workspaces.contains_key("ws1"));
+        assert!(!state.agents.contains_key("a1"));
+        event_tx
+            .send(DaemonEvent::Answered {
+                ask: crate::ask::Ask::ArchiveWorkspace {
+                    workspace_id: "ws1".into(),
+                    force: false,
+                },
+                output: Err("uncommitted changes".into()),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.workspaces.contains_key("ws1"), "failed archive must restore workspace");
+        assert!(state.agents.contains_key("a1"), "failed archive must restore agents");
+        assert!(state.open_tabs.contains(&"a1".to_owned()), "failed archive must restore open tabs");
+    }
+
+    #[test]
+    fn atomicity_edit_withdrawn_targets_named_agent_and_schedule_late_reply_preserves_new_editor() {
+        let ctx = egui::Context::default();
+        let (mut state, _cmd_rx, event_tx) = atomicity_harness();
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        let e1 = state.agent_entry(atomicity_agent("a1", None), None);
+        let e2 = state.agent_entry(atomicity_agent("a2", None), None);
+        state.agents.insert("a1".into(), e1);
+        state.agents.insert("a2".into(), e2);
+        state.selected_agent_id = Some("a2".into());
+        state.composer_text = "agent 2 draft".into();
+
+        // Withdrawing a queued message belonging to a1 while a2 is selected must land in a1's draft.
+        event_tx
+            .send(DaemonEvent::Answered {
+                ask: crate::ask::Ask::WithdrawQueued {
+                    agent_id: "a1".into(),
+                    message_id: "q1".into(),
+                    edit: true,
+                    fallback_text: Some("queued for a1".into()),
+                },
+                output: Ok(serde_json::json!({
+                    "withdrawn": true,
+                    "item": { "text": "queued for a1" }
+                })),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.composer_text, "agent 2 draft", "a2 composer must stay untouched");
+        assert_eq!(state.drafts["a1"].text, "queued for a1", "a1 draft must receive withdrawn text");
+
+        // Late ScheduleSaved reply must NOT close a newly opened schedule editor.
+        state.schedules.saving_seq = Some(1);
+        state.schedules.editor = Some(ScheduleDraft {
+            name: "New unsaved schedule".into(),
+            save_seq: 0,
+            ..ScheduleDraft::default()
+        });
+        let summary: crate::protocol::ScheduleSummary = serde_json::from_value(serde_json::json!({
+            "id": "s-old",
+            "prompt": "old",
+            "cadence": { "type": "every", "everyMs": 3600000 },
+            "target": { "type": "new-agent", "config": { "cwd": "/tmp", "provider": "claude" } }
+        }))
+        .unwrap();
+        event_tx.send(DaemonEvent::ScheduleSaved(Ok(summary))).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(
+            state.schedules.editor.is_some(),
+            "late reply for save_seq 1 must not close newly opened editor (save_seq 0)"
+        );
+    }
+
+    #[test]
+    fn atomicity_send_prompt_to_agent_does_not_broadcast_and_clear_host_state_clears_pending() {
+        let (mut state, mut cmd_rx, _event_tx) = atomicity_harness();
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        let e1 = state.agent_entry(atomicity_agent("a1", None), None);
+        let e2 = state.agent_entry(atomicity_agent("a2", None), None);
+        state.agents.insert("a1".into(), e1);
+        state.agents.insert("a2".into(), e2);
+        state.open_tabs = vec!["a1".into(), "a2".into()];
+        state.broadcast.active = true;
+        state.broadcast.targets = vec!["a1".into(), "a2".into()];
+
+        state.send_prompt_to_agent("a1".into(), "only for a1".into());
+        let mut recipients = Vec::new();
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if let UiCommand::SendMessage { agent_id, .. } = cmd {
+                recipients.push(agent_id);
+            }
+        }
+        assert_eq!(recipients, vec!["a1"], "single-agent prompt must never fan out to broadcast targets");
+
+        // clear_host_state must clear all host-scoped pending maps.
+        state.toast_undo = Some("ws-old".into());
+        state.daemon_db_compact.in_flight = true;
+        state.clear_host_state();
+        assert!(state.unanswered.is_empty());
+        assert!(state.toast_undo.is_none());
+        assert!(!state.daemon_db_compact.in_flight);
     }
 }

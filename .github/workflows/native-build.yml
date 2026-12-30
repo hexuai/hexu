@@ -694,7 +694,7 @@ jobs:
               fi
               candidate=$(readlink -f "$prefix/bin/paseo-tp")
             fi
-            for plugin in cua-driver paseo-alias paseo-cleanup paseo-daybreak paseo-subscriptions paseo-yolo sortie; do
+            for plugin in cua-driver paseo-alias paseo-cleanup paseo-daybreak paseo-manager paseo-subscriptions paseo-yolo sortie; do
               test -f "$paseo_home/plugins/$plugin/paseo-plugin.json"
               test -f "$paseo_home/plugins/$plugin/.turbopaseo-bundled"
             done

@@ -5,7 +5,7 @@
 
 <div align="center">
 
-[Quickstart](#quickstart) · [TPUI guide](docs/guides/tpui.md) · [Native daemon guide](docs/guides/daemon.md) · [Benchmarks](#performance)
+[Website & Interactive Tour](https://maci0.github.io/turbopaseo/) · [Quickstart](#quickstart) · [TPUI guide](docs/guides/tpui.md) · [Native daemon guide](docs/guides/daemon.md) · [Benchmarks](#performance)
 
 [![Latest release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=release&sort=date&color=bd5200)](https://github.com/maci0/turbopaseo/releases/latest) [![TPUI cross-platform check](https://img.shields.io/github/actions/workflow/status/maci0/turbopaseo/tpui-check.yml?branch=main&label=TPUI%20checks)](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml?query=branch%3Amain) [![Upstream Paseo tests](https://img.shields.io/endpoint?url=https://maci0.github.io/turbopaseo/badges/upstream-paseo-tests.json)](docs/guides/porffor-port.md#upstream-paseo-test-suite)
 
@@ -17,7 +17,7 @@
 
 ### Connect TPUI to an existing daemon
 
-Leave [Paseo](https://github.com/getpaseo/paseo) v0.23.0 or [Paseo Bun](https://github.com/maci0/paseo-bun) (archived) running. [Download or build TPUI](docs/guides/tpui.md#install-or-build) for Linux, macOS or Windows. On Windows x64, `tpui-windows-x64.exe` is a single standalone file you can place anywhere writable (including your Desktop) and double-click: no installer, no console window, no runtime DLLs, and automatic SHA-256 self-updates in place. TPUI connects to `ws://127.0.0.1:6767/ws` by default, and automatically upgrades to the local TP3 Unix socket and shared-memory ring (`SHM`) when connected to a same-host TurboPaseo daemon on Linux or macOS. Use `tpui --url ws://<host>:<port>/ws` for another endpoint.
+Leave [Paseo](https://github.com/getpaseo/paseo) running. [Download or build TPUI](docs/guides/tpui.md#install-or-build) for Linux, macOS or Windows. On Windows x64, `tpui-windows-x64.exe` is a single standalone file you can place anywhere writable (including your Desktop) and double-click: no installer, no console window, no runtime DLLs, and automatic SHA-256 self-updates in place. TPUI connects to `ws://127.0.0.1:6767/ws` by default, and automatically upgrades to the local TP3 Unix socket and shared-memory ring (`SHM`) when connected to a same-host TurboPaseo daemon on Linux or macOS. Use `tpui --url ws://<host>:<port>/ws` for another endpoint.
 
 ### Try the experimental native daemon
 
@@ -43,6 +43,10 @@ TPUI is a full, fresh rewrite of the Paseo desktop interface in Rust (`egui`/`wg
 - **Follow activity.** Inspect processes, disk use and [token costs](docs/guides/tpui.md#statistics), or watch [Stroll and Vibe mode](docs/guides/tpui.md#ambient-views).
 
 <table>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/guides/tpui.md#computer-use"><img src="docs/images/screenshots/tpui-cua.png" alt="Computer Use panel with four places to work in a grid, two of them showing a live screen, beside an agent"></a><br><strong>Computer Use</strong> lets agents drive your computer or a desktop of their own, shows both live, and lets you take control.</td>
+    <td width="50%" valign="top"><a href="docs/guides/tpui.md#terminals-and-browser-tabs"><img src="docs/images/screenshots/tpui-split.png" alt="Unified split panes showing an agent conversation with an inline diff beside an embedded browser and a terminal"></a><br><strong>Split panes</strong> combine agents, terminals, embedded browsers and Computer Use in one workspace.</td>
+  </tr>
   <tr>
     <td width="50%" valign="top"><a href="docs/guides/tpui.md#spydr"><img src="docs/images/screenshots/tpui-spydr.png" alt="Spydr showing a task split into subtasks, each with its status"></a><br><strong>Spydr</strong> splits a large task among agents and has each result reviewed.</td>
     <td width="50%" valign="top"><a href="docs/guides/tpui.md#agent-graph"><img src="docs/images/screenshots/tpui-graph.png" alt="Agent graph showing agents as planets joined by their messages"></a><br><strong>Agent graph</strong> maps every agent and the messages between them.</td>

@@ -471,6 +471,9 @@ impl AppState {
             Removal::Tab(agent_id) => self.stop_work_and_close_tab(agent_id),
             Removal::Workspace(workspace_id) => self.archive_workspace(workspace_id, true),
             Removal::Project(project_id) => {
+                if !self.pending_project_removals.insert(project_id.clone()) {
+                    return;
+                }
                 self.show_toast(format!("Removing {}", question.name));
                 self.ask(Ask::RemoveProject { project_id, force: true });
             }

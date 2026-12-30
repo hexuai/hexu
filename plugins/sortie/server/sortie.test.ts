@@ -290,3 +290,34 @@ test("passes only a built-in profile name and supported backend to a detached la
   expect((await openSortieTerminal(input, create)).error).toBeNull();
   expect(calls).toEqual([["run", "--detach", "--backend=ssh", "shell"]]);
 });
+
+test("deduplicates retried launch requests by requestId and preserves Git workspace errors", async () => {
+  let createCalls = 0;
+  const input = {
+    action: "launch" as const,
+    workspaceId: "workspace",
+    sessionId: "",
+    profile: "shell",
+    backend: "ssh",
+    confirmation: "",
+    requestId: "req-dedup-1",
+  };
+  const create = async () => {
+    createCalls += 1;
+  };
+  const [first, second] = await Promise.all([
+    openSortieTerminal(input, create),
+    openSortieTerminal(input, create),
+  ]);
+  expect(first.error).toBeNull();
+  expect(second.error).toBeNull();
+  expect(createCalls).toBe(1);
+
+  const nonGit = await openSortieTerminal(
+    { ...input, requestId: "req-nongit-1" },
+    async () => {
+      throw new Error("Launch requires a Git workspace.");
+    }
+  );
+  expect(nonGit.error?.summary).toBe("Launch requires a Git workspace.");
+});

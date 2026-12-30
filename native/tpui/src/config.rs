@@ -196,6 +196,24 @@ impl WorkspaceIsolation {
     }
 }
 
+/// Layout of the Explorer Files tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FilesViewMode {
+    #[default]
+    Tree,
+    Folder,
+}
+
+impl FilesViewMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tree => "Tree",
+            Self::Folder => "Folder",
+        }
+    }
+}
+
 /// Where web links open when clicked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,6 +221,67 @@ pub enum LinkOpenTarget {
     BuiltInBrowser,
     #[default]
     ExternalBrowser,
+}
+
+/// Independent color scheme for terminal canvases (tabs, split panes, and quick terminal).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TerminalTheme {
+    #[serde(alias = "classic-console", alias = "cmd", alias = "vga")]
+    ClassicConsole,
+    #[serde(alias = "match-app", alias = "app")]
+    MatchApp,
+    #[serde(alias = "black-on-white", alias = "blackOnWhite")]
+    Light,
+    #[serde(alias = "tokyo-night")]
+    TokyoNight,
+    #[serde(alias = "gruvbox-dark", alias = "gruvbox")]
+    GruvboxDark,
+    #[serde(alias = "solarized-dark", alias = "solarized")]
+    SolarizedDark,
+    Nord,
+    #[default]
+    #[serde(other)]
+    Dark,
+}
+
+impl TerminalTheme {
+    pub const ALL: [Self; 8] = [
+        Self::Dark,
+        Self::ClassicConsole,
+        Self::MatchApp,
+        Self::Light,
+        Self::TokyoNight,
+        Self::GruvboxDark,
+        Self::SolarizedDark,
+        Self::Nord,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "White on Black",
+            Self::ClassicConsole => "Classic Windows cmd.exe",
+            Self::MatchApp => "Match app theme",
+            Self::Light => "Light",
+            Self::TokyoNight => "Tokyo Night",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::SolarizedDark => "Solarized Dark",
+            Self::Nord => "Nord",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Dark => "Crisp white text on a black terminal background.",
+            Self::ClassicConsole => "Classic DOS and Windows command prompt VGA colors.",
+            Self::MatchApp => "Follows the active TPUI light or dark app theme.",
+            Self::Light => "Dark text on a clean white terminal background.",
+            Self::TokyoNight => "Deep indigo canvas with luminous Tokyo Night ANSI accents.",
+            Self::GruvboxDark => "Warm retro dark canvas with earthy Gruvbox hues.",
+            Self::SolarizedDark => "Precision low-glare teal canvas with Solarized accents.",
+            Self::Nord => "Arctic slate canvas with crisp frosty Nord colors.",
+        }
+    }
 }
 
 impl LinkOpenTarget {
@@ -886,6 +965,45 @@ pub enum SettingsLevel {
     Expert,
 }
 
+/// How the window titlebar and frame decorations are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TitlebarStyle {
+    /// Client-side titlebar styled to match the active TPUI theme.
+    #[default]
+    #[serde(alias = "themed")]
+    Custom,
+    /// Native OS titlebar with dark/light window theme synced to the active TPUI theme.
+    #[serde(alias = "native", alias = "os")]
+    System,
+}
+
+impl TitlebarStyle {
+    pub const ALL: [Self; 2] = [Self::Custom, Self::System];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Custom => "Custom",
+            Self::System => "System",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Custom => "Theme-matched titlebar drawn by TurboPaseo.",
+            Self::System => "Native OS titlebar matched to the active light or dark theme.",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "custom" | "themed" | "csd" | "on" | "true" => Some(Self::Custom),
+            "system" | "native" | "os" | "off" | "false" => Some(Self::System),
+            _ => None,
+        }
+    }
+}
+
 /// Persistent tpui configuration stored at `$XDG_CONFIG_HOME/tpui/config.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -893,9 +1011,15 @@ pub struct AppConfig {
     pub settings_level: SettingsLevel,
     pub setup_pending: bool,
     pub theme: ThemeKind,
+    /// Window titlebar and frame decoration style.
+    #[serde(default)]
+    pub titlebar_style: TitlebarStyle,
     /// Optional active theme ID contributed by a loaded AOT plugin (e.g. `"windows-2000"`).
     #[serde(default)]
     pub active_plugin_theme: Option<String>,
+    /// Independent color scheme for terminals (defaults to White on Black).
+    #[serde(default)]
+    pub terminal_theme: TerminalTheme,
     #[serde(default = "default_ui_font_size")]
     pub ui_font_size: f32,
     #[serde(default = "default_content_font_size")]
@@ -922,9 +1046,18 @@ pub struct AppConfig {
     /// Leaves changes of whitespace out of the diffs.
     #[serde(default)]
     pub hide_whitespace: bool,
+    /// Layout of the Explorer Files tab (inline tree or single-folder drill-down).
+    #[serde(default)]
+    pub explorer_files_view: FilesViewMode,
     /// Lists agents under each workspace in the sidebar.
     #[serde(default)]
     pub sidebar_show_agents: bool,
+    /// Pins the persistent Manager chat row at the very top of the left sidebar.
+    #[serde(default = "default_true")]
+    pub manager_pinned: bool,
+    /// Optional custom display name for the persistent Manager assistant (empty falls back to "Manager").
+    #[serde(default)]
+    pub manager_name: String,
     /// Shows workspaces with one kind of name, such as "Films: Shore", as one row.
     #[serde(default = "default_true")]
     pub bundle_workspaces: bool,
@@ -1013,6 +1146,41 @@ pub struct AppConfig {
     pub daemon_url: String,
     #[serde(default)]
     pub hosts: Vec<SavedHost>,
+    /// Owner's avatar preference for the Workspace Board (default JRPG, custom seed, or image).
+    #[serde(default)]
+    pub owner_avatar: OwnerAvatarConfig,
+}
+
+/// Persisted Owner avatar configuration for the Workspace Board.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum OwnerAvatarConfig {
+    #[default]
+    Default,
+    /// Deterministic JRPG portrait derived from a user-chosen or rerolled seed.
+    Seed { seed: String },
+    /// Square downscaled PNG encoded as base64.
+    Image { png_base64: String },
+    #[serde(other)]
+    Unknown,
+}
+
+impl OwnerAvatarConfig {
+    /// Stable deterministic key used when generating a JRPG portrait for the Owner.
+    pub fn jrpg_seed(&self) -> &str {
+        match self {
+            Self::Seed { seed } if !seed.trim().is_empty() => seed.trim(),
+            _ => "owner",
+        }
+    }
+
+    /// Custom PNG base64 bytes if the Owner configured a custom image.
+    pub fn custom_png_base64(&self) -> Option<&str> {
+        match self {
+            Self::Image { png_base64 } if !png_base64.is_empty() => Some(png_base64.as_str()),
+            _ => None,
+        }
+    }
 }
 
 /// A known Paseo host (imported from official Paseo client `@paseo:daemon-registry`,
@@ -1054,7 +1222,9 @@ impl Default for AppConfig {
         Self {
             setup_pending: false,
             theme: ThemeKind::PaseoDark,
+            titlebar_style: TitlebarStyle::Custom,
             active_plugin_theme: None,
+            terminal_theme: TerminalTheme::Dark,
             ui_font_size: DEFAULT_UI_FONT_SIZE,
             content_font_size: DEFAULT_CONTENT_FONT_SIZE,
             code_font_size: DEFAULT_CODE_FONT_SIZE,
@@ -1069,7 +1239,10 @@ impl Default for AppConfig {
             sidebar_trailing: SidebarTrailing::Timestamp,
             workspace_names: WorkspaceNames::Title,
             hide_whitespace: false,
+            explorer_files_view: FilesViewMode::Tree,
             sidebar_show_agents: false,
+            manager_pinned: true,
+            manager_name: String::new(),
             bundle_workspaces: true,
             focus_sets: Vec::new(),
             tabs_on_left: false,
@@ -1115,6 +1288,7 @@ impl Default for AppConfig {
                 is_relay: false,
                 status: "local".into(),
             }],
+            owner_avatar: OwnerAvatarConfig::Default,
         }
     }
 }
@@ -1176,6 +1350,16 @@ impl AppConfig {
 
     pub const fn effective_nested_workspaces(&self) -> bool {
         self.builtin_plugin_uis.use_nested_workspaces() && self.nested_workspaces
+    }
+
+    /// Display name for the persistent Manager assistant, falling back to `"Manager"` when unset.
+    pub fn manager_display_name(&self) -> &str {
+        let trimmed = self.manager_name.trim();
+        if trimmed.is_empty() {
+            "Manager"
+        } else {
+            trimmed
+        }
     }
 
     /// Whether `plugin_id`'s compiled client UI components should load and render.
@@ -1361,6 +1545,11 @@ impl AppConfig {
         }
         cfg.join_hosts();
         cfg.clamp();
+        if Self::save_path().is_some()
+            && let Ok(serde_json::Value::Object(map)) = serde_json::to_value(&cfg)
+        {
+            *LAST_CONFIG_BASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(map);
+        }
         cfg
     }
 
@@ -1794,13 +1983,70 @@ impl ConfigWriter {
     }
 }
 
+static LAST_CONFIG_BASE: std::sync::Mutex<Option<serde_json::Map<String, serde_json::Value>>> =
+    std::sync::Mutex::new(None);
+
+/// Merges fields changed relative to `base` into the current on-disk `config.json`
+/// under an exclusive lock so two concurrent TPUI windows do not overwrite each other's
+/// unrelated settings or saved hosts.
+pub(crate) fn save_config_merged(
+    path: &std::path::Path,
+    json: &str,
+    base: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "config path has no parent")
+    })?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.json");
+    let _lock = crate::session::lock_private(parent, ".config.lock")?;
+    let new_obj = match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(serde_json::Value::Object(map)) => map,
+        _ => {
+            crate::session::write_private(parent, name, json.as_bytes())?;
+            return Ok(serde_json::Map::new());
+        }
+    };
+    let merged = if let Some(base_obj) = base
+        && let Ok(disk_bytes) = std::fs::read(path)
+        && let Ok(serde_json::Value::Object(mut disk_obj)) = serde_json::from_slice(&disk_bytes)
+    {
+        for (key, value) in &new_obj {
+            if base_obj.get(key) != Some(value) {
+                disk_obj.insert(key.clone(), value.clone());
+            }
+        }
+        for key in base_obj.keys() {
+            if !new_obj.contains_key(key) {
+                disk_obj.remove(key);
+            }
+        }
+        disk_obj
+    } else {
+        new_obj
+    };
+    let out = serde_json::to_string_pretty(&merged)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    crate::session::write_private(parent, name, out.as_bytes())?;
+    Ok(merged)
+}
+
 /// Readable by the user only, since a saved host can have a password.
 fn write_config_atomic(path: &std::path::Path, json: &str) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if let Err(err) = crate::session::write_private(parent, "config.json", json.as_bytes()) {
-        log::warn!("could not save settings to {}: {err}", path.display());
+    let base = LAST_CONFIG_BASE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    match save_config_merged(path, json, base.as_ref()) {
+        Ok(written) if !written.is_empty() => {
+            *LAST_CONFIG_BASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(written);
+        }
+        Ok(_) => {}
+        Err(err) => {
+            log::warn!("could not save settings to {}: {err}", path.display());
+        }
     }
 }
 
@@ -2019,6 +2265,7 @@ mod tests {
         assert_eq!(config.sidebar_trailing, SidebarTrailing::Provider);
         assert_eq!((config.desktop_alerts, config.alerts), (false, AlertsConfig::default()));
         assert!(!config.hide_whitespace);
+        assert_eq!(config.explorer_files_view, FilesViewMode::Tree);
         assert_eq!(config.user_bubble_percent, DEFAULT_USER_BUBBLE_PERCENT);
         assert_eq!(
             config.space_hold_dictation_delay_ms,
@@ -2068,6 +2315,21 @@ mod tests {
             config.clamp();
             assert_eq!(config.space_hold_dictation_delay_ms, expected);
         }
+    }
+
+    #[test]
+    fn explorer_files_view_defaults_to_tree_and_roundtrips() {
+        let default = AppConfig::default();
+        assert_eq!(default.explorer_files_view, FilesViewMode::Tree);
+
+        let folder = AppConfig {
+            explorer_files_view: FilesViewMode::Folder,
+            ..AppConfig::default()
+        };
+        let encoded = serde_json::to_string(&folder).unwrap();
+        assert!(encoded.contains("\"explorerFilesView\":\"folder\""));
+        let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.explorer_files_view, FilesViewMode::Folder);
     }
 
     #[test]
@@ -2213,11 +2475,53 @@ mod tests {
             ("glass", ThemeKind::LiquidGlass),
             ("macos-liquid-glass", ThemeKind::LiquidGlass),
             ("liquidGlass", ThemeKind::LiquidGlass),
+            ("winxp", ThemeKind::WinXp),
+            ("winXp", ThemeKind::WinXp),
+            ("xp", ThemeKind::WinXp),
+            ("windows-xp", ThemeKind::WinXp),
+            ("windowsXp", ThemeKind::WinXp),
+            ("luna", ThemeKind::WinXp),
         ] {
             let cfg: AppConfig =
                 serde_json::from_str(&format!("{{\"theme\":\"{raw}\"}}")).expect(raw);
             assert_eq!(cfg.theme, expected, "{raw}");
         }
+        let mut cfg = AppConfig::default();
+        cfg.theme = ThemeKind::WinXp;
+        let json = serde_json::to_string(&cfg).expect("serialize winxp config");
+        let reparsed: AppConfig = serde_json::from_str(&json).expect("reparse winxp config");
+        assert_eq!(reparsed.theme, ThemeKind::WinXp);
+    }
+
+    #[test]
+    fn titlebar_style_defaults_to_custom_and_roundtrips() {
+        assert_eq!(TitlebarStyle::default(), TitlebarStyle::Custom);
+        let default_cfg = AppConfig::default();
+        assert_eq!(default_cfg.titlebar_style, TitlebarStyle::Custom);
+
+        let legacy: AppConfig = serde_json::from_str("{}").expect("legacy config");
+        assert_eq!(legacy.titlebar_style, TitlebarStyle::Custom);
+
+        for (raw, expected) in [
+            ("custom", TitlebarStyle::Custom),
+            ("themed", TitlebarStyle::Custom),
+            ("system", TitlebarStyle::System),
+            ("native", TitlebarStyle::System),
+            ("os", TitlebarStyle::System),
+        ] {
+            let cfg: AppConfig =
+                serde_json::from_str(&format!("{{\"titlebarStyle\":\"{raw}\"}}")).expect(raw);
+            assert_eq!(cfg.titlebar_style, expected, "{raw}");
+            let serialized = serde_json::to_string(&cfg).expect("serialize");
+            let reparsed: AppConfig = serde_json::from_str(&serialized).expect("reparse");
+            assert_eq!(reparsed.titlebar_style, expected, "roundtrip {raw}");
+        }
+
+        assert_eq!(TitlebarStyle::from_name("custom"), Some(TitlebarStyle::Custom));
+        assert_eq!(TitlebarStyle::from_name("themed"), Some(TitlebarStyle::Custom));
+        assert_eq!(TitlebarStyle::from_name("system"), Some(TitlebarStyle::System));
+        assert_eq!(TitlebarStyle::from_name("native"), Some(TitlebarStyle::System));
+        assert_eq!(TitlebarStyle::from_name("unknown"), None);
     }
 
     #[test]
@@ -2231,6 +2535,54 @@ mod tests {
         let serialized = serde_json::to_string(&built_in).expect("serialize");
         let reparsed: AppConfig = serde_json::from_str(&serialized).expect("reparse");
         assert_eq!(reparsed.link_open_target, LinkOpenTarget::BuiltInBrowser);
+    }
+
+    #[test]
+    fn terminal_theme_defaults_roundtrips_and_falls_back_on_unknown() {
+        let default = AppConfig::default();
+        assert_eq!(default.terminal_theme, TerminalTheme::Dark);
+        assert_eq!(TerminalTheme::default(), TerminalTheme::Dark);
+        assert_eq!(TerminalTheme::Dark.label(), "White on Black");
+
+        // Missing field in older config files loads as White on Black (Dark).
+        let legacy: AppConfig = serde_json::from_str("{}").expect("legacy config");
+        assert_eq!(legacy.terminal_theme, TerminalTheme::Dark);
+
+        // Unknown future values gracefully fall back to Dark via #[serde(other)].
+        for unknown in ["\"futureTheme\"", "\"white-on-black\"", "\"monokaiPro\""] {
+            let parsed: TerminalTheme = serde_json::from_str(unknown).expect(unknown);
+            assert_eq!(parsed, TerminalTheme::Dark, "{unknown}");
+            let cfg: AppConfig =
+                serde_json::from_str(&format!("{{\"terminalTheme\":{unknown}}}")).expect(unknown);
+            assert_eq!(cfg.terminal_theme, TerminalTheme::Dark, "{unknown}");
+        }
+
+        // Every preset round-trips cleanly through AppConfig JSON.
+        for preset in TerminalTheme::ALL {
+            let config = AppConfig {
+                terminal_theme: preset,
+                ..AppConfig::default()
+            };
+            let encoded = serde_json::to_string(&config).expect("serialize");
+            let decoded: AppConfig = serde_json::from_str(&encoded).expect("deserialize");
+            assert_eq!(decoded.terminal_theme, preset, "{preset:?}");
+        }
+
+        // Friendly aliases deserialize to the expected presets.
+        for (raw, expected) in [
+            ("classic-console", TerminalTheme::ClassicConsole),
+            ("cmd", TerminalTheme::ClassicConsole),
+            ("match-app", TerminalTheme::MatchApp),
+            ("tokyo-night", TerminalTheme::TokyoNight),
+            ("gruvbox-dark", TerminalTheme::GruvboxDark),
+            ("solarized-dark", TerminalTheme::SolarizedDark),
+            ("nord", TerminalTheme::Nord),
+            ("black-on-white", TerminalTheme::Light),
+        ] {
+            let cfg: AppConfig =
+                serde_json::from_str(&format!("{{\"terminalTheme\":\"{raw}\"}}")).expect(raw);
+            assert_eq!(cfg.terminal_theme, expected, "{raw}");
+        }
     }
 
     #[test]
@@ -2286,5 +2638,42 @@ mod tests {
             resolve_config_path_with(false, None, None, None, None),
             None
         );
+    }
+
+    #[test]
+    fn two_windows_saving_config_merge_non_overlapping_changes_in_both_orders() {
+        let dir = std::env::temp_dir().join(format!(
+            "tpui-config-merge-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        let base_cfg = AppConfig::default();
+        let base_json = serde_json::to_string_pretty(&base_cfg).unwrap();
+        let base_map = save_config_merged(&path, &base_json, None).unwrap();
+
+        // Window 1 changes theme; Window 2 changes show_fps_hud from the same base.
+        let mut w1 = base_cfg.clone();
+        w1.theme = ThemeKind::Light;
+        let mut w2 = base_cfg.clone();
+        w2.show_fps_hud = !base_cfg.show_fps_hud;
+
+        save_config_merged(&path, &serde_json::to_string_pretty(&w1).unwrap(), Some(&base_map))
+            .unwrap();
+        save_config_merged(&path, &serde_json::to_string_pretty(&w2).unwrap(), Some(&base_map))
+            .unwrap();
+
+        let final_cfg: AppConfig =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(final_cfg.theme, ThemeKind::Light, "window 1 theme change must survive");
+        assert_eq!(
+            final_cfg.show_fps_hud,
+            !base_cfg.show_fps_hud,
+            "window 2 show_fps_hud change must survive"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -100,6 +100,11 @@ pub enum PluginEffect {
         #[serde(default)]
         url: String,
     },
+    /// Opens a web page in the built-in browser, whatever the link setting says.
+    OpenBrowser {
+        #[serde(default)]
+        url: String,
+    },
     OpenScreen {
         #[serde(default, rename = "screenId")]
         screen_id: String,
@@ -3707,34 +3712,37 @@ fn cleanup_old_so_files(cache_dir: &Path, plugin_id: &str, keep: &Path) {
 
 impl AotPluginHost {
     pub fn status_views(&self) -> Vec<AotPluginStatusView> {
-        self.entries
-            .iter()
-            .map(|(plugin_id, entry)| {
-                let out = entry.output.as_deref();
-                AotPluginStatusView {
-                    plugin_id: plugin_id.clone(),
-                    status: entry.status.clone(),
-                    so_path: entry.so_path.clone(),
-                    screen_count: out.map_or(0, |o| o.screens.len()),
-                    composer_count: out.map_or(0, |o| o.composer_items.len()),
-                    command_count: out.map_or(0, |o| o.commands.len()),
-                    theme_count: out.map_or(0, |o| o.themes.len()),
-                    first_screen_id: out.and_then(|o| {
-                        o.screens
-                            .iter()
-                            .find(|s| !s.is_settings)
-                            .or_else(|| o.screens.first())
-                            .map(|s| s.id.clone())
-                    }),
-                    settings_screen_id: out.and_then(|o| {
-                        o.screens
-                            .iter()
-                            .find(|s| s.is_settings)
-                            .map(|s| s.id.clone())
-                    }),
-                }
-            })
-            .collect()
+        self.entries.iter().map(|(id, entry)| Self::describe(id, entry)).collect()
+    }
+
+    pub fn status_view(&self, plugin_id: &str) -> Option<AotPluginStatusView> {
+        self.entries.get(plugin_id).map(|entry| Self::describe(plugin_id, entry))
+    }
+
+    fn describe(plugin_id: &str, entry: &AotPluginEntry) -> AotPluginStatusView {
+        let out = entry.output.as_deref();
+        AotPluginStatusView {
+            plugin_id: plugin_id.to_owned(),
+            status: entry.status.clone(),
+            so_path: entry.so_path.clone(),
+            screen_count: out.map_or(0, |o| o.screens.len()),
+            composer_count: out.map_or(0, |o| o.composer_items.len()),
+            command_count: out.map_or(0, |o| o.commands.len()),
+            theme_count: out.map_or(0, |o| o.themes.len()),
+            first_screen_id: out.and_then(|o| {
+                o.screens
+                    .iter()
+                    .find(|s| !s.is_settings)
+                    .or_else(|| o.screens.first())
+                    .map(|s| s.id.clone())
+            }),
+            settings_screen_id: out.and_then(|o| {
+                o.screens
+                    .iter()
+                    .find(|s| s.is_settings)
+                    .map(|s| s.id.clone())
+            }),
+        }
     }
 
     pub fn loaded_outputs(&self) -> impl Iterator<Item = (&str, &AotPluginOutput)> {
@@ -3848,34 +3856,6 @@ impl AotPluginHost {
         plugin_dir: PathBuf,
         ctx: egui::Context,
     ) -> Result<(), String> {
-        let Some(entry_path) = find_client_entry(&plugin_dir) else {
-            let err = format!(
-                "{} has no index.client.tsx or index.client.ts",
-                plugin_dir.display()
-            );
-            let entry = self.entries.entry(plugin_id).or_default();
-            entry.status = AotLoadStatus::Failed(err.clone());
-            return Err(err);
-        };
-        let Some(script) = find_compiler_script() else {
-            let err = "scripts/build-porffor-plugin-so.mjs was not found".to_owned();
-            let entry = self.entries.entry(plugin_id).or_default();
-            entry.status = AotLoadStatus::Failed(err.clone());
-            return Err(err);
-        };
-        let Some(cache_dir) = AppConfig::aot_cache_dir_opt() else {
-            let err = "could not resolve an absolute plugin cache directory".to_owned();
-            let entry = self.entries.entry(plugin_id).or_default();
-            entry.status = AotLoadStatus::Failed(err.clone());
-            return Err(err);
-        };
-        if let Err(e) = std::fs::create_dir_all(&cache_dir) {
-            let err = format!("{} could not be created: {e}", cache_dir.display());
-            let entry = self.entries.entry(plugin_id).or_default();
-            entry.status = AotLoadStatus::Failed(err.clone());
-            return Err(err);
-        }
-
         // Drop old handle before building so we never overwrite or reuse a stale dlopen mapping.
         let entry = self.entries.entry(plugin_id.clone()).or_default();
         entry.drop_library();
@@ -3885,7 +3865,7 @@ impl AotPluginHost {
         self.build_seq = self.build_seq.wrapping_add(1);
         let stamp = jiff::Timestamp::now().as_millisecond();
         let out_name = format!("{}-{}-{}.so", sanitize_id(&plugin_id), stamp, self.build_seq);
-        let out_path = cache_dir.join(out_name);
+        let tmp_name = format!(".{out_name}.tmp");
         let tx = self.compile_tx.clone();
         let id = plugin_id.clone();
 
@@ -3893,31 +3873,57 @@ impl AotPluginHost {
             .name(format!("aot-build-{plugin_id}"))
             .spawn(move || {
                 crate::perf::lower_worker_thread_priority();
-                let output = Command::new("node")
-                    .arg(&script)
-                    .arg(&entry_path)
-                    .arg(&out_path)
-                    .output();
-                let result = match output {
-                    Ok(out) if out.status.success() && out_path.is_file() => Ok(out_path),
-                    Ok(out) => {
-                        let stderr = String::from_utf8_lossy(&out.stderr);
-                        let stdout = String::from_utf8_lossy(&out.stdout);
-                        let lines = || stderr.lines().chain(stdout.lines()).map(str::trim);
-                        let detail = lines()
-                            .find(|line| {
-                                line.contains("[ERROR]")
-                                    || line.contains("error:")
-                                    || line.contains("Error:")
-                            })
-                            .or_else(|| lines().find(|line| line.starts_with("Plugin build failed:")))
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| format!("compiler finished with {}", out.status));
-                        let _ = std::fs::remove_file(&out_path);
-                        Err(detail)
+                let result = (|| {
+                    let entry_path = find_client_entry(&plugin_dir)
+                        .ok_or_else(|| format!("{} has no client entry", plugin_dir.display()))?;
+                    let script = find_compiler_script()
+                        .ok_or("scripts/build-porffor-plugin-so.mjs was not found")?;
+                    let cache_dir = AppConfig::aot_cache_dir_opt()
+                        .ok_or("could not resolve an absolute plugin cache directory")?;
+                    std::fs::create_dir_all(&cache_dir)
+                        .map_err(|e| format!("{} could not be created: {e}", cache_dir.display()))?;
+                    let out_path = cache_dir.join(out_name);
+                    let tmp_path = cache_dir.join(tmp_name);
+                    let output = Command::new("node")
+                        .arg(&script)
+                        .arg(&entry_path)
+                        .arg(&tmp_path)
+                        .output();
+                    match output {
+                        Ok(out) if out.status.success() && tmp_path.is_file() => {
+                            if let Ok(file) = std::fs::File::open(&tmp_path) {
+                                let _ = file.sync_all();
+                            }
+                            match std::fs::rename(&tmp_path, &out_path) {
+                                Ok(()) => Ok(out_path),
+                                Err(err) => {
+                                    let _ = std::fs::remove_file(&tmp_path);
+                                    Err(format!("could not publish compiled plugin: {err}"))
+                                }
+                            }
+                        }
+                        Ok(out) => {
+                            let stderr = String::from_utf8_lossy(&out.stderr);
+                            let stdout = String::from_utf8_lossy(&out.stdout);
+                            let lines = || stderr.lines().chain(stdout.lines()).map(str::trim);
+                            let detail = lines()
+                                .find(|line| {
+                                    line.contains("[ERROR]")
+                                        || line.contains("error:")
+                                        || line.contains("Error:")
+                                })
+                                .or_else(|| lines().find(|line| line.starts_with("Plugin build failed:")))
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("compiler finished with {}", out.status));
+                            let _ = std::fs::remove_file(&tmp_path);
+                            Err(detail)
+                        }
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&tmp_path);
+                            Err(format!("node did not start: {e}"))
+                        }
                     }
-                    Err(e) => Err(format!("node did not start: {e}")),
-                };
+                })();
                 let _ = tx.send(CompileResult {
                     plugin_id: id,
                     result,

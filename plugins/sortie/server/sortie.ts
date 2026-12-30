@@ -32,9 +32,17 @@ class SortieError extends Error {
   }
 }
 
-const stopping = new AbortController();
+export const stopping = new AbortController();
 const currentSessions = new Map<string, Session>();
 const listedIds = new Set<string>();
+const MAX_LISTED_IDS = 500;
+const activeSessionActions = new Set<string>();
+const terminalRequestCache = new Map<
+  string,
+  { expiresAt: number; promise: Promise<{ title: string; error: Failure | null }> }
+>();
+const REQUEST_CACHE_TTL_MS = 5 * 60_000;
+const MAX_REQUEST_CACHE = 200;
 let activeLogs = 0;
 let lastJob = 0;
 let refresh: {
@@ -93,6 +101,16 @@ function errorText(stderr: string) {
   return stderr;
 }
 
+/** What Sortie wrote to stderr, safe to show. */
+export function errorSummary(stderr: string) {
+  return hideHome(plainText(errorText(stderr)).trim()).slice(-maxDetailsLength);
+}
+
+/** Whether the last list had this session, with a running machine. */
+export function runningSession(id: string) {
+  return currentSessions.get(id)?.machine === "running";
+}
+
 function describe(error: unknown): Failure {
   if (error instanceof SortieError)
     return { summary: error.message, details: error.details };
@@ -134,9 +152,7 @@ async function run(args: string[], timeout: number, failed: string) {
         : failure.signal
         ? `Ended by ${failure.signal}`
         : "";
-    const message = hideHome(
-      plainText(errorText(failure.stderr ?? "")).trim()
-    ).slice(-maxDetailsLength);
+    const message = errorSummary(failure.stderr ?? "");
     throw new SortieError(failed, [status, message].filter(Boolean).join("\n"));
   }
 }
@@ -180,7 +196,7 @@ async function readSnapshot(): Promise<Snapshot> {
     const id = item?.id;
     if (typeof id !== "string" || !sessionId.test(id) || seen.has(id)) continue;
     seen.add(id);
-    listedIds.add(id);
+    rememberListedId(id);
     sessions.push({
       id,
       name: field(item.name),
@@ -359,6 +375,18 @@ const sessionCommands = {
   release: { title: "Release machine", args: ["rm"] },
 } as const;
 
+function rememberListedId(id: string) {
+  if (listedIds.has(id)) {
+    listedIds.delete(id);
+  }
+  listedIds.add(id);
+  while (listedIds.size > MAX_LISTED_IDS) {
+    const oldest = listedIds.values().next().value;
+    if (oldest === undefined) break;
+    listedIds.delete(oldest);
+  }
+}
+
 export async function openSortieTerminal(
   input: RpcInput<typeof startTerminal>,
   create: (options: {
@@ -367,49 +395,95 @@ export async function openSortieTerminal(
     args: string[];
   }) => Promise<unknown>
 ) {
-  try {
-    let args: string[];
-    let title: string;
-    if (input.action === "launch") {
-      if (!launchBackends.some((backend) => backend === input.backend))
-        throw new SortieError("Choose an available backend.");
-      if (!/^[a-z][a-z0-9-]{0,40}$/.test(input.profile))
-        throw new SortieError("Choose a built-in Sortie launch profile.");
-      args = ["run", "--detach", `--backend=${input.backend}`, input.profile];
-      title = `Sortie launch · ${input.profile}`;
-    } else {
-      const session = currentSessions.get(input.sessionId);
-      if (!sessionId.test(input.sessionId) || !session)
-        throw new SortieError(
-          "This session is no longer listed. Refresh sessions and try again."
-        );
-      if (
-        input.action === "release" &&
-        input.confirmation !== (session.name || session.id)
-      )
-        throw new SortieError(
-          "Enter the session name or ID exactly to confirm release."
-        );
-      if (
-        input.action === "resume" &&
-        !["grok", "runpod"].includes(session.backend)
-      )
-        throw new SortieError(
-          "This backend does not support resuming machines."
-        );
-      const command = sessionCommands[input.action];
-      args = [...command.args, session.id];
-      title = `Sortie · ${command.title} · ${session.name || session.id}`;
+  const key = input.requestId?.trim();
+  if (key) {
+    const now = Date.now();
+    const cached = terminalRequestCache.get(key);
+    if (cached && cached.expiresAt > now) {
+      return cached.promise;
     }
-    try {
-      await create({ name: title, command: "sortie", args });
-    } catch {
-      throw new SortieError(
-        "Paseo could not start the terminal. Check the workspace and the daemon’s Sortie installation."
-      );
+    if (terminalRequestCache.size >= MAX_REQUEST_CACHE) {
+      for (const [entryKey, entry] of terminalRequestCache) {
+        if (entry.expiresAt <= now || terminalRequestCache.size >= MAX_REQUEST_CACHE) {
+          terminalRequestCache.delete(entryKey);
+        }
+      }
     }
-    return { title, error: null };
-  } catch (error) {
-    return { title: "", error: describe(error) };
   }
+
+  const run = async (): Promise<{ title: string; error: Failure | null }> => {
+    let lockKey: string | null = null;
+    try {
+      let args: string[];
+      let title: string;
+      if (input.action === "launch") {
+        if (!launchBackends.some((backend) => backend === input.backend))
+          throw new SortieError("Choose an available backend.");
+        if (!/^[a-z][a-z0-9-]{0,40}$/.test(input.profile))
+          throw new SortieError("Choose a built-in Sortie launch profile.");
+        args = ["run", "--detach", `--backend=${input.backend}`, input.profile];
+        title = `Sortie launch · ${input.profile}`;
+      } else {
+        const session = currentSessions.get(input.sessionId);
+        if (!sessionId.test(input.sessionId) || !session)
+          throw new SortieError(
+            "This session is no longer listed. Refresh sessions and try again."
+          );
+        if (
+          input.action === "release" &&
+          input.confirmation !== (session.name || session.id)
+        )
+          throw new SortieError(
+            "Enter the session name or ID exactly to confirm release."
+          );
+        if (
+          input.action === "resume" &&
+          !["grok", "runpod"].includes(session.backend)
+        )
+          throw new SortieError(
+            "This backend does not support resuming machines."
+          );
+        if (input.action === "stop" || input.action === "resume" || input.action === "release") {
+          lockKey = `${input.action}:${session.id}`;
+          if (activeSessionActions.has(lockKey)) {
+            throw new SortieError(
+              `A ${input.action} request for this session is already in progress.`
+            );
+          }
+          activeSessionActions.add(lockKey);
+        }
+        const command = sessionCommands[input.action];
+        args = [...command.args, session.id];
+        title = `Sortie · ${command.title} · ${session.name || session.id}`;
+      }
+      try {
+        await create({ name: title, command: "sortie", args });
+      } catch (error) {
+        if (error instanceof SortieError) throw error;
+        if (error instanceof Error && error.message === "Launch requires a Git workspace.") {
+          throw new SortieError(error.message);
+        }
+        throw new SortieError(
+          "Paseo could not start the terminal. Check the workspace and the daemon’s Sortie installation."
+        );
+      }
+      return { title, error: null };
+    } catch (error) {
+      return { title: "", error: describe(error) };
+    } finally {
+      if (lockKey) activeSessionActions.delete(lockKey);
+    }
+  };
+
+  const promise = run();
+  if (key) {
+    terminalRequestCache.set(key, {
+      expiresAt: Date.now() + REQUEST_CACHE_TTL_MS,
+      promise,
+    });
+    void promise.then((res) => {
+      if (res.error) terminalRequestCache.delete(key);
+    });
+  }
+  return promise;
 }

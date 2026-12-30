@@ -14,7 +14,17 @@ Open **Sortie** in the sidebar. TurboPaseo’s native client uses its existing P
 
 ## Session data
 
-Refresh updates the list and its UTC timestamp. If a refresh fails, the previous snapshot stays visible and is marked stale.
+Running sessions come first. The line under the title shows the age of the list. If a refresh fails, the previous list stays visible and is marked stale.
+
+## Live stats
+
+**Show live stats** graphs the CPU, memory, disk and network use of the running machines on the current page of the list over the last two minutes, and adds CPU and RAM to their rows. A session's details show the same graphs for its machine. The plugin runs one `sortie stats` stream per machine, which connects over SSH and wakes a sleeping machine. The streams end 15 seconds after the last panel stops showing them. The choice is kept until **Stop**, or in the native clients until the app closes.
+
+## Sortie Manager
+
+The globe button starts `sortie manager` on the daemon host and opens it, signed in, in the built-in browser of TurboPaseo or the Paseo desktop app, and otherwise in the system browser. On the Paseo desktop app the built-in browser needs the workspace view. It listens on the loopback address only, so the button works only on the computer that runs the daemon. It has its own free port, and stops when the plugin stops. Sortie Manager needs the Bun version that its release pins; the plugin looks in `~/.bun/bin` before the daemon's PATH.
+
+## Saved logs
 
 Saved log previews are loaded on demand and show up to 200 lines and 16,000 characters. The **Load saved log** button reads the local saved log for the selected session. It never attaches to the machine. Plugin RPCs require daemon-owner access because they read data from the daemon host.
 

@@ -27,6 +27,7 @@ impl HostLayout {
             && self.closed_tabs.is_empty()
             && self.tab_groups.groups.is_empty()
             && self.tab_groups.pinned_tabs().is_empty()
+            && self.split_layout.is_none()
             && self.selected.is_none()
             && self.selected_workspace.is_none()
     }

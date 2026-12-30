@@ -1238,6 +1238,340 @@ pub fn format_file_size(bytes: u64) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Virtualized Explorer Files Tree Cache
+// ---------------------------------------------------------------------------
+
+const MAX_FILE_TREE_DEPTH: u16 = 64;
+
+/// Flattened visible row for the Explorer Files tree view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileTreeRow {
+    Dir {
+        /// Normalized relative path from workspace root (e.g. `"src/ui"`).
+        path: String,
+        /// Basename shown on the row (e.g. `"ui"`).
+        name: String,
+        /// Parent normalized path (`""` for top-level entries).
+        parent: String,
+        depth: u16,
+        expanded: bool,
+        loading: bool,
+    },
+    File {
+        /// Normalized relative path from workspace root (e.g. `"src/ui/explorer.rs"`).
+        path: String,
+        /// Basename shown on the row (e.g. `"explorer.rs"`).
+        name: String,
+        /// Parent normalized path (`""` for top-level entries).
+        parent: String,
+        depth: u16,
+        size: Option<u64>,
+    },
+    Loading {
+        dir_path: String,
+        depth: u16,
+    },
+    Error {
+        dir_path: String,
+        message: String,
+        depth: u16,
+    },
+}
+
+impl FileTreeRow {
+    pub const fn depth(&self) -> u16 {
+        match self {
+            Self::Dir { depth, .. }
+            | Self::File { depth, .. }
+            | Self::Loading { depth, .. }
+            | Self::Error { depth, .. } => *depth,
+        }
+    }
+
+    /// Selectable path for keyboard navigation (`Dir` and `File` rows).
+    pub fn selectable_path(&self) -> Option<&str> {
+        match self {
+            Self::Dir { path, .. } | Self::File { path, .. } => Some(path.as_str()),
+            Self::Loading { .. } | Self::Error { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileTreeCacheKey {
+    cwd_hash: u64,
+    cwd_len: usize,
+    store_version: u64,
+    fallback_ptr: usize,
+    fallback_len: usize,
+    fallback_hash: u64,
+    query_hash: u64,
+    query_len: usize,
+}
+
+/// Cached flattened row list for the Explorer Files tree, rebuilt only when revision or query changes.
+#[derive(Clone, Debug, Default)]
+pub struct FileTreeCache {
+    key: Option<FileTreeCacheKey>,
+    rows: Vec<FileTreeRow>,
+    has_any_dirs: bool,
+    rebuild_count: u64,
+}
+
+impl FileTreeCache {
+    pub fn ensure_fresh(
+        &mut self,
+        cwd: &str,
+        store: &crate::state::FileTreeStore,
+        fallback_root: &[FileEntry],
+        query: &str,
+    ) {
+        let has_store_root = store.dirs.contains_key("");
+        let (fallback_ptr, fallback_len, fallback_hash) = if has_store_root || fallback_root.is_empty() {
+            (0, 0, 0)
+        } else {
+            let mut h = FNV_OFFSET;
+            for entry in fallback_root {
+                h = fnv_bytes(h, entry.name.as_bytes());
+                h = fnv_bytes(h, b"\0");
+                h = fnv_bytes(h, entry.path.as_bytes());
+                h = fnv_bytes(h, b"\0");
+                h = fnv_bytes(h, entry.kind.as_bytes());
+                if let Some(size) = entry.size {
+                    h = fnv_u64(h, size);
+                }
+            }
+            (fallback_root.as_ptr() as usize, fallback_root.len(), h)
+        };
+        let trimmed = query.trim();
+        let key = FileTreeCacheKey {
+            cwd_hash: fnv_bytes(FNV_OFFSET, cwd.as_bytes()),
+            cwd_len: cwd.len(),
+            store_version: store.version,
+            fallback_ptr,
+            fallback_len,
+            fallback_hash,
+            query_hash: fnv_bytes(FNV_OFFSET, trimmed.as_bytes()),
+            query_len: trimmed.len(),
+        };
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        self.rebuild_count = self.rebuild_count.wrapping_add(1);
+        self.rows.clear();
+        self.has_any_dirs = false;
+
+        let owned_fallback;
+        let root_entries: &[FileEntry] = if let Some(root) = store.dirs.get("") {
+            &root.entries
+        } else if !fallback_root.is_empty() {
+            let mut sorted: Vec<FileEntry> = fallback_root
+                .iter()
+                .cloned()
+                .map(|mut e| {
+                    e.path = crate::state::normalize_explorer_entry_path("", &e.path, &e.name);
+                    e
+                })
+                .collect();
+            sorted.sort_by(|a, b| {
+                let da = a.kind == "directory";
+                let db = b.kind == "directory";
+                db.cmp(&da).then_with(|| cmp_ascii_ignore_case(&a.name, &b.name))
+            });
+            owned_fallback = sorted;
+            &owned_fallback
+        } else {
+            return;
+        };
+
+        if trimmed.is_empty() {
+            Self::collect_unfiltered(
+                root_entries,
+                "",
+                0,
+                store,
+                &mut self.has_any_dirs,
+                &mut self.rows,
+            );
+        } else {
+            let needle: Vec<u8> = trimmed.bytes().map(|b| b.to_ascii_lowercase()).collect();
+            Self::collect_filtered(
+                root_entries,
+                "",
+                0,
+                store,
+                &needle,
+                &mut self.has_any_dirs,
+                &mut self.rows,
+            );
+        }
+    }
+
+    fn collect_unfiltered(
+        entries: &[FileEntry],
+        parent: &str,
+        depth: u16,
+        store: &crate::state::FileTreeStore,
+        has_any_dirs: &mut bool,
+        rows: &mut Vec<FileTreeRow>,
+    ) {
+        for entry in entries {
+            if entry.kind == "directory" {
+                *has_any_dirs = true;
+                let expanded = store.expanded.contains(&entry.path);
+                let loading = store.loading.contains(&entry.path);
+                rows.push(FileTreeRow::Dir {
+                    path: entry.path.clone(),
+                    name: entry.name.clone(),
+                    parent: parent.to_owned(),
+                    depth,
+                    expanded,
+                    loading,
+                });
+                if expanded && depth + 1 < MAX_FILE_TREE_DEPTH {
+                    if let Some(child_dir) = store.dirs.get(&entry.path) {
+                        if let Some(err) = &child_dir.error
+                            && child_dir.entries.is_empty()
+                        {
+                            rows.push(FileTreeRow::Error {
+                                dir_path: entry.path.clone(),
+                                message: err.clone(),
+                                depth: depth + 1,
+                            });
+                        } else {
+                            Self::collect_unfiltered(
+                                &child_dir.entries,
+                                &entry.path,
+                                depth + 1,
+                                store,
+                                has_any_dirs,
+                                rows,
+                            );
+                        }
+                    } else if loading {
+                        rows.push(FileTreeRow::Loading {
+                            dir_path: entry.path.clone(),
+                            depth: depth + 1,
+                        });
+                    }
+                }
+            } else {
+                rows.push(FileTreeRow::File {
+                    path: entry.path.clone(),
+                    name: entry.name.clone(),
+                    parent: parent.to_owned(),
+                    depth,
+                    size: entry.size,
+                });
+            }
+        }
+    }
+
+    fn collect_filtered(
+        entries: &[FileEntry],
+        parent: &str,
+        depth: u16,
+        store: &crate::state::FileTreeStore,
+        needle: &[u8],
+        has_any_dirs: &mut bool,
+        rows: &mut Vec<FileTreeRow>,
+    ) -> bool {
+        let mut any_match = false;
+        for entry in entries {
+            if entry.kind == "directory" {
+                *has_any_dirs = true;
+                let self_matches = fuzzy_score(&entry.path, needle).is_some();
+                let loading = store.loading.contains(&entry.path);
+                let dir_idx = rows.len();
+                rows.push(FileTreeRow::Dir {
+                    path: entry.path.clone(),
+                    name: entry.name.clone(),
+                    parent: parent.to_owned(),
+                    depth,
+                    expanded: false,
+                    loading,
+                });
+                let child_matched = if depth + 1 < MAX_FILE_TREE_DEPTH
+                    && let Some(child_dir) = store.dirs.get(&entry.path)
+                {
+                    Self::collect_filtered(
+                        &child_dir.entries,
+                        &entry.path,
+                        depth + 1,
+                        store,
+                        needle,
+                        has_any_dirs,
+                        rows,
+                    )
+                } else {
+                    false
+                };
+                if child_matched {
+                    if let Some(FileTreeRow::Dir { expanded, .. }) = rows.get_mut(dir_idx) {
+                        *expanded = true;
+                    }
+                    any_match = true;
+                } else if self_matches {
+                    let user_expanded = store.expanded.contains(&entry.path);
+                    if user_expanded {
+                        if let Some(FileTreeRow::Dir { expanded, .. }) = rows.get_mut(dir_idx) {
+                            *expanded = true;
+                        }
+                        if depth + 1 < MAX_FILE_TREE_DEPTH {
+                            if let Some(child_dir) = store.dirs.get(&entry.path) {
+                                if let Some(err) = &child_dir.error
+                                    && child_dir.entries.is_empty()
+                                {
+                                    rows.push(FileTreeRow::Error {
+                                        dir_path: entry.path.clone(),
+                                        message: err.clone(),
+                                        depth: depth + 1,
+                                    });
+                                }
+                            } else if loading {
+                                rows.push(FileTreeRow::Loading {
+                                    dir_path: entry.path.clone(),
+                                    depth: depth + 1,
+                                });
+                            }
+                        }
+                    }
+                    any_match = true;
+                } else {
+                    rows.truncate(dir_idx);
+                }
+            } else if fuzzy_score(&entry.path, needle).is_some() {
+                rows.push(FileTreeRow::File {
+                    path: entry.path.clone(),
+                    name: entry.name.clone(),
+                    parent: parent.to_owned(),
+                    depth,
+                    size: entry.size,
+                });
+                any_match = true;
+            }
+        }
+        any_match
+    }
+
+    #[inline]
+    pub fn rows(&self) -> &[FileTreeRow] {
+        &self.rows
+    }
+
+    #[inline]
+    pub const fn has_any_dirs(&self) -> bool {
+        self.has_any_dirs
+    }
+
+    #[inline]
+    pub const fn rebuild_count(&self) -> u64 {
+        self.rebuild_count
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Compressed Changes Directory Tree Cache
 // ---------------------------------------------------------------------------
 
@@ -1848,6 +2182,14 @@ pub enum ProcessConfirmTarget {
     Group { key: String },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TasksFilter {
+    #[default]
+    All,
+    Open,
+    Done,
+}
+
 #[derive(Default)]
 pub struct ExplorerViewState {
     pub changes_layout: ChangesLayout,
@@ -1877,6 +2219,13 @@ pub struct ExplorerViewState {
     pub tree_cache: DiffTreeCache,
     pub file_filter: String,
     pub file_filter_cache: FileFilterCache,
+    pub file_tree_cache: FileTreeCache,
+    /// Currently selected file or directory path in the Files tree view.
+    pub selected_file_path: Option<String>,
+    /// Scrolls the selected row into view on the next frame (set by keyboard navigation).
+    pub reveal_selected_file: bool,
+    /// Workspace directory last rendered in the Files tree (clears stale selection on switch).
+    pub last_file_tree_cwd: String,
     pub preview_cache: FilePreviewCache,
     pub process_filter: String,
     pub process_group_mode: ProcessGroupMode,
@@ -1888,6 +2237,10 @@ pub struct ExplorerViewState {
     pub process_toggled_version: u64,
     pub process_inspected: Option<String>,
     pub process_confirming: Option<ProcessConfirmTarget>,
+    /// Active status filter for the Explorer Tasks tab.
+    pub tasks_filter: TasksFilter,
+    /// Expanded task row key in the Explorer Tasks tab.
+    pub tasks_inspected: Option<String>,
 }
 
 impl ExplorerViewState {

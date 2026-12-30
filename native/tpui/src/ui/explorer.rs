@@ -1,7 +1,10 @@
 mod board;
+mod files;
+mod memory;
 mod processes;
 mod sortie;
 mod subagents;
+pub(crate) mod tasks;
 
 use crate::flow;
 use crate::client::UiCommand;
@@ -11,7 +14,7 @@ use crate::clipboard::write_clipboard_text;
 use crate::diff_cache::{
     ChangesLayout, DiffCache, DiffLineKind, DiffMinimapMark, DiffStatusFilter, DiffTreeRow,
     DiffViewMode, FileStatusBadge, FlatDiffRow, PreviewLine, SplitCell, WordHighlight,
-    diffstat_blocks, display_columns, format_diff_count, format_file_size, language_of,
+    diffstat_blocks, display_columns, format_diff_count, language_of,
     with_explorer_state,
 };
 use crate::diff_highlight::{
@@ -50,7 +53,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) const MARGIN: f32 = 8.0;
-const FILE_ROW_HEIGHT: f32 = 28.0;
+pub(super) const FILE_ROW_HEIGHT: f32 = 28.0;
 const DIFF_HEADER_HEIGHT: f32 = 32.0;
 const CAN_SCROLL: &str = "explorer can scroll";
 /// Time per frame for colouring a file preview that has just opened.
@@ -100,7 +103,10 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let rect = ui.max_rect();
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     match show_tabs(ui, state, p) {
-        TabAction::Switch => state.sync_explorer_for_selected(),
+        TabAction::Switch => {
+            state.sync_explorer_for_selected();
+            state.changes.pane(Pane::Composer);
+        }
         TabAction::Refresh if state.explorer.active_tab == ExplorerTab::Disk => {
             state.worktrees.refresh();
             state.scratch.refresh();
@@ -110,7 +116,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         TabAction::Refresh => state.refresh_explorer_for_selected(),
         TabAction::SplitCua(axis) => {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
-            state.open_content_in_split(content, axis);
+            state.split_content_tab(content, axis);
         }
         TabAction::OpenCuaInSplit => {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
@@ -141,18 +147,27 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ui
     };
     let typing = ui.memory(|m| m.focused().is_some());
+    let files_tree_active = state.explorer.active_tab == ExplorerTab::Files
+        && state.config.explorer_files_view == crate::config::FilesViewMode::Tree
+        && state.explorer.preview_path.is_none();
     if !typing && ui.rect_contains_pointer(rect) {
-        let can_scroll = ui.data(|d| d.get_temp(Id::unique(CAN_SCROLL))).unwrap_or(true);
-        scroll_with_key(ui, ui.available_height(), can_scroll);
+        let is_tree_line_arrow =
+            files_tree_active && matches!(ScrollKey::pending(ui.ctx()), Some(ScrollKey::Line(_)));
+        if !is_tree_line_arrow {
+            let can_scroll = ui.data(|d| d.get_temp(Id::unique(CAN_SCROLL))).unwrap_or(true);
+            scroll_with_key(ui, ui.available_height(), can_scroll);
+        }
     }
     match state.explorer.active_tab {
-        ExplorerTab::Files => show_files_tab(ui, state),
+        ExplorerTab::Files => files::show_files_tab(ui, state),
         ExplorerTab::Changes => show_changes_tab(ui, state),
+        ExplorerTab::Tasks => tasks::show(ui, state, p),
         ExplorerTab::Disk => show_disk_tab(ui, state),
         ExplorerTab::Processes => processes::show(ui, state),
         ExplorerTab::Subagents => subagents::show(ui, state, p),
         ExplorerTab::Board => board::show(ui, state, p),
         ExplorerTab::Sortie => sortie::show(ui, state, p),
+        ExplorerTab::Memory => memory::show(ui, state, p),
         ExplorerTab::Cua => {
             if state.active_view == ActiveView::Conversation
                 && let Some(pane_id) = state
@@ -164,8 +179,8 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     ui,
                     p,
                     Icon::Monitor,
-                    "CUA is open in a split pane",
-                    "Use the split pane to view and control CUA, or bring it back here.",
+                    "Computer Use is open in a split pane",
+                    "Focus that pane, or bring it back here.",
                     Some(TextButton::new(ButtonKind::Primary, "Focus split pane")),
                 );
                 let move_here = ui
@@ -219,40 +234,60 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
     // The rule continues the top edge of the page beside it.
     sub_bar(ui, p, BAR_HEIGHT, |ui| {
         let changes = state.explorer.diff_files.len();
+        let (open_tasks, done_tasks, total_tasks) = tasks::explorer_task_totals(state);
         let processes = state.workspace_spawned_processes().len();
         let subagent_count = state.selected_subagent_count();
         let show_subagents = subagent_count > 0 || state.explorer.active_tab == ExplorerTab::Subagents;
         let board = state.features().workspace_board || state.explorer.active_tab == ExplorerTab::Board;
+        let board_unread = if state.explorer.active_tab == ExplorerTab::Board {
+            0
+        } else {
+            state.board.unread_count()
+        };
         let sortie = state.sortie_available() || state.explorer.active_tab == ExplorerTab::Sortie;
         let cua = state.cua_available() || state.explorer.active_tab == ExplorerTab::Cua;
+        let memory = state.is_manager_chat_selected() || state.explorer.active_tab == ExplorerTab::Memory;
         let extra = usize::from(show_subagents)
             + usize::from(board)
             + usize::from(sortie)
-            + usize::from(cua);
+            + usize::from(cua)
+            + usize::from(memory);
         let width = ui.available_width();
+        // Room for the one tab with a long name.
+        let long = if cua { ui_row(50.0) } else { 0.0 };
         let compact = width < match extra {
-            0 => 380.0,
-            1 if board => ui_row(445.0),
-            1 => ui_row(500.0),
-            _ => ui_row(540.0),
-        };
+            0 => ui_row(440.0),
+            1 if board => ui_row(505.0),
+            1 => ui_row(560.0),
+            _ => ui_row(600.0),
+        } + long;
         // Where not all names fit, no tab has one.
-        let icons = width < [0.0, 300.0, 390.0, 440.0, 490.0].map(ui_row)[extra.min(4)];
+        let icons = width < [260.0, 310.0, 400.0, 450.0, 500.0].map(ui_row)[extra.min(4)] + long;
         if compact {
             ui.spacing_mut().item_spacing.x = 2.0;
         }
+        let tasks_tip = if total_tasks > 0 && open_tasks > 0 {
+            format!("Tasks ({open_tasks} open, {done_tasks}/{total_tasks} done)")
+        } else if total_tasks > 0 {
+            format!("Tasks ({done_tasks}/{total_tasks} done)")
+        } else {
+            "Tasks".to_owned()
+        };
         let pill = Pill::new(ui, Id::unique("explorer_pill"));
         for (tab, label, count, icon) in [
+            (ExplorerTab::Memory, "Memory", state.manager.memory_count, Icon::Brain),
             (ExplorerTab::Files, "Files", 0, Icon::FolderOpen),
             (ExplorerTab::Changes, "Changes", changes, Icon::FileDiff),
+            (ExplorerTab::Tasks, "Tasks", open_tasks, Icon::ListChecks),
             (ExplorerTab::Disk, "Disk", 0, Icon::HardDrive),
             (ExplorerTab::Processes, "Processes", processes, Icon::Cpu),
             (ExplorerTab::Subagents, "Subagents", subagent_count, Icon::Bot),
             (ExplorerTab::Board, "Board", 0, Icon::MessageSquare),
             (ExplorerTab::Sortie, "Sortie", 0, Icon::Server),
-            (ExplorerTab::Cua, "CUA", 0, Icon::Monitor),
+            (ExplorerTab::Cua, "Computer Use", 0, Icon::Monitor),
         ] {
-            if tab == ExplorerTab::Subagents && !show_subagents
+            if tab == ExplorerTab::Memory && !memory
+                || tab == ExplorerTab::Subagents && !show_subagents
                 || tab == ExplorerTab::Board && !board
                 || tab == ExplorerTab::Sortie && !sortie
                 || tab == ExplorerTab::Cua && !cua
@@ -260,24 +295,51 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                 continue;
             }
             let active = state.explorer.active_tab == tab;
-            let tip = match tab {
+            let unread = if tab == ExplorerTab::Board { board_unread } else { 0 };
+            let tip_owned: String;
+            let tip: &str = match tab {
+                ExplorerTab::Memory => "Manager memory facts",
+                ExplorerTab::Tasks => &tasks_tip,
                 ExplorerTab::Subagents => "Subagents & swarm workers",
+                ExplorerTab::Board if unread > 0 => {
+                    let noun = if unread == 1 { "message" } else { "messages" };
+                    tip_owned = format!("Messaging board ({unread} new {noun})");
+                    tip_owned.as_str()
+                }
                 ExplorerTab::Board => "Messaging board",
-                ExplorerTab::Cua => "CUA computer use",
+                ExplorerTab::Cua => "Screen, mouse and keyboard for agents",
                 _ => label,
             };
+            let draggable = tab == ExplorerTab::Cua && state.cua_available();
             let response = if icons {
-                IconButton::new(icon, tip).active(active).show(ui, p)
+                let button = IconButton::new(icon, tip).active(active);
+                let button = if draggable {
+                    button.show_draggable(ui, p)
+                } else {
+                    button.show(ui, p)
+                };
+                if unread > 0 {
+                    paint_unread_corner_badge(ui, p, button.rect, unread);
+                }
+                button
             } else {
                 let count = if extra > 0 && compact { 0 } else { count };
-                let button = tab_button(ui, p, &pill, label, count, active, compact);
-                if matches!(tab, ExplorerTab::Subagents | ExplorerTab::Board | ExplorerTab::Cua) {
+                let sense = if draggable {
+                    Sense::click_and_drag()
+                } else {
+                    Sense::click()
+                };
+                let button = tab_button(ui, p, &pill, label, count, unread, active, compact, sense);
+                if matches!(
+                    tab,
+                    ExplorerTab::Tasks | ExplorerTab::Subagents | ExplorerTab::Board | ExplorerTab::Cua
+                ) {
                     tooltip(button, p, tip, None)
                 } else {
                     button
                 }
             };
-            if tab == ExplorerTab::Cua && state.cua_available() {
+            if draggable {
                 if response.is_pointer_button_down_on()
                     && ui.input(|i| i.pointer.primary_pressed())
                     && let Some(pos) =
@@ -291,24 +353,49 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                         pos,
                         pos - response.rect.min,
                     );
-                }
-                let cua_pane = state
-                    .split_layout
-                    .as_ref()
-                    .and_then(|layout| layout.pane_for_cua());
-                let other_panes: Vec<(u64, String)> = state
-                    .split_layout
-                    .as_ref()
-                    .map(|layout| {
-                        layout
-                            .pane_ids()
-                            .into_iter()
-                            .enumerate()
-                            .filter(|(_, pid)| Some(*pid) != cua_pane)
-                            .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
-                            .collect()
+                } else if response.drag_started_by(egui::PointerButton::Primary)
+                    && !tab_drag::is_tracking(ui.ctx())
+                    && let Some(origin) = ui.input(|i| {
+                        i.pointer
+                            .press_origin()
+                            .or_else(|| i.pointer.interact_pos())
                     })
-                    .unwrap_or_default();
+                {
+                    let content = PaneContent::cua(state.selected_workspace_id.clone());
+                    tab_drag::begin_content_press(
+                        ui.ctx(),
+                        state,
+                        content,
+                        origin,
+                        origin - response.rect.min,
+                    );
+                }
+                let split_visible = state.is_split_visible();
+                let cua_pane = if split_visible {
+                    state
+                        .split_layout
+                        .as_ref()
+                        .and_then(|layout| layout.pane_for_cua())
+                } else {
+                    None
+                };
+                let other_panes: Vec<(u64, String)> = if split_visible {
+                    state
+                        .split_layout
+                        .as_ref()
+                        .map(|layout| {
+                            layout
+                                .pane_ids()
+                                .into_iter()
+                                .enumerate()
+                                .filter(|(_, pid)| Some(*pid) != cua_pane)
+                                .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 context_menu(&response, |ui| {
                     let row = |ui: &mut Ui, icon: Icon, label: &str| {
                         menu_row(
@@ -350,6 +437,9 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             }
             if response.clicked() && !active && !tab_drag::is_active(ui.ctx()) {
                 state.explorer.active_tab = tab;
+                if tab == ExplorerTab::Board && state.board.follow {
+                    state.board.mark_read();
+                }
                 action = TabAction::Switch;
             }
         }
@@ -363,6 +453,16 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                 .clicked()
             {
                 action = TabAction::Refresh;
+            }
+            let cua_in_split = state.is_split_visible() && state.is_split_showing_cua();
+            if state.explorer.active_tab == ExplorerTab::Cua
+                && state.cua_available()
+                && !cua_in_split
+                && IconButton::new(Icon::Columns2, "Open Computer Use in split pane")
+                    .show(ui, p)
+                    .clicked()
+            {
+                action = TabAction::OpenCuaInSplit;
             }
         });
     });
@@ -393,32 +493,71 @@ pub(crate) fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnc
     hairline(ui, p);
 }
 
+fn format_unread_badge(count: usize) -> String {
+    if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    }
+}
+
+fn paint_unread_corner_badge(ui: &Ui, p: &Palette, icon_rect: Rect, unread: usize) {
+    let text = format_unread_badge(unread);
+    let fill = p.accent;
+    let ink = p.on_accent(fill);
+    let galley = ui.painter().layout_no_wrap(text, ui_font(Weight::SemiBold, 9.5), ink);
+    let h = 13.0_f32;
+    let w = (galley.size().x + 6.0).max(h);
+    let center = Pos2::new(icon_rect.right() - 3.0, icon_rect.top() + 5.0);
+    let badge_rect = Rect::from_center_size(center, Vec2::new(w, h));
+    ui.painter()
+        .rect_filled(badge_rect, CornerRadius::same((h * 0.5).ceil() as u8), fill);
+    ui.painter()
+        .galley(badge_rect.center() - galley.size() * 0.5, galley, ink);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn tab_button(
     ui: &mut Ui,
     p: &Palette,
     pill: &Pill,
     label: &str,
     count: usize,
+    unread: usize,
     active: bool,
     compact: bool,
+    sense: Sense,
 ) -> Response {
     let font = ui_font(Weight::Medium, 13.0);
     let label_galley =
         ui.painter()
             .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-    let count_galley = (count > 0).then(|| {
+    let unread_fill = p.accent;
+    let unread_ink = p.on_accent(unread_fill);
+    let unread_galley = (unread > 0).then(|| {
+        ui.painter().layout_no_wrap(
+            format_unread_badge(unread),
+            ui_font(Weight::SemiBold, 10.5),
+            unread_ink,
+        )
+    });
+    let count_galley = (unread == 0 && count > 0).then(|| {
         ui.painter().layout_no_wrap(
             count.to_string(),
             ui_font(Weight::Regular, 12.0),
             p.foreground_extra_muted,
         )
     });
-    let pad = if compact { 6.0 } else { 10.0 };
+    let pad = if compact { 4.5 } else { 10.0 };
     let gap = if compact { 4.0 } else { 6.0 };
     let label_w = label_galley.size().x;
+    let badge_h = 16.0_f32;
+    let unread_w = unread_galley
+        .as_ref()
+        .map_or(0.0, |g| (g.size().x + 8.0).max(badge_h) + gap);
     let count_w = count_galley.as_ref().map_or(0.0, |g| g.size().x + gap);
-    let size = Vec2::new((label_w + count_w + pad * 2.0).ceil(), CONTROL_HEIGHT);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let size = Vec2::new((label_w + unread_w + count_w + pad * 2.0).ceil(), CONTROL_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
     let hovered = resp.hovered() || resp.has_focus();
     if p.win2k {
         crate::win2k::paint_tab(ui.painter(), rect, active);
@@ -439,17 +578,33 @@ fn tab_button(
     let at = Pos2::new(left, row_galley_top(ui.painter(), cy, &label_galley));
     ui.painter()
         .galley_with_override_text_color(at, label_galley, color);
-    if let Some(galley) = count_galley {
+    if let Some(galley) = unread_galley {
+        let bw = (galley.size().x + 8.0).max(badge_h);
+        let badge_rect = Rect::from_min_size(
+            Pos2::new(left + label_w + gap, (cy - badge_h * 0.5).round()),
+            Vec2::new(bw, badge_h),
+        );
+        ui.painter()
+            .rect_filled(badge_rect, CornerRadius::same((badge_h * 0.5).ceil() as u8), unread_fill);
+        ui.painter()
+            .galley(badge_rect.center() - galley.size() * 0.5, galley, unread_ink);
+    } else if let Some(galley) = count_galley {
         let at = Pos2::new(left + label_w + gap, row_galley_top(ui.painter(), cy, &galley));
         ui.painter().galley(at, galley, p.foreground_extra_muted);
     }
     resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), active, label)
+        let spoken = if unread > 0 {
+            let noun = if unread == 1 { "message" } else { "messages" };
+            format!("{label}, {unread} new {noun}")
+        } else {
+            label.to_owned()
+        };
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), active, spoken)
     });
     resp
 }
 
-fn show_error(ui: &mut Ui, p: &Palette, message: &str) {
+pub(super) fn show_error(ui: &mut Ui, p: &Palette, message: &str) {
     empty_state(ui, p, Icon::CircleAlert, "Could not load", message, None);
 }
 
@@ -465,230 +620,8 @@ pub(super) fn show_loading(ui: &mut Ui, p: &Palette, text: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// Files
+// Files preview
 // ---------------------------------------------------------------------------
-
-/// A click in the file list.
-enum FileAction {
-    OpenDirectory(Option<String>),
-    Preview(String),
-}
-
-fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
-    if state.explorer.preview_path.is_some() {
-        show_file_preview(ui, state);
-        return;
-    }
-    let p = state.palette;
-    if state.selected_workspace_id.is_none() && state.selected_agent_id.is_none() {
-        let hint = "Open a workspace to browse its files.";
-        empty_state(ui, &p, Icon::Folder, "No workspace open", hint, None);
-        return;
-    }
-    if state.explorer.current_cwd.is_empty() && state.selected_directory().is_some() {
-        state.refresh_explorer_for_selected();
-    }
-    let mut action = None;
-    with_explorer_state(view_id(), |view| {
-        sub_bar(ui, &p, sub_bar_height(), |ui| {
-            let width = ui.available_width();
-            let filter = &mut view.file_filter;
-            search_field(ui, &p, "file_filter", filter, "Filter files", width);
-        });
-        if !state.explorer.current_path.is_empty() {
-            action = show_breadcrumbs(ui, state, &p);
-        }
-        if let Some(error) = &state.explorer.file_error {
-            show_error(ui, &p, error);
-            return;
-        }
-        if !state.explorer.files_loaded && state.explorer.files.is_empty() {
-            ui.add_space((ui.available_height() * 0.46 - 20.0).max(24.0));
-            ui.vertical_centered(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                let time = ui.input(|i| i.time);
-                paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, time);
-                ui.add_space(8.0);
-                ui.label(muted(&p, "Loading files"));
-            });
-            return;
-        }
-        view.file_filter_cache.ensure_fresh(
-            &state.explorer.current_cwd,
-            &state.explorer.current_path,
-            &state.explorer.files,
-            &view.file_filter,
-        );
-        let indices = view.file_filter_cache.indices();
-        if indices.is_empty() {
-            let (icon, title) = if state.explorer.files.is_empty() {
-                (Icon::Folder, "This folder is empty")
-            } else {
-                (Icon::Search, "No matching files")
-            };
-            empty_state(ui, &p, icon, title, "", None);
-            return;
-        }
-        ui.add_space(4.0);
-        let key = format!("files/{}", state.explorer.current_path);
-        let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-        tab_scroll(ui, &key, area, |ui, area| {
-            area.show_rows(ui, ui_row(FILE_ROW_HEIGHT), indices.len(), |ui, range| {
-                for &index in &indices[range] {
-                    let entry = &state.explorer.files[index];
-                    if file_row(ui, &p, entry).clicked() {
-                        action = Some(if entry.kind == "directory" {
-                            FileAction::OpenDirectory(Some(entry.path.clone()))
-                        } else {
-                            FileAction::Preview(entry.path.clone())
-                        });
-                    }
-                }
-            })
-        });
-    });
-
-    let cwd = state.explorer.current_cwd.clone();
-    match action {
-        Some(FileAction::OpenDirectory(path)) => {
-            with_explorer_state(view_id(), |view| view.file_filter.clear());
-            state.explorer.preview_path = None;
-            state.explorer.preview_error = None;
-            state.explorer.files_loaded = false;
-            state.send_cmd(UiCommand::ListFiles { cwd, path });
-        }
-        Some(FileAction::Preview(path)) if is_raster_image_path(&path) => {
-            state.explorer.preview_path = Some(path);
-            state.explorer.preview_error = None;
-            state.explorer.preview_content.clear();
-        }
-        Some(FileAction::Preview(path)) => {
-            state.explorer.preview_error = None;
-            state.send_cmd(UiCommand::ReadFile { cwd, path });
-        }
-        None => {}
-    }
-}
-
-fn show_breadcrumbs(ui: &mut Ui, state: &AppState, p: &Palette) -> Option<FileAction> {
-    let root = state
-        .explorer
-        .current_cwd
-        .rsplit('/')
-        .find(|s| !s.is_empty())
-        .unwrap_or("/");
-    let path = state.explorer.current_path.trim_matches('/');
-    let mut crumbs = vec![(root, None)];
-    let ends = path.match_indices('/').map(|(at, _)| at);
-    // The daemon calls the workspace's own folder ".".
-    let whole = (path != ".").then_some(path.len());
-    for end in ends.chain(whole) {
-        let name = path[..end].rsplit('/').next().unwrap_or_default();
-        crumbs.push((name, Some(path[..end].to_owned())));
-    }
-    let mut action = None;
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: 12,
-            right: 12,
-            top: 8,
-            bottom: 2,
-        })
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let last = crumbs.len() - 1;
-                for (i, (name, target)) in crumbs.into_iter().enumerate() {
-                    if i > 0 {
-                        let (slot, _) =
-                            ui.allocate_exact_size(Vec2::new(14.0, 20.0), Sense::hover());
-                        let tint = p.foreground_extra_muted;
-                        paint_icon(ui, Icon::ChevronRight, slot.center(), 12.0, tint);
-                    }
-                    if crumb(ui, p, name, i == last).clicked() {
-                        action = Some(FileAction::OpenDirectory(target));
-                    }
-                }
-            });
-        });
-    action
-}
-
-fn crumb(ui: &mut Ui, p: &Palette, name: &str, current: bool) -> Response {
-    let galley = ui.painter().layout_no_wrap(
-        name.to_owned(),
-        ui_font(Weight::Regular, 12.0),
-        Color32::PLACEHOLDER,
-    );
-    let size = Vec2::new(galley.size().x + 8.0, ui_row(20.0));
-    let sense = if current {
-        Sense::hover()
-    } else {
-        Sense::click()
-    };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let hovered = !current && (resp.hovered() || resp.has_focus());
-    paint_hover(ui, p, resp.id, rect, CornerRadius::same(4), hovered);
-    let color = if current || hovered {
-        p.foreground
-    } else {
-        p.foreground_muted
-    };
-    let at = rect.center() - galley.size() * 0.5;
-    ui.painter()
-        .galley_with_override_text_color(at, galley, color);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !current, name));
-    resp
-}
-
-fn file_row(ui: &mut Ui, p: &Palette, entry: &crate::protocol::FileEntry) -> Response {
-    let is_dir = entry.kind == "directory";
-    let size = Vec2::new(ui.available_width(), ui_row(FILE_ROW_HEIGHT));
-    let (slot, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &entry.name));
-    let rect = slot.shrink2(Vec2::new(MARGIN, 0.0));
-    paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), resp.hovered() || resp.has_focus());
-    let cy = rect.center().y;
-    let icon_at = Pos2::new(rect.left() + 16.0, cy);
-    if is_dir {
-        let icon = if resp.hovered() {
-            Icon::FolderOpen
-        } else {
-            Icon::Folder
-        };
-        paint_icon(ui, icon, icon_at, 16.0, p.foreground_muted);
-    } else {
-        paint_file_icon(ui, FileIcon::for_name(&entry.name), icon_at, 16.0);
-    }
-    let mut right = rect.right() - 8.0;
-    if let Some(bytes) = entry.size.filter(|_| !is_dir) {
-        let at = Pos2::new(right, cy);
-        let font = ui_font(Weight::Regular, 12.0);
-        let text = format_file_size(bytes);
-        right -= paint_cached_text(
-            ui.painter(),
-            at,
-            Align2::RIGHT_CENTER,
-            text,
-            font,
-            p.foreground_extra_muted,
-        )
-            .width()
-            + 12.0;
-    }
-    let left = rect.left() + 32.0;
-    let font = ui_font(Weight::Regular, 13.0);
-    fit::lacks(ui.painter(), |width| width(&entry.name, &font) - (right - left));
-    let name = super::widgets::middle_elided_galley(
-        ui.painter(),
-        &entry.name,
-        font,
-        p.foreground,
-        right - left,
-    );
-    let top = super::widgets::row_galley_top(ui.painter(), cy, &name);
-    ui.painter().galley(Pos2::new(left, top), name, p.foreground);
-    resp
-}
 
 /// Has the panel make room for the name of a file and the folder after it.
 fn lacks_for_file(painter: &Painter, name: &str, dir: &str, room: f32) {
@@ -708,7 +641,7 @@ pub fn is_raster_image_path(path: &str) -> bool {
     has_extension(path, &["png", "jpg", "jpeg", "webp", "gif"])
 }
 
-fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
+pub(super) fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let Some(path) = state.explorer.preview_path.clone() else {
         return;
@@ -1066,8 +999,8 @@ fn preview_galley(ui: &Ui, line: &PreviewLine, font: &FontId, p: &Palette) -> Ar
 // Changes
 // ---------------------------------------------------------------------------
 
-const TREE_LEFT_PAD: f32 = 12.0;
-const TREE_INDENT_STEP: f32 = 16.0;
+pub(super) const TREE_LEFT_PAD: f32 = 12.0;
+pub(super) const TREE_INDENT_STEP: f32 = 16.0;
 const TREE_ICON_SLOT: f32 = 16.0;
 const TREE_ICON_GAP: f32 = 8.0;
 const MINIMAP_GUTTER: f32 = 10.0;
@@ -1789,7 +1722,12 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
     let files = &state.explorer.diff_files;
     let file = &files[file_idx];
     let path = file.path.clone();
-    let local_load = file.is_loading().then(|| (file.old_path.clone(), file.is_new));
+    let needs_local_load = file.is_loading()
+        || (file.status.is_none()
+            && !file.is_binary
+            && file.hunks.is_empty()
+            && (file.additions > 0 || file.deletions > 0));
+    let local_load = needs_local_load.then(|| (file.old_path.clone(), file.is_new));
 
     with_explorer_state(view_id(), |view| {
         ctx.input_mut(|i| {
@@ -3510,7 +3448,14 @@ mod tests {
         let answer = |state: &mut AppState, error: Option<&str>| {
             let (cwd, error) = ("/w".to_owned(), error.map(ToOwned::to_owned));
             let compare = crate::protocol::DiffCompare::uncommitted();
-            let answer = crate::client::DaemonEvent::DiffLoaded { cwd, compare, files: Vec::new(), error, complete: true };
+            let answer = crate::client::DaemonEvent::DiffLoaded {
+                cwd,
+                compare,
+                epoch: 0,
+                files: Vec::new(),
+                error,
+                complete: true,
+            };
             events.send(answer).unwrap();
             state.drain_daemon_events(&ctx);
         };
@@ -3826,6 +3771,266 @@ mod tests {
             shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "1/2 reviewed")),
             "tree view should show reviewed progress strip"
         );
+    }
+
+    #[test]
+    fn diff_modal_for_69_add_1_del_file_shows_hunks_across_lazy_load_and_summary_updates() {
+        use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
+        use crate::protocol::{CheckoutStatus, DiffCompare, DiffHunk, DiffLine, ParsedDiffFile, WorkspaceDescriptor};
+
+        let ctx = egui::Context::default();
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            crate::config::AppConfig::default(),
+        );
+        let ws: WorkspaceDescriptor =
+            serde_json::from_value(serde_json::json!({ "id": "ws", "workspaceDirectory": "/repo" }))
+                .unwrap();
+        state.workspaces.insert("ws".into(), ws);
+        state.selected_workspace_id = Some("ws".into());
+        state.checkout_statuses.insert(
+            "/repo".into(),
+            CheckoutStatus {
+                cwd: "/repo".into(),
+                is_git: true,
+                current_branch: Some("feature".into()),
+                is_dirty: Some(true),
+                base_ref: Some("main".into()),
+                comparison_base_ref: Some("origin/main".into()),
+                ahead: Some(2),
+                behind: Some(0),
+            },
+        );
+        state.show_right_explorer = true;
+        state.right_explorer_width = 520.0;
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::All;
+
+        state.sync_explorer_for_selected();
+        let cmp = DiffCompare::all("origin/main".into());
+        let epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { epoch, .. }) => epoch,
+            other => panic!("expected All FetchDiff, got {other:?}"),
+        };
+
+        let target_path = "src/Develop/Units/d3/d3_scan.c";
+        let make_files = |target_status: Option<&str>| -> Vec<ParsedDiffFile> {
+            let mut list = Vec::with_capacity(21);
+            for idx in 1..=21 {
+                if idx == 18 {
+                    list.push(ParsedDiffFile {
+                        path: target_path.into(),
+                        status: target_status.map(str::to_owned),
+                        additions: 69,
+                        deletions: 1,
+                        ..Default::default()
+                    });
+                } else {
+                    list.push(ParsedDiffFile {
+                        path: format!("src/Develop/Units/d3/file_{idx:02}.c"),
+                        status: Some(ParsedDiffFile::LOADING.into()),
+                        additions: 1,
+                        deletions: 0,
+                        ..Default::default()
+                    });
+                }
+            }
+            list
+        };
+        let mut lines = vec![
+            DiffLine {
+                kind: std::borrow::Cow::Borrowed("remove"),
+                content: "    return old_scan();".into(),
+                old_line_number: None,
+                new_line_number: None,
+            },
+        ];
+        for i in 0..69 {
+            lines.push(DiffLine {
+                kind: std::borrow::Cow::Borrowed("add"),
+                content: format!("    d3_scan_line({i});"),
+                old_line_number: None,
+                new_line_number: None,
+            });
+        }
+        let target_hunk = DiffHunk {
+            header: Some("@@ -10,1 +10,69 @@ int d3_scan(void)".into()),
+            old_start: Some(10),
+            new_start: Some(10),
+            lines,
+        };
+
+        // 1. BEGIN arrives with 21 loading files (target is 18/21 with +69 -1).
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: make_files(Some(ParsedDiffFile::LOADING)),
+                incremental: false,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        with_explorer_state(view_id(), |view| {
+            view.changes_layout = ChangesLayout::Tree;
+            view.selected_diff_file = Some(target_path.to_owned());
+            view.reviewed_files.clear();
+            view.changes_filter.clear();
+            view.changes_filter_open = false;
+            view.changes_status_filter = DiffStatusFilter::All;
+        });
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 640.0));
+        let run = |state: &mut AppState| -> Vec<String> {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show_right_explorer(ui, state);
+                show_diff_popup(ui.ctx(), state);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let _ = run(&mut state);
+        let texts = run(&mut state);
+        assert!(texts.iter().any(|t| t == "18/21"), "expected 18/21 counter: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("Loading changes")),
+            "loading file should show Loading changes, not No line changes: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+
+        // 2. Bodies arrive for d3_scan.c and revision completes -> modal shows actual hunks.
+        events
+            .send(DaemonEvent::DiffBodies {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                updates: vec![(target_path.into(), vec![target_hunk.clone()])],
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("d3_scan_line(0)")),
+            "modal should show actual diff lines: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+
+        // 3. Summary incremental update arrives while modal is open (d3_scan.c unchanged, body=false).
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: make_files(None),
+                incremental: true,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("d3_scan_line(0)")),
+            "modal must keep showing hunks after incremental summary update: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+
+        // 4. Desynced incremental summary (missing committed cache) shows Loading changes and resyncs,
+        // never "No line changes".
+        state.explorer.committed_diff_files.clear();
+        state.explorer.diff_files[17].hunks.clear();
+        state.explorer.diff_files[17].status = Some(ParsedDiffFile::LOADING.into());
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: make_files(None),
+                incremental: true,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("Loading changes")),
+            "desynced incremental file should fall back to Loading changes: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+        let resync_epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { force: true, epoch: next, .. }) => next,
+            other => panic!("expected forced resync FetchDiff, got {other:?}"),
+        };
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch: resync_epoch,
+                files: make_files(Some(ParsedDiffFile::LOADING)),
+                incremental: false,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffBodies {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch: resync_epoch,
+                updates: vec![(target_path.into(), vec![target_hunk])],
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/repo".into(),
+                compare: cmp,
+                epoch: resync_epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("d3_scan_line(0)")),
+            "modal should show hunks once forced resync completes: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
     }
 
     fn test_process(
