@@ -1,0 +1,451 @@
+use super::*;
+use SettingsSection::*;
+use egui::{Id, Key, Modifiers};
+
+#[derive(Clone, Copy)]
+struct Destination {
+    section: SettingsSection,
+    heading: &'static str,
+    level: SettingsLevel,
+    keywords: &'static str,
+}
+
+const fn group(section: SettingsSection, heading: &'static str, keywords: &'static str) -> Destination {
+    Destination { section, heading, level: section.minimum(), keywords }
+}
+
+const fn advanced(mut item: Destination, level: SettingsLevel) -> Destination {
+    item.level = level;
+    item
+}
+
+use SettingsLevel::{Expert, Standard};
+
+const GROUPS: &[Destination] = &[
+    group(
+        Appearance,
+        "Theme",
+        "colors colours gallery auto system light dark zinc midnight claude ghostty nikus pure black antigravity afterburner vista aero liquid glass windows xp win2k winxp 2000 plugin themes",
+    ),
+    group(Appearance, "Window", "window titlebar title bar frame system custom native"),
+    group(Appearance, "Density", "compact comfortable default spacing rows"),
+    group(
+        Appearance,
+        "Terminal style",
+        "terminal colors scheme palette ansi white black console match app tokyo night gruvbox solarized nord",
+    ),
+    group(Appearance, "Calm", "zen mode grayscale grey distractions effects"),
+    group(Appearance, "Motion", "animate interface transitions animation reduced motion"),
+    advanced(group(Appearance, "Motion", "animate turbine home pointer"), Standard),
+    group(Appearance, "Frame rate", "vsync max fps custom limit uncapped display refresh power"),
+    group(
+        Typography,
+        "Text size",
+        "font size specimen typography zoom scale interface ui conversation chat code terminal",
+    ),
+    advanced(group(Typography, "Code font", "typography terminal monospace family installed jetbrains mono"), Standard),
+    advanced(
+        group(
+            Typography,
+            "Reading width",
+            "chat conversation width focus default wide full user bubble percent % your messages",
+        ),
+        Standard,
+    ),
+    group(
+        Sidebar,
+        "Workspaces",
+        "density spacing compact comfortable default sort by status recent created alphabetical order workspace names title branch trailing indicator row detail timestamp changes provider",
+    ),
+    advanced(
+        group(Sidebar, "Workspace details", "agents subagents cpu use nest projects grouping nested workspaces"),
+        Expert,
+    ),
+    group(Sidebar, "Manager", "pin chat assistant name dictation shortcut tabs rail"),
+    group(
+        Chat,
+        "Composer",
+        "send with shortcut enter ctrl cmd newline while agent running steer queue interrupt behavior",
+    ),
+    group(Chat, "Links", "open links in browser external built in web default url"),
+    advanced(
+        group(
+            Chat,
+            "Conversation",
+            "display mode collapse turns tools tool calls full expand reasoning thinking overview card",
+        ),
+        Standard,
+    ),
+    group(BetterPaseo, "Better Paseo", "use enable basic timeline tasks"),
+    group(
+        BetterPaseo,
+        "Timeline",
+        "chat agent steps simple standard detailed program icons open failed calls details panel reply details model tokens cost quote buttons",
+    ),
+    group(BetterPaseo, "Tasks", "board kanban sidebar card fold empty lanes"),
+    group(
+        Voice,
+        "Shortcuts",
+        "microphone mic input test dictate dictation hold space delay keyboard shortcut toggle ctrl cmd d",
+    ),
+    group(
+        Voice,
+        "Dictation",
+        "enable speech to text stt transcription provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode",
+    ),
+    group(
+        Voice,
+        "Recommended setups",
+        "dictation presets benchmark hardware best overall gpu fastest lightweight english cpu",
+    ),
+    group(
+        Voice,
+        "Local transcription model",
+        "dictation download delete retry speech language engine filter runtime gguf sherpa onnx transcribe parakeet cohere nemotron",
+    ),
+    group(
+        Voice,
+        "Voice mode",
+        "enable hands free listening speaking voice text to speech tts stt compute device provider local language openai api key base url model",
+    ),
+    group(Notifications, "Notifications", "desktop alerts sound quiet standard needs input mode preview send test"),
+    advanced(
+        group(Notifications, "Events", "alerts permission question agent failed error finished plugins"),
+        Standard,
+    ),
+    group(Agents, "Running agents", "resume after restart prompt release idle cleanup archive merged workspaces"),
+    advanced(group(Agents, "Running agents", "shell executable path login custom bash zsh"), Expert),
+    advanced(
+        group(
+            Agents,
+            "Workspace limits",
+            "sandbox keep together memory ram cpu processes resource limits cgroup systemd job",
+        ),
+        Expert,
+    ),
+    advanced(group(Agents, "System prompt", "paseo instructions append default"), Expert),
+    advanced(
+        group(Agents, "Tools", "give tools plugins orchestration schedules heartbeats pull requests browser"),
+        Expert,
+    ),
+    advanced(
+        group(
+            Agents,
+            "Providers",
+            "enable provider instance settings model codex claude opencode antigravity queued messages",
+        ),
+        Expert,
+    ),
+    group(
+        Budgets,
+        "Budgets",
+        "session tokens input output limit cost usd dollars spending stop the active turn warn cap apply reset default",
+    ),
+    group(Skills, "Skills", "install tpui paseo daemon computer"),
+    group(Git, "Git", "use ugit commands"),
+    group(Git, "Worktrees", "worktree root directory folder path managed"),
+    group(BugReports, "Bug reports", "crashes logs daemon"),
+    group(BugReports, "Steps", "triage cause fix issue pull request full auto automatic approval"),
+    group(BugReports, "Agent", "provider model time limit crashes per day instructions folder sandbox"),
+    group(BugReports, "GitHub", "repository known crashes look up draft pull requests git name address"),
+    group(BugReports, "Privacy", "remove personal data redact words secrets"),
+    group(BugReports, "Requirements", "checks dependencies"),
+    group(BugReports, "Try it", "test crash"),
+    group(
+        Plugins,
+        "Plugins",
+        "extensions installed enabled discover catalog directory install updates reload remove logs source author built in pages browser yolo subscriptions aliases computer use ui",
+    ),
+    advanced(
+        group(
+            Plugins,
+            "Compiled plugins",
+            "experimental aot porffor cache build plugin catalog",
+        ),
+        SettingsLevel::Experimental,
+    ),
+    group(Connection, "Daemon", "websocket url pairing link password save reconnect status fingerprint default"),
+    group(
+        Connection,
+        "On this network",
+        "lan discovery pairing pin encrypted connect through relay network scan refresh",
+    ),
+    group(Connection, "Saved remotes", "hosts switch relay remove"),
+    group(Connection, "Add a remote", "save name address pairing link password host"),
+    group(LocalDaemon, "Local daemon", "tp status start stop restart reload install refresh"),
+    group(
+        LocalDaemon,
+        "Resource limits and tp config",
+        "launcher memory cpu ram mounts swap tasks sandbox configuration reset",
+    ),
+    group(LocalDaemon, "Logs and diagnostics", "daemon logs lines doctor migration check safe fixes copy refresh"),
+    group(LocalDaemon, "Installed releases", "local versions release history roll back rollback"),
+    group(Doctor, "Doctor", "health check issues warnings report json run again"),
+    group(Doctor, "Daemon", "endpoint listener port executable"),
+    group(Doctor, "Installation", "release prefix paseo home folders"),
+    group(
+        SettingsSection::Experimental,
+        "Experimental",
+        "experimental preview beta labs flags unstable opt in reset all",
+    ),
+    group(
+        SettingsSection::Experimental,
+        "Features",
+        "porffor aot compiled plugins tsx ts native shared library official daemon plugin catalog bundles registry",
+    ),
+    group(
+        Updates,
+        "Updates",
+        "tpui check auto update download updates restart automatically install version release github",
+    ),
+    group(Updates, "TurboPaseo daemon", "paseo tp launcher check install restart"),
+    advanced(group(Updates, "Diagnostics", "frame timing performance fps hud cpu graphs"), Expert),
+];
+
+fn search_settings(query: &str) -> impl Iterator<Item = Destination> + '_ {
+    let exact = SettingsSection::ALL.into_iter().find(|section| section.label().eq_ignore_ascii_case(query.trim()));
+    GROUPS.iter().copied().filter(move |item| {
+        if let Some(section) = exact {
+            return item.section == section;
+        }
+        query
+            .split(|c: char| c.is_whitespace() || matches!(c, '+' | '-' | '_' | '/'))
+            .filter(|word| !word.is_empty())
+            .all(|word| {
+                let contains =
+                    |s: &str| s.as_bytes().windows(word.len()).any(|w| w.eq_ignore_ascii_case(word.as_bytes()));
+                contains(item.section.label()) || contains(item.heading) || contains(item.keywords)
+            })
+    })
+}
+
+#[derive(Clone, Default)]
+struct Search {
+    query: String,
+    cursor: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Target {
+    heading: &'static str,
+    picked_on: Option<u64>,
+}
+
+fn target_id() -> Id {
+    Id::unique("settings/search_target")
+}
+
+pub(super) fn highlight(ui: &mut Ui, p: &Palette, title: &str, rect: Rect) {
+    if let Some(target) = ui.data(|d| d.get_temp::<Target>(target_id()))
+        && target.heading == title
+    {
+        // The results above the page disappear on the pass after selection.
+        if target.picked_on.is_some_and(|pass| ui.ctx().cumulative_pass_nr() > pass) {
+            ui.scroll_to_rect_animation(rect.expand(12.0), Some(Align::Min), egui::style::ScrollAnimation::none());
+            ui.data_mut(|d| d.insert_temp(target_id(), Target { picked_on: None, ..target }));
+        }
+        ui.painter().rect_stroke(rect.expand(4.0), 4, Stroke::new(1.5, p.border_focus), StrokeKind::Outside);
+    }
+}
+
+fn active_field() -> Id {
+    Id::unique("settings/search_active_field")
+}
+
+pub(in crate::ui) fn wants_escape(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.data.get_temp::<Id>(active_field()).is_some_and(|id| m.had_focus_last_frame(id)))
+}
+
+pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, level: &mut SettingsLevel) -> bool {
+    let id = ui.make_persistent_id("search_settings");
+    let mut state = ui.data_mut(|d| d.remove_temp::<Search>(id)).unwrap_or_default();
+    // Escape clears egui focus before the search field sees the key.
+    let (focused, was_focused) = ui.memory(|m| (m.has_focus(id), m.had_focus_last_frame(id)));
+    let key = ui.input_mut(|i| {
+        if i.consume_key(Modifiers::COMMAND, Key::F) {
+            Some(Key::F)
+        } else if (focused || was_focused) && !state.query.is_empty() && i.consume_key(Modifiers::NONE, Key::Escape) {
+            Some(Key::Escape)
+        } else if focused && !state.query.trim().is_empty() {
+            [Key::ArrowDown, Key::ArrowUp, Key::Enter].into_iter().find(|&k| i.consume_key(Modifiers::NONE, k))
+        } else {
+            None
+        }
+    });
+    if key.is_some() || ui.input(|i| i.pointer.any_pressed()) {
+        ui.data_mut(|d| d.remove::<Target>(target_id()));
+    }
+    if key == Some(Key::Escape) {
+        state.query.clear();
+    }
+    let field = crate::ui::widgets::search_field_with_key(
+        ui,
+        p,
+        "search_settings",
+        &mut state.query,
+        "Search all settings",
+        ui.available_width(),
+        Some(if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl+F" }),
+    );
+    if matches!(key, Some(Key::F | Key::Escape)) {
+        field.request_focus();
+        field.scroll_to_me(Some(Align::Center));
+    }
+    if field.changed() {
+        state.cursor = 0;
+    }
+    let mut picked = None;
+    if !state.query.trim().is_empty() {
+        let mut results = [None; GROUPS.len()];
+        let mut count = 0;
+        for item in search_settings(&state.query) {
+            results[count] = Some(item);
+            count += 1;
+        }
+        ui.add_space(6.0);
+        if count == 0 {
+            ui.label(muted(p, "No settings found. Try a shorter search."));
+        } else {
+            state.cursor = match key {
+                Some(Key::ArrowDown) => (state.cursor + 1) % count,
+                Some(Key::ArrowUp) => (state.cursor + count - 1) % count,
+                _ => state.cursor.min(count - 1),
+            };
+            const PAGE: usize = 5;
+            let start = state.cursor / PAGE * PAGE;
+            for (index, item) in results.into_iter().flatten().enumerate().skip(start).take(PAGE) {
+                let selected = index == state.cursor;
+                let detail = if item.level > *level {
+                    match item.level {
+                        SettingsLevel::Experimental => "Switch to Experimental",
+                        Expert => "Switch to Expert",
+                        Standard => "Switch to Standard",
+                        SettingsLevel::Simple => item.section.label(),
+                    }
+                } else if item.section.label() != item.heading {
+                    item.section.label()
+                } else {
+                    item.section.category().1
+                };
+                let label = match (item.section, item.heading, item.level) {
+                    (Appearance, "Motion", Standard) => "Animate the turbine",
+                    (Agents, "Running agents", Expert) => "Agent shell",
+                    _ => item.heading,
+                };
+                let row = MenuRow { icon: Some(item.section.icon()), label, detail, selected, ..Default::default() };
+                let response = menu_row(ui, p, row);
+                if selected {
+                    ui.painter().rect_stroke(response.rect, 5, Stroke::new(1.5, p.border_focus), StrokeKind::Inside);
+                }
+                if response.clicked() || selected && key == Some(Key::Enter) {
+                    picked = Some(item);
+                }
+            }
+            if count > PAGE {
+                ui.horizontal(|ui| {
+                    if IconButton::new(Icon::ChevronLeft, "Previous matches").small().show(ui, p).clicked() {
+                        state.cursor = if start == 0 { count - 1 } else { start - 1 };
+                    }
+                    ui.label(muted(p, format!("{} to {} of {count}", start + 1, (start + PAGE).min(count))));
+                    if IconButton::new(Icon::ChevronRight, "Next matches").small().show(ui, p).clicked() {
+                        state.cursor = (start + PAGE).min(count) % count;
+                    }
+                });
+            }
+        }
+    }
+    ui.data_mut(|d| {
+        if picked.is_none() && !state.query.is_empty() {
+            d.insert_temp(active_field(), id);
+        } else {
+            d.remove::<Id>(active_field());
+        }
+    });
+    let before = *level;
+    if let Some(item) = picked {
+        *section = item.section;
+        *level = (*level).max(item.level);
+        crate::session::remember_flag(section.category().0, false);
+        field.surrender_focus();
+        let picked_on = Some(ui.ctx().cumulative_pass_nr());
+        ui.data_mut(|d| d.insert_temp(target_id(), Target { heading: item.heading, picked_on }));
+        ui.ctx().request_repaint();
+    } else {
+        ui.data_mut(|d| d.insert_temp(id, state));
+    }
+    before != *level
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_search_only_raises_the_level_on_activation() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut section = Appearance;
+        let mut level = SettingsLevel::Simple;
+        let mut frame = |key: Option<Key>, text: &str| {
+            let mut input = egui::RawInput::default();
+            if let Some(key) = key {
+                let modifiers = if key == Key::F { Modifiers::COMMAND } else { Modifiers::NONE };
+                for pressed in [true, false] {
+                    input.events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+                }
+            }
+            if !text.is_empty() {
+                input.events.push(egui::Event::Text(text.to_owned()));
+            }
+            let mut changed = false;
+            let output = ctx.run_ui(input, |ui| {
+                changed |= show(ui, &p, &mut section, &mut level);
+            });
+            output.drop_without_applying_deltas();
+            (section, level, changed)
+        };
+        frame(Some(Key::F), "");
+        frame(None, "sidebar");
+        frame(Some(Key::ArrowDown), "");
+        assert_eq!(frame(Some(Key::Escape), ""), (Appearance, SettingsLevel::Simple, false));
+        frame(None, "sidebar");
+        assert_eq!(frame(Some(Key::ArrowDown), ""), (Appearance, SettingsLevel::Simple, false));
+        assert_eq!(frame(Some(Key::Enter), ""), (Sidebar, Expert, true));
+
+        // Searching an Experimental feature from Expert raises the level to Experimental on Enter.
+        frame(Some(Key::F), "");
+        frame(None, "porffor aot");
+        assert_eq!(
+            frame(Some(Key::Enter), ""),
+            (SettingsSection::Experimental, SettingsLevel::Experimental, true)
+        );
+    }
+
+    #[test]
+    fn destinations_cover_all_sections_and_respect_levels() {
+        for section in SettingsSection::ALL {
+            assert_eq!(search_settings(section.label()).next().unwrap().section, section);
+            assert!(
+                search_settings(section.label()).any(|item| item.section == section && item.level == section.minimum())
+            );
+        }
+        assert!(GROUPS.iter().all(|item| item.level >= item.section.minimum()));
+        for (query, heading, level) in [
+            ("bubble WIDTH", "Reading width", Standard),
+            ("Ctrl+Enter", "Composer", SettingsLevel::Simple),
+            ("mic delay", "Shortcuts", Standard),
+            ("manager name", "Manager", Standard),
+            ("enable dictation", "Dictation", Standard),
+            ("network scan", "On this network", SettingsLevel::Simple),
+            ("fps hud", "Diagnostics", Expert),
+            ("agent shell", "Running agents", Expert),
+            ("terminal colors", "Terminal style", SettingsLevel::Simple),
+            ("porffor aot", "Features", SettingsLevel::Experimental),
+            ("plugin catalog", "Features", SettingsLevel::Experimental),
+            ("experimental", "Experimental", SettingsLevel::Experimental),
+        ] {
+            let item = search_settings(query).next().unwrap();
+            assert_eq!((item.heading, item.level), (heading, level));
+        }
+    }
+}

@@ -957,15 +957,35 @@ fn default_daemon_url() -> String {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "SettingsLevelWire")]
 pub enum SettingsLevel {
     Simple,
     #[default]
-    #[serde(other)]
     Standard,
+    Expert,
+    Experimental,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SettingsLevelWire {
+    Simple,
     Expert,
     #[serde(alias = "labs", alias = "preview")]
     Experimental,
+    #[serde(other)]
+    Standard,
+}
+
+impl From<SettingsLevelWire> for SettingsLevel {
+    fn from(wire: SettingsLevelWire) -> Self {
+        match wire {
+            SettingsLevelWire::Simple => Self::Simple,
+            SettingsLevelWire::Standard => Self::Standard,
+            SettingsLevelWire::Expert => Self::Expert,
+            SettingsLevelWire::Experimental => Self::Experimental,
+        }
+    }
 }
 
 impl SettingsLevel {
@@ -977,15 +997,6 @@ impl SettingsLevel {
             Self::Standard => "Standard",
             Self::Expert => "Expert",
             Self::Experimental => "Experimental",
-        }
-    }
-
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Simple => "Shows everyday settings. Hidden settings keep their values.",
-            Self::Standard => "Shows standard settings. Expert and Experimental settings stay hidden.",
-            Self::Expert => "Shows all stable settings. Switch to Experimental for preview features.",
-            Self::Experimental => "Shows all settings, including opt-in Experimental previews under active development.",
         }
     }
 }
