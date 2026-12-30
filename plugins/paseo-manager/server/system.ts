@@ -19,8 +19,6 @@ export async function microvm(
       return { ok: false, message: "Supply settings to change." };
     if (input.workspace || input.workspaceId)
       return { ok: false, message: "MicroVM defaults apply to the whole window." };
-    if (settings.persistent && settings.backend && !["smolVm", "auto"].includes(settings.backend))
-      return { ok: false, message: "Persistent mode requires smolVm or auto." };
     return preview({ dryRun }, false, "change MicroVM defaults") ??
       bridge.request("microvm", { action, settings });
   }

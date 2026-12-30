@@ -66,7 +66,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_microvm_action",
-      "Inspect local MicroVM settings, runtimes and workspace machine. Configure defaults with settings (backend smolVm or auto for persistent mode, image, mount, network, cpus, memoryMiB, diskGiB). Suspend, resume or destroy a workspace machine by workspaceId or workspace. Preview with dryRun. Destroy requires confirm.",
+      "Inspect local MicroVM settings, smolvm support and workspace machine. Configure defaults with settings (image, mount, network, cpus, memoryMiB, diskGiB). Suspend, resume or destroy a workspace machine by workspaceId or workspace. Preview with dryRun. Destroy requires confirm.",
       microvmAction.input,
       microvm,
     ),
