@@ -56,7 +56,7 @@ fn space_hold_requires_an_empty_draft_and_continuous_press() {
     state.composer_text.clear();
     frame(5.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
     frame(5.19, vec![space(true), egui::Event::Text(" ".into())], &mut state);
-    assert_eq!(state.composer_text, "  ");
+    assert!(state.composer_text.is_empty());
     state.connection = ConnectionState::Connected(Default::default());
     frame(5.2, vec![], &mut state);
     assert!(state.composer_text.is_empty());

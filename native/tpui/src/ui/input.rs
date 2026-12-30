@@ -120,13 +120,30 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
         return;
     }
 
-    // 2. Existing empty-composer bare Space hold-to-dictate behavior (unchanged).
+    // 2. Empty-composer bare Space hold-to-dictate behavior.
     if !ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space)) {
-        if let Some(SpaceHold::Held { stream: Some(id) }) = state.space_hold.take()
-            && state.dictation.stream_id() == Some(&id)
-        {
-            state.finish_dictation(ctx);
-            state.changes.everything();
+        match state.space_hold.take() {
+            Some(SpaceHold::Held { stream: Some(id) })
+                if state.dictation.stream_id() == Some(&id) =>
+            {
+                state.finish_dictation(ctx);
+                state.changes.everything();
+            }
+            Some(SpaceHold::Waiting { field, agent, .. })
+                if ctx.input(|i| i.focused && i.key_released(Key::Space))
+                    && agent == state.selected_agent_id =>
+            {
+                let draft = if field == composer::composer_id() {
+                    &mut state.composer_text
+                } else {
+                    &mut state.new_workspace.prompt
+                };
+                if draft.is_empty() {
+                    draft.push(' ');
+                    state.changes.everything();
+                }
+            }
+            _ => {}
         }
         return;
     }
@@ -160,6 +177,11 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
                     deadline: now + delay.as_secs_f64(), field, agent: state.selected_agent_id.clone(),
                 });
                 ctx.request_repaint_after(delay);
+                ctx.input_mut(|i| i.events.retain(|event| match event {
+                    Event::Key { key: Key::Space, .. } => false,
+                    Event::Text(text) => text != " ",
+                    _ => true,
+                }));
             }
             return;
         };
@@ -169,6 +191,11 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
         if now < deadline {
             state.space_hold = pending;
             ctx.request_repaint_after(Duration::from_secs_f64(deadline - now));
+            ctx.input_mut(|i| i.events.retain(|event| match event {
+                Event::Key { key: Key::Space, .. } => false,
+                Event::Text(text) => text != " ",
+                _ => true,
+            }));
             return;
         }
         draft.clear();
