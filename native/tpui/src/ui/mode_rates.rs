@@ -263,6 +263,26 @@ pub(super) fn agent_mode(provider: &str, model: &str, mode: &str) -> (&'static s
     }
 }
 
+/// Rate multiplier detail and note for a provider option choice (e.g., `service_tier` `"fast"` / `"priority"` / `"ultrafast"` / `"flex"` or toggle `"fast_mode"`).
+pub(super) fn option_choice_hint(
+    provider: &str,
+    model: &str,
+    choice_value: &str,
+    choice_label: &str,
+) -> (&'static str, &'static str) {
+    let usage = lookup(provider, model);
+    let value_key = choice_value.trim().to_ascii_lowercase();
+    let (detail, note) = usage.hint(&value_key);
+    if !detail.is_empty() {
+        return (detail, note);
+    }
+    let label_key = choice_label.trim().to_ascii_lowercase();
+    if label_key != value_key {
+        return usage.hint(&label_key);
+    }
+    ("", "")
+}
+
 pub(super) fn command(provider: &str, model: &str, command: &str) -> &'static str {
     match command {
         "/ultrathink" if provider == "claude" => "Deeper reasoning for one turn",
