@@ -3,7 +3,7 @@ use crate::state::AppState;
 use crate::theme::{ui_px, ui_row};
 use crate::ui::glass;
 use crate::ui::widgets::{ButtonKind, CONTROL_HEIGHT, TextButton, paint_icon};
-use egui::{Align2, CornerRadius, Pos2, RichText, Sense, Stroke, Vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, RichText, Sense, Stroke, Vec2};
 use std::time::Duration;
 
 /// Shows the latest toast above `anchor`, fading in and out.
@@ -37,9 +37,15 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
         .fixed_pos(anchor)
         .show(ctx, |ui| {
             ui.set_opacity(opacity);
+            // Behind a menu it would lose the look that Windows 2000 gives to the topmost layer.
+            let (fill, edge) = if p.win2k {
+                (crate::win2k::INFO, Color32::BLACK)
+            } else {
+                (p.surface2, p.surface2.blend(p.border_accent))
+            };
             let toast = egui::Frame::new()
-                .fill(p.surface2)
-                .stroke(Stroke::new(1.0, p.surface2.blend(p.border_accent)))
+                .fill(fill)
+                .stroke(Stroke::new(1.0, edge))
                 .corner_radius(CornerRadius::same(8))
                 .shadow(ui.visuals().popup_shadow)
                 .inner_margin(egui::Margin::symmetric(12, 8))
