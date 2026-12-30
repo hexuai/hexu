@@ -19,7 +19,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
-    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, label_at, lines_tooltip, menu_message, menu_row, model_menu,
+    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, hairline, label_at, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
     segmented_control, select, stepper, stepper_size, text_field, toggle_switch, truncated_galley, wrapped_galley,
 };
@@ -1437,18 +1437,17 @@ impl Page<'_> {
                     self.view.open_settings();
                 }
             });
-            ui.add_space(16.0);
+            ui.add_space(8.0);
             let size = if column < 480.0 { 21.0 } else { 26.0 };
             let headline = egui::RichText::new("What should be done?").font(ui_font(Weight::SemiBold, size)).color(p.foreground);
             ui.label(headline);
-            ui.add_space(2.0);
             let text = "Spydr splits work across agents, reviews subtasks and combines their results.";
             let right = ui.available_width() - if column < 480.0 { 0.0 } else { 110.0 };
             ui.scope(|ui| {
                 ui.set_max_width(right.max(180.0));
                 ui.label(egui::RichText::new(text).font(ui_font(Weight::Regular, 14.0)).color(p.foreground_muted));
             });
-            ui.add_space(16.0);
+            ui.add_space(8.0);
             if self.show_save_error(ui, &p) {
                 action = Some(Action::RetrySave);
             }
@@ -1456,7 +1455,7 @@ impl Page<'_> {
                 .fill(p.surface1)
                 .stroke(Stroke::new(1.0, p.border_accent))
                 .corner_radius(12)
-                .inner_margin(egui::Margin::same(if column < 480.0 { 12 } else { 20 }));
+                .inner_margin(egui::Margin::symmetric(if column < 480.0 { 12 } else { 20 }, 12));
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 action = self.show_fields(ui, &mut draft, &mut settings).or(action.take());
@@ -1474,12 +1473,17 @@ impl Page<'_> {
         let state = self.state;
         let width = ui.available_width();
         let label = |ui: &mut Ui, text: &str| super::settings::field_label(ui, &p, text);
+        let divider = |ui: &mut Ui| {
+            ui.add_space(6.0);
+            hairline(ui, &p);
+            ui.add_space(6.0);
+        };
         label(ui, "Task");
         text_field(ui, &p, "spydr_title", &mut draft.title, "Write a migration guide", width, FieldStyle::default());
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         label(ui, "Description (optional)");
         growing_field(ui, &p, "spydr_description", &mut draft.description, "Goals, constraints and expected output", width);
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         label(ui, "Workspace");
         if super::workspace_picker::show(ui, state, &p, "spydr_workspace", width, &mut draft.workspace, None) {
             self.view.in_place = false;
@@ -1502,7 +1506,7 @@ impl Page<'_> {
         if let Some(error) = &self.view.worktree_error {
             notice(ui, &p, Icon::CircleAlert, Tone::Danger, error);
         }
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model, &label);
         let overrides = settings.role_models.iter().flatten().count();
         if overrides > 0 {
@@ -1513,8 +1517,8 @@ impl Page<'_> {
                 self.view.open_settings();
             }
         }
-        ui.add_space(14.0);
-        row_rule(ui, &p);
+        ui.add_space(8.0);
+        divider(ui);
         let expanded = self.view.options;
         let icon = if expanded { Icon::ChevronUp } else { Icon::ChevronDown };
         let defaults = Settings::default();
@@ -1528,7 +1532,7 @@ impl Page<'_> {
             }
         });
         if self.view.options {
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             label(ui, "Split depth for this run");
             let default = format!("Default · {}", depth_label(settings.max_depth));
             let depth = draft.depth.map(levels_of);
@@ -1542,14 +1546,14 @@ impl Page<'_> {
                 reset(ui, &p, "Split depth for this run", &mut draft.depth, None, depth_label(settings.max_depth));
             });
             if draft.depth.map(levels_of).unwrap_or(settings.max_depth) != Some(0) {
-                ui.add_space(8.0);
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     let name = "Request a split even for a small task";
                     checkbox(ui, &p, &mut draft.force_split, name);
                     reset(ui, &p, name, &mut draft.force_split, false, "Off");
                 });
             }
-            ui.add_space(12.0);
+            ui.add_space(8.0);
             ui.label(muted(&p, "These limits also affect running tasks on this daemon."));
             ui.add_space(6.0);
             self.show_numbers(ui, width, settings, &defaults);
@@ -1565,8 +1569,8 @@ impl Page<'_> {
             ui.add_space(6.0);
             ui.label(muted(&p, "Multiple workers are instructed to return answers without editing files."));
         }
-        ui.add_space(10.0);
-        row_rule(ui, &p);
+        ui.add_space(6.0);
+        divider(ui);
         show_scale_warning(ui, &p, settings, draft.depth.map(levels_of).unwrap_or(settings.max_depth));
         let reason = self.start_error(draft, settings);
         let mut start = false;
@@ -2777,6 +2781,49 @@ mod tests {
         assert!(scale_warning(&set, Some(1)).is_none());
         set.agent_retries = 5;
         assert!(scale_warning(&set, Some(1)).is_some());
+    }
+
+    #[test]
+    fn spydr_expanded_launch_form_fits_without_scrolling() {
+        let mut app = App::new(vec2(1920.0, 1080.0));
+        app.state.workspaces.get_mut("ws").unwrap().project_kind = Some("git".into());
+        let mut settings = app.state.spydr.settings().clone();
+        settings.concurrency = 8;
+        settings.workers = 4;
+        app.state.spydr.set_settings(settings);
+        app.state.spydr.view.set_draft(Draft {
+            title: "Write the manual".into(),
+            description: (1..=8).map(|n| format!("Chapter {n}")).collect::<Vec<_>>().join("\n"),
+            workspace: Some("ws".into()),
+            ..Default::default()
+        });
+        let texts = app.click("Run options");
+        for label in [
+            "Split depth for this run",
+            "Request a split even for a small task",
+            "Agents at once",
+            "Workers on a task",
+            "Tasks at most",
+            "Start",
+        ] {
+            assert!(find(&texts, label).is_some(), "{label}");
+        }
+        assert!(texts.iter().any(|(text, _)| text.starts_with("High workload.")));
+
+        let footer = "Agents use your workspace permissions and plan credits. Keep the app open to launch new agents.";
+        let rect = find(&texts, footer).expect("launch form footer");
+        let settings = find(&texts, "Settings").unwrap();
+        assert!(rect.bottom() - settings.top() <= 920.0, "{settings:?} to {rect:?}");
+        assert!(rect.bottom() < app.size.y - 20.0);
+        app.frame(vec![
+            Event::PointerMoved(pos2(rect.center().x, settings.center().y)),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -500.0),
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(find(&app.settle(), footer), Some(rect));
     }
 
     #[test]
