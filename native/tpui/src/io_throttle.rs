@@ -375,60 +375,174 @@ fn target(root: &Path, group: &Group) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+const IO_JOURNAL: &str = "io-throttle.json";
+const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct IoChange {
+    control: IoControl,
+    before: String,
+    after: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum IoControl {
+    Max(String),
+    Weight,
+    Priority,
+}
+
+impl IoControl {
+    fn file(&self) -> &'static str {
+        match self {
+            Self::Max(_) => "io.max",
+            Self::Weight => "io.weight",
+            Self::Priority => "io.prio.class",
+        }
+    }
+
+    fn current<'a>(&self, raw: &'a str) -> Option<&'a str> {
+        match self {
+            Self::Max(device) => raw
+                .lines()
+                .map(str::trim)
+                .find(|line| line.split_whitespace().next() == Some(device)),
+            _ => Some(raw.trim()),
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct IoRecord {
+    boot: String,
+    dir: PathBuf,
+    identity: (u64, u64),
+    changes: Vec<IoChange>,
+}
+
+fn cgroup_identity(dir: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(dir)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+struct IoJournal {
+    state: PathBuf,
+    root: PathBuf,
+    boot: String,
+    lock: std::fs::File,
+}
+
+impl Drop for IoJournal {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
+}
+
+impl IoJournal {
+    fn open(state: PathBuf, root: PathBuf, boot: String) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::create_dir_all(&state)?;
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(state.join("io-throttle.lock"))?;
+        lock.try_lock()
+            .map_err(|_| io::Error::other("Another TPUI window controls disk I/O limits"))?;
+        let journal = Self {
+            state,
+            root,
+            boot,
+            lock,
+        };
+        journal.restore()?;
+        Ok(journal)
+    }
+
+    fn live() -> io::Result<Self> {
+        let state = crate::session::state_dir()
+            .ok_or_else(|| io::Error::other("No private state directory"))?;
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+        Self::open(state, CGROUP_ROOT.into(), boot)
+    }
+
+    fn save(&self, dir: &Path, changes: Vec<IoChange>) -> io::Result<IoRecord> {
+        let record = IoRecord {
+            boot: self.boot.clone(),
+            dir: dir.canonicalize()?,
+            identity: cgroup_identity(dir)?,
+            changes,
+        };
+        if !record.dir.starts_with(&self.root) {
+            return Err(io::Error::other("I/O cgroup is outside the controller"));
+        }
+        crate::session::write_private(&self.state, IO_JOURNAL, &serde_json::to_vec(&record)?)?;
+        Ok(record)
+    }
+
+    fn restore(&self) -> io::Result<()> {
+        let path = self.state.join(IO_JOURNAL);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        let record: IoRecord = serde_json::from_slice(&bytes)?;
+        if record.boot == self.boot && record.dir.starts_with(&self.root) {
+            match record.dir.canonicalize() {
+                Ok(dir) if dir == record.dir && cgroup_identity(&dir)? == record.identity => {
+                    for change in record.changes {
+                        let file = dir.join(change.control.file());
+                        let raw = match std::fs::read_to_string(&file) {
+                            Ok(raw) => raw,
+                            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                            Err(err) => return Err(err),
+                        };
+                        if change.control.current(&raw) == Some(change.after.trim()) {
+                            std::fs::write(file, change.before)?;
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+        }
+        std::fs::remove_file(path)
+    }
+}
+
+pub(crate) fn recover_at_start() {
+    if cfg!(test) || crate::host::is_flatpak() {
+        return;
+    }
+    if crate::session::state_dir().is_some_and(|dir| dir.join(IO_JOURNAL).is_file()) {
+        let _ = std::thread::Builder::new().name("tpui-io-recovery".into()).spawn(|| {
+            if let Err(error) = IoJournal::live() {
+                log::warn!("Could not recover disk I/O limits: {error}");
+            }
+        });
+    }
+}
+
 #[derive(Default)]
 struct Applied {
     dir: PathBuf,
     disks: Vec<BlockDeviceTarget>,
     level: ThrottleLevel,
-    weight: bool,
-    priority: bool,
+    journal: Option<IoJournal>,
 }
 
 impl Applied {
-    fn clear(&mut self) {
-        self.level = ThrottleLevel::Calm;
+    fn reset(&mut self) -> io::Result<()> {
+        if let Some(journal) = &self.journal {
+            journal.restore()?;
+        }
         self.dir.clear();
         self.disks.clear();
-        self.weight = false;
-        self.priority = false;
-    }
-
-    /// Never replace another program's caps, including changes made during a session.
-    fn reset(&mut self) -> io::Result<()> {
-        if self.level == ThrottleLevel::Calm {
-            return Ok(());
-        }
-        if !self.dir.try_exists()? {
-            self.clear();
-            return Ok(());
-        }
-        let file = self.dir.join("io.max");
-        let limits = std::fs::read_to_string(&file)?;
-        let mut error = None;
-        for disk in &self.disks {
-            let expected = format_io_max_line(&disk.dev_id, self.level);
-            if limits.lines().any(|line| line.trim() == expected.trim())
-                && let Err(err) = std::fs::write(&file, format_io_max_line(&disk.dev_id, ThrottleLevel::Calm))
-            {
-                error = Some(err);
-            }
-        }
-        let spec = self.level.spec();
-        for (set, name, old, default) in [
-            (self.weight, "io.weight", format!("default {}", spec.weight), "default 100"),
-            (self.priority, "io.prio.class", spec.prio_class.to_owned(), "no-change"),
-        ] {
-            if set
-                && std::fs::read_to_string(self.dir.join(name))?.trim() == old
-                && let Err(err) = std::fs::write(self.dir.join(name), default)
-            {
-                error = Some(err);
-            }
-        }
-        if let Some(error) = error {
-            return Err(error);
-        }
-        self.clear();
+        self.level = ThrottleLevel::Calm;
         Ok(())
     }
 
@@ -447,39 +561,75 @@ impl Applied {
         }
         let file = dir.join("io.max");
         let limits = std::fs::read_to_string(&file)?;
+        let mut changes = Vec::new();
         for disk in &disks {
-            for line in limits.lines() {
-                let mut parts = line.split_whitespace();
-                if parts.next() == Some(&disk.dev_id) && parts.any(|p| !p.ends_with("=max")) {
-                    return Err(io::Error::other(format!("{} already has an I/O limit", disk.name)));
-                }
+            let control = IoControl::Max(disk.dev_id.clone());
+            let current = control.current(&limits);
+            if current.is_some_and(|line| {
+                line.split_whitespace()
+                    .skip(1)
+                    .any(|p| !p.ends_with("=max"))
+            }) {
+                return Err(io::Error::other(format!(
+                    "{} already has an I/O limit",
+                    disk.name
+                )));
             }
+            changes.push(IoChange {
+                control,
+                before: current.map_or_else(
+                    || format_io_max_line(&disk.dev_id, ThrottleLevel::Calm),
+                    |line| format!("{line}\n"),
+                ),
+                after: format_io_max_line(&disk.dev_id, level),
+            });
         }
         std::fs::OpenOptions::new().write(true).open(&file)?;
         if level == ThrottleLevel::Calm {
             return Ok(());
         }
+        let spec = level.spec();
+        for (control, before, after) in [
+            (
+                IoControl::Weight,
+                "default 100",
+                format!("default {}", spec.weight),
+            ),
+            (IoControl::Priority, "no-change", spec.prio_class.to_owned()),
+        ] {
+            if before != after
+                && std::fs::read_to_string(dir.join(control.file()))
+                    .is_ok_and(|s| s.trim() == before)
+            {
+                changes.push(IoChange {
+                    control,
+                    before: before.into(),
+                    after,
+                });
+            }
+        }
+        let journal = self
+            .journal
+            .as_ref()
+            .ok_or_else(|| io::Error::other("I/O journal unavailable"))?;
+        let record = journal.save(&dir, changes)?;
+        for change in record.changes {
+            let optional = !matches!(change.control, IoControl::Max(_));
+            let result = std::fs::write(dir.join(change.control.file()), change.after);
+            if !optional {
+                result?;
+            }
+        }
         self.dir = dir;
         self.level = level;
-        for disk in disks {
-            std::fs::write(&file, format_io_max_line(&disk.dev_id, level))?;
-            self.disks.push(disk);
-        }
-        let spec = level.spec();
-        let optional = |name: &str, original: &str, value: &str| {
-            let path = self.dir.join(name);
-            std::fs::read_to_string(&path).is_ok_and(|s| s.trim() == original)
-                && std::fs::write(path, value).is_ok()
-        };
-        self.weight = optional("io.weight", "default 100", &format!("default {}", spec.weight));
-        self.priority =
-            spec.prio_class != "no-change" && optional("io.prio.class", "no-change", spec.prio_class);
+        self.disks = disks;
         Ok(())
     }
 
     fn apply(&mut self, request: Request) -> io::Result<String> {
         let Some(group) = request.group else {
             self.reset()?;
+            self.journal = None;
             return Ok(String::new());
         };
         if cfg!(test) {
@@ -489,6 +639,9 @@ impl Applied {
         let disks = discover_target_disks(request.names, Path::new("/sys"));
         let scope = if dir.ends_with("workspaces") { "Workspaces" } else { "Daemon and children" };
         let names = disks.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
+        if self.journal.is_none() {
+            self.journal = Some(IoJournal::live()?);
+        }
         self.change(dir, disks, request.level)?;
         Ok(format!("{scope} · {names}"))
     }
@@ -869,6 +1022,46 @@ mod tests {
     }
 
     #[test]
+    fn startup_journal_restores_owned_caps_and_preserves_manual_changes() {
+        let root = test_root("io-journal");
+        let dir = root.join("workspaces");
+        std::fs::create_dir(&dir).unwrap();
+        let state = root.join("state");
+        let journal = IoJournal::open(state.clone(), root.clone(), "boot".into()).unwrap();
+        let old = format_io_max_line("8:0", ThrottleLevel::Calm);
+        let new = format_io_max_line("8:0", ThrottleLevel::Severe);
+        journal
+            .save(
+                &dir,
+                vec![
+                    IoChange {
+                        control: IoControl::Max("8:0".into()),
+                        before: old.clone(),
+                        after: new.clone(),
+                    },
+                    IoChange {
+                        control: IoControl::Weight,
+                        before: "default 100".into(),
+                        after: "default 10".into(),
+                    },
+                ],
+            )
+            .unwrap();
+        std::fs::write(dir.join("io.max"), &new).unwrap();
+        std::fs::write(dir.join("io.weight"), "default 42").unwrap();
+        assert!(IoJournal::open(state.clone(), root.clone(), "boot".into()).is_err());
+        drop(journal);
+        drop(IoJournal::open(state.clone(), root.clone(), "boot".into()).unwrap());
+        assert_eq!(std::fs::read_to_string(dir.join("io.max")).unwrap(), old);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("io.weight")).unwrap(),
+            "default 42"
+        );
+        assert!(!state.join(IO_JOURNAL).exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn applies_caps_then_restores_only_owned_values() {
         let root = test_root("io");
         let group = crate::cpu_limit::limit(&[6768], None, Some("test.scope")).group.unwrap();
@@ -882,9 +1075,20 @@ mod tests {
         std::fs::write(ws.join("io.weight"), "default 100\n").unwrap();
         std::fs::write(ws.join("io.prio.class"), "no-change\n").unwrap();
         assert_eq!(target(&root, &group).unwrap(), ws);
-        let disks = vec![BlockDeviceTarget { dev_id: "259:0".into(), name: "nvme0n1".into() }];
-        let mut limits = Applied::default();
-        limits.change(ws.clone(), disks.clone(), ThrottleLevel::Severe).unwrap();
+        let disks = vec![BlockDeviceTarget {
+            dev_id: "259:0".into(),
+            name: "nvme0n1".into(),
+        }];
+        let journal =
+            IoJournal::open(root.join("state"), root.clone(), "test-boot".into()).unwrap();
+        let mut limits = {
+            let mut applied = Applied::default();
+            applied.journal = Some(journal);
+            applied
+        };
+        limits
+            .change(ws.clone(), disks.clone(), ThrottleLevel::Severe)
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "259:0 rbps=52428800 wbps=10485760 riops=500 wiops=150\n"
@@ -896,8 +1100,18 @@ mod tests {
         assert_eq!(std::fs::read_to_string(ws.join("io.weight")).unwrap(), "default 42");
         assert_eq!(std::fs::read_to_string(ws.join("io.prio.class")).unwrap(), "no-change");
         std::fs::write(&file, "259:0 rbps=500").unwrap();
-        let mut limits = Applied::default();
-        assert!(limits.change(ws.clone(), disks, ThrottleLevel::Heavy).is_err());
+        let journal =
+            IoJournal::open(root.join("state"), root.clone(), "test-boot".into()).unwrap();
+        let mut limits = {
+            let mut applied = Applied::default();
+            applied.journal = Some(journal);
+            applied
+        };
+        assert!(
+            limits
+                .change(ws.clone(), disks, ThrottleLevel::Heavy)
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "259:0 rbps=500");
         std::fs::write(ws.join("cgroup.events"), "populated 0\n").unwrap();
         assert!(target(&root, &group).is_err());

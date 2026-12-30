@@ -21,16 +21,6 @@ pub(super) fn update(
     files::mkdir(&p.opt)?;
     let app = root.join("TurboPaseo.app");
     let legacy = root.join("TPUI.app");
-    if !app.exists()
-        && let Some(old) = files::list(&root).into_iter().rev().find(|v| {
-            v.file_name().is_some_and(|n| {
-                n.to_string_lossy().starts_with(".TurboPaseo.app.")
-                    && n.to_string_lossy().ends_with(".old")
-            })
-        })
-    {
-        fs::rename(old, &app)?
-    }
     if app.exists()
         && !legacy.exists()
         && existing.and_then(|u| u.digest(p)).as_deref() == Some(sum)
@@ -89,18 +79,31 @@ pub(super) fn update(
     if !ui_helper(&staged.join("Contents/MacOS/TPUI"), None, false) {
         return Err(error("io", "downloaded TurboPaseo.app did not start"));
     }
-    let old = root.join(format!(".TurboPaseo.app.{}.old", process::id()));
     if app.exists() {
-        fs::rename(&app, &old)?
-    }
-    if let Err(e) = fs::rename(staged, &app) {
-        if old.exists() {
-            fs::rename(&old, &app)?
+        use std::os::unix::ffi::OsStrExt;
+        let from =
+            std::ffi::CString::new(staged.as_os_str().as_bytes()).map_err(io::Error::other)?;
+        let to = std::ffi::CString::new(app.as_os_str().as_bytes()).map_err(io::Error::other)?;
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
+            return Err(io::Error::last_os_error().into());
         }
-        return Err(e.into());
+    } else {
+        fs::rename(&staged, &app)?;
     }
-    files::sync_dir(&root);
-    for f in [old, legacy] {
+    if let Err(error) = fs::File::open(&root)
+        .and_then(|dir| dir.sync_all())
+        .and_then(|()| fs::File::open(stage.path())?.sync_all())
+    {
+        let preserved = stage.keep();
+        return Err(super::error(
+            "io",
+            format!(
+                "could not sync installed app: {error}; staging kept at {}",
+                preserved.display()
+            ),
+        ));
+    }
+    for f in [staged, legacy] {
         if f.is_dir() {
             fs::remove_dir_all(f)?
         }
@@ -110,4 +113,30 @@ pub(super) fn update(
         format!("{}\n", json!({"tag":tag,"sha256":sum,"path":app})),
     )?;
     Ok(true)
+}
+
+pub(super) fn recover(p: &Paths) -> Result {
+    let recorded = read(p.opt.join("tpui-macos.json"))
+        .and_then(|s| serde_json::from_str::<Json>(&s).ok())
+        .unwrap_or_default();
+    let mut roots = vec![PathBuf::from("/Applications"), home().join("Applications")];
+    let path = Path::new(recorded.s("path"));
+    if let Some(root) = path.parent().filter(|root| root.is_absolute()) {
+        roots.insert(0, root.to_owned());
+    }
+    for root in &roots {
+        let app = root.join("TurboPaseo.app");
+        if !app.exists()
+            && let Some(old) = files::list(&root).into_iter().rev().find(|v| {
+                v.file_name().is_some_and(|n| {
+                    n.to_string_lossy().starts_with(".TurboPaseo.app.")
+                        && n.to_string_lossy().ends_with(".old")
+                })
+            })
+        {
+            fs::rename(old, &app)?;
+            files::sync_dir(root);
+        }
+    }
+    Ok(())
 }

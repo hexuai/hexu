@@ -64,50 +64,84 @@ impl DeviceIdentity {
     }
 
     fn load_or_create() -> Self {
-        let label = default_device_label();
-        if let Some(path) = Self::key_path()
-            && let Ok(raw) = std::fs::read_to_string(&path)
-            && let Ok(stored) = serde_json::from_str::<StoredDeviceKey>(&raw)
-            && stored.v == 1
-            && stored.alg == "ed25519"
-            && let Ok(pkcs8) = STANDARD.decode(stored.pkcs8_b64.as_bytes())
-            && let Ok(keypair) = Ed25519KeyPair::from_pkcs8(&pkcs8)
-        {
-            let public_key_b64 = STANDARD.encode(keypair.public_key().as_ref());
-            return Self {
-                keypair,
-                public_key_b64,
-                label,
-            };
-        }
-
-        let rng = SystemRandom::new();
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("system RNG failed for Ed25519");
-        let keypair =
-            Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("generated Ed25519 PKCS#8 invalid");
-        let public_key_b64 = STANDARD.encode(keypair.public_key().as_ref());
-
-        if let Some(path) = Self::key_path()
-            && let Some(dir) = path.parent()
-            && let Some(name) = path.file_name().and_then(|n| n.to_str())
-        {
-            let stored = StoredDeviceKey {
-                v: 1,
-                alg: "ed25519".to_owned(),
-                pkcs8_b64: STANDARD.encode(pkcs8.as_ref()),
-            };
-            if let Ok(json) = serde_json::to_string_pretty(&stored)
-                && let Err(err) = crate::session::write_private(dir, name, json.as_bytes())
-            {
-                log::warn!("could not save device key to {}: {err}", path.display());
-            }
-        }
-
+        let keypair = Self::key_path()
+            .and_then(|path| match load_or_publish(&path) {
+                Ok(keypair) => Some(keypair),
+                Err(err) => {
+                    log::warn!(
+                        "could not load or save device key at {}: {err}",
+                        path.display()
+                    );
+                    None
+                }
+            })
+            .unwrap_or_else(|| generate_key().0);
         Self {
+            public_key_b64: STANDARD.encode(keypair.public_key().as_ref()),
             keypair,
-            public_key_b64,
-            label,
+            label: default_device_label(),
         }
+    }
+}
+
+fn generate_key() -> (Ed25519KeyPair, StoredDeviceKey) {
+    let rng = SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("system RNG failed for Ed25519");
+    let keypair =
+        Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("generated Ed25519 PKCS#8 invalid");
+    (
+        keypair,
+        StoredDeviceKey {
+            v: 1,
+            alg: "ed25519".into(),
+            pkcs8_b64: STANDARD.encode(pkcs8.as_ref()),
+        },
+    )
+}
+
+fn decode_key(raw: &[u8]) -> Option<Ed25519KeyPair> {
+    let stored = serde_json::from_slice::<StoredDeviceKey>(raw).ok()?;
+    if stored.v != 1 || stored.alg != "ed25519" {
+        return None;
+    }
+    let pkcs8 = STANDARD.decode(stored.pkcs8_b64.as_bytes()).ok()?;
+    Ed25519KeyPair::from_pkcs8(&pkcs8).ok()
+}
+
+fn load_or_publish(path: &std::path::Path) -> std::io::Result<Ed25519KeyPair> {
+    use std::io;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("device key has no parent"))?;
+    let _lock = crate::session::lock_private(dir, ".device-key.lock")?;
+    match std::fs::read(path) {
+        Ok(raw) => {
+            if let Some(keypair) = decode_key(&raw) {
+                return Ok(keypair);
+            }
+            crate::session::set_aside(path, &"invalid or unsupported device key");
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    let (keypair, stored) = generate_key();
+    let temp = crate::session::write_beside(path, &serde_json::to_vec(&stored)?, 0o600)?;
+    let published = std::fs::hard_link(&temp, path);
+    let _ = std::fs::remove_file(temp);
+    match published {
+        Ok(()) => {
+            #[cfg(unix)]
+            std::fs::File::open(dir)?.sync_all()?;
+            Ok(keypair)
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => decode_key(&std::fs::read(path)?)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "could not decode existing device key",
+                )
+            }),
+        Err(err) => Err(err),
     }
 }
 
@@ -128,6 +162,41 @@ fn default_device_label() -> String {
 mod tests {
     use super::*;
     use ring::signature::{ED25519, UnparsedPublicKey};
+
+    #[test]
+    fn concurrent_creators_publish_one_identity_and_quarantine_invalid_keys() {
+        let dir = std::env::temp_dir().join(crate::client::next_req_id("test-device-key"));
+        let path = dir.join("device-key.json");
+        std::fs::create_dir(&dir).unwrap();
+        let broken = br#"{"v":2}"#;
+        std::fs::write(&path, broken).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let keys = std::thread::scope(|scope| {
+            let create = || {
+                barrier.wait();
+                load_or_publish(&path)
+                    .unwrap()
+                    .public_key()
+                    .as_ref()
+                    .to_vec()
+            };
+            let other = scope.spawn(create);
+            [create(), other.join().unwrap()]
+        });
+        assert_eq!(keys[0], keys[1]);
+        assert_eq!(
+            std::fs::read(dir.join("device-key.json.broken")).unwrap(),
+            broken
+        );
+        assert_eq!(
+            decode_key(&std::fs::read(&path).unwrap())
+                .unwrap()
+                .public_key()
+                .as_ref(),
+            keys[0]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn signs_paseo_device_auth_transcript_verifiably() {

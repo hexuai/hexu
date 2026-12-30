@@ -320,7 +320,9 @@ impl PaseoApp {
             session.restore(&cc.egui_ctx, &mut state, &dir);
             state.spydr.dir = Some(dir.clone());
             state.bug_reports.dir = Some(dir.clone());
-            SessionKeeper::new(dir, window)
+            let mut keeper = SessionKeeper::new(dir, window);
+            keeper.seed_drafts(&state);
+            keeper
         });
         startup_perf::mark("after_session_restore");
         if update::takeover() == Some(true) {
@@ -1308,6 +1310,8 @@ fn main() -> eframe::Result {
     let mut config = AppConfig::load_fast();
     let args = parse_args();
     startup_perf::mark("after_config_and_args");
+    #[cfg(target_os = "linux")]
+    io_throttle::recover_at_start();
     if args.no_builtin_plugins {
         config.builtin_plugin_uis.enabled = false;
     }

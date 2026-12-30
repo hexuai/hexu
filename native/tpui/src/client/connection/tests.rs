@@ -400,3 +400,109 @@ fn host_switch_never_resends_unanswered_messages_and_server_info_verifies_server
         "same server_id must resend deduplicated message after server_info"
     );
 }
+
+#[tokio::test]
+async fn reconnect_flushes_the_old_burst_and_reports_unsent_commands_after_connecting() {
+    use futures_util::{SinkExt, StreamExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let destination = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("ws://{}/ws", destination.local_addr().unwrap());
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (event_tx, event_rx) = unbounded();
+    let client = tokio::spawn(run_client_loop(
+        url,
+        None,
+        cmd_rx,
+        event_tx,
+        egui::Context::default(),
+        None,
+    ));
+    let test = async {
+        let accept = async || {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(stream).await.unwrap()
+        };
+        drop(accept().await);
+        let mut daemon = accept().await;
+        assert!(daemon.next().await.unwrap().unwrap().is_text());
+        let info = json!({
+            "type": "session", "message": { "type": "status", "payload": {
+                "status": "server_info", "serverId": "old", "features": {}
+            }}
+        });
+        daemon
+            .send(Message::Text(info.to_string().into()))
+            .await
+            .unwrap();
+        loop {
+            let frame = daemon.next().await.unwrap().unwrap();
+            if frame
+                .to_text()
+                .is_ok_and(|s| s.contains("plugin.list.request"))
+            {
+                break;
+            }
+        }
+        cmd_tx
+            .send(UiCommand::PluginEnable {
+                plugin_id: "old-host-only".into(),
+            })
+            .unwrap();
+        cmd_tx
+            .send(UiCommand::Reconnect {
+                url: target.clone(),
+                password: None,
+            })
+            .unwrap();
+        cmd_tx
+            .send(UiCommand::CancelAgent {
+                agent_id: "post-reconnect".into(),
+            })
+            .unwrap();
+
+        loop {
+            let frame = daemon.next().await.unwrap().unwrap();
+            if frame.is_close() {
+                panic!("closed before sending the pre-reconnect mutation");
+            }
+            if frame.to_text().is_ok_and(|s| s.contains("old-host-only")) {
+                break;
+            }
+        }
+
+        let mut connecting = false;
+        let mut dropped = false;
+        let mut refused = false;
+        while !dropped || !refused {
+            while let Ok(event) = event_rx.try_recv() {
+                match event {
+                    DaemonEvent::Connecting { url }
+                        if url == crate::client::shown_address(&target) =>
+                    {
+                        connecting = true;
+                    }
+                    DaemonEvent::ErrorBanner(reason)
+                        if reason == crate::client::CONNECTION_DROPPED =>
+                    {
+                        assert!(connecting);
+                        dropped = true;
+                    }
+                    DaemonEvent::CancelAgentFailed { agent_id, .. }
+                        if agent_id == "post-reconnect" =>
+                    {
+                        assert!(connecting);
+                        refused = true;
+                    }
+                    _ => {}
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), test)
+        .await
+        .unwrap();
+    client.abort();
+}

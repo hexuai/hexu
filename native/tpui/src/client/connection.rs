@@ -147,7 +147,20 @@ pub(super) async fn run_client_loop(
         }
     }
 
+    let mut offline = Vec::new();
+    let mut reconnect_errors = Vec::new();
     loop {
+        for cmd in &offline {
+            if let UiCommand::Reconnect {
+                url: new_url,
+                password: new_pw,
+            } = cmd
+            {
+                requests.reset_for_host_switch(*new_url != url);
+                url.clone_from(new_url);
+                password.clone_from(new_pw);
+            }
+        }
         emit(
             &event_tx,
             &egui_ctx,
@@ -156,6 +169,12 @@ pub(super) async fn run_client_loop(
             },
         );
 
+        for event in reconnect_errors.drain(..) {
+            emit(&event_tx, &egui_ctx, event);
+        }
+        for cmd in offline.drain(..) {
+            handle_offline_command(cmd, &mut requests, &event_tx, &egui_ctx);
+        }
         match DaemonSocket::connect(&url, password.as_deref()).await {
             Ok((mut socket, daemon_password)) => {
                 backoff = Duration::from_millis(250);
@@ -211,6 +230,7 @@ pub(super) async fn run_client_loop(
                 latency_interval.tick().await;
 
                 let mut reconnect_requested = false;
+                let mut attention_changed = false;
                 let mut disconnected_emitted = false;
                 requests.forget_requests();
                 requests.pinned_daemon_public_key_b64 = pinned_key;
@@ -281,7 +301,8 @@ pub(super) async fn run_client_loop(
                             }
                             let mut send_failed = false;
                             pending_ops.clear();
-                            for mut cmd in cmd_burst.drain(..) {
+                            let mut burst = cmd_burst.drain(..);
+                            while let Some(mut cmd) = burst.next() {
                             let images = match &mut cmd {
                                 UiCommand::SendMessage { images, .. } => Some(images),
                                 UiCommand::SwitchProvider(params) => Some(&mut params.images),
@@ -301,10 +322,11 @@ pub(super) async fn run_client_loop(
                             }
                             match cmd {
                                 UiCommand::Reconnect { url: new_url, password: new_pw } => {
-                                    let host_changed = new_url != url;
-                                    url = new_url;
-                                    password = new_pw;
-                                    requests.reset_for_host_switch(host_changed);
+                                    if !pending_ops.is_empty() {
+                                        let _ = socket.send_ops_batch(&pending_ops).await;
+                                    }
+                                    offline.push(UiCommand::Reconnect { url: new_url, password: new_pw });
+                                    offline.extend(&mut burst);
                                     reconnect_requested = true;
                                     let _ = socket.close().await;
                                     send_failed = true;
@@ -386,6 +408,9 @@ pub(super) async fn run_client_loop(
                                 }
                                 UiCommand::UpdateAgentMetadata { agent_id, patch } => {
                                     let request_id = next_req_id("meta");
+                                    requests.mutations.insert(request_id.clone(), UiCommand::UpdateAgentMetadata {
+                                        agent_id: agent_id.clone(), patch: patch.clone(),
+                                    });
                                     let message = crate::protocol::wrap_session(json!({
                                         "type": "agent.metadata.update.request",
                                         "agentId": agent_id,
@@ -836,13 +861,18 @@ pub(super) async fn run_client_loop(
                                     )));
                                 }
                                 UiCommand::DeleteAgent { agent_id } => {
+                                    let request_id = next_req_id("del");
+                                    requests.mutations.insert(request_id.clone(), UiCommand::DeleteAgent {
+                                        agent_id: agent_id.clone(),
+                                    });
                                     pending_ops.push(TpC2sOp::AgentAction {
                                         action: agent_action::DELETE,
-                                        request_id: next_req_id("del"),
+                                        request_id,
                                         agent_id,
                                     });
                                 }
                                 UiCommand::ClearAttention { agent_id } => {
+                                    attention_changed = true;
                                     pending_ops.push(TpC2sOp::AgentAction {
                                         action: agent_action::CLEAR_ATTENTION,
                                         request_id: String::new(),
@@ -986,6 +1016,18 @@ pub(super) async fn run_client_loop(
                                         _ => None,
                                     };
                                     let request_id = next_req_id("send");
+                                    if matches!(&other,
+                                        UiCommand::CloseTerminal { .. }
+                                        | UiCommand::PluginEnable { .. }
+                                        | UiCommand::PluginDisable { .. }
+                                        | UiCommand::PluginReload { .. }
+                                        | UiCommand::PluginRemove { .. }
+                                        | UiCommand::DownloadLocalSpeechModel { .. }
+                                        | UiCommand::DeleteLocalSpeechModel { .. }
+                                        | UiCommand::ReconcileAgentSkills)
+                                    {
+                                        requests.mutations.insert(request_id.clone(), other.clone());
+                                    }
                                     let payload = encode_command(other, &request_id);
                                     if let (Some((client_message_id, is_switch, deduplicated)), Some(payload)) =
                                         (sent, &payload)
@@ -1340,6 +1382,20 @@ pub(super) async fn run_client_loop(
                     );
                 }
 
+                let (deferred_tx, deferred_rx) = crossbeam_channel::unbounded();
+                let event_tx = if reconnect_requested {
+                    &deferred_tx
+                } else {
+                    &event_tx
+                };
+                if attention_changed || !requests.mutations.is_empty() {
+                    requests.needs_full_refresh_on_reconnect = true;
+                }
+                for (_, cmd) in requests.mutations.drain() {
+                    if let Some(event) = command_error(cmd, CONNECTION_DROPPED) {
+                        emit(event_tx, &egui_ctx, event);
+                    }
+                }
                 for (_, ask) in requests.asks.drain() {
                     if matches!(
                         ask,
@@ -1526,6 +1582,7 @@ pub(super) async fn run_client_loop(
                     );
                 }
                 if reconnect_requested {
+                    reconnect_errors.extend(deferred_rx.try_iter());
                     continue;
                 }
             }
@@ -1556,53 +1613,64 @@ pub(super) async fn run_client_loop(
                             backoff = Duration::from_millis(250);
                             break;
                         }
-                        UiCommand::AddRelayToRemote {
-                            host_id,
-                            target_url,
-                            password: remote_pw,
-                            expected_server_id,
-                        } => {
-                            spawn_add_relay_to_remote(
-                                host_id,
-                                target_url,
-                                remote_pw,
-                                expected_server_id,
-                                event_tx.clone(),
-                                egui_ctx.clone(),
-                            );
-                        }
-                        // The next connection starts with these.
-                        UiCommand::SetAlerts(on) => requests.no_alerts = !on,
-                        UiCommand::SetClipboardSync(wanted) => {
-                            requests.clipboard_sync_wanted = wanted;
-                        }
-                        UiCommand::ReadDroppedLocalImages {
-                            paths,
-                            in_new_workspace,
-                            in_report,
-                        } => {
-                            spawn_read_dropped_local_images(
-                                paths,
-                                in_new_workspace,
-                                in_report,
-                                event_tx.clone(),
-                                egui_ctx.clone(),
-                            );
-                        }
-                        UiCommand::PlayFor(band) => requests.band = band,
-                        UiCommand::Presence(presence) => requests.presence = presence,
-                        UiCommand::SetActiveWorkspace(ws_id) => requests.active_workspace_id = ws_id,
-                        UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
-                        UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
-                        UiCommand::PickFiles => crate::file_dialog::open(&event_tx, &egui_ctx),
-                        UiCommand::PickBoardAvatar => crate::file_dialog::open_avatar(&event_tx, &egui_ctx),
-                        other => {
-                            if let Some(answer) = refuse(other) {
-                                emit(&event_tx, &egui_ctx, answer);
-                            }
-                        }
+                        other => handle_offline_command(other, &mut requests, &event_tx, &egui_ctx),
                     }
                 }
+            }
+        }
+    }
+}
+
+fn handle_offline_command(
+    cmd: UiCommand,
+    requests: &mut Requests,
+    event_tx: &Sender<DaemonEvent>,
+    egui_ctx: &egui::Context,
+) {
+    match cmd {
+        UiCommand::AddRelayToRemote {
+            host_id,
+            target_url,
+            password: remote_pw,
+            expected_server_id,
+        } => {
+            spawn_add_relay_to_remote(
+                host_id,
+                target_url,
+                remote_pw,
+                expected_server_id,
+                event_tx.clone(),
+                egui_ctx.clone(),
+            );
+        }
+        // The next connection starts with these.
+        UiCommand::SetAlerts(on) => requests.no_alerts = !on,
+        UiCommand::SetClipboardSync(wanted) => {
+            requests.clipboard_sync_wanted = wanted;
+        }
+        UiCommand::ReadDroppedLocalImages {
+            paths,
+            in_new_workspace,
+            in_report,
+        } => {
+            spawn_read_dropped_local_images(
+                paths,
+                in_new_workspace,
+                in_report,
+                event_tx.clone(),
+                egui_ctx.clone(),
+            );
+        }
+        UiCommand::PlayFor(band) => requests.band = band,
+        UiCommand::Presence(presence) => requests.presence = presence,
+        UiCommand::SetActiveWorkspace(ws_id) => requests.active_workspace_id = ws_id,
+        UiCommand::ShowAlert(alert) => alerts::show(alert, event_tx, egui_ctx),
+        UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
+        UiCommand::PickFiles => crate::file_dialog::open(event_tx, egui_ctx),
+        UiCommand::PickBoardAvatar => crate::file_dialog::open_avatar(event_tx, egui_ctx),
+        other => {
+            if let Some(answer) = refuse(other) {
+                emit(event_tx, egui_ctx, answer);
             }
         }
     }
