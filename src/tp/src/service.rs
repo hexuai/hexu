@@ -9,31 +9,95 @@ pub fn query(program: &str, args: &[&str]) -> Option<String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
 }
+#[cfg(target_os = "linux")]
+pub fn unit_dirs() -> [PathBuf; 4] {
+    [
+        config_root().join("systemd/user"),
+        "/etc/systemd/user".into(),
+        "/usr/lib/systemd/user".into(),
+        "/lib/systemd/user".into(),
+    ]
+}
+
+#[cfg(target_os = "linux")]
+pub fn unit_files(dirs: &[PathBuf], name: &str) -> Vec<PathBuf> {
+    let Some(unit) = dirs
+        .iter()
+        .map(|dir| dir.join(name))
+        .find(|path| path.symlink_metadata().is_ok())
+    else {
+        return vec![];
+    };
+    let mut dropins = std::collections::BTreeMap::new();
+    for dir in dirs.iter().rev() {
+        for path in files::list(dir.join(format!("{name}.d"))) {
+            if path.extension().is_some_and(|ext| ext == "conf") {
+                dropins.insert(path.file_name().unwrap().to_owned(), path);
+            }
+        }
+    }
+    std::iter::once(unit).chain(dropins.into_values()).collect()
+}
+
+#[cfg(target_os = "linux")]
+pub fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let (key, value) = line.split_once('=')?;
+    (key.trim() == name).then(|| value.trim())
+}
+
+#[cfg(target_os = "linux")]
+fn managed_exec(exec: &str) -> bool {
+    let exec = exec.trim_start_matches(['-', '@', '+', '!', ':']);
+    let program = match exec.as_bytes().first() {
+        Some(b'"' | b'\'') => exec[1..].split(exec.as_bytes()[0] as char).next(),
+        _ => exec.split_whitespace().next(),
+    };
+    program.is_some_and(|path| path.rsplit('/').next() == Some("paseo-tp"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn systemd_state(action: &str, name: &str) -> String {
+    query("systemctl", &["--user", action, name])
+        .filter(|value| match action {
+            "is-active" => matches!(value.as_str(), "active" | "inactive" | "failed"),
+            "is-enabled" => matches!(value.as_str(), "enabled" | "disabled" | "static"),
+            _ => false,
+        })
+        .unwrap_or_else(|| "unknown".into())
+}
+
+#[cfg(target_os = "linux")]
+fn systemd_status() -> Json {
+    let name = "paseo.service";
+    let paths = unit_files(&unit_dirs(), name);
+    let Some(path) = paths.first() else {
+        return Json::Null;
+    };
+    let mut commands = Vec::new();
+    for body in paths.iter().filter_map(read) {
+        for line in body.lines() {
+            match field(line, "ExecStart") {
+                Some("") => commands.clear(),
+                Some(exec) => commands.push(exec.to_owned()),
+                None => {}
+            }
+        }
+    }
+    json!({
+        "manager": "systemd",
+        "unit": name,
+        "path": path,
+        "exec": (!commands.is_empty()).then(|| commands.join("\n")),
+        "managed": (!commands.is_empty()).then(|| commands.iter().all(|exec| managed_exec(exec))),
+        "enabled": systemd_state("is-enabled", name),
+        "active": systemd_state("is-active", name),
+    })
+}
+
 pub fn status() -> Json {
     #[cfg(target_os = "linux")]
     {
-        if !unit_path().exists()
-            && !["/etc", "/usr/lib", "/lib"]
-                .iter()
-                .any(|r| Path::new(r).join("systemd/user/paseo.service").exists())
-        {
-            return Json::Null;
-        }
-        let get = |k: &str| {
-            if Path::new("/run/systemd/system").exists() {
-                query("systemctl", &["--user", k, "paseo.service"])
-                    .and_then(|s| s.lines().next().map(String::from))
-                    .filter(|s| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-            } else {
-                None
-            }
-        };
-        json!({
-            "manager": "systemd",
-            "unit": "paseo.service",
-            "enabled": get("is-enabled"),
-            "active": get("is-active"),
-        })
+        systemd_status()
     }
     #[cfg(target_os = "macos")]
     {
@@ -42,7 +106,7 @@ pub fn status() -> Json {
             .find_map(|p| {
                 let n = p.file_name()?.to_str()?;
                 (n.to_lowercase().contains("paseo") && n.ends_with(".plist")).then(
-                    || json!({"manager":"launchd","unit":n,"enabled":"configured","active":null}),
+                    || json!({"manager":"launchd","unit":n,"path":p,"enabled":"unknown","active":"unknown"}),
                 )
             })
             .unwrap_or_default()
@@ -54,12 +118,12 @@ pub fn status() -> Json {
             return json!({
                 "manager": "windows",
                 "unit": "paseo",
-                "enabled": null,
+                "enabled": "unknown",
                 "active": if s.contains("RUNNING"){"active"}else{"inactive"},
             });
         }
         if query("schtasks.exe", &["/Query", "/TN", "TurboPaseo"]).is_some() {
-            json!({"manager":"schtasks","unit":"TurboPaseo","enabled":"configured","active":null})
+            json!({"manager":"schtasks","unit":"TurboPaseo","enabled":"unknown","active":"unknown"})
         } else {
             Json::Null
         }
@@ -145,34 +209,84 @@ pub fn systemctl(action: &str, unit: &str) -> Result {
 }
 #[cfg(target_os = "linux")]
 pub fn install_unit(p: &Paths, path: &Path) -> Result {
+    write_unit(p, path, false)
+}
+
+#[cfg(target_os = "linux")]
+fn write_unit(p: &Paths, path: &Path, force: bool) -> Result {
     let body = unit(p);
-    if path.symlink_metadata().is_ok() {
-        return Err(error("conflict", "Paseo user service already exists"));
-    }
+    let backup = match path.symlink_metadata() {
+        Ok(_) if !force => {
+            return Err(error("conflict", "Paseo user service already exists"));
+        }
+        Ok(_) => {
+            let folder = tempfile::Builder::new()
+                .prefix("paseo.service.backup-")
+                .tempdir_in(path.parent().unwrap())?;
+            files::mode(folder.path(), 0o700)?;
+            fs::hard_link(path, folder.path().join("paseo.service"))?;
+            Some(folder)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
     private(path, &body)?;
     if let Err(failure) =
         systemctl("daemon-reload", "").and_then(|_| systemctl("enable", "paseo.service"))
     {
         if read(path).as_deref() == Some(body.as_str()) {
-            fs::remove_file(path)?;
+            if let Some(folder) = backup {
+                if let Err(e) = fs::rename(folder.path().join("paseo.service"), path) {
+                    return Err(error(
+                        "io",
+                        format!(
+                            "Failed to restore the unit from {}: {e}",
+                            folder.keep().display()
+                        ),
+                    ));
+                }
+            } else {
+                fs::remove_file(path)?;
+            }
             let _ = systemctl("daemon-reload", "");
+        } else if let Some(folder) = backup {
+            let _ = folder.keep();
         }
         return Err(failure);
+    }
+    if let Some(folder) = backup {
+        let _ = folder.keep();
     }
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-fn manage(p: &Paths, action: &str) -> Result {
+fn manage(p: &Paths, action: &str, force: bool) -> Result {
     let path = unit_path();
     let unit_name = "paseo.service";
     match action {
         "install" => {
-            p.required()?;
-            if !status().is_null() {
-                return Err(error("conflict", "Paseo user service already exists"));
+            let existing = status();
+            if !existing.is_null() {
+                let local = existing["path"] == json!(path);
+                let dropins = unit_files(&unit_dirs(), unit_name).len() > 1;
+                if !force || !local || dropins {
+                    let mut message = format!(
+                        "Paseo user service already exists at {}",
+                        existing.s("path")
+                    );
+                    if let Some(exec) = existing["exec"].as_str() {
+                        message += &format!(" (ExecStart={exec})");
+                    }
+                    return Err(error("conflict", message).hint(if local && !dropins {
+                        "Use tp service install --force to replace the unit or tp migrate --apply to migrate it in place."
+                    } else {
+                        "Use tp migrate --apply to migrate the installed unit."
+                    }));
+                }
             }
-            install_unit(p, &path)
+            p.required()?;
+            write_unit(p, &path, force)
         }
         "remove" | "uninstall" => {
             if !read(&path)
@@ -300,36 +414,103 @@ fn manage(p: &Paths, action: &str) -> Result {
     }
 }
 pub fn command(c: &Cli, p: &Paths) -> Result {
-    let action = c.words.first().map(String::as_str).unwrap_or("status");
-    if c.words.len() > 1
-        || !matches!(
-            action,
-            "status"
-                | "enable"
-                | "disable"
-                | "install"
-                | "remove"
-                | "uninstall"
-                | "start"
-                | "stop"
-                | "restart"
-        )
-    {
+    let action = c.get("action").unwrap_or("status");
+    if !matches!(
+        action,
+        "status"
+            | "enable"
+            | "disable"
+            | "install"
+            | "remove"
+            | "uninstall"
+            | "start"
+            | "stop"
+            | "restart"
+    ) {
         return Err(usage(
-            "usage: tp service [status|install|enable|disable|start|stop|restart|remove]",
+            "usage: tp service [status|install|enable|disable|start|stop|restart|remove] [options]",
+        ));
+    }
+    let force = c.has("force");
+    if force && (action != "install" || !cfg!(target_os = "linux")) {
+        return Err(usage(
+            "--force is available only for tp service install on Linux",
         ));
     }
     if action != "status" {
         let _lock = matches!(action, "install" | "remove" | "uninstall")
             .then(|| p.lock())
             .transpose()?;
-        manage(p, action)?
+        #[cfg(target_os = "linux")]
+        manage(p, action, force)?;
+        #[cfg(not(target_os = "linux"))]
+        manage(p, action)?;
     }
     let j = status();
-    let text = if j.is_null() {
+    c.emit(
+        json!({"service":j,"changed":action!="status"}),
+        status_text(&j),
+    )
+}
+
+fn status_text(j: &Json) -> String {
+    if j.is_null() {
         "no configured Paseo service".into()
     } else {
-        format!("service: {} ({})", j.s("unit"), j.s("manager"))
-    };
-    c.emit(json!({"service":j,"changed":action!="status"}), text)
+        let mut text = format!(
+            "service: {} ({})\nrunning: {}\nboot: {}",
+            j.s("unit"),
+            j.s("manager"),
+            j["active"].as_str().unwrap_or("unknown"),
+            j["enabled"].as_str().unwrap_or("unknown"),
+        );
+        for key in ["path", "exec"] {
+            if let Some(value) = j[key].as_str() {
+                text += &format!("\n{key}: {value}");
+            }
+        }
+        if j["managed"] == false {
+            text += "\nmanagement: not TurboPaseo-managed";
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_text_displays_running_and_boot_states() {
+        for (active, enabled) in [
+            ("active", "enabled"),
+            ("inactive", "static"),
+            ("failed", "disabled"),
+            ("unknown", "unknown"),
+        ] {
+            let text = status_text(&json!({
+                "unit": "paseo.service",
+                "manager": "systemd",
+                "active": active,
+                "enabled": enabled,
+                "path": "/home/test/.config/systemd/user/paseo.service",
+                "exec": "/usr/bin/paseo-bun daemon run",
+                "managed": false,
+            }));
+            assert!(text.contains(&format!("running: {active}\nboot: {enabled}")));
+            assert!(text.contains("path: /home/test/.config/systemd/user/paseo.service"));
+            assert!(text.contains("exec: /usr/bin/paseo-bun daemon run"));
+            assert!(text.contains("not TurboPaseo-managed"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ownership_checks_the_executable() {
+        assert!(managed_exec(
+            r#"-"/opt/custom prefix/bin/paseo-tp" daemon run"#
+        ));
+        assert!(!managed_exec("/bin/paseo-bun daemon run"));
+        assert!(!managed_exec("/bin/paseo daemon run --home /tmp/paseo-tp"));
+    }
 }
