@@ -166,13 +166,15 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| {
+            ctx.run_ui(input, |ui| {
                 begin_pass(ui.ctx());
                 on_hover(ui, key, target, || {
                     work.set(work.get() + 1);
                     true
                 });
-            });
+            })
+            .textures_delta
+            .clear();
         };
         frame(1.0, vec![Event::PointerMoved(pos)]);
         frame(
