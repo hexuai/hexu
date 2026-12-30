@@ -261,7 +261,7 @@ impl Memory {
                 Err(error) => {
                     log::warn!("the agent graph cannot keep what it learns: {error}");
                     drop(tx);
-                    return ctx.request_repaint();
+                    return crate::pane::wake_panes(&ctx, &[crate::pane::Pane::Sidebar, crate::pane::Pane::Conversation]);
                 }
             };
             let recalled = store.recall(MOST_RECALLED).unwrap_or_else(|error| {
@@ -269,7 +269,7 @@ impl Memory {
                 Recalled::default()
             });
             let _ = tx.send(recalled);
-            ctx.request_repaint();
+            crate::pane::wake_panes(&ctx, &[crate::pane::Pane::Sidebar, crate::pane::Pane::Conversation]);
             while let Ok(job) = work.recv() {
                 if let Err(error) = store.save(std::iter::once(job).chain(work.try_iter())) {
                     log::warn!("cannot keep what the agent graph has learned: {error}");

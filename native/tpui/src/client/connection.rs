@@ -564,6 +564,9 @@ pub(super) async fn run_client_loop(
                                     pending_ops.push(TpC2sOp::RawJson(build_schedule_save(&req_id, fields)));
                                     requests.schedules.insert(req_id, ScheduleRequest::Save);
                                 }
+                                UiCommand::PrefetchBoard(workspace) => {
+                                    pending_ops.extend(requests.prefetch_board(workspace).map(TpC2sOp::RawJson));
+                                }
                                 UiCommand::WatchBoard(next) => {
                                     pending_ops.extend(requests.watch_board(next).into_iter().map(TpC2sOp::RawJson));
                                 }
@@ -878,6 +881,11 @@ pub(super) async fn run_client_loop(
                                         request_id: String::new(),
                                         agent_id,
                                     });
+                                }
+                                UiCommand::PrefetchFilesRoot(cwd) => {
+                                    let request_id = next_req_id("fswarm");
+                                    requests.files_root_prefetch = Some((request_id.clone(), cwd.clone()));
+                                    pending_ops.push(TpC2sOp::FileExplorer { request_id, cwd, path: None, is_file: false });
                                 }
                                 UiCommand::ListFiles { cwd, path } => {
                                     pending_ops.push(TpC2sOp::FileExplorer {

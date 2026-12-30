@@ -75,6 +75,15 @@ pub struct ScheduleDraft {
 }
 
 impl AppState {
+    pub(crate) fn refresh_schedules_if_due(&mut self) {
+        const REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+        if !self.schedules.loading
+            && self.schedules.last_fetched.is_none_or(|t| t.elapsed() >= REFRESH_INTERVAL)
+        {
+            self.refresh_schedules();
+        }
+    }
+
     pub fn refresh_schedules(&mut self) {
         self.schedules.loading = true;
         // Timestamp before request so failures aren't retried immediately.

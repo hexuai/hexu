@@ -273,6 +273,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             had_events = true;
             state.changes.everything();
         }
+    } else if pending_procs && state.processes.poll() {
+        had_events = true;
+        state.changes.pane(Pane::Sidebar);
     }
     state.poll_worktrees(&ctx);
     if !defer_bg {
@@ -370,6 +373,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let chrome = state.zen_panels.visibility();
     let sidebar_available = !phone && state.show_left_sidebar && !state.focus_mode;
     let sidebar_open = sidebar_available && chrome > 0.0;
+    if !sidebar_open && !(phone && state.show_left_sidebar) {
+        state.clear_sidebar_hover();
+    }
     if !state.command_center.open && (!state.show_left_sidebar || (!phone && (state.focus_mode || chrome == 0.0))) {
         state.restore_theme_preview(&ctx);
     }

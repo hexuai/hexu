@@ -207,6 +207,7 @@ pub enum UiCommand {
         request_id: String,
         answer: PermissionAnswer,
     },
+    PrefetchFilesRoot(String),
     ListFiles {
         cwd: String,
         path: Option<String>,
@@ -307,6 +308,7 @@ pub enum UiCommand {
         sub: u64,
     },
     WatchBoard(Option<(u64, String)>),
+    PrefetchBoard(String),
     WatchCua(Option<(u64, crate::cua::CuaWatchTarget)>),
     WatchManager(Option<u64>),
     /// Changes the settings of the daemon that are in the patch.
@@ -407,6 +409,7 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
     Some(match cmd {
         UiCommand::WatchBoard(Some((watch, _))) => DaemonEvent::BoardFeed { watch, result: Err(error()) },
         UiCommand::WatchBoard(None) => return None,
+        UiCommand::PrefetchBoard(workspace) => DaemonEvent::BoardPrefetched { workspace, feed: None },
         UiCommand::WatchCua(Some((watch, _))) => DaemonEvent::CuaStatus { watch, result: Err(error()) },
         UiCommand::WatchCua(None) => return None,
         UiCommand::WatchManager(Some(watch)) => DaemonEvent::ManagerEvent { watch, result: Err(error()) },
@@ -460,6 +463,7 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
             DaemonEvent::TerminalCreated { cwd, quick, result: Err(error()) }
         }
         UiCommand::CloseTerminal { terminal_id } => DaemonEvent::TerminalClosed { terminal_id, success: false },
+        UiCommand::PrefetchFilesRoot(cwd) => DaemonEvent::PrefetchedFilesRoot { cwd, entries: Vec::new(), error: Some(error()) },
         UiCommand::ReadFile { cwd, path } => {
             DaemonEvent::FileContentLoaded { cwd, path, content: String::new(), error: Some(error()) }
         }
@@ -826,7 +830,9 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::ObserveTerminal { .. }
         | UiCommand::CreateTerminal { .. }
         | UiCommand::WatchTerminals(_)
+        | UiCommand::PrefetchFilesRoot(_)
         | UiCommand::WatchBoard(_)
+        | UiCommand::PrefetchBoard(_)
         | UiCommand::WatchCua(_)
         | UiCommand::WatchManager(_)
         | UiCommand::RefreshAll
