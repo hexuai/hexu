@@ -216,6 +216,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             ),
         );
         state.update_toast.sidebar = Some(list);
+        let list = list.with_max_y((list.bottom() - state.update_toast.covers).max(list.top()));
         let list = if p.win2k {
             let well = list.shrink2(Vec2::new(4.0, 0.0));
             crate::win2k::paint_bevel(ui.painter(), well, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
@@ -1999,8 +2000,7 @@ fn show_list(
     let header_h = ui_row(density.sidebar_row_height().min(32.0));
     let row_spacing = density.sidebar_row_spacing();
     let group_gap = density.sidebar_group_gap();
-    let covered = state.update_toast.covers;
-    let tail_pad = covered + if density == DensityPreset::Compact { 4.0 } else { 8.0 };
+    let tail_pad = if density == DensityPreset::Compact { 4.0 } else { 8.0 };
     // A conversation opened elsewhere brings its row into view. Check if selection changed
     // in O(1) before scanning `rows` with `rposition`.
     let reveal = if state.active_view == ActiveView::Conversation
@@ -2085,7 +2085,7 @@ fn show_list(
                 let y = layout.row_tops[i];
                 let h = layout.row_bottoms[i] - y;
                 let top = Pos2::new(origin.x, origin.y + y);
-                scroll_into_view(ui, Rect::from_min_size(top, Vec2::new(1.0, h + covered)));
+                scroll_into_view(ui, Rect::from_min_size(top, Vec2::new(1.0, h)));
             }
             let first = layout.row_bottoms.partition_point(|&b| b < viewport.top());
             let mut glides = flow::Rows::default();

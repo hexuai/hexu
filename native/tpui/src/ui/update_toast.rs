@@ -57,7 +57,7 @@ pub struct UpdateToast {
     /// The list of the sidebar, above its footer, where it was painted last. Most frames show it as
     /// it was before, or not at all.
     pub sidebar: Option<Rect>,
-    /// How much of the end of that list the notice covers. The list ends that much later.
+    /// How much of the end of that place belongs to the notice. The list ends above it.
     pub covers: f32,
     /// What went wrong with an update that the user asked for.
     failure: Option<String>,
@@ -308,7 +308,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut AppState, sidebar: Option<Re
             ui.set_opacity(opacity);
             (is_clicked, is_closed) = paint(ui, &p, &notice, width, anim_time);
         });
-    cover(ctx, state, in_list.map_or(0.0, |_| area.response.rect.height() + 8.0));
+    cover(ctx, state, in_list.map_or(0.0, |_| area.response.rect.height() + 14.0));
     if is_closed {
         state.dismiss_update(notice.id);
     } else if is_clicked {
@@ -316,7 +316,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut AppState, sidebar: Option<Re
     }
 }
 
-/// Has the list of the sidebar end `height` later.
+/// Has the list of the sidebar end `height` earlier.
 fn cover(ctx: &egui::Context, state: &mut AppState, height: f32) {
     if state.update_toast.covers != height {
         state.update_toast.covers = height;

@@ -262,7 +262,7 @@ fn the_notice_follows_a_sidebar_that_hides_and_comes_back() {
 }
 
 #[test]
-fn the_last_workspaces_can_be_scrolled_above_the_notice() {
+fn the_list_of_the_sidebar_ends_above_the_notice() {
     let (ctx, mut state) = state();
     settle(&ctx, &mut state);
     assert_eq!(state.update_toast.covers, 0.0);
@@ -270,7 +270,16 @@ fn the_last_workspaces_can_be_scrolled_above_the_notice() {
     settle(&ctx, &mut state).expect("a notice");
     let list = state.update_toast.sidebar.expect("a sidebar");
     let notice = place(&ctx, CARD).expect("the notice");
-    assert!((state.update_toast.covers - (list.bottom() - notice.top())).abs() < 1.0, "{notice:?} in {list:?}");
+    let gap = notice.top() - (list.bottom() - state.update_toast.covers);
+    assert!((5.0..=7.0).contains(&gap), "{notice:?} in {list:?}");
+    // The painted list is cut there too.
+    state.changes.pane(crate::pane::Pane::Sidebar);
+    let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+    out.textures_delta.clear();
+    let ends: Vec<f32> =
+        out.shapes.iter().filter(|s| s.clip_rect.min == list.min).map(|s| s.clip_rect.bottom()).collect();
+    assert!(!ends.is_empty(), "the list has something to say");
+    assert!(ends.iter().all(|end| *end < notice.top()), "{ends:?} behind {notice:?}");
 
     state.show_left_sidebar = false;
     settle(&ctx, &mut state).expect("a notice");
