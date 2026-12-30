@@ -6,7 +6,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 pub(super) const JOB: Duration = Duration::from_secs(30 * 60);
-const SETUP: Duration = Duration::from_secs(120);
+pub(super) const SETUP: Duration = Duration::from_secs(120);
 
 pub(super) fn command(bin: &Path) -> Command {
     let mut cmd = std::process::Command::new(bin);
@@ -37,9 +37,10 @@ pub(super) fn command(bin: &Path) -> Command {
     cmd
 }
 
+const OUTPUT_LIMIT: usize = 32 * 1024;
+
 // Drain both pipes through EOF even when the guest writes more than we display.
-async fn tail(mut pipe: impl AsyncRead + Unpin) -> std::io::Result<String> {
-    const LIMIT: usize = 32 * 1024;
+async fn tail(mut pipe: impl AsyncRead + Unpin, limit: usize) -> std::io::Result<String> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 8192];
     let mut clipped = false;
@@ -49,8 +50,8 @@ async fn tail(mut pipe: impl AsyncRead + Unpin) -> std::io::Result<String> {
             break;
         }
         bytes.extend_from_slice(&chunk[..n]);
-        if bytes.len() > LIMIT {
-            bytes.drain(..bytes.len() - LIMIT);
+        if bytes.len() > limit {
+            bytes.drain(..bytes.len() - limit);
             clipped = true;
         }
     }
@@ -61,7 +62,11 @@ async fn tail(mut pipe: impl AsyncRead + Unpin) -> std::io::Result<String> {
     Ok(text)
 }
 
-pub(super) async fn output(mut cmd: Command, deadline: Duration) -> Result<String, String> {
+pub(super) async fn output(cmd: Command, deadline: Duration) -> Result<String, String> {
+    output_limit(cmd, deadline, OUTPUT_LIMIT).await
+}
+
+pub(super) async fn output_limit(mut cmd: Command, deadline: Duration, limit: usize) -> Result<String, String> {
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -70,7 +75,7 @@ pub(super) async fn output(mut cmd: Command, deadline: Duration) -> Result<Strin
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let (status, out, err) = tokio::time::timeout(deadline, async {
-        tokio::try_join!(child.wait(), tail(stdout), tail(stderr))
+        tokio::try_join!(child.wait(), tail(stdout, limit), tail(stderr, OUTPUT_LIMIT))
     })
     .await
     .map_err(|_| "Runtime timed out. Check for a remaining VM.")?
@@ -116,6 +121,14 @@ fn mount(path: &str, writable: bool) -> Result<String, String> {
     Ok(format!("{path}{}", if writable { "" } else { ":ro" }))
 }
 
+pub(super) fn volume(cfg: &Settings, path: &str) -> Result<String, String> {
+    if cfg.image.is_empty() || cfg.image.starts_with('-') || cfg.image.chars().any(char::is_whitespace) {
+        return Err("Choose a trusted OCI image.".into());
+    }
+    mount(path, cfg.writable)?;
+    Ok(format!("{path}:/workspace{}", if cfg.writable { "" } else { ":ro" }))
+}
+
 pub(super) fn direct(rt: &Runtime, cfg: &Settings, path: &str, argv: &[String], name: &str) -> Result<Command, String> {
     rt.policy(cfg)?;
     let mut cmd = command(&rt.program);
@@ -149,25 +162,10 @@ pub(super) fn direct(rt: &Runtime, cfg: &Settings, path: &str, argv: &[String], 
             cmd.args([&argv[0], path, "--"]).args(&argv[1..]);
         }
         AppleContainer | Libkrun | SmolVm => {
-            if cfg.image.is_empty() || cfg.image.starts_with('-') || cfg.image.chars().any(char::is_whitespace) {
-                return Err("Choose a trusted OCI image.".into());
-            }
-            mount(path, cfg.writable)?;
-            let volume = format!("{path}:/workspace{}", if cfg.writable { "" } else { ":ro" });
+            let volume = volume(cfg, path)?;
             if rt.backend == SmolVm {
-                cmd.args([
-                    "machine",
-                    "run",
-                    "--image",
-                    &cfg.image,
-                    "--workdir",
-                    "/workspace",
-                    "--volume",
-                    &volume,
-                ]);
-                if !cfg.offline {
-                    cmd.args(["--net", "--block-private"]);
-                }
+                cmd.args(["machine", "run"]);
+                smol::configure(&mut cmd, cfg, &volume);
                 cmd.arg("--").args(argv);
                 return Ok(cmd);
             }
@@ -273,10 +271,8 @@ async fn tart(bin: &Path, name: &str, cfg: &Settings, folder: &str, argv: &[Stri
     result
 }
 
-pub(super) async fn launch(rt: Runtime, cfg: Settings, folder: String, prompt: String) -> Result<String, String> {
-    rt.policy(&cfg)?;
-    let argv = harness(&cfg, prompt)?;
-    let path = Path::new(&folder);
+pub(super) fn workspace(folder: &str) -> Result<PathBuf, String> {
+    let path = Path::new(folder);
     if !path.is_absolute() || !path.is_dir() {
         return Err("Select an existing local workspace.".into());
     }
@@ -288,6 +284,13 @@ pub(super) async fn launch(rt: Runtime, cfg: Settings, folder: String, prompt: S
     {
         return Err("Choose a project folder. Sharing your home directory or a filesystem root is disabled.".into());
     }
+    Ok(canonical)
+}
+
+pub(super) async fn launch(rt: Runtime, cfg: Settings, folder: String, prompt: String) -> Result<String, String> {
+    rt.policy(&cfg)?;
+    let argv = harness(&cfg, prompt)?;
+    let canonical = workspace(&folder)?;
     #[cfg(unix)]
     let folder = canonical
         .to_str()

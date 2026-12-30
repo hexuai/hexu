@@ -130,7 +130,7 @@ const GROUPS: &[Destination] = &[
         group(
             Agents,
             "Workspace limits",
-            "sandbox keep together memory ram cpu processes resource limits cgroup systemd job",
+            "sandbox keep together memory ram cpu swap tasks processes threads resource limits cgroup systemd job process group containment",
         ),
         Expert,
     ),
@@ -176,7 +176,8 @@ const GROUPS: &[Destination] = &[
         ),
         SettingsLevel::Experimental,
     ),
-    group(Connection, "Daemon", "websocket url pairing link password save reconnect status fingerprint default"),
+    group(Connection, "Pair another device", "show pairing qr code copy link phone scan relay"),
+    group(Connection, "Daemon", "websocket ws wss url host port address pairing link password save reconnect status fingerprint default 6767"),
     group(
         Connection,
         "Clipboard sync",
@@ -189,7 +190,7 @@ const GROUPS: &[Destination] = &[
     ),
     group(Connection, "Saved remotes", "hosts switch relay remove"),
     group(Connection, "Add a remote", "save name address pairing link password host"),
-    group(LocalDaemon, "Local daemon", "tp status start stop restart reload install refresh"),
+    group(LocalDaemon, "Local daemon", "tp status start stop restart reload install refresh home endpoint listen port"),
     group(
         LocalDaemon,
         "Daemon runtime",
@@ -198,13 +199,13 @@ const GROUPS: &[Destination] = &[
     group(
         LocalDaemon,
         "Resource limits and tp config",
-        "launcher memory cpu ram mounts swap tasks sandbox configuration reset",
+        "launcher memory cpu ram mounts swap tasks sandbox configuration reset workspace containment cgroup systemd job process group ulimit tmpfs bind var tmp npm scratch cache ugit worktrees root",
     ),
     group(LocalDaemon, "Logs and diagnostics", "daemon logs lines doctor migration check safe fixes copy refresh"),
     group(LocalDaemon, "Installed releases", "local versions release history roll back rollback"),
     group(Doctor, "Doctor", "health check issues warnings report json run again"),
     group(Doctor, "Daemon", "endpoint listener port executable"),
-    group(Doctor, "Installation", "release prefix paseo home folders"),
+    group(Doctor, "Installation", "release prefix paseo home folders executable another installation restart reload"),
     group(
         SettingsSection::Experimental,
         "Experimental",
@@ -225,7 +226,7 @@ const GROUPS: &[Destination] = &[
         "Updates",
         "tpui check auto update download updates restart automatically install version release github",
     ),
-    group(Updates, "TurboPaseo daemon", "paseo tp launcher check install restart"),
+    group(Updates, "TurboPaseo daemon", "paseo tp launcher check install restart reload update"),
     advanced(group(Updates, "Diagnostics", "frame timing performance fps hud cpu graphs"), Expert),
 ];
 
@@ -260,6 +261,10 @@ struct Target {
 
 fn target_id() -> Id {
     Id::unique("settings/search_target")
+}
+
+pub(super) fn targeting(ui: &Ui, heading: &str) -> bool {
+    ui.data(|d| d.get_temp::<Target>(target_id())).is_some_and(|target| target.heading == heading)
 }
 
 pub(super) fn highlight(ui: &mut Ui, p: &Palette, title: &str, rect: Rect) {
@@ -463,6 +468,7 @@ mod tests {
             ("mic delay", "Shortcuts", Standard),
             ("manager name", "Manager", Standard),
             ("enable dictation", "Dictation", Standard),
+            ("pairing qr", "Pair another device", SettingsLevel::Simple),
             ("network scan", "On this network", SettingsLevel::Simple),
             ("fps hud", "Diagnostics", Expert),
             ("hide previews", "Notifications", SettingsLevel::Simple),
@@ -482,6 +488,11 @@ mod tests {
             ("switch daemon", "Daemon runtime", SettingsLevel::Simple),
             ("turbopaseo build", "Daemon runtime", SettingsLevel::Simple),
             ("daemon runtime", "Daemon runtime", SettingsLevel::Simple),
+            ("websocket port", "Daemon", SettingsLevel::Simple),
+            ("workspace-sandbox", "Workspace limits", Expert),
+            ("tp workspace-sandbox", "Resource limits and tp config", SettingsLevel::Simple),
+            ("var-tmp-mount", "Resource limits and tp config", SettingsLevel::Simple),
+            ("tp worktrees-root", "Resource limits and tp config", SettingsLevel::Simple),
         ] {
             let item = search_settings(query).next().unwrap();
             assert_eq!((item.heading, item.level), (heading, level));

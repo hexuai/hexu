@@ -30,6 +30,7 @@ fn runtime(backend: MicroVmBackend) -> Runtime {
     Runtime {
         backend,
         program: "/runtime".into(),
+        smol: smol::Support { allow: true, sessions: true, ram: true },
         resource: Some("/krun".into()),
     }
 }
@@ -168,6 +169,8 @@ fn test_build_never_probes_or_launches() {
         enabled: true,
         ..Settings::default()
     };
+    let job = smol::submit(ctx.clone(), runtime(SmolVm), cfg.clone(), "/tmp".into(), None, smol::Action::Create);
+    assert!(job.get().unwrap().as_ref().unwrap_err().contains("disabled"));
     let result = launch(ctx, runtime(Firecracker), cfg, "/tmp".into(), "test".into());
     assert!(result.get().unwrap().as_ref().unwrap_err().contains("disabled"));
 }
@@ -196,4 +199,30 @@ fn docker_plugin_and_smolvm_keep_their_own_policy_flags() {
         assert_eq!(params.contains(&"--block-private".into()), !offline);
         assert!(params.ends_with(&argv));
     }
+}
+
+#[test]
+fn smolvm_limits_round_trip_and_only_reach_smolvm() {
+    let mut config: AppConfig = serde_json::from_str(r#"{"microvm":{"image":"guest"}}"#).unwrap();
+    let custom = smol::Limits { cpus: 5, memory_mib: 3072, disk_gib: 24 };
+    for (limits, numbers) in [(smol::Limits::default(), ["2","2048","10"]), (custom, ["5","3072","24"])] {
+        config.microvm.limits = limits;
+        config.microvm.persistent = true;
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["microvm"]["limits"]["memoryMiB"], limits.memory_mib);
+        let cfg = serde_json::from_value::<AppConfig>(json).unwrap().microvm;
+        assert_eq!(cfg, config.microvm);
+        for backend in [SmolVm, AppleContainer, Libkrun] {
+            let cmd = run::direct(&runtime(backend), &cfg, "/repo", &["tool".into()], "vm").unwrap();
+            let params = args(&cmd);
+            for (flag, n) in ["--cpus", "--mem", "--storage"].into_iter().zip(numbers) {
+                assert_eq!(params.windows(2).any(|pair| pair == [flag, n]), backend == SmolVm);
+            }
+            assert!(!params.iter().any(|arg| arg == "--disk"));
+        }
+    }
+    config.microvm.limits = smol::Limits { cpus: 0, memory_mib: 10, disk_gib: 999 };
+    assert!(runtime(SmolVm).policy(&config.microvm).is_err());
+    config.clamp();
+    assert_eq!(config.microvm.limits, smol::Limits { cpus: 1, memory_mib: 512, disk_gib: 128 });
 }

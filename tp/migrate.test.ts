@@ -366,6 +366,7 @@ describe("tp migrate", () => {
       "",
       "[Service]",
       "ExecStart=/usr/bin/node /usr/lib/node_modules/@getpaseo/cli/bin/paseo daemon run --home %h/.paseo",
+      "ExecReload=/usr/bin/paseo daemon restart --home %h/.paseo",
       "Restart=on-failure",
       "",
     ].join("\n");
@@ -388,6 +389,9 @@ describe("tp migrate", () => {
     // Backup preserved verbatim, unit updated, daemon-reload called, restart NOT called, system unit untouched
     expect(readFileSync(`${unitFile}.pre-tp-migrate.bak`, "utf8")).toBe(originalUnit);
     expect(readFileSync(unitFile, "utf8")).toContain("ExecStart=%h/.local/bin/paseo-tp daemon run --home %h/.paseo");
+    expect(readFileSync(unitFile, "utf8")).toContain("ExecReload=%h/.local/bin/paseo-tp daemon restart --home %h/.paseo");
+    expect(statSync(unitFile).mode & 0o777).toBe(0o600);
+    expect(statSync(`${unitFile}.pre-tp-migrate.bak`).mode & 0o777).toBe(0o600);
     expect(readFileSync(sysUnit, "utf8")).toContain("/usr/bin/paseo");
     expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("daemon-reload"))).toBe(true);
     expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("restart"))).toBe(false);
@@ -430,6 +434,10 @@ describe("tp migrate", () => {
         "%h/.local/bin/paseo-tp",
       ),
     ).toBe('"/bin/zsh" "-ilc" "exec \\"$$0\\" \\"$$@\\"" "%h/.local/bin/paseo-tp" "daemon" "run" "--home" "/home/u/.paseo"');
+    expect(rewriteSystemdExecStart("/usr/bin/paseo daemon run", "/opt/my 50%/$dir/paseo-tp")).toBe(
+      '"/opt/my 50%%/$$dir/paseo-tp" daemon run',
+    );
+    expect(rewriteSystemdExecStart('/bin/sh -c "exec paseo daemon run"', "/opt/my apps/paseo-tp")).toBeNull();
     expect(rewriteSystemdExecStart('/bin/sh -c "foo && bar"', "%h/.local/bin/paseo-tp")).toBeNull();
   });
 
@@ -444,6 +452,7 @@ describe("tp migrate", () => {
     const originalPlist = [
       '<?xml version="1.0" encoding="UTF-8"?>',
       "<plist version=\"1.0\"><dict>",
+      "  <key>Program</key><string>/usr/local/bin/node</string>",
       "  <key>ProgramArguments</key>",
       "  <array>",
       "    <string>/usr/local/bin/node</string>",
@@ -464,6 +473,9 @@ describe("tp migrate", () => {
     const updated = readFileSync(plistPath, "utf8");
     expect(updated).toContain(`<string>${join(f.binDir, "paseo-tp")}</string>`);
     expect(updated).not.toContain("/usr/local/bin/node");
+    expect(updated).toContain(`<key>Program</key><string>${join(f.binDir, "paseo-tp")}</string>`);
+    expect(statSync(plistPath).mode & 0o777).toBe(0o600);
+    expect(statSync(`${plistPath}.pre-tp-migrate.bak`).mode & 0o777).toBe(0o600);
     expect(rewriteLaunchdPlist("<plist><dict></dict></plist>", "/x/paseo-tp")).toBeNull();
   });
 
@@ -802,7 +814,9 @@ describe("tp migrate", () => {
   test("offers opt-in --install-service when no user unit exists, never overwrites existing unit, never starts without --include-daemon", async () => {
     const f = makeFixture({
       commandHandler: (cmd, args) => {
-        if (cmd === "systemctl" && args.includes("show-environment")) return { status: 0, stdout: "HOME=/tmp\n", stderr: "" };
+        if (cmd === "systemctl" && args.includes("show-environment")) {
+          return { status: 0, stdout: "PATH=/opt/tools::.:/usr/bin:/opt/tools\nTOKEN=private\n", stderr: "" };
+        }
         if (cmd === "systemctl" && args.includes("daemon-reload")) return { status: 0, stdout: "", stderr: "" };
         if (cmd === "systemctl" && args.includes("enable")) return { status: 0, stdout: "", stderr: "" };
         if (cmd === "systemctl" && args.includes("start")) return { status: 0, stdout: "", stderr: "" };
@@ -832,6 +846,9 @@ describe("tp migrate", () => {
     expect(installed.install_service).toBe(true);
     expect(existsSync(unitPath)).toBe(true);
     const unitContent = readFileSync(unitPath, "utf8");
+    expect(unitContent).toContain(`Environment="PATH=${f.binDir}:/opt/tools:/usr/bin:/usr/local/bin:/bin"`);
+    expect(unitContent).not.toContain("TOKEN");
+    expect(statSync(unitPath).mode & 0o777).toBe(0o600);
     expect(unitContent).toContain("ExecStart=%h/.local/bin/paseo-tp daemon run --home %h/.paseo");
     expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("daemon-reload"))).toBe(true);
     expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("enable"))).toBe(true);

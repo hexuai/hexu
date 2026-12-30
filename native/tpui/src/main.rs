@@ -73,6 +73,7 @@ mod port_forward;
 mod processes;
 mod protocol;
 mod prompt_image;
+mod qr;
 mod queue;
 mod redact;
 #[path = "../mobile/src/relay.rs"]

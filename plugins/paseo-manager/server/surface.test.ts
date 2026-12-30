@@ -7,6 +7,7 @@ import {
   scheduleAction,
   subscriptionsAction,
   systemAction,
+  microvmAction,
   terminalAction,
   viewsAction,
 } from "../shared/contracts";
@@ -14,7 +15,7 @@ import { UiBridge } from "./actions";
 import { dispatchUi } from "./guards";
 import { scheduleActionHandler } from "./schedules";
 import { surfaceTools } from "./surface";
-import { subscriptions, system } from "./system";
+import { microvm, subscriptions, system } from "./system";
 import { terminals } from "./terminals";
 import { browser, layout, views } from "./views";
 import { runSortieAction } from "./sortie-bridge";
@@ -185,6 +186,7 @@ describe("Manager live requests", () => {
       layoutAction,
       browserAction,
       systemAction,
+      microvmAction,
       subscriptionsAction,
       viewsAction,
     ]) {
@@ -193,6 +195,39 @@ describe("Manager live requests", () => {
       expect(tool.input).toBe(contract.input);
       expect(z.toJSONSchema(tool.input, { target: "draft-7", io: "input" }).type).toBe("object");
     }
+  });
+});
+
+describe("MicroVM settings and lifecycle", () => {
+  test("uses the live bridge for validated settings and exact local workspace targets", async () => {
+    const { bridge, api, events } = setup();
+    const settings = {
+      enabled: true, backend: "smolVm", image: "guest:1", network: "offline", mount: "read-only",
+      persistent: true, cpus: 4, memoryMiB: 3072, diskGiB: 16,
+    } as const;
+    expect((await microvm(api, bridge, { action: "configure", settings })).ok).toBe(true);
+    expect(events[0]).toEqual({ domain: "microvm", action: "configure", settings });
+    for (const action of ["inspect", "suspend", "resume"] as const) {
+      expect((await microvm(api, bridge, { action, workspace: "library" })).ok).toBe(true);
+      expect(events.at(-1)).toMatchObject({ domain: "microvm", action, workspaceId: "w" });
+    }
+    expect(bridge.pollActions()).toEqual([]);
+  });
+
+  test("rejects invalid settings and never dispatches previews or unconfirmed removal", async () => {
+    const { bridge, api, events } = setup();
+    for (const settings of [{ cpus: 0 }, { memoryMiB: 511 }, { diskGiB: 129 }, { image: "--net" }, {}]) {
+      expect((await microvm(api, bridge, { action: "configure", settings })).ok).toBe(false);
+    }
+    expect(microvmAction.input.safeParse({ action: "configure", settings: { custom: "/bin/sh" } }).success).toBe(false);
+    expect((await microvm(api, bridge, { action: "resume" })).ok).toBe(false);
+    expect((await microvm(api, bridge, { action: "configure", settings: { cpus: 2 }, dryRun: true })).dryRun).toBe(true);
+    const request = { action: "destroy", workspaceId: "w" } as const;
+    expect((await microvm(api, bridge, request)).requiresConfirmation).toBe(true);
+    expect((await microvm(api, bridge, { ...request, dryRun: true, confirm: true })).dryRun).toBe(true);
+    expect(events).toHaveLength(0);
+    expect((await microvm(api, bridge, { ...request, confirm: true })).ok).toBe(true);
+    expect(events).toEqual([{ domain: "microvm", action: "destroy", workspaceId: "w", confirm: true }]);
   });
 });
 

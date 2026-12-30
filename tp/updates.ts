@@ -34,7 +34,7 @@ export interface GitHubRelease {
 const VALID_TAG_RE = /^[A-Za-z0-9._-]+$/;
 
 export function isValidReleaseTag(tag: string): boolean {
-  return tag.length > 0 && VALID_TAG_RE.test(tag);
+  return typeof tag === "string" && tag.length > 0 && VALID_TAG_RE.test(tag);
 }
 
 export function isTpuiTag(tag: string): boolean {

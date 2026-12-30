@@ -6,6 +6,7 @@ import {
   layoutAction,
   browserAction,
   systemAction,
+  microvmAction,
   subscriptionsAction,
   viewsAction,
   type SurfaceResult,
@@ -13,7 +14,7 @@ import {
 import type { UiBridge } from "./actions";
 import { terminals } from "./terminals";
 import { layout, browser, views } from "./views";
-import { system, subscriptions } from "./system";
+import { microvm, system, subscriptions } from "./system";
 
 function tool<S extends z.ZodType>(
   bridge: UiBridge,
@@ -59,6 +60,13 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
       "List built-in tabs, open HTTP(S) url or use browserId to focus, navigate, go back or forward, reload or close with confirmation.",
       browserAction.input,
       browser,
+    ),
+    tool(
+      bridge,
+      "manager_microvm_action",
+      "Inspect local MicroVM settings, runtimes and workspace machine. Configure defaults with settings (backend smolVm or auto for persistent mode, image, mount, network, cpus, memoryMiB, diskGiB). Suspend, resume or destroy a workspace machine by workspaceId or workspace. Preview with dryRun. Destroy requires confirm.",
+      microvmAction.input,
+      microvm,
     ),
     tool(
       bridge,

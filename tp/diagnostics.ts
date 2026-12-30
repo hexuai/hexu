@@ -6,7 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 import { result } from "./cli.ts";
 import { fail } from "./errors.ts";
 
-export function daemonHome(value = process.env.PASEO_HOME ?? "~/.paseo"): string {
+export function daemonHome(value = process.env.PASEO_HOME || "~/.paseo"): string {
   if (value === "~") return homedir();
   return resolve(value.startsWith("~/") ? join(homedir(), value.slice(2)) : value);
 }
@@ -32,15 +32,23 @@ export function daemonConfig(home: string) {
   } = {};
   let configError: string | null = null;
   try {
-    config = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")) ?? {};
+    const parsed = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      configError = `${path}: expected a JSON object`;
+    } else {
+      config = parsed;
+    }
   } catch (error) {
     const code = (error as { code?: string }).code;
-    if (code !== "ENOENT") configError = `cannot read daemon settings from ${path}`;
+    if (error instanceof SyntaxError) configError = `${path}: not valid JSON`;
+    else if (code !== "ENOENT") configError = `cannot read daemon settings from ${path}`;
   }
   const listen = config.daemon?.listen;
+  const endpoint = typeof listen === "string" ? listen.split(",")[0].trim() : "";
+  if (listen !== undefined && !endpoint) configError = `${path}: daemon.listen needs a nonempty address`;
   const log = config.log?.file?.path;
   return {
-    endpoint: typeof listen === "string" ? listen.split(",")[0].trim() : "127.0.0.1:6767",
+    endpoint: endpoint || "127.0.0.1:6767",
     logPath: resolve(home, typeof log === "string" && log.length ? log : "daemon.log"),
     useUgit: config.daemon?.git?.useUgit,
     worktreesRoot: config.worktrees?.root,

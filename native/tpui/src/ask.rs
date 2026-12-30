@@ -42,6 +42,7 @@ impl DatabaseCompactMode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
+    PairingOffer(u64),
     PluginRegistry,
     CheckPluginUpdates,
     UpdatePlugin { id: String, proposal: Value },
@@ -98,6 +99,7 @@ pub enum Ask {
 impl Ask {
     pub fn message(&self, request_id: &str) -> String {
         let mut message = match self {
+            Self::PairingOffer(_) => return crate::protocol::build_daemon_get_pairing_offer(request_id),
             Self::CheckPluginUpdates => json!({"type":"plugin.source.update.preview.request"}),
             Self::UpdatePlugin { proposal, .. } => json!({"type":"plugin.source.update.apply.request", "proposals":[proposal]}),
             Self::PluginRegistry => json!({"type": "plugin.registry.list.request"}),
