@@ -147,7 +147,7 @@ impl SettingsSection {
     const fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
-            Self::Animations => "Animations & Effects",
+            Self::Animations => "Animations & effects",
             Self::Typography => "Text and layout",
             Self::Chat => "Chat",
             Self::Notifications => "Notifications",

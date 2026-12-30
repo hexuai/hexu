@@ -1,7 +1,8 @@
 use super::{
-    card, ping_row, row_rule, section_heading, setting_row, setting_row_with, toggle_switch,
+    card, group_heading, ping_row, row_rule, search, setting_row, setting_row_with, toggle_switch,
 };
 use crate::config::AppConfig;
+use crate::icons::Icon;
 use crate::motion::{self, Effect};
 use crate::theme::Palette;
 use egui::{Painter, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -15,7 +16,7 @@ const ROWS: [(Effect, &str, &str); 7] = [
     (
         Effect::ZenTransition,
         "Zen transition",
-        "Slide the docks and fade to grayscale.",
+        "Slide the side panels away and fade to grayscale.",
     ),
     (
         Effect::UiTransitions,
@@ -30,23 +31,23 @@ const ROWS: [(Effect, &str, &str); 7] = [
     (
         Effect::AmbientMotion,
         "Ambient motion",
-        "Animate the Home backdrop and Vibe orb.",
+        "Animate the New workspace page and the Vibe orb.",
     ),
     (
         Effect::StatusMotion,
         "Status motion",
-        "Animate activity indicators and lightbox fades.",
+        "Animate activity indicators and fade in enlarged pictures.",
     ),
     (
         Effect::GraphAndArena,
-        "Graph and Arena",
-        "Animate the Agent Graph and Arena.",
+        "Agent graph and arena",
+        "Animate both pages.",
     ),
 ];
 
 pub(super) fn show(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> bool {
     let mut changed = false;
-    section_heading(ui, p, "Animations & Effects", "Choose which effects move.");
+    group_heading(ui, p, Icon::Play, "Animations & effects", "Choose which effects move.");
     card(ui, p, |ui| {
         ping_row(ui, "settings.motion", |ui| {
             setting_row(
@@ -60,26 +61,27 @@ pub(super) fn show(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> bool {
             );
         });
         let previews_on = config.animates_interface();
-        for (effect, title, description) in ROWS {
+        ui.add_enabled_ui(config.animate_interface, |ui| {
+            for (effect, title, description) in ROWS {
+                row_rule(ui, p);
+                let enabled = effect.preference(&mut config.animation_effects);
+                let row = setting_row_with(ui, p, (title, description, p.foreground_muted), |ui| {
+                    changed |= toggle_switch(ui, p, enabled, title);
+                    ui.add_space(8.0);
+                    preview(ui, *p, effect, previews_on && *enabled);
+                });
+                search::highlight(ui, p, title, row);
+            }
             row_rule(ui, p);
-            let enabled = effect.preference(&mut config.animation_effects);
-            let row = setting_row_with(ui, p, (title, description, p.foreground_muted), |ui| {
-                changed |= toggle_switch(ui, p, enabled, title);
-                ui.add_space(8.0);
-                preview(ui, *p, effect, previews_on && *enabled);
+            ui.add_enabled_ui(config.animation_effects.ambient_motion, |ui| {
+                let title = "Home animation";
+                let description = "Animate the logo on the New workspace page. Needs ambient motion.";
+                let row = setting_row_with(ui, p, (title, description, p.foreground_muted), |ui| {
+                    changed |= toggle_switch(ui, p, &mut config.animate_home, title);
+                });
+                search::highlight(ui, p, title, row);
             });
-            super::search::highlight(ui, p, title, row);
-        }
-        row_rule(ui, p);
-        setting_row(
-            ui,
-            p,
-            "Home turbine",
-            "Let the Home backdrop respond to the pointer.",
-            |ui| {
-                changed |= toggle_switch(ui, p, &mut config.animate_home, "Home turbine");
-            },
-        );
+        });
     });
     changed
 }
@@ -110,7 +112,7 @@ fn preview(ui: &mut Ui, p: Palette, effect: Effect, animate: bool) {
 
 fn paint(painter: &Painter, rect: Rect, p: &Palette, effect: Effect, time: Option<f64>) {
     let center = rect.center();
-    let accent = p.accent_bright;
+    let accent = p.accent_text();
     let ink = p.foreground_muted;
     let cycle = time.map_or(0.0, |time| (time / 2.4).fract());
     let turn = (cycle * std::f64::consts::TAU) as f32;
@@ -269,6 +271,27 @@ mod tests {
             first.textures_delta.clear();
             second.drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn switches_without_an_effect_are_disabled() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let disabled = |motion: bool, ambient: bool| {
+            let mut config = AppConfig { animate_interface: motion, ..AppConfig::default() };
+            config.animation_effects.ambient_motion = ambient;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                show(ui, &mut config, &p);
+            });
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.unwrap();
+            let switches = tree.nodes.iter().filter(|(_, node)| node.toggled().is_some());
+            switches.filter(|(_, node)| node.is_disabled()).count()
+        };
+        assert_eq!(disabled(true, true), 0);
+        assert_eq!(disabled(true, false), 1, "the home animation needs ambient motion");
+        assert_eq!(disabled(false, true), ROWS.len() + 1);
     }
 
     #[test]
