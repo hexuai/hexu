@@ -106,14 +106,21 @@ fn windows_checks_exe_and_diagnosis_and_never_auto_selects_custom() {
 }
 
 #[test]
-fn a_working_docker_sbx_plugin_precedes_smolvm_but_offline_skips_it() {
+fn auto_prefers_smolvm_when_it_can_enforce_the_policy() {
     let files = Fixture::new(&["docker.exe", "smolvm.exe"]);
     let host = files.host("windows");
+    let ready = host.report("", |_, _| true);
+    let smol = ready.resolve(Auto, &Settings::default()).unwrap();
+    assert_eq!(smol.backend, SmolVm);
+    assert!(smol.smol.ram);
     let report = host.report("", |_, args| {
-        args == ["sbx", "--no-input", "diagnose"] || args == ["machine", "ls"]
+        args == ["sbx", "--no-input", "diagnose"] || args == ["machine", "ls"] || args.contains(&"--storage")
     });
     let mut cfg = Settings::default();
     assert_eq!(report.resolve(Auto, &cfg).unwrap().program, files.0.join("docker.exe"));
+    assert!(report.resolve(SmolVm, &cfg).is_err());
     cfg.offline = true;
-    assert_eq!(report.resolve(Auto, &cfg).unwrap().backend, SmolVm);
+    let smol = report.resolve(Auto, &cfg).unwrap();
+    assert_eq!(smol.backend, SmolVm);
+    assert!(!smol.smol.ram);
 }

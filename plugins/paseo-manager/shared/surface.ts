@@ -110,6 +110,25 @@ export const subscriptionsAction = defineRpc({
   }),
   output: surfaceResult,
 });
+export const microvmAction = defineRpc({
+  name: "manager.microvm.action",
+  input: z.strictObject({
+    ...scope,
+    action: z.enum(["inspect", "configure", "suspend", "resume", "destroy"]),
+    settings: z.strictObject({
+      enabled: z.boolean().optional(),
+      backend: z.enum(["auto", "smolVm", "firecracker", "tart", "dockerSandbox", "appleContainer", "libkrun"]).optional(),
+      persistent: z.boolean().optional(),
+      image: z.string().min(1).max(1024).regex(/^(?!-)[^\s\x00-\x1f\x7f]+$/).optional(),
+      network: z.enum(["allow", "offline"]).optional(),
+      mount: z.enum(["read-only", "read-write"]).optional(),
+      cpus: z.number().int().min(1).max(16).optional(),
+      memoryMiB: z.number().int().min(512).max(32768).optional(),
+      diskGiB: z.number().int().min(1).max(128).optional(),
+    }).optional(),
+  }),
+  output: surfaceResult,
+});
 export const systemAction = defineRpc({
   name: "manager.system.action",
   input: z.object({ action: z.enum(["diagnostics", "plugins", "skills"]), query: id.optional() }),
