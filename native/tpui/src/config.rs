@@ -2287,7 +2287,7 @@ mod tests {
 
     #[test]
     fn split_pane_gap_defaults_for_older_config_json() {
-        let config: AppConfig = serde_json::from_str(r#"{ "ui_font_size": 16.0 }"#).unwrap();
+        let config: AppConfig = serde_json::from_str(r#"{ "uiFontSize": 16.0 }"#).unwrap();
         assert_eq!(config.ui_font_size, 16.0);
         assert_eq!(config.split_pane_gap, 2);
         assert_eq!(AppConfig::default().split_pane_gap, 2);
@@ -2297,7 +2297,7 @@ mod tests {
     fn split_pane_gap_round_trips_and_clamps() {
         for gap in [0, 7, 12, 255] {
             let mut config: AppConfig =
-                serde_json::from_value(json!({ "split_pane_gap": gap })).unwrap();
+                serde_json::from_value(json!({ "splitPaneGap": gap })).unwrap();
             config.clamp();
             let saved: AppConfig =
                 serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
