@@ -45,6 +45,7 @@ mod icon_data;
 mod icons;
 #[cfg(target_os = "linux")]
 mod io_throttle;
+mod jrpg_avatar;
 mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
@@ -105,13 +106,14 @@ mod update;
 mod win_resource;
 mod wayland_dnd;
 mod win2k;
+mod winxp;
 mod worktrees;
 #[cfg(target_os = "ios")]
 #[path = "../mobile/ios/host.rs"]
 mod ios_host;
 
 use crate::client::spawn_daemon_client;
-use crate::config::{AppConfig, SavedHost};
+use crate::config::{AppConfig, SavedHost, TitlebarStyle};
 use crate::icons::{FileIcon, Icon};
 use crate::session::{Session, SessionKeeper};
 use crate::state::AppState;
@@ -290,7 +292,11 @@ impl PaseoApp {
         state.attach_browser(browser_handle, browser_event_rx);
         state.build_time = build_time;
         // 5. Apply exact Paseo theme palette + fastframe-ui look
+        let initial_bare =
+            !ui::titlebar::uses_native_decorations(theme_kind, state.config.titlebar_style);
+        ui::titlebar::init_decorations(&cc.egui_ctx, initial_bare);
         state.sync_theme(&cc.egui_ctx);
+        ui::titlebar::sync(&cc.egui_ctx, &state);
         startup_perf::mark("after_app_state_new");
 
         let pending_wayland_ptrs = wayland_dnd::wayland_ptrs(cc);
@@ -572,6 +578,7 @@ struct CliArgs {
     url: Option<String>,
     password: Option<String>,
     theme: Option<ThemeKind>,
+    titlebar: Option<TitlebarStyle>,
     size: Option<[f32; 2]>,
     bench: bool,
     /// Cases to run (empty = all).
@@ -587,6 +594,7 @@ fn parse_args() -> CliArgs {
     let mut url = std::env::var("PASEO_DAEMON_URL").ok();
     let mut password = std::env::var("PASEO_DAEMON_PASSWORD").ok();
     let mut theme = None;
+    let mut titlebar = None;
     let mut size = None;
     let mut bench = false;
     let mut bench_scale = None;
@@ -614,6 +622,13 @@ fn parse_args() -> CliArgs {
                     && let Some(t) = ThemeKind::from_name(&v)
                 {
                     theme = Some(t);
+                }
+            }
+            "--titlebar" => {
+                if let Some(v) = args.next()
+                    && let Some(style) = TitlebarStyle::from_name(&v)
+                {
+                    titlebar = Some(style);
                 }
             }
             "--size" => {
@@ -669,6 +684,7 @@ fn parse_args() -> CliArgs {
         url,
         password,
         theme,
+        titlebar,
         size,
         bench,
         bench_scale,
@@ -1192,6 +1208,9 @@ fn main() -> eframe::Result {
     if args.aot_plugins {
         config.experimental_aot_plugins = true;
     }
+    if let Some(style) = args.titlebar {
+        config.titlebar_style = style;
+    }
     let url = args.url.unwrap_or_else(|| config.daemon_url.clone());
     let theme = args.theme.unwrap_or(config.theme);
 
@@ -1231,8 +1250,8 @@ fn main() -> eframe::Result {
         .with_min_inner_size([640.0, 440.0])
         .with_maximized(args.size.is_none() && window.maximized)
         .with_fullscreen(args.size.is_none() && window.fullscreen)
-        // This theme draws its own caption.
-        .with_decorations(theme != ThemeKind::Windows2000)
+        // Custom titlebars and classic Windows themes (2000, XP Luna) draw their own window chrome.
+        .with_decorations(ui::titlebar::uses_native_decorations(theme, config.titlebar_style))
         // A restart does not take the keyboard from another window.
         .with_active(update::takeover().is_none() || window.focused);
     // Wayland ignores client-supplied window icons (`winit` uses `.desktop` `app_id`).

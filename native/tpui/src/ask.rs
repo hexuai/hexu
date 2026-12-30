@@ -78,6 +78,14 @@ pub enum Ask {
     ImportSession { key: String, provider: String, handle: String, cwd: String, workspace_id: Option<String> },
     /// Runs safe SQLite maintenance on the daemon's `paseo.db`.
     CompactDaemonDatabase { mode: DatabaseCompactMode },
+    /// Adds or looks up the directory project used to group Bug Reports workspaces.
+    BugTriageAddProject { cwd: String },
+    /// Sets the custom name of the Bug Reports project (e.g. `"TurboPaseo Bug Triage"`).
+    BugTriageRenameProject { project_id: String, name: String },
+    /// Creates a dedicated workspace for a single bug case inside the Bug Reports project.
+    BugTriageCreateWorkspace { case_id: String, project_id: String, path: String, title: String },
+    /// Updates the title of an existing Bug Reports workspace when triage or issue filing refines it.
+    BugTriageRenameWorkspace { workspace_id: String, title: String },
 }
 
 impl Ask {
@@ -195,6 +203,29 @@ impl Ask {
             Self::CompactDaemonDatabase { mode } => json!({
                 "type": "daemon.database.compact.request",
                 "mode": mode.as_str(),
+            }),
+            Self::BugTriageAddProject { cwd } => json!({
+                "type": "project.add.request",
+                "cwd": cwd,
+            }),
+            Self::BugTriageRenameProject { project_id, name } => json!({
+                "type": "project.rename.request",
+                "projectId": project_id,
+                "customName": name,
+            }),
+            Self::BugTriageCreateWorkspace { project_id, path, title, .. } => json!({
+                "type": "workspace.create.request",
+                "source": {
+                    "kind": "directory",
+                    "path": path,
+                    "projectId": project_id,
+                },
+                "title": Some(title.trim()).filter(|title| !title.is_empty()),
+            }),
+            Self::BugTriageRenameWorkspace { workspace_id, title } => json!({
+                "type": "workspace.title.set.request",
+                "workspaceId": workspace_id,
+                "title": title,
             }),
         };
         message["requestId"] = json!(request_id);
@@ -315,6 +346,70 @@ mod tests {
         assert_eq!(
             sent(&Ask::CompactDaemonDatabase { mode: DatabaseCompactMode::Vacuum }),
             json!({ "type": "daemon.database.compact.request", "requestId": "r1", "mode": "vacuum" })
+        );
+    }
+
+    #[test]
+    fn bug_triage_project_and_workspace_requests_serialize_wire_fields() {
+        assert_eq!(
+            sent(&Ask::BugTriageAddProject { cwd: "/home/user/turbopaseo-bugs".into() }),
+            json!({
+                "type": "project.add.request",
+                "requestId": "r1",
+                "cwd": "/home/user/turbopaseo-bugs",
+            })
+        );
+        assert_eq!(
+            sent(&Ask::BugTriageRenameProject {
+                project_id: "prj_1".into(),
+                name: "TurboPaseo Bug Triage".into(),
+            }),
+            json!({
+                "type": "project.rename.request",
+                "requestId": "r1",
+                "projectId": "prj_1",
+                "customName": "TurboPaseo Bug Triage",
+            })
+        );
+        assert_eq!(
+            sent(&Ask::BugTriageCreateWorkspace {
+                case_id: "tpui-1".into(),
+                project_id: "prj_1".into(),
+                path: "/home/user/turbopaseo-bugs/tpui-1".into(),
+                title: "Tab strip jumps".into(),
+            }),
+            json!({
+                "type": "workspace.create.request",
+                "requestId": "r1",
+                "source": {
+                    "kind": "directory",
+                    "path": "/home/user/turbopaseo-bugs/tpui-1",
+                    "projectId": "prj_1",
+                },
+                "title": "Tab strip jumps",
+            })
+        );
+        assert_eq!(
+            sent(&Ask::BugTriageCreateWorkspace {
+                case_id: "tpui-1".into(),
+                project_id: "prj_1".into(),
+                path: "/home/user/turbopaseo-bugs/tpui-1".into(),
+                title: "   ".into(),
+            })
+            .get("title"),
+            None
+        );
+        assert_eq!(
+            sent(&Ask::BugTriageRenameWorkspace {
+                workspace_id: "wks_1".into(),
+                title: "#42 Tab strip jumps".into(),
+            }),
+            json!({
+                "type": "workspace.title.set.request",
+                "requestId": "r1",
+                "workspaceId": "wks_1",
+                "title": "#42 Tab strip jumps",
+            })
         );
     }
 }

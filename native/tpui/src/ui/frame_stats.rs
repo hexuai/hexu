@@ -30,8 +30,12 @@ const INSET: f32 = super::CARD_MARGIN + 6.0;
 /// Height that pages leave free for the counter at the bottom of the card.
 pub const STRIP: f32 = 28.0;
 
+fn status_counter_anchor() -> Option<Pos2> {
+    super::win2k_window::counter_anchor().or_else(super::winxp_window::counter_anchor)
+}
+
 pub fn strip(state: &AppState) -> f32 {
-    if state.frame_stats.show_hud && super::win2k_window::counter_anchor().is_none() { STRIP } else { 0.0 }
+    if state.frame_stats.show_hud && status_counter_anchor().is_none() { STRIP } else { 0.0 }
 }
 
 #[inline]
@@ -143,7 +147,7 @@ fn ensure_hud_bank<'a>(
         // Glyph UVs are normalized to the atlas size at tessellation time.
         atlas_size: ctx.fonts(|f| f.font_image_resolution()),
         font_size_bits: font.size.to_bits(),
-        anchor: super::win2k_window::counter_anchor().map(|pos| (pos.x.to_bits(), pos.y.to_bits())),
+        anchor: status_counter_anchor().map(|pos| (pos.x.to_bits(), pos.y.to_bits())),
         screen_bits: [
             screen.min.x.to_bits(),
             screen.min.y.to_bits(),
@@ -476,7 +480,7 @@ pub fn update_hud_mesh_in_place(
 
 pub(super) fn counter_rect(screen: Rect, ppp: f32) -> Rect {
     let size = Vec2::new(ui_px(102.0) + 14.0, ui_px(12.0) + 4.0);
-    let max = match super::win2k_window::counter_anchor() {
+    let max = match status_counter_anchor() {
         Some(pos) => pos + Vec2::new(7.0, size.y * 0.5),
         None => screen.max - Vec2::splat(INSET),
     };

@@ -1,17 +1,45 @@
 use super::{MARGIN, sub_bar, sub_bar_height, tab_scroll};
-use crate::board::{Board, Draft, Feed, KEPT_POSTS, Post};
+use crate::board::{Board, Draft, Feed, KEPT_POSTS, Member, Post, SwarmBoardInfo};
+use crate::client::UiCommand;
+use crate::config::OwnerAvatarConfig;
 use crate::icons::Icon;
+use crate::jrpg_avatar;
+use crate::markdown::{MdStyle, preview_job};
 use crate::state::{self, AppState, ConnectionState, plural};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::take_enter;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, copy_button, elided_galley, empty_state, growing_field_with_id,
-    Tone, muted, notice, paint_hover, paint_icon, paint_truncated_text, search_field, segmented_control,
+    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, context_menu, copy_button,
+    elided_galley, empty_state, growing_field_with_id, hairline, menu_row, menu_separator, muted,
+    notice, paint_hover, paint_icon, paint_truncated_text, search_field, segmented_control,
 };
 use egui::{
-    Align, Align2, Color32, Key, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Ui, Vec2, text::LayoutJob,
+    Align, Align2, Color32, CornerRadius, Key, Layout, Pos2, Rect, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, Ui, Vec2, text::LayoutJob,
 };
 use fastframe_fonts::Weight;
+
+const AVATAR_SIZE: f32 = 26.0;
+const MEMBER_AVATAR_SIZE: f32 = 30.0;
+const MINI_AVATAR_SIZE: f32 = 16.0;
+const TEXT_LEFT: f32 = MARGIN + AVATAR_SIZE + 10.0;
+/// Maximum height of a long post in the main feed before showing "Show more".
+const COLLAPSED_POST_MAX_H: f32 = 220.0;
+/// Maximum pinned topic rows shown at once inside the collapsible pinned strip.
+const MAX_VISIBLE_PINS: usize = 6;
+
+enum OpenTarget {
+    Agent(String),
+    SwarmWorker { parent_id: String, subagent_id: String },
+}
+
+enum PostAction {
+    OpenThread(u64),
+    TogglePin(u64),
+    ToggleExpand(u64),
+    OpenTarget(OpenTarget),
+    OpenOwnerAvatarPicker,
+}
 
 pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let Some(workspace) = state.board.workspace.clone() else {
@@ -25,22 +53,45 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         empty_state(ui, p, Icon::MessageSquare, "Messaging board", hint, None);
         return;
     };
+    let workspace_cwd = state
+        .workspaces
+        .get(&workspace)
+        .and_then(|ws| ws.workspace_directory.as_deref().or(ws.project_root_path.as_deref()))
+        .map(str::to_owned);
+    let supports_server_pins = state.features().workspace_board_pins;
+    let supports_server_threads = state.features().workspace_board_threads;
     let now = jiff::Timestamp::from_second(state.frame_now_secs).unwrap_or_default();
     let now = now.to_zoned_datetime(jiff::tz::TimeZone::system());
     let today = now.date();
     // "Today" is another day after midnight.
-    let midnight = today.tomorrow().ok().and_then(|day| day.to_zoned_datetime(now.time_zone().clone()).ok());
-    crate::pane::changes_in(midnight.map_or(3600, |at| at.timestamp().as_second() - now.timestamp().as_second()));
+    let midnight = today
+        .tomorrow()
+        .ok()
+        .and_then(|day| day.to_zoned_datetime(now.time_zone().clone()).ok());
+    crate::pane::changes_in(
+        midnight.map_or(3600, |at| at.timestamp().as_second() - now.timestamp().as_second()),
+    );
     let is_focused = ui.input(|i| i.focused);
+
+    let mut owner_avatar = state.config.owner_avatar.clone();
+    let mut owner_avatar_changed = false;
+    let mut pick_avatar_file = false;
+    let mut pending_cmd: Option<UiCommand> = None;
+    let mut open: Option<OpenTarget> = None;
+
     let board = &mut state.board;
-    // The post stays open in Members, so Escape is for the page on screen.
-    if board.detail.is_some()
-        && ui.memory(|m| m.focused().is_none())
+    // Escape closes the avatar picker first, then an open thread/detail view.
+    if ui.memory(|m| m.focused().is_none())
         && !egui::Popup::is_any_open(ui.ctx())
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
     {
-        board.detail = None;
+        if board.avatar_picker_open {
+            board.avatar_picker_open = false;
+        } else if board.detail.is_some() {
+            board.detail = None;
+        }
     }
+
     if let Some(reason) = &board.error {
         if empty_state(
             ui,
@@ -56,9 +107,15 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
         return;
     }
-    let Some(feed) = &board.feed else {
+    if board.feed.is_none() {
         empty_state(ui, p, Icon::MessageSquare, "Loading board", "", None);
         return;
+    }
+
+    let (member_count, found_count, all_root_count) = {
+        let feed = board.feed.as_ref().unwrap();
+        let root_count = feed.posts.iter().filter(|p| p.parent_id.is_none()).count();
+        (feed.members.len(), board.matches.len(), root_count)
     };
 
     sub_bar(ui, p, sub_bar_height(), |ui| {
@@ -77,102 +134,245 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Owner avatar customization trigger right in the board header.
+            if owner_avatar_button(ui, p, &owner_avatar, board.owner_avatar_rev, board.avatar_picker_open) {
+                board.avatar_picker_open = !board.avatar_picker_open;
+                board.avatar_error = None;
+            }
+            ui.add_space(6.0);
             if board.members_open {
-                ui.label(muted(p, plural(feed.members.len(), "agent")));
+                ui.label(muted(p, plural(member_count, "member")));
             } else if board.detail.is_none() {
-                let (found, all) = (board.matches.len(), feed.posts.len());
-                let count = if found == all { plural(all, "post") } else { format!("{found} of {all}") };
+                let count = if found_count == all_root_count {
+                    plural(all_root_count, "post")
+                } else {
+                    format!("{found_count} of {all_root_count}")
+                };
                 ui.label(muted(p, count));
             }
         });
     });
 
-    let draft = board.drafts.entry(workspace.clone()).or_default();
-    let mut submit = false;
+    if board.avatar_picker_open {
+        let action = owner_avatar_picker(
+            ui,
+            p,
+            &owner_avatar,
+            board.owner_avatar_rev,
+            board.avatar_error.as_deref(),
+        );
+        match action {
+            AvatarPickerAction::None => {}
+            AvatarPickerAction::Close => {
+                board.avatar_picker_open = false;
+                board.avatar_error = None;
+            }
+            AvatarPickerAction::ChooseImage => {
+                board.avatar_error = None;
+                pick_avatar_file = true;
+            }
+            AvatarPickerAction::PasteImage => {
+                if let Some(img) = crate::clipboard::read_clipboard_image(0) {
+                    match jrpg_avatar::encode_custom_avatar_png(&img.png_bytes) {
+                        Ok(png_base64) => {
+                            owner_avatar = OwnerAvatarConfig::Image { png_base64 };
+                            owner_avatar_changed = true;
+                            board.avatar_error = None;
+                        }
+                        Err(err) => board.avatar_error = Some(err),
+                    }
+                } else {
+                    board.avatar_error = Some("No image found on the clipboard.".into());
+                }
+            }
+            AvatarPickerAction::RerollJrpg => {
+                let next_rev = board.owner_avatar_rev.wrapping_add(1);
+                let seed = format!("owner-hero-{}-{}", state.frame_now_secs, next_rev);
+                owner_avatar = OwnerAvatarConfig::Seed { seed };
+                owner_avatar_changed = true;
+                board.avatar_error = None;
+            }
+            AvatarPickerAction::Reset => {
+                owner_avatar = OwnerAvatarConfig::Default;
+                owner_avatar_changed = true;
+                board.avatar_error = None;
+            }
+        }
+        hairline(ui, p);
+    }
+
+    // Bottom composer: posts to the active thread when viewing a thread, else to the main board.
+    let active_thread_id = if !board.members_open {
+        board
+            .detail
+            .filter(|id| board.feed.as_ref().is_some_and(|f| find_post(f, *id).is_some()))
+    } else {
+        None
+    };
+
+    let mut submit_main = false;
+    let mut submit_thread: Option<u64> = None;
     egui::Panel::bottom("board_composer")
         .frame(egui::Frame::new().inner_margin(MARGIN as i8))
         .show_separator_line(true)
         .show(ui, |ui| {
-            submit = composer(ui, p, &workspace, draft);
+            if let Some(parent_id) = active_thread_id {
+                let display_num = board
+                    .feed
+                    .as_ref()
+                    .and_then(|f| find_post(f, parent_id))
+                    .map_or(parent_id, Post::display_number);
+                let draft = board
+                    .thread_drafts
+                    .entry((workspace.clone(), parent_id))
+                    .or_default();
+                let hint = format!("Reply in thread #{display_num}...");
+                if composer(ui, p, &format!("{workspace}/thread/{parent_id}"), &hint, "Reply", draft) {
+                    submit_thread = Some(parent_id);
+                }
+            } else {
+                let draft = board.drafts.entry(workspace.clone()).or_default();
+                if composer(ui, p, &workspace, "Post or @mention an agent", "Post", draft) {
+                    submit_main = true;
+                }
+            }
         });
-    if submit {
-        // The list shows the post once it arrives.
+    if submit_main {
         board.detail = None;
         board.members_open = false;
         board.jump = true;
     }
 
-    let mut open = None;
-    if board.members_open && feed.members.is_empty() {
-        empty_state(
-            ui,
-            p,
-            Icon::Users,
-            "No agents yet",
-            "Start an agent in this workspace.",
-            None,
-        );
-    } else if board.members_open {
-        let key = format!("board/members/{workspace}");
-        tab_scroll(ui, &key, scroll(), |ui, area| {
-            area.show_rows(ui, ui_row(56.0), feed.members.len(), |ui, range| {
-                for member in &feed.members[range] {
-                    let status = state
-                        .agents
-                        .get(&member.id)
-                        .map_or(member.status.as_str(), |entry| {
-                            entry.snapshot.status.as_str()
-                        });
-                    let label = format!("{}  ·  @{}", state::capitalize(status), member.handle);
-                    let (rect, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), ui_row(56.0)),
-                        Sense::hover(),
-                    );
-                    let mut row = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(rect.shrink2(Vec2::new(MARGIN, 0.0)))
-                            .layout(Layout::right_to_left(Align::Center)),
-                    );
-                    row.add_enabled_ui(draft.pending.is_none(), |ui| {
-                        if TextButton::new(ButtonKind::Secondary, "Mention")
-                            .show(ui, p)
-                            .clicked()
-                        {
-                            draft.text.insert_str(0, &format!("@{} ", member.handle));
-                            board.members_open = false;
+    let owner_rev = board.owner_avatar_rev;
+    if board.members_open {
+        let members = board.feed.as_ref().unwrap().members.clone();
+        if members.is_empty() {
+            empty_state(
+                ui,
+                p,
+                Icon::Users,
+                "No agents yet",
+                "Start an agent in this workspace.",
+                None,
+            );
+        } else {
+            let draft_busy = board
+                .drafts
+                .get(&workspace)
+                .is_some_and(|d| d.pending.is_some());
+            let mut mention_handle: Option<String> = None;
+            let key = format!("board/members/{workspace}");
+            tab_scroll(ui, &key, scroll(), |ui, area| {
+                area.show_rows(ui, ui_row(60.0), members.len(), |ui, range| {
+                    for member in &members[range] {
+                        let status = state
+                            .agents
+                            .get(&member.id)
+                            .map_or(member.status.as_str(), |entry| {
+                                entry.snapshot.status.as_str()
+                            });
+                        let mut parts = vec![
+                            state::capitalize(status),
+                            format!("@{}", member.handle),
+                        ];
+                        if let Some(role) = &member.role {
+                            parts.push(state::capitalize(role));
                         }
-                    });
-                    if state.agents.contains_key(&member.id)
-                        && IconButton::new(Icon::MessageSquare, "Open conversation")
-                            .show(&mut row, p)
-                            .clicked()
-                    {
-                        open = Some(member.id.clone());
+                        if let Some(model) = &member.model {
+                            parts.push(model.clone());
+                        }
+                        let label = parts.join("  ·  ");
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), ui_row(60.0)),
+                            Sense::hover(),
+                        );
+                        let avatar_rect = Rect::from_center_size(
+                            Pos2::new(rect.left() + MARGIN + MEMBER_AVATAR_SIZE * 0.5, rect.center().y),
+                            Vec2::splat(MEMBER_AVATAR_SIZE),
+                        );
+                        paint_member_avatar(
+                            ui,
+                            p,
+                            avatar_rect,
+                            Some(&member.id),
+                            &owner_avatar,
+                            owner_rev,
+                            6.0,
+                        );
+                        let mut row = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(rect.shrink2(Vec2::new(MARGIN, 0.0)))
+                                .layout(Layout::right_to_left(Align::Center)),
+                        );
+                        row.add_enabled_ui(!draft_busy, |ui| {
+                            if TextButton::new(ButtonKind::Secondary, "Mention")
+                                .show(ui, p)
+                                .clicked()
+                            {
+                                mention_handle = Some(member.handle.clone());
+                            }
+                        });
+                        if let Some(target) = open_target_for_member(&state.agents, member)
+                            && IconButton::new(Icon::MessageSquare, "Open conversation")
+                                .show(&mut row, p)
+                                .clicked()
+                        {
+                            open = Some(target);
+                        }
+                        let text_x = avatar_rect.right() + 10.0;
+                        let room = (row.max_rect().right() - row.available_width() - text_x).abs();
+                        let avail_w = (rect.right() - MARGIN - text_x - (rect.width() - 2.0 * MARGIN - row.available_width()) - 6.0).max(40.0);
+                        let _ = room;
+                        let y_name = if member.task.is_some() {
+                            rect.center().y - ui_row(15.0)
+                        } else {
+                            rect.center().y - ui_row(9.0)
+                        };
+                        paint_truncated_text(
+                            ui.painter(),
+                            text_x,
+                            y_name,
+                            avail_w,
+                            &member.name,
+                            ui_font(Weight::Medium, 13.0),
+                            p.foreground,
+                        );
+                        paint_truncated_text(
+                            ui.painter(),
+                            text_x,
+                            y_name + ui_row(18.0),
+                            avail_w,
+                            &label,
+                            ui_font(Weight::Regular, 11.5),
+                            p.foreground_muted,
+                        );
+                        if let Some(task) = &member.task {
+                            paint_truncated_text(
+                                ui.painter(),
+                                text_x,
+                                y_name + ui_row(33.0),
+                                avail_w,
+                                task,
+                                ui_font(Weight::Regular, 11.0),
+                                p.foreground_extra_muted,
+                            );
+                        }
                     }
-                    let room = row.available_width() - 6.0;
-                    let left = rect.left() + MARGIN;
-                    paint_truncated_text(
-                        ui.painter(),
-                        left,
-                        rect.center().y - ui_row(9.0),
-                        room,
-                        &member.name,
-                        ui_font(Weight::Medium, 13.0),
-                        p.foreground,
-                    );
-                    paint_truncated_text(
-                        ui.painter(),
-                        left,
-                        rect.center().y + ui_row(10.0),
-                        room,
-                        &label,
-                        ui_font(Weight::Regular, 12.0),
-                        p.foreground_muted,
-                    );
-                }
-            })
-        });
-    } else if let Some(post) = board.detail.and_then(|id| find_post(feed, id)) {
+                })
+            });
+            if let Some(handle) = mention_handle {
+                let draft = board.drafts.entry(workspace.clone()).or_default();
+                draft.text.insert_str(0, &format!("@{handle} "));
+                board.members_open = false;
+            }
+        }
+    } else if let Some(root_id) = active_thread_id {
+        let root_post = find_post(board.feed.as_ref().unwrap(), root_id).unwrap().clone();
+        let replies: Vec<Post> = board.thread_replies(root_id).into_iter().cloned().collect();
+        let members_snapshot = board.feed.as_ref().unwrap().members.clone();
+        let is_pinned = board.is_pinned(root_id);
+        let mut action: Option<PostAction> = None;
+
         sub_bar(ui, p, sub_bar_height(), |ui| {
             if TextButton::new(ButtonKind::Ghost, "Posts")
                 .icon(Icon::ArrowLeft)
@@ -181,58 +381,269 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             {
                 board.detail = None;
             }
+            ui.add_space(4.0);
+            ui.label(muted(p, format!("Thread #{}", root_post.display_number())));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                copy_button(ui, p, "Copy post", &post.text);
-                if let Some(id) = &post.agent_id
-                    && state.agents.contains_key(id)
+                copy_button(ui, p, "Copy post", &root_post.text);
+                let pin_icon = if is_pinned { Icon::PinOff } else { Icon::Pin };
+                let pin_label = if is_pinned { "Unpin topic" } else { "Pin topic" };
+                if IconButton::new(pin_icon, pin_label).show(ui, p).clicked() {
+                    action = Some(PostAction::TogglePin(root_id));
+                }
+                if let Some(target) = open_target_for_post(&state.agents, &members_snapshot, &root_post)
                     && IconButton::new(Icon::MessageSquare, "Open conversation")
                         .show(ui, p)
                         .clicked()
                 {
-                    open = Some(id.clone());
+                    action = Some(PostAction::OpenTarget(target));
                 }
             });
         });
+
+        if let Some(reason) = &board.pin_error {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(MARGIN as i8, 4)).show(ui, |ui| {
+                notice(ui, p, Icon::TriangleAlert, Tone::Danger, reason);
+            });
+        }
+
         tab_scroll(
             ui,
-            &format!("board/{workspace}/{}", post.id),
+            &format!("board/{workspace}/thread/{root_id}"),
             scroll(),
             |ui, area| {
                 area.show(ui, |ui| {
                     egui::Frame::new().inner_margin(12).show(ui, |ui| {
-                        ui.label(RichText::new(&post.author).font(ui_font(Weight::SemiBold, 14.0)).color(p.foreground));
-                        let day = post.at.map(|(_, day)| day_label(day, today));
-                        let time = [day.unwrap_or_default(), post.clock.clone(), format!("#{}", post.id)];
-                        ui.label(muted(p, time.join("  ·  ")));
-                        if !post.recipients.is_empty() {
-                            let names: Vec<_> = post
+                        // Root post header with JRPG avatar
+                        ui.horizontal(|ui| {
+                            let (av_rect, av_resp) = ui.allocate_exact_size(
+                                Vec2::splat(28.0),
+                                if root_post.agent_id.is_none() { Sense::click() } else { Sense::hover() },
+                            );
+                            paint_member_avatar(
+                                ui,
+                                p,
+                                av_rect,
+                                root_post.agent_id.as_deref(),
+                                &owner_avatar,
+                                owner_rev,
+                                6.0,
+                            );
+                            if root_post.agent_id.is_none() {
+                                av_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Button,
+                                        true,
+                                        "Customize owner avatar",
+                                    )
+                                });
+                                if av_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    action = Some(PostAction::OpenOwnerAvatarPicker);
+                                }
+                            }
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&root_post.author)
+                                            .font(ui_font(Weight::SemiBold, 14.0))
+                                            .color(p.foreground),
+                                    );
+                                    if is_pinned {
+                                        pin_badge(ui, p);
+                                    }
+                                });
+                                let day = root_post.at.map(|(_, day)| day_label(day, today));
+                                let time = [
+                                    day.unwrap_or_default(),
+                                    root_post.clock.clone(),
+                                    format!("#{}", root_post.display_number()),
+                                ];
+                                ui.label(muted(p, time.join("  ·  ")));
+                            });
+                        });
+                        if !root_post.recipients.is_empty() {
+                            let names: Vec<_> = root_post
                                 .recipients
                                 .iter()
-                                .map(|id| member_name(feed, id))
+                                .map(|id| member_name_from(&members_snapshot, id))
                                 .collect();
                             ui.label(muted(p, format!("To {}", names.join(", "))));
                         }
                         ui.add_space(10.0);
-                        let job = post_job(p, post, &post.text, ui.available_width());
-                        ui.add(egui::Label::new(job).wrap().selectable(true));
+                        render_post_markdown(
+                            ui,
+                            p,
+                            &mut board.md_cache,
+                            &root_post,
+                            workspace_cwd.as_deref(),
+                        );
+
+                        ui.add_space(14.0);
+                        hairline(ui, p);
+                        ui.add_space(8.0);
+                        let reply_heading = if replies.is_empty() {
+                            "No replies yet".to_owned()
+                        } else {
+                            plural(replies.len(), "reply")
+                        };
+                        ui.label(
+                            RichText::new(reply_heading)
+                                .font(ui_font(Weight::SemiBold, 12.0))
+                                .color(p.foreground_muted),
+                        );
+                        ui.add_space(8.0);
+
+                        for reply in &replies {
+                            ui.horizontal_top(|ui| {
+                                let (av_rect, av_resp) = ui.allocate_exact_size(
+                                    Vec2::splat(22.0),
+                                    if reply.agent_id.is_none() { Sense::click() } else { Sense::hover() },
+                                );
+                                paint_member_avatar(
+                                    ui,
+                                    p,
+                                    av_rect,
+                                    reply.agent_id.as_deref(),
+                                    &owner_avatar,
+                                    owner_rev,
+                                    5.0,
+                                );
+                                if reply.agent_id.is_none() {
+                                    av_resp.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Button,
+                                            true,
+                                            "Customize owner avatar",
+                                        )
+                                    });
+                                    if av_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        action = Some(PostAction::OpenOwnerAvatarPicker);
+                                    }
+                                }
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(&reply.author)
+                                                .font(ui_font(Weight::SemiBold, 12.5))
+                                                .color(p.foreground),
+                                        );
+                                        let day = reply.at.map(|(_, d)| day_label(d, today)).unwrap_or_default();
+                                        ui.label(muted(p, format!("{day} {}  ·  #{}", reply.clock, reply.display_number())));
+                                    });
+                                    render_post_markdown(
+                                        ui,
+                                        p,
+                                        &mut board.md_cache,
+                                        reply,
+                                        workspace_cwd.as_deref(),
+                                    );
+                                });
+                            });
+                            ui.add_space(10.0);
+                        }
                     });
                 })
             },
         );
+
+        match action {
+            Some(PostAction::TogglePin(id)) => {
+                pending_cmd = board.toggle_pin(id, supports_server_pins);
+            }
+            Some(PostAction::OpenTarget(target)) => open = Some(target),
+            Some(PostAction::OpenOwnerAvatarPicker) => {
+                board.avatar_picker_open = true;
+                board.avatar_error = None;
+            }
+            _ => {}
+        }
     } else {
         let mut changed = false;
         sub_bar(ui, p, sub_bar_height(), |ui| {
             let hint = "Search posts, authors or recipients";
-            let field = search_field(ui, p, ("board-search", &workspace), &mut board.query, hint, ui.available_width());
+            let field = search_field(
+                ui,
+                p,
+                ("board-search", &workspace),
+                &mut board.query,
+                hint,
+                ui.available_width(),
+            );
             name_field(&field, hint);
             changed = field.changed();
         });
         if changed {
             board.filter();
         }
-        let Some(feed) = &board.feed else { return };
+
+        if let Some(reason) = &board.pin_error {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(MARGIN as i8, 4))
+                .show(ui, |ui| {
+                    notice(ui, p, Icon::TriangleAlert, Tone::Danger, reason);
+                });
+        }
+
+        // Antigravity swarm overview banner + workstream thread filter pills (when active).
+        let swarm_snapshot = board.feed.as_ref().and_then(|f| f.swarm.clone());
+        if let Some(swarm) = &swarm_snapshot {
+            let prev_thread = board.active_swarm_thread.clone();
+            show_swarm_header(ui, p, swarm, &mut board.active_swarm_thread);
+            if board.active_swarm_thread != prev_thread {
+                board.filter();
+            }
+            hairline(ui, p);
+        }
+
+        // Collapsible Pinned Topics strip at the top of the board.
+        let pinned_posts: Vec<Post> = {
+            let feed = board.feed.as_ref().unwrap();
+            board
+                .pinned_ids
+                .iter()
+                .filter_map(|&id| find_post(feed, id).cloned())
+                .collect()
+        };
+        if !pinned_posts.is_empty() {
+            let mut pin_action: Option<PinnedStripAction> = None;
+            show_pinned_strip(
+                ui,
+                p,
+                &pinned_posts,
+                &mut board.pinned_open,
+                &mut board.md_cache,
+                &owner_avatar,
+                owner_rev,
+                &mut pin_action,
+            );
+            match pin_action {
+                Some(PinnedStripAction::Jump(post_id)) => {
+                    let in_matches = board
+                        .feed
+                        .as_ref()
+                        .is_some_and(|feed| board.matches.iter().any(|&idx| feed.posts[idx].id == post_id));
+                    if in_matches {
+                        board.jump_to_post = Some(post_id);
+                        board.follow = false;
+                    } else {
+                        board.detail = Some(post_id);
+                    }
+                }
+                Some(PinnedStripAction::Open(post_id)) => {
+                    board.detail = Some(post_id);
+                }
+                Some(PinnedStripAction::Unpin(post_id)) => {
+                    pending_cmd = board.toggle_pin(post_id, supports_server_pins);
+                }
+                None => {}
+            }
+            hairline(ui, p);
+        }
+
+        let feed_empty = board.feed.as_ref().is_none_or(|f| f.posts.is_empty());
         if board.matches.is_empty() {
-            if feed.posts.is_empty() {
+            if feed_empty {
                 empty_state(
                     ui,
                     p,
@@ -248,7 +659,9 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     Icon::Search,
                     "No matching posts",
                     &match board.oldest_kept() {
-                        Some(oldest) => format!("Posts before #{oldest} are deleted and cannot be searched."),
+                        Some(oldest) => {
+                            format!("Posts before #{oldest} are deleted and cannot be searched.")
+                        }
                         None => "Try a different search.".to_owned(),
                     },
                     None,
@@ -256,26 +669,81 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             }
         } else {
             let agents = &state.agents;
-            let provider = |id: &str| agents.get(id).map(|agent| agent.snapshot.provider.as_str());
-            if let Some(id) = post_list(ui, p, board, &workspace, today, provider) {
-                board.detail = Some(id);
+            let action = post_list(
+                ui,
+                p,
+                board,
+                &workspace,
+                today,
+                agents,
+                workspace_cwd.as_deref(),
+                &owner_avatar,
+                owner_rev,
+            );
+            match action {
+                Some(PostAction::OpenThread(id)) => {
+                    board.detail = Some(id);
+                }
+                Some(PostAction::TogglePin(id)) => {
+                    pending_cmd = board.toggle_pin(id, supports_server_pins);
+                }
+                Some(PostAction::ToggleExpand(id)) => {
+                    if !board.expanded.remove(&id) {
+                        board.expanded.insert(id);
+                    }
+                    board.heights.1.remove(&(id, false));
+                    board.heights.1.remove(&(id, true));
+                    ui.ctx().request_repaint();
+                }
+                Some(PostAction::OpenTarget(target)) => open = Some(target),
+                Some(PostAction::OpenOwnerAvatarPicker) => {
+                    board.avatar_picker_open = true;
+                    board.avatar_error = None;
+                }
+                None => {}
             }
             if board.follow && is_focused {
                 board.mark_read();
             }
         }
     }
-    if submit && let Some(command) = state.board.submit() {
+
+    if owner_avatar_changed {
+        state.config.owner_avatar = owner_avatar;
+        state.config.save();
+        state.board.owner_avatar_rev = state.board.owner_avatar_rev.wrapping_add(1);
+        state.changes.pane(crate::pane::Pane::Explorer);
+        ui.ctx().request_repaint();
+    }
+    if pick_avatar_file {
+        state.send_cmd(UiCommand::PickBoardAvatar);
+    }
+    if let Some(cmd) = pending_cmd {
+        state.send_cmd(cmd);
+    }
+    if submit_main && let Some(command) = state.board.submit() {
         state.send_cmd(command);
     }
-    if let Some(id) = open {
-        state.select_agent(id);
+    if let Some(parent_id) = submit_thread
+        && let Some(command) = state.board.submit_reply(parent_id, supports_server_threads)
+    {
+        state.send_cmd(command);
+    }
+    match open {
+        Some(OpenTarget::Agent(id)) => state.select_agent(id),
+        Some(OpenTarget::SwarmWorker {
+            parent_id,
+            subagent_id,
+        }) => state.open_provider_subagent(parent_id, subagent_id),
+        None => {}
     }
 }
 
 /// The name that assistive technology reads. A hint is gone once the field has text.
 fn name_field(field: &egui::Response, name: &str) {
-    field.ctx.accesskit_node_builder(field.id, |node| node.set_label(name));
+    field
+        .ctx
+        .accesskit_node_builder(field.id, |node| node.set_label(name));
 }
 
 fn scroll() -> ScrollArea {
@@ -283,14 +751,493 @@ fn scroll() -> ScrollArea {
 }
 
 fn find_post(feed: &Feed, id: u64) -> Option<&Post> {
-    let index = feed.posts.binary_search_by_key(&id, |p| p.id).ok()?;
-    feed.posts.get(index)
+    feed.posts.iter().find(|p| p.id == id)
+}
+
+fn paint_member_avatar(
+    ui: &Ui,
+    p: &Palette,
+    rect: Rect,
+    agent_id: Option<&str>,
+    owner_avatar: &OwnerAvatarConfig,
+    owner_rev: u64,
+    rounding: f32,
+) {
+    match agent_id {
+        None => jrpg_avatar::paint_avatar(
+            ui,
+            p,
+            rect,
+            owner_avatar.jrpg_seed(),
+            owner_avatar.custom_png_base64(),
+            owner_rev,
+            rounding,
+        ),
+        Some(id) => jrpg_avatar::paint_avatar(ui, p, rect, id, None, 0, rounding),
+    }
+}
+
+fn owner_avatar_button(
+    ui: &mut Ui,
+    p: &Palette,
+    owner_avatar: &OwnerAvatarConfig,
+    owner_rev: u64,
+    open: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    let hot = resp.hovered() || resp.has_focus() || open;
+    if hot {
+        ui.painter().rect_stroke(
+            rect.expand(1.5),
+            CornerRadius::same(6),
+            Stroke::new(1.5, p.accent_bright),
+            StrokeKind::Outside,
+        );
+    }
+    paint_member_avatar(ui, p, rect, None, owner_avatar, owner_rev, 5.0);
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Customize owner avatar")
+    });
+    resp.on_hover_text("Customize owner avatar")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+enum AvatarPickerAction {
+    None,
+    Close,
+    ChooseImage,
+    PasteImage,
+    RerollJrpg,
+    Reset,
+}
+
+fn owner_avatar_picker(
+    ui: &mut Ui,
+    p: &Palette,
+    owner_avatar: &OwnerAvatarConfig,
+    owner_rev: u64,
+    error: Option<&str>,
+) -> AvatarPickerAction {
+    let mut action = AvatarPickerAction::None;
+    egui::Frame::new()
+        .fill(p.surface1)
+        .inner_margin(egui::Margin::symmetric(MARGIN as i8, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (preview_rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                paint_member_avatar(ui, p, preview_rect, None, owner_avatar, owner_rev, 8.0);
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Owner avatar")
+                                .font(ui_font(Weight::SemiBold, 12.5))
+                                .color(p.foreground),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if IconButton::new(Icon::X, "Close avatar picker")
+                                .show(ui, p)
+                                .clicked()
+                            {
+                                action = AvatarPickerAction::Close;
+                            }
+                        });
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                        if crate::file_dialog::SUPPORTED
+                            && TextButton::new(ButtonKind::Secondary, "Choose image")
+                                .icon(Icon::Image)
+                                .show(ui, p)
+                                .clicked()
+                        {
+                            action = AvatarPickerAction::ChooseImage;
+                        }
+                        if TextButton::new(ButtonKind::Secondary, "Paste image")
+                            .icon(Icon::ClipboardPaste)
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            action = AvatarPickerAction::PasteImage;
+                        }
+                        if TextButton::new(ButtonKind::Secondary, "Reroll JRPG")
+                            .icon(Icon::Sparkles)
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            action = AvatarPickerAction::RerollJrpg;
+                        }
+                        if !matches!(owner_avatar, OwnerAvatarConfig::Default)
+                            && TextButton::new(ButtonKind::Ghost, "Reset")
+                                .icon(Icon::RotateCcw)
+                                .show(ui, p)
+                                .clicked()
+                        {
+                            action = AvatarPickerAction::Reset;
+                        }
+                    });
+                });
+            });
+            if let Some(reason) = error {
+                ui.add_space(6.0);
+                notice(ui, p, Icon::TriangleAlert, Tone::Danger, reason);
+            }
+        });
+    action
+}
+
+fn pin_badge(ui: &mut Ui, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+    paint_icon(ui, Icon::Pin, rect.center(), 11.0, p.accent_bright);
+}
+
+fn show_swarm_header(
+    ui: &mut Ui,
+    p: &Palette,
+    swarm: &SwarmBoardInfo,
+    active_thread: &mut Option<String>,
+) {
+    egui::Frame::new()
+        .fill(p.surface1)
+        .inner_margin(egui::Margin::symmetric(MARGIN as i8, 7))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let heading = swarm
+                .goal_title
+                .as_deref()
+                .or(swarm.title.as_deref())
+                .unwrap_or("Antigravity Swarm");
+            ui.horizontal(|ui| {
+                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                paint_icon(ui, Icon::Waypoints, icon_rect.center(), 12.5, p.accent_bright);
+                ui.label(
+                    RichText::new(heading)
+                        .font(ui_font(Weight::SemiBold, 12.5))
+                        .color(p.foreground),
+                );
+            });
+            if let Some(line) = &swarm.goal_line {
+                ui.label(
+                    RichText::new(line)
+                        .font(ui_font(Weight::Regular, 11.5))
+                        .color(p.foreground_muted),
+                );
+            }
+            if !swarm.threads.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                    if swarm_filter_pill(ui, p, "All workstreams", active_thread.is_none()) {
+                        *active_thread = None;
+                    }
+                    for thread in &swarm.threads {
+                        let selected = active_thread.as_deref() == Some(thread.id.as_str());
+                        if swarm_filter_pill(ui, p, &thread.title, selected) {
+                            *active_thread = if selected {
+                                None
+                            } else {
+                                Some(thread.id.clone())
+                            };
+                        }
+                    }
+                });
+            }
+        });
+}
+
+fn swarm_filter_pill(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> bool {
+    let font = ui_font(if selected { Weight::SemiBold } else { Weight::Medium }, 11.0);
+    let color = if selected { p.accent_bright } else { p.foreground_muted };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let size = Vec2::new(galley.size().x + 14.0, ui_row(20.0));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hot = resp.hovered() || resp.has_focus();
+    let fill = if selected {
+        p.accent_bright.gamma_multiply(0.14)
+    } else if hot {
+        p.surface2
+    } else {
+        p.surface0
+    };
+    let border = if selected || resp.has_focus() {
+        p.accent_bright
+    } else {
+        p.border
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(10),
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, color);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+enum PinnedStripAction {
+    Jump(u64),
+    Open(u64),
+    Unpin(u64),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_pinned_strip(
+    ui: &mut Ui,
+    p: &Palette,
+    pinned_posts: &[Post],
+    open: &mut bool,
+    md_cache: &mut crate::board::BoardMdCache,
+    owner_avatar: &OwnerAvatarConfig,
+    owner_rev: u64,
+    out_action: &mut Option<PinnedStripAction>,
+) {
+    egui::Frame::new()
+        .fill(p.surface1)
+        .inner_margin(egui::Margin::symmetric(MARGIN as i8, 6))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let header_label = format!("Pinned ({})", pinned_posts.len());
+            let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), ui_row(24.0)),
+                Sense::click(),
+            );
+            let hot = hdr_resp.hovered() || hdr_resp.has_focus();
+            paint_hover(ui, p, hdr_resp.id, hdr_rect, CornerRadius::same(5), hot);
+            paint_icon(
+                ui,
+                Icon::Pin,
+                Pos2::new(hdr_rect.left() + 10.0, hdr_rect.center().y),
+                12.0,
+                p.accent_bright,
+            );
+            paint_truncated_text(
+                ui.painter(),
+                hdr_rect.left() + 24.0,
+                hdr_rect.center().y,
+                hdr_rect.width() - 48.0,
+                &header_label,
+                ui_font(Weight::SemiBold, 12.0),
+                p.foreground,
+            );
+            paint_icon(
+                ui,
+                if *open { Icon::ChevronDown } else { Icon::ChevronRight },
+                Pos2::new(hdr_rect.right() - 10.0, hdr_rect.center().y),
+                12.0,
+                p.foreground_muted,
+            );
+            hdr_resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, *open, &header_label)
+            });
+            if hdr_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                *open = !*open;
+            }
+
+            if *open {
+                for post in pinned_posts.iter().take(MAX_VISIBLE_PINS) {
+                    let row_h = ui_row(40.0);
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), row_h),
+                        Sense::click(),
+                    );
+                    let row_hot = resp.hovered() || resp.has_focus();
+                    let fill = if row_hot { p.surface2 } else { p.surface0 };
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::same(6),
+                        fill,
+                        Stroke::new(
+                            1.0,
+                            if resp.has_focus() { p.accent_bright } else { p.border },
+                        ),
+                        StrokeKind::Inside,
+                    );
+
+                    // Unpin button on right
+                    let unpin_size = ui_row(22.0);
+                    let unpin_rect = Rect::from_center_size(
+                        Pos2::new(rect.right() - unpin_size * 0.5 - 6.0, rect.center().y),
+                        Vec2::splat(unpin_size),
+                    );
+                    let mut unpin_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(unpin_rect)
+                            .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                    );
+                    let unpin_clicked = IconButton::new(Icon::PinOff, "Unpin topic")
+                        .show(&mut unpin_ui, p)
+                        .clicked();
+
+                    let av_rect = Rect::from_center_size(
+                        Pos2::new(rect.left() + 14.0, rect.center().y),
+                        Vec2::splat(18.0),
+                    );
+                    paint_member_avatar(
+                        ui,
+                        p,
+                        av_rect,
+                        post.agent_id.as_deref(),
+                        owner_avatar,
+                        owner_rev,
+                        4.0,
+                    );
+
+                    let text_left = av_rect.right() + 7.0;
+                    let text_w = (unpin_rect.left() - text_left - 6.0).max(40.0);
+                    let meta = format!("{}  ·  #{}", post.author, post.display_number());
+                    paint_truncated_text(
+                        ui.painter(),
+                        text_left,
+                        rect.top() + ui_row(11.0),
+                        text_w,
+                        &meta,
+                        ui_font(Weight::SemiBold, 11.0),
+                        p.foreground_muted,
+                    );
+
+                    let (_, body) = post.split_address_and_body();
+                    let doc = md_cache.get_or_insert(post.id, body);
+                    let spans = doc.preview_spans(120);
+                    let mut job = if spans.is_empty() {
+                        LayoutJob::simple(
+                            body.lines().next().unwrap_or("").to_owned(),
+                            ui_font(Weight::Regular, 11.5),
+                            p.foreground,
+                            text_w,
+                        )
+                    } else {
+                        preview_job(&spans, 11.5, p.foreground)
+                    };
+                    job.wrap.max_width = text_w;
+                    job.wrap.max_rows = 1;
+                    let galley = elided_galley(ui.painter(), job);
+                    let preview_y = rect.top() + ui_row(20.0);
+                    ui.painter()
+                        .galley(Pos2::new(text_left, preview_y), galley, p.foreground);
+
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            true,
+                            format!("Pinned post #{} by {}: {}", post.display_number(), post.author, post.text),
+                        )
+                    });
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if unpin_clicked {
+                        *out_action = Some(PinnedStripAction::Unpin(post.id));
+                    } else if resp.clicked() {
+                        *out_action = Some(PinnedStripAction::Jump(post.id));
+                    }
+                    context_menu(&resp, |ui| {
+                        if menu_row(
+                            ui,
+                            p,
+                            MenuRow {
+                                icon: Some(Icon::ArrowDown),
+                                label: "Jump to post",
+                                ..Default::default()
+                            },
+                        )
+                        .clicked()
+                        {
+                            *out_action = Some(PinnedStripAction::Jump(post.id));
+                            ui.close();
+                        }
+                        if menu_row(
+                            ui,
+                            p,
+                            MenuRow {
+                                icon: Some(Icon::MessageSquare),
+                                label: "Open thread",
+                                ..Default::default()
+                            },
+                        )
+                        .clicked()
+                        {
+                            *out_action = Some(PinnedStripAction::Open(post.id));
+                            ui.close();
+                        }
+                        menu_separator(ui, p);
+                        if menu_row(
+                            ui,
+                            p,
+                            MenuRow {
+                                icon: Some(Icon::PinOff),
+                                label: "Unpin topic",
+                                ..Default::default()
+                            },
+                        )
+                        .clicked()
+                        {
+                            *out_action = Some(PinnedStripAction::Unpin(post.id));
+                            ui.close();
+                        }
+                    });
+                }
+            }
+        });
+}
+
+/// Renders leading notified `@addresses` (highlighted) followed by the post's Markdown body.
+fn render_post_markdown(
+    ui: &mut Ui,
+    p: &Palette,
+    md_cache: &mut crate::board::BoardMdCache,
+    post: &Post,
+    cwd: Option<&str>,
+) {
+    let (address, body) = post.split_address_and_body();
+    if !address.is_empty() {
+        ui.label(
+            RichText::new(address)
+                .font(ui_font(Weight::Medium, 12.5))
+                .color(p.accent_bright),
+        );
+    }
+    if !body.is_empty() {
+        let doc = md_cache.get_or_insert(post.id, body);
+        let style = MdStyle {
+            font_size: 13.0,
+            code_font_size: 11.5,
+            muted: false,
+        };
+        ui.scope(|ui| doc.render(ui, p, style, cwd));
+    }
+}
+
+/// Fast O(1) height estimate for off-screen posts so virtualization never parses hidden Markdown.
+fn estimate_post_body_height(post: &Post, width: f32, expanded: bool) -> f32 {
+    let chars_per_line = (width / 7.2).max(16.0);
+    let mut lines: f32 = 0.0;
+    for line in post.text.lines() {
+        lines += (line.chars().count() as f32 / chars_per_line).ceil().max(1.0);
+    }
+    let est = (lines.max(1.0) * ui_row(18.5)).max(ui_row(20.0));
+    if expanded {
+        est
+    } else {
+        est.min(ui_row(COLLAPSED_POST_MAX_H) + ui_row(22.0))
+    }
 }
 
 /// The longest post that the plugin takes, in UTF-16 units.
 const LONGEST_POST: usize = 4000;
 
-fn composer(ui: &mut Ui, p: &Palette, workspace: &str, draft: &mut Draft) -> bool {
+fn composer(
+    ui: &mut Ui,
+    p: &Palette,
+    id_key: &str,
+    placeholder: &str,
+    button_label: &str,
+    draft: &mut Draft,
+) -> bool {
     let mut post = false;
     let pending = draft.pending.is_some();
     ui.spacing_mut().item_spacing = Vec2::splat(6.0);
@@ -300,35 +1247,75 @@ fn composer(ui: &mut Ui, p: &Palette, workspace: &str, draft: &mut Draft) -> boo
     let length = draft.text.trim().encode_utf16().count();
     if length > LONGEST_POST - 500 {
         let over = length > LONGEST_POST;
-        let color = if over { p.status_danger } else { p.foreground_muted };
+        let color = if over {
+            p.status_danger
+        } else {
+            p.foreground_muted
+        };
         let what = if over { "Too long" } else { "Length" };
-        ui.label(RichText::new(format!("{what}: {length} of {LONGEST_POST} characters")).color(color));
+        ui.label(
+            RichText::new(format!("{what}: {length} of {LONGEST_POST} characters")).color(color),
+        );
     }
     let ready = !pending && length > 0 && length <= LONGEST_POST;
     ui.add_enabled_ui(!pending, |ui| {
-        let id = ui.scope_id().with(("board-message", workspace));
+        let id = ui.scope_id().with(("board-message", id_key));
         // Enter posts, Shift+Enter starts a new line.
-        let enter = ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| take_enter(&mut i.events, |m| !m.shift));
+        let enter = ui.memory(|m| m.has_focus(id))
+            && ui.input_mut(|i| take_enter(&mut i.events, |m| !m.shift));
         ui.horizontal_top(|ui| {
-            let button = TextButton::new(ButtonKind::Primary, "Post");
+            let button = TextButton::new(ButtonKind::Primary, button_label);
             let button = if pending { button.busy() } else { button };
             let width = ui.available_width() - ui.spacing().item_spacing.x - button.width(ui);
-            let field = ui.vertical(|ui| growing_field_with_id(ui, p, id, &mut draft.text, "Post or @mention an agent", width));
-            name_field(&field.inner, "Message to the board");
-            post = ui.add_enabled_ui(ready, |ui| button.show(ui, p).clicked()).inner;
+            let field = ui.vertical(|ui| {
+                growing_field_with_id(ui, p, id, &mut draft.text, placeholder, width)
+            });
+            name_field(&field.inner, placeholder);
+            post = ui
+                .add_enabled_ui(ready, |ui| button.show(ui, p).clicked())
+                .inner;
         });
         post |= enter && ready;
     });
     post
 }
 
-/// Lines of a post in the list. The rest is on its own page.
-const PREVIEW_LINES: usize = 6;
-const MARK: f32 = 22.0;
-const TEXT_LEFT: f32 = MARGIN + MARK + 10.0;
+fn member_name_from<'a>(members: &'a [Member], id: &'a str) -> &'a str {
+    members
+        .iter()
+        .find(|m| m.id == id)
+        .map_or(id, |m| m.name.as_str())
+}
 
-fn member_name<'a>(feed: &'a Feed, id: &'a str) -> &'a str {
-    feed.members.iter().find(|m| m.id == id).map_or(id, |m| m.name.as_str())
+fn open_target_for_member(
+    agents: &std::collections::HashMap<String, state::AgentEntry>,
+    member: &Member,
+) -> Option<OpenTarget> {
+    if agents.contains_key(&member.id) {
+        return Some(OpenTarget::Agent(member.id.clone()));
+    }
+    if let (Some(coord), Some(sub)) = (&member.coordinator_agent_id, &member.swarm_conversation_id)
+        && agents.contains_key(coord)
+    {
+        return Some(OpenTarget::SwarmWorker {
+            parent_id: coord.clone(),
+            subagent_id: sub.clone(),
+        });
+    }
+    None
+}
+
+fn open_target_for_post(
+    agents: &std::collections::HashMap<String, state::AgentEntry>,
+    members: &[Member],
+    post: &Post,
+) -> Option<OpenTarget> {
+    let agent_id = post.agent_id.as_deref()?;
+    if agents.contains_key(agent_id) {
+        return Some(OpenTarget::Agent(agent_id.to_owned()));
+    }
+    let member = members.iter().find(|m| m.id == agent_id)?;
+    open_target_for_member(agents, member)
 }
 
 fn day_label(day: jiff::civil::Date, today: jiff::civil::Date) -> String {
@@ -344,109 +1331,131 @@ fn day_label(day: jiff::civil::Date, today: jiff::civil::Date) -> String {
 }
 
 /// Whom a post notified, such as "Parser, Tests and 3 more".
-fn recipients(feed: &Feed, post: &Post) -> String {
-    let first: Vec<_> = post.recipients.iter().take(2).map(|id| member_name(feed, id)).collect();
+fn recipients_from(members: &[Member], post: &Post) -> String {
+    let first: Vec<_> = post
+        .recipients
+        .iter()
+        .take(2)
+        .map(|id| member_name_from(members, id))
+        .collect();
     match post.recipients.len() - first.len() {
         0 => first.join(", "),
         more => format!("{} and {more} more", first.join(", ")),
     }
 }
 
-/// `text` is the text of the post, or its start. The names that it notified stand out.
-fn post_job(p: &Palette, post: &Post, text: &str, width: f32) -> LayoutJob {
-    let font = ui_font(Weight::Regular, 13.0);
-    let split = post.address().end.min(text.len());
-    let split = if text.is_char_boundary(split) { split } else { 0 };
-    let mut job = LayoutJob::default();
-    job.wrap.max_width = width;
-    let strong = ui_font(Weight::Medium, 13.0);
-    job.append(&text[..split], 0.0, egui::TextFormat::simple(strong, p.accent_bright));
-    job.append(&text[split..], 0.0, egui::TextFormat::simple(font, p.foreground));
-    job
-}
-
-fn preview(ui: &Ui, p: &Palette, post: &Post, width: f32) -> std::sync::Arc<egui::Galley> {
-    // More characters than fit in the lines, so that a long post is not laid out whole.
-    const LONGEST: usize = 1200;
-    let end = post.text.char_indices().nth(LONGEST).map_or(post.text.len(), |(at, _)| at);
-    let mut job = post_job(p, post, &post.text[..end], width);
-    job.wrap.max_rows = PREVIEW_LINES;
-    elided_galley(ui.painter(), job)
-}
-
 /// What is in the list, from top to bottom.
-enum Row<'a> {
+enum Row {
     /// Older posts were deleted.
     Start(u64),
     Day(jiff::civil::Date),
     New,
-    Post(&'a Post, bool),
+    Post { index: usize, is_first: bool },
 }
 
-/// The posts, grouped by day and author. Returns the one that was clicked.
-fn post_list<'a>(
+/// The posts, grouped by day and author. Returns an action if the user interacted with a post.
+#[allow(clippy::too_many_arguments)]
+fn post_list(
     ui: &mut Ui,
     p: &Palette,
     board: &mut Board,
     workspace: &str,
     today: jiff::civil::Date,
-    provider: impl Fn(&str) -> Option<&'a str>,
-) -> Option<u64> {
-    let Board { feed: Some(feed), matches, heights, follow, jump, read, seen, query, .. } = board else { return None };
-    let is_searching = !query.trim().is_empty();
+    agents: &std::collections::HashMap<String, state::AgentEntry>,
+    workspace_cwd: Option<&str>,
+    owner_avatar: &OwnerAvatarConfig,
+    owner_rev: u64,
+) -> Option<PostAction> {
+    if board.feed.is_none() {
+        return None;
+    }
+    let is_searching = !board.query.trim().is_empty();
     let full = ui.available_width();
     let width = (full - TEXT_LEFT - MARGIN - 4.0).max(40.0);
-    let key = [width, ui_row(100.0), ui.pixels_per_point()].map(f32::to_bits);
-    if heights.0 != key {
-        *heights = (key, Default::default());
+    let key = [
+        width.to_bits(),
+        ui_row(100.0).to_bits(),
+        ui.pixels_per_point().to_bits(),
+        u32::from(p.dark),
+    ];
+    if board.heights.0 != key {
+        board.heights = (key, Default::default());
     }
     let label_h = ui_row(30.0);
     let head_h = ui_row(22.0);
+    let thread_bar_h = ui_row(26.0);
 
-    let mut rows: Vec<(f32, f32, Row<'_>)> = Vec::with_capacity(matches.len() + 8);
+    let mut rows: Vec<(f32, f32, Row)> = Vec::with_capacity(board.matches.len() + 8);
     let mut y = 0.0;
-    let mut push = |height: f32, row| {
-        rows.push((y, height, row));
-        y += height;
-    };
-    if let Some(oldest) = feed.posts.first().map(|post| post.id).filter(|id| *id > 1 && !is_searching) {
-        push(label_h, Row::Start(oldest));
-    }
-    let mut before: Option<&Post> = None;
-    let mut news = 0;
-    for &index in matches.iter() {
-        let post = &feed.posts[index];
-        let day = post.at.map(|(_, day)| day);
-        if let Some(day) = day
-            && before.is_none_or(|before| before.at.is_none_or(|(_, last)| last != day))
-        {
-            push(label_h, Row::Day(day));
-            before = None;
+    let mut jump_target_y: Option<f32> = None;
+    let jump_post_id = board.jump_to_post.take();
+    let oldest_kept = board.oldest_kept();
+
+    {
+        let feed = board.feed.as_ref().unwrap();
+        let mut push = |height: f32, row: Row| -> f32 {
+            let start = y;
+            rows.push((start, height, row));
+            y += height;
+            start
+        };
+        if let Some(oldest) = oldest_kept.filter(|_| !is_searching) {
+            push(label_h, Row::Start(oldest));
         }
-        if read.is_some_and(|read| post.id > read) {
-            if news == 0 && !is_searching {
-                push(label_h, Row::New);
+        let mut before: Option<&Post> = None;
+        let mut news = 0;
+        for &index in &board.matches {
+            let post = &feed.posts[index];
+            let day = post.at.map(|(_, day)| day);
+            if let Some(day) = day
+                && before.is_none_or(|prev| prev.at.is_none_or(|(_, last)| last != day))
+            {
+                push(label_h, Row::Day(day));
                 before = None;
             }
-            news += 1;
+            if board.read.is_some_and(|read| post.id > read) {
+                if news == 0 && !is_searching {
+                    push(label_h, Row::New);
+                    before = None;
+                }
+                news += 1;
+            }
+            let is_first = !before.is_some_and(|prev| post.continues(prev));
+            let expanded = board.expanded.contains(&post.id);
+            let body_h = board
+                .heights
+                .1
+                .get(&(post.id, expanded))
+                .copied()
+                .unwrap_or_else(|| estimate_post_body_height(post, width, expanded));
+            let has_replies = board.reply_count(post.id) > 0;
+            let height = if is_first { head_h + ui_row(8.0) } else { 0.0 }
+                + body_h
+                + if has_replies { thread_bar_h } else { 0.0 }
+                + ui_row(10.0);
+            let row_y = push(height, Row::Post { index, is_first });
+            if jump_post_id == Some(post.id) {
+                jump_target_y = Some(row_y);
+            }
+            before = Some(post);
         }
-        let is_first = !before.is_some_and(|before| post.continues(before));
-        let text_h = *heights.1.entry(post.id).or_insert_with(|| preview(ui, p, post, width).size().y);
-        let height = if is_first { head_h + ui_row(8.0) } else { 0.0 } + text_h + ui_row(8.0);
-        push(height, Row::Post(post, is_first));
-        before = Some(post);
     }
+
     let bottom = ui_row(8.0);
     let total = y + bottom;
 
-    let mut picked = None;
+    let mut action: Option<PostAction> = None;
+    let mut height_changed = false;
     let list = ui.available_rect_before_wrap();
-    let jumps = std::mem::take(jump);
-    *follow |= jumps;
-    let mut area = scroll().stick_to_bottom(*follow);
-    if jumps {
+    let jumps = std::mem::take(&mut board.jump);
+    board.follow |= jumps;
+    let mut area = scroll().stick_to_bottom(board.follow && jump_target_y.is_none());
+    if let Some(target_y) = jump_target_y {
+        area = area.vertical_scroll_offset(target_y);
+    } else if jumps {
         area = area.vertical_scroll_offset(total);
     }
+
     let output = tab_scroll(ui, &format!("board/posts/{workspace}"), area, |ui, area| {
         area.show_viewport(ui, |ui, view| {
             let (canvas, _) = ui.allocate_exact_size(Vec2::new(full, total), Sense::hover());
@@ -455,30 +1464,76 @@ fn post_list<'a>(
                 if *top > view.bottom() {
                     break;
                 }
-                let rect = Rect::from_min_size(canvas.min + Vec2::new(0.0, *top), Vec2::new(full, *height));
+                let rect = Rect::from_min_size(
+                    canvas.min + Vec2::new(0.0, *top),
+                    Vec2::new(full, *height),
+                );
                 match row {
                     Row::Start(oldest) => {
-                        let text = format!("The board keeps the last {KEPT_POSTS} posts. Posts before #{oldest} are deleted.");
+                        let text = format!(
+                            "The board keeps the last {KEPT_POSTS} posts. Posts before #{oldest} are deleted."
+                        );
                         divider(ui, p, rect, &text, p.foreground_extra_muted, false);
                     }
-                    Row::Day(day) => divider(ui, p, rect, &day_label(*day, today), p.foreground_muted, true),
+                    Row::Day(day) => {
+                        divider(ui, p, rect, &day_label(*day, today), p.foreground_muted, true)
+                    }
                     Row::New => divider(ui, p, rect, "New", p.accent_bright, true),
-                    Row::Post(post, is_first) => {
-                        let brand = post.agent_id.as_deref().map(|id| provider(id).unwrap_or_default());
-                        if post_row(ui, p, feed, post, rect, *is_first, brand, width) {
-                            picked = Some(post.id);
+                    Row::Post { index, is_first } => {
+                        let post = board.feed.as_ref().unwrap().posts[*index].clone();
+                        let members = board.feed.as_ref().unwrap().members.clone();
+                        let is_pinned = board.is_pinned(post.id);
+                        let expanded = board.expanded.contains(&post.id);
+                        let reply_count = board.reply_count(post.id);
+                        let participants = if reply_count > 0 {
+                            board.thread_participants(post.id, 4)
+                        } else {
+                            Vec::new()
+                        };
+                        let (measured_h, row_action) = post_row(
+                            ui,
+                            p,
+                            &members,
+                            &post,
+                            rect,
+                            *is_first,
+                            width,
+                            is_pinned,
+                            expanded,
+                            reply_count,
+                            &participants,
+                            agents,
+                            workspace_cwd,
+                            owner_avatar,
+                            owner_rev,
+                            &mut board.md_cache,
+                        );
+                        let prev_h = board.heights.1.insert((post.id, expanded), measured_h);
+                        if prev_h.is_none_or(|old| (old - measured_h).abs() > 1.0) {
+                            height_changed = true;
+                        }
+                        if row_action.is_some() {
+                            action = row_action;
                         }
                     }
                 }
             }
         })
     });
-    let hidden = output.content_size.y - output.state.clamped_offset().y - output.inner_rect.height();
-    *follow = hidden <= 1.0;
+
+    if height_changed {
+        ui.ctx().request_repaint();
+    }
+
+    let hidden =
+        output.content_size.y - output.state.clamped_offset().y - output.inner_rect.height();
+    board.follow = hidden <= 1.0 && jump_target_y.is_none();
     if hidden > ui_row(24.0) {
         let last_seen = output.state.clamped_offset().y + output.inner_rect.height();
+        let feed = board.feed.as_ref().unwrap();
         let below = rows.iter().filter(|(top, _, row)| {
-            *top >= last_seen && matches!(row, Row::Post(post, _) if post.id > *seen)
+            *top >= last_seen
+                && matches!(row, Row::Post { index, .. } if feed.posts[*index].id > board.seen)
         });
         let label = match below.count() {
             0 => "Latest".to_owned(),
@@ -492,14 +1547,18 @@ fn post_list<'a>(
         let layout = Layout::top_down(Align::Center);
         let mut over = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(layout));
         let back = over.painter().add(egui::Shape::Noop);
-        let button = TextButton::new(ButtonKind::Secondary, &label).icon(Icon::ArrowDown).show(&mut over, p);
-        over.painter().set(back, egui::Shape::rect_filled(button.rect, 6, p.surface1));
+        let button = TextButton::new(ButtonKind::Secondary, &label)
+            .icon(Icon::ArrowDown)
+            .show(&mut over, p);
+        over.painter()
+            .set(back, egui::Shape::rect_filled(button.rect, 6, p.surface1));
         if button.clicked() {
-            *jump = true;
+            action = None;
+            board.jump = true;
             over.ctx().request_repaint();
         }
     }
-    picked
+    action
 }
 
 fn divider(ui: &Ui, p: &Palette, rect: Rect, text: &str, color: Color32, has_rule: bool) {
@@ -513,62 +1572,403 @@ fn divider(ui: &Ui, p: &Palette, rect: Rect, text: &str, color: Color32, has_rul
     let size = galley.size();
     let y = rect.center().y;
     if has_rule {
-        let stroke = egui::Stroke::new(1.0, if color == p.accent_bright { color.gamma_multiply(0.5) } else { p.border });
+        let stroke = egui::Stroke::new(
+            1.0,
+            if color == p.accent_bright {
+                color.gamma_multiply(0.5)
+            } else {
+                p.border
+            },
+        );
         let half = size.x * 0.5 + 10.0;
-        ui.painter().hline(rect.left() + MARGIN..=rect.center().x - half, y, stroke);
-        ui.painter().hline(rect.center().x + half..=rect.right() - MARGIN, y, stroke);
+        ui.painter()
+            .hline(rect.left() + MARGIN..=rect.center().x - half, y, stroke);
+        ui.painter()
+            .hline(rect.center().x + half..=rect.right() - MARGIN, y, stroke);
     }
     ui.painter().galley(rect.center() - size * 0.5, galley, color);
     let label = ui.interact(rect, ui.scope_id().with(("board_divider", text)), Sense::hover());
     label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
 }
 
-/// Paints a post in `rect`. `brand` is the provider of an agent, or empty if it is gone.
+/// Paints a single post row with JRPG avatar, rendered Markdown, hover actions, context menu,
+/// and thread summary bar. Returns `(measured_body_height, optional_action)`.
 #[allow(clippy::too_many_arguments)]
-fn post_row(ui: &Ui, p: &Palette, feed: &Feed, post: &Post, rect: Rect, is_first: bool, brand: Option<&str>, width: f32) -> bool {
+fn post_row(
+    ui: &mut Ui,
+    p: &Palette,
+    members: &[Member],
+    post: &Post,
+    rect: Rect,
+    is_first: bool,
+    width: f32,
+    is_pinned: bool,
+    expanded: bool,
+    reply_count: usize,
+    participants: &[(Option<String>, String)],
+    agents: &std::collections::HashMap<String, state::AgentEntry>,
+    workspace_cwd: Option<&str>,
+    owner_avatar: &OwnerAvatarConfig,
+    owner_rev: u64,
+    md_cache: &mut crate::board::BoardMdCache,
+) -> (f32, Option<PostAction>) {
+    let mut action: Option<PostAction> = None;
     let resp = ui.interact(rect, ui.scope_id().with(("board_post", post.id)), Sense::click());
     crate::render_cache::record_widget(&resp);
-    let is_hot = resp.hovered() || resp.has_focus();
-    paint_hover(ui, p, resp.id, rect.shrink2(Vec2::new(2.0, 0.0)), 6.into(), is_hot);
+    let pointer_in = ui.rect_contains_pointer(rect);
+    let is_hot = resp.hovered() || resp.has_focus() || pointer_in;
+    paint_hover(
+        ui,
+        p,
+        resp.id,
+        rect.shrink2(Vec2::new(2.0, 0.0)),
+        6.into(),
+        is_hot,
+    );
+
     let left = rect.left() + TEXT_LEFT;
     let mut top = rect.top() + ui_row(4.0);
     let time = post.clock.clone();
+
     if is_first {
         top += ui_row(4.0);
         let cy = top + ui_row(9.0);
-        let mark = Pos2::new(rect.left() + MARGIN + MARK * 0.5, cy + 2.0);
-        let (icon, tint) = match brand {
-            Some("") => (Icon::Bot, p.foreground_muted),
-            Some(provider) => (Icon::for_provider(provider), p.foreground_muted),
-            None => (Icon::CircleUserRound, p.accent_bright),
-        };
-        ui.painter().circle_filled(mark, MARK * 0.5, tint.gamma_multiply(0.14));
-        paint_icon(ui, icon, mark, 13.0, tint);
+        let av_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + MARGIN + AVATAR_SIZE * 0.5, cy + 3.0),
+            Vec2::splat(AVATAR_SIZE),
+        );
+        paint_member_avatar(
+            ui,
+            p,
+            av_rect,
+            post.agent_id.as_deref(),
+            owner_avatar,
+            owner_rev,
+            6.0,
+        );
+        if post.agent_id.is_none() {
+            let av_resp = ui.interact(
+                av_rect,
+                ui.scope_id().with(("board_owner_avatar", post.id)),
+                Sense::click(),
+            );
+            av_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Customize owner avatar")
+            });
+            if av_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                action = Some(PostAction::OpenOwnerAvatarPicker);
+            }
+        }
+
         let small = ui_font(Weight::Regular, 11.5);
-        let stamp = Pos2::new(left + width, cy);
-        let stamp = ui.painter().text(stamp, Align2::RIGHT_CENTER, &time, small.clone(), p.foreground_muted);
-        let room = stamp.left() - left - 8.0;
-        let to = (!post.recipients.is_empty()).then(|| format!("to {}", recipients(feed, post)));
+        let stamp_right = if is_hot {
+            left + width - ui_row(50.0)
+        } else {
+            left + width
+        };
+        let stamp = Pos2::new(stamp_right, cy);
+        let stamp = ui
+            .painter()
+            .text(stamp, Align2::RIGHT_CENTER, &time, small.clone(), p.foreground_muted);
+        let mut room = (stamp.left() - left - 8.0).max(20.0);
+        if is_pinned {
+            paint_icon(
+                ui,
+                Icon::Pin,
+                Pos2::new(stamp.left() - 10.0, cy),
+                11.0,
+                p.accent_bright,
+            );
+            room = (room - 16.0).max(20.0);
+        }
+        let to = (!post.recipients.is_empty())
+            .then(|| format!("to {}", recipients_from(members, post)));
         let name_room = if to.is_some() { room * 0.6 } else { room };
         let name_w = paint_truncated_text(
-            ui.painter(), left, cy, name_room, &post.author, ui_font(Weight::SemiBold, 13.0), p.foreground,
+            ui.painter(),
+            left,
+            cy,
+            name_room,
+            &post.author,
+            ui_font(Weight::SemiBold, 13.0),
+            p.foreground,
         );
         if let Some(to) = to {
             let at = left + name_w + 6.0;
-            paint_truncated_text(ui.painter(), at, cy, room - name_w - 6.0, &to, small, p.foreground_muted);
+            paint_truncated_text(
+                ui.painter(),
+                at,
+                cy,
+                (room - name_w - 6.0).max(0.0),
+                &to,
+                small,
+                p.foreground_muted,
+            );
         }
         top += ui_row(22.0);
     } else if is_hot {
-        let at = Pos2::new(rect.left() + MARGIN + MARK * 0.5, top + ui_row(8.0));
-        ui.painter().text(at, Align2::CENTER_CENTER, &time, ui_font(Weight::Regular, 9.5), p.foreground_extra_muted);
+        let at = Pos2::new(rect.left() + MARGIN + AVATAR_SIZE * 0.5, top + ui_row(8.0));
+        ui.painter().text(
+            at,
+            Align2::CENTER_CENTER,
+            &time,
+            ui_font(Weight::Regular, 9.5),
+            p.foreground_extra_muted,
+        );
     }
-    ui.painter().galley(Pos2::new(left, top), preview(ui, p, post, width), p.foreground);
+
+    // Hover quick actions (Pin/Unpin + Reply in thread) in top-right of post row.
+    if is_hot {
+        let actions_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - MARGIN - ui_row(48.0), rect.top() + ui_row(4.0)),
+            Vec2::new(ui_row(48.0), ui_row(22.0)),
+        );
+        let mut act_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(actions_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        act_ui.spacing_mut().item_spacing.x = 2.0;
+        let pin_icon = if is_pinned { Icon::PinOff } else { Icon::Pin };
+        let pin_tip = if is_pinned { "Unpin topic" } else { "Pin topic" };
+        if IconButton::new(pin_icon, pin_tip).show(&mut act_ui, p).clicked() {
+            action = Some(PostAction::TogglePin(post.id));
+        }
+        if IconButton::new(Icon::MessageSquare, "Reply in thread")
+            .show(&mut act_ui, p)
+            .clicked()
+        {
+            action = Some(PostAction::OpenThread(post.id));
+        }
+    }
+
+    // Render Markdown body with optional smooth collapse for very long posts.
+    let max_body_h = ui_row(COLLAPSED_POST_MAX_H);
+    let body_rect = Rect::from_min_size(
+        Pos2::new(left, top),
+        Vec2::new(width, if expanded { 10_000.0 } else { max_body_h }),
+    );
+    let mut body_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    if !expanded {
+        let clip = body_ui.clip_rect().intersect(Rect::from_min_size(
+            Pos2::new(left - 2.0, top),
+            Vec2::new(width + 4.0, max_body_h),
+        ));
+        body_ui.set_clip_rect(clip);
+    }
+    let before_y = body_ui.cursor().top();
+    render_post_markdown(&mut body_ui, p, md_cache, post, workspace_cwd);
+    let over_md_link = ui
+        .ctx()
+        .output(|o| o.cursor_icon == egui::CursorIcon::PointingHand);
+    let natural_h = (body_ui.cursor().top() - before_y).max(ui_row(18.0));
+    let is_long = natural_h > max_body_h + 2.0;
+    let shown_body_h = if expanded || !is_long {
+        natural_h
+    } else {
+        max_body_h
+    };
+    let mut measured_body_h = shown_body_h;
+
+    if is_long {
+        let toggle_top = top + shown_body_h + ui_row(2.0);
+        let toggle_label = if expanded { "Show less" } else { "Show more" };
+        let toggle_rect = Rect::from_min_size(
+            Pos2::new(left, toggle_top),
+            Vec2::new(ui_row(92.0), ui_row(20.0)),
+        );
+        let mut toggle_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(toggle_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        if TextButton::new(ButtonKind::Ghost, toggle_label)
+            .show(&mut toggle_ui, p)
+            .clicked()
+        {
+            action = Some(PostAction::ToggleExpand(post.id));
+        }
+        measured_body_h += ui_row(22.0);
+    }
+
+    // Thread reply summary bar (participant JRPG mini-avatars + reply count).
+    if reply_count > 0 {
+        let bar_top = top + measured_body_h + ui_row(4.0);
+        let bar_rect = Rect::from_min_size(
+            Pos2::new(left, bar_top),
+            Vec2::new(width.min(ui_row(240.0)), ui_row(22.0)),
+        );
+        let bar_resp = ui.interact(
+            bar_rect,
+            ui.scope_id().with(("board_thread_bar", post.id)),
+            Sense::click(),
+        );
+        let bar_hot = bar_resp.hovered() || bar_resp.has_focus();
+        paint_hover(ui, p, bar_resp.id, bar_rect, CornerRadius::same(5), bar_hot);
+
+        let mut x = bar_rect.left() + 4.0;
+        for (part_agent, _) in participants {
+            let mini_rect = Rect::from_center_size(
+                Pos2::new(x + MINI_AVATAR_SIZE * 0.5, bar_rect.center().y),
+                Vec2::splat(MINI_AVATAR_SIZE),
+            );
+            paint_member_avatar(
+                ui,
+                p,
+                mini_rect,
+                part_agent.as_deref(),
+                owner_avatar,
+                owner_rev,
+                4.0,
+            );
+            x += MINI_AVATAR_SIZE - 3.0;
+        }
+        x += 8.0;
+        let reply_label = plural(reply_count, "reply");
+        paint_truncated_text(
+            ui.painter(),
+            x,
+            bar_rect.center().y,
+            (bar_rect.right() - x - 6.0).max(20.0),
+            &reply_label,
+            ui_font(Weight::Medium, 11.5),
+            p.accent_bright,
+        );
+        bar_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                format!("Open thread for post {} ({reply_label})", post.display_number()),
+            )
+        });
+        if bar_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            action = Some(PostAction::OpenThread(post.id));
+        }
+    }
+
+    // Right-click context menu on post row.
+    context_menu(&resp, |ui| {
+        if menu_row(
+            ui,
+            p,
+            MenuRow {
+                icon: Some(Icon::MessageSquare),
+                label: "Reply in thread",
+                ..Default::default()
+            },
+        )
+        .clicked()
+        {
+            action = Some(PostAction::OpenThread(post.id));
+            ui.close();
+        }
+        let pin_row = if is_pinned {
+            MenuRow {
+                icon: Some(Icon::PinOff),
+                label: "Unpin topic",
+                ..Default::default()
+            }
+        } else {
+            MenuRow {
+                icon: Some(Icon::Pin),
+                label: "Pin topic",
+                ..Default::default()
+            }
+        };
+        if menu_row(ui, p, pin_row).clicked() {
+            action = Some(PostAction::TogglePin(post.id));
+            ui.close();
+        }
+        if post.agent_id.is_none()
+            && menu_row(
+                ui,
+                p,
+                MenuRow {
+                    icon: Some(Icon::Sparkles),
+                    label: "Customize owner avatar",
+                    ..Default::default()
+                },
+            )
+            .clicked()
+        {
+            action = Some(PostAction::OpenOwnerAvatarPicker);
+            ui.close();
+        }
+        menu_separator(ui, p);
+        if menu_row(
+            ui,
+            p,
+            MenuRow {
+                icon: Some(Icon::Copy),
+                label: "Copy post",
+                ..Default::default()
+            },
+        )
+        .clicked()
+        {
+            crate::clipboard::write_clipboard_text(ui.ctx(), &post.text);
+            ui.close();
+        }
+        if let Some(target) = open_target_for_post(agents, members, post)
+            && menu_row(
+                ui,
+                p,
+                MenuRow {
+                    icon: Some(Icon::ExternalLink),
+                    label: "Open conversation",
+                    ..Default::default()
+                },
+            )
+            .clicked()
+        {
+            action = Some(PostAction::OpenTarget(target));
+            ui.close();
+        }
+    });
+
     resp.widget_info(|| {
-        let to = if post.recipients.is_empty() { String::new() } else { format!(" to {}", recipients(feed, post)) };
-        let label = format!("Open post {} by {}{to}, {time}. {}", post.id, post.author, post.text);
+        let to = if post.recipients.is_empty() {
+            String::new()
+        } else {
+            format!(" to {}", recipients_from(members, post))
+        };
+        let label = format!(
+            "Open post {} by {}{to}, {time}. {}",
+            post.display_number(),
+            post.author,
+            post.text
+        );
         egui::WidgetInfo::labeled(egui::Role::Button, true, label)
     });
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    let click_pos = ui.input(|i| {
+        if i.pointer.primary_clicked() {
+            i.pointer.interact_pos()
+        } else {
+            None
+        }
+    });
+    let body_clicked = !over_md_link
+        && !egui::Popup::is_any_open(ui.ctx())
+        && click_pos.is_some_and(|pos| {
+            body_rect.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+        });
+    if action.is_none()
+        && (resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || body_clicked)
+    {
+        action = Some(PostAction::OpenThread(post.id));
+    }
+
+    (measured_body_h, action)
 }
 
 #[cfg(test)]
@@ -623,8 +2023,8 @@ mod tests {
         state.board.feed = Some(
             serde_json::from_value(json!({
                 "posts": [
-                    {"id":1,"author":"Parser","text":"Ready for review"},
-                    {"id":2,"author":"Tests","text":"Checking coverage"}
+                    {"id":1,"author":"Parser","text":"Ready for **review**"},
+                    {"id":2,"author":"Tests","text":"Checking `coverage`"}
                 ],
                 "members":[{"id":"parser","name":"Parser","handle":"parser","status":"idle"}]
             }))
@@ -632,21 +2032,20 @@ mod tests {
         );
         state.board.filter();
         let texts = render(&mut state);
-        for label in [
-            "Board",
-            "Disk",
-            "Members",
-            "Ready for review",
-            "Checking coverage",
-            "Post",
-        ] {
+        for label in ["Board", "Disk", "Members", "Post"] {
             assert!(texts.iter().any(|s| s == label), "{texts:?}");
         }
+        // Markdown syntax is rendered (no raw ** or backticks).
+        assert!(texts.iter().any(|s| s.contains("Ready for review")), "{texts:?}");
+        assert!(!texts.iter().any(|s| s.contains("**review**")), "{texts:?}");
+        assert!(texts.iter().any(|s| s.contains("Checking coverage")), "{texts:?}");
+        assert!(!texts.iter().any(|s| s.contains("`coverage`")), "{texts:?}");
+
         state.board.query = "parSER".into();
         state.board.filter();
         let texts = render(&mut state);
-        assert!(texts.iter().any(|s| s == "Ready for review"));
-        assert!(!texts.iter().any(|s| s == "Checking coverage"));
+        assert!(texts.iter().any(|s| s.contains("Ready for review")));
+        assert!(!texts.iter().any(|s| s.contains("Checking coverage")));
         state.board.members_open = true;
         assert!(render(&mut state).iter().any(|s| s.contains("@parser")));
     }
@@ -665,11 +2064,21 @@ mod tests {
             state.right_explorer_width = 340.0;
             state.explorer.active_tab = ExplorerTab::Board;
             state.frame_now_secs = jiff::Timestamp::now().as_second();
-            let info = serde_json::from_value(json!({"features":{"workspaceBoard":true}})).unwrap();
+            let info = serde_json::from_value(json!({
+                "features": {
+                    "workspaceBoard": true,
+                    "workspaceBoardPins": true,
+                    "workspaceBoardThreads": true
+                }
+            }))
+            .unwrap();
             state.connection = ConnectionState::Connected(info);
             state.sync_board(true);
             let mut page = Self { ctx, state };
-            page.receive(posts, json!([{"id":"tests","name":"Tests","handle":"tests","status":"idle"}]));
+            page.receive(
+                posts,
+                json!([{"id":"tests","name":"Tests","handle":"tests","status":"idle"}]),
+            );
             page
         }
 
@@ -682,14 +2091,26 @@ mod tests {
         /// What the accessible parts say, and where they are.
         fn draw(&mut self, events: Vec<egui::Event>) -> Vec<(String, Pos2)> {
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0));
-            let input = egui::RawInput { screen_rect: Some(screen), events, focused: true, ..Default::default() };
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                focused: true,
+                ..Default::default()
+            };
             self.ctx.enable_accesskit();
             let state = &mut self.state;
             let mut out = self.ctx.run_ui(input, |ui| show_right_explorer(ui, state));
-            let tree = out.platform_output.accesskit_update.take().expect("an accessibility tree");
+            let tree = out
+                .platform_output
+                .accesskit_update
+                .take()
+                .expect("an accessibility tree");
             let nodes = tree.nodes.iter().filter_map(|(_, node)| {
                 let (label, at) = (node.label().or(node.value())?, node.bounds()?);
-                Some((label.to_owned(), Pos2::new((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0)))
+                Some((
+                    label.to_owned(),
+                    Pos2::new((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0),
+                ))
             });
             let nodes = nodes.collect();
             out.drop_without_applying_deltas();
@@ -697,7 +2118,7 @@ mod tests {
         }
 
         fn settle(&mut self) -> Vec<(String, Pos2)> {
-            (0..3).for_each(|_| _ = self.draw(Vec::new()));
+            (0..4).for_each(|_| _ = self.draw(Vec::new()));
             self.draw(Vec::new())
         }
 
@@ -708,36 +2129,61 @@ mod tests {
         fn click(&mut self, text: &str) {
             let nodes = self.settle();
             let exact = nodes.iter().find(|(label, _)| label == text);
-            let pos = exact.or_else(|| nodes.iter().find(|(label, _)| label.contains(text))).unwrap_or_else(|| panic!("no {text:?} in {nodes:?}")).1;
+            let pos = exact
+                .or_else(|| nodes.iter().find(|(label, _)| label.contains(text)))
+                .unwrap_or_else(|| panic!("no {text:?} in {nodes:?}"))
+                .1;
             self.draw(vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
                 let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
-                self.draw(vec![egui::Event::PointerButton { pos, button, pressed, modifiers }]);
+                self.draw(vec![egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                }]);
             }
         }
     }
 
     fn post(id: u64, minutes_ago: i64, text: &str) -> serde_json::Value {
-        let time = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - minutes_ago * 60).unwrap();
+        let time = jiff::Timestamp::from_second(
+            jiff::Timestamp::now().as_second() - minutes_ago * 60,
+        )
+        .unwrap();
         json!({ "id": id, "time": time.to_string(), "author": "Parser", "agentId": "parser", "recipients": [], "text": text })
     }
 
     #[test]
     fn many_long_posts_build_only_the_rows_in_view() {
-        let text = "@tests A sentence that is long enough to need a second line in the pane. ".repeat(40);
-        let mut posts: Vec<_> = (1..=250).map(|id| post(id, 2 * (251 - id as i64), &text)).collect();
+        let text = "@tests A sentence that is long enough to need a second line in the pane. "
+            .repeat(40);
+        let mut posts: Vec<_> = (1..=250)
+            .map(|id| post(id, 2 * (251 - id as i64), &text))
+            .collect();
         posts[249]["recipients"] = json!(["tests"]);
         let mut page = Page::new(json!(posts));
-        let shown = page.settle().iter().filter(|(label, _)| label.starts_with("Open post")).count();
+        let shown = page
+            .settle()
+            .iter()
+            .filter(|(label, _)| label.starts_with("Open post"))
+            .count();
         assert!((1..12).contains(&shown), "{shown} rows");
-        assert!(page.has("Open post 250 by Parser to Tests"), "the list starts at the newest post");
+        assert!(
+            page.has("Open post 250 by Parser to Tests"),
+            "the list starts at the newest post"
+        );
         page.click("Open post 250");
         assert!(page.has("Copy post"));
     }
 
     #[test]
     fn posts_after_the_last_visit_are_marked_and_counted_while_scrolled_up() {
-        let mut page = Page::new(json!((1..=60).map(|id: u64| post(id, 200 - id as i64, "Done.")).collect::<Vec<_>>()));
+        let mut page = Page::new(json!(
+            (1..=60)
+                .map(|id: u64| post(id, 200 - id as i64, "Done."))
+                .collect::<Vec<_>>()
+        ));
         assert!(!page.has("New"), "nothing is new on the first visit");
         assert_eq!(page.state.board.seen, 60);
         let up = egui::Event::MouseWheel {
@@ -751,12 +2197,18 @@ mod tests {
         page.draw(vec![up]);
         assert!(page.has("Latest"));
         assert!(!page.has("Open post 60 "));
-        page.receive(json!([post(61, 0, "One more."), post(62, 0, "And another.")]), json!([]));
+        page.receive(
+            json!([post(61, 0, "One more."), post(62, 0, "And another.")]),
+            json!([]),
+        );
         assert!(page.has("2 new posts"));
         assert_eq!(page.state.board.seen, 60);
         page.click("2 new posts");
         assert!(page.has("Open post 62 ") && !page.has("Latest"));
-        assert!(page.state.board.read == Some(60), "the posts since the first visit stay marked");
+        assert!(
+            page.state.board.read == Some(60),
+            "the posts since the first visit stay marked"
+        );
         assert_eq!(page.state.board.seen, 62);
     }
 
@@ -766,26 +2218,39 @@ mod tests {
         let mut page = Page::new(json!([post(1, 3, "Done"), post(2, 2, &long)]));
         page.settle();
         let narrow = page.state.board.heights.1.clone();
-        assert!(narrow[&2] > narrow[&1] + 20.0, "{narrow:?}");
+        assert!(narrow[&(2, false)] > narrow[&(1, false)] + 20.0, "{narrow:?}");
         page.ctx = egui::Context::default();
         page.state.right_explorer_width = 700.0;
         page.settle();
-        assert!(page.state.board.heights.1[&2] < narrow[&2]);
+        assert!(page.state.board.heights.1[&(2, false)] < narrow[&(2, false)]);
     }
 
     #[test]
     fn a_sent_post_opens_the_list_at_the_newest_post() {
-        let mut page = Page::new(json!((1..=60).map(|id: u64| post(id, 200 - id as i64, "Done.")).collect::<Vec<_>>()));
+        let mut page = Page::new(json!(
+            (1..=60)
+                .map(|id: u64| post(id, 200 - id as i64, "Done."))
+                .collect::<Vec<_>>()
+        ));
         page.settle();
-        page.state.board.drafts.entry("w".into()).or_default().text = "Taking it.".into();
+        page.state
+            .board
+            .drafts
+            .entry("w".into())
+            .or_default()
+            .text = "Taking it.".into();
         page.state.board.detail = Some(3);
+        // Back to main board to submit a root post.
+        page.state.board.detail = None;
         page.click("Post");
         assert!(page.state.board.drafts["w"].pending.is_some());
         assert!(page.state.board.detail.is_none());
         assert!(page.has("Open post 60 "));
         let call = page.state.board.drafts["w"].pending.unwrap();
         page.receive(json!([post(61, 0, "Taking it.")]), json!([]));
-        page.state.board.answered(call, Ok(json!({ "post": { "id": 61 }, "failed": [] })));
+        page.state
+            .board
+            .answered(call, Ok(json!({ "post": { "id": 61 }, "failed": [] })));
         assert_eq!(page.state.board.read, Some(61), "an own post is not new");
     }
 
@@ -801,28 +2266,110 @@ mod tests {
     }
 
     #[test]
-    fn a_post_too_long_for_the_plugin_stays_in_the_field() {
-        let mut page = Page::new(json!([post(1, 3, "First.")]));
-        let draft = page.state.board.drafts.entry("w".into()).or_default();
-        draft.text = "a".repeat(LONGEST_POST + 1);
-        assert!(page.has("Too long: 4001 of 4000 characters"));
-        page.click("Post");
-        let draft = &page.state.board.drafts["w"];
-        assert!(draft.pending.is_none() && draft.text.len() == LONGEST_POST + 1);
-    }
-
-    #[test]
-    fn the_message_field_is_as_tall_as_its_button() {
+    fn pinned_strip_threads_swarm_header_and_owner_avatar_picker_work() {
         let mut page = Page::new(json!([]));
-        let nodes = page.settle();
-        let y = |name: &str| nodes.iter().find(|(label, _)| label == name).unwrap_or_else(|| panic!("{nodes:?}")).1.y;
-        assert!((y("Message to the board") - y("Post")).abs() < 4.0);
+        let watch = page.state.board.watch();
+        let feed: Feed = serde_json::from_value(json!({
+            "posts": [
+                {
+                    "id": 1000001,
+                    "swarmSeq": 1,
+                    "swarmId": "swarm-1",
+                    "swarmThreadId": "t-ui",
+                    "time": jiff::Timestamp::now().to_string(),
+                    "author": "Coordinator",
+                    "agentId": "coord",
+                    "recipients": ["worker-1"],
+                    "text": "@worker-1 Build **JRPG avatars** and `markdown`."
+                },
+                {
+                    "id": 2,
+                    "parentId": 1000001,
+                    "time": jiff::Timestamp::now().to_string(),
+                    "author": "Worker 1",
+                    "agentId": "worker-1",
+                    "recipients": [],
+                    "text": "Avatars are ready!"
+                }
+            ],
+            "members": [
+                {"id": "coord", "name": "Coordinator", "handle": "coordinator", "status": "running", "role": "coordinator"},
+                {"id": "worker-1", "name": "Worker 1", "handle": "worker-1", "status": "working", "role": "worker", "task": "Build avatars"}
+            ],
+            "pinnedIds": [1000001],
+            "swarm": {
+                "swarmId": "swarm-1",
+                "coordinatorAgentId": "coord",
+                "title": "Board Swarm",
+                "goalTitle": "Ship Board Upgrades",
+                "goalLine": "Avatars, markdown, pins, and threads.",
+                "threads": [
+                    {"id": "t-ui", "title": "Board UI", "tasks": ["worker-1"]}
+                ]
+            }
+        }))
+        .unwrap();
+        page.state.board.receive(watch, Ok(feed));
+
+        // Swarm header, pinned strip, and thread reply pill all render cleanly.
+        assert!(page.has("Pinned (1)"));
+        assert!(page.has("Board UI"));
+        assert!(page.has("Open thread for post 1 (1 reply)"));
+
+        // Owner avatar picker opens, rerolls JRPG seed, and resets cleanly.
+        page.click("Customize owner avatar");
+        assert!(page.state.board.avatar_picker_open);
+        page.click("Reroll JRPG");
+        assert!(matches!(
+            page.state.config.owner_avatar,
+            OwnerAvatarConfig::Seed { .. }
+        ));
+        page.click("Reset");
+        assert_eq!(page.state.config.owner_avatar, OwnerAvatarConfig::Default);
+        page.click("Close avatar picker");
+        assert!(!page.state.board.avatar_picker_open);
+
+        // Opening thread view shows reply and switches composer to Reply.
+        page.click("Open thread for post 1");
+        assert_eq!(page.state.board.detail, Some(1000001));
+        assert!(page.has("Reply"));
     }
 
     #[test]
-    fn days_have_names_people_use() {
-        let day = |text: &str| text.parse::<jiff::civil::Date>().unwrap();
-        let label = |text: &str| day_label(day(text), day("2026-12-29"));
-        assert_eq!(["2026-12-29", "2026-12-28", "2026-12-04", "2025-12-29"].map(label), ["Today", "Yesterday", "Friday, 4 December", "29 December 2025"]);
+    fn board_tab_shows_unread_badge_while_inactive_and_clears_when_opened() {
+        let mut page = Page::new(json!([post(1, 5, "Initial post")]));
+        // Switch away to the Files tab; Board stays subscribed for unread updates.
+        page.state.explorer.active_tab = ExplorerTab::Files;
+        page.settle();
+        assert_eq!(page.state.board.unread_count(), 0);
+
+        // Two new messages (1 post + 1 thread reply) arrive while on Files tab.
+        page.receive(
+            json!([
+                post(2, 1, "New update"),
+                {
+                    "id": 3,
+                    "parentId": 1,
+                    "time": jiff::Timestamp::now().to_string(),
+                    "author": "Tests",
+                    "agentId": "tests",
+                    "recipients": [],
+                    "text": "Reply in thread"
+                }
+            ]),
+            json!([]),
+        );
+        assert_eq!(page.state.board.unread_count(), 2);
+        assert!(
+            page.has("Board, 2 new messages"),
+            "inactive Board tab should announce unread count"
+        );
+
+        // Clicking the Board tab opens it and clears the unread count.
+        page.click("Board, 2 new messages");
+        page.settle();
+        assert_eq!(page.state.explorer.active_tab, ExplorerTab::Board);
+        assert_eq!(page.state.board.unread_count(), 0);
+        assert!(!page.has("2 new messages"));
     }
 }

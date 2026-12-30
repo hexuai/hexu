@@ -263,6 +263,7 @@ pub enum ExplorerTab {
     #[serde(alias = "Terminals", alias = "Browser")]
     Files,
     Changes,
+    Tasks,
     Disk,
     Processes,
     Subagents,
@@ -787,6 +788,8 @@ pub struct AgentTimeline {
     call_id_index: HashMap<String, usize>,
     /// Index of the newest non-empty `Todo` row for O(1) `latest_todos`.
     latest_todo_row: Option<usize>,
+    /// Incrementally extracted tasks from task-mutating tool calls (`TodoWrite`, `update_steps`, etc.).
+    extracted_tasks: crate::ui::explorer::tasks::ExtractedTaskState,
     /// Index of the newest `User` row for O(1) `last_user` lookup.
     last_user_row: Option<usize>,
     /// Cached timestamp parse/format for repeated identical timestamps.
@@ -822,6 +825,7 @@ impl AgentTimeline {
             unconfirmed_sent: 0,
             call_id_index: HashMap::new(),
             latest_todo_row: None,
+            extracted_tasks: crate::ui::explorer::tasks::ExtractedTaskState::default(),
             last_user_row: None,
             last_ts_raw: String::new(),
             last_ts_secs: None,
@@ -835,6 +839,7 @@ impl AgentTimeline {
         self.unconfirmed_sent = 0;
         self.call_id_index.clear();
         self.latest_todo_row = None;
+        self.extracted_tasks.clear();
         self.last_user_row = None;
         let mut latest_secs = self.last_activity_secs;
         for (idx, row) in self.rows.iter().enumerate() {
@@ -848,8 +853,17 @@ impl AgentTimeline {
                     }
                     self.last_user_row = Some(idx);
                 }
-                TimelineRowKind::ToolCall { call_id, .. } if !call_id.is_empty() => {
-                    self.call_id_index.insert(call_id.clone(), idx);
+                TimelineRowKind::ToolCall {
+                    call_id,
+                    name,
+                    detail,
+                    ..
+                } => {
+                    if !call_id.is_empty() {
+                        self.call_id_index.insert(call_id.clone(), idx);
+                    }
+                    self.extracted_tasks
+                        .observe_tool_call(idx, call_id, name, detail.as_ref());
                 }
                 TimelineRowKind::Todo { items } if !items.is_empty() => {
                     self.latest_todo_row = Some(idx);
@@ -866,6 +880,23 @@ impl AgentTimeline {
         match &self.rows.get(idx)?.kind {
             TimelineRowKind::Todo { items } if !items.is_empty() => Some(items.as_slice()),
             _ => None,
+        }
+    }
+
+    /// Newest non-empty task list from either canonical `Todo` rows or task-mutating tool calls,
+    /// in O(1).
+    pub fn task_items(&self) -> &[TodoItem] {
+        let todo = self.latest_todo_row.and_then(|idx| match &self.rows.get(idx)?.kind {
+            TimelineRowKind::Todo { items } if !items.is_empty() => Some((idx, items.as_slice())),
+            _ => None,
+        });
+        let extracted = self.extracted_tasks.latest();
+        match (todo, extracted) {
+            (Some((t_idx, t_items)), Some((e_idx, e_items))) => {
+                if e_idx > t_idx { e_items } else { t_items }
+            }
+            (Some((_, items)), None) | (None, Some((_, items))) => items,
+            (None, None) => &[],
         }
     }
 
@@ -1004,6 +1035,7 @@ impl AgentTimeline {
         self.unconfirmed_sent = prepared.unconfirmed_sent;
         self.call_id_index = prepared.call_id_index;
         self.latest_todo_row = prepared.latest_todo_row;
+        self.extracted_tasks = prepared.extracted_tasks;
         self.last_user_row = prepared.last_user_row;
         self.last_ts_raw = prepared.last_ts_raw;
         self.last_ts_secs = prepared.last_ts_secs;
@@ -1075,6 +1107,7 @@ impl AgentTimeline {
         self.unconfirmed_sent = 0;
         self.call_id_index.clear();
         self.latest_todo_row = None;
+        self.extracted_tasks.clear();
         self.last_user_row = None;
         // What was sent since the page was asked for is not in it.
         let sent = if page.is_older {
@@ -1395,8 +1428,17 @@ impl AgentTimeline {
                 }
                 self.last_user_row = Some(idx);
             }
-            TimelineRowKind::ToolCall { call_id, .. } if !call_id.is_empty() => {
-                self.call_id_index.insert(call_id.clone(), idx);
+            TimelineRowKind::ToolCall {
+                call_id,
+                name,
+                detail,
+                ..
+            } => {
+                if !call_id.is_empty() {
+                    self.call_id_index.insert(call_id.clone(), idx);
+                }
+                self.extracted_tasks
+                    .observe_tool_call(idx, call_id, name, detail.as_ref());
             }
             TimelineRowKind::Todo { items } if !items.is_empty() => {
                 self.latest_todo_row = Some(idx);
@@ -1591,7 +1633,15 @@ impl AgentTimeline {
                     if error.is_some() {
                         *err = error;
                     }
+                    let updated_name = shown.clone();
+                    let updated_detail = det.clone();
                     set_metrics(&mut self.rows[existing_idx], turn_id, turn_metrics);
+                    self.extracted_tasks.observe_tool_call(
+                        existing_idx,
+                        &call_id,
+                        &updated_name,
+                        updated_detail.as_ref(),
+                    );
                     return;
                 }
                 let mut timing = ToolTiming::default();
@@ -2226,6 +2276,297 @@ pub struct AddProjectState {
     pub error: Option<String>,
 }
 
+/// Maximum cached directory listings retained per workspace in the Explorer Files tree.
+pub const MAX_EXPLORER_CACHED_DIRS: usize = 512;
+/// Maximum number of workspaces whose directory listings are retained in the Explorer LRU.
+pub const MAX_EXPLORER_WORKSPACE_CACHES: usize = 8;
+/// Maximum expanded directories re-fetched at once on a manual refresh.
+const MAX_REFRESH_EXPANDED_DIRS: usize = 64;
+
+/// Normalizes a relative directory path from the daemon or UI (`""` for workspace root).
+pub fn normalize_explorer_dir_path(path: &str) -> String {
+    let trimmed = path.trim().trim_matches('/');
+    if trimmed.is_empty() || trimmed == "." {
+        String::new()
+    } else if let Some(rest) = trimmed.strip_prefix("./") {
+        rest.trim_matches('/').to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Normalizes a file or directory entry path relative to the workspace root.
+pub fn normalize_explorer_entry_path(parent_dir: &str, entry_path: &str, entry_name: &str) -> String {
+    let normalized = normalize_explorer_dir_path(entry_path);
+    if !normalized.is_empty() {
+        normalized
+    } else if parent_dir.is_empty() {
+        entry_name.to_owned()
+    } else {
+        format!("{parent_dir}/{entry_name}")
+    }
+}
+
+fn cmp_ascii_case_insensitive(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ba, bb) in a.bytes().zip(b.bytes()) {
+        let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CachedDirectory {
+    /// Pre-sorted entries (directories first, then ASCII case-insensitive name).
+    pub entries: Vec<FileEntry>,
+    pub error: Option<String>,
+    pub last_access: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FileTreeStore {
+    /// Cached directory listings keyed by normalized relative path (`""` = workspace root).
+    pub dirs: HashMap<String, CachedDirectory>,
+    /// Normalized directory paths currently expanded in Tree view.
+    pub expanded: BTreeSet<String>,
+    /// Normalized directory paths currently awaiting a `ListFiles` response.
+    pub loading: HashSet<String>,
+    /// Monotonic revision bumped on every mutation to `dirs`, `expanded`, or `loading`.
+    pub version: u64,
+    /// Monotonic access counter for LRU eviction when `dirs.len() > MAX_EXPLORER_CACHED_DIRS`.
+    access_clock: u64,
+}
+
+impl FileTreeStore {
+    fn bump(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    fn next_access(&mut self) -> u64 {
+        self.access_clock = self.access_clock.wrapping_add(1);
+        self.access_clock
+    }
+
+    pub fn get_dir(&self, dir: &str) -> Option<&CachedDirectory> {
+        self.dirs.get(dir)
+    }
+
+    pub fn is_expanded(&self, dir: &str) -> bool {
+        self.expanded.contains(dir)
+    }
+
+    pub fn is_loading(&self, dir: &str) -> bool {
+        self.loading.contains(dir)
+    }
+
+    /// Marks `dir` as in-flight and returns `true` only when a new RPC should be sent.
+    pub fn begin_loading(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if self.loading.insert(key) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Stores a directory listing response, sorting entries once and enforcing the cache bound.
+    pub fn apply_loaded(&mut self, raw_path: &str, mut entries: Vec<FileEntry>, error: Option<String>) {
+        let key = normalize_explorer_dir_path(raw_path);
+        self.loading.remove(&key);
+        for entry in &mut entries {
+            entry.path = normalize_explorer_entry_path(&key, &entry.path, &entry.name);
+        }
+        entries.sort_by(|a, b| {
+            let da = a.kind == "directory";
+            let db = b.kind == "directory";
+            db.cmp(&da).then_with(|| cmp_ascii_case_insensitive(&a.name, &b.name))
+        });
+        let stamp = self.next_access();
+        self.dirs.insert(
+            key,
+            CachedDirectory {
+                entries,
+                error,
+                last_access: stamp,
+            },
+        );
+        self.evict_if_needed();
+        self.bump();
+    }
+
+    fn evict_if_needed(&mut self) {
+        while self.dirs.len() > MAX_EXPLORER_CACHED_DIRS {
+            // Prefer evicting the least recently accessed collapsed non-root directory.
+            let victim = self
+                .dirs
+                .iter()
+                .filter(|(k, _)| !k.is_empty() && !self.expanded.contains(k.as_str()))
+                .min_by_key(|(_, v)| v.last_access)
+                .map(|(k, _)| k.clone())
+                .or_else(|| {
+                    self.dirs
+                        .iter()
+                        .filter(|(k, _)| !k.is_empty())
+                        .min_by_key(|(_, v)| v.last_access)
+                        .map(|(k, _)| k.clone())
+                });
+            match victim {
+                Some(key) => {
+                    self.dirs.remove(&key);
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// Expands `dir` and returns `true` if its children must be fetched from the daemon.
+    pub fn expand(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if key.is_empty() {
+            return false;
+        }
+        let inserted = self.expanded.insert(key.clone());
+        if self.dirs.contains_key(&key) {
+            let stamp = self.next_access();
+            if let Some(dir) = self.dirs.get_mut(&key) {
+                dir.last_access = stamp;
+            }
+            if inserted {
+                self.bump();
+            }
+            return false;
+        }
+        if inserted {
+            self.bump();
+        }
+        self.begin_loading(&key)
+    }
+
+    /// Collapses `dir` and returns whether state changed.
+    pub fn collapse(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if self.expanded.remove(&key) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Toggles `dir` and returns `(now_expanded, needs_fetch)`.
+    pub fn toggle_expand(&mut self, raw_dir: &str) -> (bool, bool) {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if key.is_empty() {
+            return (false, false);
+        }
+        if self.expanded.contains(&key) {
+            self.collapse(&key);
+            (false, false)
+        } else {
+            let needs_fetch = self.expand(&key);
+            (true, needs_fetch)
+        }
+    }
+
+    /// Collapses every expanded directory.
+    pub fn collapse_all(&mut self) -> bool {
+        if self.expanded.is_empty() {
+            false
+        } else {
+            self.expanded.clear();
+            self.bump();
+            true
+        }
+    }
+
+    /// Collapses `dir` and any expanded descendants underneath it.
+    pub fn collapse_subtree(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        if key.is_empty() {
+            return self.collapse_all();
+        }
+        let before = self.expanded.len();
+        self.expanded.retain(|p| {
+            p != &key
+                && !p
+                    .strip_prefix(key.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        });
+        if self.expanded.len() != before {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Expands `dir` and each of its ancestor directories, returning any directories that need loading.
+    pub fn expand_path_and_ancestors(&mut self, raw_dir: &str) -> Vec<String> {
+        let key = normalize_explorer_dir_path(raw_dir);
+        let mut to_fetch = Vec::new();
+        if !self.dirs.contains_key("") && self.begin_loading("") {
+            to_fetch.push(String::new());
+        }
+        if key.is_empty() {
+            return to_fetch;
+        }
+        let mut acc = String::new();
+        for segment in key.split('/') {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(segment);
+            if self.expand(&acc) {
+                to_fetch.push(acc.clone());
+            }
+        }
+        to_fetch
+    }
+
+    /// Invalidates a single cached directory and marks it loading for a fresh fetch.
+    pub fn invalidate_dir(&mut self, raw_dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(raw_dir);
+        self.dirs.remove(&key);
+        self.loading.remove(&key);
+        self.bump();
+        self.begin_loading(&key)
+    }
+
+    /// Invalidates all cached listings for this workspace while keeping `expanded`,
+    /// returning the normalized directories to re-fetch (always including root `""`).
+    pub fn invalidate_all_keep_expanded(&mut self) -> Vec<String> {
+        self.dirs.clear();
+        self.loading.clear();
+        self.bump();
+        let mut to_fetch = Vec::new();
+        if self.begin_loading("") {
+            to_fetch.push(String::new());
+        }
+        let expanded_dirs: Vec<String> = self
+            .expanded
+            .iter()
+            .take(MAX_REFRESH_EXPANDED_DIRS)
+            .cloned()
+            .collect();
+        for dir in expanded_dirs {
+            if self.begin_loading(&dir) {
+                to_fetch.push(dir);
+            }
+        }
+        to_fetch
+    }
+
+    pub fn clear_loading(&mut self) {
+        if !self.loading.is_empty() {
+            self.loading.clear();
+            self.bump();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ExplorerState {
     pub active_tab: ExplorerTab,
@@ -2235,6 +2576,10 @@ pub struct ExplorerState {
     pub file_error: Option<String>,
     /// Answers the last `ListFiles` request. Until then an empty list is still loading.
     pub files_loaded: bool,
+    /// Per-workspace cached directory listings, expanded paths, and in-flight requests for Tree view.
+    pub file_tree: FileTreeStore,
+    /// Bounded LRU of recent workspace file tree caches keyed by `cwd`.
+    pub file_tree_lru: Vec<(String, FileTreeStore)>,
     pub preview_path: Option<String>,
     pub preview_content: String,
     pub preview_error: Option<String>,
@@ -2254,8 +2599,14 @@ pub struct ExplorerState {
     pub diff_subscribed: Option<(String, DiffCompare, bool)>,
     /// Whether the daemon has answered for the current diff epoch.
     pub daemon_diff_answered: bool,
-    /// Monotonic epoch incremented on cwd / whitespace / forced refresh to reject stale local reads.
+    /// Monotonic epoch incremented on cwd / whitespace / forced refresh to reject stale reads.
     pub diff_epoch: u64,
+    /// Last completed daemon revision's files by path for hydrating incremental `BEGIN` deltas
+    /// even after an interrupted revision.
+    pub committed_diff_files: HashMap<String, ParsedDiffFile>,
+    /// True while waiting for a forced non-incremental resync after an incremental revision lacked
+    /// committed hunks.
+    pub diff_resync_pending: bool,
     /// Recent `(cwd, compare, ignore_whitespace)` diff LRU for instant switching.
     pub diff_lru: Vec<(String, DiffCompare, bool, Vec<ParsedDiffFile>)>,
 }
@@ -2294,15 +2645,24 @@ impl ExplorerState {
         self.current_cwd.is_empty() || self.current_cwd == cwd
     }
 
-    /// True if a diff reply still matches active workspace and comparison endpoints.
-    fn takes_diff_answer(&self, cwd: &str, compare: &DiffCompare) -> bool {
+    /// True if a diff reply still matches active workspace, epoch, and comparison endpoints.
+    fn takes_diff_answer(&self, cwd: &str, compare: &DiffCompare, epoch: u64) -> bool {
         if !self.takes_answer_for(cwd) {
+            return false;
+        }
+        if epoch != 0 && self.diff_epoch != 0 && epoch != self.diff_epoch {
             return false;
         }
         match &self.diff_compare {
             Some(active) => active == compare,
             None => self.diff_epoch == 0,
         }
+    }
+
+    fn next_diff_epoch(&mut self) -> u64 {
+        let next = self.diff_epoch.wrapping_add(1);
+        self.diff_epoch = if next == 0 { 1 } else { next };
+        self.diff_epoch
     }
 
     pub fn rebuild_diff_index(&mut self) {
@@ -2312,6 +2672,19 @@ impl ExplorerState {
             self.diff_index.insert(file.path.clone(), idx);
         }
         self.diff_version = self.diff_version.wrapping_add(1);
+    }
+
+    fn save_file_tree_lru(&mut self) {
+        if self.current_cwd.is_empty()
+            || (self.file_tree.dirs.is_empty() && self.file_tree.expanded.is_empty())
+        {
+            return;
+        }
+        let mut snapshot = self.file_tree.clone();
+        snapshot.clear_loading();
+        self.file_tree_lru.retain(|(c, _)| c != &self.current_cwd);
+        self.file_tree_lru.insert(0, (self.current_cwd.clone(), snapshot));
+        self.file_tree_lru.truncate(MAX_EXPLORER_WORKSPACE_CACHES);
     }
 
     fn save_diff_lru(&mut self, ignore_whitespace: bool) {
@@ -4018,6 +4391,12 @@ impl AppState {
                         self.show_toast(format!("Could not open the link: {err}"));
                     }
                 }
+                crate::plugin_aot::PluginEffect::OpenBrowser { url } => {
+                    // The address can hold a sign-in token, so the message leaves it out.
+                    if crate::browser::open_link_in_built_in_browser(ctx, &url).is_err() {
+                        self.show_toast("The plugin gave an address that is not a web page");
+                    }
+                }
                 crate::plugin_aot::PluginEffect::OpenScreen { screen_id } => {
                     self.open_aot_screen(plugin_id.to_owned(), screen_id);
                 }
@@ -5139,6 +5518,22 @@ impl AppState {
             .then_some(*running)
     }
 
+    pub(crate) fn sortie_explorer_open(&self) -> bool {
+        self.show_right_explorer
+            && !self.focus_mode
+            && self.explorer.active_tab == ExplorerTab::Sortie
+    }
+
+    pub(crate) fn show_sortie_composer_pill(&self) -> bool {
+        self.sortie_available()
+            && (self.sortie_running().is_some_and(|n| n > 0) || self.sortie_explorer_open())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sortie_running(&mut self, value: Option<(String, usize)>) {
+        self.sortie_running = value;
+    }
+
     pub(crate) fn open_sortie_explorer(&mut self) {
         if !self.sortie_available() {
             return;
@@ -5663,6 +6058,18 @@ impl AppState {
                     log::warn!("no file dialog: {reason}");
                     self.show_toast("This desktop has no file dialog. Drop files here instead.");
                 }
+                DaemonEvent::BoardAvatarPicked(Ok(Some(png_base64))) => {
+                    self.config.owner_avatar = crate::config::OwnerAvatarConfig::Image { png_base64 };
+                    self.config.save();
+                    self.board.owner_avatar_rev = self.board.owner_avatar_rev.wrapping_add(1);
+                    self.board.avatar_error = None;
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
+                DaemonEvent::BoardAvatarPicked(Ok(None)) => {}
+                DaemonEvent::BoardAvatarPicked(Err(reason)) => {
+                    self.board.avatar_error = Some(reason);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
                 DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
                     let was_connecting = matches!(self.connection, ConnectionState::Connecting(_));
@@ -5697,6 +6104,9 @@ impl AppState {
                     self.remote_resources.in_flight = false;
                     self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
+                    self.explorer.file_tree.clear_loading();
+                    self.explorer.committed_diff_files.clear();
+                    self.explorer.diff_resync_pending = false;
                     self.checkout_status_requested.clear();
                     self.board.disconnect();
                     self.cua.disconnect();
@@ -5720,7 +6130,10 @@ impl AppState {
                         self.answer_plugin(plugin_id, call, Err(error.to_owned()));
                     }
                 }
-                DaemonEvent::BoardFeed { watch, result } => self.board.receive(watch, result),
+                DaemonEvent::BoardFeed { watch, result } => {
+                    self.board.receive(watch, result);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
                 DaemonEvent::CuaStatus { watch, result } => {
                     self.cua.receive(watch, result);
                     self.changes.pane(crate::pane::Pane::Explorer);
@@ -5737,6 +6150,10 @@ impl AppState {
                 } => {
                     if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if plugin_id == crate::board::PLUGIN && method == "pin" {
+                        self.board.pin_answered(call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
                     } else if plugin_id == crate::cua::PLUGIN {
                         self.cua.answered(&method, call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
@@ -6438,14 +6855,31 @@ impl AppState {
                         self.refresh_subscriptions();
                     }
                     self.arena.on_live(&agent_id, &live.item);
+                    let in_selected_ws = self.explorer_workspace_id().is_some_and(|ws| {
+                        self.agents
+                            .get(&agent_id)
+                            .and_then(|a| a.snapshot.workspace_id.as_deref())
+                            == Some(ws)
+                    });
                     if let Some(tl) = self.timelines.get_mut(&agent_id) {
                         match tl.first_changed_by(&live) {
                             Some(first) => self.changes.rows(&agent_id, first),
                             None => self.changes.everything(),
                         }
-                        // The changes panel lists what the turn edited.
-                        if matches!(live.item, TimelineItem::ToolCall { .. })
-                            && self.selected_agent_id.as_deref() == Some(agent_id.as_str())
+                        // The changes panel lists what the turn edited, and the tasks panel tracks
+                        // live todo snapshots and task-mutating tool calls in the workspace.
+                        let affects_explorer_tasks = match &live.item {
+                            TimelineItem::Todo { .. } => true,
+                            TimelineItem::ToolCall { name, .. } => {
+                                crate::ui::explorer::tasks::is_task_tool_name(name)
+                            }
+                            _ => false,
+                        };
+                        if (matches!(live.item, TimelineItem::ToolCall { .. })
+                            && self.selected_agent_id.as_deref() == Some(agent_id.as_str()))
+                            || (affects_explorer_tasks
+                                && (self.selected_agent_id.as_deref() == Some(agent_id.as_str())
+                                    || in_selected_ws))
                         {
                             self.changes.pane(crate::pane::Pane::Explorer);
                         }
@@ -6577,12 +7011,17 @@ impl AppState {
                         self.set_provider_subagent_rate_limited(&key, rate_limited, true);
                     }
                     let tl_id = format!("{}:{}", key.0, key.1);
+                    let mut has_tasks = false;
                     if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
                         tl.load(&tl_id, page);
                         tl.current = true;
+                        has_tasks = !tl.task_items().is_empty();
                     }
                     if self.viewing_provider_subagent.as_ref() == Some(&key) {
                         self.changes.pane(crate::pane::Pane::Conversation);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if has_tasks && self.selected_agent_id.as_deref() == Some(key.0.as_str()) {
+                        self.changes.pane(crate::pane::Pane::Explorer);
                     }
                 }
                 DaemonEvent::ProviderSubagentTimelineFailed {
@@ -6609,11 +7048,25 @@ impl AppState {
                     } else if timeline_item_clears_quota_stop(&live.item) {
                         self.set_provider_subagent_rate_limited(&key, false, false);
                     }
+                    let affects_tasks = match &live.item {
+                        TimelineItem::Todo { .. } => true,
+                        TimelineItem::ToolCall { name, .. } => {
+                            crate::ui::explorer::tasks::is_task_tool_name(name)
+                        }
+                        _ => false,
+                    };
                     if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
                         tl.push_live(live);
                     }
                     if self.viewing_provider_subagent.as_ref() == Some(&key) {
                         self.changes.pane(crate::pane::Pane::Conversation);
+                        if affects_tasks {
+                            self.changes.pane(crate::pane::Pane::Explorer);
+                        }
+                    } else if affects_tasks
+                        && self.selected_agent_id.as_deref() == Some(key.0.as_str())
+                    {
+                        self.changes.pane(crate::pane::Pane::Explorer);
                     }
                 }
                 DaemonEvent::PermissionRequested { agent_id, request } => {
@@ -6676,10 +7129,28 @@ impl AppState {
                         continue;
                     }
                     self.explorer.current_cwd = cwd;
-                    self.explorer.current_path = path;
-                    self.explorer.files = entries;
-                    self.explorer.file_error = error;
-                    self.explorer.files_loaded = true;
+                    let dir_key = normalize_explorer_dir_path(&path);
+                    self.explorer
+                        .file_tree
+                        .apply_loaded(&dir_key, entries.clone(), error.clone());
+                    let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
+                    let matches_active_folder = dir_key == active_folder;
+                    if matches_active_folder
+                        || (self.config.explorer_files_view == crate::config::FilesViewMode::Tree
+                            && dir_key.is_empty()
+                            && active_folder.is_empty())
+                    {
+                        self.explorer.current_path = dir_key.clone();
+                        self.explorer.files = self
+                            .explorer
+                            .file_tree
+                            .get_dir(&dir_key)
+                            .map(|d| d.entries.clone())
+                            .unwrap_or(entries);
+                        self.explorer.file_error = error;
+                        self.explorer.files_loaded = true;
+                    }
+                    self.changes.pane(crate::pane::Pane::Explorer);
                 }
                 DaemonEvent::FileContentLoaded {
                     cwd,
@@ -6693,6 +7164,7 @@ impl AppState {
                     self.explorer.preview_path = Some(path);
                     self.explorer.preview_error = error;
                     self.explorer.preview_content = content;
+                    self.changes.pane(crate::pane::Pane::Explorer);
                 }
                 DaemonEvent::UploadedImageLoaded { path, bytes, error } => {
                     let state = match (bytes, error) {
@@ -6712,17 +7184,24 @@ impl AppState {
                         self.sync_explorer_for_selected();
                     }
                 }
-                DaemonEvent::DiffLoaded { cwd, compare, files, error, complete } => {
-                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
+                DaemonEvent::DiffLoaded { cwd, compare, epoch, files, error, complete } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
                         continue;
                     }
                     // What was read before has the lines that these files still lack.
                     if !complete && !self.explorer.diff_files.is_empty() {
                         continue;
                     }
+                    self.explorer.diff_resync_pending = false;
                     self.explorer.daemon_diff_answered = true;
                     if error.is_some() {
                         self.explorer.diff_subscribed = None;
+                        self.explorer.committed_diff_files.clear();
+                    } else if complete {
+                        self.explorer.committed_diff_files = files
+                            .iter()
+                            .map(|f| (f.path.clone(), f.clone()))
+                            .collect();
                     }
                     self.explorer.diff_loaded = complete;
                     self.explorer.current_cwd = cwd;
@@ -6733,12 +7212,18 @@ impl AppState {
                     self.explorer.diff_error = error;
                     self.explorer.rebuild_diff_index();
                 }
-                DaemonEvent::DiffListed { cwd, compare, mut files, incremental } => {
-                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
+                DaemonEvent::DiffListed { cwd, compare, epoch, mut files, incremental } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
                         continue;
                     }
+                    if incremental && self.explorer.diff_resync_pending {
+                        continue;
+                    }
+                    if !incremental {
+                        self.explorer.diff_resync_pending = false;
+                    }
                     self.explorer.daemon_diff_answered = true;
-                    self.explorer.current_cwd = cwd;
+                    self.explorer.current_cwd = cwd.clone();
                     self.explorer.diff_error = None;
                     with_explorer_state(explorer::view_id(), |view| {
                         view.replace_files(&self.explorer.diff_files, &files);
@@ -6749,21 +7234,40 @@ impl AppState {
                             .map(|f| (f.path.clone(), f))
                             .collect();
                     let carry_hydrated = !self.explorer.diff_loaded;
+                    let mut needs_full_resync = false;
                     for file in &mut files {
                         if file.is_binary {
                             continue;
                         }
                         if incremental && !file.is_loading() {
-                            if let Some(prev) = prev_by_path.remove(&file.path) {
-                                file.hunks = prev.hunks;
+                            let source = self
+                                .explorer
+                                .committed_diff_files
+                                .get(&file.path)
+                                .or_else(|| prev_by_path.get(&file.path));
+                            let expects_hunks = file.additions > 0 || file.deletions > 0;
+                            if let Some(prev) = source
+                                && !prev.is_loading()
+                                && prev.additions == file.additions
+                                && prev.deletions == file.deletions
+                                && (prev.status.as_deref() == Some("too_large")
+                                    || !prev.hunks.is_empty()
+                                    || !expects_hunks)
+                            {
+                                file.hunks = prev.hunks.clone();
                                 if prev.status.as_deref() == Some("too_large") {
-                                    file.status = prev.status;
+                                    file.status = prev.status.clone();
                                 }
+                            } else if expects_hunks {
+                                file.status = Some(ParsedDiffFile::LOADING.to_owned());
+                                needs_full_resync = true;
                             }
                         } else if carry_hydrated
                             && file.is_loading()
                             && let Some(prev) = prev_by_path.remove(&file.path)
                             && !prev.is_loading()
+                            && prev.additions == file.additions
+                            && prev.deletions == file.deletions
                             && (!prev.hunks.is_empty() || prev.status.as_deref() == Some("too_large"))
                         {
                             // Preserve speculative local file hunks until daemon bodies overwrite them.
@@ -6774,9 +7278,22 @@ impl AppState {
                     self.explorer.diff_files = files;
                     self.explorer.diff_loaded = false;
                     self.explorer.rebuild_diff_index();
+                    if needs_full_resync && !self.explorer.diff_resync_pending {
+                        let next_epoch = self.explorer.next_diff_epoch();
+                        self.explorer.diff_resync_pending = true;
+                        self.explorer.committed_diff_files.clear();
+                        self.local_diff_pending_file = None;
+                        self.send_cmd(UiCommand::FetchDiff {
+                            cwd,
+                            compare,
+                            ignore_whitespace: self.config.hide_whitespace,
+                            force: true,
+                            epoch: next_epoch,
+                        });
+                    }
                 }
-                DaemonEvent::DiffBodies { cwd, compare, updates } => {
-                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
+                DaemonEvent::DiffBodies { cwd, compare, epoch, updates } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
                         continue;
                     }
                     self.explorer.daemon_diff_answered = true;
@@ -6785,23 +7302,28 @@ impl AppState {
                             && let Some(file) = self.explorer.diff_files.get_mut(idx)
                         {
                             file.hunks = hunks;
-                            if file.is_loading() {
+                            if file.is_loading() || file.status.as_deref() == Some("too_large") {
                                 file.status = None;
                             }
                         }
                     }
                     self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
                 }
-                DaemonEvent::DiffFinished { cwd, compare, omitted, error } => {
-                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
+                DaemonEvent::DiffFinished { cwd, compare, epoch, omitted, error } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
                         continue;
                     }
+                    if error.is_none() && self.explorer.diff_resync_pending {
+                        continue;
+                    }
+                    self.explorer.diff_resync_pending = false;
                     self.explorer.daemon_diff_answered = true;
                     self.explorer.current_cwd = cwd;
                     if error.is_some() {
                         self.explorer.diff_subscribed = None;
                         self.explorer.diff_files.clear();
                         self.explorer.diff_index.clear();
+                        self.explorer.committed_diff_files.clear();
                     } else {
                         for file in &mut self.explorer.diff_files {
                             if file.is_loading() {
@@ -6816,6 +7338,12 @@ impl AppState {
                                 file.hunks.clear();
                             }
                         }
+                        self.explorer.committed_diff_files = self
+                            .explorer
+                            .diff_files
+                            .iter()
+                            .map(|f| (f.path.clone(), f.clone()))
+                            .collect();
                     }
                     self.explorer.diff_loaded = true;
                     self.explorer.diff_error = error;
@@ -7418,7 +7946,7 @@ impl AppState {
         });
     }
 
-    fn handle_plugin_rpc_response(
+    pub(crate) fn handle_plugin_rpc_response(
         &mut self,
         plugin_id: &str,
         method: &str,
@@ -10116,6 +10644,17 @@ impl AppState {
         self.changes.rows(agent, 0);
         if self.shows_conversation(agent) {
             [Pane::Composer, Pane::Explorer, Pane::Tabs].into_iter().for_each(|pane| self.changes.pane(pane));
+        } else if self.explorer_workspace_id().is_some_and(|ws| {
+            self.agents
+                .get(agent)
+                .and_then(|a| a.snapshot.workspace_id.as_deref())
+                == Some(ws)
+        }) && self
+            .timelines
+            .get(agent)
+            .is_some_and(|tl| !tl.task_items().is_empty())
+        {
+            self.changes.pane(Pane::Explorer);
         }
     }
 
@@ -10166,6 +10705,12 @@ impl AppState {
                 return;
             }
             self.changes.pane(crate::pane::Pane::Tabs);
+            if self.explorer.active_tab == ExplorerTab::Tasks
+                && self.explorer_workspace_id().is_some()
+                && entry.snapshot.workspace_id.as_deref() == self.explorer_workspace_id()
+            {
+                self.changes.pane(crate::pane::Pane::Explorer);
+            }
         }
         let entry = &self.agents[id];
         self.changes.listed(id, entry.snapshot.workspace_id.as_deref());
@@ -11540,6 +12085,147 @@ impl AppState {
         }
     }
 
+    /// Requests a directory listing for `dir` in the current workspace, deduplicating in-flight RPCs.
+    pub fn request_explorer_dir(&mut self, dir: &str) {
+        let Some(cwd) = (!self.explorer.current_cwd.is_empty())
+            .then(|| self.explorer.current_cwd.clone())
+            .or_else(|| self.selected_directory().map(ToOwned::to_owned))
+        else {
+            return;
+        };
+        if self.explorer.current_cwd.is_empty() {
+            self.explorer.current_cwd = cwd.clone();
+        }
+        let key = normalize_explorer_dir_path(dir);
+        if self.explorer.file_tree.begin_loading(&key) {
+            let path = (!key.is_empty()).then_some(key);
+            self.send_cmd(UiCommand::ListFiles { cwd, path });
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Toggles expand/collapse for `dir` in the Files tree, lazy-loading children if uncached.
+    pub fn toggle_explorer_tree_dir(&mut self, dir: &str) -> bool {
+        let key = normalize_explorer_dir_path(dir);
+        let (now_expanded, needs_fetch) = self.explorer.file_tree.toggle_expand(&key);
+        if needs_fetch && !self.explorer.current_cwd.is_empty() {
+            self.send_cmd(UiCommand::ListFiles {
+                cwd: self.explorer.current_cwd.clone(),
+                path: (!key.is_empty()).then_some(key),
+            });
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+        now_expanded
+    }
+
+    /// Expands `dir` in the Files tree, lazy-loading children if uncached.
+    pub fn expand_explorer_tree_dir(&mut self, dir: &str) {
+        let key = normalize_explorer_dir_path(dir);
+        if self.explorer.file_tree.expand(&key) && !self.explorer.current_cwd.is_empty() {
+            self.send_cmd(UiCommand::ListFiles {
+                cwd: self.explorer.current_cwd.clone(),
+                path: (!key.is_empty()).then_some(key),
+            });
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+
+    /// Collapses `dir` in the Files tree.
+    pub fn collapse_explorer_tree_dir(&mut self, dir: &str) {
+        if self.explorer.file_tree.collapse(dir) {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Collapses `dir` and all expanded descendants in the Files tree.
+    pub fn collapse_explorer_tree_subtree(&mut self, dir: &str) {
+        if self.explorer.file_tree.collapse_subtree(dir) {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Collapses all expanded directories in the Files tree.
+    pub fn collapse_all_explorer_tree_dirs(&mut self) {
+        if self.explorer.file_tree.collapse_all() {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
+    /// Invalidates cached children of `dir` and re-fetches it from the daemon.
+    pub fn refresh_explorer_tree_dir(&mut self, dir: &str) {
+        let key = normalize_explorer_dir_path(dir);
+        if self.explorer.file_tree.invalidate_dir(&key) && !self.explorer.current_cwd.is_empty() {
+            self.send_cmd(UiCommand::ListFiles {
+                cwd: self.explorer.current_cwd.clone(),
+                path: (!key.is_empty()).then_some(key),
+            });
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+
+    /// Navigates Folder view to `dir` (`None` or `""` for workspace root), reusing cached entries if present.
+    pub fn open_explorer_folder(&mut self, dir: Option<String>) {
+        let key = dir
+            .as_deref()
+            .map(normalize_explorer_dir_path)
+            .unwrap_or_default();
+        self.explorer.preview_path = None;
+        self.explorer.preview_error = None;
+        self.explorer.current_path = key.clone();
+        if let Some(cached) = self.explorer.file_tree.get_dir(&key).cloned() {
+            self.explorer.files = cached.entries;
+            self.explorer.file_error = cached.error;
+            self.explorer.files_loaded = true;
+        } else {
+            self.explorer.files.clear();
+            self.explorer.file_error = None;
+            self.explorer.files_loaded = false;
+            self.request_explorer_dir(&key);
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+
+    /// Switches between Tree and Folder views in the Files tab, persisting the preference and
+    /// preserving cached directory listings.
+    pub fn set_explorer_files_view(
+        &mut self,
+        mode: crate::config::FilesViewMode,
+        focus_dir: Option<String>,
+    ) {
+        let changed_mode = self.config.explorer_files_view != mode;
+        if changed_mode {
+            self.config.explorer_files_view = mode;
+            self.config.save();
+        }
+        match mode {
+            crate::config::FilesViewMode::Folder => {
+                let target = focus_dir.or_else(|| {
+                    let cur = normalize_explorer_dir_path(&self.explorer.current_path);
+                    (!cur.is_empty()).then_some(cur)
+                });
+                self.open_explorer_folder(target);
+            }
+            crate::config::FilesViewMode::Tree => {
+                self.explorer.preview_path = None;
+                self.explorer.preview_error = None;
+                let target = focus_dir.unwrap_or_else(|| {
+                    normalize_explorer_dir_path(&self.explorer.current_path)
+                });
+                let to_fetch = self.explorer.file_tree.expand_path_and_ancestors(&target);
+                if !self.explorer.current_cwd.is_empty() {
+                    let cwd = self.explorer.current_cwd.clone();
+                    for dir in to_fetch {
+                        self.send_cmd(UiCommand::ListFiles {
+                            cwd: cwd.clone(),
+                            path: (!dir.is_empty()).then_some(dir),
+                        });
+                    }
+                }
+                self.changes.pane(crate::pane::Pane::Explorer);
+            }
+        }
+    }
+
     /// Switches Changes comparison scope and refreshes the diff subscription.
     pub fn set_diff_scope(&mut self, scope: DiffScope) {
         if self.explorer.diff_scope == scope {
@@ -11555,8 +12241,10 @@ impl AppState {
             return;
         };
         let ignore_whitespace = self.config.hide_whitespace;
+        let mut released_prev_diff_sub = false;
         if self.explorer.current_cwd != cwd {
             let had_prev_cwd = !self.explorer.current_cwd.is_empty();
+            released_prev_diff_sub = self.explorer.diff_subscribed.is_some();
             let previous = &mut self.explorer;
             if had_prev_cwd {
                 self.workspace_panels.insert(previous.current_cwd.clone(), WorkspacePanel {
@@ -11567,9 +12255,12 @@ impl AppState {
                 });
             }
             self.explorer.save_diff_lru(ignore_whitespace);
+            self.explorer.save_file_tree_lru();
             let mut lru = std::mem::take(&mut self.explorer.diff_lru);
+            let mut file_tree_lru = std::mem::take(&mut self.explorer.file_tree_lru);
             let diff_version = self.explorer.diff_version.wrapping_add(1);
-            let diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
+            let diff_epoch = self.explorer.next_diff_epoch();
+            let next_tree_version = self.explorer.file_tree.version.wrapping_add(1);
             let saved = self.workspace_panels.remove(&cwd);
             let next_tab = saved.as_ref().map_or(self.explorer.active_tab, |s| s.tab);
             let next_scope = saved.as_ref().map_or(
@@ -11589,9 +12280,18 @@ impl AppState {
                     })
                     .map(|pos| lru.remove(pos).3)
             });
+            let mut next_file_tree = file_tree_lru
+                .iter()
+                .position(|(c, _)| c == &cwd)
+                .map(|pos| file_tree_lru.remove(pos).1)
+                .unwrap_or_default();
+            next_file_tree.clear_loading();
+            next_file_tree.version = next_file_tree.version.max(next_tree_version).wrapping_add(1);
             self.explorer = ExplorerState {
                 active_tab: next_tab,
                 current_cwd: cwd.clone(),
+                file_tree: next_file_tree,
+                file_tree_lru,
                 diff_version,
                 diff_epoch,
                 diff_scope: next_scope,
@@ -11602,24 +12302,72 @@ impl AppState {
                 self.explorer.current_path = saved.path;
                 self.explorer.preview_path = saved.preview;
             }
+            let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
+            if let Some(cached_dir) = self.explorer.file_tree.get_dir(&active_folder).cloned() {
+                self.explorer.files = cached_dir.entries;
+                self.explorer.file_error = cached_dir.error;
+                self.explorer.files_loaded = true;
+            }
             if let Some(files) = cached {
                 self.explorer.diff_compare = expected_compare;
                 self.explorer.diff_files = files;
                 self.explorer.rebuild_diff_index();
             }
             self.local_diff_pending_file = None;
+            if next_tab != ExplorerTab::Changes && released_prev_diff_sub {
+                self.send_cmd(UiCommand::ReleaseDiff);
+                released_prev_diff_sub = false;
+            }
         }
         match self.explorer.active_tab {
             ExplorerTab::Files => {
-                let path = Some(self.explorer.current_path.clone()).filter(|p| !p.is_empty());
                 if let Some(path) = self.explorer.preview_path.clone()
                     && !explorer::is_raster_image_path(&path)
                 {
                     let cwd = cwd.clone();
                     self.send_cmd(UiCommand::ReadFile { cwd, path });
                 }
-                self.explorer.files_loaded = false;
-                self.send_cmd(UiCommand::ListFiles { cwd, path });
+                let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
+                if force {
+                    self.explorer.files_loaded = false;
+                    self.explorer.file_error = None;
+                    let mut to_fetch = self.explorer.file_tree.invalidate_all_keep_expanded();
+                    if self.config.explorer_files_view == crate::config::FilesViewMode::Folder
+                        && !active_folder.is_empty()
+                        && self.explorer.file_tree.begin_loading(&active_folder)
+                    {
+                        to_fetch.push(active_folder);
+                    }
+                    for dir in to_fetch {
+                        self.send_cmd(UiCommand::ListFiles {
+                            cwd: cwd.clone(),
+                            path: (!dir.is_empty()).then_some(dir),
+                        });
+                    }
+                } else {
+                    if self.explorer.file_tree.get_dir("").is_none() {
+                        self.explorer.files_loaded = false;
+                    }
+                    if self.explorer.file_tree.begin_loading("") {
+                        self.send_cmd(UiCommand::ListFiles {
+                            cwd: cwd.clone(),
+                            path: None,
+                        });
+                    }
+                    if self.config.explorer_files_view == crate::config::FilesViewMode::Folder
+                        && !active_folder.is_empty()
+                    {
+                        if self.explorer.file_tree.get_dir(&active_folder).is_none() {
+                            self.explorer.files_loaded = false;
+                        }
+                        if self.explorer.file_tree.begin_loading(&active_folder) {
+                            self.send_cmd(UiCommand::ListFiles {
+                                cwd,
+                                path: Some(active_folder),
+                            });
+                        }
+                    }
+                }
             }
             ExplorerTab::Changes => {
                 let scope = self.explorer.diff_scope;
@@ -11634,14 +12382,19 @@ impl AppState {
                     DiffScope::All | DiffScope::Committed => {
                         let Some(status) = known_status else {
                             // Wait for daemon checkout status so All/Committed diffs against the right base ref.
+                            let drop_sub = released_prev_diff_sub
+                                || self.explorer.diff_subscribed.take().is_some();
+                            if drop_sub {
+                                self.send_cmd(UiCommand::ReleaseDiff);
+                            }
                             if self.explorer.diff_compare.is_some() {
                                 self.explorer.save_diff_lru(ignore_whitespace);
                                 self.explorer.diff_files.clear();
                                 self.explorer.diff_index.clear();
                                 self.explorer.diff_compare = None;
-                                self.explorer.diff_subscribed = None;
-                                self.explorer.diff_epoch =
-                                    self.explorer.diff_epoch.wrapping_add(1);
+                                self.explorer.committed_diff_files.clear();
+                                self.explorer.diff_resync_pending = false;
+                                self.explorer.next_diff_epoch();
                                 self.explorer.rebuild_diff_index();
                             }
                             self.explorer.diff_error = None;
@@ -11653,14 +12406,16 @@ impl AppState {
                     }
                 };
                 let Some(compare) = compare else {
-                    if self.explorer.diff_subscribed.take().is_some() {
+                    if released_prev_diff_sub || self.explorer.diff_subscribed.take().is_some() {
                         self.send_cmd(UiCommand::ReleaseDiff);
                     }
                     self.explorer.diff_compare = None;
                     self.explorer.diff_files.clear();
+                    self.explorer.committed_diff_files.clear();
+                    self.explorer.diff_resync_pending = false;
                     self.explorer.diff_error = None;
                     self.explorer.diff_loaded = true;
-                    self.explorer.diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
+                    self.explorer.next_diff_epoch();
                     self.explorer.rebuild_diff_index();
                     self.local_diff_pending_file = None;
                     return;
@@ -11691,9 +12446,10 @@ impl AppState {
                     self.explorer.diff_files = files;
                     self.explorer.rebuild_diff_index();
                 }
-                self.explorer.diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
-                let epoch = self.explorer.diff_epoch;
+                let epoch = self.explorer.next_diff_epoch();
                 self.explorer.daemon_diff_answered = false;
+                self.explorer.committed_diff_files.clear();
+                self.explorer.diff_resync_pending = false;
                 self.explorer.diff_compare = Some(compare.clone());
                 self.explorer.diff_subscribed =
                     Some((cwd.clone(), compare.clone(), ignore_whitespace));
@@ -11706,6 +12462,7 @@ impl AppState {
                     compare: compare.clone(),
                     ignore_whitespace,
                     force,
+                    epoch,
                 });
                 if self.explorer.diff_files.is_empty()
                     && crate::local_diff::is_local_daemon(&self.daemon_url)
@@ -11715,6 +12472,37 @@ impl AppState {
                         .get_or_insert_with(crate::local_diff::LocalDiffWorker::new)
                         .request_list(epoch, cwd, compare, ignore_whitespace, None);
                 }
+            }
+            ExplorerTab::Tasks => {
+                if let Some((parent_id, sub_id)) = self.viewing_provider_subagent.clone() {
+                    if force
+                        || self
+                            .provider_subagent_timelines
+                            .get(&(parent_id.clone(), sub_id.clone()))
+                            .is_none_or(|tl| !tl.loaded && !tl.fetching)
+                    {
+                        self.fetch_provider_subagent_timeline(&parent_id, &sub_id);
+                    }
+                } else if let Some(agent_id) = self.selected_agent_id.clone() {
+                    if force
+                        || self
+                            .timelines
+                            .get(&agent_id)
+                            .is_none_or(|tl| !tl.loaded && !tl.fetching)
+                    {
+                        self.fetch_timeline(&agent_id);
+                    }
+                    if force
+                        && self.features().agent_background_work
+                        && self
+                            .agents
+                            .get(&agent_id)
+                            .is_some_and(|a| a.snapshot.background_tasks() > 0)
+                    {
+                        self.list_background_work(&agent_id);
+                    }
+                }
+                self.changes.pane(crate::pane::Pane::Explorer);
             }
             ExplorerTab::Subagents => {
                 if let Some(agent_id) = self.selected_agent_id.clone() {
@@ -11845,16 +12633,30 @@ impl AppState {
                     }
                     if let Some(&idx) = self.explorer.diff_index.get(&path)
                         && let Some(file) = self.explorer.diff_files.get_mut(idx)
-                        && file.is_loading()
                     {
+                        let needs_rescue = file.status.is_none()
+                            && !file.is_binary
+                            && file.hunks.is_empty()
+                            && (file.additions > 0 || file.deletions > 0);
+                        if !file.is_loading() && !needs_rescue {
+                            continue;
+                        }
                         if is_binary {
                             file.is_binary = true;
                             file.status = Some("binary".to_owned());
                         } else if too_large {
                             file.status = Some("too_large".to_owned());
-                        } else {
+                        } else if !hunks.is_empty() || (file.additions == 0 && file.deletions == 0)
+                        {
                             file.hunks = hunks;
                             file.status = None;
+                        } else {
+                            continue;
+                        }
+                        if self.explorer.diff_loaded && self.explorer.diff_error.is_none() {
+                            self.explorer
+                                .committed_diff_files
+                                .insert(file.path.clone(), file.clone());
                         }
                         self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
                         changed = true;
@@ -12612,9 +13414,13 @@ impl AppState {
         self.apply_dictation_actions(ctx, acts);
     }
 
-    /// Opens Vibe Mode.
+    /// Opens Vibe Mode, or restores it if it is currently minimized.
     pub fn enter_vibe_mode(&mut self, ctx: &egui::Context) {
         if self.vibe.active {
+            return;
+        }
+        if self.vibe.minimized {
+            self.restore_vibe_mode(ctx);
             return;
         }
         self.command_center.open = false;
@@ -12623,7 +13429,7 @@ impl AppState {
         self.active_view = ActiveView::Conversation;
         let acts = self.dictation.cancel_current();
         self.apply_dictation_actions(ctx, acts);
-        let hands_free = self.vibe.enter(ctx);
+        let hands_free = self.vibe.enter(ctx, self.config.animates_interface());
         let mut busy: Vec<_> = self
             .agents
             .iter()
@@ -12643,15 +13449,50 @@ impl AppState {
             self.dictation.listen_mode = ListenMode::HandsFree;
             self.dictation.start_mic(Some(ctx.clone()));
         }
+        self.changes.pane(crate::pane::Pane::Sidebar);
     }
 
-    /// Leaves Vibe Mode, closes the microphone, and restores the window.
-    pub fn exit_vibe_mode(&mut self, ctx: &egui::Context) {
+    /// Minimizes fullscreen Vibe Mode into the footer dock orb while keeping the music playing.
+    pub fn minimize_vibe_mode(&mut self, ctx: &egui::Context) {
         if !self.vibe.active {
             return;
         }
         let acts = self.dictation.stop_all();
         self.apply_dictation_actions(ctx, acts);
+        self.vibe.minimize(ctx, &self.palette, self.config.animates_interface());
+        self.changes.pane(crate::pane::Pane::Sidebar);
+    }
+
+    /// Reopens minimized Vibe Mode in fullscreen without restarting the music.
+    pub fn restore_vibe_mode(&mut self, ctx: &egui::Context) {
+        if !self.vibe.minimized {
+            return;
+        }
+        self.command_center.open = false;
+        self.add_project.open = false;
+        self.block_details = None;
+        self.active_view = ActiveView::Conversation;
+        let acts = self.dictation.cancel_current();
+        self.apply_dictation_actions(ctx, acts);
+        let hands_free = self.vibe.restore(ctx, self.config.animates_interface());
+        self.dictation.listen_mode = ListenMode::TapToTalk;
+        if hands_free {
+            self.dictation.listen_mode = ListenMode::HandsFree;
+            self.dictation.start_mic(Some(ctx.clone()));
+        }
+        self.changes.pane(crate::pane::Pane::Sidebar);
+    }
+
+    /// Leaves Vibe Mode (from fullscreen or minimized), closes the microphone, fades music out, and restores the window.
+    pub fn exit_vibe_mode(&mut self, ctx: &egui::Context) {
+        if !self.vibe.is_running() {
+            return;
+        }
+        let was_fullscreen_vibe = self.vibe.active;
+        if was_fullscreen_vibe {
+            let acts = self.dictation.stop_all();
+            self.apply_dictation_actions(ctx, acts);
+        }
         self.send_cmd(UiCommand::PlayFor(None));
         let summary = crate::ui::vibe::summary(self.vibe.band.tally());
         if !summary.is_empty() {
@@ -12662,6 +13503,7 @@ impl AppState {
         if was_following {
             self.subscribe_timelines();
         }
+        self.changes.pane(crate::pane::Pane::Sidebar);
     }
 
     pub fn toggle_zen_mode(&mut self, ctx: &egui::Context) {
@@ -12673,6 +13515,8 @@ impl AppState {
     pub fn toggle_vibe_mode(&mut self, ctx: &egui::Context) {
         if self.vibe.active {
             self.exit_vibe_mode(ctx);
+        } else if self.vibe.minimized {
+            self.restore_vibe_mode(ctx);
         } else {
             self.enter_vibe_mode(ctx);
         }
@@ -14001,6 +14845,25 @@ mod tests {
             json!({ "call": 1, "output": null }),
             json!({ "call": 2, "error": "The agent is not open" }),
         ]);
+    }
+
+    #[test]
+    fn a_plugin_opens_only_web_pages_in_the_built_in_browser() {
+        let ctx = egui::Context::default();
+        let url = "ws://127.0.0.1:6767/ws".to_owned();
+        let text = fastframe_text::detect();
+        let mut state = AppState::new(url, None, ThemeKind::PaseoDark, text, None, AppConfig::default());
+        let open = |url: &str| {
+            let effect = json!({ "kind": "openBrowser", "url": url });
+            vec![serde_json::from_value(effect).expect("effect")]
+        };
+        let link = "http://127.0.0.1:7777/login#secret";
+        state.apply_aot_effects("sortie", open(link), &ctx);
+        assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx).as_deref(), Some(link));
+        assert!(state.toast.is_none());
+        state.apply_aot_effects("sortie", open("file:///etc/passwd#secret"), &ctx);
+        assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx), None);
+        assert!(state.toast.as_ref().is_some_and(|toast| !toast.0.contains("secret")));
     }
 
     #[test]
@@ -15448,6 +16311,7 @@ mod tests {
         let diff = |cwd: &str, files: usize| DaemonEvent::DiffLoaded {
             cwd: cwd.into(),
             compare: DiffCompare::uncommitted(),
+            epoch: 0,
             files: vec![ParsedDiffFile::default(); files],
             error: None,
             complete: true,
@@ -15463,6 +16327,7 @@ mod tests {
         let names = |files: usize| DaemonEvent::DiffLoaded {
             cwd: "/w/new".into(),
             compare: DiffCompare::uncommitted(),
+            epoch: 0,
             files: vec![ParsedDiffFile::default(); files],
             error: None,
             complete: false,
@@ -15507,10 +16372,10 @@ mod tests {
             sent.try_recv(),
             Ok(UiCommand::FetchCheckoutStatus { cwd }) if cwd == "/w/a"
         ));
-        assert!(matches!(
-            sent.try_recv(),
-            Ok(UiCommand::FetchDiff { cwd, force: false, .. }) if cwd == "/w/a"
-        ));
+        let epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { cwd, force: false, epoch, .. }) if cwd == "/w/a" => epoch,
+            other => panic!("expected FetchDiff for /w/a, got {other:?}"),
+        };
         // Redundant sync while live subscription is active sends nothing.
         state.sync_explorer_for_selected();
         assert!(sent.try_recv().is_err());
@@ -15525,6 +16390,7 @@ mod tests {
             .send(DaemonEvent::DiffListed {
                 cwd: "/w/a".into(),
                 compare: cmp.clone(),
+                epoch,
                 files: vec![loading_file("a.rs"), loading_file("b.rs")],
                 incremental: false,
             })
@@ -15549,6 +16415,7 @@ mod tests {
             .send(DaemonEvent::DiffBodies {
                 cwd: "/w/a".into(),
                 compare: cmp.clone(),
+                epoch,
                 updates: vec![("a.rs".into(), vec![hunk])],
             })
             .unwrap();
@@ -15562,6 +16429,7 @@ mod tests {
             .send(DaemonEvent::DiffFinished {
                 cwd: "/w/a".into(),
                 compare: cmp.clone(),
+                epoch,
                 omitted: vec!["b.rs".into()],
                 error: None,
             })
@@ -15575,6 +16443,7 @@ mod tests {
             .send(DaemonEvent::DiffListed {
                 cwd: "/w/a".into(),
                 compare: cmp.clone(),
+                epoch,
                 files: vec![
                     ParsedDiffFile {
                         path: "a.rs".into(),
@@ -15596,6 +16465,7 @@ mod tests {
             .send(DaemonEvent::DiffFinished {
                 cwd: "/w/a".into(),
                 compare: cmp,
+                epoch,
                 omitted: Vec::new(),
                 error: None,
             })
@@ -15656,17 +16526,21 @@ mod tests {
         state.drain_daemon_events(&ctx);
 
         let expected_all = DiffCompare::all("refs/remotes/origin/main".into());
-        assert!(matches!(
-            sent.try_recv(),
-            Ok(UiCommand::FetchDiff { cwd, compare, force: false, .. })
-                if cwd == "/w" && compare == expected_all
-        ));
+        let all_epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { cwd, compare, force: false, epoch, .. })
+                if cwd == "/w" && compare == expected_all =>
+            {
+                epoch
+            }
+            other => panic!("expected All FetchDiff, got {other:?}"),
+        };
 
         // Diff files arrive for All scope.
         events
             .send(DaemonEvent::DiffLoaded {
                 cwd: "/w".into(),
                 compare: expected_all.clone(),
+                epoch: all_epoch,
                 files: vec![ParsedDiffFile {
                     path: "branch.rs".into(),
                     additions: 100,
@@ -15694,6 +16568,7 @@ mod tests {
             .send(DaemonEvent::DiffLoaded {
                 cwd: "/w".into(),
                 compare: expected_all,
+                epoch: all_epoch,
                 files: vec![ParsedDiffFile {
                     path: "stale.rs".into(),
                     ..Default::default()
@@ -15738,6 +16613,376 @@ mod tests {
         assert!(!state.explorer.diff_files[0].is_loading());
         assert!(state.explorer.diff_loaded);
         assert!(state.explorer.diff_version > v0);
+    }
+
+    fn make_d3_scan_hunk() -> crate::protocol::DiffHunk {
+        let mut lines = Vec::with_capacity(72);
+        lines.push(crate::protocol::DiffLine {
+            kind: std::borrow::Cow::Borrowed("context"),
+            content: "static int d3_scan_init(void) {".into(),
+            old_line_number: None,
+            new_line_number: None,
+        });
+        lines.push(crate::protocol::DiffLine {
+            kind: std::borrow::Cow::Borrowed("remove"),
+            content: "    return 0;".into(),
+            old_line_number: None,
+            new_line_number: None,
+        });
+        for i in 0..69 {
+            lines.push(crate::protocol::DiffLine {
+                kind: std::borrow::Cow::Borrowed("add"),
+                content: format!("    d3_scan_step({i});"),
+                old_line_number: None,
+                new_line_number: None,
+            });
+        }
+        lines.push(crate::protocol::DiffLine {
+            kind: std::borrow::Cow::Borrowed("context"),
+            content: "}".into(),
+            old_line_number: None,
+            new_line_number: None,
+        });
+        crate::protocol::DiffHunk {
+            header: Some("@@ -10,3 +10,71 @@ static int d3_scan_init(void)".into()),
+            old_start: Some(10),
+            new_start: Some(10),
+            lines,
+        }
+    }
+
+    #[test]
+    fn incremental_diff_after_interrupted_revision_keeps_committed_hunks() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ws: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wa", "workspaceDirectory": "/w/a" })).unwrap();
+        state.workspaces.insert("wa".into(), ws);
+        state.selected_workspace_id = Some("wa".into());
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::Uncommitted;
+        let cmp = DiffCompare::uncommitted();
+
+        state.sync_explorer_for_selected();
+        let _ = sent.try_recv(); // FetchCheckoutStatus
+        let epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { epoch, .. }) => epoch,
+            other => panic!("expected FetchDiff, got {other:?}"),
+        };
+
+        let path = "src/Develop/Units/d3/d3_scan.c";
+        // Rev 1 completes with +69 -1 hunks.
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: vec![ParsedDiffFile {
+                    path: path.into(),
+                    status: Some(ParsedDiffFile::LOADING.into()),
+                    additions: 69,
+                    deletions: 1,
+                    ..Default::default()
+                }],
+                incremental: false,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffBodies {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch,
+                updates: vec![(path.into(), vec![make_d3_scan_hunk()])],
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
+
+        // Rev 2 starts incrementally and marks d3_scan.c as loading, then gets interrupted (no DiffFinished).
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: vec![ParsedDiffFile {
+                    path: path.into(),
+                    status: Some(ParsedDiffFile::LOADING.into()),
+                    additions: 69,
+                    deletions: 1,
+                    ..Default::default()
+                }],
+                incremental: true,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.explorer.diff_files[0].is_loading());
+
+        // Rev 3 starts incrementally against committed Rev 1 with d3_scan.c unchanged (body = false).
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: vec![ParsedDiffFile {
+                    path: path.into(),
+                    status: None,
+                    additions: 69,
+                    deletions: 1,
+                    ..Default::default()
+                }],
+                incremental: true,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                compare: cmp,
+                epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let file = &state.explorer.diff_files[0];
+        assert!(!file.is_loading());
+        assert_eq!((file.additions, file.deletions), (69, 1));
+        assert_eq!(file.hunks.len(), 1, "must hydrate from committed Rev 1, not interrupted Rev 2");
+        assert!(sent.try_recv().is_err(), "no resync needed when committed snapshot matched");
+    }
+
+    #[test]
+    fn incremental_diff_without_committed_hunks_forces_resync_and_drops_stale_end() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ws: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wa", "workspaceDirectory": "/w/a" })).unwrap();
+        state.workspaces.insert("wa".into(), ws);
+        state.selected_workspace_id = Some("wa".into());
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::Uncommitted;
+        let cmp = DiffCompare::uncommitted();
+
+        state.sync_explorer_for_selected();
+        let _ = sent.try_recv(); // FetchCheckoutStatus
+        let epoch1 = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { epoch, .. }) => epoch,
+            other => panic!("expected FetchDiff, got {other:?}"),
+        };
+
+        let path = "src/Develop/Units/d3/d3_scan.c";
+        // Simulate an incremental BEGIN arriving while state has no committed hunks for d3_scan.c.
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch: epoch1,
+                files: vec![ParsedDiffFile {
+                    path: path.into(),
+                    status: None,
+                    additions: 69,
+                    deletions: 1,
+                    ..Default::default()
+                }],
+                incremental: true,
+            })
+            .unwrap();
+        // Queued END from the old desynced subscription arrives right behind it.
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch: epoch1,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        // File stays LOADING (never empty status=None) and forces a full resync on a new epoch.
+        assert!(state.explorer.diff_files[0].is_loading());
+        assert!(!state.explorer.diff_loaded);
+        let epoch2 = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { cwd, force: true, epoch, .. }) if cwd == "/w/a" => epoch,
+            other => panic!("expected forced FetchDiff resync, got {other:?}"),
+        };
+        assert_ne!(epoch2, epoch1);
+
+        // Forced non-incremental stream arrives and hydrates d3_scan.c.
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch: epoch2,
+                files: vec![ParsedDiffFile {
+                    path: path.into(),
+                    status: Some(ParsedDiffFile::LOADING.into()),
+                    additions: 69,
+                    deletions: 1,
+                    ..Default::default()
+                }],
+                incremental: false,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffBodies {
+                cwd: "/w/a".into(),
+                compare: cmp.clone(),
+                epoch: epoch2,
+                updates: vec![(path.into(), vec![make_d3_scan_hunk()])],
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                compare: cmp,
+                epoch: epoch2,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let file = &state.explorer.diff_files[0];
+        assert!(!file.is_loading());
+        assert!(state.explorer.diff_loaded);
+        assert_eq!(file.hunks.len(), 1);
+    }
+
+    #[test]
+    fn switching_to_files_workspace_or_pending_status_releases_diff_subscription() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ws_a: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wa", "workspaceDirectory": "/w/a" })).unwrap();
+        let ws_b: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wb", "workspaceDirectory": "/w/b" })).unwrap();
+        state.workspaces.insert("wa".into(), ws_a);
+        state.workspaces.insert("wb".into(), ws_b);
+        state.workspace_panels.insert(
+            "/w/b".into(),
+            WorkspacePanel {
+                tab: ExplorerTab::Files,
+                path: String::new(),
+                preview: None,
+                diff_scope: DiffScope::All,
+            },
+        );
+        state.selected_workspace_id = Some("wa".into());
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::Uncommitted;
+        state.sync_explorer_for_selected();
+        while sent.try_recv().is_ok() {}
+
+        // Switching to a workspace on Files tab must release /w/a's diff subscription.
+        state.selected_workspace_id = Some("wb".into());
+        state.sync_explorer_for_selected();
+        let cmds: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert!(
+            cmds.iter().any(|c| matches!(c, UiCommand::ReleaseDiff)),
+            "expected ReleaseDiff when switching to non-Changes workspace, got {cmds:?}"
+        );
+
+        // Switching back to /w/a and then changing scope to All without CheckoutStatus must also release.
+        state.selected_workspace_id = Some("wa".into());
+        state.sync_explorer_for_selected();
+        while sent.try_recv().is_ok() {}
+        state.set_diff_scope(DiffScope::All);
+        let cmds: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
+        assert!(
+            cmds.iter().any(|c| matches!(c, UiCommand::ReleaseDiff)),
+            "expected ReleaseDiff when waiting on CheckoutStatus for All scope, got {cmds:?}"
+        );
+    }
+
+    #[test]
+    fn stale_diff_finished_from_previous_epoch_after_force_refresh_is_dropped() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ws: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "wa", "workspaceDirectory": "/w/a" })).unwrap();
+        state.workspaces.insert("wa".into(), ws);
+        state.selected_workspace_id = Some("wa".into());
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::Uncommitted;
+        let cmp = DiffCompare::uncommitted();
+
+        state.sync_explorer_for_selected();
+        let _ = sent.try_recv(); // FetchCheckoutStatus
+        let epoch1 = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { epoch, .. }) => epoch,
+            other => panic!("expected FetchDiff, got {other:?}"),
+        };
+
+        // Start a force refresh (e.g. Refresh button or whitespace toggle) while a file is loading.
+        state.explorer.diff_files = vec![ParsedDiffFile {
+            path: "src/Develop/Units/d3/d3_scan.c".into(),
+            status: Some(ParsedDiffFile::LOADING.into()),
+            additions: 69,
+            deletions: 1,
+            ..Default::default()
+        }];
+        state.explorer.rebuild_diff_index();
+        state.refresh_explorer_for_selected();
+        while sent.try_recv().is_ok() {}
+
+        // Queued DiffFinished from epoch1 must be ignored so the loading file does not flip to empty.
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/w/a".into(),
+                compare: cmp,
+                epoch: epoch1,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.explorer.diff_files[0].is_loading());
+        assert!(!state.explorer.diff_loaded);
     }
 
     #[test]

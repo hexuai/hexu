@@ -298,6 +298,7 @@ pub fn show_in_pane(
 /// Paints what the Quick Terminal showed last, while it goes away.
 #[cfg(tpui_ghostty)]
 pub(super) fn show_leaving(ui: &Ui, state: &mut AppState, pane: Rect, look: Look) {
+    let chrome = state.palette;
     let metrics = CodeMetrics::new(ui.ctx(), state.config.terminal_font_size);
     let dock = state.dock_mut(true);
     let Some(grid) = &mut dock.grid else {
@@ -306,7 +307,7 @@ pub(super) fn show_leaving(ui: &Ui, state: &mut AppState, pane: Rect, look: Look
     };
     let area = cell_area(ui.ctx(), pane);
     let scale = ui.ctx().pixels_per_point();
-    paint_terminal(ui, pane, area, &metrics, scale, grid.render(), &dock.kitty_textures, true, &look);
+    paint_terminal(ui, pane, area, &metrics, scale, grid.render(), &dock.kitty_textures, true, &look, &chrome);
 }
 
 #[cfg(tpui_ghostty)]
@@ -568,6 +569,7 @@ fn show_session_in_slot(
         &dock.kitty_textures,
         response.has_focus(),
         &look,
+        &chrome,
     );
     if let Some(error) = dock.error.as_deref() {
         let painter = ui.painter().with_clip_rect(pane);
@@ -1163,6 +1165,7 @@ fn paint_terminal(
     textures: &HashMap<(u32, u64), (TextureHandle, [u32; 2])>,
     focused: bool,
     look: &Look,
+    chrome: &Palette,
 ) {
     let term = &look.terminal;
     let color = |rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
@@ -1301,6 +1304,20 @@ fn paint_terminal(
     }
 
     paint_images(ImageLayer::AboveText);
+
+    // Classic Windows Command Prompt viewport framing (3D sunken bevel in Win2k, crisp Luna border in WinXP).
+    if look.corners == CornerRadius::ZERO {
+        if chrome.win2k {
+            crate::win2k::paint_bevel(&painter, pane, Color32::TRANSPARENT, crate::win2k::Edge::Sunken);
+        } else if chrome.winxp {
+            painter.rect_stroke(
+                pane,
+                CornerRadius::same(1),
+                Stroke::new(1.0, crate::winxp::BORDER),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
 }
 
 

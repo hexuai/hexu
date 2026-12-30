@@ -100,6 +100,7 @@ enum Command {
     Refresh,
     Settings,
     SetupWizard,
+    FeatureTour,
     LocalDaemonControl,
     LocalDaemonStart,
     LocalDaemonStop,
@@ -280,7 +281,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 84] = [
+    const ALL: [Self; 85] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -327,6 +328,7 @@ impl Command {
         Self::NextFocusSet,
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
+        Self::ExplorerTab(ExplorerTab::Tasks),
         Self::ExplorerTab(ExplorerTab::Disk),
         Self::ExplorerTab(ExplorerTab::Processes),
         Self::ExplorerTab(ExplorerTab::Subagents),
@@ -368,9 +370,10 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 13] = [
+    const SYSTEM: [Self; 14] = [
         Self::Settings,
         Self::SetupWizard,
+        Self::FeatureTour,
         Self::LocalDaemonControl,
         Self::LocalDaemonStart,
         Self::LocalDaemonStop,
@@ -521,6 +524,7 @@ impl Command {
             Self::Open(Page::BugReports) => "Bug reports",
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
+            Self::ExplorerTab(ExplorerTab::Tasks) => "Explorer: tasks",
             Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
             Self::ExplorerTab(ExplorerTab::Processes) => "Explorer: workspace processes",
             Self::ExplorerTab(ExplorerTab::Subagents) => "Explorer: subagents & swarm",
@@ -563,6 +567,7 @@ impl Command {
             Self::Refresh => "Refresh",
             Self::Settings => "Settings",
             Self::SetupWizard => "Setup wizard",
+            Self::FeatureTour => "Feature tour",
             Self::LocalDaemonControl => "Local daemon: Control panel (tp)",
             Self::LocalDaemonStart => "Local daemon: Start",
             Self::LocalDaemonStop => "Local daemon: Stop",
@@ -625,6 +630,7 @@ impl Command {
             Self::Open(Page::BugReports) => "report a bug crash log problem issue pull request fix broken",
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
+            Self::ExplorerTab(ExplorerTab::Tasks) => "tasks todo checklist plan steps progress",
             Self::ExplorerTab(ExplorerTab::Disk) => "git worktrees scratch tmp cache space size files",
             Self::ExplorerTab(ExplorerTab::Processes) => "processes running spawned pid port kill",
             Self::ExplorerTab(ExplorerTab::Subagents) => "subagents swarm workers roster transcripts antigravity",
@@ -657,7 +663,8 @@ impl Command {
             Self::ZoomReset => "scale 100% default",
             Self::Refresh => "reload sync daemon reconnect",
             Self::Settings => "preferences config options",
-            Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate",
+            Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate tour features showcase",
+            Self::FeatureTour => "explore showcase features tour themes vista aero liquid glass win2k split panes spydr graph arena cua sortie vibe voice resources statistics onboarding",
             Self::LocalDaemonControl => "tp daemon control status limits config releases migrate",
             Self::LocalDaemonStart => "tp start launch local daemon",
             Self::LocalDaemonStop => "tp stop halt shutdown local daemon",
@@ -717,6 +724,7 @@ impl Command {
             Self::Open(Page::BugReports) => Icon::Bug,
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
+            Self::ExplorerTab(ExplorerTab::Tasks) => Icon::ListChecks,
             Self::ExplorerTab(ExplorerTab::Disk) => Icon::HardDrive,
             Self::ExplorerTab(ExplorerTab::Processes) => Icon::Cpu,
             Self::ExplorerTab(ExplorerTab::Subagents) => Icon::Bot,
@@ -746,7 +754,7 @@ impl Command {
             Self::ZoomIn | Self::ZoomOut | Self::ZoomReset => Icon::Type,
             Self::Refresh => Icon::RefreshCw,
             Self::Settings => Icon::Settings,
-            Self::SetupWizard => Icon::Sparkles,
+            Self::SetupWizard | Self::FeatureTour => Icon::Sparkles,
             Self::LocalDaemonControl => Icon::SquareTerminal,
             Self::LocalDaemonStart => Icon::Play,
             Self::LocalDaemonStop => Icon::CircleStop,
@@ -808,7 +816,7 @@ impl Command {
             Self::ToggleDictation => {
                 state.dictation.is_recording() || state.dictation.is_transcribing()
             }
-            Self::ToggleVibeMode => state.vibe.active,
+            Self::ToggleVibeMode => state.vibe.is_running(),
             Self::ToggleZen => state.config.zen_mode,
             Self::ToggleYoloMode => state.yolo_mode,
             Self::ToggleBroadcastAll => state.broadcast.active,
@@ -848,6 +856,7 @@ impl Command {
                 Some(("Transcribing".into(), false))
             }
             Self::ToggleVibeMode if state.vibe.active => Some(("On".into(), true)),
+            Self::ToggleVibeMode if state.vibe.minimized => Some(("Minimized".into(), true)),
             Self::ToggleZen if state.config.zen_mode => Some(("On".into(), true)),
             Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
             Self::ToggleBroadcastAll if state.broadcast.active => Some((
@@ -856,6 +865,16 @@ impl Command {
             )),
             Self::ExplorerTab(ExplorerTab::Changes) if !state.explorer.diff_files.is_empty() => {
                 Some((format!("{} changed", state.explorer.diff_files.len()), false))
+            }
+            Self::ExplorerTab(ExplorerTab::Tasks) => {
+                let (open, done, total) = explorer::tasks::explorer_task_totals(state);
+                if open > 0 {
+                    Some((format!("{open} open"), false))
+                } else if total > 0 {
+                    Some((format!("{done}/{total} done"), false))
+                } else {
+                    None
+                }
             }
             Self::ExplorerTab(ExplorerTab::Processes) => {
                 let count = state.workspace_spawned_processes().len();
@@ -2090,6 +2109,8 @@ fn matching_sections_with_hint(
                 "dark theme windows vista aero glass aurora"
             } else if kind == ThemeKind::LiquidGlass {
                 "light theme macos liquid glass tahoe frosted"
+            } else if kind == ThemeKind::WinXp {
+                "light theme windows xp luna bliss classic"
             } else if kind.is_dark() {
                 "dark theme"
             } else {
@@ -3883,6 +3904,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
         Command::SetupWizard => super::setup::open(state),
+        Command::FeatureTour => super::setup::open_tour(state),
         Command::LocalDaemonControl => {
             crate::ui::settings::open_local_daemon_section();
             state.active_view = ActiveView::Settings;
