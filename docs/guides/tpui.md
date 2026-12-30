@@ -199,7 +199,7 @@ Captures crash logs and can run an agent (most-used agent/model/thinking) to tri
 
 ### Vibe mode
 
-**Vibe mode** (`Ctrl+Shift+J`): agents as record grooves/typefaces; actions play notes, pointer bends light, old captions drift. Repeating phrase = question (`J` jumps), resolving chord = done, silence = idle. Hold Space to dictate (release sends; tap stays open until Enter), ducking music 50%; words fly into label and pulse on send. Other boxes use `Ctrl+D`/mic. Built-in YOLO UI auto-enables on entry and restores on exit.
+**Vibe mode** (`Ctrl+Shift+J`, sidebar footer disc): agents as record grooves/typefaces; actions play notes, pointer bends light, old captions drift. Repeating phrase = question (`J` jumps), resolving chord = done, silence = idle. Hold Space to dictate (release sends; tap stays open until Enter), ducking music 50%; words fly into label and pulse on send. Other boxes use `Ctrl+D`/mic. Built-in YOLO UI auto-enables on entry and restores on exit.
 
 Top bar / `S` crossfades (2 s) 9 styles ([recorded notes](../../native/tpui/assets/instruments) + local synth; macOS/Windows default audio, macOS prompts once for mic; Linux PipeWire/PulseAudio/ALSA/FFmpeg): **Orbit** (organ swells, cellos, violins), **Focus** (upright piano, drone), **Drive** (kick, synth bass, backbeat claps), **Reggae** (steelpan, offbeat guitar, organ), **Jazz** (muted trumpet, upright bass, brushed drums), **Chiptune** (C64 SID arps, sawtooth bass), **Marimba** (wooden bars, hand drums), **Erhu** (erhu, guzheng, dizi flute, pipa tremolo), **Classic** (bells on read, louder plucks on bigger edits, drums on commands).
 
@@ -231,7 +231,7 @@ Double-click side-panel edge to fit visible text. Animations (slides, folds, row
 
 Animated frames sync to refresh. Disabling **Settings → Appearance → VSync** redraws focused windows uncapped (more power, possible tearing; `--renderer glow` needs restart, ignored on Wayland). **Max FPS** (`Uncapped`, presets, 15-1000) caps animated repaints without waking idle frames or delaying input (min with VSync).
 
-**Zen mode** (`Ctrl+Shift+H`, top-right leaf, **Settings → Appearance**, `Ctrl+K`) makes window grayscale and still (stops spinners/pulses/cursor/scroll; hides turbine/traffic graph/Arena duel; locks Vibe to Potato; replaces dot colors with shapes for failed/rate-limited/finished/idle; browser animations continue); off restores theme/motion.
+**Zen mode** (`Ctrl+Shift+H`, sidebar footer leaf, **Settings → Appearance**, `Ctrl+K`) makes window grayscale and still (stops spinners/pulses/cursor/scroll; hides turbine/traffic graph/Arena duel; locks Vibe to Potato; replaces dot colors with shapes for failed/rate-limited/finished/idle; browser animations continue); off restores theme/motion.
 
 Tabs activate on mouse-down. Linux with unlimited `ulimit -l` locks memory out of swap until >1/16 RAM.
 

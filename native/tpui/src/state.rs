@@ -13623,6 +13623,7 @@ impl AppState {
     pub fn toggle_zen_mode(&mut self, ctx: &egui::Context) {
         self.config.zen_mode = !self.config.zen_mode;
         self.config.save();
+        self.changes.pane(crate::pane::Pane::Sidebar);
         ctx.request_repaint();
     }
 
