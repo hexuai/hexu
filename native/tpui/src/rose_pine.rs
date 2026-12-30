@@ -2,7 +2,7 @@
 //!
 //! Official colors keep their documented roles. A name ending in `_INK` is an official color moved
 //! in lightness as far as small text needs to reach 4.5:1 on base, surface and overlay, and one in
-//! `_MARK` is adjusted for dots and bars.
+//! `_MARK` is adjusted for status, which is drawn as dots, bars and small text.
 
 use crate::highlight::Token;
 use crate::theme::{Palette, TerminalPalette, ThemeKind};
@@ -42,7 +42,7 @@ mod main {
     pub const LOVE_INK: u32 = 0xF3_76_99;
     pub const PINE_INK: u32 = 0x5D_9F_BC;
     /// Far enough from foam, the color of running work, that a mix of both differs from either.
-    pub const PINE_MARK: u32 = 0x56_98_B4;
+    pub const PINE_MARK: u32 = 0x5C_9E_BA;
 }
 
 mod dawn {
@@ -71,12 +71,14 @@ mod dawn {
     pub const PINE_INK: u32 = 0x21_63_7D;
     pub const FOAM_INK: u32 = 0x2D_6C_77;
     pub const IRIS_INK: u32 = 0x70_5B_88;
-    // Dots and bars, which need 3:1 and must differ from each other and from quiet text.
-    pub const LOVE_MARK: u32 = 0xC5_53_78;
-    pub const GOLD_MARK: u32 = 0xBC_77_02;
-    pub const PINE_MARK: u32 = 0x0D_55_6E;
-    pub const FOAM_MARK: u32 = 0x52_90_9B;
-    pub const IRIS_MARK: u32 = 0x83_69_A0;
+    // Status needs 4.5:1 also on a selected row, and colors that differ from each other and from
+    // quiet text. Dark enough for that, pine and foam look alike, so success is the `leaf` that the
+    // official Neovim port has for it.
+    pub const LOVE_MARK: u32 = 0x9C_48_5B;
+    pub const GOLD_MARK: u32 = 0x8B_57_01;
+    pub const LEAF_MARK: u32 = 0x4C_67_5B;
+    pub const FOAM_MARK: u32 = 0x08_6B_77;
+    pub const IRIS_MARK: u32 = 0x6F_56_9F;
 }
 
 /// The theme `name` stands for, with or without the accent and with any separators.
@@ -200,7 +202,7 @@ pub const fn dawn(base: Palette) -> Palette {
         accent_bright: rgb(PINE),
         accent_foreground: rgb(BASE),
         destructive: rgb(LOVE_INK),
-        status_success: rgb(PINE),
+        status_success: rgb(LEAF_MARK),
         status_danger: rgb(LOVE_INK),
         status_warning: rgb(GOLD_INK),
         status_merged: rgb(IRIS_INK),
@@ -208,7 +210,7 @@ pub const fn dawn(base: Palette) -> Palette {
         dot_warning: rgb(GOLD_MARK),
         dot_rate_limit: rgb(IRIS_MARK),
         dot_danger: rgb(LOVE_MARK),
-        dot_success: rgb(PINE_MARK),
+        dot_success: rgb(LEAF_MARK),
         dot_idle: rgb(MUTED),
         diff_add_text: rgb(PINE_INK),
         diff_del_text: rgb(LOVE_INK),
@@ -272,7 +274,7 @@ mod tests {
     use super::*;
     use crate::config::TerminalTheme;
     use crate::theme::contrast;
-    use crate::ui::widgets::hover_fill;
+    use crate::ui::widgets::{hover_fill, selected_fill};
 
     const KINDS: [ThemeKind; 2] = [ThemeKind::RosePine, ThemeKind::RosePineDawn];
 
@@ -342,23 +344,19 @@ mod tests {
                     p.status_danger,
                     p.status_warning,
                     p.status_merged,
-                ];
-                for color in texts.into_iter().chain(Token::ALL.map(|token| token.color(&p))) {
-                    let ratio = contrast(color, surface);
-                    assert!(ratio >= 4.5, "{kind:?} {color:?} on {surface:?}: {ratio:.2}");
-                }
-                let marks = [
+                    // Labels and counts have the colors of the dots beside them.
                     p.dot_running,
                     p.dot_warning,
                     p.dot_rate_limit,
                     p.dot_danger,
                     p.dot_success,
-                    surface.blend(p.border_focus),
                 ];
-                for color in marks {
+                for color in texts.into_iter().chain(Token::ALL.map(|token| token.color(&p))) {
                     let ratio = contrast(color, surface);
-                    assert!(ratio >= 3.0, "{kind:?} mark {color:?} on {surface:?}: {ratio:.2}");
+                    assert!(ratio >= 4.5, "{kind:?} {color:?} on {surface:?}: {ratio:.2}");
                 }
+                let ratio = contrast(surface.blend(p.border_focus), surface);
+                assert!(ratio >= 3.0, "{kind:?} focus ring on {surface:?}: {ratio:.2}");
                 for (text, fill) in [(p.diff_add_text, p.diff_add_bg), (p.diff_del_text, p.diff_del_bg)] {
                     let ratio = contrast(text, surface.blend(fill));
                     assert!(ratio >= 4.5, "{kind:?} diff {text:?} on {surface:?}: {ratio:.2}");
@@ -369,6 +367,15 @@ mod tests {
                 for color in [p.foreground, p.foreground_muted, p.foreground_extra_muted] {
                     let ratio = contrast(color, under);
                     assert!(ratio >= 4.5, "{kind:?} {color:?} on a row under the pointer: {ratio:.2}");
+                }
+            }
+            let row = p.in_row(true);
+            for fill in [hover_fill(&p), selected_fill(&p)] {
+                let under = p.surface_sidebar.blend(fill);
+                let status = [row.dot_running, row.dot_warning, row.dot_rate_limit, row.dot_danger, row.dot_success];
+                for color in status {
+                    let ratio = contrast(color, under);
+                    assert!(ratio >= 4.5, "{kind:?} status {color:?} on a sidebar row: {ratio:.2}");
                 }
             }
             for fill in [p.accent, p.accent_hover, p.destructive] {
