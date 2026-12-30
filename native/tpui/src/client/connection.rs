@@ -1369,6 +1369,7 @@ pub(super) async fn run_client_loop(
                             | Ask::PromoteQueued { .. }
                             | Ask::StopBackgroundWork { .. }
                             | Ask::ImportSession { .. }
+                            | Ask::SpydrWorktree { .. }
                             | Ask::BugTriageAddProject { .. }
                             | Ask::BugTriageRenameProject { .. }
                             | Ask::BugTriageCreateWorkspace { .. }

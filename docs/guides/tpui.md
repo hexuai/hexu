@@ -295,13 +295,16 @@ Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**)
 **Tools → Spydr** splits work across agents in one workspace. Agents share your permissions and may incur charges. Keep TPUI open to launch new agents. Runs resume when you reopen it.
 
 1. Describe the task, choose a [workspace](#choosing-a-workspace) and check the provider and model.
-2. To customize a run before launch, open **Run options**. Split depth applies to this run and defaults to three levels. **High workload** estimates the task count before retries. Reduce the depth to limit this run. Changes to concurrency, workers per task and task limits also affect other runs on this daemon.
-3. Select **Start** or press Ctrl+Enter (⌘ Enter on macOS). The sidebar counts active runs and those awaiting approval.
-4. Select a task or use the arrow keys to inspect results, reviews and chats. Enter opens the root from the web when no task is selected. Approve the final result or send it back with feedback. Press N on the web to start another draft.
+2. For Git projects, Spydr creates a worktree from the default branch. Clear **Create a new worktree for this run** to work in the selected folder instead.
+3. To customize a run before launch, open **Run options**. Split depth applies to this run and defaults to three levels. **High workload** estimates the task count before retries. Reduce the depth to limit this run. Changes to concurrency, workers per task and task limits also affect other runs on this daemon.
+4. Select **Start** or press Ctrl+Enter (⌘ Enter on macOS). If worktree creation fails, the draft stays open and the run does not start. The sidebar counts active runs and those awaiting approval.
+5. Select a task or use the arrow keys to inspect results, reviews and chats. Enter opens the root from the web when no task is selected. Approve the final result or send it back with feedback. Press N on the web to start another draft.
 
 Spydr defaults to four agents across runs, one worker per task and 40 tasks per run. Multiple workers receive instructions to return answers without editing files. Spydr archives finished chats unless **Keep chats** is on.
 
 Open Spydr settings for **Limits**, role assignments under **Models**, and **Presets**. Applying a preset replaces role assignments. Disable Spydr in **Settings → Plugins**.
+
+Use the reset icon beside a control to restore its default. **Reset to defaults** in **Limits** restores **Splitting** and **Work** for this daemon. In **Run options** it also clears the draft’s split overrides.
 
 ![A task split into subtasks in a spider web, with a spider for each agent at work](../images/screenshots/tpui-spydr.png)
 

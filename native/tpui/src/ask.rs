@@ -82,6 +82,7 @@ pub enum Ask {
     ImportSession { key: String, provider: String, handle: String, cwd: String, workspace_id: Option<String> },
     /// Runs safe SQLite maintenance on the daemon's `paseo.db`.
     CompactDaemonDatabase { mode: DatabaseCompactMode },
+    SpydrWorktree { cwd: String, project_id: Option<String>, branch: String },
     /// Adds or looks up the directory project used to group Bug Reports workspaces.
     BugTriageAddProject { cwd: String },
     /// Sets the custom name of the Bug Reports project (e.g. `"TurboPaseo Bug Triage"`).
@@ -216,6 +217,21 @@ impl Ask {
                 "type": "daemon.database.compact.request",
                 "mode": mode.as_str(),
             }),
+            Self::SpydrWorktree { cwd, project_id, branch } => {
+                use crate::protocol::{CreateWorkspaceParams, WorkspaceSource, WorktreeAction, build_workspace_create};
+                return build_workspace_create(request_id, &CreateWorkspaceParams {
+                    source: WorkspaceSource::Worktree {
+                        cwd: cwd.clone(),
+                        project_id: project_id.clone(),
+                        action: WorktreeAction::BranchOff,
+                        ref_name: None,
+                        branch_name: Some(branch.clone()),
+                    },
+                    title: None,
+                    agent: None,
+                    idempotency_key: None,
+                });
+            }
             Self::BugTriageAddProject { cwd } => json!({
                 "type": "project.add.request",
                 "cwd": cwd,

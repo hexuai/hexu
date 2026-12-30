@@ -1266,7 +1266,8 @@ impl AppState {
         }
         let (plugin_id, method, input) = match self.active_view {
             ActiveView::Spydr => {
-                self.spydr.view.pending_workspace.clone_from(&self.selected_workspace_id);
+                self.spydr.view.clear_workspace();
+                self.spydr.view.pending_workspace = None;
                 return;
             }
             ActiveView::Arena => {

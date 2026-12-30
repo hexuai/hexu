@@ -451,6 +451,13 @@ impl AppState {
                 );
                 self.bug_reports.on_project_renamed(&project_id, result, &catalog);
             }
+            Ask::SpydrWorktree { branch, cwd, project_id } => {
+                let result = output.and_then(|reply| {
+                    WorkspaceDescriptor::deserialize(&reply["workspace"])
+                        .map_err(|error| format!("Invalid workspace response: {error}"))
+                });
+                crate::ui::spydr::worktree_created(self, &branch, &cwd, project_id.as_deref(), result);
+            }
             Ask::BugTriageCreateWorkspace { case_id, project_id, .. } => {
                 let parsed = output.and_then(|reply| {
                     let value = reply
