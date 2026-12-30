@@ -927,7 +927,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             "The new Codex chat does not use Daybreak (click to turn on)"
         };
         let mut switch = pill(Icon::Sunrise, None, text.to_owned(), tip.to_owned());
-        switch.tint = is_on.then_some(p.accent_bright);
+        switch.tint = Some(if is_on { p.dot_running } else { p.status_danger });
         pills.push(switch);
         pills.len() - 1
     });

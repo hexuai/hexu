@@ -13,7 +13,13 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "./cli.ts";
-import { BUNDLED_MARKER, SEEDED_STATE_FILE, detectSortieBinary, syncBundledPlugins } from "./plugins.ts";
+import {
+  BUNDLED_MARKER,
+  SEEDED_STATE_FILE,
+  detectDaybreakSession,
+  detectSortieBinary,
+  syncBundledPlugins,
+} from "./plugins.ts";
 import { stageBundledPlugins } from "../scripts/stage-bundled-plugins.ts";
 
 const tempRoots: string[] = [];
@@ -523,5 +529,152 @@ describe("tp plugins sync CLI parsing", () => {
       chmodSync(binPath, 0o755);
       expect(detectSortieBinary({ PATH: emptyBin }, fakeHome, "linux", [])).toBe(true);
     }
+  });
+
+  test("auto-enables bundled paseo-daybreak only when a Daybreak hardware-key session is detected and preserves user overrides", () => {
+    const root = makeRoot();
+    const releaseV1 = join(root, "release-v1");
+    const releaseV2 = join(root, "release-v2");
+    writePlugin(join(releaseV1, "plugins"), "paseo-daybreak", { "index.server.ts": "export default 1;\n" });
+    writePlugin(join(releaseV1, "plugins"), "paseo-alias", { "index.server.ts": "export default 1;\n" });
+    writePlugin(join(releaseV2, "plugins"), "paseo-daybreak", { "index.server.ts": "export default 2;\n" });
+
+    // 1. No Daybreak hardware-key session: paseo-daybreak starts disabled.
+    const homeAbsent = join(root, "home-daybreak-absent");
+    syncBundledPlugins({
+      releaseDir: releaseV1,
+      paseoHome: homeAbsent,
+      tag: "v1",
+      hasDaybreakSession: () => false,
+    });
+    const cfgAbsent = JSON.parse(readFileSync(join(homeAbsent, "config.json"), "utf8"));
+    expect(cfgAbsent.plugins["paseo-daybreak"].enabled).toBe(false);
+    expect(cfgAbsent.plugins["paseo-alias"].enabled).toBe(true);
+
+    // User manually enables paseo-daybreak; updating must preserve enabled: true.
+    cfgAbsent.plugins["paseo-daybreak"].enabled = true;
+    writeFileSync(join(homeAbsent, "config.json"), `${JSON.stringify(cfgAbsent, null, 2)}\n`);
+    syncBundledPlugins({
+      releaseDir: releaseV2,
+      paseoHome: homeAbsent,
+      tag: "v2",
+      hasDaybreakSession: () => false,
+    });
+    const cfgAbsentAfter = JSON.parse(readFileSync(join(homeAbsent, "config.json"), "utf8"));
+    expect(cfgAbsentAfter.plugins["paseo-daybreak"].enabled).toBe(true);
+
+    // 2. Daybreak hardware-key session present: paseo-daybreak starts enabled; user disable is preserved.
+    const homePresent = join(root, "home-daybreak-present");
+    syncBundledPlugins({
+      releaseDir: releaseV1,
+      paseoHome: homePresent,
+      tag: "v1",
+      hasDaybreakSession: () => true,
+    });
+    const cfgPresent = JSON.parse(readFileSync(join(homePresent, "config.json"), "utf8"));
+    expect(cfgPresent.plugins["paseo-daybreak"].enabled).toBe(true);
+
+    cfgPresent.plugins["paseo-daybreak"].enabled = false;
+    writeFileSync(join(homePresent, "config.json"), `${JSON.stringify(cfgPresent, null, 2)}\n`);
+    syncBundledPlugins({
+      releaseDir: releaseV2,
+      paseoHome: homePresent,
+      tag: "v2",
+      hasDaybreakSession: () => true,
+    });
+    const cfgPresentAfter = JSON.parse(readFileSync(join(homePresent, "config.json"), "utf8"));
+    expect(cfgPresentAfter.plugins["paseo-daybreak"].enabled).toBe(false);
+  });
+
+  test("detectDaybreakSession requires an active hardware-key ChatGPT login and Daybreak model access", () => {
+    const root = makeRoot();
+    const nowSec = 1_800_000_000;
+    const makeJwt = (header: Record<string, unknown>, payload: Record<string, unknown>): string => {
+      const enc = (obj: Record<string, unknown>) =>
+        Buffer.from(JSON.stringify(obj), "utf8").toString("base64url");
+      return `${enc(header)}.${enc(payload)}.sig`;
+    };
+    const writeCodex = (
+      dir: string,
+      opts: {
+        authMode?: string;
+        alg?: string;
+        iss?: string;
+        exp?: number;
+        amr?: string[];
+        accountId?: string;
+        cyber?: string[];
+        availability?: string;
+      } = {},
+    ) => {
+      mkdirSync(dir, { recursive: true });
+      const accountId = opts.accountId ?? "acct_123";
+      const token = makeJwt(
+        { alg: opts.alg ?? "RS256", typ: "JWT" },
+        {
+          iss: opts.iss ?? "https://auth.openai.com",
+          exp: opts.exp ?? nowSec + 3600,
+          session_id: "sess_abc",
+          "https://api.openai.com/auth": {
+            chatgpt_account_id: accountId,
+            amr: opts.amr ?? ["hwk", "pwd"],
+          },
+        },
+      );
+      writeFileSync(
+        join(dir, "auth.json"),
+        JSON.stringify({
+          auth_mode: opts.authMode ?? "chatgpt",
+          tokens: { account_id: accountId, access_token: token },
+        }),
+      );
+      writeFileSync(
+        join(dir, "models_cache.json"),
+        JSON.stringify({
+          models: [
+            {
+              slug: "gpt-5.3-codex",
+              available_access_programs: {
+                daybreak_availability: opts.availability ?? "available",
+                cyber: opts.cyber ?? ["daybreak_blue"],
+              },
+            },
+          ],
+        }),
+      );
+    };
+
+    const emptyHome = join(root, "empty-home");
+    mkdirSync(emptyHome, { recursive: true });
+    expect(detectDaybreakSession({}, emptyHome, undefined, nowSec)).toBe(false);
+
+    // Non-HW-key login must not match.
+    const noHwkHome = join(root, "no-hwk");
+    writeCodex(join(noHwkHome, ".codex"), { amr: ["pwd", "mfa"] });
+    expect(detectDaybreakSession({}, noHwkHome, undefined, nowSec)).toBe(false);
+
+    // Expired token must not match.
+    const expiredHome = join(root, "expired");
+    writeCodex(join(expiredHome, ".codex"), { exp: nowSec - 60 });
+    expect(detectDaybreakSession({}, expiredHome, undefined, nowSec)).toBe(false);
+
+    // Non-Daybreak models must not match.
+    const noProgramHome = join(root, "no-program");
+    writeCodex(join(noProgramHome, ".codex"), { cyber: ["other_program"] });
+    expect(detectDaybreakSession({}, noProgramHome, undefined, nowSec)).toBe(false);
+
+    // Valid HW-key + daybreak_blue login matches; API key env vars disable default Codex home.
+    const okHome = join(root, "ok-home");
+    writeCodex(join(okHome, ".codex"), { cyber: ["daybreak_blue"] });
+    expect(detectDaybreakSession({}, okHome, undefined, nowSec)).toBe(true);
+    expect(detectDaybreakSession({ OPENAI_API_KEY: "sk-test" }, okHome, undefined, nowSec)).toBe(false);
+    expect(detectDaybreakSession({ CODEX_API_KEY: "sk-test" }, okHome, undefined, nowSec)).toBe(false);
+
+    // Eligible managed account under <paseoHome>/paseo-subscriptions/data/homes/ also matches.
+    const paseoHome = join(root, "paseo-home");
+    writeCodex(join(paseoHome, "paseo-subscriptions", "data", "homes", "codex-work"), {
+      cyber: ["daybreak_red"],
+    });
+    expect(detectDaybreakSession({}, emptyHome, paseoHome, nowSec)).toBe(true);
   });
 });

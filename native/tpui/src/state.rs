@@ -4003,6 +4003,20 @@ impl AppState {
         self.config.builtin_plugin_uis.use_daybreak()
     }
 
+    /// Daybreak state for an existing chat only when `paseo-daybreak` is active, its built-in UI
+    /// is enabled, the chat is Codex, and the session is confirmed hardware-key eligible on a
+    /// supported model.
+    pub fn eligible_daybreak(&self, agent_id: &str) -> Option<crate::plugins::DaybreakState<'_>> {
+        if !self.use_builtin_daybreak() || !self.has_plugin("paseo-daybreak") {
+            return None;
+        }
+        let agent = self.agents.get(agent_id)?;
+        if agent.snapshot.provider != "codex" {
+            return None;
+        }
+        Some(crate::plugins::daybreak_state(&agent.snapshot)).filter(|db| db.eligible())
+    }
+
     fn daybreak_change(&self, agent_id: &str, value: Option<bool>) -> Result<bool, &'static str> {
         let Some(agent) = self.agents.get(agent_id).filter(|a| a.snapshot.provider == "codex") else {
             return Err("Daybreak requires Codex");
@@ -15403,6 +15417,65 @@ mod tests {
         assert!(reply["error"].as_str().unwrap().contains("hardware-key"));
         state.apply_aot_effects("paseo-daybreak", vec![toggle(false, Some(5))], &ctx);
         assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginCall { call: 5, .. })));
+    }
+
+    #[test]
+    fn eligible_daybreak_gates_on_plugin_provider_hw_key_and_model() {
+        use crate::plugins::{
+            DAYBREAK_ELIGIBLE_KEY, DAYBREAK_ERROR_KEY, DAYBREAK_KEY, DAYBREAK_PENDING_KEY,
+            DAYBREAK_UNSUPPORTED_KEY,
+        };
+        let (mut state, _sent) = daybreak_chat();
+
+        // Missing hardware-key confirmation hides Daybreak even with saved/pending/error keys.
+        {
+            let meta = &mut state.agents.get_mut("a").unwrap().snapshot.metadata;
+            meta.insert(DAYBREAK_KEY.into(), json!(true));
+            meta.insert(DAYBREAK_PENDING_KEY.into(), json!(true));
+            meta.insert(DAYBREAK_ERROR_KEY.into(), json!("Sign in again"));
+        }
+        assert!(state.eligible_daybreak("a").is_none());
+
+        // Confirmed hardware-key login makes Daybreak eligible.
+        state
+            .agents
+            .get_mut("a")
+            .unwrap()
+            .snapshot
+            .metadata
+            .insert(DAYBREAK_ELIGIBLE_KEY.into(), json!(true));
+        let db = state.eligible_daybreak("a").expect("confirmed HW-key session");
+        assert!(db.eligible() && db.enabled());
+
+        // Unsupported model hides Daybreak even when hardware-key eligible.
+        {
+            let snap = &mut state.agents.get_mut("a").unwrap().snapshot;
+            snap.model = Some("codex/gpt-unsupported".into());
+            snap.metadata.insert(DAYBREAK_UNSUPPORTED_KEY.into(), json!(["gpt-unsupported"]));
+        }
+        assert!(state.eligible_daybreak("a").is_none());
+        state.agents.get_mut("a").unwrap().snapshot.model = Some("codex/gpt-supported".into());
+        assert!(state.eligible_daybreak("a").is_some());
+
+        // Non-Codex provider hides Daybreak.
+        state.agents.get_mut("a").unwrap().snapshot.provider = "claude".into();
+        assert!(state.eligible_daybreak("a").is_none());
+        state.agents.get_mut("a").unwrap().snapshot.provider = "codex".into();
+        assert!(state.eligible_daybreak("a").is_some());
+
+        // Disabling built-in Daybreak UI hides it.
+        state.config.builtin_plugin_uis.daybreak = false;
+        assert!(state.eligible_daybreak("a").is_none());
+        state.config.builtin_plugin_uis.daybreak = true;
+
+        // Disabling or removing paseo-daybreak plugin hides it.
+        state.plugins[0].enabled = false;
+        assert!(state.eligible_daybreak("a").is_none());
+        state.plugins[0].enabled = true;
+        state.plugins[0].status = "failed".into();
+        assert!(state.eligible_daybreak("a").is_none());
+        state.plugins.clear();
+        assert!(state.eligible_daybreak("a").is_none());
     }
 
     #[test]

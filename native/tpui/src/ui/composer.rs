@@ -3,7 +3,7 @@ use crate::config::{AgentStepsLevel, AppConfig, ContentWidthPreset, SendBehavior
 use crate::icons::{BrandIcon, Icon};
 use crate::flow;
 use crate::motion;
-use crate::plugins::{DaybreakState, SubscriptionAccount, UsageWindow, daybreak_state, expand_draft_alias};
+use crate::plugins::{DaybreakState, SubscriptionAccount, UsageWindow, expand_draft_alias};
 use crate::protocol::{
     AgentMode, AgentStatus, BackgroundWorkItem, DiffScope, ProviderSnapshotEntry, ScheduleSummary,
     ScheduleTarget, TodoItem, thinking_label,
@@ -492,17 +492,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let daybreak = if !is_staged
-                        && state.use_builtin_daybreak()
-                        && provider == "codex"
-                        && state.has_plugin("paseo-daybreak")
-                    {
-                        state.agents.get(&agent_id)
-                            .map(|agent| daybreak_state(&agent.snapshot))
-                            .filter(|db| db.can_toggle() || db.pending || db.error.is_some())
-                    } else {
-                        None
-                    };
+                    let daybreak = (!is_staged && provider == "codex")
+                        .then(|| state.eligible_daybreak(&agent_id))
+                        .flatten();
                     let settings = Rect::from_min_max(
                         Pos2::new(bar.left() + DISC + 2.0, bar.top()),
                         Pos2::new((bar.right() - 2.0 * DISC - bc_width - 14.0).max(bar.left() + DISC + 2.0), bar.bottom()),
@@ -2406,35 +2398,16 @@ fn show_agent_settings(
                 Some((pills.len() - 1, pid.as_str(), item_id.as_str(), sel))
             })
             .collect();
-    let daybreak_at = agent.daybreak.map(|db| {
+    let eligible_daybreak = agent.daybreak.filter(|db| db.eligible());
+    let daybreak_at = eligible_daybreak.map(|db| {
         let label = daybreak_status(Some(db));
-        let tip = if let Some(reason) = db.blocked {
-            if db.requested {
-                format!("{reason} Click to turn off the saved preference.")
-            } else {
-                db.error.unwrap_or(reason).to_owned()
-            }
-        } else if db.pending {
-            "Daybreak change queued for the next turn".to_owned()
-        } else if let Some(err) = db.error {
-            err.to_owned()
-        } else if db.enabled() {
-            "Daybreak is on for this Codex chat (click to turn off)".to_owned()
-        } else {
-            "Daybreak is off for this Codex chat (click to turn on)".to_owned()
-        };
+        let colors = daybreak_colors(p, db);
         pills.push(Pill {
             icon: Icon::Sunrise,
             brand: None,
             text: std::borrow::Cow::Borrowed(label),
-            tooltip: tip,
-            tint: if db.blocked.is_some() || db.error.is_some() {
-                Some(p.status_warning)
-            } else if db.enabled() {
-                Some(p.accent_bright)
-            } else {
-                None
-            },
+            tooltip: daybreak_tooltip(db),
+            tint: Some(colors.text),
             gauge: None,
         });
         pills.len() - 1
@@ -2490,25 +2463,14 @@ fn show_agent_settings(
         });
     }
     if let Some(i) = mode_at {
-        select(ui, p, "composer_mode", text(i), style(i), |ui| {
+        let mut mode_style = style(i);
+        if agent.provider == "codex" && eligible_daybreak.is_some() {
+            mode_style.menu_width = 252.0;
+        }
+        select(ui, p, "composer_mode", text(i), mode_style, |ui| {
             let id = model.map_or("", |m| m.id.as_str());
-            for mode in agent.modes {
-                let (detail, usage_note) = super::mode_rates::agent_mode(agent.provider, id, &mode.id);
-                let row = MenuRow {
-                    icon: Some(super::widgets::permission_mode_icon(&mode.id)),
-                    label: &mode.label,
-                    detail,
-                    usage_note,
-                    selected: agent.mode == Some(mode.id.as_str()),
-                    ..Default::default()
-                };
-                if menu_row(ui, p, row).clicked() {
-                    *new_mode = Some(mode.id.clone());
-                }
-            }
-            if agent.provider == "codex" {
-                menu_separator(ui, p);
-                menu_message(ui, p, daybreak_status(agent.daybreak));
+            if let Some(picked) = composer_mode_menu(ui, p, agent, id, toggle_daybreak) {
+                *new_mode = Some(picked);
             }
         });
     }
@@ -2638,11 +2600,98 @@ fn show_agent_settings(
             );
         });
     }
-    if let (Some(i), Some(db)) = (daybreak_at, agent.daybreak)
+    if let (Some(i), Some(db)) = (daybreak_at, eligible_daybreak)
         && daybreak_pill(ui, p, &pills[i], widths[i], db).clicked()
         && db.can_toggle()
     {
         *toggle_daybreak = Some(!db.requested);
+    }
+}
+
+/// Renders the Mode picker menu rows, adding an interactive Daybreak toggle only for Codex chats
+/// confirmed eligible with a hardware-key sign-in.
+fn composer_mode_menu(
+    ui: &mut Ui,
+    p: &Palette,
+    agent: &AgentSettings<'_>,
+    model_id: &str,
+    toggle_daybreak: &mut Option<bool>,
+) -> Option<String> {
+    let mut picked = None;
+    for mode in agent.modes {
+        let (detail, usage_note) = super::mode_rates::agent_mode(agent.provider, model_id, &mode.id);
+        let row = MenuRow {
+            icon: Some(super::widgets::permission_mode_icon(&mode.id)),
+            label: &mode.label,
+            detail,
+            usage_note,
+            selected: agent.mode == Some(mode.id.as_str()),
+            ..Default::default()
+        };
+        if menu_row(ui, p, row).clicked() {
+            picked = Some(mode.id.clone());
+        }
+    }
+    if agent.provider == "codex"
+        && let Some(db) = agent.daybreak.filter(|db| db.eligible())
+    {
+        menu_separator(ui, p);
+        if daybreak_mode_row(ui, p, db).clicked() {
+            *toggle_daybreak = Some(!db.requested);
+        }
+    }
+    picked
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DaybreakColors {
+    dot: Color32,
+    text: Color32,
+    bg: Color32,
+    hover_bg: Color32,
+    row_bg: Color32,
+    border: Color32,
+}
+
+fn daybreak_tone(db: DaybreakState<'_>) -> Tone {
+    if db.blocked.is_some() || db.pending || db.error.is_some() {
+        Tone::Warning
+    } else if db.enabled() {
+        Tone::Info
+    } else {
+        Tone::Danger
+    }
+}
+
+fn daybreak_colors(p: &Palette, db: DaybreakState<'_>) -> DaybreakColors {
+    let tone = daybreak_tone(db);
+    let dot = tone.fill(p);
+    let text = tone.color(p);
+    DaybreakColors {
+        dot,
+        text,
+        bg: dot.gamma_multiply(0.16),
+        hover_bg: dot.gamma_multiply(0.24),
+        row_bg: dot.gamma_multiply(0.10),
+        border: dot.gamma_multiply(0.55),
+    }
+}
+
+fn daybreak_tooltip(db: DaybreakState<'_>) -> String {
+    if let Some(reason) = db.blocked {
+        if db.requested {
+            format!("{reason} Click to turn off the saved preference.")
+        } else {
+            db.error.unwrap_or(reason).to_owned()
+        }
+    } else if db.pending {
+        "Daybreak change queued for the next turn".to_owned()
+    } else if let Some(err) = db.error {
+        err.to_owned()
+    } else if db.enabled() {
+        "Daybreak is on for this Codex chat (click to turn off)".to_owned()
+    } else {
+        "Daybreak is off for this Codex chat (click to turn on)".to_owned()
     }
 }
 
@@ -2656,6 +2705,83 @@ fn daybreak_status(daybreak: Option<DaybreakState<'_>>) -> &'static str {
     }
 }
 
+fn daybreak_mode_row(ui: &mut Ui, p: &Palette, db: DaybreakState<'_>) -> egui::Response {
+    let p = &p.on_own_surface();
+    let label = daybreak_status(Some(db));
+    let font = ui_font(Weight::Medium, 13.0);
+    let label_w = crate::ui::widgets::cached_no_wrap_galley(
+        ui.painter(),
+        label,
+        font.clone(),
+        Color32::PLACEHOLDER,
+    )
+    .size()
+    .x;
+    let width = if ui.is_sizing_pass() {
+        (8.0 + 7.0 + 5.0 + 14.0 + 6.0 + label_w + 10.0 + 28.0 + 8.0).ceil()
+    } else {
+        ui.available_width().ceil()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, menu_row_height()), Sense::click());
+    let hot = resp.hovered() || resp.has_focus();
+    let row_p = if (p.win2k || p.winxp) && hot {
+        p.on_selection()
+    } else {
+        p.in_row_on(hot, ui.stack().bg_color().blend(hover_fill(p)))
+    };
+    let colors = daybreak_colors(&row_p, db);
+    let radius = if p.win2k {
+        CornerRadius::ZERO
+    } else if p.winxp {
+        CornerRadius::same(2)
+    } else {
+        CornerRadius::same(5)
+    };
+    if (p.win2k || p.winxp) && hot {
+        ui.painter().rect_filled(rect, radius, p.surface_selected);
+    } else {
+        let fill = if hot { colors.hover_bg } else { colors.row_bg };
+        ui.painter().rect_filled(rect, radius, fill);
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0, p.border_focus),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    let cy = rect.center().y;
+    let left = rect.left() + 8.0;
+    let right = rect.right() - 8.0;
+    let dot_color = if (p.win2k || p.winxp) && hot { colors.text } else { colors.dot };
+    ui.painter().circle_filled(Pos2::new(left + 3.5, cy), 3.5, dot_color);
+    paint_icon(ui, Icon::Sunrise, Pos2::new(left + 19.0, cy), 14.0, colors.text);
+    let track = Rect::from_center_size(Pos2::new(right - 14.0, cy), Vec2::new(28.0, 16.0));
+    ui.painter().rect_filled(track, CornerRadius::same(8), dot_color);
+    if hot {
+        ui.painter().rect_stroke(
+            track,
+            CornerRadius::same(8),
+            Stroke::new(1.0, p.border_focus),
+            StrokeKind::Inside,
+        );
+    }
+    let knob_x = if db.enabled() { track.right() - 8.0 } else { track.left() + 8.0 };
+    ui.painter().circle_filled(Pos2::new(knob_x, cy), 5.5, row_p.on_accent(dot_color));
+    let text_left = left + 31.0;
+    let text_room = (track.left() - 8.0 - text_left).max(0.0);
+    paint_truncated_text(ui.painter(), text_left, cy, text_room, label, font, colors.text);
+
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), db.enabled(), label)
+    });
+    if resp.clicked() {
+        ui.close();
+    }
+    tooltip(resp, p, &daybreak_tooltip(db), None)
+}
+
 pub(super) fn daybreak_pill(
     ui: &mut Ui,
     p: &Palette,
@@ -2665,6 +2791,7 @@ pub(super) fn daybreak_pill(
 ) -> egui::Response {
     let active = db.enabled();
     let interactive = db.can_toggle();
+    let colors = daybreak_colors(p, db);
     let font = ui_font(Weight::Regular, 13.0);
     let label = if max_text_width > 0.0 {
         pill.text.as_ref()
@@ -2676,13 +2803,13 @@ pub(super) fn daybreak_pill(
     } else {
         let galley = ui
             .painter()
-            .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE);
+            .layout_no_wrap(label.to_owned(), font.clone(), colors.text);
         galley.size().x.min(max_text_width)
     };
     let width = if label.is_empty() {
         ui_row(CONTROL_HEIGHT)
     } else {
-        8.0 + 16.0 + 6.0 + text_w + 8.0
+        (8.0 + 7.0 + 5.0 + 14.0 + 5.0 + text_w + 8.0).ceil()
     };
     let (rect, resp) = ui.allocate_exact_size(
         Vec2::new(width, ui_row(CONTROL_HEIGHT)),
@@ -2697,39 +2824,30 @@ pub(super) fn daybreak_pill(
         }
     });
     let hot = interactive && (resp.hovered() || resp.has_focus());
-    if active {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), p.accent.gamma_multiply(0.16));
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(6),
-            Stroke::new(1.0, if hot { p.border_focus } else { p.accent.gamma_multiply(0.5) }),
-            StrokeKind::Inside,
-        );
-    } else {
-        paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
-    }
+    let bg = if hot { colors.hover_bg } else { colors.bg };
+    let border = if hot { p.border_focus } else { colors.border };
+    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
     let cy = rect.center().y;
-    let tint = pill.tint.unwrap_or(if active || hot {
-        p.foreground
+    if label.is_empty() {
+        paint_icon(ui, pill.icon, Pos2::new(rect.center().x - 2.0, cy), 14.0, colors.text);
+        ui.painter().circle_filled(Pos2::new(rect.right() - 6.0, rect.top() + 7.0), 3.0, colors.dot);
     } else {
-        p.foreground_muted
-    });
-    let icon_x = if label.is_empty() {
-        rect.center().x
-    } else {
-        rect.left() + 16.0
-    };
-    paint_icon(ui, pill.icon, Pos2::new(icon_x, cy), 14.0, tint);
-    if !label.is_empty() {
+        ui.painter().circle_filled(Pos2::new(rect.left() + 11.5, cy), 3.5, colors.dot);
+        paint_icon(ui, pill.icon, Pos2::new(rect.left() + 27.0, cy), 14.0, colors.text);
         paint_truncated_text(
             ui.painter(),
-            rect.left() + 28.0,
+            rect.left() + 38.0,
             cy,
             text_w + 2.0,
             label,
             font,
-            tint,
+            colors.text,
         );
     }
     tooltip(resp.clone(), p, &pill.tooltip, None);
@@ -3937,6 +4055,7 @@ fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::daybreak_state;
 
     #[test]
     fn daybreak_pill_never_offers_to_enable_an_unconfirmed_session() {
@@ -3947,9 +4066,324 @@ mod tests {
             agent.metadata.insert(crate::plugins::DAYBREAK_KEY.into(), json!(requested));
             let db = daybreak_state(&agent);
             assert_eq!(daybreak_status(Some(db)), "Daybreak unavailable");
+            assert!(!db.eligible());
             assert!(!db.enabled());
             assert_eq!(db.can_toggle(), requested);
         }
+    }
+
+    #[test]
+    fn daybreak_colors_use_palette_blue_vs_red_and_warning_across_all_themes() {
+        for kind in crate::theme::ThemeKind::ALL {
+            let p = crate::theme::Palette::for_theme(kind);
+            let on = DaybreakState { requested: true, blocked: None, pending: false, error: None };
+            let off = DaybreakState { requested: false, blocked: None, pending: false, error: None };
+            let pending = DaybreakState { requested: true, blocked: None, pending: true, error: None };
+            let err = DaybreakState { requested: false, blocked: None, pending: false, error: Some("unconfirmed") };
+
+            let c_on = daybreak_colors(&p, on);
+            let c_off = daybreak_colors(&p, off);
+            let c_pending = daybreak_colors(&p, pending);
+            let c_err = daybreak_colors(&p, err);
+
+            assert_eq!(c_on.dot, Tone::Info.fill(&p), "{kind:?} ON dot must use Info blue");
+            assert_eq!(c_on.text, Tone::Info.color(&p), "{kind:?} ON text must use Info blue");
+            assert_eq!(c_off.dot, Tone::Danger.fill(&p), "{kind:?} OFF dot must use Danger red");
+            assert_eq!(c_off.text, Tone::Danger.color(&p), "{kind:?} OFF text must use Danger red");
+            assert_ne!(c_on.dot, c_off.dot, "{kind:?} ON and OFF indicators must differ");
+            assert_eq!(c_pending.dot, Tone::Warning.fill(&p), "{kind:?} pending dot must use Warning");
+            assert_eq!(c_err.dot, Tone::Warning.fill(&p), "{kind:?} error dot must use Warning");
+        }
+    }
+
+    #[test]
+    fn mode_menu_hides_daybreak_when_ineligible_or_absent() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let modes = vec![
+            AgentMode { id: "default".into(), label: "Default".into(), description: None, is_unattended: false },
+            AgentMode { id: "plan".into(), label: "Plan".into(), description: None, is_unattended: false },
+        ];
+        let blocked_cases = [
+            ("codex", None),
+            (
+                "codex",
+                Some(DaybreakState {
+                    requested: false,
+                    blocked: Some("Daybreak requires a confirmed hardware-key sign-in for this session."),
+                    pending: false,
+                    error: None,
+                }),
+            ),
+            (
+                "codex",
+                Some(DaybreakState {
+                    requested: true,
+                    blocked: Some("This model does not support Daybreak."),
+                    pending: true,
+                    error: Some("Sign in again"),
+                }),
+            ),
+            (
+                "claude",
+                Some(DaybreakState { requested: true, blocked: None, pending: false, error: None }),
+            ),
+        ];
+        for (provider, daybreak) in blocked_cases {
+            let settings = AgentSettings {
+                provider,
+                live_provider: provider,
+                providers: &[],
+                can_switch: false,
+                staged: false,
+                entry: None,
+                model: None,
+                thinking: None,
+                modes: &modes,
+                mode: Some("default"),
+                accounts: &[],
+                account: None,
+                refreshing_usage: false,
+                session_metrics: &[],
+                follows_default: true,
+                daybreak,
+                aot_selects: &[],
+            };
+            let mut toggle = None;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(240.0);
+                composer_mode_menu(ui, &state.palette, &settings, "", &mut toggle);
+            });
+            output.textures_delta.clear();
+            let texts: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            let has_separator = output
+                .shapes
+                .iter()
+                .any(|item| matches!(&item.shape, egui::Shape::LineSegment { .. }));
+            assert!(!has_separator, "unexpected separator for provider={provider}, daybreak={daybreak:?}");
+            assert!(
+                texts.iter().all(|t| !t.contains("Daybreak")),
+                "Daybreak row must be hidden for provider={provider}, daybreak={daybreak:?}, got {texts:?}"
+            );
+            assert_eq!(toggle, None);
+        }
+    }
+
+    #[test]
+    fn mode_menu_renders_interactive_daybreak_toggle_with_blue_vs_red_indicator() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let p = &state.palette;
+        let modes = vec![AgentMode { id: "default".into(), label: "Default".into(), description: None, is_unattended: false }];
+
+        let run_case = |db: DaybreakState<'_>, click: bool| {
+            let settings = AgentSettings {
+                provider: "codex",
+                live_provider: "codex",
+                providers: &[],
+                can_switch: false,
+                staged: false,
+                entry: None,
+                model: None,
+                thinking: None,
+                modes: &modes,
+                mode: Some("default"),
+                accounts: &[],
+                account: None,
+                refreshing_usage: false,
+                session_metrics: &[],
+                follows_default: true,
+                daybreak: Some(db),
+                aot_selects: &[],
+            };
+            // First pass measures layout and finds the Daybreak row center.
+            let mut toggle = None;
+            let mut row_center = Pos2::ZERO;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(240.0);
+                composer_mode_menu(ui, p, &settings, "", &mut toggle);
+                row_center = Pos2::new(120.0, ui.min_rect().bottom() - menu_row_height() * 0.5);
+            });
+            output.textures_delta.clear();
+            if !click {
+                return (output.shapes, toggle);
+            }
+            // Simulate mouse press then release on the Daybreak row.
+            let press = egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(row_center),
+                    egui::Event::PointerButton {
+                        pos: row_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let mut out1 = ctx.run_ui(press, |ui| {
+                ui.set_width(240.0);
+                composer_mode_menu(ui, p, &settings, "", &mut toggle);
+            });
+            out1.textures_delta.clear();
+            let release = egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(row_center),
+                    egui::Event::PointerButton {
+                        pos: row_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let mut out2 = ctx.run_ui(release, |ui| {
+                ui.set_width(240.0);
+                composer_mode_menu(ui, p, &settings, "", &mut toggle);
+            });
+            out2.textures_delta.clear();
+            (out2.shapes, toggle)
+        };
+
+        let has_circle_color = |shapes: &[egui::epaint::ClippedShape], color: Color32| {
+            shapes
+                .iter()
+                .any(|item| matches!(&item.shape, egui::Shape::Circle(c) if c.fill == color))
+        };
+        let texts_of = |shapes: &[egui::epaint::ClippedShape]| -> Vec<String> {
+            shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Daybreak ON -> Blue dot/track, "Daybreak on", clicking requests false.
+        let on = DaybreakState { requested: true, blocked: None, pending: false, error: None };
+        let (shapes_on, toggle_on) = run_case(on, true);
+        assert!(texts_of(&shapes_on).iter().any(|t| t == "Daybreak on"));
+        assert!(has_circle_color(&shapes_on, Tone::Info.fill(p)), "ON row must paint Info blue dot");
+        assert_eq!(toggle_on, Some(false));
+
+        // Daybreak OFF -> Red dot/track, "Daybreak off", clicking requests true.
+        let off = DaybreakState { requested: false, blocked: None, pending: false, error: None };
+        let (shapes_off, toggle_off) = run_case(off, true);
+        assert!(texts_of(&shapes_off).iter().any(|t| t == "Daybreak off"));
+        assert!(has_circle_color(&shapes_off, Tone::Danger.fill(p)), "OFF row must paint Danger red dot");
+        assert_eq!(toggle_off, Some(true));
+
+        // Pending and error states -> Warning indicator + clear labels.
+        let pending = DaybreakState { requested: true, blocked: None, pending: true, error: None };
+        let (shapes_pending, _) = run_case(pending, false);
+        assert!(texts_of(&shapes_pending).iter().any(|t| t == "Daybreak (next turn)"));
+        assert!(has_circle_color(&shapes_pending, Tone::Warning.fill(p)));
+
+        let err = DaybreakState { requested: false, blocked: None, pending: false, error: Some("err") };
+        let (shapes_err, _) = run_case(err, false);
+        assert!(texts_of(&shapes_err).iter().any(|t| t == "Daybreak (unconfirmed)"));
+        assert!(has_circle_color(&shapes_err, Tone::Warning.fill(p)));
+    }
+
+    #[test]
+    fn composer_settings_hides_daybreak_pill_when_ineligible_and_shows_blue_vs_red_when_eligible() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let p = &state.palette;
+        let modes = vec![AgentMode { id: "default".into(), label: "Default".into(), description: None, is_unattended: false }];
+
+        let render_bar = |daybreak: Option<DaybreakState<'_>>| {
+            let settings = AgentSettings {
+                provider: "codex",
+                live_provider: "codex",
+                providers: &[],
+                can_switch: false,
+                staged: false,
+                entry: None,
+                model: Some("gpt-5.3-codex"),
+                thinking: None,
+                modes: &modes,
+                mode: Some("default"),
+                accounts: &[],
+                account: None,
+                refreshing_usage: false,
+                session_metrics: &[],
+                follows_default: true,
+                daybreak,
+                aot_selects: &[],
+            };
+            let mut new_provider = None;
+            let mut new_model = None;
+            let mut new_thinking = None;
+            let mut new_mode = None;
+            let mut new_account = None;
+            let mut toggle_daybreak = None;
+            let mut refresh_usage = false;
+            let mut aot_event = None;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(720.0);
+                ui.horizontal(|ui| {
+                    show_agent_settings(
+                        ui,
+                        p,
+                        &settings,
+                        &mut new_provider,
+                        &mut new_model,
+                        &mut new_thinking,
+                        &mut new_mode,
+                        &mut new_account,
+                        &mut toggle_daybreak,
+                        &mut refresh_usage,
+                        &mut aot_event,
+                    );
+                });
+            });
+            output.textures_delta.clear();
+            output.shapes
+        };
+
+        let texts_of = |shapes: &[egui::epaint::ClippedShape]| -> Vec<String> {
+            shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let has_circle_color = |shapes: &[egui::epaint::ClippedShape], color: Color32| {
+            shapes
+                .iter()
+                .any(|item| matches!(&item.shape, egui::Shape::Circle(c) if c.fill == color))
+        };
+
+        // Ineligible / absent -> no Daybreak pill in the composer bar.
+        assert!(texts_of(&render_bar(None)).iter().all(|t| !t.contains("Daybreak")));
+        let blocked = DaybreakState {
+            requested: true,
+            blocked: Some("Daybreak requires a confirmed hardware-key sign-in for this session."),
+            pending: false,
+            error: None,
+        };
+        assert!(texts_of(&render_bar(Some(blocked))).iter().all(|t| !t.contains("Daybreak")));
+
+        // Eligible ON -> Blue pill with "Daybreak on".
+        let on = DaybreakState { requested: true, blocked: None, pending: false, error: None };
+        let shapes_on = render_bar(Some(on));
+        assert!(texts_of(&shapes_on).iter().any(|t| t == "Daybreak on"));
+        assert!(has_circle_color(&shapes_on, Tone::Info.fill(p)));
+
+        // Eligible OFF -> Red pill with "Daybreak off".
+        let off = DaybreakState { requested: false, blocked: None, pending: false, error: None };
+        let shapes_off = render_bar(Some(off));
+        assert!(texts_of(&shapes_off).iter().any(|t| t == "Daybreak off"));
+        assert!(has_circle_color(&shapes_off, Tone::Danger.fill(p)));
     }
 
     #[test]

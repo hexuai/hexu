@@ -636,6 +636,11 @@ impl DaybreakState<'_> {
         self.requested && self.blocked.is_none()
     }
 
+    /// True only when this session has a confirmed hardware-key sign-in and a supported model.
+    pub fn eligible(self) -> bool {
+        self.blocked.is_none()
+    }
+
     pub fn can_toggle(self) -> bool {
         self.requested || self.blocked.is_none()
     }
@@ -683,21 +688,27 @@ mod daybreak_tests {
     fn daybreak_requires_an_explicit_session_confirmation_even_for_saved_preferences() {
         let mut agent = AgentSnapshot::default();
         let state = daybreak_state(&agent);
+        assert!(!state.eligible());
         assert!(!state.enabled());
         assert!(!state.can_toggle());
 
         agent.metadata.insert(DAYBREAK_KEY.into(), json!(true));
+        agent.metadata.insert(DAYBREAK_PENDING_KEY.into(), json!(true));
+        agent.metadata.insert(DAYBREAK_ERROR_KEY.into(), json!("Sign in again"));
         for eligible in [json!(null), json!(false), json!("true"), json!(1)] {
             agent.metadata.insert(DAYBREAK_ELIGIBLE_KEY.into(), eligible);
             let state = daybreak_state(&agent);
+            assert!(!state.eligible(), "ineligible sessions must stay blocked");
             assert!(!state.enabled());
             assert!(state.requested && state.can_toggle(), "off must remain available");
         }
         agent.metadata.insert(DAYBREAK_ELIGIBLE_KEY.into(), json!(true));
         agent.metadata.remove(DAYBREAK_KEY);
+        assert!(daybreak_state(&agent).eligible());
         assert!(daybreak_state(&agent).enabled(), "eligible chats default to on");
         agent.metadata.insert(DAYBREAK_KEY.into(), json!(false));
         let state = daybreak_state(&agent);
+        assert!(state.eligible());
         assert!(!state.enabled());
         assert!(state.can_toggle());
     }
@@ -707,10 +718,13 @@ mod daybreak_tests {
         let mut agent = AgentSnapshot { model: Some("codex/model-a".into()), ..Default::default() };
         agent.metadata.insert(DAYBREAK_UNSUPPORTED_KEY.into(), json!(["MODEL-A"]));
         agent.metadata.insert(DAYBREAK_ELIGIBLE_KEY.into(), json!(true));
+        assert!(!daybreak_state(&agent).eligible());
         assert!(!daybreak_state(&agent).enabled());
         agent.model = Some("model-b".into());
+        assert!(daybreak_state(&agent).eligible());
         assert!(daybreak_state(&agent).enabled());
         agent.metadata.remove(DAYBREAK_ELIGIBLE_KEY);
+        assert!(!daybreak_state(&agent).eligible());
         assert!(!daybreak_state(&agent).can_toggle());
     }
 }
