@@ -149,6 +149,34 @@ pub(super) fn show_status_pills(
         }
     }
 
+    // Before the long pill of a command, so that a narrow column needs two rows and not three.
+    let changed = changed_lines(state);
+    if changed != (0, 0) && !in_overview {
+        let parts: Vec<_> = [('+', changed.0, p.diff_add_text), ('−', changed.1, p.diff_del_text)]
+            .into_iter()
+            .filter(|(_, count, _)| *count > 0)
+            .map(|(sign, count, color)| {
+                let text = format!("{sign}{}", format_compact_count(count));
+                ui.painter().layout_no_wrap(text, ui_font(Weight::Medium, 12.0), color)
+            })
+            .collect();
+        let gap = 6.0;
+        let width = parts.iter().map(|g| g.size().x + gap).sum::<f32>() - gap;
+        let (rect, resp, _) = pill_frame(ui, p, width, false);
+        let mut x = rect.left();
+        for galley in parts {
+            let at = Pos2::new(x, row_galley_top(ui.painter(), rect.center().y, &galley));
+            x += galley.size().x + gap;
+            ui.painter().galley(at, galley, p.foreground);
+        }
+        let name = "Changes in this workspace";
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        let keys = state.config.keybindings.display_for(ShortcutAction::ToggleExplorer);
+        if tooltip(resp, p, name, Some(&keys)).clicked() {
+            action = Some(PillAction::Changes);
+        }
+    }
+
     if let Some(fg_action) = show_foreground_wait_pill(ui, state, p, agent_id) {
         action = Some(fg_action);
     }
@@ -195,32 +223,6 @@ pub(super) fn show_status_pills(
         }
     }
 
-    let changed = changed_lines(state);
-    if changed != (0, 0) && !in_overview {
-        let parts: Vec<_> = [('+', changed.0, p.diff_add_text), ('−', changed.1, p.diff_del_text)]
-            .into_iter()
-            .filter(|(_, count, _)| *count > 0)
-            .map(|(sign, count, color)| {
-                let text = format!("{sign}{}", format_compact_count(count));
-                ui.painter().layout_no_wrap(text, ui_font(Weight::Medium, 12.0), color)
-            })
-            .collect();
-        let gap = 6.0;
-        let width = parts.iter().map(|g| g.size().x + gap).sum::<f32>() - gap;
-        let (rect, resp, _) = pill_frame(ui, p, width, false);
-        let mut x = rect.left();
-        for galley in parts {
-            let at = Pos2::new(x, row_galley_top(ui.painter(), rect.center().y, &galley));
-            x += galley.size().x + gap;
-            ui.painter().galley(at, galley, p.foreground);
-        }
-        let name = "Changes in this workspace";
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-        let keys = state.config.keybindings.display_for(ShortcutAction::ToggleExplorer);
-        if tooltip(resp, p, name, Some(&keys)).clicked() {
-            action = Some(PillAction::Changes);
-        }
-    }
     let budgets = state.config.budgets;
     if budgets.enabled()
         && let Some(label) = state.agents.get(agent_id)
