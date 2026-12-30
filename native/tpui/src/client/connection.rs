@@ -35,7 +35,7 @@ use crate::protocol::{
     build_schedule_resume, build_schedule_run_once, build_schedule_save, build_send_message,
     build_session_ping, build_set_agent_feature_for_provider, build_set_daemon_config,
     build_set_event_subscriptions_with_clipboard, build_set_mode_for_provider,
-    build_set_model_for_provider, build_set_thinking_for_provider,
+    build_set_model_for_provider, build_set_thinking_for_provider, hello_close_message,
 };
 use crate::turbopaseo::{TpC2sOp, TurbopaseoClientSession, agent_action, simple_req};
 use base64::Engine as _;
@@ -61,6 +61,14 @@ const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Wall-clock vs monotonic-clock divergence or tick pause threshold indicating system suspend.
 const SLEEP_WAKE_JUMP_MS: u64 = 4_000;
 const SLEEP_WAKE_TICK_GAP: Duration = Duration::from_secs(5);
+
+fn closed_reason(handshake_accepted: bool) -> &'static str {
+    if handshake_accepted {
+        "The daemon closed the connection"
+    } else {
+        "The daemon closed the connection during sign-in. Check the host's daemon logs and try again."
+    }
+}
 
 /// Detects a system sleep/wake transition from either wall-clock advance relative to monotonic
 /// time (Linux `CLOCK_MONOTONIC` pauses during suspend) or a large monotonic gap between 1s ticks.
@@ -216,7 +224,7 @@ pub(super) async fn run_client_loop(
                         &event_tx,
                         &egui_ctx,
                         DaemonEvent::Disconnected {
-                            reason: "Failed to send hello handshake".into(),
+                            reason: "The connection closed while sending the daemon handshake. Check that the host is online and retry.".into(),
                         },
                     );
                     tokio::time::sleep(backoff).await;
@@ -243,6 +251,7 @@ pub(super) async fn run_client_loop(
                 let mut cmd_burst: Vec<UiCommand> = Vec::with_capacity(16);
                 let mut pending_ops: Vec<TpC2sOp> = Vec::with_capacity(16);
                 let mut last_inbound_at = Instant::now();
+                let handshake_deadline = last_inbound_at + Duration::from_secs(12);
                 let mut last_tick_mono = Instant::now();
                 let mut last_tick_wall_ms = now_millis();
                 let mut wake_probe: Option<(Instant, Instant)> = None;
@@ -1310,10 +1319,11 @@ pub(super) async fn run_client_loop(
                                         requests.resume_seq,
                                         requests.cached_directory.clone(),
                                     );
-                                    let reason = frame
-                                        .map(|f| f.reason.to_string())
-                                        .filter(|s| !s.is_empty())
-                                        .unwrap_or_else(|| "Connection closed".into());
+                                    let reason = frame.as_ref()
+                                        .and_then(|f| hello_close_message(f.code.into(), &f.reason))
+                                        .or_else(|| crate::relay::close_reason(frame.as_ref()))
+                                        .unwrap_or_else(|| closed_reason(requests.handshake_accepted))
+                                        .to_owned();
                                     log::warn!(target: super::LOG_TARGET, "daemon ws closed: {reason}");
                                     disconnected_emitted = true;
                                     emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
@@ -1331,15 +1341,27 @@ pub(super) async fn run_client_loop(
                                     log::warn!(target: super::LOG_TARGET, "daemon ws stream ended");
                                     disconnected_emitted = true;
                                     emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected {
-                                        reason: "Daemon closed stream".into(),
+                                        reason: closed_reason(requests.handshake_accepted).into(),
                                     });
                                     break;
                                 }
+                            }
+                            if requests.handshake_failure.is_some() {
+                                break;
                             }
                         }
                         _ = latency_interval.tick() => {
                             let now_mono = Instant::now();
                             let now_wall = now_millis();
+                            if !requests.handshake_accepted {
+                                if now_mono >= handshake_deadline {
+                                    requests.handshake_failure = Some("The daemon did not finish signing in. Check that the host is online and that the app and daemon are up to date.".into());
+                                    break;
+                                }
+                                last_tick_mono = now_mono;
+                                last_tick_wall_ms = now_wall;
+                                continue;
+                            }
                             if detect_sleep_wake_jump(last_tick_mono, now_mono, last_tick_wall_ms, now_wall) {
                                 log::info!(target: super::LOG_TARGET, "detected system sleep/wake jump; probing daemon connection");
                                 wake_probe = Some((now_mono, now_mono + WAKE_PROBE_TIMEOUT));
@@ -1354,6 +1376,7 @@ pub(super) async fn run_client_loop(
                             ) {
                                 log::warn!(target: super::LOG_TARGET, "daemon connection stalled: {reason}");
                                 backoff = Duration::from_millis(250);
+                                disconnected_emitted = true;
                                 emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason: reason.into() });
                                 break;
                             }
@@ -1435,7 +1458,7 @@ pub(super) async fn run_client_loop(
                         &event_tx,
                         &egui_ctx,
                         DaemonEvent::Disconnected {
-                            reason: CONNECTION_DROPPED.into(),
+                            reason: requests.handshake_failure.take().unwrap_or_else(|| CONNECTION_DROPPED.into()),
                         },
                     );
                 }
@@ -1479,7 +1502,6 @@ pub(super) async fn run_client_loop(
                             | Ask::UndoArchive { .. }
                             | Ask::InspectArchive { .. }
                             | Ask::RemoveProject { .. }
-                            | Ask::RenameTerminal { .. }
                             | Ask::WithdrawQueued { .. }
                             | Ask::PromoteQueued { .. }
                             | Ask::StopBackgroundWork { .. }
@@ -1629,6 +1651,11 @@ pub(super) async fn run_client_loop(
                     if let Some(answer) = request.failed(CONNECTION_DROPPED) {
                         emit(&event_tx, &egui_ctx, answer);
                     }
+                }
+                for (_, (cwd, quick, installer)) in requests.terminal_create.drain() {
+                    emit(event_tx, &egui_ctx, DaemonEvent::TerminalCreated {
+                        cwd, quick, installer, result: Err(CONNECTION_DROPPED.into()),
+                    });
                 }
                 for _ in requests.lan_pairing_starts.drain() {
                     emit(

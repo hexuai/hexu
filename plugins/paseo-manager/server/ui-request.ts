@@ -37,7 +37,9 @@ export class UiRequests {
     if (live.length !== 1)
       return Promise.resolve({
         ok: false,
-        message: "Connect exactly one TPUI window with Manager reply support.",
+        message: domain === "microvm"
+          ? "MicroVM actions require one open TPUI window connected to the local daemon with Manager reply support."
+          : "Connect exactly one TPUI window with Manager reply support.",
       });
     if (this.pending.size >= 32)
       return Promise.resolve({ ok: false, message: "Too many pending TPUI requests." });
@@ -49,7 +51,7 @@ export class UiRequests {
           ok: false,
           message: "TPUI disconnected or timed out. Check state before retrying.",
         });
-      const timeoutMs = domain === "microvm" ? 180_000 : domain === "settings" ? 95_000 : 10_000;
+      const timeoutMs = domain === "microvm" ? 660_000 : domain === "settings" ? 95_000 : 10_000;
       const timer = setTimeout(failed, timeoutMs);
       const finish = (result: SurfaceResult) => {
         if (!this.pending.delete(id)) return;

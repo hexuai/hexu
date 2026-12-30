@@ -106,8 +106,17 @@ pub struct ServerFeatures {
     /// Daemon supports opt-in cross-host clipboard sync (`clipboard.sync.publish` / `clipboard.sync.update`).
     #[serde(default)]
     pub clipboard_sync: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_turbopaseo_version")]
     pub turbopaseo: u8,
+}
+
+fn read_turbopaseo_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    let version = Value::deserialize(deserializer)?;
+    Ok(version.as_u64().and_then(|v| u8::try_from(v).ok()).unwrap_or_default())
+}
+
+fn read_server_features<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ServerFeatures, D::Error> {
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
 }
 
 fn deserialize_present_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -363,7 +372,7 @@ pub struct ServerInfo {
     pub desktop_managed: bool,
     #[serde(default)]
     pub password_configured: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_server_features")]
     pub features: ServerFeatures,
     #[serde(default)]
     pub tp3_shm: Option<Tp3ShmHint>,
@@ -3142,6 +3151,48 @@ pub const BROWSER_AUTOMATION_COMMANDS: &[&str] = &[
 ];
 
 /// Outbound JSON message builders.
+const DAEMON_PASSWORD_REQUIRED: &str = "The daemon requires a password. Enter it in the connection settings.";
+const DAEMON_INCORRECT_PASSWORD: &str = "The daemon rejected the password. Check it in the connection settings.";
+const DAEMON_INCOMPATIBLE_PROTOCOL: &str = "The app and daemon could not agree on a connection protocol. Check for updates on both devices.";
+
+pub fn hello_rejection_message(reply: &Value) -> String {
+    let reason = reply["reason"].as_str().unwrap_or_default();
+    let detail = reply["message"].as_str().filter(|text| !text.trim().is_empty());
+    let password_accepted = reply["accepts"].as_array().is_some_and(|accepts| {
+        accepts.iter().any(|method| method == "password")
+    });
+    match reason {
+        "password_required" => DAEMON_PASSWORD_REQUIRED.into(),
+        "incorrect_password" => DAEMON_INCORRECT_PASSWORD.into(),
+        "incompatible_protocol" => DAEMON_INCOMPATIBLE_PROTOCOL.into(),
+        "auth_required" | "invalid_credential" => {
+            let detail = detail.unwrap_or("The daemon did not accept this device's credentials.");
+            let action = if password_accepted {
+                "Enter the daemon password or ask the host owner for a new pairing link."
+            } else {
+                "Ask the host owner to authorize this device or provide a new pairing link."
+            };
+            format!("{}. {action}", detail.trim_end_matches('.'))
+        }
+        "credential_revoked" | "account_revoked" => "The daemon revoked access. Ask the host owner to restore access.".into(),
+        "invalid_invite" | "invite_used" | "invite_expired" => "The daemon refused the invite. Ask the host owner for a new pairing link.".into(),
+        _ => detail.or_else(|| (!reason.is_empty()).then_some(reason))
+            .map_or_else(|| "The daemon refused the connection. Check the connection settings and the daemon logs.".into(),
+                |detail| format!("The daemon refused the connection: {detail}")),
+    }
+}
+
+pub fn hello_close_message(code: u16, reason: &str) -> Option<&'static str> {
+    Some(match (code, reason) {
+        (_, "Password required") => DAEMON_PASSWORD_REQUIRED,
+        (_, "Incorrect password") => DAEMON_INCORRECT_PASSWORD,
+        (4003, _) => DAEMON_INCOMPATIBLE_PROTOCOL,
+        (4002, _) => "The daemon rejected the connection handshake. Check that the address is a Paseo daemon and update both the app and daemon.",
+        (4001, _) => "The daemon timed out during sign-in. Check that the host is online and retry.",
+        _ => return None,
+    })
+}
+
 pub fn build_hello(
     client_id: &str,
     password: Option<&str>,
@@ -4938,6 +4989,34 @@ pub fn build_schedule_delete(request_id: &str, schedule_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_and_future_feature_advertisements_keep_server_info_readable() {
+        for features in [Value::Null, json!({}), json!({"turbopaseo": null}), json!({"turbopaseo": 256})] {
+            let received: ServerInfo = serde_json::from_value(json!({
+                "serverId": "remote", "features": features,
+            })).unwrap();
+            assert_eq!(received.server_id, "remote");
+            assert_eq!(received.features.turbopaseo, 0);
+        }
+        let current: ServerInfo = serde_json::from_value(json!({
+            "serverId": "remote", "features": {"turbopaseo": 3, "futureFeature": true},
+        })).unwrap();
+        assert_eq!(current.features.turbopaseo, 3);
+    }
+
+    #[test]
+    fn hello_rejections_explain_the_supported_sign_in_methods() {
+        let rejection = |methods| hello_rejection_message(&json!({
+            "reason": "auth_required", "accepts": methods,
+        }));
+        assert!(rejection(json!(["device_auth"])).contains("authorize this device"));
+        assert!(rejection(json!(["device_auth", "password"])).contains("Enter the daemon password"));
+        assert!(hello_rejection_message(&json!({
+            "reason": "future_reason", "message": "This device is blocked",
+        })).contains("This device is blocked"));
+        assert!(hello_close_message(4002, "Invalid hello").unwrap().contains("update both"));
+    }
 
     #[test]
     fn quota_stops_take_precedence_over_unread_and_clear_for_new_work() {

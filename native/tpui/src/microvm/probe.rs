@@ -32,6 +32,13 @@ pub struct Setup {
 }
 
 impl Setup {
+    pub(super) fn inventory_runtime(&self) -> Result<&Runtime, &'static str> {
+        if !self.runtime.as_ref().is_some_and(|rt| rt.smol.sessions) {
+            return Err("Machine inventory requires smolvm with JSON inventory support.");
+        }
+        Ok(self.runtime.as_ref().unwrap())
+    }
+
     pub(crate) fn runtime(&self) -> Result<&Runtime, &'static str> {
         for check in &self.checks {
             if matches!(check.status, Missing | Failed) {

@@ -676,6 +676,12 @@ impl AppState {
         value: &Value,
         themes: &[String],
     ) -> Result<(), &'static str> {
+        if matches!(key, "microvm.writable" | "microvm.offline") {
+            return Err("Use manager_microvm_action configure to change MicroVM workspace or network access.");
+        }
+        if key.starts_with("microvm.") && self.manager_microvm_busy() {
+            return Err("Another MicroVM request is in progress.");
+        }
         if key == "vibeMode" {
             if value.is_null() || value == false {
                 self.exit_vibe_mode(ctx);

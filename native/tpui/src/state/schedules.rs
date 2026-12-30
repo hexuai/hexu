@@ -1,5 +1,5 @@
 use super::{ActiveView, AppState, ConnectionState, OnAgents};
-use crate::client::{PluginNews, UiCommand};
+use crate::client::{NOT_CONNECTED, PluginNews, UiCommand};
 use crate::manager::PLUGIN;
 use crate::pane::Pane;
 use crate::protocol::{ScheduleRun, ScheduleSummary, ScheduleTarget};
@@ -177,38 +177,80 @@ impl AppState {
         self.schedules.loading = true;
         // Timestamp before request so failures aren't retried immediately.
         self.schedules.last_fetched = Some(Instant::now());
-        self.send_cmd(UiCommand::ListSchedules);
+        if !self.try_send_cmd(UiCommand::ListSchedules) {
+            self.schedules.loading = false;
+            self.schedules.error = Some(NOT_CONNECTED.into());
+        }
     }
 
     pub fn fetch_schedule_logs(&mut self, schedule_id: String) {
         let entry = self.schedules.logs.entry(schedule_id.clone()).or_default();
         entry.loading = true;
         entry.error = None;
-        self.send_cmd(UiCommand::FetchScheduleLogs { schedule_id });
+        if !self.try_send_cmd(UiCommand::FetchScheduleLogs { schedule_id: schedule_id.clone() }) {
+            let entry = self.schedules.logs.entry(schedule_id).or_default();
+            entry.loading = false;
+            entry.error = Some(NOT_CONNECTED.into());
+        }
+    }
+
+    pub(crate) fn save_schedule(&mut self, fields: Value) {
+        if self.schedules.saving_seq.is_some() {
+            return;
+        }
+        let Some(draft) = &mut self.schedules.editor else { return };
+        self.schedules.next_save_seq = self.schedules.next_save_seq.wrapping_add(1).max(1);
+        draft.save_seq = self.schedules.next_save_seq;
+        self.schedules.saving_seq = Some(draft.save_seq);
+        draft.saving = true;
+        draft.error = None;
+        if !self.try_send_cmd(UiCommand::SaveSchedule(fields)) {
+            self.schedule_save_failed(NOT_CONNECTED.into());
+        }
+    }
+
+    pub(super) fn schedule_save_failed(&mut self, reason: String) {
+        let saving = self.schedules.saving_seq.take();
+        if let Some(editor) = &mut self.schedules.editor
+            && Some(editor.save_seq) == saving
+        {
+            editor.saving = false;
+            editor.error = Some(reason.clone());
+        }
+        self.changes.pane(Pane::Composer);
+        self.show_toast(Toast::failed("Schedule not saved").detail(reason));
+    }
+
+    fn request_schedule_action(&mut self, schedule_id: String, command: UiCommand) {
+        if !self.schedules.pending_actions.insert(schedule_id.clone()) {
+            return;
+        }
+        self.changes.pane(Pane::Composer);
+        if !self.try_send_cmd(command) {
+            self.schedule_action_failed(&schedule_id, NOT_CONNECTED.into());
+        }
+    }
+
+    pub(super) fn schedule_action_failed(&mut self, schedule_id: &str, reason: String) {
+        self.schedules.pending_actions.remove(schedule_id);
+        self.changes.pane(Pane::Composer);
+        self.show_toast(Toast::failed("Schedule not changed").detail(reason));
     }
 
     pub fn pause_schedule(&mut self, schedule_id: String) {
-        self.schedules.pending_actions.insert(schedule_id.clone());
-        self.changes.pane(crate::pane::Pane::Composer);
-        self.send_cmd(UiCommand::PauseSchedule { schedule_id });
+        self.request_schedule_action(schedule_id.clone(), UiCommand::PauseSchedule { schedule_id });
     }
 
     pub fn resume_schedule(&mut self, schedule_id: String) {
-        self.schedules.pending_actions.insert(schedule_id.clone());
-        self.changes.pane(crate::pane::Pane::Composer);
-        self.send_cmd(UiCommand::ResumeSchedule { schedule_id });
+        self.request_schedule_action(schedule_id.clone(), UiCommand::ResumeSchedule { schedule_id });
     }
 
     pub fn run_schedule_once(&mut self, schedule_id: String) {
-        self.schedules.pending_actions.insert(schedule_id.clone());
-        self.changes.pane(crate::pane::Pane::Composer);
-        self.send_cmd(UiCommand::RunScheduleOnce { schedule_id });
+        self.request_schedule_action(schedule_id.clone(), UiCommand::RunScheduleOnce { schedule_id });
     }
 
     pub fn delete_schedule(&mut self, schedule_id: String) {
-        self.schedules.pending_actions.insert(schedule_id.clone());
-        self.changes.pane(crate::pane::Pane::Composer);
-        self.send_cmd(UiCommand::DeleteSchedule { schedule_id });
+        self.request_schedule_action(schedule_id.clone(), UiCommand::DeleteSchedule { schedule_id });
     }
 
     fn has_runnable_heartbeat(&self, agent_id: &str) -> bool {

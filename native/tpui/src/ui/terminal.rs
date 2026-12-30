@@ -1,7 +1,7 @@
 use super::workspace_tab::{Action, Rail, Tab};
 use crate::toast::Toast;
 use crate::{
-    ask::Ask,
+    ask::RenameTarget,
     icons::Icon,
     protocol::TerminalInfo,
     state::{ActiveView, AppState},
@@ -2643,7 +2643,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             let name = terminal.map(|terminal| short_title(full_title(terminal)).to_owned());
             state.ask_to_close_terminal(id, name.unwrap_or_default(), ui.ctx());
         }
-        Some((terminal_id, Action::Rename(title))) => state.ask(Ask::RenameTerminal { terminal_id, title }),
+        Some((terminal_id, Action::Rename(title))) => state.rename(RenameTarget::Terminal(terminal_id), title),
         Some((id, Action::Select)) => {
             if state.is_split_visible()
                 && let Some(pane_id) = state

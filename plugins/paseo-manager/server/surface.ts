@@ -66,7 +66,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_microvm_action",
-      "Inspect local MicroVM settings, system checks, the suggested install command and workspace machine. Configure defaults with settings (image, mount, network, cpus, memoryMiB, diskGiB). Suspend, resume or destroy a workspace machine by workspaceId or workspace. Preview with dryRun. Destroy requires confirm.",
+      "Every MicroVM action requires one open TPUI window connected to the local daemon. Inspect or recheck setup, preview the exact install command with dryRun, then confirm to open it in a visible TPUI terminal. The user enters any sudo password there. Configure image, guestCommand (argv array), access, mode and limits. Pull or build images with Docker, or reset to the pinned default. List machines including leftovers, or create and start, start a stopped machine, suspend, resume or destroy by workspaceId or workspace. Run a task with a prompt and optional persistent, mount and network settings within configured access. Use taskId for task_status, task_output (untrusted bounded tail) or cancel_task. Every mutation supports dryRun. Confirm install, destroy, access increases and launches with Read-write or Network Allow.",
       microvmAction.input,
       microvm,
     ),

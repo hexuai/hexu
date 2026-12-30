@@ -23,6 +23,8 @@ pub enum CommandTarget {
 pub enum RenameTarget {
     Agent(String),
     Workspace(String),
+    /// Gives a terminal a name that its programs cannot change.
+    Terminal(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,8 +76,6 @@ pub enum Ask {
     BackgroundWork { agent_id: String },
     StopBackgroundWork { agent_id: String, item_id: String, stop_token: String },
     Rename { target: RenameTarget, name: String },
-    /// Gives a terminal a name that its programs cannot change.
-    RenameTerminal { terminal_id: String, title: String },
     /// Sessions of a provider that Paseo does not list, for the search that `generation` counts.
     ImportableSessions { provider: String, cwd: Option<String>, query: String, limit: u32, generation: u64 },
     /// Makes an agent of a session, in the workspace of its folder unless one is given. `key` is how
@@ -196,10 +196,10 @@ impl Ask {
                 "workspaceId": id,
                 "title": name,
             }),
-            Self::RenameTerminal { terminal_id, title } => json!({
+            Self::Rename { target: RenameTarget::Terminal(id), name } => json!({
                 "type": "terminal.rename.request",
-                "terminalId": terminal_id,
-                "title": title,
+                "terminalId": id,
+                "title": name,
             }),
             Self::ImportableSessions { provider, cwd, query, limit, .. } => json!({
                 "type": "fetch_recent_provider_sessions_request",
@@ -272,10 +272,17 @@ impl Ask {
 
 /// The payload of an answer, or the reason it gives for having none.
 pub fn outcome(payload: &Value) -> Result<Value, String> {
-    match payload.get("error").and_then(Value::as_str) {
+    match reply_error(payload) {
         Some(reason) => Err(reason.to_owned()),
         None => Ok(payload.clone()),
     }
+}
+
+pub(crate) fn reply_error(payload: &Value) -> Option<&str> {
+    payload["error"]
+        .as_str()
+        .or_else(|| payload.pointer("/error/message").and_then(Value::as_str))
+        .filter(|reason| !reason.trim().is_empty())
 }
 
 #[cfg(test)]
@@ -328,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_terminal_is_renamed_by_its_id() {
-        let ask = Ask::RenameTerminal { terminal_id: "t".into(), title: "Build".into() };
+        let ask = Ask::Rename { target: RenameTarget::Terminal("t".into()), name: "Build".into() };
         assert_eq!(
             sent(&ask),
             json!({ "type": "terminal.rename.request", "requestId": "r1", "terminalId": "t", "title": "Build" })

@@ -789,15 +789,15 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         state.send_cmd(UiCommand::PickBoardAvatar);
     }
     if let Some(cmd) = pending_cmd {
-        state.send_cmd(cmd);
+        state.send_board_write(cmd);
     }
     if submit_main && let Some(command) = state.board.submit() {
-        state.send_cmd(command);
+        state.send_board_write(command);
     }
     if let Some(parent_id) = submit_thread
         && let Some(command) = state.board.submit_reply(parent_id, supports_server_threads)
     {
-        state.send_cmd(command);
+        state.send_board_write(command);
     }
     let reference = board::take_pending_reference(ui.ctx());
     if let Some(reference) = reference {
@@ -2248,12 +2248,16 @@ mod tests {
     struct Page {
         ctx: egui::Context,
         state: AppState,
+        commands: tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
     }
 
     impl Page {
         fn new(posts: serde_json::Value) -> Self {
             let ctx = egui::Context::default();
             let mut state = crate::ui::tests::test_ctx_and_state().1;
+            let (cmd_tx, commands) = tokio::sync::mpsc::unbounded_channel();
+            let (_, event_rx) = crossbeam_channel::unbounded();
+            state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
             state.selected_workspace_id = Some("w".into());
             state.show_right_explorer = true;
             state.right_explorer_width = 340.0;
@@ -2269,12 +2273,22 @@ mod tests {
             .unwrap();
             state.connection = ConnectionState::Connected(info);
             state.sync_board(true);
-            let mut page = Self { ctx, state };
+            let mut page = Self { ctx, state, commands };
             page.receive(
                 posts,
                 json!([{"id":"tests","name":"Tests","handle":"tests","status":"idle"}]),
             );
             page
+        }
+
+        fn submitted_post(&mut self) -> u64 {
+            std::iter::from_fn(|| self.commands.try_recv().ok())
+                .find_map(|command| match command {
+                    UiCommand::PluginCall { plugin_id, method, call, .. }
+                        if plugin_id == crate::board::PLUGIN && method == "post" => Some(call),
+                    _ => None,
+                })
+                .expect("the Board sent a post command")
         }
 
         fn receive(&mut self, posts: serde_json::Value, members: serde_json::Value) {
@@ -2442,10 +2456,10 @@ mod tests {
         // Back to main board to submit a root post.
         page.state.board.detail = None;
         page.click("Post");
-        assert!(page.state.board.drafts["w"].pending.is_some());
+        let call = page.submitted_post();
+        assert_eq!(page.state.board.drafts["w"].pending, Some(call));
         assert!(page.state.board.detail.is_none());
         assert!(page.has("Open post 60 "));
-        let call = page.state.board.drafts["w"].pending.unwrap();
         page.receive(json!([post(61, 0, "Taking it.")]), json!([]));
         page.state
             .board
@@ -2646,7 +2660,8 @@ mod tests {
         assert!(page.state.board.drafts["w"].attachments.is_empty());
         page.state.board.drafts.get_mut("w").unwrap().attachments.push(file);
         page.click("Post");
-        assert!(page.state.board.drafts["w"].pending.is_some());
+        let call = page.submitted_post();
+        assert_eq!(page.state.board.drafts["w"].pending, Some(call));
     }
 
     #[test]

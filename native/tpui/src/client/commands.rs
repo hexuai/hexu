@@ -479,12 +479,12 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         | UiCommand::ResumeSchedule { schedule_id }
         | UiCommand::RunScheduleOnce { schedule_id }
         | UiCommand::DeleteSchedule { schedule_id } => {
-            return ScheduleRequest::Action(schedule_id).failed(NOT_CONNECTED);
+            return ScheduleRequest::Action(schedule_id).failed(reason);
         }
         UiCommand::FetchScheduleLogs { schedule_id } => {
-            return ScheduleRequest::Logs(schedule_id).failed(NOT_CONNECTED);
+            return ScheduleRequest::Logs(schedule_id).failed(reason);
         }
-        UiCommand::SaveSchedule(_) => return ScheduleRequest::Save.failed(NOT_CONNECTED),
+        UiCommand::SaveSchedule(_) => return ScheduleRequest::Save.failed(reason),
         UiCommand::CreateTerminal { cwd, quick, install, .. } => {
             DaemonEvent::TerminalCreated { cwd, quick, installer: install.map(|run| run.token), result: Err(error()) }
         }

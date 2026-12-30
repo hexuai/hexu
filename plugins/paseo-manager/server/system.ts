@@ -15,29 +15,47 @@ export async function microvm(
   const parsed = microvmAction.input.safeParse(input);
   if (!parsed.success)
     return { ok: false, message: "Invalid MicroVM request.", data: { issues: parsed.error.issues } };
-  const { action, settings, confirm, dryRun } = parsed.data;
-  if (action === "configure") {
-    if (!settings || !Object.keys(settings).length)
-      return { ok: false, message: "Supply settings to change." };
-    if (input.workspace || input.workspaceId)
-      return { ok: false, message: "MicroVM defaults apply to the whole window." };
-    return preview({ dryRun }, false, "change MicroVM defaults") ??
-      bridge.request("microvm", { action, settings });
-  }
-  if (settings) return { ok: false, message: "Only configure accepts settings." };
+  const { action, workspace: query, workspaceId, ...fields } = parsed.data;
+  const { settings, taskId, prompt, persistent, mount, network, confirm, dryRun } = fields;
+  if (action === "configure" ? !settings || !Object.keys(settings).length : settings !== undefined)
+    return { ok: false, message: "Supply settings only with configure." };
+  const taskLookup = ["task_status", "task_output", "cancel_task"].includes(action);
+  if (taskLookup !== (taskId !== undefined))
+    return { ok: false, message: "Supply taskId with task_status, task_output or cancel_task." };
+  const run = action === "run_task";
+  if ((run && prompt === undefined) || (!run && [prompt, persistent, mount, network].some((v) => v !== undefined)))
+    return { ok: false, message: "Use prompt, persistent, mount and network only with run_task. A prompt is required." };
+  const needsWorkspace = ["create", "start", "suspend", "resume", "destroy", "run_task"].includes(action);
+  if (!needsWorkspace && action !== "inspect" && (query !== undefined || workspaceId !== undefined))
+    return { ok: false, message: "This MicroVM action does not take a workspace." };
+  const guarded = action === "install" || action === "destroy"
+    || run && (mount === "read-write" || network === "allow")
+    || action === "configure" && (settings?.mount === "read-write" || settings?.network === "allow");
+  if (!dryRun && guarded && !confirm)
+    return { ok: false, requiresConfirmation: true, message: "Requires confirm: true. Use dryRun: true to preview." };
   let workspace: Awaited<ReturnType<typeof workspaceTarget>>;
   try {
-    workspace = await workspaceTarget(paseo, parsed.data);
+    workspace = await workspaceTarget(paseo, { workspace: query, workspaceId });
   } catch (error) {
     return { ok: false, message: String(error) };
   }
-  if (action === "inspect") {
-    const check = preview({ dryRun }, false, "inspect smolvm in " + (workspace?.id ?? "the selected workspace"));
-    return check ?? bridge.request("microvm", { action, workspaceId: workspace?.id, confirm });
+  if (needsWorkspace && !workspace) return { ok: false, message: "Specify workspaceId or workspace." };
+  const payload: Record<string, unknown> = { action };
+  if (workspace) payload.workspaceId = workspace.id;
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined) payload[key] = value;
   }
-  if (!workspace) return { ok: false, message: "Specify workspaceId or workspace." };
-  const guard = preview({ confirm, dryRun }, action === "destroy", action + " smolvm in " + workspace.id);
-  return guard ?? bridge.request("microvm", { action, workspaceId: workspace.id, confirm });
+  const result = await bridge.request("microvm", payload);
+  if (result.ok && dryRun && result.dryRun !== true)
+    return { ok: false, message: "Update TPUI for MicroVM previews." };
+  if (result.ok && !dryRun && action === "task_output") {
+    const output = result.data?.output;
+    if (result.data?.untrusted !== true || typeof output !== "string"
+        || new TextEncoder().encode(output).length > 8192 || /[\x00-\x09\x0b-\x1f\x7f-\x9f]/u.test(output)) {
+      return { ok: false, message: "TPUI did not return a bounded, untrusted MicroVM output tail." };
+    }
+  }
+  return result;
 }
 
 export async function system(

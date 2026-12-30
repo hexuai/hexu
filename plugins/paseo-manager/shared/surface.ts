@@ -129,9 +129,21 @@ export const microvmAction = defineRpc({
   name: "manager.microvm.action",
   input: z.strictObject({
     ...scope,
-    action: z.enum(["inspect", "configure", "suspend", "resume", "destroy"]),
+    action: z.enum([
+      "inspect", "install", "recheck", "configure", "image_pull", "image_build", "image_reset",
+      "list", "create", "start", "suspend", "resume", "destroy",
+      "run_task", "task_status", "task_output", "cancel_task",
+    ]),
+    taskId: z.uuid().optional(),
+    prompt: z.string().min(1).refine((text) => new TextEncoder().encode(text).length <= 16000
+      && !text.startsWith("-") && !text.includes("\0") && text.trim().length > 0).optional(),
+    persistent: z.boolean().optional(),
+    network: z.enum(["allow", "offline"]).optional(),
+    mount: z.enum(["read-only", "read-write"]).optional(),
     settings: z.strictObject({
       enabled: z.boolean().optional(),
+      guestCommand: z.array(z.string().refine((arg) => !arg.includes("\0")
+        && new TextEncoder().encode(arg).length <= 1024)).min(1).max(32).optional(),
       persistent: z.boolean().optional(),
       image: z.string().min(1).max(1024).regex(/^(?!-)[^\s\x00-\x1f\x7f]+$/).optional(),
       network: z.enum(["allow", "offline"]).optional(),

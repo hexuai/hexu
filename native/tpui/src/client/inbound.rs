@@ -1,8 +1,7 @@
 use super::DaemonEvent;
-use super::events::emit;
 use super::requests::Requests;
 use super::session::handle_inbound_session_value;
-use crate::protocol::{build_browser_automation_response, build_hello_proof};
+use crate::protocol::{build_browser_automation_response, build_hello_proof, hello_rejection_message};
 use crossbeam_channel::Sender;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -35,19 +34,20 @@ pub(super) fn handle_inbound_value(
 ) -> Option<Vec<String>> {
     let top_type = val.get("type")?.as_str()?;
 
+    if requests.handshake_failure.is_some() {
+        return None;
+    }
     if top_type == "hello.challenge" {
-        let nonce = val.get("nonce").and_then(Value::as_str)?;
-        let daemon_pub = val.get("daemonPublicKeyB64").and_then(Value::as_str)?;
+        let (Some(nonce), Some(daemon_pub)) = (val["nonce"].as_str(), val["daemonPublicKeyB64"].as_str()) else {
+            requests.handshake_failure = Some("The daemon sent an incomplete sign-in challenge. Check for updates on the host and retry.".into());
+            return None;
+        };
         let server_id = val.get("serverId").and_then(Value::as_str).unwrap_or("");
         if let Some(expected_pub) = requests.pinned_daemon_public_key_b64.as_deref()
             && expected_pub != daemon_pub
         {
-            emit(
-                tx,
-                ctx,
-                DaemonEvent::Disconnected {
-                    reason: "Daemon public key in challenge did not match pinned key".into(),
-                },
+            requests.handshake_failure = Some(
+                "The daemon key differs from the pairing link. Verify the host and get a fresh pairing link.".into(),
             );
             return None;
         }
@@ -57,13 +57,7 @@ pub(super) fn handle_inbound_value(
     }
 
     if top_type == "hello.rejected" {
-        let msg = val
-            .get("message")
-            .and_then(Value::as_str)
-            .or_else(|| val.get("reason").and_then(Value::as_str))
-            .unwrap_or("Handshake rejected")
-            .to_owned();
-        emit(tx, ctx, DaemonEvent::Disconnected { reason: msg });
+        requests.handshake_failure = Some(hello_rejection_message(val));
         return None;
     }
 

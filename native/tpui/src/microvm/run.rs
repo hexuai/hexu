@@ -95,27 +95,29 @@ pub(super) async fn output_status(
     Ok((status, if out.is_empty() { err } else { out }))
 }
 
-fn arguments(json: &str) -> Result<Vec<String>, String> {
+pub(crate) fn guest_command(json: &str) -> Result<Vec<String>, &'static str> {
     let args = serde_json::from_str::<Vec<String>>(json).map_err(|_| "Expected a JSON array of strings.")?;
     if args.iter().any(|arg| arg.contains('\0')) {
-        return Err("Arguments cannot contain NUL.".into());
+        return Err("Arguments cannot contain NUL.");
+    }
+    if args.first().is_none_or(|a| a.is_empty() || a.starts_with('-') || a.contains('=')) {
+        return Err("Specify a guest executable and non-interactive arguments.");
     }
     Ok(args)
 }
 
-pub(super) fn harness(settings: &Settings, prompt: String) -> Result<Vec<String>, String> {
-    let mut argv = arguments(&settings.harness)?;
-    if argv
-        .first()
-        .is_none_or(|a| a.is_empty() || a.starts_with('-') || a.contains('='))
-    {
-        return Err("Specify a guest executable and non-interactive arguments.".into());
-    }
-    if prompt.trim().is_empty() || prompt.contains('\0') || prompt.starts_with('-') {
-        return Err("Enter a prompt that does not start with a dash or contain NUL.".into());
-    }
+pub(super) fn harness(settings: &Settings, prompt: String) -> Result<Vec<String>, &'static str> {
+    let mut argv = guest_command(&settings.harness)?;
+    validate_prompt(&prompt)?;
     argv.push(prompt);
     Ok(argv)
+}
+
+pub(crate) fn validate_prompt(prompt: &str) -> Result<(), &'static str> {
+    if prompt.trim().is_empty() || prompt.contains('\0') || prompt.starts_with('-') {
+        return Err("Enter a prompt that does not start with a dash or contain NUL.");
+    }
+    Ok(())
 }
 
 fn validate_mount(path: &str) -> Result<(), String> {
@@ -127,7 +129,8 @@ fn validate_mount(path: &str) -> Result<(), String> {
 }
 
 pub(super) fn volume(cfg: &Settings, path: &str) -> Result<String, String> {
-    if cfg.image.is_empty() || cfg.image.starts_with('-') || cfg.image.chars().any(char::is_whitespace) {
+    if cfg.image.is_empty() || cfg.image.starts_with('-') || cfg.image.chars().any(char::is_control)
+        || (cfg.image.chars().any(char::is_whitespace) && !Path::new(&cfg.image).is_absolute()) {
         return Err("Choose a trusted OCI image.".into());
     }
     validate_mount(path)?;

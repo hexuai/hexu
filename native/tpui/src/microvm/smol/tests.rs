@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")"
 test "$1" = machine
 echo "$2" >> calls
-if test "$2" = create; then cp -p store/*/machine.json intent-at-create; fi
+if test "$2" = create; then find store -name machine.json -exec cp -p {} intent-at-create \;; fi
 if test -f fail && test "$(cat fail)" = "$2"; then echo failed >&2; exit 1; fi
 if test "$2" = ls; then
     test "$3" = --json
@@ -38,7 +38,7 @@ if test "$2" = create; then
     printf '"cpus":%s,"memory_mib":%s,"storage_gb":%s' "$2" "$4" "$6" > limits
     shift 6
     case "$*" in
-        "") echo false > network ;;
+        ""|"-- /bin/sleep infinity") echo false > network ;;
         "--net --block-private") echo 'true,"block_private":[]' > network ;;
         *) exit 3 ;;
     esac
@@ -55,13 +55,18 @@ case "$2" in
     exec)
         test "$(cat state)" = running
         shift 4
+        if test "$1" = --stream; then
+            test "$2 $3" = "--timeout 30m"; shift 3;
+            if test -f wait-task; then printf "running\n"; exec sleep 90; fi
+        fi
         test "$#" = 7
         test "$1 $2 $3 $4 $5 $6" = "--workdir /workspace -- opencode run --"
         printf '%s' "$7" ;;
     pause) test "$(cat branchable)" = true; echo paused > state ;;
     resume) test "$(cat state)" = paused; echo running > state ;;
     stop) test "$(cat state)" = running; echo stopped > state ;;
-    rm) test "$5" = --force; test "$(cat state)" != running; rm state ;;
+    rm) test "$5" = --force; rm state ;;
+    data-dir) printf "%s\n" "$PWD/disk" ;;
     *) exit 4 ;;
 esac
 "#;
@@ -402,7 +407,9 @@ async fn manager_uses_the_panels_machine_and_never_launches_a_prompt() {
     let call = |action| manager_session(&root, &f.rt, &f.cfg, folder.to_str().unwrap(), action);
     assert!(call(Action::Refresh).await.unwrap().is_null());
     assert!(call(Action::Resume).await.is_err());
-    let name = f.create().await;
+    let name = call(Action::Create).await.unwrap()["name"].as_str().unwrap().to_owned();
+    fs::write(f.root.join("state"), "stopped").unwrap();
+    assert_eq!(call(Action::Start).await.unwrap()["status"], "running");
     let summary = call(Action::Refresh).await.unwrap();
     assert_eq!(summary["name"], name);
     assert_eq!(summary["limits"]["memoryMiB"], 2048);
@@ -413,5 +420,102 @@ async fn manager_uses_the_panels_machine_and_never_launches_a_prompt() {
     assert_eq!(call(Action::Suspend).await.unwrap()["status"], "suspended");
     assert_eq!(call(Action::Resume).await.unwrap()["status"], "running");
     assert!(call(Action::Destroy).await.unwrap().is_null());
-    assert_eq!(f.calls(), ["create", "start", "pause", "resume", "stop", "rm"]);
+    assert_eq!(f.calls(), ["create", "start", "start", "pause", "resume", "stop", "rm"]);
+}
+
+#[tokio::test]
+async fn manager_inventory_lists_managed_and_leftover_machines_with_disk_use() {
+    use serde_json::json;
+    let f = Fixture::new();
+    let name = f.create().await;
+    let root = f.root.join("store");
+    let folder = f.root.join("my repo").to_string_lossy().into_owned();
+    let mut entries: Vec<Value> = serde_json::from_str(&listing(&f.rt).await.unwrap()).unwrap();
+    let mut leftover = entries[0].clone();
+    leftover["name"] = json!("tp-leftover");
+    leftover["state"] = json!("stopped");
+    leftover["shared_folders"][0]["host"] = json!("/gone");
+    entries.push(leftover);
+    entries.push(json!({"name":"outside","state":"running","image":"docker.io/library/alpine"}));
+
+    let machines = management::inventory(&root, &[("ws".into(), folder.clone())], &entries, None);
+    let owned = machines.iter().find(|m| m["name"] == name).unwrap();
+    assert_eq!(owned["managed"], true);
+    assert_eq!(owned["orphaned"], false);
+    assert_eq!(owned["workspaceId"], "ws");
+    assert_eq!(owned["workspace"], folder);
+    assert_eq!(owned["image"], "guest");
+    assert_eq!(owned["limits"]["diskGiB"], 10);
+    let leftover = machines.iter().find(|m| m["name"] == "tp-leftover").unwrap();
+    assert_eq!(leftover["orphaned"], true);
+    assert_eq!(leftover["status"], "stopped");
+    assert_eq!(leftover["workspace"], "/gone");
+    assert!(leftover["workspaceId"].is_null());
+    assert_eq!(machines.len(), 3);
+    assert_eq!(management::disk_use(&f.rt, &name).await, Some(0));
+    fs::create_dir(f.root.join("disk")).unwrap();
+    fs::write(f.root.join("disk/storage.raw"), [1; 8192]).unwrap();
+    use std::os::unix::fs::MetadataExt as _;
+    let bytes = fs::metadata(f.root.join("disk/storage.raw")).unwrap().blocks() * 512;
+    assert_eq!(management::disk_use(&f.rt, &name).await, Some(bytes));
+}
+
+#[tokio::test]
+async fn manager_tasks_stream_cancel_and_remove_only_disposable_machines() {
+    use crate::microvm::task::Tasks;
+    let f = Fixture::new();
+    let name = f.create().await;
+    let mut tasks = Tasks::default();
+    let start = |tasks: &mut Tasks, id: &str, persistent: bool, prompt: &str, writable: bool| {
+        let rt = f.rt.clone();
+        let cfg = Settings { persistent, writable, ..f.cfg.clone() };
+        let root = f.root.join("store");
+        let folder = f.root.join("my repo").to_string_lossy().into_owned();
+        let argv = run::harness(&cfg, prompt.into()).unwrap();
+        let key = id.to_owned();
+        tasks.spawn(egui::Context::default(), id.into(), "ws".into(), persistent, move |executor, reporter, cancel| {
+            executor.block_on(manager_task(&root, &rt, &cfg, &folder, &key, &argv, reporter, cancel))
+        }).unwrap();
+    };
+    start(&mut tasks, "running", true, "hello", false);
+    assert_eq!(wait_task(&tasks, "running", "succeeded").await["exitCode"], 0);
+    let tail = tasks.query("running", true, false, false).unwrap();
+    assert_eq!(tail["untrusted"], true);
+    assert_eq!(tail["output"], "hello");
+    start(&mut tasks, "higher", true, "bad policy", true);
+    assert!(wait_task(&tasks, "higher", "failed").await["error"].as_str().unwrap().contains("policy"));
+    assert_eq!(f.calls(), ["create", "start", "exec"]);
+
+    fs::write(f.root.join("wait-task"), "").unwrap();
+    start(&mut tasks, "cancelled", true, "cancel me", false);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while tasks.query("cancelled", true, false, false).unwrap()["output"] != "running\n" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(tasks.query("cancelled", false, true, true).unwrap()["status"], "running");
+    assert_eq!(tasks.query("cancelled", false, true, false).unwrap()["status"], "cancelling");
+    wait_task(&tasks, "cancelled", "cancelled").await;
+    assert_eq!(fs::read_to_string(f.root.join("state")).unwrap().trim(), "running");
+    fs::remove_file(f.root.join("wait-task")).unwrap();
+    f.call(Some(&name), Action::Destroy).await.unwrap();
+
+    start(&mut tasks, "once", false, "one shot", false);
+    wait_task(&tasks, "once", "succeeded").await;
+    assert_eq!(tasks.query("once", true, false, false).unwrap()["output"], "one shot");
+    assert!(!f.root.join("state").exists());
+    assert!(!f.root.join("store/tasks/once").exists());
+}
+
+async fn wait_task(tasks: &crate::microvm::task::Tasks, id: &str, wanted: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let status = tasks.query(id, false, false, false).unwrap();
+            if status["status"] == wanted {
+                return status;
+            }
+            assert!(!matches!(status["status"].as_str(), Some("succeeded" | "cancelled" | "failed")), "{status}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap()
 }

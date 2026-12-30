@@ -217,6 +217,12 @@ fn named(rt: &Runtime, action: &str, name: &str) -> Command {
     cmd
 }
 
+async fn listing(rt: &Runtime) -> Result<String, String> {
+    let mut cmd = run::command(&rt.program);
+    cmd.args(["machine", "ls", "--json"]);
+    run::output_limit(cmd, Duration::from_secs(10), 8 * 1024 * 1024).await
+}
+
 fn owned_entry(record: &Record, listing: &str) -> Result<Option<Value>, String> {
     let entries: Vec<Value> = serde_json::from_str(listing).map_err(|_| "Invalid smolvm machine list.")?;
     let mut found = None;
@@ -286,6 +292,17 @@ struct Store<'a> {
 }
 
 impl Store<'_> {
+    fn lock(&self, root: &Path, workspace: &Path) -> Result<std::fs::File, String> {
+        if root.starts_with(workspace) {
+            return Err("The workspace cannot contain TPUI machine records.".into());
+        }
+        let lock = lock_private(&self.dir, "session.lock").map_err(|e| e.to_string())?;
+        if self.dir.canonicalize().map_err(|e| e.to_string())?.starts_with(workspace) {
+            return Err("The workspace cannot contain TPUI machine records.".into());
+        }
+        Ok(lock)
+    }
+
     fn save(&self, record: &Record) -> Result<(), String> {
         let bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
         write_private(&self.dir, "machine.json", &bytes).map_err(|e| e.to_string())
@@ -296,13 +313,10 @@ impl Store<'_> {
     }
 
     async fn entry(&self, record: &Record) -> Result<Option<Value>, String> {
-        let mut cmd = run::command(&self.rt.program);
-        cmd.args(["machine", "ls", "--json"]);
-        let listing = run::output_limit(cmd, Duration::from_secs(10), 8 * 1024 * 1024).await?;
-        owned_entry(record, &listing)
+        owned_entry(record, &listing(self.rt).await?)
     }
 
-    async fn load(&self) -> Result<Option<Machine>, String> {
+    fn read_record(&self) -> Result<Option<Record>, String> {
         let file = self.dir.join("machine.json");
         let data = match std::fs::read(&file) {
             Ok(bytes) => bytes,
@@ -318,6 +332,11 @@ impl Store<'_> {
         if !supported || record.folder != self.folder || !record.name.starts_with("tp-") {
             return Err("Unsupported or mismatched smolvm record.".into());
         }
+        Ok(Some(record))
+    }
+
+    async fn load(&self) -> Result<Option<Machine>, String> {
+        let Some(record) = self.read_record()? else { return Ok(None) };
         let Some(entry) = self.entry(&record).await? else {
             self.clear()?;
             return Ok(None);
@@ -342,7 +361,7 @@ impl Store<'_> {
         self.clear()
     }
 
-    async fn create(&self, cfg: &Settings, _lock: &std::fs::File) -> Result<Machine, String> {
+    async fn create(&self, cfg: &Settings, _lock: &std::fs::File, disposable: bool) -> Result<Machine, String> {
         let volume = run::volume(cfg, self.folder)?;
         let record = Record {
             version: 2,
@@ -358,7 +377,7 @@ impl Store<'_> {
         let mut cmd = named(self.rt, "create", &record.name);
         cmd.args(["--label", &format!("tpui={}", record.owner)]);
         configure(&mut cmd, cfg, &volume);
-        cmd.args(persistent_workload(cfg));
+        cmd.args(if disposable { &["--", "/bin/sleep", "infinity"] } else { persistent_workload(cfg) });
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd as _;
@@ -419,7 +438,7 @@ async fn operate(
     expected: Option<&str>,
     action: Action,
 ) -> Result<Session, String> {
-    if !cfg.enabled && !matches!(action, Action::Refresh) {
+    if !cfg.enabled && !matches!(action, Action::Refresh | Action::Destroy) {
         return Err("VM sessions are disabled.".into());
     }
     if !rt.smol.sessions {
@@ -430,23 +449,8 @@ async fn operate(
     }
     let (canonical, key) = workspace_key(folder)?;
     let folder = run::workspace_path(&canonical)?;
-    let store = Store {
-        rt,
-        dir: root.join(key),
-        folder,
-    };
-    if root.starts_with(folder) {
-        return Err("The workspace cannot contain TPUI machine records.".into());
-    }
-    let _lock = lock_private(&store.dir, "session.lock").map_err(|e| e.to_string())?;
-    if store
-        .dir
-        .canonicalize()
-        .map_err(|e| e.to_string())?
-        .starts_with(&canonical)
-    {
-        return Err("The workspace cannot contain TPUI machine records.".into());
-    }
+    let store = Store { rt, dir: root.join(key), folder };
+    let _lock = store.lock(root, &canonical)?;
     let current = store.load().await?;
     if matches!(action, Action::Refresh) {
         return Ok(Session {
@@ -458,7 +462,7 @@ async fn operate(
         return Err("The workspace machine changed. Refresh before continuing.".into());
     }
     let machine = match (current, &action) {
-        (None, Action::Create) => store.create(cfg, &_lock).await?,
+        (None, Action::Create) => store.create(cfg, &_lock, false).await?,
         (Some(machine), _) => machine,
         _ => return Err("Create a workspace machine first.".into()),
     };
@@ -520,15 +524,25 @@ async fn manager_session(
     folder: &str,
     action: Action,
 ) -> Result<Value, String> {
-    let current = operate(root, rt, cfg, folder, None, Action::Refresh).await?;
-    let session = match action {
-        Action::Refresh => current,
-        Action::Suspend | Action::Resume | Action::Destroy => {
-            let machine = current.machine.ok_or("No machine for this workspace.")?;
-            operate(root, rt, cfg, folder, Some(machine.name()), action).await?
-        }
-        _ => return Err("Unsupported Manager action.".into()),
+    if matches!(action, Action::Run(_)) { return Err("Use the Manager task interface.".into()); }
+    let (canonical, key) = workspace_key(folder)?;
+    let store = Store { rt, dir: root.join(key), folder: run::workspace_path(&canonical)? };
+    let current = match store.read_record()? {
+        Some(record) => match store.entry(&record).await.map_err(|_| "Could not verify the workspace machine in smolvm inventory.")? {
+            Some(entry) => Some(inspect(record, entry)?),
+            None => None,
+        },
+        None => None,
     };
+    if matches!(action, Action::Refresh) {
+        return Ok(current.as_ref().map_or(Value::Null, Machine::summary));
+    }
+    let expected = current.as_ref().map(Machine::name);
+    if expected.is_none() && !matches!(action, Action::Create) {
+        return Err("No machine for this workspace.".into());
+    }
+    let session = operate(root, rt, cfg, folder, expected, action).await
+        .map_err(|_| "Could not complete the workspace machine action. Check the machine state before retrying.")?;
     Ok(session.machine.as_ref().map_or(Value::Null, Machine::summary))
 }
 
@@ -575,3 +589,6 @@ mod tests;
 
 mod composer;
 pub use composer::Composer;
+
+mod management;
+pub(crate) use management::{manager_inventory, manager_task};

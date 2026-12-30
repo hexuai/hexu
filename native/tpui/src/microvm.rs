@@ -4,11 +4,14 @@ mod image;
 pub mod install;
 mod probe;
 pub use image::{DEFAULT_IMAGE, DEFAULT_IMAGE_VERSION, check_image_release};
+pub(crate) use image::{prepare as prepare_image, registry_reference};
 pub use probe::{Check, CheckStatus, Setup};
 #[cfg(test)]
 pub(crate) use probe::test_setup;
 mod run;
+pub(crate) use run::{guest_command, validate_prompt};
 pub mod smol;
+pub(crate) mod task;
 #[cfg(test)]
 mod tests;
 
@@ -152,4 +155,11 @@ impl Panel {
         self.result.as_ref().is_some_and(|job| job.get().is_none())
             || self.session.as_ref().is_some_and(|job| job.get().is_none())
     }
+}
+
+#[cfg(test)]
+pub(crate) fn install_setup_fixture(install: install::Install) -> Setup {
+    let mut setup = probe::test_setup();
+    setup.install = Some(install);
+    setup
 }

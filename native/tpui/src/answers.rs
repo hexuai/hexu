@@ -362,18 +362,17 @@ impl AppState {
                 if self.rename_drafts.get(&target) != Some(&name) {
                     return;
                 }
+                let (success, title) = if matches!(target, RenameTarget::Terminal(_)) {
+                    ("success", "Terminal not renamed")
+                } else {
+                    ("accepted", "Not renamed")
+                };
                 match output {
-                    Ok(reply) if reply["accepted"] == true => {
+                    Ok(reply) if reply[success] == true => {
                         self.rename_drafts.remove(&target);
                     }
-                    Ok(_) => self.show_toast(Toast::failed("Not renamed").detail("The daemon refused the name")),
-                    Err(reason) => self.show_toast(Toast::failed("Not renamed").detail(reason)),
-                }
-            }
-            // The daemon sends the list with the new name.
-            Ask::RenameTerminal { .. } => {
-                if let Err(reason) = output {
-                    self.show_toast(Toast::failed("Terminal not renamed").detail(reason));
+                    Ok(_) => self.show_toast(Toast::failed(title).detail("The daemon refused the name")),
+                    Err(reason) => self.show_toast(Toast::failed(title).detail(reason)),
                 }
             }
             Ask::ImportableSessions { provider, generation, .. } => self.take_importable(&provider, generation, output),
@@ -534,7 +533,7 @@ impl AppState {
     pub fn rename(&mut self, target: RenameTarget, name: String) {
         self.rename_drafts.insert(target.clone(), name.clone());
         let cmd = UiCommand::Ask(Ask::Rename { target, name });
-        if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(cmd).is_ok()) {
+        if !self.try_send_cmd(cmd) {
             self.show_toast(Toast::warning("Not renamed").detail(crate::client::NOT_CONNECTED));
         }
     }
