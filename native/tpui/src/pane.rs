@@ -564,6 +564,7 @@ impl Panes {
             || state.next_look.is_some()
             || egui::Popup::is_any_open(ctx)
             || ctx.with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false)
+            || crate::markdown::has_active_selection(ctx)
             // Assistive technology reads the widgets of each frame.
             || ctx.accesskit_node_builder(Id::NULL, |_| ()).is_some();
         #[cfg(feature = "bench")]

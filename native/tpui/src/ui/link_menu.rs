@@ -790,7 +790,9 @@ mod tests {
         });
         assert!(find_painted_text(&out, "Open In").is_none());
         assert!(find_painted_text(&out, "Copy Link").is_none());
-        assert!(!egui::Popup::is_any_open(&ctx));
+        // Non-link markdown text opens the selection context menu instead of the link menu.
+        assert!(find_painted_text(&out, "Copy").is_some());
+        assert!(find_painted_text(&out, "Select All").is_some());
     }
 
     #[test]
