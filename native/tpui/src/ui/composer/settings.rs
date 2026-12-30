@@ -452,23 +452,21 @@ pub(super) fn show_agent_settings(
         let account_popup_id = ui.make_persistent_id("composer_account");
         let movable = agent.route.is_none_or(|r| r.movable);
         let stays = !movable && account.is_some_and(|a| matches!(a.family.as_str(), "grok" | "muse"));
+        let is_current = |a: &SubscriptionAccount| account.is_some_and(|current| current.id == a.id);
+        // The other accounts then stand below their own caption.
+        let continues = !movable && !stays;
         let label = |a: &SubscriptionAccount| {
-            let current = account.is_some_and(|current| current.id == a.id);
-            if !movable && !stays && !current {
-                format!("Continue on {}", a.label)
-            } else if a.is_default {
-                format!("{} · Default", a.label)
-            } else {
-                a.label.clone()
-            }
+            if a.is_default { format!("{} · Default", a.label) } else { a.label.clone() }
         };
         let need_details = egui::Popup::is_id_open(ui.ctx(), account_popup_id) || may_open_menu;
-        let details: Vec<_> =
-            if need_details { agent.accounts.iter().map(|a| account_detail(a)).collect() } else { Vec::new() };
+        let mut details: Vec<_> =
+            if need_details { agent.accounts.iter().map(|a| (a, account_detail(a))).collect() } else { Vec::new() };
+        if continues {
+            details.sort_by_key(|(a, _)| !is_current(a));
+        }
         if need_details {
             let shown = |a, detail: &String| picker_summary(a).unwrap_or_else(|| detail.clone());
-            let rows = agent.accounts.iter().zip(&details);
-            let rows: Vec<_> = rows.map(|(a, detail)| (label(a), shown(a, detail))).collect();
+            let rows: Vec<_> = details.iter().map(|(a, detail)| (label(a), shown(a, detail))).collect();
             account_style.menu_width = menu_width(ui, rows.iter().map(|(l, d)| (&**l, &**d))) + 22.0;
             if active_api.is_some() || active_sub.is_some() {
                 account_style.menu_width = account_style.menu_width.max(USAGE_PANEL_WIDTH + 16.0);
@@ -479,7 +477,6 @@ pub(super) fn show_agent_settings(
                 show_api_session_summary(ui, p, active, agent.session_metrics);
             } else if let Some(active) = active_sub {
                 *refresh_usage |= show_subscription_usage_card(ui, p, active, agent.refreshing_usage);
-                menu_separator(ui, p);
             }
             if let Some(route) = agent.route {
                 if let Some(waiting) = route.waiting.as_deref() {
@@ -510,9 +507,17 @@ pub(super) fn show_agent_settings(
                     *new_account = Some(AccountPick::Switch(None, false));
                 }
             }
+            let mut is_captioned = !continues;
             menu_separator(ui, p);
-            for (a, detail) in agent.accounts.iter().zip(&details) {
-                let current = account.is_some_and(|current| current.id == a.id);
+            for (i, (a, detail)) in details.iter().enumerate() {
+                let current = is_current(a);
+                if !is_captioned && !current {
+                    if i > 0 {
+                        menu_separator(ui, p);
+                    }
+                    menu_caption(ui, p, "Continue on");
+                    is_captioned = true;
+                }
                 let gauge = (!a.is_api()).then(|| account_gauge(p, a)).flatten();
                 let summary = picker_summary(a);
                 let row = MenuRow {
