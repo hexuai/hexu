@@ -170,6 +170,15 @@ describe("manager model benchmarks", () => {
                 source: "https://example.com/41",
                 date: "2026-12-20",
               },
+              {
+                name: "Terminal-Bench",
+                version: "4.1",
+                score: 40,
+                costPerTask: 0.9,
+                harness: "Codex",
+                sourceKind: "models_dev",
+                source: "https://example.com/priced-run",
+              },
             ],
             overallIntelligence: null,
           },
@@ -217,7 +226,9 @@ describe("manager model benchmarks", () => {
     expect(models[0]?.costPerTask).toBeNull();
     expect(models[0]?.remainingQuotaPercent).toBeNull();
     const entries = models[0]?.benchmarks as Array<Record<string, unknown>>;
-    expect(entries).toHaveLength(1);
+    expect(entries).toHaveLength(2);
+    expect(entries[1]?.costPerTask).toBe(0.9);
+    expect(entries[1]?.date).toBeNull();
     expect(entries[0]?.version).toBe("4.1");
     expect(entries[0]?.harness).toBe("Claude Code");
     expect(entries[0]?.effort).toBe("xhigh");
