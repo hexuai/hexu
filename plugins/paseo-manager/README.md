@@ -42,6 +42,7 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | (same) | `bug_triage`, `cases`, `bug_triage_start`, `bug_triage_follow` (case ID); `dictation_start`, `dictation_stop`, `memory_compress`. | `bug_triage_start`, `dictation_start`, `memory_compress` |
 | (same) | `sortie_stats` (up to 12 session IDs; can wake machines), `sortie_open` (local daemon; repeat if `pending`). | Both |
 | `manager_set_setting` | Live TPUI settings and daemon configuration; daemon writes report whether they require a restart. | Daemon writes |
+| `manager.plugins.summaries` / `manager_plugin_summaries` | `list` or `read` (optional `pluginId`, `timeoutMs`) read-only, sanitized, untrusted plugin summaries. See [contract](../../docs/reference/plugin-summaries.md). | |
 | `manager_sortie_sessions`, `manager_sortie_action` | List fleet state by workspace or branch, or act on a session. | Launch, attach, resume, stop, release |
 
 MicroVM defaults: `enabled`, `persistent`, `image`, `mount` (`read-only`/`read-write`), `network` (`offline`/`allow`), `cpus`, `memoryMiB`, `diskGiB` (see [limits/lifecycle](../../docs/research/agent-microvms.md#set-smolvm-limits)). Requires local TPUI; enable MicroVMs before changing state.
@@ -75,4 +76,4 @@ Window actions need exactly one connected TPUI window sending `replies: true` on
 - Context: `manager_active_ui` reads current focus. `manager.context.snapshot` summarizes the host and TPUI and includes short Spydr previews when requested.
 - `manager.agents.{search,detach,bulk_action,manage}`, `manager.workspaces.action`.
 - `manager.inbox.{list,action}`, `manager.spydr.{list,action}`.
-- `manager.plugins.set_enabled`, `manager.sortie.{sessions,profiles,action}`.
+- `manager.plugins.{set_enabled,summaries}`, `manager.sortie.{sessions,profiles,action}`.

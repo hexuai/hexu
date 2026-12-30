@@ -195,6 +195,8 @@ Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of th
 
 Manager can inspect current settings, open **Execution Timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `tp`, it can read `tp config` and set [experimental `ugit`](daemon.md#git-executable).
 
+Manager can list and read sanitized read-only summaries across plugins (including YOLO, Cleanup, Alias, Daybreak, Computer Use, Sortie, and Subscriptions) via `manager_plugin_summaries`. See [plugin summary contract](../reference/plugin-summaries.md).
+
 **Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/paseo-manager/README.md#action-reference) and [live window access](../../plugins/paseo-manager/README.md#live-tpui-requests).
 
 ### Agent profiles

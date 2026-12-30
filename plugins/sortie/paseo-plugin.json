@@ -2,5 +2,9 @@
   "id": "sortie",
   "name": "Sortie",
   "description": "Browse Sortie sessions and saved run logs on your Paseo host.",
+  "managerSummary": {
+    "id": "sortie",
+    "description": "Sortie VM session counts by machine, backend, and profile."
+  },
   "requirements": { "paseo": ">=0.22.4" }
 }

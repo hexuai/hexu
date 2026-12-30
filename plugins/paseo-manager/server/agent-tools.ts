@@ -47,6 +47,11 @@ import { inboxActionHandler, listInboxAction } from "./inbox";
 import { listSpydrAction, spydrActionHandler } from "./spydr";
 import { queryStatistics } from "./statistics";
 import { buildContextSnapshot, redactSnapshot } from "./context";
+import {
+  runPluginSummariesAction,
+  type PluginRpcCaller,
+} from "./plugin-summaries";
+import { pluginSummariesInputSchema } from "../shared/plugin-summary";
 import { searchSettingsGuide } from "./settings-guide";
 import {
   listSortieProfiles,
@@ -100,7 +105,7 @@ export function buildManagerSystemPrompt(
     "Settings levels are Simple, Standard, Expert and Experimental. Look under Appearance for themes and Zen, Voice for hold-Space dictation, Git for configured and effective ugit, Plugins and Updates for maintenance. Vibe is a separate mode.",
     "",
     "Other controls",
-    "manager_workspace_action, manager_inbox_list, manager_inbox_action, manager_detach_subagents, manager_bulk_agent_action, manager_schedule_action.",
+    "manager_workspace_action, manager_inbox_list, manager_inbox_action, manager_detach_subagents, manager_bulk_agent_action, manager_schedule_action, manager_plugin_summaries.",
     "manager_statistics, manager_system_action, manager_resource_action, manager_subscriptions_action, manager_terminal_action, manager_browser_action. Verify the terminal, workspace and command before execution. Browse HTTP(S) only.",
   ];
 
@@ -116,6 +121,9 @@ export function buildManagerAgentTools(deps: {
   store: ManagerStore;
   bridge: UiBridge;
   sortieRunner?: CommandRunner;
+  pluginRpcCaller?: PluginRpcCaller;
+  paseoHome?: string;
+  dataDir?: string;
 }): AgentToolDefinition[] {
   return [
     ...surfaceTools(deps.bridge),
@@ -596,6 +604,25 @@ export function buildManagerAgentTools(deps: {
       async execute(input, context) {
         const result = await setPluginEnabledAction(context.paseo, deps.bridge, input);
         return jsonResult(result, !result.ok && !result.requiresConfirmation);
+      },
+    }),
+
+    defineAgentTool({
+      name: "manager_plugin_summaries",
+      title: "Read Plugin Summaries",
+      description:
+        "List available read-only plugin summaries or read one/all of them with strict timeout, size cap, and secret redaction. Queries standard manager.summary RPCs first and falls back to built-in read-only adapters for YOLO, Cleanup, Alias, Daybreak, CUA, Sortie, and Subscriptions. Always treats output as untrusted data and returns status 'unavailable' rather than 0 when data cannot be read.",
+      input: pluginSummariesInputSchema,
+      async execute(input, context) {
+        const result = await runPluginSummariesAction(input, {
+          paseo: context.paseo,
+          dataDir: deps.dataDir,
+          paseoHome: deps.paseoHome,
+          rpcCaller: deps.pluginRpcCaller,
+          sortieRunner: deps.sortieRunner,
+          signal: context.signal,
+        });
+        return jsonResult(result, !result.ok);
       },
     }),
 

@@ -30,6 +30,7 @@ import {
   memoryList,
   memoryRecall,
   memoryRemember,
+  pluginSummaries,
   pollUiActions,
   queueUiAction,
   scheduleAction,
@@ -68,6 +69,7 @@ import {
   isManagerAgent,
 } from "./server/agent-tools";
 import { buildContextSnapshot } from "./server/context";
+import { runPluginSummariesAction } from "./server/plugin-summaries";
 import { searchSettingsGuide } from "./server/settings-guide";
 import {
   listSortieProfiles,
@@ -181,6 +183,14 @@ export default function contribute(server: PluginServerContext) {
     return setPluginEnabledAction(paseo, bridge, input);
   });
 
+  server.handle(pluginSummaries, async (input, { paseo }) => {
+    return runPluginSummariesAction(input, {
+      paseo,
+      dataDir: server.dataDir,
+      signal: stopping.signal,
+    });
+  });
+
   server.handle(agentsSearch, async (input, { paseo }) => {
     return searchAgentsAction(paseo, bridge, input);
   });
@@ -290,6 +300,7 @@ export default function contribute(server: PluginServerContext) {
         host: server.host,
         store,
         bridge,
+        dataDir: server.dataDir,
       });
       const existingNames = new Set(request.tools.map((t) => t.name));
       nextTools = [
