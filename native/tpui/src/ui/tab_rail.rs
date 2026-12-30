@@ -349,7 +349,9 @@ pub(super) fn show_tab_rail(
         state.restart_requested |= tooltip(resp, p, tip, None).clicked();
     }
     if state.yolo_mode && sidebar_hidden {
-        crate::render_cache::mark_dynamic_animation();
+        if crate::motion::effect(crate::motion::Effect::StatusMotion) {
+            crate::render_cache::mark_dynamic_animation();
+        }
         let phase = pulse_phase(ui.input(|i| i.time));
         let area = beside_icons(right);
         let layout = egui::Layout::right_to_left(egui::Align::Center);

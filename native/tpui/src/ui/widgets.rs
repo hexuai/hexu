@@ -2,7 +2,7 @@ use super::composer::{MarkdownColors, style_editor_markdown};
 use super::mode_rates;
 use crate::icons::{BrandIcon, FileIcon, Icon, Under};
 use crate::flow;
-use crate::motion::{self, Hover};
+use crate::motion::{self, Effect, Hover};
 use crate::pane;
 use crate::protocol::{AgentModelDefinition, AgentStatus, ThinkingOption};
 use crate::session::{kept_scroll, restore_focus};
@@ -513,6 +513,10 @@ pub fn paint_spinner(
     color: Color32,
     anim_time: f64,
 ) {
+    if !motion::effect(Effect::StatusMotion) {
+        paint_waiting_ring(painter, center, radius, color);
+        return;
+    }
     let area = Rect::from_center_size(center, Vec2::splat(2.0 * radius + 4.0));
     painter.circle_stroke(center, radius, Stroke::new(1.5, color.gamma_multiply(0.25)));
     let spinner = pane::Spinner { center, radius, color };
@@ -768,7 +772,7 @@ impl<'a> IconButton<'a> {
             return tooltip(resp, self.tooltip_palette.unwrap_or(p), self.tooltip, self.shortcut);
         }
         let radius = if self.size < 20.0 { 4 } else { 6 };
-        let pulses = self.pulse && self.warning;
+        let pulses = self.pulse && self.warning && motion::effect(Effect::StatusMotion);
         let time = ui.input(|i| i.time);
         if pulses {
             crate::render_cache::mark_unbaked();
@@ -1637,7 +1641,7 @@ pub fn radio_row(ui: &mut Ui, p: &Palette, picked: bool, provider: Option<&str>,
 pub fn busy_button<'a>(button: TextButton<'a>, busy: bool) -> TextButton<'a> {
     if !busy {
         button
-    } else if motion::is_on() {
+    } else if motion::effect(Effect::StatusMotion) {
         button.busy()
     } else {
         button.icon(Icon::Hourglass)
@@ -1656,7 +1660,7 @@ pub fn loading_row(ui: &mut Ui, p: &Palette, text: &str) {
 /// A spinner in a square of 16 px, or a still ring without motion.
 pub fn loading_mark(ui: &mut Ui, p: &Palette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-    if motion::is_on() {
+    if motion::effect(Effect::StatusMotion) {
         paint_spinner(ui.painter(), rect.center(), 5.5, p.accent_bright, ui.input(|i| i.time));
     } else {
         paint_waiting_ring(ui.painter(), rect.center(), 5.5, p.foreground_muted);
@@ -3699,7 +3703,7 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
         resp.mark_changed();
     }
     if p.win2k {
-        paint_check_box(ui, rect, &resp, *value);
+        paint_check_box(ui, p, rect, &resp, *value);
         resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *value, label));
         return resp.changed();
     }
@@ -3769,12 +3773,14 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
 }
 
 /// A check box at the right end of `rect`.
-fn paint_check_box(ui: &Ui, rect: Rect, resp: &Response, on: bool) {
+fn paint_check_box(ui: &Ui, p: &Palette, rect: Rect, resp: &Response, on: bool) {
     let center = Pos2::new(rect.right() - CLASSIC_BOX * 0.5 - 1.0, rect.center().y);
     let fill = if resp.is_pointer_button_down_on() { win2k::FACE } else { win2k::WINDOW };
     let square = paint_classic_box(ui, center, fill, on);
     if resp.has_focus() {
         win2k::paint_focus(ui.painter(), square.expand(2.0), Color32::BLACK);
+    } else if resp.hovered() {
+        ui.painter().rect_stroke(square.expand(1.0), 0, Stroke::new(1.0, p.border_focus), StrokeKind::Outside);
     }
 }
 
@@ -4822,7 +4828,7 @@ pub fn empty_state(
 
 /// Smooth `0.0..=1.0` pulse phase for active warning indicators. Halfway in Zen mode.
 pub fn pulse_phase(anim_time: f64) -> f32 {
-    if motion::is_calm() {
+    if !motion::effect(Effect::StatusMotion) {
         return 0.5;
     }
     ((anim_time * 3.5).sin() * 0.5 + 0.5) as f32
@@ -4847,6 +4853,10 @@ pub fn paint_pulsing_text(
     let galley = truncated_galley(painter, text, font_id.clone(), base, max_width);
     let size = galley.size();
     let pos = Pos2::new(left_x, row_text_top(painter, center_y, &font_id, size.y));
+    if !motion::effect(Effect::StatusMotion) {
+        painter.galley(pos, galley, base);
+        return size.x;
+    }
     let area = Rect::from_min_size(pos, size);
     crate::render_cache::mark_unbaked();
     pane::moving(painter, area, anim_time, move |painter, time| {
@@ -4868,6 +4878,10 @@ pub fn paint_shimmer_text(
 ) {
     let galley = cached_no_wrap_galley(painter, &text, font, base);
     let pos = Pos2::new(at.x, row_galley_top(painter, at.y, &galley));
+    if !motion::effect(Effect::StatusMotion) {
+        painter.galley(pos, galley, base);
+        return;
+    }
     let area = Rect::from_min_size(pos, galley.size());
     pane::moving(painter, area, anim_time, move |painter, time| {
         let idx = painter.add(shimmer_shape(pos, &galley, base, bright, time));

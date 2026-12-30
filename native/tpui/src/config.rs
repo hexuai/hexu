@@ -1100,6 +1100,32 @@ pub enum GraphMode {
     Classic,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AnimationEffects {
+    pub theme_transition: bool,
+    pub zen_transition: bool,
+    pub ui_transitions: bool,
+    pub glass_lighting: bool,
+    pub ambient_motion: bool,
+    pub status_motion: bool,
+    pub graph_and_arena: bool,
+}
+
+impl Default for AnimationEffects {
+    fn default() -> Self {
+        Self {
+            theme_transition: true,
+            zen_transition: true,
+            ui_transitions: true,
+            glass_lighting: true,
+            ambient_motion: true,
+            status_motion: true,
+            graph_and_arena: true,
+        }
+    }
+}
+
 /// Persistent tpui configuration stored at `$XDG_CONFIG_HOME/tpui/config.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -1232,6 +1258,7 @@ pub struct AppConfig {
     /// Lets selections, pages, panels and menus move to their place. See [`AppConfig::animates_interface`].
     #[serde(default = "default_true")]
     pub animate_interface: bool,
+    pub animation_effects: AnimationEffects,
     /// Moves the dust and the mark on the empty page of a new conversation.
     #[serde(default = "default_true")]
     pub animate_home: bool,
@@ -1398,6 +1425,7 @@ impl Default for AppConfig {
             zen_mode: false,
             agent_graph_mode: GraphMode::default(),
             animate_interface: true,
+            animation_effects: AnimationEffects::default(),
             animate_home: true,
             arena_visualizations: true,
             vsync: true,
@@ -1438,6 +1466,7 @@ impl AppConfig {
         self.show_overview = draft.show_overview;
         self.animate_interface = draft.animate_interface;
         self.animate_home = draft.animate_home;
+        self.animation_effects = draft.animation_effects;
         self.auto_expand_reasoning = draft.auto_expand_reasoning;
         self.send_shortcut = draft.send_shortcut;
         self.set_alert_mode(draft.alert_mode());
@@ -2341,6 +2370,22 @@ fn read_official_storage_key(target_key: &str) -> Option<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn animation_effect_preferences_default_and_round_trip() {
+        let legacy: super::AppConfig = serde_json::from_str(r#"{"animateInterface":false,"animateHome":false}"#).unwrap();
+        assert!(!legacy.animate_interface);
+        assert!(!legacy.animate_home);
+        let defaults = super::AnimationEffects::default();
+        assert_eq!(legacy.animation_effects, defaults);
+        assert!(serde_json::to_value(defaults).unwrap().as_object().unwrap().values().all(|value| value == true));
+
+        let partial: super::AppConfig = serde_json::from_str(r#"{"animationEffects":{"glassLighting":false}}"#).unwrap();
+        assert_eq!(partial.animation_effects, super::AnimationEffects { glass_lighting: false, ..defaults });
+        assert!(partial.animate_home && partial.animate_interface);
+        let serialized = serde_json::to_string(&partial).unwrap();
+        assert_eq!(serde_json::from_str::<super::AppConfig>(&serialized).unwrap(), partial);
+    }
+
     use super::*;
     use serde_json::json;
 

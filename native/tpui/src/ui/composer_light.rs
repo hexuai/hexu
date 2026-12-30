@@ -188,7 +188,7 @@ pub fn show(ui: &Ui, p: &Palette, agent: &str, status: AgentStatus, rect: Rect, 
     let works = status == AgentStatus::Running;
     let since = left_at(agent, works, now);
     let shown = flow::presence(Id::unique("composer_light").with(agent), works);
-    if !motion::is_on() {
+    if !motion::effect(motion::Effect::StatusMotion) {
         return;
     }
     let track = Track { rect: rect.shrink(0.5), radius: f32::from(radius) - 0.5 };

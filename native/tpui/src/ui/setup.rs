@@ -523,7 +523,10 @@ impl Wizard {
     fn show_hero(&self, ui: &mut Ui, p: &Palette) {
         let (hero, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 176.0), egui::Sense::hover());
         if ui.is_rect_visible(hero) {
-            let animate = crate::motion::is_on() && self.draft.animate_home && self.draft.animate_interface;
+            let animate = crate::motion::is_on()
+                && self.draft.animate_home
+                && self.draft.animate_interface
+                && self.draft.animation_effects.ambient_motion;
             super::home::show_hero(ui, p, hero, hero.center(), animate);
         }
         ui.add_space(16.0);

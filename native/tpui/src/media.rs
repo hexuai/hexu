@@ -2012,7 +2012,7 @@ fn show_image(
         ));
     }
     let show_overlay = recently_copied || (pointer_over && !scrolling_recently);
-    let overlay = if crate::motion::is_on() {
+    let overlay = if crate::motion::effect(crate::motion::Effect::StatusMotion) {
         ui.ctx().animate_bool_with_time(
             resp.id.with("inline_overlay"),
             show_overlay,

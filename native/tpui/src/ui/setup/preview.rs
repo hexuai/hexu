@@ -317,7 +317,7 @@ fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
         let mut area = ui.new_child(egui::UiBuilder::new().max_rect(main));
         let sky = main.with_max_y(composer.top() - 2.0);
         area.set_clip_rect(sky.shrink(1.0).intersect(ui.clip_rect()));
-        let animate = motion::is_on() && d.animate_interface && d.animate_home;
+        let animate = motion::is_on() && d.animate_interface && d.animate_home && d.animation_effects.ambient_motion;
         home::show_hero(&area, p, sky, sky.center(), animate);
     } else {
         paint_conversation(painter, p, d, &parts, above);

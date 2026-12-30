@@ -317,7 +317,7 @@ fn show_tile(ui: &Ui, state: &AppState, tile: &Tile, color: Color32, cell: Rect,
     let status = state.workspace_status(&tile.id);
     let lit = response.hovered() || response.has_focus();
     let size = (if lit { (tile.size + 4.0).min(CELL - 2.0) } else { tile.size }) * cell.width() / CELL;
-    if status == AgentStatus::Running && found {
+    if status == AgentStatus::Running && found && crate::motion::effect(crate::motion::Effect::StatusMotion) {
         crate::ui::widgets::keep_animated();
     }
     let is_open = state.selected_workspace_id.as_deref() == Some(tile.id.as_str());
