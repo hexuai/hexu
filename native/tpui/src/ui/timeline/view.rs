@@ -323,6 +323,15 @@ pub fn show_timeline_for(
     let painted_offset = view.top() - anchor.content_top.get();
     if pane_stick && settling_at_end && below <= 0.5 && (painted_offset - offset).abs() > 0.5 {
         ui.ctx().request_discard("pinning the timeline end while measuring rows");
+    // Rows that became shorter leave the view past the end of the list.
+    let is_past_end = !toggled.get() && painted_offset - end.max(0.0) > 0.5;
+    let is_unsettled = settling_at_end && below <= 0.5 && (painted_offset - offset).abs() > 0.5;
+    if pane_stick && (is_past_end || is_unsettled) {
+        ui.ctx().request_discard("pinning the timeline end");
+    }
+    if is_past_end {
+        ui.ctx().request_repaint();
+    }
     }
     let end = scroll.content_size.y - view.height();
     flow::list(ui, list, from, &scroll);
