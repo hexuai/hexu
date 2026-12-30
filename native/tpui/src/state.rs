@@ -1529,7 +1529,7 @@ impl AppState {
         self.project_icons_version = self.project_icons_version.wrapping_add(1);
         self.project_icon_colors.clear();
         self.graph.invalidate_projects();
-        self.manager.bundle = None;
+        self.manager.reset_bundle();
         self.plugins.clear();
         self.plugins_revision = self.plugins_revision.wrapping_add(1);
         self.plugins_listed = false;
