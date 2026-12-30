@@ -521,6 +521,8 @@ pub struct ManagerState {
     pending_chat_split: Option<PendingChatSplit>,
     settings_requests: settings::SettingsRequests,
     pending_microvm: Option<microvm::Pending>,
+    microvm_install_preview: Option<microvm::InstallPreview>,
+    microvm_tasks: crate::microvm::task::Tasks,
     pub(crate) resources: resources::Resources,
     pending_board: Option<(String, String)>,
     pub dictation: ManagerDictationState,
@@ -554,6 +556,7 @@ impl ManagerState {
         self.settings_requests = Default::default();
         self.pending_chat_split = None;
         self.pending_microvm = None;
+        self.microvm_install_preview = None;
         self.resources = Default::default();
         self.pending_board = None;
         self.memory.loading = false;
@@ -582,6 +585,7 @@ impl ManagerState {
         self.settings_requests = Default::default();
         self.pending_chat_split = None;
         self.pending_microvm = None;
+        self.microvm_install_preview = None;
         self.watched = false;
         self.last_ui_digest = None;
         self.last_ui_push = None;
@@ -1878,7 +1882,7 @@ impl AppState {
             }
         }
 
-        self.finish_manager_microvm();
+        self.finish_manager_microvm(ctx);
         self.finish_manager_settings();
         self.poll_manager_resources(ctx);
         while let Some(action) = self.manager.pending_actions.pop_front() {
@@ -4451,7 +4455,7 @@ mod tests {
     use crate::plugins::PluginListItem;
     use crate::protocol::AgentSnapshot;
 
-    fn connected_state_with_manager() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<UiCommand>) {
+    pub(super) fn connected_state_with_manager() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<UiCommand>) {
         let mut state = AppState::new(
             crate::config::DEFAULT_DAEMON_URL.into(),
             None,
@@ -6125,7 +6129,6 @@ mod tests {
         let (mut state, mut rx) = connected_state_with_manager();
         let ctx = egui::Context::default();
         for (domain, action) in [
-            ("microvm", "destroy"),
             ("resources", "clean_scratch"),
             ("resources", "stop_process"),
             ("resources", "compact_database"),
@@ -6161,9 +6164,12 @@ mod tests {
         let (mut state, mut rx) = connected_state_with_manager();
         let ctx = egui::Context::default();
         let configure = |patch| request(json!({"domain":"microvm","action":"configure","settings":patch}));
-        let patch = json!({"enabled":true, "persistent":true, "image":"guest",
-            "network":"offline", "mount":"read-only", "cpus":4, "memoryMiB":4096, "diskGiB":12});
+        let mut patch = json!({"enabled":true, "persistent":true, "image":"guest",
+            "network":"offline", "mount":"read-only", "cpus":4, "memoryMiB":4096, "diskGiB":12,
+            "guestCommand":["opencode","run","--"]});
         assert!(state.apply_manager_action(&ctx, &configure(patch.clone())));
+        patch.as_object_mut().unwrap().remove("guestCommand");
+        patch["guestCommandConfigured"] = json!(true);
         assert_eq!(response(&mut rx)["data"]["settings"], patch);
         let saved = state.config.microvm.clone();
         for bad in [
@@ -6180,7 +6186,7 @@ mod tests {
         assert!(state.apply_manager_action(&ctx, &inspect));
         let pending = state.manager.pending_microvm.as_ref().unwrap();
         pending.wait_for_test();
-        state.finish_manager_microvm();
+        state.finish_manager_microvm(&ctx);
         let reply = response(&mut rx);
         assert_eq!(reply["data"]["settings"], patch);
         assert_eq!(reply["data"]["runtimes"].as_array().unwrap().len(), 1);

@@ -1,3 +1,5 @@
+mod manager;
+pub(crate) use manager::{prepare, registry_reference};
 use super::{Job, worker};
 use serde::{Deserialize, Deserializer};
 use std::io::Read as _;

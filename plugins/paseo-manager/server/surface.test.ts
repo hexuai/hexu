@@ -77,12 +77,20 @@ function setup() {
       if (event.type !== "action") return;
       const { id, payload } = event.action;
       events.push(payload);
-      bridge.requests.reply(id, { ok: true, message: "ok", data: { ...payload } });
+      bridge.requests.reply(id, {
+        ok: true, message: "ok", data: { ...payload },
+        ...(payload.domain === "microvm" && payload.dryRun === true
+          ? { dryRun: true, requiresConfirmation: payload.action === "install" || payload.action === "destroy" }
+          : {}),
+      });
     },
   });
   const ws = { id: "w", name: "library", workspaceDirectory: "/work" };
   const agent = { id: "a", title: "Monitor deployment", workspaceId: "w", status: "idle" };
-  const entries = [{ id: "t", workspaceId: "w", name: "shell", cwd: "/work" }];
+  const entries = [
+    { id: "t", workspaceId: "w", name: "shell", cwd: "/work" },
+    { id: "install", workspaceId: "w", name: "Install smolvm", cwd: "/work" },
+  ];
   const api = {
     workspaces: { list: async () => ({ entries: [ws, { ...ws, id: "w2", name: "other" }] }) },
     agents: { list: async () => ({ entries: [{ agent, project: null }] }) },
@@ -292,11 +300,11 @@ describe("MicroVM settings and lifecycle", () => {
     const { bridge, api, events } = setup();
     const settings = {
       enabled: true, image: "guest:1", network: "offline", mount: "read-only",
-      persistent: true, cpus: 4, memoryMiB: 3072, diskGiB: 16,
+      persistent: true, cpus: 4, memoryMiB: 3072, diskGiB: 16, guestCommand: ["guest", "run", "--"],
     } as const;
     expect((await microvm(api, bridge, { action: "configure", settings })).ok).toBe(true);
     expect(events[0]).toEqual({ domain: "microvm", action: "configure", settings });
-    for (const action of ["inspect", "suspend", "resume"] as const) {
+    for (const action of ["inspect", "create", "start", "suspend", "resume"] as const) {
       expect((await microvm(api, bridge, { action, workspace: "library" })).ok).toBe(true);
       expect(events.at(-1)).toMatchObject({ domain: "microvm", action, workspaceId: "w" });
     }
@@ -330,25 +338,96 @@ describe("MicroVM settings and lifecycle", () => {
     }
   });
 
-  test("rejects invalid settings and never dispatches previews or unconfirmed removal", async () => {
+  test("rejects invalid settings, task options and unconfirmed privileged requests", async () => {
     const { bridge, api, events } = setup();
-    for (const settings of [{ cpus: 0 }, { memoryMiB: 511 }, { diskGiB: 129 }, { image: "--net" }, {}]) {
+    for (const settings of [{ cpus: 0 }, { memoryMiB: 511 }, { diskGiB: 129 }, { image: "--net" }, {}, { guestCommand: ["command\0"] }]) {
       expect((await microvm(api, bridge, { action: "configure", settings })).ok).toBe(false);
     }
     expect(microvmAction.input.safeParse({ action: "configure", settings: { custom: "/bin/sh" } }).success).toBe(false);
     expect(microvmAction.input.safeParse({ action: "configure", settings: { backend: "tart" } }).success).toBe(false);
     expect((await microvm(api, bridge, { action: "resume" })).ok).toBe(false);
-    expect((await microvm(api, bridge, { action: "configure", settings: { cpus: 2 }, dryRun: true })).dryRun).toBe(true);
-    const request = { action: "destroy", workspaceId: "w" } as const;
-    expect((await microvm(api, bridge, request)).requiresConfirmation).toBe(true);
-    expect((await microvm(api, bridge, { ...request, dryRun: true, confirm: true })).dryRun).toBe(true);
+    expect((await microvm(api, bridge, { action: "run_task", workspaceId: "w", prompt: "-flag" })).ok).toBe(false);
+    expect((await microvm(api, bridge, { action: "run_task", workspaceId: "w" })).ok).toBe(false);
+    expect((await microvm(api, bridge, { action: "configure", workspaceId: "w", settings: { enabled: false } })).ok).toBe(false);
+    for (const request of [
+      { action: "install" },
+      { action: "destroy", workspaceId: "w" },
+      { action: "configure", settings: { mount: "read-write" } },
+      { action: "configure", settings: { network: "allow" } },
+      { action: "run_task", workspaceId: "w", prompt: "test", mount: "read-write" },
+      { action: "run_task", workspaceId: "w", prompt: "test", network: "allow" },
+    ] as const) {
+      expect(await microvm(api, bridge, request)).toMatchObject({ ok: false, requiresConfirmation: true });
+    }
     expect(events).toHaveLength(0);
-    expect((await microvm(api, bridge, { ...request, confirm: true })).ok).toBe(true);
+    expect((await microvm(api, bridge, { action: "destroy", workspaceId: "w", confirm: true })).ok).toBe(true);
     expect(events).toEqual([{ domain: "microvm", action: "destroy", workspaceId: "w", confirm: true }]);
+  });
+
+  test("requests TPUI previews for every mutation and sends no separate execution", async () => {
+    const { bridge, api, events } = setup();
+    const taskId = "ea0f1133-0bea-430e-9bf8-c89314674dcd";
+    const actions = [
+      { action: "install" },
+      { action: "configure", settings: { cpus: 2 } },
+      { action: "image_pull" }, { action: "image_build" }, { action: "image_reset" },
+      { action: "create", workspaceId: "w" }, { action: "start", workspaceId: "w" },
+      { action: "suspend", workspaceId: "w" }, { action: "resume", workspaceId: "w" },
+      { action: "destroy", workspaceId: "w" },
+      { action: "run_task", workspaceId: "w", prompt: "check the build" },
+      { action: "cancel_task", taskId },
+    ] as const;
+    for (const request of actions) {
+      expect(await microvm(api, bridge, { ...request, dryRun: true, confirm: true })).toMatchObject({ ok: true, dryRun: true });
+    }
+    expect(events).toEqual(actions.map((request) => ({ ...request, domain: "microvm", dryRun: true, confirm: true })));
+  });
+
+  test("passes TPUI policy refusals and includes orphaned machines in the inventory", async () => {
+    const { bridge, api, unsubscribe } = setup();
+    unsubscribe();
+    const machines = [
+      { name: "tp-a", workspaceId: "w", status: "running", image: "guest", limits: { cpus: 2 }, diskUsedBytes: 8192, orphaned: false },
+      { name: "tp-z", workspaceId: null, status: "stopped", image: "old", limits: { cpus: 4 }, diskUsedBytes: 4096, orphaned: true },
+    ];
+    const stop = bridge.subscribe({
+      signal: new AbortController().signal, replies: true,
+      async push(event) {
+        if (event.type !== "action") return;
+        const { id, payload } = event.action;
+        bridge.requests.reply(id, payload.action === "run_task"
+          ? { ok: false, message: "Task access exceeds the MicroVM settings." }
+          : { ok: true, message: "ok", data: { machines } });
+      },
+    });
+    try {
+      expect(await microvm(api, bridge, { action: "list" })).toMatchObject({ data: { machines } });
+      for (const access of [{ network: "allow" }, { mount: "read-write" }] as const) {
+        expect(await microvm(api, bridge, {
+          action: "run_task", workspaceId: "w", prompt: "check", confirm: true, ...access,
+        })).toEqual({ ok: false, message: "Task access exceeds the MicroVM settings." });
+      }
+    } finally {
+      stop();
+    }
   });
 });
 
 describe("terminals and forwarding", () => {
+  test("keeps smolvm installer input and output in the visible terminal", async () => {
+    const { api, bridge, writes } = setup();
+    for (const request of [
+      { action: "capture" },
+      { action: "send", input: "example" },
+      { action: "run", command: "example" },
+      { action: "close" },
+    ] as const) {
+      expect(await terminals(api, bridge, { ...request, terminalId: "install", confirm: true }))
+        .toMatchObject({ ok: false, message: "Use the visible TPUI terminal to interact with the smolvm installer." });
+    }
+    expect(writes).toEqual([]);
+  });
+
   test("scopes focus, creates a shell and bounds capture", async () => {
     const { bridge, api, writes, events } = setup();
     await terminals(api, bridge, { action: "focus", terminalId: "t", workspace: "lib" });

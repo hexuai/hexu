@@ -82,7 +82,7 @@ In **Settings → Experimental**, set **Default session** to **One-shot** or **P
 | Memory | 2 GB | 0.5–32 GB | `--mem` |
 | Disk | 10 GB | 1–128 GB | `--storage` |
 
-Passed to `machine run` and `machine create`. **Disk** covers image layers and guest data (not shared host writes or RAM snapshots). The status of a persistent machine shows its limits; changing defaults leaves existing machines unchanged. [Manager](../../plugins/paseo-manager/README.md#action-reference) inspects smolvm support and machine status, sets defaults, and manages local sessions.
+Passed to `machine run` and `machine create`. **Disk** covers image layers and guest data (not shared host writes or RAM snapshots). The status of a persistent machine shows its limits; changing defaults leaves existing machines unchanged.
 
 ### Keep a smolvm machine
 
@@ -96,6 +96,10 @@ Open **New microVM agent** → **Persistent** (requires `machine create --label`
 Probes [RAM pause/resume](https://github.com/smol-machines/smolvm/blob/main/docs/pause-resume.md), starts compatible machines `--branchable`; **Suspend** = `machine pause`. Host-backed layers (unpacked root dirs) block capture; use an archive. Saved RAM holds secrets; shared folder can drift while suspended.
 
 After interruptions/external edits: **Check again** beside the status. Checks label, mount, net policy pre-op (plus limits on interrupted-create adopt). Gone machine clears record. Changed image/access requires restore or destroy; never revokes running access. Failed resume never boots fresh.
+
+### Control MicroVMs from Manager
+
+Use the [Manager MicroVM action](../../plugins/paseo-manager/README.md#microvms) when operating through a Manager chat. It uses the same local diagnostics, installer, settings, and persistent workspace records as TPUI. Follow the action reference for preview, confirmation, inventory, and guest task monitoring.
 
 ## Cross-OS abstraction and suspend support
 
