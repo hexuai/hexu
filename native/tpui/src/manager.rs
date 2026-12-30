@@ -2245,7 +2245,13 @@ impl AppState {
                     .get("paneId")
                     .and_then(Value::as_u64)
                     .unwrap_or(layout.active_pane);
-                layout.swap_with_next(pane_id);
+                let ids = layout.pane_ids();
+                if let Some(pos) = ids.iter().position(|&id| id == pane_id)
+                    && ids.len() > 1
+                {
+                    let next_id = ids[(pos + 1) % ids.len()];
+                    layout.move_pane(pane_id, next_id, crate::tabs_layout::SplitDropZone::Center);
+                }
                 self.changes.everything();
                 true
             }

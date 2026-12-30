@@ -10,18 +10,10 @@ index 9c0c7cf..121ef17 100644
 +  return { cflags: [ `-I${dir.replaceAll('\\', '/')}` ], archive };
  };
 diff --git a/compiler/index.js b/compiler/index.js
-index 5478859..f4dd1d4 100644
+index 5478859..af9a060 100644
 --- a/compiler/index.js
 +++ b/compiler/index.js
-@@ -5,6 +5,7 @@ import { buildDirOf, hashId } from './modules.js';
- import './prefs.js';
- 
- const fs = (typeof process?.version !== 'undefined' ? (await import('node:fs')) : undefined);
-+const os = (typeof process?.version !== 'undefined' ? (await import('node:os')) : undefined);
- const path = (typeof process?.version !== 'undefined' ? (await import('node:path')).default : undefined);
- const { execSync, spawnSync, spawn } = (typeof process?.version !== 'undefined' ? (await import('node:child_process')) : {});
- const uwebsockets = (typeof process?.version !== 'undefined' ? (await import('./uwebsockets.js')) : undefined);
-@@ -86,6 +87,10 @@ const lockDir = (dir, wait) => {
+@@ -86,6 +86,10 @@ const lockDir = (dir, wait) => {
    return fd;
  };
  const lockBuild = dir => {
@@ -32,16 +24,16 @@ index 5478859..f4dd1d4 100644
    for (;;) {
      if (fs.mkdirSync(dir, { recursive: true })) removeOldBuilds(path.dirname(dir));
      const fd = lockDir(dir, true);
-@@ -218,7 +223,7 @@ export default (code, module = Prefs.module, opts = {}) => {
+@@ -218,7 +222,7 @@ export default (code, module = Prefs.module, opts = {}) => {
        } });
      }
    } else if (target === 'native') {
 -    tmpDir = fs.mkdtempSync(`${(process.env.TMPDIR ?? '/tmp').replace(/\/$/, '')}/porf-`);
-+    tmpDir = fs.mkdtempSync(`${(process.env.TMPDIR ?? os.tmpdir()).replace(/[\\/]+$/, '')}/porf-`);
++    tmpDir = fs.mkdtempSync(`${(process.env.TMPDIR ?? process.env.TEMP ?? process.env.TMP ?? '/tmp').replace(/[\\/]+$/, '')}/porf-`);
      renderFile(`${tmpDir}/porf.c`);
    } else {
      if (outFile) {
-@@ -255,7 +260,7 @@ export default (code, module = Prefs.module, opts = {}) => {
+@@ -255,7 +259,7 @@ export default (code, module = Prefs.module, opts = {}) => {
  
    if (target === 'native') {
      outFile ??= file.split('/').at(-1).split('.')[0];
@@ -50,7 +42,7 @@ index 5478859..f4dd1d4 100644
      const lock = split || Prefs.run ? lockBuild(buildDir) : null;
      const native = () => {
        // clang where installed unless given: gcc builds are much slower
-@@ -307,7 +312,7 @@ export default (code, module = Prefs.module, opts = {}) => {
+@@ -307,7 +311,7 @@ export default (code, module = Prefs.module, opts = {}) => {
        const toDarwin = process.platform === 'darwin' && !Prefs.musl;
        const linkStripArgs = toDarwin ?
          [ '-Wl,-stack_size,0x4000000', ...(Prefs.d ? [] : [ '-Wl,-dead_strip', '-Wl,-dead_strip_dylibs', '-Wl,-x', '-Wl,-exported_symbol,_main', '-Wl,-no_compact_unwind' ]) ] :
@@ -59,19 +51,18 @@ index 5478859..f4dd1d4 100644
        const darwinReleaseCompileArgs = toDarwin && !Prefs.d ? [ '-fvisibility=hidden' ] : [];
        const libs = linkFlags(linkLibs);
        // headers-only uses too: unused helpers kept at -O0 still reference it, and the archive links only what is used
-@@ -436,11 +441,18 @@ export default (code, module = Prefs.module, opts = {}) => {
+@@ -436,11 +440,17 @@ export default (code, module = Prefs.module, opts = {}) => {
            else if (changed.length > 0) {
              // biggest first, so no long unit starts last
              changed.sort((a, b) => b.size - a.size);
 -            execSync(`${xargs}'${job}'`, { input: changed.map(x => x.path).join('\0'), stdio: [ 'pipe', 'inherit', 'inherit', lock ] });
 +            if (process.platform === 'win32') {
-+              const jobs = String(Prefs.j ?? os.cpus().length);
-+              const res = spawnSync('xargs', [ '-0', '-r', '-P', jobs, '-n', '1', 'sh', '-c', job ], { input: changed.map(x => x.path).join('\0'), stdio: [ 'pipe', 'inherit', 'inherit' ] });
-+              if (res.error) throw res.error;
-+              if (res.status !== 0) throw new Error(`unit compilation failed (${res.signal ?? `exit ${res.status}`})`);
-+            } else {
-+              execSync(`${xargs}'${job}'`, { input: changed.map(x => x.path).join('\0'), stdio: [ 'pipe', 'inherit', 'inherit', lock ] });
-+            }
++              const jobs = String(Prefs.j ?? process.env.NUMBER_OF_PROCESSORS ?? 4);
++              const r = spawnSync('xargs', [ '-0', '-r', '-P', jobs, '-n', '1', 'sh', '-c', job ], {
++                input: changed.map(x => x.path).join('\0'), stdio: [ 'pipe', 'inherit', 'inherit' ]
++              });
++              if (r.error || r.status !== 0) throw r.error ?? new Error(`unit compilation failed (${r.signal ?? `exit ${r.status}`})`);
++            } else execSync(`${xargs}'${job}'`, { input: changed.map(x => x.path).join('\0'), stdio: [ 'pipe', 'inherit', 'inherit', lock ] });
            }
          if (logProgress) progressDone(`compiled ${changed.length}/${objects.length} units (using ${cc.split(' ')[0]})`, t5);
          // thousands of object paths overflow the linker's arguments
@@ -80,7 +71,7 @@ index 5478859..f4dd1d4 100644
          return [ `@${buildDir}/objects` ];
        };
        const ccUnits = [ ...compiler, '-c', ...compileOnlyArgs ].join(' ');
-@@ -486,6 +498,7 @@ export default (code, module = Prefs.module, opts = {}) => {
+@@ -486,6 +496,7 @@ export default (code, module = Prefs.module, opts = {}) => {
          ...(adaLib ? [ adaLib.archive ] : []),
          '-lm', // link math.h
          ...libs.ldflags,
@@ -89,10 +80,10 @@ index 5478859..f4dd1d4 100644
          ...(isTinyCC ? [] : linkStripArgs)
        ];
 diff --git a/compiler/modules.js b/compiler/modules.js
-index 497b12e..51bea32 100644
+index 497b12e..5cf1a55 100644
 --- a/compiler/modules.js
 +++ b/compiler/modules.js
-@@ -4,14 +4,27 @@ import lowerTs from './typescript.js';
+@@ -4,14 +4,23 @@ import lowerTs from './typescript.js';
  
  const fs = (typeof process?.version !== 'undefined' ? (await import('node:fs')) : undefined);
  
@@ -103,18 +94,14 @@ index 497b12e..51bea32 100644
 +  p = normPath(p);
 +  const i = p.lastIndexOf('/');
 +  if (i <= 0) return p[0] === '/' ? '/' : p;
-+  if (i === 2 && p[1] === ':') return p.slice(0, 3);
-+  return p.slice(0, i);
++  return i === 2 && p[1] === ':' ? p.slice(0, 3) : p.slice(0, i);
 +};
  const joinPath = (dir, rel) => {
-+  dir = normPath(dir);
-+  rel = normPath(rel);
-+  const full = isAbsPath(rel) ? rel : dir + '/' + rel;
++  const full = normPath(isAbsPath(rel) ? rel : dir + '/' + rel);
 +  const drive = /^[A-Za-z]:/.test(full) ? full.slice(0, 2) : '';
-+  const rest = drive ? full.slice(2) : full;
    const parts = [];
 -  for (const x of (rel[0] === '/' ? rel : dir + '/' + rel).split('/')) {
-+  for (const x of rest.split('/')) {
++  for (const x of (drive ? full.slice(2) : full).split('/')) {
      if (x === '..') parts.pop();
      else if (x !== '.' && x !== '') parts.push(x);
    }
@@ -123,7 +110,7 @@ index 497b12e..51bea32 100644
  };
  const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
  const isDir = p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-@@ -27,7 +40,7 @@ export const hashId = str => {
+@@ -27,7 +36,7 @@ export const hashId = str => {
    return (h >>> 0).toString(36);
  };
  
@@ -132,7 +119,7 @@ index 497b12e..51bea32 100644
  
  // names (or dotted Object.member reads) from `names` referenced in an ast, ignoring keys and member properties
  export const usedNames = (node, names, out = new Set()) => {
-@@ -107,8 +120,9 @@ const findPackage = (dir, name) => {
+@@ -107,8 +116,9 @@ const findPackage = (dir, name) => {
      const pkgDir = dir + '/node_modules/' + name;
      // like node, a package without package.json still resolves its files
      if (isDir(pkgDir)) return pkgDir;
@@ -144,7 +131,7 @@ index 497b12e..51bea32 100644
    }
  };
  
-@@ -157,9 +171,11 @@ const resolveExports = (exports, subpath, conditions) => {
+@@ -157,9 +167,11 @@ const resolveExports = (exports, subpath, conditions) => {
  };
  
  const nearestPackage = dir => {
@@ -158,7 +145,7 @@ index 497b12e..51bea32 100644
    }
  };
  
-@@ -201,14 +217,15 @@ const resolve = (spec, from, cjs, runtime, aliased = false) => {
+@@ -201,14 +213,15 @@ const resolve = (spec, from, cjs, runtime, aliased = false) => {
      const to = Prefs[k];
      const empty = to === '' || to === true;
      // a file stands in for the package itself, an empty module or another package for its subpaths too
@@ -177,7 +164,7 @@ index 497b12e..51bea32 100644
    if (spec.startsWith('node:')) {
      if (Prefs.safe) throw new Error(`porffor: node builtin modules are not allowed in --safe (${spec})`);
      const key = builtinKey(spec.slice(5), from, true);
-@@ -231,7 +248,7 @@ const resolve = (spec, from, cjs, runtime, aliased = false) => {
+@@ -231,7 +244,7 @@ const resolve = (spec, from, cjs, runtime, aliased = false) => {
    const conditions = [ 'porffor', runtime ? 'node' : 'worker', cjs ? 'require' : 'import', 'module-sync', 'default', ...(Prefs.conditions ? String(Prefs.conditions).split(',') : []) ];
    let out = null;
    // trailing slashes, . and .. only name directories
@@ -186,7 +173,7 @@ index 497b12e..51bea32 100644
    else if (spec[0] === '#') {
      const pkgDir = nearestPackage(dirname(from));
      const target = pkgDir && resolveMap(readPackage(pkgDir).imports ?? {}, spec, conditions);
-@@ -258,7 +275,7 @@ const resolve = (spec, from, cjs, runtime, aliased = false) => {
+@@ -258,7 +271,7 @@ const resolve = (spec, from, cjs, runtime, aliased = false) => {
    }
    if (!out) throw Object.assign(new Error(`porffor: cannot resolve '${spec}' from ${from}`), { notFound: true });
    // modules are their real path like in node, so symlinked paths (pnpm, /tmp on macos) share one instance
@@ -195,7 +182,7 @@ index 497b12e..51bea32 100644
  };
  
  // data: urls are [mime][;base64],data
-@@ -1021,7 +1038,7 @@ export default (entrySource, entryFile, opts = {}) => {
+@@ -1021,7 +1034,7 @@ export default (entrySource, entryFile, opts = {}) => {
      // data: urls are javascript or json, esm imports check their type attribute against the module's format
      const mime = file.startsWith('data:') ? file.slice(5, file.search(/[,;]/)) : null;
      const json = file.endsWith('.json') || mime === 'application/json';
@@ -204,7 +191,7 @@ index 497b12e..51bea32 100644
      const formatError = mime != null && mime !== 'text/javascript' && mime !== 'application/json' ? { error: `Unknown module format: ${mime} for URL ${file}`, errorType: 'TypeError', code: 'ERR_UNKNOWN_MODULE_FORMAT' } :
        !node.attributes || file.startsWith(RUNTIME_ROOT) ? null :
        type != null && type !== 'json' && type !== 'text' ? { error: `Import attribute "type" with value "${type}" is not supported`, errorType: 'TypeError', code: 'ERR_IMPORT_ATTRIBUTE_UNSUPPORTED' } :
-@@ -1987,7 +2004,7 @@ export default (entrySource, entryFile, opts = {}) => {
+@@ -1987,7 +2000,7 @@ export default (entrySource, entryFile, opts = {}) => {
      }
      // data: modules have no file
      const data = mod.file.startsWith('data:');
@@ -265,7 +252,7 @@ index 5ef4814..96d060e 100755
    fs.writeFileSync(join(__dirname, 'builtins_precompiled.js'), await precompile());
  }
 diff --git a/compiler/render.js b/compiler/render.js
-index 9abcce0..9d63b91 100644
+index 9abcce0..8915121 100644
 --- a/compiler/render.js
 +++ b/compiler/render.js
 @@ -169,7 +169,8 @@ const DATA_MAP = `#include <fcntl.h>
@@ -278,16 +265,7 @@ index 9abcce0..9d63b91 100644
    return -1;
  #else
    if (sysconf(_SC_PAGESIZE) > 16384) return -1;
-@@ -1061,7 +1062,7 @@ ${Array.from({ length: DYN_REGS + 1 }, (_, n) => `${st}PORF_NOINLINE jsval porf_
-           emit(`${ind()}_porf_t${region.id}:;\n`);
-         }
-         emit(`${ind()}porf_try_depth++;\n`);
--        emit(`${ind()}if (_setjmp(porf_try_ensure()[porf_try_depth - 1]) == 0) {\n`);
-+        emit(`${ind()}if (PORF_SETJMP(porf_try_ensure()[porf_try_depth - 1]) == 0) {\n`);
-         activeTryDepth++;
-         depth++;
-         if (region) {
-@@ -2020,18 +2021,22 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
+@@ -2020,7 +2021,7 @@ ${st}PORF_THK_ATTR PORF_CC jsval porf_thk_bad(${dynThunkParams}) {
        }
        blob.set(image.subarray(full * P - imageBase), next * P);
        blobLen = blob.length;
@@ -296,199 +274,7 @@ index 9abcce0..9d63b91 100644
        init = DATA_MAP + `static const u32 porf_data_pages[] = { ${pageRuns.map(([ pg, n, b ]) => `${pg * P}u, ${b * P}u, ${n * P}u`).join(', ')} };\n` +
          `static void porf_data_init(void) {\n  memcpy(MEM + ${imageBase}, porf_data + ${imageBase}, ${P - imageBase}u);\n  memcpy(MEM + ${full * P}u, porf_data + ${next * P}u, ${tail}u);\n` +
          `  off_t off;\n  const int fd = porf_data_file(&off);\n  for (u32 i = 0; i < ${pageRuns.length * 3}u; i += 3) {\n` +
-         `    const u32 mem = porf_data_pages[i], at = porf_data_pages[i + 1], len = porf_data_pages[i + 2];\n` +
-+        `#ifdef _WIN32\n` +
-+        `    memcpy(MEM + mem, porf_data + at, len);\n` +
-+        `#else\n` +
-         `    if (fd < 0 || mmap(MEM + mem, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, off + at) == MAP_FAILED) memcpy(MEM + mem, porf_data + at, len);\n` +
-+        `#endif\n` +
-         `  }\n  if (fd >= 0) close(fd);\n}\n\n`;
-     } else if (prefs.compressData && blobLen > 0) {
-       // the runs compress, then decode aside and spread out, never touching the zeros between them
-       const compressed = lz4Compress(blob);
-       if (compressed.len < blobLen) {
--        init = LZ4_DECODE + runsTable + `static void porf_data_init(void) {\n  u8* const runs = mmap(NULL, ${blobLen}u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);\n  porf_lz4_decode(porf_data, ${compressed.len}u, runs);\n  const u8* src = runs;\n${scatter}  munmap(runs, ${blobLen}u);\n}\n\n`;
-+        init = LZ4_DECODE + runsTable + `static void porf_data_init(void) {\n#ifdef _WIN32\n  u8* const runs = (u8*)VirtualAlloc(NULL, ${blobLen}u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);\n#else\n  u8* const runs = mmap(NULL, ${blobLen}u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);\n#endif\n  porf_lz4_decode(porf_data, ${compressed.len}u, runs);\n  const u8* src = runs;\n${scatter}#ifdef _WIN32\n  VirtualFree(runs, 0, MEM_RELEASE);\n#else\n  munmap(runs, ${blobLen}u);\n#endif\n}\n\n`;
-         blob = compressed.out;
-         blobLen = compressed.len;
-       }
-@@ -2239,7 +2244,7 @@ ${st}jsval porf_promise_settled(jsval value, i32 state) {
-       emit(`
- ${st}jsval porf_async_call_sync(u32 idx, jsval callee, u32 env, jsval thisv, jsval newtv, i32 argc, jsbits* argv) {
-   const i32 try_idx = porf_try_depth++;
--  if (_setjmp(porf_try_ensure()[try_idx]) == 0) {
-+  if (PORF_SETJMP(porf_try_ensure()[try_idx]) == 0) {
-     const jsval result = porf_invoke(idx, callee, env, thisv, newtv, argc, argv);
-     porf_try_depth = try_idx;
-     const jsval out_promise = porf_promise_settled(JV_UNDEFINED, 0);
-@@ -2264,7 +2269,7 @@ static void porf_promise_run_coro_reaction_coro(u32 reaction) {
-   const i32 is_throw = (i32)*(u32*)(MEM + reaction + PORF_REACTION_PAYLOAD);
- 
-   const i32 try_idx = porf_try_depth++;
--  if (_setjmp(porf_try_ensure()[try_idx]) == 0) {
-+  if (PORF_SETJMP(porf_try_ensure()[try_idx]) == 0) {
-     const i32 done = porf_coro_call_step(call, value, is_throw);
-     porf_try_depth = try_idx;
-     if (done) {
-@@ -2312,7 +2317,7 @@ ${st}i32 __Porffor_coroutine_resume(jsval gen, jsval value, i32 mode) {
- 
-   // an exception escaping the body finishes it, re-raise to the caller
-   const i32 try_idx = porf_try_depth++;
--  if (_setjmp(porf_try_ensure()[try_idx]) == 0) {
-+  if (PORF_SETJMP(porf_try_ensure()[try_idx]) == 0) {
-     const i32 done = porf_coro_call_step(call, value, mode == 1);
-     porf_try_depth = try_idx;
-     return done;
-@@ -2358,7 +2363,7 @@ ${st}jsval porf_coro_start(u8 flags, u32 idx, jsval callee, u32 env, jsval thisv
-     porf_coro_init(call, call->heap, frame, idx, callee, env, thisv, newtv, argc, argv);
-     if (flags & ${FN_CORO_INIT}u) {
-       const i32 try_idx = porf_try_depth++;
--      if (_setjmp(porf_try_ensure()[try_idx]) == 0) {
-+      if (PORF_SETJMP(porf_try_ensure()[try_idx]) == 0) {
-         (void)porf_coro_call_step(call, JV_UNDEFINED, 0);
-         porf_try_depth = try_idx;
-       } else {
-@@ -2376,7 +2381,7 @@ ${st}jsval porf_coro_start(u8 flags, u32 idx, jsval callee, u32 env, jsval thisv
-   porf_coro_init(call, bytes <= 1024u ? 0 : call->heap, frame, idx, callee, env, thisv, newtv, argc, argv);
-   const jsval out_promise = porf_promise_pending();
-   const i32 try_idx = porf_try_depth++;
--  if (_setjmp(porf_try_ensure()[try_idx]) == 0) {
-+  if (PORF_SETJMP(porf_try_ensure()[try_idx]) == 0) {
-     const i32 done = porf_coro_call_step(call, JV_UNDEFINED, 0);
-     porf_try_depth = try_idx;
-     if (done) {
-@@ -2578,7 +2583,13 @@ static u32 porf_heap_committed = 0;
- static void porf_commit(u32 end) {
-   if (end <= porf_heap_committed) return;
-   u32 want = (end + (1u << 20)) & ~((1u << 20) - 1);
--  if (end > PORF_HEAP_LIMIT || !PORF_CAN_DECOMMIT || mprotect(MEM, want, PROT_READ | PROT_WRITE) != 0) {
-+  int ok = end <= PORF_HEAP_LIMIT && PORF_CAN_DECOMMIT;
-+#ifdef _WIN32
-+  if (ok) ok = VirtualAlloc(MEM + porf_heap_committed, (size_t)(want - porf_heap_committed), MEM_COMMIT, PAGE_READWRITE) != NULL;
-+#else
-+  if (ok) ok = mprotect(MEM, want, PROT_READ | PROT_WRITE) == 0;
-+#endif
-+  if (!ok) {
-     fprintf(stderr, "porffor: out of memory (commit %u)\\n", want);
-     exit(1);
-   }
-@@ -2586,9 +2597,16 @@ static void porf_commit(u32 end) {
- }
- 
- static void porf_arena_init(void) {
--  void* got = mmap(PORF_ARENA_HINT, PORF_ARENA_RESERVE, PORF_MMAP_RESERVE_PROT,
-+  void* got = NULL;
-+#ifdef _WIN32
-+  got = VirtualAlloc(PORF_ARENA_HINT, PORF_ARENA_RESERVE, MEM_RESERVE, PAGE_NOACCESS);
-+  if (!got) got = VirtualAlloc(NULL, PORF_ARENA_RESERVE, MEM_RESERVE, PAGE_NOACCESS);
-+#else
-+  got = mmap(PORF_ARENA_HINT, PORF_ARENA_RESERVE, PORF_MMAP_RESERVE_PROT,
-     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
--  if (got == MAP_FAILED) {
-+  if (got == MAP_FAILED) got = NULL;
-+#endif
-+  if (!got) {
-     fprintf(stderr, "porffor: failed to reserve arena\\n");
-     exit(1);
-   }
-@@ -2834,7 +2852,13 @@ static void porf_commit(u64 end) {
-     fprintf(stderr, "porffor: out of memory (commit %llu)\\n", (unsigned long long)want);
-     exit(1);
-   }
--  if (PORF_CAN_DECOMMIT && mprotect(MEM + porf_heap_committed, (size_t)(want - porf_heap_committed), PROT_READ | PROT_WRITE) != 0) {
-+  int commit_fail = 0;
-+#ifdef _WIN32
-+  if (PORF_CAN_DECOMMIT) commit_fail = VirtualAlloc(MEM + porf_heap_committed, (size_t)(want - porf_heap_committed), MEM_COMMIT, PAGE_READWRITE) == NULL;
-+#else
-+  if (PORF_CAN_DECOMMIT) commit_fail = mprotect(MEM + porf_heap_committed, (size_t)(want - porf_heap_committed), PROT_READ | PROT_WRITE) != 0;
-+#endif
-+  if (commit_fail) {
-     fprintf(stderr, "porffor: out of memory (commit %llu)\\n", (unsigned long long)want);
-     exit(1);
-   }
-@@ -2868,9 +2892,16 @@ static void porf_gc_alias_init(void) {
- }
- 
- static void porf_arena_init(void) {
--  void* got = mmap(PORF_ARENA_HINT, PORF_ARENA_RESERVE, PORF_MMAP_RESERVE_PROT,
-+  void* got = NULL;
-+#ifdef _WIN32
-+  got = VirtualAlloc(PORF_ARENA_HINT, PORF_ARENA_RESERVE, MEM_RESERVE, PAGE_NOACCESS);
-+  if (!got) got = VirtualAlloc(NULL, PORF_ARENA_RESERVE, MEM_RESERVE, PAGE_NOACCESS);
-+#else
-+  got = mmap(PORF_ARENA_HINT, PORF_ARENA_RESERVE, PORF_MMAP_RESERVE_PROT,
-     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
--  if (got == MAP_FAILED) {
-+  if (got == MAP_FAILED) got = NULL;
-+#endif
-+  if (!got) {
-     fprintf(stderr, "porffor: failed to reserve arena\\n");
-     exit(1);
-   }
-@@ -2891,9 +2922,15 @@ static void porf_arena_init(void) {
-   const size_t pk_bytes = (size_t)PORF_GC_NPAGES;
-   const size_t pm_bytes = (size_t)PORF_GC_NPAGES * sizeof(struct porf_gc_page);
-   const size_t side_bytes = kinds_bytes + bits_bytes * 4 + cards_bytes + pk_bytes + pm_bytes;
--  u8* side = (u8*)mmap(NULL, side_bytes, PROT_READ | PROT_WRITE,
-+  u8* side = NULL;
-+#ifdef _WIN32
-+  side = (u8*)VirtualAlloc(NULL, side_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-+#else
-+  void* sm = mmap(NULL, side_bytes, PROT_READ | PROT_WRITE,
-     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
--  if (side == MAP_FAILED) {
-+  side = sm == MAP_FAILED ? NULL : (u8*)sm;
-+#endif
-+  if (!side) {
-     fprintf(stderr, "porffor: failed to reserve gc metadata\\n");
-     exit(1);
-   }
-@@ -4428,7 +4465,7 @@ static void porf_gc_cons_scan_range(const u64* lo, const u64* hi) {
- 
- static void porf_gc_mark_cons_roots(void) {
-   jmp_buf regs;
--  if (_setjmp(regs) == 0) {
-+  if (PORF_SETJMP(regs) == 0) {
-     porf_gc_cons_scan_range((const u64*)&regs, (const u64*)((const char*)&regs + sizeof(regs)));
-   }
-   volatile u64 anchor = 0;
-@@ -4576,7 +4613,9 @@ static void porf_gc_madv_dontneed(u8* lo, u8* hi) {
-   lo = (u8*)(((uintptr_t)lo + 16383u) & ~(uintptr_t)16383u);
-   hi = (u8*)((uintptr_t)hi & ~(uintptr_t)16383u);
-   if (hi <= lo) return;
--#if PORF_CAN_DECOMMIT && defined(__APPLE__)
-+#if PORF_CAN_DECOMMIT && defined(_WIN32)
-+  (void)VirtualAlloc(lo, (size_t)(hi - lo), MEM_RESET, PAGE_READWRITE);
-+#elif PORF_CAN_DECOMMIT && defined(__APPLE__)
-   // macos keeps madvised pages resident until memory pressure, a fresh mapping drops them now
-   (void)mmap(lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
- #elif PORF_CAN_DECOMMIT && defined(MADV_DONTNEED)
-@@ -4635,9 +4674,13 @@ static void porf_gc_maybe_trim_memory(void) {
- 
-   if (!PORF_CAN_DECOMMIT) return;
-   // replacing the tail drops its pages but keeps the reservation
-+#ifdef _WIN32
-+  if (!VirtualFree(MEM + wanted, trim_bytes, MEM_DECOMMIT)) return;
-+#else
-   if (mmap(MEM + wanted, trim_bytes, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) return;
- #ifdef MADV_NOHUGEPAGE
-   (void)madvise(MEM + wanted, trim_bytes, MADV_NOHUGEPAGE);
-+#endif
- #endif
-   porf_heap_committed = wanted;
- }
-@@ -4834,17 +4877,38 @@ const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc
- #include <stdio.h>
- #include <stdlib.h>
- #include <setjmp.h>
-+#ifdef _WIN32
-+#define PORF_SETJMP(b) _setjmp((b), NULL)
-+#define PORF_LONGJMP(b, v) longjmp((b), (v))
-+#else
-+#define PORF_SETJMP(b) _setjmp(b)
-+#define PORF_LONGJMP(b, v) _longjmp(b, v)
-+#endif
- #include <math.h>
+@@ -4838,13 +4839,60 @@ const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc
  
  #include <signal.h>
  #include <unistd.h>
@@ -507,7 +293,40 @@ index 9abcce0..9d63b91 100644
 +#include <direct.h>
 +#include <process.h>
 +#include <locale.h>
++#define _setjmp(b) _setjmp((b), NULL)
++#define _longjmp(b, v) longjmp((b), (v))
 +#define getentropy(buf, len) (BCryptGenRandom(NULL, (PUCHAR)(buf), (ULONG)(len), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? 0 : -1)
++#define realpath(p, buf) _fullpath((buf), (p), (buf) ? 4096 : 0)
++enum { PROT_NONE = 0, PROT_READ = 1, PROT_WRITE = 2, MAP_PRIVATE = 2, MAP_FIXED = 16, MAP_ANONYMOUS = 32, MAP_ANON = 32, MAP_NORESERVE = 0,
++  O_NOCTTY = 0, O_DIRECTORY = 0, O_NOFOLLOW = 0, O_SYNC = 0, O_DSYNC = 0, O_NONBLOCK = 0, _SC_PAGESIZE = 0, _SC_NPROCESSORS_ONLN = 1, F_GETFL = 0, F_SETFL = 0,
++  ESOCKTNOSUPPORT = WSAESOCKTNOSUPPORT, ESHUTDOWN = WSAESHUTDOWN, EHOSTDOWN = WSAEHOSTDOWN };
++#define MAP_FAILED ((void*)-1)
++#define MADV_DONTNEED 4
++static inline long porf_win_sysconf(int n) {
++  SYSTEM_INFO si;
++  GetSystemInfo(&si);
++  return n == _SC_PAGESIZE ? (long)si.dwPageSize : (long)si.dwNumberOfProcessors;
++}
++static inline ssize_t porf_win_readlink(const char *p, char *buf, size_t cap) {
++  DWORD n = strcmp(p, "/proc/self/exe") == 0 ? GetModuleFileNameA(NULL, buf, (DWORD)cap) : 0;
++  return n > 0 && n < cap ? (ssize_t)n : -1;
++}
++static inline void* porf_win_mmap(void* addr, size_t len, int prot, int flags, int fd, off_t off) {
++  (void)off;
++  if (fd >= 0) return MAP_FAILED;
++  if ((flags & MAP_FIXED) && prot == PROT_NONE) return VirtualFree(addr, len, MEM_DECOMMIT) ? addr : MAP_FAILED;
++  void* p = VirtualAlloc(prot == PROT_NONE ? addr : NULL, len, prot == PROT_NONE ? MEM_RESERVE : MEM_RESERVE | MEM_COMMIT, prot == PROT_NONE ? PAGE_NOACCESS : PAGE_READWRITE);
++  if (!p && prot == PROT_NONE && addr) p = VirtualAlloc(NULL, len, MEM_RESERVE, PAGE_NOACCESS);
++  return p ? p : MAP_FAILED;
++}
++#define sysconf porf_win_sysconf
++#define readlink porf_win_readlink
++#define fpurge(f) ((void)(f))
++#define fcntl(f, c, ...) ((void)(f), (void)(c), 0)
++#define mmap porf_win_mmap
++#define munmap(p, n) (VirtualFree((p), 0, MEM_RELEASE) ? 0 : -1)
++#define mprotect(p, n, prot) ((void)(prot), VirtualAlloc((p), (n), MEM_COMMIT, PAGE_READWRITE) ? 0 : -1)
++#define madvise(p, n, adv) ((void)(adv), VirtualAlloc((p), (n), MEM_RESET, PAGE_READWRITE) ? 0 : -1)
 +#else
 +#include <sys/random.h>
 +#include <sys/mman.h>
@@ -518,7 +337,7 @@ index 9abcce0..9d63b91 100644
  #include <time.h>
  #if defined(__APPLE__) && !defined(__TINYC__)
  #include <mach-o/dyld.h>
-@@ -5201,6 +5265,17 @@ static int porf_tz_known(void) {
+@@ -5201,6 +5249,15 @@ static int porf_tz_known(void) {
  // local offset in ms at utc t, and its abbreviation
  static f64 porf_tz_offset_at(f64 t, char* name) {
    const time_t s = (time_t)floor(t / 1000.0);
@@ -528,15 +347,13 @@ index 9abcce0..9d63b91 100644
 +    if (name) strcpy(name, "UTC");
 +    return 0.0;
 +  }
-+  if (name) {
-+    if (strftime(name, 32, "%Z", &loc) == 0) strcpy(name, "UTC");
-+  }
++  if (name && strftime(name, 32, "%Z", &loc) == 0) strcpy(name, "UTC");
 +  return (f64)(_mkgmtime(&loc) - _mkgmtime(&gm)) * 1000.0;
 +#else
    struct tm tm;
    if (!porf_tz_known() || localtime_r(&s, &tm) == NULL) {
      if (name) strcpy(name, "UTC");
-@@ -5214,6 +5289,7 @@ static f64 porf_tz_offset_at(f64 t, char* name) {
+@@ -5214,6 +5271,7 @@ static f64 porf_tz_offset_at(f64 t, char* name) {
      name[n] = 0;
    }
    return (f64)tm.tm_gmtoff * 1000.0;
@@ -544,37 +361,12 @@ index 9abcce0..9d63b91 100644
  }
  
  // offsets change at most once an hour
-@@ -5290,10 +5366,15 @@ ${st}i32 porf_local_zone_id(char* out, i32 cap) {
-   if (tz && tz[0]) {
-     if (tz[0] == ':') tz++;
-   } else {
-+#ifdef _WIN32
-+    (void)buf;
-+    return 0;
-+#else
-     const ssize_t n = readlink("/etc/localtime", buf, sizeof(buf) - 1);
-     if (n <= 0) return 0;
-     buf[n] = 0;
-     tz = buf;
-+#endif
-   }
-   const char* z = strstr(tz, "zoneinfo/");
-   if (z) tz = z + 9;
-@@ -5353,7 +5434,7 @@ PORF_NORETURN ${st}void porf_throw(jsval v) {
-   porf_exception = v;
- ${iterClose ? `  porf_iter_unwind();
- ` : ''}\
--  if (porf_try_depth > 0) _longjmp(porf_try_data[porf_try_depth - 1], 1);
-+  if (porf_try_depth > 0) PORF_LONGJMP(porf_try_data[porf_try_depth - 1], 1);
- ${fatal ? `  ${fatal}(v);
- ` : ''}\
- ${toStr ? `
-@@ -5417,8 +5498,12 @@ ${st}__attribute__((noinline)) void porf_scrub_stack(void) {
+@@ -5417,8 +5475,12 @@ ${st}__attribute__((noinline)) void porf_scrub_stack(void) {
  ${st}void porf_idle_sleep(f64 ms) {
    const i64 idle_in = porf_gc_idle_due();
    const f64 now = idle_in >= 0 && (f64)idle_in < ms ? (f64)idle_in : ms;
 +#ifdef _WIN32
-+  Sleep(now > 0 ? (DWORD)ceil(now) : 0);
++  if (now > 0) Sleep((DWORD)ceil(now));
 +#else
    struct timespec ts = { (time_t)(now / 1000), (long)((now - (f64)((i64)now / 1000) * 1000) * 1e6) };
    nanosleep(&ts, NULL);
@@ -582,16 +374,7 @@ index 9abcce0..9d63b91 100644
    if (now == ms) return;
    porf_gc_idle();
    porf_idle_sleep(ms - now);
-@@ -5567,7 +5652,7 @@ static void porf_iter_unwind(void) {
-     const jsval rec = porf_iter_open;
-     porf_iter_open = porf_arr_get((u32)rec.val, 4);
-     const i32 depth = porf_try_depth++;
--    if (_setjmp(porf_try_ensure()[depth]) == 0) ${iterClose}(rec);
-+    if (PORF_SETJMP(porf_try_ensure()[depth]) == 0) ${iterClose}(rec);
-       else if (porf_jv_eq(exception, porf_box(0.0, ${TYPES.__porffor_generator}))) exception = porf_exception;
-     porf_try_depth = depth;
-   }
-@@ -6560,7 +6645,28 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_ic_get(jsval o, i32 key, i32 slot) { retur
+@@ -6560,7 +6622,24 @@ ${st}PORF_NOINLINE PORF_CC jsval porf_ic_get(jsval o, i32 key, i32 slot) { retur
  
  static int porf_argc;
  static char** porf_argv;
@@ -599,15 +382,11 @@ index 9abcce0..9d63b91 100644
 +static LONG CALLBACK porf_win_crash(EXCEPTION_POINTERS *ep) {
 +  EXCEPTION_RECORD *r = ep->ExceptionRecord;
 +  if (r->ExceptionCode < 0x80000000ul) return EXCEPTION_CONTINUE_SEARCH;
-+  void *base = (void*)GetModuleHandleA(NULL);
++  uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
 +  void *ret = ep->ContextRecord && ep->ContextRecord->Rsp ? *(void**)ep->ContextRecord->Rsp : NULL;
 +  fprintf(stderr, "porffor: win32 exception 0x%08lx at %p (rva=0x%llx, ret=%p, ret_rva=0x%llx, mem=%p, info0=%p, info1=%p)\\n",
-+    (unsigned long)r->ExceptionCode, r->ExceptionAddress,
-+    (unsigned long long)((uintptr_t)r->ExceptionAddress - (uintptr_t)base),
-+    ret, (unsigned long long)((uintptr_t)ret - (uintptr_t)base),
-+    (void*)porf_mem,
-+    r->NumberParameters > 0 ? (void*)r->ExceptionInformation[0] : NULL,
-+    r->NumberParameters > 1 ? (void*)r->ExceptionInformation[1] : NULL);
++    (unsigned long)r->ExceptionCode, r->ExceptionAddress, (unsigned long long)((uintptr_t)r->ExceptionAddress - base), ret, (unsigned long long)((uintptr_t)ret - base),
++    (void*)porf_mem, r->NumberParameters > 0 ? (void*)r->ExceptionInformation[0] : NULL, r->NumberParameters > 1 ? (void*)r->ExceptionInformation[1] : NULL);
 +  fflush(stderr);
 +  return EXCEPTION_CONTINUE_SEARCH;
 +}
@@ -621,7 +400,7 @@ index 9abcce0..9d63b91 100644
    porf_argv = argv;
    porf_arena_init();
 diff --git a/compiler/uwebsockets.js b/compiler/uwebsockets.js
-index ae23853..2a33b5a 100644
+index ae23853..2f82876 100644
 --- a/compiler/uwebsockets.js
 +++ b/compiler/uwebsockets.js
 @@ -57,10 +57,11 @@ export const cachedDep = (name, files, fill) => {
@@ -631,9 +410,8 @@ index ae23853..2a33b5a 100644
 +    run('git', [ 'config', 'core.autocrlf', 'false' ], { cwd: dir });
      run('git', [ 'remote', 'add', 'origin', UWS_REPO_URL ], { cwd: dir });
      run('git', [ 'fetch', '--depth', '1', 'origin', UWS_COMMIT ], { cwd: dir });
--    run('git', [ 'checkout', '--detach', 'FETCH_HEAD' ], { cwd: dir });
+     run('git', [ 'checkout', '--detach', 'FETCH_HEAD' ], { cwd: dir });
 -    run('git', [ 'submodule', 'update', '--init', '--depth', '1', 'uSockets' ], { cwd: dir });
-+    run('git', [ '-c', 'core.autocrlf=false', 'checkout', '--detach', 'FETCH_HEAD' ], { cwd: dir });
 +    run('git', [ '-c', 'core.autocrlf=false', 'submodule', 'update', '--init', '--depth', '1', 'uSockets' ], { cwd: dir });
      for (const patch of patches) run('git', [ 'apply' ], { cwd: dir, input: patch });
    });
@@ -648,7 +426,7 @@ index ae23853..2a33b5a 100644
      archive: ensureUSockets(uwsDir, cc, cxx, cflags, ssl, version)
    };
 diff --git a/compiler/uwebsockets/porf_uws.cpp b/compiler/uwebsockets/porf_uws.cpp
-index 25e3eb8..3111f3b 100644
+index 25e3eb8..a608e8c 100644
 --- a/compiler/uwebsockets/porf_uws.cpp
 +++ b/compiler/uwebsockets/porf_uws.cpp
 @@ -4,10 +4,12 @@
@@ -664,17 +442,14 @@ index 25e3eb8..3111f3b 100644
  #include <cerrno>
  #include <charconv>
  #include <cstring>
-@@ -702,7 +704,17 @@ int porf_uws_detach(int slot, const char **head, size_t *head_len, void **ssl) {
+@@ -702,7 +704,14 @@ int porf_uws_detach(int slot, const char **head, size_t *head_len, void **ssl) {
    if (!secure) ((Socket<false> *)socket)->uncork();
    *head = uWS::httpRemaining.data();
    *head_len = uWS::httpRemaining.size();
 +#ifdef _WIN32
-+  SOCKET orig_fd = (SOCKET)us_poll_fd((us_poll_t *)socket);
 +  WSAPROTOCOL_INFOW pi;
-+  SOCKET dup_sock = INVALID_SOCKET;
-+  if (WSADuplicateSocketW(orig_fd, GetCurrentProcessId(), &pi) == 0) {
-+    dup_sock = WSASocketW(pi.iAddressFamily, pi.iSocketType, pi.iProtocol, &pi, 0, WSA_FLAG_OVERLAPPED);
-+  }
++  SOCKET dup_sock = WSADuplicateSocketW((SOCKET)us_poll_fd((us_poll_t *)socket), GetCurrentProcessId(), &pi) == 0
++    ? WSASocketW(pi.iAddressFamily, pi.iSocketType, pi.iProtocol, &pi, 0, WSA_FLAG_OVERLAPPED) : INVALID_SOCKET;
 +  const int fd = dup_sock == INVALID_SOCKET ? -1 : (int)dup_sock;
 +#else
    const int fd = dup(us_poll_fd((us_poll_t *)socket));
@@ -697,7 +472,7 @@ index 0b364b8..9dd1dae 100644
    if (!entry) {
      console.error(`Error: Cannot find module '${path}'\n    at Module._resolveFilename (node:internal/modules/cjs/loader) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: []\n}`);
 diff --git a/runtime/node/c-helpers.js b/runtime/node/c-helpers.js
-index 234cd71..2ff4774 100644
+index 234cd71..be09e2b 100644
 --- a/runtime/node/c-helpers.js
 +++ b/runtime/node/c-helpers.js
 @@ -2,15 +2,19 @@
@@ -734,135 +509,24 @@ index 234cd71..2ff4774 100644
  };
  
  // errno -> libuv's name and message
-@@ -208,7 +217,9 @@ static const porf_node_error porf_node_errors[] = {
-   { ENFILE, "ENFILE", "file table overflow" },
-   { EMFILE, "EMFILE", "too many open files" },
-   { ENOTTY, "ENOTTY", "inappropriate ioctl for device" },
-+#ifdef ETXTBSY
-   { ETXTBSY, "ETXTBSY", "text file is busy" },
-+#endif
-   { EFBIG, "EFBIG", "file too large" },
-   { ENOSPC, "ENOSPC", "no space left on device" },
-   { ESPIPE, "ESPIPE", "invalid seek" },
-@@ -217,39 +228,97 @@ static const porf_node_error porf_node_errors[] = {
-   { EPIPE, "EPIPE", "broken pipe" },
-   { ERANGE, "ERANGE", "result too large" },
-   { EAGAIN, "EAGAIN", "resource temporarily unavailable" },
-+#ifdef EALREADY
-   { EALREADY, "EALREADY", "connection already in progress" },
-+#endif
-+#ifdef ENOTSOCK
-   { ENOTSOCK, "ENOTSOCK", "socket operation on non-socket" },
-+#endif
-+#ifdef EDESTADDRREQ
-   { EDESTADDRREQ, "EDESTADDRREQ", "destination address required" },
-+#endif
-+#ifdef EMSGSIZE
-   { EMSGSIZE, "EMSGSIZE", "message too long" },
-+#endif
-+#ifdef EPROTOTYPE
-   { EPROTOTYPE, "EPROTOTYPE", "protocol wrong type for socket" },
-+#endif
-+#ifdef ENOPROTOOPT
-   { ENOPROTOOPT, "ENOPROTOOPT", "protocol not available" },
-+#endif
-+#ifdef EPROTONOSUPPORT
-   { EPROTONOSUPPORT, "EPROTONOSUPPORT", "protocol not supported" },
-+#endif
-+#ifdef ESOCKTNOSUPPORT
-   { ESOCKTNOSUPPORT, "ESOCKTNOSUPPORT", "socket type not supported" },
-+#endif
-+#ifdef ENOTSUP
-   { ENOTSUP, "ENOTSUP", "operation not supported on socket" },
-+#endif
-+#ifdef EAFNOSUPPORT
-   { EAFNOSUPPORT, "EAFNOSUPPORT", "address family not supported" },
-+#endif
-+#ifdef EADDRINUSE
-   { EADDRINUSE, "EADDRINUSE", "address already in use" },
-+#endif
-+#ifdef EADDRNOTAVAIL
-   { EADDRNOTAVAIL, "EADDRNOTAVAIL", "address not available" },
-+#endif
-+#ifdef ENETDOWN
-   { ENETDOWN, "ENETDOWN", "network is down" },
-+#endif
-+#ifdef ENETUNREACH
-   { ENETUNREACH, "ENETUNREACH", "network is unreachable" },
-+#endif
-+#ifdef ECONNABORTED
-   { ECONNABORTED, "ECONNABORTED", "software caused connection abort" },
-+#endif
-+#ifdef ECONNRESET
-   { ECONNRESET, "ECONNRESET", "connection reset by peer" },
-+#endif
-+#ifdef ENOBUFS
-   { ENOBUFS, "ENOBUFS", "no buffer space available" },
-+#endif
-+#ifdef EISCONN
-   { EISCONN, "EISCONN", "socket is already connected" },
-+#endif
-+#ifdef ENOTCONN
-   { ENOTCONN, "ENOTCONN", "socket is not connected" },
-+#endif
-+#ifdef ESHUTDOWN
-   { ESHUTDOWN, "ESHUTDOWN", "cannot send after transport endpoint shutdown" },
-+#endif
-+#ifdef ETIMEDOUT
-   { ETIMEDOUT, "ETIMEDOUT", "connection timed out" },
-+#endif
-+#ifdef ECONNREFUSED
-   { ECONNREFUSED, "ECONNREFUSED", "connection refused" },
-+#endif
-+#ifdef ELOOP
-   { ELOOP, "ELOOP", "too many symbolic links encountered" },
-+#endif
-   { ENAMETOOLONG, "ENAMETOOLONG", "name too long" },
-+#ifdef EHOSTDOWN
-   { EHOSTDOWN, "EHOSTDOWN", "host is down" },
-+#endif
-+#ifdef EHOSTUNREACH
-   { EHOSTUNREACH, "EHOSTUNREACH", "host is unreachable" },
-+#endif
-   { ENOTEMPTY, "ENOTEMPTY", "directory not empty" },
-   { ENOSYS, "ENOSYS", "function not implemented" },
-+#ifdef EOVERFLOW
-   { EOVERFLOW, "EOVERFLOW", "value too large for defined data type" },
-+#endif
-+#ifdef ECANCELED
-   { ECANCELED, "ECANCELED", "operation canceled" },
-+#endif
-   { EILSEQ, "EILSEQ", "illegal byte sequence" },
-+#ifdef ENODATA
-   { ENODATA, "ENODATA", "no data available" },
-+#endif
-+#ifdef EPROTO
-   { EPROTO, "EPROTO", "protocol error" },
-+#endif
- #ifdef EFTYPE
-   { EFTYPE, "EFTYPE", "inappropriate file type or format" },
- #endif
 diff --git a/runtime/node/child_process.js b/runtime/node/child_process.js
-index 2fb0c41..9094236 100644
+index 2fb0c41..75b3358 100644
 --- a/runtime/node/child_process.js
 +++ b/runtime/node/child_process.js
-@@ -34,8 +34,13 @@ const normalizeSpawnArguments = (file, args, options) => {
+@@ -33,9 +33,9 @@ const normalizeSpawnArguments = (file, args, options) => {
+     else if (options.cwd != null) options.cwd = `${options.cwd}`;
  
    if (options.shell) {
-     const command = [ file, ...args ].join(' ');
+-    const command = [ file, ...args ].join(' ');
 -    file = typeof options.shell === 'string' ? options.shell : '/bin/sh';
 -    args = [ '-c', command ];
-+    if (process.platform === 'win32') {
-+      file = typeof options.shell === 'string' ? options.shell : (process.env.ComSpec || 'cmd.exe');
-+      args = [ '/d', '/s', '/c', command ];
-+    } else {
-+      file = typeof options.shell === 'string' ? options.shell : '/bin/sh';
-+      args = [ '-c', command ];
-+    }
++    const command = [ file, ...args ].join(' '), win = process.platform === 'win32';
++    file = typeof options.shell === 'string' ? options.shell : (win ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh');
++    args = win ? [ '/d', '/s', '/c', command ] : [ '-c', command ];
    }
    args.unshift(typeof options.argv0 === 'string' ? options.argv0 : file);
  
-@@ -290,7 +295,7 @@ export const spawnSync = (file, args, options) => {
+@@ -290,7 +290,7 @@ export const spawnSync = (file, args, options) => {
      status: pid && !signal ? status : null,
      signal: signal ? signalName(signal) : null
    };
@@ -872,97 +536,92 @@ index 2fb0c41..9094236 100644
  };
  
 diff --git a/runtime/node/ffi.js b/runtime/node/ffi.js
-index 8730ce7..2a057fb 100644
+index 8730ce7..b136b9f 100644
 --- a/runtime/node/ffi.js
 +++ b/runtime/node/ffi.js
-@@ -4,7 +4,19 @@ import { codedError } from './internal/errors.js';
+@@ -4,7 +4,23 @@ import { codedError } from './internal/errors.js';
  import { platform } from './internal/host.js';
  
  Porffor.c`
 +#ifdef _WIN32
-+static const char *porf_ffi_win_err(void) {
++static const char *porf_ffi_dlerror(void) {
 +  static char buf[256];
-+  DWORD e = GetLastError();
-+  DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, e, 0, buf, sizeof(buf) - 1, NULL);
++  DWORD e = GetLastError(), n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, e, 0, buf, sizeof(buf) - 1, NULL);
 +  while (n > 0 && (buf[n - 1] == '\r' || buf[n - 1] == '\n')) n--;
-+  buf[n] = 0;
-+  if (!n) snprintf(buf, sizeof(buf), "error %lu", (unsigned long)e);
++  if (n) buf[n] = 0;
++  else snprintf(buf, sizeof(buf), "error %lu", (unsigned long)e);
 +  return buf;
 +}
++#define RTLD_LAZY 0
++#define dlopen(p, f) ((void)(f), (p) ? (void*)LoadLibraryA(p) : (void*)GetModuleHandleA(NULL))
++#define dlsym(h, n) ((void*)GetProcAddress((HMODULE)(h), (n)))
++#define dlclose(h) FreeLibrary((HMODULE)(h))
++#define dlerror() porf_ffi_dlerror()
 +#else
  #include <dlfcn.h>
 +#endif
  
  // type codes, 4 bits each in a signature: the return type then each argument
  #define PORF_FFI_VOID 0
-@@ -104,7 +116,58 @@ static inline int porf_ffi_arg(jsval v, u32 t, u64 *out, char **str) {
+@@ -104,14 +120,39 @@ static inline int porf_ffi_arg(jsval v, u32 t, u64 *out, char **str) {
  
  // calls fn with js arguments as sig describes, a bad argument gives its 1-based index typed PORF_FFI_BAD
  #define PORF_FFI_BAD 255
 +#ifdef _WIN32
-+#define PORF_WIN64_A(m, i) ((m) & (1u << (i)) ? f64 : u64)
-+#define PORF_WIN64_CASE(m, T0, T1, T2, T3, V0, V1, V2, V3) \
-+  case m: return rt_float \
-+    ? porf_f64_to_bits(((f64(*)(T0, T1, T2, T3, u64, u64, u64, u64))fn)(V0, V1, V2, V3, a[4], a[5], a[6], a[7])) \
-+    : ((u64(*)(T0, T1, T2, T3, u64, u64, u64, u64))fn)(V0, V1, V2, V3, a[4], a[5], a[6], a[7]);
-+
-+static u64 porf_ffi_win64_invoke(u64 fn, u32 mask, u32 rt_float, const u64 a[8]) {
++#define PORF_W_CASE(m, T0, T1, T2, T3, V0, V1, V2, V3) case m: return rf \
++  ? porf_f64_to_bits(((f64(*)(T0, T1, T2, T3, u64, u64, u64, u64))fn)(V0, V1, V2, V3, a[4], a[5], a[6], a[7])) \
++  : ((u64(*)(T0, T1, T2, T3, u64, u64, u64, u64))fn)(V0, V1, V2, V3, a[4], a[5], a[6], a[7]);
++#define PORF_W_ROW(m, T2, T3, V2, V3) \
++  PORF_W_CASE(m, u64, u64, T2, T3, a[0], a[1], V2, V3) PORF_W_CASE(m + 1, f64, u64, T2, T3, porf_bits_to_f64(a[0]), a[1], V2, V3) \
++  PORF_W_CASE(m + 2, u64, f64, T2, T3, a[0], porf_bits_to_f64(a[1]), V2, V3) PORF_W_CASE(m + 3, f64, f64, T2, T3, porf_bits_to_f64(a[0]), porf_bits_to_f64(a[1]), V2, V3)
++static u64 porf_ffi_win64_invoke(u64 fn, u32 mask, u32 rf, const u64 a[8]) {
 +  switch (mask & 15u) {
-+    PORF_WIN64_CASE(0,  u64, u64, u64, u64, a[0], a[1], a[2], a[3])
-+    PORF_WIN64_CASE(1,  f64, u64, u64, u64, porf_bits_to_f64(a[0]), a[1], a[2], a[3])
-+    PORF_WIN64_CASE(2,  u64, f64, u64, u64, a[0], porf_bits_to_f64(a[1]), a[2], a[3])
-+    PORF_WIN64_CASE(3,  f64, f64, u64, u64, porf_bits_to_f64(a[0]), porf_bits_to_f64(a[1]), a[2], a[3])
-+    PORF_WIN64_CASE(4,  u64, u64, f64, u64, a[0], a[1], porf_bits_to_f64(a[2]), a[3])
-+    PORF_WIN64_CASE(5,  f64, u64, f64, u64, porf_bits_to_f64(a[0]), a[1], porf_bits_to_f64(a[2]), a[3])
-+    PORF_WIN64_CASE(6,  u64, f64, f64, u64, a[0], porf_bits_to_f64(a[1]), porf_bits_to_f64(a[2]), a[3])
-+    PORF_WIN64_CASE(7,  f64, f64, f64, u64, porf_bits_to_f64(a[0]), porf_bits_to_f64(a[1]), porf_bits_to_f64(a[2]), a[3])
-+    PORF_WIN64_CASE(8,  u64, u64, u64, f64, a[0], a[1], a[2], porf_bits_to_f64(a[3]))
-+    PORF_WIN64_CASE(9,  f64, u64, u64, f64, porf_bits_to_f64(a[0]), a[1], a[2], porf_bits_to_f64(a[3]))
-+    PORF_WIN64_CASE(10, u64, f64, u64, f64, a[0], porf_bits_to_f64(a[1]), a[2], porf_bits_to_f64(a[3]))
-+    PORF_WIN64_CASE(11, f64, f64, u64, f64, porf_bits_to_f64(a[0]), porf_bits_to_f64(a[1]), a[2], porf_bits_to_f64(a[3]))
-+    PORF_WIN64_CASE(12, u64, u64, f64, f64, a[0], a[1], porf_bits_to_f64(a[2]), porf_bits_to_f64(a[3]))
-+    PORF_WIN64_CASE(13, f64, u64, f64, f64, porf_bits_to_f64(a[0]), a[1], porf_bits_to_f64(a[2]), porf_bits_to_f64(a[3]))
-+    PORF_WIN64_CASE(14, u64, f64, f64, f64, a[0], porf_bits_to_f64(a[1]), porf_bits_to_f64(a[2]), porf_bits_to_f64(a[3]))
-+    PORF_WIN64_CASE(15, f64, f64, f64, f64, porf_bits_to_f64(a[0]), porf_bits_to_f64(a[1]), porf_bits_to_f64(a[2]), porf_bits_to_f64(a[3]))
++    PORF_W_ROW(0, u64, u64, a[2], a[3]) PORF_W_ROW(4, f64, u64, porf_bits_to_f64(a[2]), a[3])
++    PORF_W_ROW(8, u64, f64, a[2], porf_bits_to_f64(a[3])) PORF_W_ROW(12, f64, f64, porf_bits_to_f64(a[2]), porf_bits_to_f64(a[3]))
 +  }
 +  return 0;
 +}
-+#undef PORF_WIN64_CASE
-+#undef PORF_WIN64_A
++#undef PORF_W_ROW
++#undef PORF_W_CASE
 +#endif
 +
  static PORF_NOINLINE jsval porf_ffi_call(u64 fn, u64 sig, const jsval *args) {
-+#ifdef _WIN32
-+  u64 raw[8] = { 0 };
-+  char *strs[8];
-+  u32 argc = 0, owned = 0, fmask = 0;
-+  jsval out = JV_UNDEFINED;
-+  for (u64 s = (sig & (PORF_FFI_FLOATS - 1)) >> 4; s; s >>= 4, argc++) {
-+    const u32 t = s & 15;
-+    if (!porf_ffi_arg(args[argc], t, &raw[argc], &strs[argc])) {
-+      out = (jsval){ argc + 1, PORF_FFI_BAD };
-+      break;
-+    }
-+    if (PORF_FFI_IS_FLOAT(t) && argc < 4) fmask |= 1u << argc;
-+    if ((args[argc].type | 128) == 195) owned |= 1u << argc;
-+  }
-+  const u32 rt = sig & 15;
-+  if (out.type != PORF_FFI_BAD) out = porf_ffi_value(porf_ffi_win64_invoke(fn, fmask, PORF_FFI_IS_FLOAT(rt), raw), rt);
-+  for (u32 i = 0; owned; i++, owned >>= 1) if (owned & 1) free(strs[i]);
-+  return out;
-+#else
    u64 ints[8] = { 0 }, floats[8] = { 0 };
    char *strs[8];
-   u32 argc = 0, ni = 0, nf = 0, owned = 0;
-@@ -127,6 +190,7 @@ static PORF_NOINLINE jsval porf_ffi_call(u64 fn, u64 sig, const jsval *args) {
+-  u32 argc = 0, ni = 0, nf = 0, owned = 0;
++  u32 argc = 0, ni = 0, nf = 0, owned = 0, fmask = 0;
++  (void)floats; (void)ni; (void)nf; (void)fmask;
+   jsval out = JV_UNDEFINED;
+   for (u64 s = (sig & (PORF_FFI_FLOATS - 1)) >> 4; s; s >>= 4, argc++) {
+     const u32 t = s & 15;
+-    if (!porf_ffi_arg(args[argc], t, PORF_FFI_IS_FLOAT(t) ? &floats[nf++] : &ints[ni++], &strs[argc])) {
++#ifdef _WIN32
++    u64 *dst = &ints[argc];
++    if (PORF_FFI_IS_FLOAT(t) && argc < 4) fmask |= 1u << argc;
++#else
++    u64 *dst = PORF_FFI_IS_FLOAT(t) ? &floats[nf++] : &ints[ni++];
++#endif
++    if (!porf_ffi_arg(args[argc], t, dst, &strs[argc])) {
+       out = (jsval){ argc + 1, PORF_FFI_BAD };
+       break;
+     }
+@@ -119,11 +160,15 @@ static PORF_NOINLINE jsval porf_ffi_call(u64 fn, u64 sig, const jsval *args) {
+   }
+ 
+   const u32 rt = sig & 15;
++#ifdef _WIN32
++  if (out.type != PORF_FFI_BAD) out = porf_ffi_value(porf_ffi_win64_invoke(fn, fmask, PORF_FFI_IS_FLOAT(rt), ints), rt);
++#else
+   #define PORF_FFI_ARGS ints[0], ints[1], ints[2], ints[3], ints[4], ints[5], ints[6], ints[7], \
+     porf_bits_to_f64(floats[0]), porf_bits_to_f64(floats[1]), porf_bits_to_f64(floats[2]), porf_bits_to_f64(floats[3]), \
+     porf_bits_to_f64(floats[4]), porf_bits_to_f64(floats[5]), porf_bits_to_f64(floats[6]), porf_bits_to_f64(floats[7])
+   if (out.type != PORF_FFI_BAD) out = porf_ffi_value(PORF_FFI_IS_FLOAT(rt) ? porf_f64_to_bits(((porf_ffi_ffn)fn)(PORF_FFI_ARGS)) : ((porf_ffi_ifn)fn)(PORF_FFI_ARGS), rt);
+   #undef PORF_FFI_ARGS
++#endif
  
    for (u32 i = 0; owned; i++, owned >>= 1) if (owned & 1) free(strs[i]);
    return out;
-+#endif
- }
- 
- // the same for signatures without floats: each argument converts straight into its register
-@@ -143,6 +207,9 @@ slow:
+@@ -143,6 +188,9 @@ slow:
  
  // for compiled wrappers (constant sig), 0 when an argument needs the generic path
  static inline __attribute__((always_inline)) int porf_ffi_direct(u64 fn, u64 sig, jsval a0, jsval a1, jsval a2, jsval a3, jsval a4, jsval a5, jsval a6, jsval a7, jsval *out) {
@@ -972,59 +631,7 @@ index 8730ce7..2a057fb 100644
    u64 x[8] = { 0 }, d[8] = { 0 };
    u32 ni = 0, nf = 0;
    if (!fn) return 0;
-@@ -328,10 +395,17 @@ export class DynamicLibrary {
-     let handle = 0, err;
-     Porffor.c`{
-   char *p = ${path}.type == 0 || ${path}.type == 7 ? NULL : porf_node_bytes(${path}, NULL);
-+#ifdef _WIN32
-+  void *h = p ? (void*)LoadLibraryA(p) : (void*)GetModuleHandleA(NULL);
-+  free(p);
-+  if (h) ${handle} = (f64)(u64)h;
-+    else ${err} = porf_node_cstr(porf_ffi_win_err());
-+#else
-   void *h = dlopen(p, RTLD_LAZY);
-   free(p);
-   if (h) ${handle} = (f64)(u64)h;
-     else ${err} = porf_node_cstr(dlerror());
-+#endif
- }`;
-     if (handle === 0) throw callFailed(`dlopen failed: ${err}`);
-     this.#handle = handle;
-@@ -356,7 +430,13 @@ export class DynamicLibrary {
-     this.#handle = 0;
-     for (const x of this.#invalidators) x();
-     for (let i = 0; i < 64; i++) if (owners[i] === this) callbacks[i] = owners[i] = undefined;
--    Porffor.c`dlclose((void*)(u64)${handle}.val);`;
-+    Porffor.c`
-+#ifdef _WIN32
-+  FreeLibrary((HMODULE)(u64)${handle}.val);
-+#else
-+  dlclose((void*)(u64)${handle}.val);
-+#endif
-+`;
-   }
- 
-   [Symbol.dispose]() {
-@@ -372,11 +452,18 @@ export class DynamicLibrary {
-     let ptr = 0, err;
-     Porffor.c`{
-   char *n = porf_node_bytes(${name}, NULL);
-+#ifdef _WIN32
-+  void *p = (void*)GetProcAddress((HMODULE)(u64)${handle}.val, n);
-+  free(n);
-+  if (p) ${ptr} = (f64)(u64)p;
-+    else ${err} = porf_node_cstr(porf_ffi_win_err());
-+#else
-   dlerror();
-   void *p = dlsym((void*)(u64)${handle}.val, n);
-   free(n);
-   if (p) ${ptr} = (f64)(u64)p;
-     else ${err} = porf_node_cstr(dlerror());
-+#endif
- }`;
-     if (ptr === 0) throw callFailed(`dlsym failed: ${err}`);
-     return this.#symbols[name] = BigInt(ptr);
-@@ -476,7 +563,7 @@ export const dlopen = (path, definitions, compiled) => {
+@@ -476,7 +524,7 @@ export const dlopen = (path, definitions, compiled) => {
  export const dlclose = handle => handle.close();
  export const dlsym = (handle, symbol) => handle.getSymbol(symbol);
  
@@ -1049,22 +656,20 @@ index 18a57cf..6aed738 100644
    for (let i = 1; i < parts.length; i++) {
      const next = `${real}/${parts[i]}`;
 diff --git a/runtime/node/internal/bytes.js b/runtime/node/internal/bytes.js
-index 87a56f0..cc5ba23 100644
+index 87a56f0..b879afb 100644
 --- a/runtime/node/internal/bytes.js
 +++ b/runtime/node/internal/bytes.js
-@@ -1,6 +1,10 @@
+@@ -1,6 +1,8 @@
  import '../c-helpers.js';
  
 -Porffor.c`#include <poll.h>`;
-+Porffor.c`
-+#ifndef _WIN32
++Porffor.c`#ifndef _WIN32
 +#include <poll.h>
-+#endif
-+`;
++#endif`;
  
  const copyFree = (view, p, n) => {
    Porffor.c`memcpy(porf_node_u8(${view}), (char*)(u64)porf_jv_val(${p}), (size_t)porf_jv_val(${n})); free((void*)(u64)porf_jv_val(${p}));`;
-@@ -213,11 +217,19 @@ const writeNative = (fd, data, bytes, len) => {
+@@ -213,11 +215,19 @@ const writeNative = (fd, data, bytes, len) => {
    for (size_t off = 0; off < n;) {
      const ssize_t w = write(f, p + off, n - off);
      if (w >= 0) off += w;
@@ -1085,40 +690,33 @@ index 87a56f0..cc5ba23 100644
    free(s);
  }`;
 diff --git a/runtime/node/internal/fetch.js b/runtime/node/internal/fetch.js
-index f25630c..37872b1 100644
+index f25630c..61444d7 100644
 --- a/runtime/node/internal/fetch.js
 +++ b/runtime/node/internal/fetch.js
-@@ -6,7 +6,11 @@ import { errInvalidArgType } from './errors.js';
+@@ -6,8 +6,6 @@ import { errInvalidArgType } from './errors.js';
  import { URL, URLSearchParams } from '../url.js';
  import { ReadableStream } from './webstreams/readablestream.js';
  
 -Porffor.c`#include <sys/random.h>`;
-+Porffor.c`
-+#ifndef _WIN32
-+#include <sys/random.h>
-+#endif
-+`;
- 
+-
  // names are tokens: letters, digits and these
  const tokenPunctuation = "!#$%&'*+-.^_`|~";
+ const headerName = name => {
 diff --git a/runtime/node/internal/file-url.js b/runtime/node/internal/file-url.js
-index 14e8614..4e30595 100644
+index 14e8614..3d68119 100644
 --- a/runtime/node/internal/file-url.js
 +++ b/runtime/node/internal/file-url.js
-@@ -14,5 +14,10 @@ export const fileURLObjectPathname = url => {
+@@ -14,5 +14,7 @@ export const fileURLObjectPathname = url => {
  
  export const fileURLObjectToPath = url => {
    const pathname = fileURLObjectPathname(url);
 -  return pathname.includes('%') ? decodeURIComponent(pathname) : pathname;
 +  let out = pathname.includes('%') ? decodeURIComponent(pathname) : pathname;
-+  if (platform === 'win32') {
-+    if (out.length >= 3 && out[0] === '/' && out[2] === ':') out = out.slice(1);
-+    out = out.replaceAll('/', '\\');
-+  }
++  if (platform === 'win32') out = (out.length >= 3 && out[0] === '/' && out[2] === ':' ? out.slice(1) : out).replaceAll('/', '\\');
 +  return out;
  };
 diff --git a/runtime/node/internal/fs/binding.js b/runtime/node/internal/fs/binding.js
-index 32417a1..0af82fc 100644
+index 32417a1..08972f0 100644
 --- a/runtime/node/internal/fs/binding.js
 +++ b/runtime/node/internal/fs/binding.js
 @@ -2,7 +2,7 @@
@@ -1130,114 +728,59 @@ index 32417a1..0af82fc 100644
  import { adoptBytes, adoptString, errnoError } from '../bytes.js';
  import { errInvalidArgType, errOutOfRange, systemError } from '../errors.js';
  import { parseFileMode, validateBuffer, validateInteger } from '../validators.js';
-@@ -102,8 +102,14 @@ static i32 porf_fs_mkdirp(porf_fs_op *o) {
+@@ -102,8 +102,16 @@ static i32 porf_fs_mkdirp(porf_fs_op *o) {
    const i32 dir = porf_fs_is_dir(r, path);
    if (dir >= 0) return dir ? 0 : UV_EEXIST;
    if (!*path) return UV_ENOENT;
 -  for (char *p = path + 1;; p++) {
--    if (*p != '/' && *p) continue;
 +  char *start = path + 1;
 +#ifdef _WIN32
-+  if (((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) && path[1] == ':') {
-+    start = path + (path[2] == '/' || path[2] == '\\' ? 3 : 2);
-+  }
++  if (path[0] && path[1] == ':') start = path + (path[2] == '/' || path[2] == '\\' ? 3 : 2);
 +#endif
 +  for (char *p = start;; p++) {
++#ifdef _WIN32
 +    if (*p != '/' && *p != '\\' && *p) continue;
++#else
+     if (*p != '/' && *p) continue;
++#endif
      const char c = *p;
      *p = 0;
      const i32 err = uv_fs_mkdir(NULL, r, path, o->mode, NULL);
-@@ -457,7 +463,21 @@ const opEntries = (op, encoding) => {
+@@ -250,7 +258,11 @@ const OPEN = 1, CLOSE = 2, READ = 3, WRITE = 4, STAT = 5, LSTAT = 6, FSTAT = 7,
+   STATFS = 34, READFILE = 35, WRITEFILE = 36, MKDIRP = 37, RM = 38;
+ 
+ const { S_IFREG, S_IFDIR, S_IFLNK, S_IFIFO, S_IFSOCK, S_IFCHR, S_IFBLK } = constants;
+-const ENOENT = 2, ENOTDIR = 20, EISDIR = 21, EINVAL = 22;
++const [ ENOENT, ENOTDIR, EISDIR, EINVAL ] = (() => {
++  let enoent = 2, enotdir = 20, eisdir = 21, einval = 22;
++  Porffor.c`${enoent} = -UV_ENOENT; ${enotdir} = -UV_ENOTDIR; ${eisdir} = -UV_EISDIR; ${einval} = -UV_EINVAL;`;
++  return [ enoent, enotdir, eisdir, einval ];
++})();
+ 
+ const pathLength = path => path instanceof Uint8Array ? path.byteLength : 0;
+ 
+@@ -457,7 +469,11 @@ const opEntries = (op, encoding) => {
  };
  
  const pathString = path => path instanceof Uint8Array ? Buffer.from(path).toString() : path;
 -export const uvException = (err, syscall, path, dest) => errnoError(err, syscall, pathString(path), pathString(dest));
 +export const uvException = (err, syscall, path, dest) => {
-+  const p = pathString(path), d = pathString(dest);
-+  const code = uvErrName(-err);
-+  const msg = uvErrMessage(-err);
-+  let text = `${code}: ${msg}, ${syscall}`;
-+  if (p !== undefined) text += ` '${p}'`;
-+  if (d !== undefined) text += ` -> '${d}'`;
-+  const error = new Error(text);
-+  error.errno = -err;
-+  error.code = code;
-+  error.syscall = syscall;
-+  if (p !== undefined) error.path = p;
-+  if (d !== undefined) error.dest = d;
-+  return error;
++  const p = pathString(path), d = pathString(dest), code = uvErrName(-err);
++  const e = new Error(`${code}: ${uvErrMessage(-err)}, ${syscall}${p === undefined ? '' : ` '${p}'`}${d === undefined ? '' : ` -> '${d}'`}`);
++  return Object.assign(e, { errno: -err, code, syscall, ...(p !== undefined && { path: p }), ...(d !== undefined && { dest: d }) });
 +};
  
  // finish(op) gives the value, errors throw unless undone(err) says to ignore them
  const settle = (op, syscall, path, dest, finish, undone) => {
-@@ -469,7 +489,7 @@ const settle = (op, syscall, path, dest, finish, undone) => {
+@@ -469,7 +485,7 @@ const settle = (op, syscall, path, dest, finish, undone) => {
      if (!opOpened(op)) throw uvException(err, 'open', path);
      throw uvException(err, syscall === 'readFile' ? 'read' : 'write');
    }
 -  if (syscall === 'rm' && err === EISDIR) throw systemError('ERR_FS_EISDIR', 'Path is a directory', { code: 'EISDIR', message: 'is a directory', path, syscall, errno: err });
-+  if (syscall === 'rm' && uvErrName(-err) === 'EISDIR') throw systemError('ERR_FS_EISDIR', 'Path is a directory', { code: 'EISDIR', message: 'is a directory', path, syscall, errno: -err });
++  if (syscall === 'rm' && err === EISDIR) throw systemError('ERR_FS_EISDIR', 'Path is a directory', { code: 'EISDIR', message: 'is a directory', path, syscall, errno: -err });
    throw uvException(err, syscall, path, dest);
  };
  
-@@ -581,7 +601,7 @@ export const writev = (fd, buffers, pos, cb) => {
- };
- 
- const statOp = (kind, syscall, path, fd, options, cb) => call(newOp(kind, path, undefined, fd), cb, syscall, path, undefined,
--  op => opStats(op, options?.bigint), options?.throwIfNoEntry === false ? err => err === ENOENT || err === ENOTDIR : undefined);
-+  op => opStats(op, options?.bigint), options?.throwIfNoEntry === false ? err => { const c = uvErrName(-err); return c === 'ENOENT' || c === 'ENOTDIR'; } : undefined);
- 
- export const stat = (path, options, cb) => statOp(STAT, 'stat', getValidatedPath(path), -1, options, cb);
- export const lstat = (path, options, cb) => statOp(LSTAT, 'lstat', getValidatedPath(path), -1, options, cb);
-@@ -616,7 +636,7 @@ export const rmdir = (path, cb) => pathOp(RMDIR, 'rmdir', getValidatedPath(path)
- 
- export const rm = (path, recursive, force, cb) => {
-   path = getValidatedPath(path);
--  return call(newOp(RM, path, undefined, -1, recursive ? 1 : 0), cb, 'rm', path, undefined, none, force ? err => err === ENOENT : undefined);
-+  return call(newOp(RM, path, undefined, -1, recursive ? 1 : 0), cb, 'rm', path, undefined, none, force ? err => uvErrName(-err) === 'ENOENT' : undefined);
- };
- 
- export const rename = (from, to, cb) => {
-@@ -643,7 +663,7 @@ export const readlink = (path, encoding, cb) => {
- };
- 
- // a symlink's target, undefined for anything else
--export const linkTarget = (path, cb) => call(newOp(READLINK, path), cb, 'readlink', path, undefined, op => opPath(op), err => err === EINVAL);
-+export const linkTarget = (path, cb) => call(newOp(READLINK, path), cb, 'readlink', path, undefined, op => opPath(op), err => uvErrName(-err) === 'EINVAL');
- 
- export const realpath = (path, encoding, cb) => {
-   path = getValidatedPath(path);
-diff --git a/runtime/node/internal/fs/utils.js b/runtime/node/internal/fs/utils.js
-index 1bfaeb1..1399127 100644
---- a/runtime/node/internal/fs/utils.js
-+++ b/runtime/node/internal/fs/utils.js
-@@ -10,8 +10,25 @@ const openFlags = () => {
-   let oRdonly = 0, oWronly = 0, oRdwr = 0, oCreat = 0, oExcl = 0, oNoctty = 0, oTrunc = 0, oAppend = 0, oDirectory = 0, oNofollow = 0, oSync = 0,
-     oDsync = 0, oNonblock = 0, oSymlink = -1, oNoatime = -1;
-   Porffor.c`
--  ${oRdonly} = O_RDONLY; ${oWronly} = O_WRONLY; ${oRdwr} = O_RDWR; ${oCreat} = O_CREAT; ${oExcl} = O_EXCL; ${oNoctty} = O_NOCTTY; ${oTrunc} = O_TRUNC; ${oAppend} = O_APPEND;
--  ${oDirectory} = O_DIRECTORY; ${oNofollow} = O_NOFOLLOW; ${oSync} = O_SYNC; ${oDsync} = O_DSYNC; ${oNonblock} = O_NONBLOCK;
-+  ${oRdonly} = O_RDONLY; ${oWronly} = O_WRONLY; ${oRdwr} = O_RDWR; ${oCreat} = O_CREAT; ${oExcl} = O_EXCL; ${oTrunc} = O_TRUNC; ${oAppend} = O_APPEND;
-+#ifdef O_NOCTTY
-+  ${oNoctty} = O_NOCTTY;
-+#endif
-+#ifdef O_DIRECTORY
-+  ${oDirectory} = O_DIRECTORY;
-+#endif
-+#ifdef O_NOFOLLOW
-+  ${oNofollow} = O_NOFOLLOW;
-+#endif
-+#ifdef O_SYNC
-+  ${oSync} = O_SYNC;
-+#endif
-+#ifdef O_DSYNC
-+  ${oDsync} = O_DSYNC;
-+#endif
-+#ifdef O_NONBLOCK
-+  ${oNonblock} = O_NONBLOCK;
-+#endif
- #ifdef O_SYMLINK
-   ${oSymlink} = O_SYMLINK;
- #endif
 diff --git a/runtime/node/internal/fs/watchers.js b/runtime/node/internal/fs/watchers.js
 index c147d82..e334db4 100644
 --- a/runtime/node/internal/fs/watchers.js
@@ -1265,30 +808,32 @@ index 57455ea..c9294f9 100644
  const posixClasses = {
    alnum: 'a-zA-Z0-9', alpha: 'a-zA-Z', ascii: '\\x00-\\x7f', blank: ' \\t', cntrl: '\\x00-\\x1f\\x7f', digit: '0-9', graph: '\\x21-\\x7e', lower: 'a-z',
 diff --git a/runtime/node/internal/host.js b/runtime/node/internal/host.js
-index efcdfd2..67ddea3 100644
+index efcdfd2..04a69d7 100644
 --- a/runtime/node/internal/host.js
 +++ b/runtime/node/internal/host.js
-@@ -1,13 +1,15 @@
+@@ -1,13 +1,13 @@
  import '../c-helpers.js';
  
  export const platform = (() => {
 -  let darwin = 0;
-+  let id = 0;
-   Porffor.c`
- #ifdef __APPLE__
+-  Porffor.c`
+-#ifdef __APPLE__
 -  ${darwin} = 1;
+-#endif
+-`;
+-  return darwin ? 'darwin' : 'linux';
++  let id = 0;
++  Porffor.c`#ifdef __APPLE__
 +  ${id} = 1;
 +#elif defined(_WIN32)
 +  ${id} = 2;
- #endif
- `;
--  return darwin ? 'darwin' : 'linux';
++#endif`;
 +  return id === 1 ? 'darwin' : id === 2 ? 'win32' : 'linux';
  })();
  
  export const getcwd = () => {
 diff --git a/runtime/node/internal/loop.js b/runtime/node/internal/loop.js
-index fb17fd6..4db0c61 100644
+index fb17fd6..b35c272 100644
 --- a/runtime/node/internal/loop.js
 +++ b/runtime/node/internal/loop.js
 @@ -3,11 +3,13 @@ import { errInvalidArgType } from './errors.js';
@@ -1305,7 +850,7 @@ index fb17fd6..4db0c61 100644
  `;
  
  const getContext = () => __Porffor_promise_getContext();
-@@ -38,9 +40,13 @@ const checkConsole = () => {
+@@ -38,8 +40,12 @@ const checkConsole = () => {
    let failed = 0, message;
    Porffor.c`if (ferror(stdout)) {
    // flushing again gives the errno
@@ -1314,31 +859,27 @@ index fb17fd6..4db0c61 100644
 +#else
    int err;
    while ((err = fflush(stdout) ? errno : 0) == EAGAIN) poll(&(struct pollfd){ 1, POLLOUT, 0 }, 1, -1);
-   if (err) fpurge(stdout);
 +#endif
+   if (err) fpurge(stdout);
    clearerr(stdout);
    ${failed} = err;
-   ${message} = porf_bstr_of(strerror(err), strlen(strerror(err)));
 diff --git a/runtime/node/internal/stdin.js b/runtime/node/internal/stdin.js
-index e382f37..3f8bece 100644
+index e382f37..2c282cc 100644
 --- a/runtime/node/internal/stdin.js
 +++ b/runtime/node/internal/stdin.js
-@@ -11,7 +11,12 @@ const open = () => {
+@@ -11,7 +11,9 @@ const open = () => {
    if (type === 'FILE') return new ReadStream(null, { fd: 0, autoClose: false });
    if (type !== 'TTY' && type !== 'PIPE' && type !== 'TCP') return Readable.from([]);
  
 -  const stdin = type === 'TTY' ? new TtyReadStream(0) : new Socket({ fd: 0, readable: true, writable: false });
 +  let stdin;
-+  try {
-+    stdin = type === 'TTY' ? new TtyReadStream(0) : new Socket({ fd: 0, readable: true, writable: false });
-+  } catch {
-+    return new ReadStream(null, { fd: 0, autoClose: false });
-+  }
++  try { stdin = type === 'TTY' ? new TtyReadStream(0) : new Socket({ fd: 0, readable: true, writable: false }); }
++  catch { return new ReadStream(null, { fd: 0, autoClose: false }); }
    // like node, an unread stdin doesn't keep the process alive
    const stop = () => {
      uv.readStop(stdin._handle);
 diff --git a/runtime/node/internal/uv.js b/runtime/node/internal/uv.js
-index a95e669..782e618 100644
+index 48a5f02..a737034 100644
 --- a/runtime/node/internal/uv.js
 +++ b/runtime/node/internal/uv.js
 @@ -486,12 +486,14 @@ export const ttySetRaw = (handle, raw) => {
@@ -1356,7 +897,7 @@ index a95e669..782e618 100644
    }
    ${err} = uv_tty_set_mode(&PORF_UV_H(${handle})->h.tty, porf_jv_val(${raw}) != 0 ? UV_TTY_MODE_RAW : UV_TTY_MODE_NORMAL);
  }`;
-@@ -653,9 +655,10 @@ export const setTypeOfService = (handle, tos) => {
+@@ -651,9 +653,10 @@ export const setTypeOfService = (handle, tos) => {
    socklen_t len = sizeof(addr);
    const i32 v = (i32)porf_jv_val(${tos});
    ${err} = uv_fileno(&PORF_UV_H(${handle})->h.handle, &fd);
@@ -1370,77 +911,38 @@ index a95e669..782e618 100644
      if (${err}) ${err} = -errno;
    }
  }`;
-@@ -712,7 +715,16 @@ export const tcpOpen = (handle, fd) => {
+@@ -710,7 +713,12 @@ export const tcpOpen = (handle, fd) => {
  export const guessHandle = fd => {
    let out;
    Porffor.c`{
 -  const uv_handle_type t = uv_guess_handle((uv_file)porf_jv_val(${fd}));
 +  uv_handle_type t = uv_guess_handle((uv_file)porf_jv_val(${fd}));
 +#ifdef _WIN32
-+  if (t == UV_UNKNOWN_HANDLE) {
-+    int so_type = 0, so_len = sizeof(so_type);
-+    if (getsockopt((SOCKET)(uintptr_t)porf_jv_val(${fd}), SOL_SOCKET, SO_TYPE, (char*)&so_type, &so_len) == 0) {
-+      if (so_type == SOCK_STREAM) t = UV_TCP;
-+      else if (so_type == SOCK_DGRAM) t = UV_UDP;
-+    }
-+  }
++  int st = 0, sl = sizeof(st);
++  if (t == UV_UNKNOWN_HANDLE && getsockopt((SOCKET)(uintptr_t)porf_jv_val(${fd}), SOL_SOCKET, SO_TYPE, (char*)&st, &sl) == 0)
++    t = st == SOCK_STREAM ? UV_TCP : st == SOCK_DGRAM ? UV_UDP : t;
 +#endif
    const char *name = t == UV_TCP ? "TCP" : t == UV_TTY ? "TTY" : t == UV_UDP ? "UDP" : t == UV_NAMED_PIPE ? "PIPE" : t == UV_FILE ? "FILE" : "UNKNOWN";
    ${out} = porf_bstr_of(name, strlen(name));
  }`;
-diff --git a/runtime/node/internal/web.js b/runtime/node/internal/web.js
-index f128b81..046128b 100644
---- a/runtime/node/internal/web.js
-+++ b/runtime/node/internal/web.js
-@@ -9,7 +9,15 @@ const nav = navigator;
- 
- const cpuCount = () => {
-   let out = 0;
--  Porffor.c`${out} = sysconf(_SC_NPROCESSORS_ONLN);`;
-+  Porffor.c`
-+#ifdef _WIN32
-+  SYSTEM_INFO si;
-+  GetSystemInfo(&si);
-+  ${out} = (f64)si.dwNumberOfProcessors;
-+#else
-+  ${out} = sysconf(_SC_NPROCESSORS_ONLN);
-+#endif
-+`;
-   return out;
- };
- 
 diff --git a/runtime/node/module.js b/runtime/node/module.js
-index 79cbe35..af32d57 100644
+index 79cbe35..4cf0412 100644
 --- a/runtime/node/module.js
 +++ b/runtime/node/module.js
-@@ -36,7 +36,12 @@ const nativeRead = path => {
- const nativeRealpath = path => {
-   let out = path;
-   Porffor.c`{
--  char *p = porf_node_bytes(${path}, NULL), *r = realpath(p, NULL);
-+  char *p = porf_node_bytes(${path}, NULL);
-+#ifdef _WIN32
-+  char *r = _fullpath(NULL, p, 0);
-+#else
-+  char *r = realpath(p, NULL);
-+#endif
-   if (r) {
-     ${out} = porf_node_cstr(r);
-     free(r);
-@@ -102,8 +107,10 @@ const readPackage = dir => {
+@@ -102,8 +102,10 @@ const readPackage = dir => {
  const nearestPackage = dir => {
    for (;;) {
      const pkg = readPackage(dir);
 -    if (pkg || dir === '/' || dir === '.') return pkg;
 -    dir = dirname(dir);
-+    if (pkg) return pkg;
++    if (pkg || dir === '.') return pkg;
 +    const parent = dirname(dir);
-+    if (parent === dir || dir === '.') return null;
++    if (parent === dir) return null;
 +    dir = parent;
    }
  };
  
-@@ -229,17 +236,22 @@ export class Module {
+@@ -229,17 +231,16 @@ export class Module {
    static _cache = Object.create(null);
    static _extensions = Object.create(null);
    static _pathCache = Object.create(null);
@@ -1454,20 +956,14 @@ index 79cbe35..af32d57 100644
      const paths = [];
 -    for (let dir = resolvePath(from); dir !== '/'; dir = dirname(dir)) {
 -      if (basename(dir) !== 'node_modules') paths.push(dir + '/node_modules');
-+    for (let dir = resolvePath(from);;) {
-+      const parent = dirname(dir);
-+      if (parent === dir) {
-+        paths.push(join(dir, 'node_modules'));
-+        break;
-+      }
++    for (let dir = resolvePath(from), prev = ''; dir !== prev; prev = dir, dir = dirname(dir)) {
 +      if (basename(dir) !== 'node_modules') paths.push(join(dir, 'node_modules'));
-+      dir = parent;
      }
 -    paths.push('/node_modules');
      return paths;
    }
  
-@@ -458,7 +470,8 @@ export const metaResolve = parentURL => (specifier, parent = parentURL) => {
+@@ -458,7 +459,8 @@ export const metaResolve = parentURL => (specifier, parent = parentURL) => {
  
  // import() of a runtime specifier: the compiled module's file, or node:id for builtins
  export const importResolve = (parentFile, specifier) => {
@@ -1478,7 +974,7 @@ index 79cbe35..af32d57 100644
    const file = fileURLToPath(url);
    if (nativeStat(file) !== 0) throw codedError(Error, 'ERR_MODULE_NOT_FOUND', `Cannot find module '${file}' imported from ${parentFile}`);
 diff --git a/runtime/node/os.js b/runtime/node/os.js
-index a9de011..0db7ebd 100644
+index a9de011..6f2e585 100644
 --- a/runtime/node/os.js
 +++ b/runtime/node/os.js
 @@ -114,6 +114,10 @@ export const setPriority = (pid, priority) => {
@@ -1492,34 +988,26 @@ index a9de011..0db7ebd 100644
    const dir = process.env.TMPDIR || process.env.TMP || process.env.TEMP || '/tmp';
    return dir.length > 1 && dir.endsWith('/') ? dir.slice(0, -1) : dir;
  };
-@@ -220,11 +224,23 @@ typedef struct { const char *name; i32 value; } porf_os_error;
+@@ -220,12 +224,15 @@ typedef struct { const char *name; i32 value; } porf_os_error;
  static const porf_os_error porf_os_errno[] = {
  #define E(name) { #name, name },
    E(E2BIG) E(EACCES) E(EADDRINUSE) E(EADDRNOTAVAIL) E(EAFNOSUPPORT) E(EAGAIN) E(EALREADY) E(EBADF) E(EBADMSG) E(EBUSY) E(ECANCELED) E(ECHILD)
 -  E(ECONNABORTED) E(ECONNREFUSED) E(ECONNRESET) E(EDEADLK) E(EDESTADDRREQ) E(EDOM) E(EDQUOT) E(EEXIST) E(EFAULT) E(EFBIG) E(EHOSTUNREACH) E(EIDRM)
 -  E(EILSEQ) E(EINPROGRESS) E(EINTR) E(EINVAL) E(EIO) E(EISCONN) E(EISDIR) E(ELOOP) E(EMFILE) E(EMLINK) E(EMSGSIZE) E(EMULTIHOP) E(ENAMETOOLONG)
-+  E(ECONNABORTED) E(ECONNREFUSED) E(ECONNRESET) E(EDEADLK) E(EDESTADDRREQ) E(EDOM)
-+#ifdef EDQUOT
-+  E(EDQUOT)
-+#endif
-+  E(EEXIST) E(EFAULT) E(EFBIG) E(EHOSTUNREACH) E(EIDRM)
-+  E(EILSEQ) E(EINPROGRESS) E(EINTR) E(EINVAL) E(EIO) E(EISCONN) E(EISDIR) E(ELOOP) E(EMFILE) E(EMLINK) E(EMSGSIZE)
-+#ifdef EMULTIHOP
-+  E(EMULTIHOP)
-+#endif
-+  E(ENAMETOOLONG)
++  E(ECONNABORTED) E(ECONNREFUSED) E(ECONNRESET) E(EDEADLK) E(EDESTADDRREQ) E(EDOM) E(EEXIST) E(EFAULT) E(EFBIG) E(EHOSTUNREACH) E(EIDRM)
++  E(EILSEQ) E(EINPROGRESS) E(EINTR) E(EINVAL) E(EIO) E(EISCONN) E(EISDIR) E(ELOOP) E(EMFILE) E(EMLINK) E(EMSGSIZE) E(ENAMETOOLONG)
    E(ENETDOWN) E(ENETRESET) E(ENETUNREACH) E(ENFILE) E(ENOBUFS) E(ENODATA) E(ENODEV) E(ENOENT) E(ENOEXEC) E(ENOLCK) E(ENOLINK) E(ENOMEM) E(ENOMSG)
    E(ENOPROTOOPT) E(ENOSPC) E(ENOSR) E(ENOSTR) E(ENOSYS) E(ENOTCONN) E(ENOTDIR) E(ENOTEMPTY) E(ENOTSOCK) E(ENOTSUP) E(ENOTTY) E(ENXIO) E(EOPNOTSUPP)
 -  E(EOVERFLOW) E(EPERM) E(EPIPE) E(EPROTO) E(EPROTONOSUPPORT) E(EPROTOTYPE) E(ERANGE) E(EROFS) E(ESPIPE) E(ESRCH) E(ESTALE) E(ETIME) E(ETIMEDOUT)
-+  E(EOVERFLOW) E(EPERM) E(EPIPE) E(EPROTO) E(EPROTONOSUPPORT) E(EPROTOTYPE) E(ERANGE) E(EROFS) E(ESPIPE) E(ESRCH)
-+#ifdef ESTALE
-+  E(ESTALE)
-+#endif
-+  E(ETIME) E(ETIMEDOUT)
++  E(EOVERFLOW) E(EPERM) E(EPIPE) E(EPROTO) E(EPROTONOSUPPORT) E(EPROTOTYPE) E(ERANGE) E(EROFS) E(ESPIPE) E(ESRCH) E(ETIME) E(ETIMEDOUT)
    E(ETXTBSY) E(EWOULDBLOCK) E(EXDEV)
++#ifndef _WIN32
++  E(EDQUOT) E(EMULTIHOP) E(ESTALE)
++#endif
  #undef E
  };
-@@ -251,8 +267,8 @@ export const constants = {
+ `;
+@@ -251,8 +258,8 @@ export const constants = {
    priority: { PRIORITY_LOW: 19, PRIORITY_BELOW_NORMAL: 10, PRIORITY_NORMAL: 0, PRIORITY_ABOVE_NORMAL: -7, PRIORITY_HIGH: -14, PRIORITY_HIGHEST: -20 }
  };
  
@@ -1531,7 +1019,7 @@ index a9de011..0db7ebd 100644
  export default {
    arch, availableParallelism, constants, cpus, devNull, endianness, EOL, freemem, getPriority, homedir, hostname, loadavg, machine, networkInterfaces,
 diff --git a/runtime/node/path.js b/runtime/node/path.js
-index 2ae534a..48dbefb 100644
+index 2ae534a..68472d1 100644
 --- a/runtime/node/path.js
 +++ b/runtime/node/path.js
 @@ -1,4 +1,4 @@
@@ -1540,141 +1028,69 @@ index 2ae534a..48dbefb 100644
  import { validateString } from './internal/validators.js';
  import { matchGlob } from './internal/glob.js';
  
-@@ -281,6 +281,143 @@ const win32 = {
+@@ -177,6 +177,15 @@ const formatPath = (pathObject, sep) => {
+ // past a leading drive letter, which basename and extname skip
+ const driveEnd = path => path.length >= 2 && isWindowsDeviceRoot(path.charCodeAt(0)) && path.charCodeAt(1) === CHAR_COLON ? 2 : 0;
+ 
++const win32Root = p => {
++  if (isPathSeparator(p.charCodeAt(0))) {
++    const u = p.length > 1 && isPathSeparator(p.charCodeAt(1)) ? uncRoot(p) : null;
++    return u ? [ `\\\\${p.slice(2, u[0])}\\${p.slice(u[1], u[2])}`, u[2], true ] : [ '', 1, true ];
++  }
++  const abs = driveEnd(p) && p.length > 2 && isPathSeparator(p.charCodeAt(2));
++  return driveEnd(p) ? [ p.slice(0, 2), abs ? 3 : 2, abs ] : [ '', 0, false ];
++};
++
+ // win32 without resolving against a cwd (resolve, relative, toNamespacedPath)
+ const win32 = {
+   normalize(path) {
+@@ -281,6 +290,55 @@ const win32 = {
      return ret;
    },
  
 +  resolve(...args) {
-+    let resolvedDevice = '', resolvedTail = '', resolvedAbsolute = false;
++    let device = '', tail = '', abs = false;
 +    for (let i = args.length - 1; i >= -1; i--) {
-+      let path;
++      let p = i >= 0 ? args[i] : processCwd();
 +      if (i >= 0) {
-+        path = args[i];
-+        validateString(path, `paths[${i}]`);
-+        if (path.length === 0) continue;
-+      } else if (!resolvedDevice) {
-+        path = processCwd();
-+      } else {
-+        path = processCwd();
-+        if (path === undefined || path.slice(0, 2).toLowerCase() !== resolvedDevice.toLowerCase()) {
-+          path = `${resolvedDevice}\\`;
-+        }
++        validateString(p, `paths[${i}]`);
++        if (!p.length) continue;
++      } else if (device && (!p || p.slice(0, 2).toLowerCase() !== device.toLowerCase())) {
++        p = `${device}\\`;
 +      }
-+      const len = path.length;
-+      let rootEnd = 0, device = '', isAbsolute = false;
-+      const code = path.charCodeAt(0);
-+      if (len === 1) {
-+        if (isPathSeparator(code)) {
-+          rootEnd = 1;
-+          isAbsolute = true;
-+        }
-+      } else if (isPathSeparator(code)) {
-+        isAbsolute = true;
-+        if (isPathSeparator(path.charCodeAt(1))) {
-+          const unc = uncRoot(path);
-+          if (unc !== null) {
-+            device = `\\\\${path.slice(2, unc[0])}\\${path.slice(unc[1], unc[2])}`;
-+            rootEnd = unc[2];
-+          } else {
-+            rootEnd = 1;
-+          }
-+        } else {
-+          rootEnd = 1;
-+        }
-+      } else if (isWindowsDeviceRoot(code) && path.charCodeAt(1) === CHAR_COLON) {
-+        device = path.slice(0, 2);
-+        rootEnd = 2;
-+        if (len > 2 && isPathSeparator(path.charCodeAt(2))) {
-+          isAbsolute = true;
-+          rootEnd = 3;
-+        }
++      const [ dev, rootEnd, isAbs ] = win32Root(p);
++      if (dev) {
++        if (device && dev.toLowerCase() !== device.toLowerCase()) continue;
++        device ||= dev;
 +      }
-+      if (device.length > 0) {
-+        if (resolvedDevice.length > 0) {
-+          if (device.toLowerCase() !== resolvedDevice.toLowerCase()) continue;
-+        } else {
-+          resolvedDevice = device;
-+        }
++      if (!abs) {
++        tail = `${p.slice(rootEnd)}\\${tail}`;
++        abs = isAbs;
 +      }
-+      if (resolvedAbsolute) {
-+        if (resolvedDevice.length > 0) break;
-+      } else {
-+        resolvedTail = `${path.slice(rootEnd)}\\${resolvedTail}`;
-+        resolvedAbsolute = isAbsolute;
-+        if (isAbsolute && resolvedDevice.length > 0) break;
-+      }
++      if (abs && device) break;
 +    }
-+    resolvedTail = normalizeString(resolvedTail, !resolvedAbsolute, '\\', isPathSeparator);
-+    return resolvedAbsolute ? `${resolvedDevice}\\${resolvedTail}` : `${resolvedDevice}${resolvedTail}` || '.';
++    tail = normalizeString(tail, !abs, '\\', isPathSeparator);
++    return abs ? `${device}\\${tail}` : `${device}${tail}` || '.';
 +  },
-+
 +  relative(from, to) {
 +    validateString(from, 'from');
 +    validateString(to, 'to');
 +    if (from === to) return '';
-+    const fromOrig = win32.resolve(from);
-+    const toOrig = win32.resolve(to);
-+    if (fromOrig === toOrig) return '';
-+    from = fromOrig.toLowerCase();
-+    to = toOrig.toLowerCase();
-+    if (from === to) return '';
-+    let fromStart = 0;
-+    while (fromStart < from.length && from.charCodeAt(fromStart) === CHAR_BACKWARD_SLASH) fromStart++;
-+    let fromEnd = from.length;
-+    while (fromEnd - 1 > fromStart && from.charCodeAt(fromEnd - 1) === CHAR_BACKWARD_SLASH) fromEnd--;
-+    const fromLen = fromEnd - fromStart;
-+    let toStart = 0;
-+    while (toStart < to.length && to.charCodeAt(toStart) === CHAR_BACKWARD_SLASH) toStart++;
-+    let toEnd = to.length;
-+    while (toEnd - 1 > toStart && to.charCodeAt(toEnd - 1) === CHAR_BACKWARD_SLASH) toEnd--;
-+    const toLen = toEnd - toStart;
-+    const length = fromLen < toLen ? fromLen : toLen;
-+    let lastCommonSep = -1, i = 0;
-+    for (; i < length; i++) {
-+      const fromCode = from.charCodeAt(fromStart + i);
-+      if (fromCode !== to.charCodeAt(toStart + i)) break;
-+      else if (fromCode === CHAR_BACKWARD_SLASH) lastCommonSep = i;
-+    }
-+    if (i !== length) {
-+      if (lastCommonSep === -1) return toOrig;
-+    } else {
-+      if (toLen > length) {
-+        if (to.charCodeAt(toStart + i) === CHAR_BACKWARD_SLASH) return toOrig.slice(toStart + i + 1);
-+        if (i === 2) return toOrig.slice(toStart + i);
-+      }
-+      if (fromLen > length) {
-+        if (from.charCodeAt(fromStart + i) === CHAR_BACKWARD_SLASH) lastCommonSep = i;
-+        else if (i === 2) lastCommonSep = 3;
-+      }
-+      if (lastCommonSep === -1) lastCommonSep = 0;
-+    }
-+    let out = '';
-+    for (i = fromStart + lastCommonSep + 1; i <= fromEnd; ++i) {
-+      if (i === fromEnd || from.charCodeAt(i) === CHAR_BACKWARD_SLASH) {
-+        out += out.length === 0 ? '..' : '\\..';
-+      }
-+    }
-+    toStart += lastCommonSep;
-+    if (out.length > 0) return `${out}${toOrig.slice(toStart, toEnd)}`;
-+    if (toOrig.charCodeAt(toStart) === CHAR_BACKWARD_SLASH) ++toStart;
-+    return toOrig.slice(toStart, toEnd);
++    from = win32.resolve(from);
++    to = win32.resolve(to);
++    if (from.toLowerCase() === to.toLowerCase()) return '';
++    const f = from.split('\\').filter(Boolean), t = to.split('\\').filter(Boolean);
++    let same = 0;
++    while (same < f.length && same < t.length && f[same].toLowerCase() === t[same].toLowerCase()) same++;
++    return same === 0 ? to : [ ...Array(f.length - same).fill('..'), ...t.slice(same) ].join('\\');
 +  },
-+
 +  toNamespacedPath(path) {
-+    if (typeof path !== 'string' || path.length === 0) return path;
-+    const resolved = win32.resolve(path);
-+    if (resolved.length <= 2) return path;
-+    if (resolved.charCodeAt(0) === CHAR_BACKWARD_SLASH) {
-+      if (resolved.charCodeAt(1) === CHAR_BACKWARD_SLASH) {
-+        const code = resolved.charCodeAt(2);
-+        if (code !== 63 && code !== 46) return `\\\\?\\UNC\\${resolved.slice(2)}`;
-+      }
-+    } else if (isWindowsDeviceRoot(resolved.charCodeAt(0)) && resolved.charCodeAt(1) === CHAR_COLON && resolved.charCodeAt(2) === CHAR_BACKWARD_SLASH) {
-+      return `\\\\?\\${resolved}`;
-+    }
-+    return path;
++    if (typeof path !== 'string' || !path.length) return path;
++    const r = win32.resolve(path);
++    if (r.length <= 2) return path;
++    if (r.startsWith('\\\\')) return r.charCodeAt(2) !== 63 && r.charCodeAt(2) !== 46 ? `\\\\?\\UNC\\${r.slice(2)}` : path;
++    return driveEnd(r) && r.charCodeAt(2) === CHAR_BACKWARD_SLASH ? `\\\\?\\${r}` : path;
 +  },
-+
 +  matchesGlob(path, pattern) {
 +    validateString(path, 'path');
 +    validateString(pattern, 'pattern');
@@ -1684,7 +1100,7 @@ index 2ae534a..48dbefb 100644
    sep: '\\',
    delimiter: ';',
    win32: null,
-@@ -438,8 +575,10 @@ const posix = {
+@@ -438,8 +496,10 @@ const posix = {
  posix.win32 = win32.win32 = win32;
  posix.posix = win32.posix = posix;
  
@@ -1698,43 +1114,58 @@ index 2ae534a..48dbefb 100644
 -export default posix;
 +export default native;
 diff --git a/runtime/node/process.js b/runtime/node/process.js
-index 9e777ad..f85faa7 100644
+index 9e777ad..7704222 100644
 --- a/runtime/node/process.js
 +++ b/runtime/node/process.js
-@@ -9,7 +9,11 @@ import { readEnvFile } from './internal/dotenv.js';
+@@ -9,7 +9,47 @@ import { readEnvFile } from './internal/dotenv.js';
  import { openStdio } from './internal/stdio.js';
  
  Porffor.c`
 +#ifdef _WIN32
 +#include <psapi.h>
++#define getppid() 0
++#define getuid() 0
++#define getgid() 0
++#define geteuid() 0
++#define getegid() 0
++typedef int gid_t;
++#define getgroups(n, l) 0
++#define setenv(k, v, o) _putenv_s((k), (v))
++#define unsetenv(k) _putenv_s((k), "")
++enum { TIOCGWINSZ = 0, RUSAGE_SELF = 0 };
++struct winsize { int ws_col, ws_row; };
++static inline int porf_win_ioctl(int fd, int req, struct winsize *w) {
++  (void)req;
++  CONSOLE_SCREEN_BUFFER_INFO i;
++  HANDLE h = (HANDLE)_get_osfhandle(fd);
++  if (h == INVALID_HANDLE_VALUE || !GetConsoleScreenBufferInfo(h, &i)) return -1;
++  w->ws_col = i.srWindow.Right - i.srWindow.Left + 1;
++  w->ws_row = i.srWindow.Bottom - i.srWindow.Top + 1;
++  return 0;
++}
++struct rusage { struct timeval ru_utime, ru_stime; long ru_maxrss, ru_ixrss, ru_idrss, ru_isrss, ru_minflt, ru_majflt, ru_nswap, ru_inblock, ru_oublock, ru_msgsnd, ru_msgrcv, ru_nsignals, ru_nvcsw, ru_nivcsw; };
++static inline int porf_win_getrusage(int who, struct rusage *u) {
++  memset(u, 0, sizeof(*u));
++  FILETIME c, e, k, ut;
++  if (who ? GetThreadTimes(GetCurrentThread(), &c, &e, &k, &ut) : GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &ut)) {
++    u64 uu = (((u64)ut.dwHighDateTime << 32) | ut.dwLowDateTime) / 10;
++    u64 ku = (((u64)k.dwHighDateTime << 32) | k.dwLowDateTime) / 10;
++    u->ru_utime = (struct timeval){ (long)(uu / 1000000), (long)(uu % 1000000) };
++    u->ru_stime = (struct timeval){ (long)(ku / 1000000), (long)(ku % 1000000) };
++  }
++  PROCESS_MEMORY_COUNTERS pmc;
++  if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) u->ru_maxrss = (long)(pmc.PeakWorkingSetSize / 1024);
++  return 0;
++}
++#define ioctl porf_win_ioctl
++#define getrusage porf_win_getrusage
 +#else
  #include <sys/ioctl.h>
 +#endif
  #ifdef __APPLE__
  #include <mach/mach.h>
  #endif
-@@ -19,11 +23,20 @@ Porffor.c`
- export const windowSize = fd => {
-   let columns = 0, rows = 0;
-   Porffor.c`{
-+#ifdef _WIN32
-+  HANDLE h = (HANDLE)_get_osfhandle((i32)porf_jv_val(${fd}));
-+  CONSOLE_SCREEN_BUFFER_INFO info;
-+  if (h != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(h, &info)) {
-+    ${columns} = info.srWindow.Right - info.srWindow.Left + 1;
-+    ${rows} = info.srWindow.Bottom - info.srWindow.Top + 1;
-+  }
-+#else
-   struct winsize w;
-   if (ioctl((i32)porf_jv_val(${fd}), TIOCGWINSZ, &w) == 0) {
-     ${columns} = w.ws_col;
-     ${rows} = w.ws_row;
-   }
-+#endif
- }`;
-   return [ columns, rows ];
- };
-@@ -37,7 +50,7 @@ const argAt = i => {
+@@ -37,7 +77,7 @@ const argAt = i => {
  
  const envAt = i => {
    let out;
@@ -1743,28 +1174,7 @@ index 9e777ad..f85faa7 100644
    return out;
  };
  
-@@ -55,6 +68,13 @@ const nativeArch = () => {
- const nativeId = which => {
-   let out = 0;
-   Porffor.c`
-+#ifdef _WIN32
-+switch ((i32)porf_jv_val(${which})) {
-+  case 0: ${out} = (f64)GetCurrentProcessId(); break;
-+  case 1: ${out} = 0; break;
-+  default: ${out} = 0; break;
-+}
-+#else
- switch ((i32)porf_jv_val(${which})) {
-   case 0: ${out} = getpid(); break;
-   case 1: ${out} = getppid(); break;
-@@ -63,20 +83,24 @@ switch ((i32)porf_jv_val(${which})) {
-   case 4: ${out} = geteuid(); break;
-   case 5: ${out} = getegid(); break;
- }
-+#endif
- `;
-   return out;
- };
+@@ -69,6 +109,7 @@ switch ((i32)porf_jv_val(${which})) {
  
  // always with the effective gid, like node
  const getgroups = () => {
@@ -1772,44 +1182,7 @@ index 9e777ad..f85faa7 100644
    const groups = new Float64Array(256);
    let count = 0;
    Porffor.c`{
-+#ifndef _WIN32
-   gid_t list[256];
-   f64 *out = (f64*)porf_node_u8(${groups});
-   const int n = getgroups(256, list);
-   for (int i = 0; i < n; i++) out[i] = list[i];
-   ${count} = n < 0 ? 0 : n;
-+#endif
- }`;
-   const out = Array.from(groups.subarray(0, count));
-   if (!out.includes(nativeId(5))) out.push(nativeId(5));
-@@ -119,6 +143,18 @@ const rusage = thread => {
-   const out = new Float64Array(16);
-   Porffor.c`{
-   f64 *o = (f64*)porf_node_u8(${out});
-+#ifdef _WIN32
-+  FILETIME ct, et, kt, ut;
-+  if (porf_jv_val(${thread}) ? GetThreadTimes(GetCurrentThread(), &ct, &et, &kt, &ut) : GetProcessTimes(GetCurrentProcess(), &ct, &et, &kt, &ut)) {
-+    ULARGE_INTEGER u, k;
-+    u.LowPart = ut.dwLowDateTime; u.HighPart = ut.dwHighDateTime;
-+    k.LowPart = kt.dwLowDateTime; k.HighPart = kt.dwHighDateTime;
-+    o[0] = (f64)u.QuadPart / 10.0;
-+    o[1] = (f64)k.QuadPart / 10.0;
-+  }
-+  PROCESS_MEMORY_COUNTERS pmc;
-+  if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) o[2] = (f64)pmc.PeakWorkingSetSize / 1024.0;
-+#else
-   struct rusage u;
- #ifdef __APPLE__
-   getrusage(RUSAGE_SELF, &u);
-@@ -144,6 +180,7 @@ const rusage = thread => {
- #endif
-   o[3] = u.ru_ixrss; o[4] = u.ru_idrss; o[5] = u.ru_isrss; o[6] = u.ru_minflt; o[7] = u.ru_majflt; o[8] = u.ru_nswap; o[9] = u.ru_inblock;
-   o[10] = u.ru_oublock; o[11] = u.ru_msgsnd; o[12] = u.ru_msgrcv; o[13] = u.ru_nsignals; o[14] = u.ru_nvcsw; o[15] = u.ru_nivcsw;
-+#endif
- }`;
-   return out;
- };
-@@ -151,7 +188,10 @@ const rusage = thread => {
+@@ -151,7 +192,10 @@ const rusage = thread => {
  const residentSize = () => {
    let out = 0;
    Porffor.c`{
@@ -1821,188 +1194,55 @@ index 9e777ad..f85faa7 100644
    mach_task_basic_info_data_t info;
    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) ${out} = (f64)info.resident_size;
-@@ -191,7 +231,7 @@ const cpuUsage = (thread, prev) => {
- const cgroupMemory = () => {
-   let limit = 0, usage = 0;
-   Porffor.c`
--#ifndef __APPLE__
-+#if !defined(__APPLE__) && !defined(_WIN32)
- {
-   // cgroup v2, else v1
-   const char *paths[] = { "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes" };
-@@ -218,7 +258,13 @@ const cgroupMemory = () => {
+@@ -218,7 +262,12 @@ const cgroupMemory = () => {
  const freeMemory = () => {
    let out = 0;
    Porffor.c`
 -#ifdef __APPLE__
 +#ifdef _WIN32
 +{
-+  MEMORYSTATUSEX ms;
-+  ms.dwLength = sizeof(ms);
++  MEMORYSTATUSEX ms = { .dwLength = sizeof(ms) };
 +  if (GlobalMemoryStatusEx(&ms)) ${out} = (f64)ms.ullAvailPhys;
 +}
 +#elif defined(__APPLE__)
  {
    vm_statistics64_data_t info;
    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-@@ -250,7 +296,16 @@ const nativeUmask = mask => {
+@@ -250,7 +299,14 @@ const nativeUmask = mask => {
  
  const nativeKill = (pid, sig) => {
    let err = 0;
 -  Porffor.c`if (kill((pid_t)porf_jv_val(${pid}), (i32)porf_jv_val(${sig})) != 0) ${err} = errno;`;
-+  Porffor.c`
-+#ifdef _WIN32
++  Porffor.c`#ifdef _WIN32
 +{
 +  const i32 r = uv_kill((i32)porf_jv_val(${pid}), (i32)porf_jv_val(${sig}));
 +  if (r != 0) ${err} = r == UV_ESRCH ? ESRCH : r == UV_EPERM ? EPERM : EINVAL;
 +}
 +#else
 +if (kill((pid_t)porf_jv_val(${pid}), (i32)porf_jv_val(${sig})) != 0) ${err} = errno;
-+#endif
-+`;
++#endif`;
    return err;
  };
  
-@@ -268,9 +323,19 @@ const nativeSetEnv = (key, value, set) => {
-   char *k = porf_node_bytes(${key}, NULL);
-   if (porf_jv_val(${set})) {
-     char *v = porf_node_bytes(${value}, NULL);
-+#ifdef _WIN32
-+    _putenv_s(k, v);
-+#else
-     setenv(k, v, 1);
-+#endif
-     free(v);
--  } else unsetenv(k);
-+  } else {
-+#ifdef _WIN32
-+    _putenv_s(k, "");
-+#else
-+    unsetenv(k);
-+#endif
-+  }
-   if (strcmp(k, "TZ") == 0) porf_tz_changed();
-   free(k);
- }`;
-@@ -281,23 +346,36 @@ export const executable = () => {
-   let out;
-   Porffor.c`{
-   char path[4096], real[4096];
--#ifdef __APPLE__
-+#ifdef _WIN32
-+  DWORD n = GetModuleFileNameA(NULL, path, (DWORD)sizeof(path));
-+  if (n == 0 || n >= sizeof(path)) path[0] = 0;
-+  ${out} = porf_node_cstr(path);
-+#elif defined(__APPLE__)
-   extern int _NSGetExecutablePath(char*, u32*);
-   u32 size = sizeof(path);
-   _NSGetExecutablePath(path, &size);
-+  ${out} = porf_node_cstr(realpath(path, real) ? real : path);
- #else
-   const ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 1);
-   path[n < 0 ? 0 : n] = 0;
--#endif
-   ${out} = porf_node_cstr(realpath(path, real) ? real : path);
-+#endif
- }`;
-   return out;
- };
+@@ -296,8 +352,14 @@ export const executable = () => {
  
  // like node: writes to a closed pipe fail with EPIPE instead of killing, and stdout is line buffered
  const stdioInit = () => {
 -  Porffor.c`signal(SIGPIPE, SIG_IGN);
 -setvbuf(stdout, NULL, _IOLBF, 0);`;
-+  Porffor.c`
-+#ifdef _WIN32
++  Porffor.c`#ifdef _WIN32
 +_setmode(_fileno(stdin), _O_BINARY);
 +_setmode(_fileno(stdout), _O_BINARY);
 +_setmode(_fileno(stderr), _O_BINARY);
 +#else
 +signal(SIGPIPE, SIG_IGN);
 +setvbuf(stdout, NULL, _IOLBF, 0);
-+#endif
-+`;
++#endif`;
  };
  stdioInit();
  
-diff --git a/runtime/node/sqlite.js b/runtime/node/sqlite.js
-index 2b78c53..8c3be87 100644
---- a/runtime/node/sqlite.js
-+++ b/runtime/node/sqlite.js
-@@ -10,35 +10,42 @@ const signature = (returns, ...args) => ({ return: returns, arguments: args });
- let library;
- 
- function sqlite() {
--  const filename = platform === 'darwin' ? '/usr/lib/libsqlite3.dylib' : 'libsqlite3.so.0';
--  library ??= dlopen(filename, {
--    sqlite3_open_v2: signature('int32', 'string', 'buffer', 'int32', 'pointer'),
--    sqlite3_close_v2: signature('int32', 'pointer'),
--    sqlite3_errmsg: signature('pointer', 'pointer'),
--    sqlite3_errstr: signature('pointer', 'int32'),
--    sqlite3_busy_timeout: signature('int32', 'pointer', 'int32'),
--    sqlite3_exec: signature('int32', 'pointer', 'string', 'pointer', 'pointer', 'pointer'),
--    sqlite3_get_autocommit: signature('int32', 'pointer'),
--    sqlite3_changes64: signature('int64', 'pointer'),
--    sqlite3_last_insert_rowid: signature('int64', 'pointer'),
--    sqlite3_prepare_v2: signature('int32', 'pointer', 'string', 'int32', 'buffer', 'pointer'),
--    sqlite3_finalize: signature('int32', 'pointer'),
--    sqlite3_bind_parameter_count: signature('int32', 'pointer'),
--    sqlite3_bind_null: signature('int32', 'pointer', 'int32'),
--    sqlite3_bind_int64: signature('int32', 'pointer', 'int32', 'int64'),
--    sqlite3_bind_double: signature('int32', 'pointer', 'int32', 'double'),
--    sqlite3_bind_text: signature('int32', 'pointer', 'int32', 'buffer', 'int32', 'int64'),
--    sqlite3_bind_blob: signature('int32', 'pointer', 'int32', 'buffer', 'int32', 'int64'),
--    sqlite3_step: signature('int32', 'pointer'),
--    sqlite3_column_count: signature('int32', 'pointer'),
--    sqlite3_column_name: signature('pointer', 'pointer', 'int32'),
--    sqlite3_column_type: signature('int32', 'pointer', 'int32'),
--    sqlite3_column_int64: signature('int64', 'pointer', 'int32'),
--    sqlite3_column_double: signature('double', 'pointer', 'int32'),
--    sqlite3_column_text: signature('pointer', 'pointer', 'int32'),
--    sqlite3_column_blob: signature('pointer', 'pointer', 'int32'),
--    sqlite3_column_bytes: signature('int32', 'pointer', 'int32'),
--  });
-+  if (!library) {
-+    const defs = {
-+      sqlite3_open_v2: signature('int32', 'string', 'buffer', 'int32', 'pointer'),
-+      sqlite3_close_v2: signature('int32', 'pointer'),
-+      sqlite3_errmsg: signature('pointer', 'pointer'),
-+      sqlite3_errstr: signature('pointer', 'int32'),
-+      sqlite3_busy_timeout: signature('int32', 'pointer', 'int32'),
-+      sqlite3_exec: signature('int32', 'pointer', 'string', 'pointer', 'pointer', 'pointer'),
-+      sqlite3_get_autocommit: signature('int32', 'pointer'),
-+      sqlite3_changes64: signature('int64', 'pointer'),
-+      sqlite3_last_insert_rowid: signature('int64', 'pointer'),
-+      sqlite3_prepare_v2: signature('int32', 'pointer', 'string', 'int32', 'buffer', 'pointer'),
-+      sqlite3_finalize: signature('int32', 'pointer'),
-+      sqlite3_bind_parameter_count: signature('int32', 'pointer'),
-+      sqlite3_bind_null: signature('int32', 'pointer', 'int32'),
-+      sqlite3_bind_int64: signature('int32', 'pointer', 'int32', 'int64'),
-+      sqlite3_bind_double: signature('int32', 'pointer', 'int32', 'double'),
-+      sqlite3_bind_text: signature('int32', 'pointer', 'int32', 'buffer', 'int32', 'int64'),
-+      sqlite3_bind_blob: signature('int32', 'pointer', 'int32', 'buffer', 'int32', 'int64'),
-+      sqlite3_step: signature('int32', 'pointer'),
-+      sqlite3_column_count: signature('int32', 'pointer'),
-+      sqlite3_column_name: signature('pointer', 'pointer', 'int32'),
-+      sqlite3_column_type: signature('int32', 'pointer', 'int32'),
-+      sqlite3_column_int64: signature('int64', 'pointer', 'int32'),
-+      sqlite3_column_double: signature('double', 'pointer', 'int32'),
-+      sqlite3_column_text: signature('pointer', 'pointer', 'int32'),
-+      sqlite3_column_blob: signature('pointer', 'pointer', 'int32'),
-+      sqlite3_column_bytes: signature('int32', 'pointer', 'int32'),
-+    };
-+    if (platform === 'win32') {
-+      try { library = dlopen('libsqlite3-0.dll', defs); }
-+      catch { library = dlopen('sqlite3.dll', defs); }
-+    } else {
-+      library = dlopen(platform === 'darwin' ? '/usr/lib/libsqlite3.dylib' : 'libsqlite3.so.0', defs);
-+    }
-+  }
-   return library.functions;
- }
- 
 diff --git a/runtime/node/tls.js b/runtime/node/tls.js
-index d7063d5..afd1ed0 100644
+index d7063d5..e765a5b 100644
 --- a/runtime/node/tls.js
 +++ b/runtime/node/tls.js
 @@ -18,6 +18,9 @@ Porffor.c`
@@ -2015,24 +1255,21 @@ index d7063d5..afd1ed0 100644
  
  typedef struct {
    SSL *ssl;
-@@ -80,11 +83,27 @@ static inline i32 porf_tls_new_session(SSL *ssl, SSL_SESSION *session) {
+@@ -80,11 +83,24 @@ static inline i32 porf_tls_new_session(SSL *ssl, SSL_SESSION *session) {
  static inline void porf_tls_load_roots(X509_STORE *s, i32 system, i32 extra) {
    if (system) {
      X509_STORE_set_default_paths(s);
 +#ifdef _WIN32
 +    HCERTSTORE hStore = CertOpenSystemStoreA(0, "ROOT");
-+    if (hStore) {
-+      PCCERT_CONTEXT pCtx = NULL;
-+      while ((pCtx = CertEnumCertificatesInStore(hStore, pCtx)) != NULL) {
-+        const unsigned char *p = pCtx->pbCertEncoded;
-+        X509 *cert = d2i_X509(NULL, &p, (long)pCtx->cbCertEncoded);
-+        if (cert) {
-+          X509_STORE_add_cert(s, cert);
-+          X509_free(cert);
-+        }
++    for (PCCERT_CONTEXT c = NULL; hStore && (c = CertEnumCertificatesInStore(hStore, c));) {
++      const unsigned char *p = c->pbCertEncoded;
++      X509 *cert = d2i_X509(NULL, &p, (long)c->cbCertEncoded);
++      if (cert) {
++        X509_STORE_add_cert(s, cert);
++        X509_free(cert);
 +      }
-+      CertCloseStore(hStore, 0);
 +    }
++    if (hStore) CertCloseStore(hStore, 0);
 +#else
      // the build host's cert file may not be here: the usual system bundles instead
      if (!getenv(X509_get_default_cert_file_env()) && access(X509_get_default_cert_file(), R_OK) != 0) {
@@ -2044,7 +1281,7 @@ index d7063d5..afd1ed0 100644
    const char *file = getenv("NODE_EXTRA_CA_CERTS");
    if (extra && file) X509_STORE_load_file(s, file);
 diff --git a/runtime/node/url.js b/runtime/node/url.js
-index b2b11b4..18ddef2 100644
+index b2b11b4..a869adb 100644
 --- a/runtime/node/url.js
 +++ b/runtime/node/url.js
 @@ -525,7 +525,8 @@ export const pathToFileURL = (filepath, options) => {
@@ -2052,35 +1289,23 @@ index b2b11b4..18ddef2 100644
    if (options?.windows) throw new Error('porffor: the pathToFileURL windows option is not supported');
    let resolved = resolvePath(filepath);
 -  if (filepath.endsWith('/') && !resolved.endsWith('/')) resolved += '/';
-+  if (resolved.includes('\\')) resolved = '/' + resolved.replaceAll('\\', '/');
-+  if ((filepath.endsWith('/') || filepath.endsWith('\\')) && !resolved.endsWith('/')) resolved += '/';
++  if (process.platform === 'win32' && resolved.includes('\\')) resolved = '/' + resolved.replaceAll('\\', '/');
++  if ((filepath.endsWith('/') || (process.platform === 'win32' && filepath.endsWith('\\'))) && !resolved.endsWith('/')) resolved += '/';
    let path = '';
    for (const byte of encodeUtf8(resolved.toWellFormed())) path += filePathSafe[byte] === 1 ? String.fromCharCode(byte) : `%${byte < 16 ? '0' : ''}${byte.toString(16).toUpperCase()}`;
    return new URL(`file://${path}`);
 diff --git a/runtime/node/worker_threads.js b/runtime/node/worker_threads.js
-index 5f834be..12ba59d 100644
+index 5f834be..3cdf6f1 100644
 --- a/runtime/node/worker_threads.js
 +++ b/runtime/node/worker_threads.js
-@@ -14,7 +14,11 @@ import { errWorkerUnserializableError } from './internal/errors.js';
+@@ -14,7 +14,9 @@ import { errWorkerUnserializableError } from './internal/errors.js';
  import * as uv from './internal/uv.js';
  
  // recv() for the ipc pipe below
 -Porffor.c`#include <sys/socket.h>`;
-+Porffor.c`
-+#ifndef _WIN32
++Porffor.c`#ifndef _WIN32
 +#include <sys/socket.h>
-+#endif
-+`;
++#endif`;
  
  export const SHARE_ENV = Symbol.for('nodejs.worker_threads.SHARE_ENV');
  
-@@ -286,7 +290,9 @@ const readLine = fd => {
-   const i32 f = (i32)porf_jv_val(${fd});
-   size_t cap = 65536, len = 0;
-   char *buf = malloc(cap), *end = NULL;
-+#ifndef _WIN32
-   fcntl(f, F_SETFL, fcntl(f, F_GETFL) & ~O_NONBLOCK);
-+#endif
-   while (!end) {
-     if (len == cap) buf = realloc(buf, cap *= 2);
-     char *at = buf + len;
