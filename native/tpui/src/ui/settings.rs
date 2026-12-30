@@ -1388,6 +1388,13 @@ fn theme_choice(
     let label_h = ui_row(34.0);
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(width, PREVIEW_H + label_h), Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, name)
+    });
+    // Keep the widget and its tab stop even when the card and focus ring are clipped.
+    if !ui.is_rect_visible(rect.expand(6.0)) && !resp.has_focus() {
+        return resp;
+    }
     let radius = CornerRadius::same(8);
     ui.painter().rect_filled(rect, radius, if selected { p.surface2 } else { p.surface1 });
     paint_hover(ui, p, resp.id, rect, radius, resp.hovered());
@@ -1428,9 +1435,6 @@ fn theme_choice(
             p.accent_text(),
         );
     }
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, name)
-    });
     if is_cut { tooltip(resp, p, name, None) } else { resp }
 }
 
@@ -3896,6 +3900,27 @@ mod tests {
         assert!(has_text("Open links in"));
         assert!(has_text("Built-in browser"));
         assert!(has_text("External browser"));
+    }
+
+    #[test]
+    fn clipped_theme_cards_keep_their_space_without_painting_labels() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_clip_rect(Rect::from_min_size(ui.cursor().min, Vec2::new(180.0, 105.0)));
+            let card = |ui: &mut Ui, name| theme_choice(ui, name, false, 160.0, &p, |_, _| {});
+            let first = card(ui, "Shown");
+            ui.add_space(40.0);
+            let second = card(ui, "Clipped");
+            assert_eq!(first.rect.size(), second.rect.size());
+            assert_ne!(first.id, second.id);
+        });
+        out.textures_delta.clear();
+        let labels: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        }).collect();
+        assert_eq!(labels, ["Shown"]);
     }
 
     #[test]

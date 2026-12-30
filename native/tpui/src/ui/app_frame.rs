@@ -609,12 +609,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
     // A click that changed the view or active workspace came after parts of this frame were drawn for the old one.
-    if shown
-        != (
-            state.active_view,
-            state.selected_workspace_id.clone(),
-            state.selected_agent_id.clone(),
-        )
+    if shown.0 != state.active_view
+        || shown.1 != state.selected_workspace_id
+        || shown.2 != state.selected_agent_id
     {
         state.changes.pane(Pane::Sidebar);
         ctx.request_discard("the view changed");
