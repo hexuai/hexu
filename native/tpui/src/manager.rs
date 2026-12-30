@@ -577,7 +577,7 @@ impl ManagerState {
             if let Some(prompt) = self.dictation.pending_prompt.take() {
                 self.dictation.restore(prompt);
             }
-            self.error = Some("Connection dropped before Manager chat could open".into());
+            self.error = Some("The connection dropped before the Manager chat could open".into());
         }
     }
 
@@ -1375,7 +1375,7 @@ impl AppState {
             return;
         }
         if !self.manager_available() {
-            self.manager.memory.error = Some("Manager plugin is not connected".into());
+            self.manager.memory.error = Some("The Manager plugin is not connected".into());
             self.changes.pane(Pane::Explorer);
             return;
         }
@@ -1458,7 +1458,7 @@ impl AppState {
     /// Optimistically deletes a memory fact via `manager.memory.forget`, rolling back on failure.
     pub(crate) fn delete_manager_memory(&mut self, key: String) {
         if !self.manager_available() {
-            self.manager.memory.error = Some("Manager plugin is not connected".into());
+            self.manager.memory.error = Some("The Manager plugin is not connected".into());
             self.changes.pane(Pane::Explorer);
             return;
         }

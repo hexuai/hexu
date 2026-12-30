@@ -217,7 +217,7 @@ impl AppState {
         self.changes.pane(crate::pane::Pane::Conversation);
         match output {
             Ok(_) => self.install_missing_manager(path, manual),
-            Err(error) => self.show_toast(Toast::failed("Could not enable plugins for Manager").detail(error)),
+            Err(error) => self.show_toast(Toast::failed("Could not enable plugins for the Manager").detail(error)),
         }
     }
 
