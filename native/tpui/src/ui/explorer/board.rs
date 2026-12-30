@@ -1518,7 +1518,8 @@ fn post_list(
         return None;
     }
     let is_searching = !board.query.trim().is_empty();
-    let full = ui.available_width();
+    let bar = if board.scrolls { crate::win2k::scroll_bar_room() } else { 0.0 };
+    let full = ui.available_width() - bar;
     let width = (full - TEXT_LEFT - MARGIN - 4.0).max(40.0);
     let key = [
         width.to_bits(),
@@ -1594,7 +1595,6 @@ fn post_list(
 
     let mut action: Option<PostAction> = None;
     let mut height_changed = false;
-    let list = ui.available_rect_before_wrap();
     let jumps = std::mem::take(&mut board.jump);
     board.follow |= jumps;
     let mut area = scroll().stick_to_bottom(board.follow && jump_target_y.is_none());
@@ -1688,7 +1688,8 @@ fn post_list(
         })
     });
 
-    if height_changed {
+    let scrolls = output.content_size.y > output.inner_rect.height();
+    if height_changed || std::mem::replace(&mut board.scrolls, scrolls) != scrolls {
         ui.ctx().request_repaint();
     }
 
@@ -1708,8 +1709,8 @@ fn post_list(
             count => format!("{count} new posts"),
         };
         let place = Rect::from_center_size(
-            Pos2::new(list.center().x, output.inner_rect.bottom() - ui_row(24.0)),
-            Vec2::new(ui_row(140.0).min(list.width()), ui_row(CONTROL_HEIGHT)),
+            output.inner_rect.center_bottom() - Vec2::new(0.0, ui_row(24.0)),
+            Vec2::new(ui_row(140.0).min(output.inner_rect.width()), ui_row(CONTROL_HEIGHT)),
         );
         let layout = Layout::top_down(Align::Center);
         let mut over = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(layout));
@@ -2613,6 +2614,26 @@ mod tests {
             let bounds = chip.unwrap_or_else(|| panic!("no chip {start:?}")).1.bounds().unwrap();
             assert!(bounds.x1 <= f64::from(800.0 - MARGIN), "{start:?} ends at {}", bounds.x1);
         }
+    }
+
+    #[test]
+    fn posts_and_the_scroll_bar_of_a_classic_theme_fit_beside_each_other() {
+        let text = "A post with several lines of text.\n\n".repeat(8);
+        let posts: Vec<_> = (1..=9).map(|id| post(id, 10 - id as i64, &text)).collect();
+        let mut page = Page::new(json!(posts));
+        let palette = crate::theme::Palette::for_theme(crate::theme::ThemeKind::WinXp);
+        page.state.palette = palette;
+        crate::theme::apply_palette(&page.ctx, "test", palette, &Default::default());
+        crate::winxp::set_active(true);
+        page.settle();
+        let tree = page.draw_tree(Vec::new());
+        crate::winxp::set_active(false);
+        let bounds = |(_, node): &(egui::accesskit::NodeId, egui::accesskit::Node)| node.bounds();
+        let is_post = |node: &egui::accesskit::Node| node.label().is_some_and(|label| label.contains("several lines"));
+        let posts: Vec<_> = tree.nodes.iter().filter(|(_, node)| is_post(node)).filter_map(bounds).collect();
+        assert!(!posts.is_empty());
+        let end = 800.0 - f64::from(crate::win2k::SCROLL_BAR);
+        assert!(posts.iter().all(|post| post.x1 <= end), "{posts:?} reach over {end}");
     }
 
     #[test]
