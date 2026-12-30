@@ -3,7 +3,8 @@
 //! <https://github.com/catppuccin/catppuccin/blob/main/docs/style-guide.md>.
 //!
 //! Colors marked "darkened" keep the hue of the official one, scaled down until text reaches 4.5:1
-//! or a mark 3:1 on Crust, the darkest Latte surface that holds text.
+//! or a mark 3:1 on Crust, the darkest Latte surface that holds text. Status colors are also labels on
+//! selected rows and on their own tint, so theirs reach 4.5:1 there too.
 
 use crate::highlight::Token;
 use crate::theme::{Palette, TerminalPalette, ThemeKind};
@@ -94,15 +95,15 @@ pub const fn latte(base: Palette) -> Palette {
         accent_bright: rgb(0x1A5AD7),     // Blue, darkened, for links
         accent_foreground: rgb(0xEFF1F5), // Base
         destructive: rgb(0xD20F39),       // Red
-        status_success: rgb(0x2D701E),    // Green, darkened
-        status_danger: rgb(0xC40E35),     // Red, darkened
-        status_warning: rgb(0x8A5812),    // Yellow, darkened
-        status_merged: rgb(0x7F35E0),
-        dot_running: rgb(0x1E66F5), // Blue
-        dot_warning: rgb(0xB17017), // Yellow, darkened
-        dot_rate_limit: LATTE_MAUVE,
-        dot_danger: rgb(0xD20F39),
-        dot_success: rgb(0x3A9027), // Green, darkened
+        status_success: rgb(0x29651B),    // Green, darkened
+        status_danger: rgb(0xB20D30),     // Red, darkened
+        status_warning: rgb(0x7C4F10),    // Yellow, darkened
+        status_merged: rgb(0x7330CA),     // Mauve, darkened
+        dot_running: rgb(0x1851C3),       // Blue, darkened
+        dot_warning: rgb(0x7C4F10),
+        dot_rate_limit: rgb(0x7330CA),
+        dot_danger: rgb(0xB20D30),
+        dot_success: rgb(0x29651B),
         dot_idle: rgb(0x7C7F93),    // Overlay 2
         diff_add_text: rgb(0x2D701E),
         diff_del_text: rgb(0xC40E35),
@@ -215,16 +216,7 @@ mod tests {
                 ] {
                     assert!(contrast(text, surface) >= 4.5, "{kind:?} {text:?} on {surface:?}");
                 }
-                let marks = [
-                    p.border_focus,
-                    p.accent,
-                    p.dot_running,
-                    p.dot_warning,
-                    p.dot_rate_limit,
-                    p.dot_danger,
-                    p.dot_success,
-                ];
-                for mark in marks {
+                for mark in [p.border_focus, p.accent] {
                     assert!(contrast(mark, surface) >= 3.0, "{kind:?} {mark:?} on {surface:?}");
                 }
             }
@@ -240,17 +232,58 @@ mod tests {
     }
 
     #[test]
+    fn status_colors_are_readable_as_labels_and_differ() {
+        for kind in THEMES {
+            let p = Palette::for_theme(kind);
+            let row = p.in_row(true);
+            let dots = |p: &Palette| [p.dot_running, p.dot_warning, p.dot_rate_limit, p.dot_danger, p.dot_success];
+            let status = |p: &Palette| [p.status_success, p.status_danger, p.status_warning, p.status_merged];
+            for (colors, palette) in [(dots(&p), &p), (dots(&row), &row)] {
+                for color in colors.into_iter().chain(status(palette)) {
+                    let panes = [p.surface0, p.surface1, p.surface_sidebar];
+                    let rows = panes.into_iter().flat_map(|pane| {
+                        // The tint of a badge is the strongest that a label has behind it.
+                        [hover_fill(&p), selected_fill(&p), color.gamma_multiply(0.14)].map(|fill| pane.blend(fill))
+                    });
+                    let solid = [
+                        p.surface2,
+                        p.surface_hover,
+                        p.surface_selected,
+                        p.surface_sidebar_hover,
+                        p.surface_sidebar_selected,
+                        p.surface2.blend(hover_fill(&p)),
+                    ];
+                    for under in panes.into_iter().chain(solid).chain(rows) {
+                        let ratio = contrast(color, under);
+                        assert!(ratio >= 4.5, "{kind:?} {color:?} on {under:?}: {ratio:.2}");
+                    }
+                }
+            }
+            let dots = dots(&p);
+            for (at, a) in dots.iter().enumerate() {
+                for b in &dots[at + 1..] {
+                    let apart = a.to_array().into_iter().zip(b.to_array()).map(|(a, b)| a.abs_diff(b)).max();
+                    assert!(apart >= Some(48), "{kind:?}: {a:?} and {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn code_and_a_matching_terminal_use_the_catppuccin_colors() {
-        for (kind, preset) in THEMES.into_iter().zip([TerminalTheme::CatppuccinMocha, TerminalTheme::CatppuccinLatte]) {
+        for (kind, preset, [mauve, green, yellow]) in [
+            (ThemeKind::CatppuccinMocha, TerminalTheme::CatppuccinMocha, [0xCBA6F7, 0xA6E3A1, 0xF9E2AF]),
+            (ThemeKind::CatppuccinLatte, TerminalTheme::CatppuccinLatte, [0x7F35E0, 0x2D701E, 0x8A5812]),
+        ] {
             let p = Palette::for_theme(kind);
             let terminal = TerminalPalette::resolve(TerminalTheme::MatchApp, &p);
             assert_eq!(terminal, TerminalPalette::resolve(preset, &Palette::for_theme(ThemeKind::PaseoDark)));
             assert_eq!((terminal.background, terminal.foreground), (p.terminal_bg(), p.terminal_fg()));
             for (token, color) in [
-                (Token::Keyword, p.status_merged),
-                (Token::Text, p.status_success),
+                (Token::Keyword, rgb(mauve)),
+                (Token::Text, rgb(green)),
                 (Token::Function, p.accent_bright),
-                (Token::Class, p.status_warning),
+                (Token::Class, rgb(yellow)),
             ] {
                 assert_eq!(token.color(&p), color, "{kind:?} {token:?}");
             }
