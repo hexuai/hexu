@@ -18,7 +18,7 @@ use crate::config::{
 };
 use crate::icons::Icon;
 use crate::mono_font;
-use crate::plugin_aot::{AotPluginStatusView, AotPluginTheme};
+use crate::plugin_aot::{AotPluginHost, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{DaemonRelayStatus, WorktreeSettings};
 use crate::session::{recall, remember};
@@ -174,7 +174,8 @@ impl SettingsSection {
 pub enum PluginAction {
     Browse,
     Install(String),
-    RefreshList,
+    CheckUpdates,
+    Update(String),
     SetEnabled(String, bool),
     Reload(String),
     Remove(String),
@@ -183,6 +184,7 @@ pub enum PluginAction {
     CompileAot(String),
     CompileAllAot,
     OpenAotScreen(String, String),
+    ConfigureComputerUse,
     OpenPage(ActiveView),
     ApplyPluginTheme(AotPluginTheme),
 }
@@ -195,8 +197,7 @@ pub struct PluginsView<'a> {
     pub plugins: &'a [PluginListItem],
     pub catalog: &'a [PluginCatalogEntry],
     pub logs: &'a HashMap<String, Vec<PluginLogEntry>>,
-    pub aot_statuses: &'a [AotPluginStatusView],
-    pub aot_themes: &'a [(String, AotPluginTheme)],
+    pub aot: &'a AotPluginHost,
 }
 
 /// Voice state passed into Settings → Voice (borrows `DaemonConfig` via `DaemonView`).
@@ -608,7 +609,9 @@ fn show_section_body(
     ui.spacing_mut().item_spacing.y = 0.0;
     match section {
         SettingsSection::Appearance => {
-            show_appearance_section(ui, config, p, plugins_view.aot_themes, action)
+            let mut themes = plugins_view.aot.all_themes();
+            themes.retain(|(id, _)| config.uses_compiled_plugin_ui(id));
+            show_appearance_section(ui, config, p, &themes, action)
         }
         SettingsSection::Typography => show_typography_section(ui, config, p, action),
         SettingsSection::Chat => show_chat_section(ui, config, p, action),

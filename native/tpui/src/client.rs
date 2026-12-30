@@ -2865,6 +2865,8 @@ async fn run_client_loop(
                     if matches!(
                         ask,
                         Ask::PluginRegistry
+                            | Ask::CheckPluginUpdates
+                            | Ask::UpdatePlugin { .. }
                             | Ask::InstallPlugin(_)
                             | Ask::Rename { .. }
                             | Ask::Daybreak { .. }
