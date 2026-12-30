@@ -339,19 +339,38 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             || stroll::is_open(ctx)
             || egui::Popup::is_any_open(ctx);
         if !modal_open {
-            ctx.input_mut(|i| {
+            enum TerminalFindKey {
+                Open,
+                Prev,
+                Next,
+            }
+            let find_key = ctx.input_mut(|i| {
                 if i.consume_key(Modifiers::COMMAND, Key::F) {
-                    state.open_terminal_find_for_focused(ctx);
+                    Some(TerminalFindKey::Open)
                 } else if i.consume_key(Modifiers::SHIFT, Key::F3)
                     || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
                 {
-                    state.step_terminal_find_for_focused(ctx, false);
+                    Some(TerminalFindKey::Prev)
                 } else if i.consume_key(Modifiers::NONE, Key::F3)
                     || i.consume_key(Modifiers::COMMAND, Key::G)
                 {
-                    state.step_terminal_find_for_focused(ctx, true);
+                    Some(TerminalFindKey::Next)
+                } else {
+                    None
                 }
             });
+            match find_key {
+                Some(TerminalFindKey::Open) => {
+                    state.open_terminal_find_for_focused(ctx);
+                }
+                Some(TerminalFindKey::Prev) => {
+                    state.step_terminal_find_for_focused(ctx, false);
+                }
+                Some(TerminalFindKey::Next) => {
+                    state.step_terminal_find_for_focused(ctx, true);
+                }
+                None => {}
+            }
         }
         if !modal_open && state.quick_terminal.open_id().is_none() {
             let split_visible = state.is_split_visible();
