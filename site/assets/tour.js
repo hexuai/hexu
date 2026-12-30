@@ -23,6 +23,65 @@
   let frame;
   let lastTime;
   let fade;
+  let clip;
+
+  // Assign sources on demand so reduced motion and unvisited chapters cost only a poster.
+  function playback(video, run) {
+    if (!run) {
+      video.pause();
+      return;
+    }
+    if (!video.hasAttribute("src")) video.src = video.dataset.src;
+    video.play().catch(error => {
+      if (error.name === "AbortError") return;
+      // Autoplay may be blocked. Keep the poster and let the visitor start playback.
+      if (video === clip && playing && visible && !document.hidden && video.paused) toggle();
+    });
+  }
+
+  for (const demo of document.querySelectorAll(".demo")) {
+    const video = demo.querySelector("video");
+    const button = demo.querySelector("button");
+    const expand = demo.querySelector("a");
+    const progress = demo.querySelector("progress");
+    let enabled = !reduced.matches;
+    let onscreen = false;
+    const refresh = () => playback(video, enabled && onscreen && !document.hidden);
+    const update = () => {
+      demo.classList.toggle("running", !video.paused);
+      button.title = video.paused ? "Play demo" : "Pause demo";
+      button.ariaLabel = button.title + ". " + video.ariaLabel;
+    };
+    if (document.fullscreenEnabled && demo.requestFullscreen) {
+      expand.onclick = event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (document.fullscreenElement === demo) document.exitFullscreen();
+        else demo.requestFullscreen().catch(() => location.assign(expand.href));
+      };
+      demo.onfullscreenchange = () => {
+        expand.title = document.fullscreenElement === demo ? "Exit full screen" : "View full screen";
+        expand.ariaLabel = expand.title + ". " + video.ariaLabel;
+      };
+    }
+    update();
+    button.hidden = false;
+    button.onclick = () => {
+      enabled = video.paused;
+      refresh();
+    };
+    video.onplay = video.onpause = update;
+    video.ontimeupdate = () => progress.value = video.currentTime / video.duration || 0;
+    reduced.addEventListener("change", () => {
+      enabled = !reduced.matches;
+      refresh();
+    });
+    document.addEventListener("visibilitychange", refresh);
+    new IntersectionObserver(([entry]) => {
+      onscreen = entry.isIntersecting;
+      refresh();
+    }).observe(video);
+  }
 
   function updateSound() {
     cancelAnimationFrame(fade);
@@ -60,7 +119,9 @@
   }
 
   function tick(now) {
-    elapsed += (now - (lastTime ?? now)) / 1000;
+    if (!clip || clip.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+      elapsed += (now - (lastTime ?? now)) / 1000;
+    }
     lastTime = now;
     if (elapsed >= duration(current)) {
       show(steps[steps.indexOf(current) + 1] ?? steps[0]);
@@ -78,6 +139,7 @@
     tour.classList.toggle("playing", playing);
     play.ariaLabel = playing ? "Pause tour" : "Play tour";
     updateSound();
+    if (clip) playback(clip, playing && !asleep);
     if (playing && !asleep) frame = requestAnimationFrame(tick);
   }
 
@@ -97,6 +159,11 @@
     elapsed = 0;
     offset = steps.slice(0, steps.indexOf(step)).reduce((sum, item) => sum + duration(item), 0);
     for (const view of article.querySelectorAll(".view")) view.hidden = Number(view.dataset.view) !== index;
+    if (clip) {
+      clip.pause();
+      clip.currentTime = 0;
+    }
+    clip = article.querySelector(".view:not([hidden]) video");
     vibe.hidden = !step.dataset.mode;
     if (!vibe.hidden) {
       vibe.classList.toggle("end-docked", step.dataset.mode === "end" && vibe.dataset.mode === "menu");
@@ -109,7 +176,7 @@
   }
 
   function jump(index) {
-    tour.classList.remove("paused");
+    if (!tour.classList.contains("paused")) playing = !reduced.matches;
     const target = chapters[(index + chapters.length) % chapters.length];
     show(target.querySelector(".steps button"));
   }
@@ -129,7 +196,12 @@
   }
 
   pills.forEach((pill, i) => pill.onclick = () => jump(i));
-  steps.forEach(step => step.onclick = () => inspect(step));
+  steps.forEach(step => step.onclick = () => {
+    if (!step.hasAttribute("data-demo")) return inspect(step);
+    playing = !reduced.matches;
+    tour.classList.remove("paused");
+    show(step);
+  });
   play.onclick = toggle;
   tour.querySelector("[data-prev]").onclick = () => jump(chapter - 1);
   tour.querySelector("[data-next]").onclick = () => jump(chapter + 1);
@@ -184,7 +256,7 @@
       button.ariaPressed = String(on);
       button.textContent = button.hasAttribute("data-agent")
         ? (on ? "Agent / Nova" : "Project / Store")
-        : (on ? "Return to agent" : "Take over");
+        : (on ? "Hand back" : "Take control");
     };
   }
   tour.querySelector("[data-compact]").onclick = event => {
@@ -204,10 +276,9 @@
     jump(0);
     tour.focus({ preventScroll: true });
   };
-  reduced.onchange = () => {
-    playing = false;
-    show(current);
-  };
+  reduced.addEventListener("change", () => {
+    if (reduced.matches && playing) toggle();
+  });
   document.addEventListener("visibilitychange", sync);
   new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;
