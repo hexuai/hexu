@@ -29,7 +29,7 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use agents::QUIET_WORKING_THRESHOLD_SECS;
+pub(crate) use agents::{CachedProviderControls, QUIET_WORKING_THRESHOLD_SECS};
 pub(crate) use appearance::{CommandCenterState, CommandScope, PreviewTheme};
 pub(crate) use attachments::{RemoteImageState, UserImage};
 pub(crate) use browser::BrowserUiState;
@@ -474,9 +474,16 @@ pub struct AppState {
     pub client_msg_seq: u64,
     /// Unanswered sent messages `(agent, draft)` by message ID.
     unanswered: HashMap<String, UnansweredEntry>,
-    /// In-flight optimistic model/mode/thinking requests awaiting daemon acknowledgement.
+    /// In-flight optimistic model/mode/thinking/option requests awaiting daemon acknowledgement.
     pending_control_requests: HashMap<String, PendingControlRequest>,
     next_control_seq: u64,
+    /// Bounded cache of `provider.controls.list` responses keyed by `(provider, cwd, model, mode, thinking)`.
+    provider_controls_cache: HashMap<crate::protocol::ProviderControlsKey, CachedProviderControls>,
+    provider_controls_order: std::collections::VecDeque<crate::protocol::ProviderControlsKey>,
+    provider_controls_in_flight: HashSet<crate::protocol::ProviderControlsKey>,
+    pub(crate) provider_controls_hits: u64,
+    /// Active agents whose full controls/options have been requested or loaded for `(provider, model)`.
+    fetched_agent_controls: HashMap<String, (String, Option<String>)>,
     pub find: crate::ui::find::Find,
     /// The messages that wait for the agent on screen.
     pub queue: crate::queue::MessageQueue,
@@ -816,6 +823,11 @@ impl AppState {
             unanswered: HashMap::new(),
             pending_control_requests: HashMap::new(),
             next_control_seq: 0,
+            provider_controls_cache: HashMap::new(),
+            provider_controls_order: std::collections::VecDeque::new(),
+            provider_controls_in_flight: HashSet::new(),
+            provider_controls_hits: 0,
+            fetched_agent_controls: HashMap::new(),
             find: crate::ui::find::Find::default(),
             queue: crate::queue::MessageQueue::default(),
             slash_commands: HashMap::new(),
@@ -1105,6 +1117,10 @@ impl AppState {
         self.bug_reports.disconnected();
         self.unanswered.clear();
         self.pending_control_requests.clear();
+        self.provider_controls_cache.clear();
+        self.provider_controls_order.clear();
+        self.provider_controls_in_flight.clear();
+        self.fetched_agent_controls.clear();
         self.pending_archives.clear();
         self.pending_detaches.clear();
         self.pending_permission_responses.clear();

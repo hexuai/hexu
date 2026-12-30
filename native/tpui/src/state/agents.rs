@@ -3,13 +3,26 @@ mod tests;
 
 use super::{ActiveView, AppState, ConnectionState};
 use crate::client::UiCommand;
-use crate::protocol::{AgentSnapshot, AgentStatus, TimelineEntryPayload, TimelineItem};
+use crate::protocol::{
+    AgentOptionControl, AgentSnapshot, AgentStatus, ProviderControlsKey, TimelineEntryPayload,
+    TimelineItem, reconcile_provider_options,
+};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 /// How long a running agent can stay silent before the UI flags it as quiet/stalled.
 pub const QUIET_WORKING_THRESHOLD_SECS: i64 = 180;
-/// Client-side timeout for agent control mutations (`set_agent_model`/`mode`/`thinking`).
+/// Client-side timeout for agent control mutations (`set_agent_model`/`mode`/`thinking`/`option`).
 pub const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
+/// Maximum cached `provider.controls.list` responses kept across draft/switch selections.
+const MAX_PROVIDER_CONTROLS_CACHE: usize = 64;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CachedProviderControls {
+    pub controls: Vec<AgentOptionControl>,
+    pub default_options: serde_json::Map<String, serde_json::Value>,
+    pub error: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PendingControlChange {
@@ -26,14 +39,21 @@ enum PendingControlChange {
         previous_effective: Option<String>,
         requested: Option<String>,
     },
+    Option {
+        key: String,
+        label: String,
+        previous: Option<serde_json::Value>,
+        requested: serde_json::Value,
+    },
 }
 
 impl PendingControlChange {
-    const fn label(&self) -> &'static str {
+    fn label(&self) -> &str {
         match self {
             Self::Model { .. } => "model",
             Self::Mode { .. } => "mode",
             Self::Thinking { .. } => "thinking level",
+            Self::Option { label, .. } => label.as_str(),
         }
     }
 }
@@ -324,6 +344,210 @@ impl AppState {
         });
     }
 
+    pub fn request_set_option(
+        &mut self,
+        agent_id: &str,
+        key: String,
+        label: String,
+        value: serde_json::Value,
+    ) {
+        let request_id = self.next_control_request_id("opt");
+        let inherited_previous = self
+            .pending_control_requests
+            .values()
+            .filter(|p| p.agent_id == agent_id)
+            .find_map(|p| match &p.change {
+                PendingControlChange::Option { key: k, previous, .. } if k == &key => {
+                    Some(previous.clone())
+                }
+                _ => None,
+            });
+        let info = self.agents.get_mut(agent_id).map(|entry| {
+            entry.snapshot.normalize_option_controls();
+            let prev = inherited_previous.unwrap_or_else(|| {
+                entry
+                    .snapshot
+                    .options
+                    .as_ref()
+                    .and_then(|opts| opts.get(&key).cloned())
+            });
+            let ws = entry.snapshot.workspace_id.clone();
+            let provider = entry.snapshot.provider.clone();
+            let opts = entry.snapshot.options.get_or_insert_with(serde_json::Map::new);
+            if value.is_null() {
+                opts.remove(&key);
+            } else {
+                opts.insert(key.clone(), value.clone());
+            }
+            (prev, ws, provider)
+        });
+        let expected_provider = info.as_ref().map(|(_, _, p)| p.clone());
+        if let Some((previous, workspace, _)) = info {
+            self.pending_control_requests.insert(
+                request_id.clone(),
+                PendingControlRequest {
+                    agent_id: agent_id.to_owned(),
+                    change: PendingControlChange::Option {
+                        key: key.clone(),
+                        label,
+                        previous,
+                        requested: value.clone(),
+                    },
+                    sent_at: Instant::now(),
+                },
+            );
+            self.mark_agent_controls_changed(agent_id, workspace.as_deref());
+        }
+        let features = self.features();
+        let use_config_apply = features.provider_option_controls && features.agent_config_apply;
+        self.send_cmd(UiCommand::SetOption {
+            request_id,
+            agent_id: agent_id.to_owned(),
+            key,
+            value,
+            expected_provider,
+            use_config_apply,
+        });
+    }
+
+    pub fn new_workspace_controls_key(&self) -> ProviderControlsKey {
+        ProviderControlsKey {
+            provider: self.new_workspace.provider.clone(),
+            cwd: self.new_workspace.cwd.trim().to_owned(),
+            model: self.new_workspace.model.clone(),
+            mode_id: self.new_workspace.mode_id.clone(),
+            thinking_option_id: self.new_workspace.thinking_option_id.clone(),
+        }
+    }
+
+    pub fn staged_switch_controls_key(&self, agent_id: &str) -> Option<ProviderControlsKey> {
+        let sw = self.staged_switches.get(agent_id)?;
+        let cwd = self
+            .agents
+            .get(agent_id)
+            .map(|a| a.snapshot.cwd.trim().to_owned())
+            .unwrap_or_default();
+        Some(ProviderControlsKey {
+            provider: sw.provider.clone(),
+            cwd,
+            model: sw.model.clone(),
+            mode_id: sw.mode_id.clone(),
+            thinking_option_id: sw.thinking_option_id.clone(),
+        })
+    }
+
+    pub(super) fn insert_provider_controls_cache(
+        &mut self,
+        key: ProviderControlsKey,
+        entry: CachedProviderControls,
+    ) {
+        if !self.provider_controls_cache.contains_key(&key) {
+            if self.provider_controls_cache.len() >= MAX_PROVIDER_CONTROLS_CACHE
+                && let Some(oldest) = self.provider_controls_order.pop_front()
+            {
+                self.provider_controls_cache.remove(&oldest);
+            }
+            self.provider_controls_order.push_back(key.clone());
+        }
+        self.provider_controls_cache.insert(key, entry);
+    }
+
+    pub fn ensure_provider_controls_loaded(
+        &mut self,
+        key: ProviderControlsKey,
+        provider_options: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<CachedProviderControls> {
+        if let Some(cached) = self.provider_controls_cache.get(&key) {
+            self.provider_controls_hits = self.provider_controls_hits.saturating_add(1);
+            return Some(cached.clone());
+        }
+        if !matches!(self.connection, ConnectionState::Connected(_)) || key.provider.is_empty() {
+            return None;
+        }
+        if self.provider_controls_in_flight.insert(key.clone()) {
+            let legacy = !self.features().provider_option_controls;
+            self.send_cmd(UiCommand::ListProviderControls {
+                key,
+                provider_options: provider_options.clone(),
+                legacy,
+            });
+        }
+        None
+    }
+
+    pub fn reconcile_draft_options_if_cached(&mut self, previous_controls: &[AgentOptionControl]) {
+        let key = self.new_workspace_controls_key();
+        if let Some(cached) = self.provider_controls_cache.get(&key)
+            && cached.error.is_none()
+        {
+            reconcile_provider_options(
+                previous_controls,
+                &cached.controls,
+                &mut self.new_workspace.provider_options,
+            );
+        }
+    }
+
+    pub fn reconcile_staged_switch_options_if_cached(
+        &mut self,
+        agent_id: &str,
+        previous_controls: &[AgentOptionControl],
+    ) {
+        let Some(key) = self.staged_switch_controls_key(agent_id) else {
+            return;
+        };
+        let Some(controls) = self
+            .provider_controls_cache
+            .get(&key)
+            .filter(|c| c.error.is_none())
+            .map(|c| c.controls.clone())
+        else {
+            return;
+        };
+        if let Some(sw) = self.staged_switches.get_mut(agent_id) {
+            reconcile_provider_options(previous_controls, &controls, &mut sw.provider_options);
+        }
+    }
+
+    pub fn ensure_agent_controls_loaded(&mut self, agent_id: &str) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            return;
+        }
+        let Some(agent) = self.agents.get(agent_id) else {
+            return;
+        };
+        let key = (agent.snapshot.provider.clone(), agent.snapshot.model.clone());
+        if agent.snapshot.controls.is_some() {
+            self.fetched_agent_controls.insert(agent_id.to_owned(), key);
+            return;
+        }
+        if self.fetched_agent_controls.get(agent_id) == Some(&key) {
+            return;
+        }
+        if self.fetched_agent_controls.len() >= 256 {
+            let live: HashSet<String> = self.agents.keys().cloned().collect();
+            self.fetched_agent_controls.retain(|id, _| live.contains(id));
+        }
+        self.fetched_agent_controls.insert(agent_id.to_owned(), key);
+        self.send_cmd(UiCommand::FetchAgent {
+            agent_id: agent_id.to_owned(),
+        });
+    }
+
+    pub fn refresh_agent_controls(&mut self, agent_id: &str) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            return;
+        }
+        let Some(agent) = self.agents.get(agent_id) else {
+            return;
+        };
+        let key = (agent.snapshot.provider.clone(), agent.snapshot.model.clone());
+        self.fetched_agent_controls.insert(agent_id.to_owned(), key);
+        self.send_cmd(UiCommand::FetchAgent {
+            agent_id: agent_id.to_owned(),
+        });
+    }
+
     /// Expires control requests that received no daemon reply within [`CONTROL_REQUEST_TIMEOUT`],
     /// reverting optimistic UI state and returning the wait until the next pending deadline.
     pub fn expire_timed_out_control_requests(&mut self, now: Instant) -> Option<Duration> {
@@ -361,7 +585,7 @@ impl AppState {
             return;
         };
         if let Some(error) = error {
-            let label = pending.change.label();
+            let label = pending.change.label().to_owned();
             let workspace = self.agents.get_mut(&pending.agent_id).map(|entry| {
                 // Only revert if the optimistic value is still what was requested, so a newer
                 // user choice or newer daemon snapshot is never overwritten by a late failure.
@@ -386,6 +610,34 @@ impl AppState {
                             entry.snapshot.effective_thinking_option_id = previous_effective;
                         }
                     }
+                    PendingControlChange::Option {
+                        key,
+                        previous,
+                        requested,
+                        ..
+                    } => {
+                        let current = entry
+                            .snapshot
+                            .options
+                            .as_ref()
+                            .and_then(|opts| opts.get(&key));
+                        let matches_requested = if requested.is_null() {
+                            current.is_none()
+                        } else {
+                            current == Some(&requested)
+                        };
+                        if matches_requested {
+                            let opts = entry.snapshot.options.get_or_insert_with(serde_json::Map::new);
+                            match previous {
+                                Some(prev_val) => {
+                                    opts.insert(key, prev_val);
+                                }
+                                None => {
+                                    opts.remove(&key);
+                                }
+                            }
+                        }
+                    }
                 }
                 entry.snapshot.workspace_id.clone()
             });
@@ -393,10 +645,13 @@ impl AppState {
                 self.mark_agent_controls_changed(&pending.agent_id, workspace.as_deref());
             }
             self.show_toast(format!("Failed to change {label}: {error}"));
-        } else if let Some(notice) = notice
-            && !notice.trim().is_empty()
-        {
-            self.show_toast(notice);
+        } else {
+            self.refresh_agent_controls(&pending.agent_id);
+            if let Some(notice) = notice
+                && !notice.trim().is_empty()
+            {
+                self.show_toast(notice);
+            }
         }
     }
 
@@ -497,6 +752,7 @@ impl AppState {
         self.selected_agent_id = Some(agent_id.clone());
         self.changes.pane(crate::pane::Pane::Sidebar);
         self.ensure_provider_subagents_listed(&agent_id);
+        self.ensure_agent_controls_loaded(&agent_id);
         self.follow_queue();
         self.dismiss_alert(&agent_id);
         if let Some(ws_id) = self

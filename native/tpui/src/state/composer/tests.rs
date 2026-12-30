@@ -472,3 +472,163 @@ fn the_first_message_of_a_new_agent_is_shown_once() {
     }
     assert!(wrong.is_empty(), "(in a workspace, history first, rows): {wrong:?}");
 }
+
+#[test]
+fn draft_chat_caches_controls_reconciles_on_model_switch_and_sends_options_across_harnesses() {
+    let ctx = egui::Context::default();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "http://127.0.0.1:6767".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let mut info = ServerInfo::default();
+    info.features.provider_option_controls = true;
+    state.connection = ConnectionState::Connected(info);
+    state.active_view = ActiveView::NewWorkspace;
+    state.workspaces.insert(
+        "ws-1".into(),
+        crate::protocol::WorkspaceDescriptor {
+            id: "ws-1".into(),
+            workspace_directory: Some("/repo".into()),
+            ..Default::default()
+        },
+    );
+    state.new_workspace.provider = "codex".into();
+    state.new_workspace.cwd = "/repo".into();
+    state.new_workspace.workspace_id = Some("ws-1".into());
+    state.new_workspace.model = Some("gpt-6.2-sol".into());
+    state.new_workspace.prompt = "Ship it fast".into();
+
+    // First call requests provider.controls.list from daemon.
+    let sol_key = state.new_workspace_controls_key();
+    assert!(state.ensure_provider_controls_loaded(sol_key.clone(), &serde_json::Map::new()).is_none());
+    assert!(matches!(
+        cmd_rx.try_recv().unwrap(),
+        UiCommand::ListProviderControls { ref key, legacy: false, .. } if key == &sol_key
+    ));
+
+    let sol_controls: Vec<crate::protocol::AgentOptionControl> = serde_json::from_value(json!([{
+        "type": "select",
+        "key": "service_tier",
+        "label": "Speed",
+        "defaultValue": "default",
+        "choices": [
+            { "value": "default", "label": "Standard" },
+            { "value": "fast", "label": "Fast" },
+            { "value": "ultrafast", "label": "Ultrafast" }
+        ]
+    }]))
+    .unwrap();
+    event_tx
+        .send(DaemonEvent::ProviderControlsLoaded {
+            key: sol_key.clone(),
+            controls: sol_controls.clone(),
+            options: json!({ "service_tier": "default" }).as_object().unwrap().clone(),
+            error: None,
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+
+    // Second lookup hits the cache without issuing another RPC.
+    let cached = state
+        .ensure_provider_controls_loaded(sol_key.clone(), &serde_json::Map::new())
+        .expect("cached controls");
+    assert_eq!(cached.controls, sol_controls);
+    assert_eq!(state.provider_controls_hits, 1);
+    assert!(cmd_rx.try_recv().is_err());
+
+    // Select Ultrafast on draft chat and submit: CreateAgent carries service_tier in providerOptions.
+    state
+        .new_workspace
+        .provider_options
+        .insert("service_tier".into(), json!("ultrafast"));
+    state.create_new_agent(&ctx);
+    match cmd_rx.try_recv().unwrap() {
+        UiCommand::CreateAgent(params) => {
+            assert_eq!(params.provider, "codex");
+            assert_eq!(params.model.as_deref(), Some("gpt-6.2-sol"));
+            assert_eq!(params.provider_options.get("service_tier"), Some(&json!("ultrafast")));
+        }
+        other => panic!("expected CreateAgent, got {other:?}"),
+    }
+
+    // Switching draft model to gpt-6.3-astra (no Ultrafast) resets service_tier cleanly.
+    state.creating = false;
+    state.new_workspace.model = Some("gpt-6.3-astra".into());
+    let astra_key = state.new_workspace_controls_key();
+    let astra_controls: Vec<crate::protocol::AgentOptionControl> = serde_json::from_value(json!([{
+        "type": "select",
+        "key": "service_tier",
+        "label": "Speed",
+        "defaultValue": "default",
+        "choices": [
+            { "value": "default", "label": "Standard" },
+            { "value": "fast", "label": "Fast" }
+        ]
+    }]))
+    .unwrap();
+    event_tx
+        .send(DaemonEvent::ProviderControlsLoaded {
+            key: astra_key,
+            controls: astra_controls,
+            options: json!({ "service_tier": "default" }).as_object().unwrap().clone(),
+            error: None,
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(
+        state.new_workspace.provider_options.get("service_tier").is_none(),
+        "unavailable Ultrafast tier must reset on model switch"
+    );
+
+    // Claude draft chat with fast_mode toggle sends fast_mode in providerOptions and resets on model without Fast.
+    state.new_workspace.provider = "claude".into();
+    state.new_workspace.model = Some("claude-opus-5-5".into());
+    state.new_workspace.provider_options.clear();
+    state
+        .new_workspace
+        .provider_options
+        .insert("fast_mode".into(), json!(true));
+    state.create_new_agent(&ctx);
+    match cmd_rx.try_recv().unwrap() {
+        UiCommand::CreateAgent(params) => {
+            assert_eq!(params.provider, "claude");
+            assert_eq!(params.provider_options.get("fast_mode"), Some(&json!(true)));
+        }
+        other => panic!("expected CreateAgent for claude, got {other:?}"),
+    }
+
+    // Switching Claude model to one without fast_mode control resets fast_mode.
+    state.creating = false;
+    state.new_workspace.model = Some("claude-haiku-5-5".into());
+    let haiku_key = state.new_workspace_controls_key();
+    event_tx
+        .send(DaemonEvent::ProviderControlsLoaded {
+            key: haiku_key,
+            controls: Vec::new(),
+            options: serde_json::Map::new(),
+            error: None,
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(
+        state.new_workspace.provider_options.get("fast_mode").is_none(),
+        "fast_mode must reset on model without fast mode support"
+    );
+
+    // Legacy daemon without providerOptionControls uses legacy list_provider_features_request.
+    state.connection = ConnectionState::Connected(ServerInfo::default());
+    state.new_workspace.provider = "cursor".into();
+    state.new_workspace.model = Some("grok-4.7-500k".into());
+    let cursor_key = state.new_workspace_controls_key();
+    assert!(state.ensure_provider_controls_loaded(cursor_key.clone(), &serde_json::Map::new()).is_none());
+    assert!(matches!(
+        cmd_rx.try_recv().unwrap(),
+        UiCommand::ListProviderControls { ref key, legacy: true, .. } if key == &cursor_key
+    ));
+}

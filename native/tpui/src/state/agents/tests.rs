@@ -724,3 +724,152 @@ fn control_requests_revert_optimistic_state_on_error_and_timeout_without_clobber
     state.finish_control_request(&first_req, Some("stale timeout".into()), None);
     assert_eq!(state.agents["a1"].snapshot.model.as_deref(), Some("model-c"));
 }
+
+#[test]
+fn request_set_option_works_for_modern_and_legacy_daemons_across_harnesses() {
+    let ctx = egui::Context::default();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "http://127.0.0.1:6767".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let mut info = ServerInfo::default();
+    info.features.provider_option_controls = true;
+    info.features.agent_config_apply = true;
+    state.connection = ConnectionState::Connected(info);
+
+    // 1. Modern daemon: Codex service_tier select uses agent.config.apply, reverts on failure, refreshes on success.
+    let mut codex_snap: AgentSnapshot = serde_json::from_value(json!({
+        "id": "a-codex",
+        "provider": "codex",
+        "cwd": "/repo",
+        "model": "gpt-6.2-sol",
+        "status": "idle",
+        "controls": [{
+            "type": "select",
+            "key": "service_tier",
+            "label": "Speed",
+            "defaultValue": "default",
+            "choices": [
+                { "value": "default", "label": "Standard" },
+                { "value": "fast", "label": "Fast" },
+                { "value": "ultrafast", "label": "Ultrafast" }
+            ]
+        }],
+        "options": { "service_tier": "default" }
+    }))
+    .unwrap();
+    codex_snap.normalize_option_controls();
+    state
+        .agents
+        .insert("a-codex".into(), AgentEntry::from_snapshot(codex_snap, None));
+
+    state.request_set_option("a-codex", "service_tier".into(), "Speed".into(), json!("fast"));
+    assert_eq!(
+        state.agents["a-codex"].snapshot.options.as_ref().and_then(|o| o.get("service_tier")),
+        Some(&json!("fast"))
+    );
+    let req_id = match cmd_rx.try_recv().unwrap() {
+        UiCommand::SetOption {
+            request_id,
+            agent_id,
+            key,
+            value,
+            expected_provider,
+            use_config_apply,
+        } => {
+            assert_eq!(agent_id, "a-codex");
+            assert_eq!(key, "service_tier");
+            assert_eq!(value, json!("fast"));
+            assert_eq!(expected_provider.as_deref(), Some("codex"));
+            assert!(use_config_apply);
+            request_id
+        }
+        other => panic!("expected SetOption, got {other:?}"),
+    };
+
+    event_tx
+        .send(DaemonEvent::AgentControlAnswered {
+            request_id: req_id,
+            error: Some("tier unavailable".into()),
+            notice: None,
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(
+        state.agents["a-codex"].snapshot.options.as_ref().and_then(|o| o.get("service_tier")),
+        Some(&json!("default"))
+    );
+    assert!(state.toast.as_ref().is_some_and(|(msg, _)| msg.contains("tier unavailable")));
+
+    state.request_set_option("a-codex", "service_tier".into(), "Speed".into(), json!("ultrafast"));
+    let req_id2 = match cmd_rx.try_recv().unwrap() {
+        UiCommand::SetOption { request_id, value, .. } => {
+            assert_eq!(value, json!("ultrafast"));
+            request_id
+        }
+        other => panic!("expected SetOption, got {other:?}"),
+    };
+    event_tx
+        .send(DaemonEvent::AgentControlAnswered {
+            request_id: req_id2,
+            error: None,
+            notice: None,
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(matches!(
+        cmd_rx.try_recv().unwrap(),
+        UiCommand::FetchAgent { ref agent_id } if agent_id == "a-codex"
+    ));
+
+    // 2. Legacy daemon (without providerOptionControls): Claude fast_mode toggle uses set_agent_feature_request.
+    state.connection = ConnectionState::Connected(ServerInfo::default());
+    let mut claude_snap: AgentSnapshot = serde_json::from_value(json!({
+        "id": "a-claude",
+        "provider": "claude",
+        "cwd": "/repo",
+        "model": "claude-opus-5-5",
+        "status": "idle",
+        "features": [{
+            "type": "toggle",
+            "id": "fast_mode",
+            "label": "Fast",
+            "icon": "zap",
+            "value": false
+        }]
+    }))
+    .unwrap();
+    claude_snap.normalize_option_controls();
+    state
+        .agents
+        .insert("a-claude".into(), AgentEntry::from_snapshot(claude_snap, None));
+
+    state.request_set_option("a-claude", "fast_mode".into(), "Fast".into(), json!(true));
+    assert_eq!(
+        state.agents["a-claude"].snapshot.options.as_ref().and_then(|o| o.get("fast_mode")),
+        Some(&json!(true))
+    );
+    match cmd_rx.try_recv().unwrap() {
+        UiCommand::SetOption {
+            agent_id,
+            key,
+            value,
+            expected_provider,
+            use_config_apply,
+            ..
+        } => {
+            assert_eq!(agent_id, "a-claude");
+            assert_eq!(key, "fast_mode");
+            assert_eq!(value, json!(true));
+            assert_eq!(expected_provider.as_deref(), Some("claude"));
+            assert!(!use_config_apply, "legacy daemon must use set_agent_feature_request");
+        }
+        other => panic!("expected SetOption, got {other:?}"),
+    }
+}
