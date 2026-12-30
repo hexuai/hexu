@@ -289,3 +289,88 @@ fn an_agent_has_the_name_of_its_project_however_it_arrives() {
         assert_eq!(entry.project_label, "me/app", "{}", entry.snapshot.id);
     }
 }
+
+fn pinned_workspace_state() -> AppState {
+    let mut state = AppState::new(
+        "ws://127.0.0.1:1/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        None,
+        AppConfig::default(),
+    );
+    state.config.sidebar_sort = SidebarSort::AlphabeticalAsc;
+    for id in ["a", "b", "c", "d", "unpinned"] {
+        let ws = WorkspaceDescriptor {
+            id: id.into(),
+            name: id.into(),
+            title: Some(id.into()),
+            workspace_directory: Some(format!("/tmp/{id}")),
+            pinned_at: (id != "unpinned").then(|| "2026-12-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        state.workspaces.insert(id.into(), ws);
+    }
+    state.rebuild_sorted_workspaces();
+    state
+}
+
+#[test]
+fn pinned_workspaces_move_before_and_after_an_anchor() {
+    let mut state = pinned_workspace_state();
+    for (id, anchor, after, expected) in [
+        ("c", "b", false, ["a", "c", "b", "d", "unpinned"]),
+        ("a", "c", true, ["c", "a", "b", "d", "unpinned"]),
+        ("d", "c", false, ["d", "c", "a", "b", "unpinned"]),
+        ("d", "b", true, ["c", "a", "b", "d", "unpinned"]),
+    ] {
+        assert!(state.reorder_pinned_workspace(id, anchor, after));
+        assert_eq!(state.sorted_workspace_ids, expected);
+    }
+    let order = state.pinned_workspace_order.clone();
+    for (id, anchor, after) in [
+        ("a", "b", false),
+        ("a", "c", true),
+        ("a", "a", true),
+        ("a", "unpinned", true),
+        ("unpinned", "a", false),
+        ("missing", "a", false),
+    ] {
+        assert!(!state.reorder_pinned_workspace(id, anchor, after));
+        assert_eq!(state.pinned_workspace_order, order);
+    }
+}
+
+#[test]
+fn index_keeps_custom_pinned_order_under_each_sort_and_an_incremental_upsert() {
+    let mut state = pinned_workspace_state();
+    assert!(state.reorder_pinned_workspace("d", "a", false));
+    for sort in SidebarSort::ALL {
+        state.config.sidebar_sort = sort;
+        state.rebuild_sorted_workspaces();
+        let mut ws = state.workspaces["a"].clone();
+        ws.title = Some("renamed".into());
+        ws.updated_at = Some("2026-12-02T00:00:00Z".into());
+        state.try_upsert_workspace_fast(ws).expect("incremental update");
+        assert_eq!(state.sorted_workspace_ids, ["d", "a", "b", "c", "unpinned"]);
+        assert!(state.sorted_workspace_ids.windows(2).all(|ids| {
+            state.compare_workspace_ids(&ids[0], &ids[1]).is_lt()
+        }));
+    }
+}
+
+#[test]
+fn repinned_workspaces_follow_the_custom_order_with_new_pins() {
+    let mut state = pinned_workspace_state();
+    assert!(state.reorder_pinned_workspace("d", "a", false));
+    state.toggle_workspace_pin("d".into());
+    assert_eq!(&state.sorted_workspace_ids[..3], ["a", "b", "c"]);
+    state.toggle_workspace_pin("d".into());
+    state.toggle_workspace_pin("unpinned".into());
+    assert_eq!(state.sorted_workspace_ids, ["a", "b", "c", "d", "unpinned"]);
+
+    state.workspaces.remove("b");
+    state.rebuild_sorted_workspaces();
+    assert!(state.reorder_pinned_workspace("d", "a", false));
+    assert!(!state.pinned_workspace_order.contains_key("b"));
+}

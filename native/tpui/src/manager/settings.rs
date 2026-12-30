@@ -23,6 +23,7 @@ const SECTIONS: &[(&str, &str)] = &[
         "contentWidth userBubblePercent sendShortcut sendBehavior linkOpenTarget chatDisplay showOverview autoExpandReasoning",
     ),
     ("Manager", "managerName managerPinned"),
+    ("Agent Graph", "agentGraphMode"),
     (
         "Voice",
         "spaceHoldDictationDelayMs muteOutputWhileDictating",
@@ -133,6 +134,13 @@ fn choices(key: &str, plugin_themes: &[String]) -> Value {
         "linkOpenTarget" => encode(LinkOpenTarget::ALL),
         "alertMode" => encode(AlertMode::ALL),
         "chatDisplay" => encode(ChatDisplay::ALL),
+        "agentGraphMode" => encode([
+            config::GraphMode::Classic,
+            config::GraphMode::Guild,
+            config::GraphMode::Platinum,
+            config::GraphMode::Sortie,
+            config::GraphMode::Spydr,
+        ]),
         "betterPaseo.agentSteps" => encode(config::AgentStepsLevel::ALL),
         "explorerFilesView" => encode([FilesViewMode::Tree, FilesViewMode::Folder]),
         "newWorkspaceIsolation" => encode([
@@ -390,8 +398,12 @@ enum LiveSetting {
 }
 
 fn git_change(old: Value, new: Value, effective: Option<bool>) -> Value {
-    json!({"key": "ugit", "scope": "daemon", "oldValue": old, "newValue": new,
-        "effectiveValue": effective, "restartRequired": false})
+    let mut reply = json!({"key": "ugit", "scope": "daemon", "oldValue": old, "newValue": new,
+        "effectiveValue": effective, "restartRequired": false});
+    if reply["newValue"] == true || effective == Some(true) {
+        reply["warning"] = json!(crate::ui::settings::UGIT_WARNING);
+    }
+    reply
 }
 
 fn run_tp_config(cli: TpCli, work: Work, effective: Option<bool>) -> Result<Answer, String> {
@@ -834,6 +846,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manager_warns_when_ugit_is_enabled() {
+        let warning = json!(crate::ui::settings::UGIT_WARNING);
+        assert_eq!(git_change(json!(false), json!(true), Some(true))["warning"], warning);
+        assert_eq!(git_change(json!(true), json!(true), None)["warning"], warning);
+        assert!(git_change(json!(true), json!(false), Some(false)).get("warning").is_none());
+        assert!(git_change(json!(true), json!("auto"), None).get("warning").is_none());
+    }
+
+    #[test]
     fn manager_covers_preferences_and_cli_catalog() {
         let doc = local_document(&AppConfig::default(), false);
         let rows = local_rows(&doc, &[], "");
@@ -864,6 +885,13 @@ mod tests {
                 .any(|row| row["key"].as_str().unwrap().split('.').next() == Some(key.as_str()));
             assert!(listed, "{key}");
         }
+        assert_eq!(
+            local_rows(&doc, &[], "agent graph")[0]["validValues"],
+            json!(["classic", "guild", "platinum", "sortie", "spydr"])
+        );
+        let config = change_config(&AppConfig::default(), "agentGraphMode", &json!("guild"), &[]).unwrap();
+        assert_eq!(config.agent_graph_mode, config::GraphMode::Guild);
+        assert!(change_config(&config, "agentGraphMode", &json!("invalid"), &[]).is_err());
         let items: Vec<ConfigSetting> =
             serde_json::from_str(include_str!("../../../../src/tp/src/settings.json")).unwrap();
         for item in &items {

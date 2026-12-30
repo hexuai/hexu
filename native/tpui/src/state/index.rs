@@ -429,10 +429,8 @@ impl AppState {
         let (Some(ws_a), Some(ws_b)) = (self.workspaces.get(id_a), self.workspaces.get(id_b)) else {
             return id_a.cmp(id_b);
         };
-        let unpinned_a = !self.workspace_is_pinned(id_a);
-        let unpinned_b = !self.workspace_is_pinned(id_b);
-        unpinned_a
-            .cmp(&unpinned_b)
+        self.workspace_pin_sort_key(id_a, ws_a)
+            .cmp(&self.workspace_pin_sort_key(id_b, ws_b))
             .then_with(|| match self.config.sidebar_sort {
                 SidebarSort::StatusPriority => self
                     .workspace_status(id_a)
@@ -864,7 +862,7 @@ impl AppState {
                     _ => "",
                 };
                 (
-                    !self.workspace_is_pinned(id),
+                    self.workspace_pin_sort_key(id, ws),
                     sort_status,
                     self.workspace_updated_secs(id),
                     name,
@@ -874,10 +872,9 @@ impl AppState {
             })
             .collect();
         keyed.sort_unstable_by(|a, b| {
-            let (unpinned_a, status_a, updated_a, name_a, created_a, id_a) = a;
-            let (unpinned_b, status_b, updated_b, name_b, created_b, id_b) = b;
-            unpinned_a
-                .cmp(unpinned_b)
+            let (pin_a, status_a, updated_a, name_a, created_a, id_a) = a;
+            let (pin_b, status_b, updated_b, name_b, created_b, id_b) = b;
+            pin_a.cmp(pin_b)
                 .then_with(|| match sort_mode {
                     SidebarSort::StatusPriority => {
                         status_a.cmp(status_b).then_with(|| updated_b.cmp(updated_a))

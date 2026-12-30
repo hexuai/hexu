@@ -1,6 +1,6 @@
 # Paseo Manager
 
-Operates workspaces, agents, schedules, and live TPUI controls from a persistent chat (`tp` enables it by default). Open from the pinned sidebar/vertical-tabs row (Shift-click opens beside current view). Hold `Ctrl+Space` to dictate. Review the captured UI context, remove any attachments, then send.
+Operates workspaces, agents, schedules, and live TPUI controls from a persistent chat (`tp` enables it by default). Open from the pinned sidebar/vertical-tabs row (Shift-click opens beside current view). See [Manager dictation](../../docs/guides/tpui.md#manager) for the shortcut and attachment review.
 
 ## Using Manager
 

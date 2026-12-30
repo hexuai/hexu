@@ -1559,22 +1559,26 @@ impl AppState {
     }
 
     /// Handles releasing the Manager dictation shortcut (`Ctrl+Space`).
-    /// Releasing a hold finishes transcription so the user can review attachments.
+    /// Releasing a hold sends after transcription when the draft has no attachments.
     pub(crate) fn release_manager_dictation_hold(&mut self, ctx: &egui::Context, held_to_talk: bool) {
         if !self.manager.dictation.open {
             return;
         }
-        if held_to_talk {
-            if self.dictation.is_recording() {
-                self.manager.dictation.auto_send_on_final = self.manager.dictation.context.is_empty();
+        if held_to_talk && self.dictation.is_recording() {
+            if self.manager.dictation.context.is_empty() {
+                self.finish_and_send_manager_dictation(ctx);
+            } else {
                 self.finish_dictation(ctx);
-            } else if self.manager.dictation.context.is_empty() {
-                self.submit_manager_dictation(ctx);
             }
         } else {
             self.manager.dictation.focus_input = true;
         }
         self.changes.everything();
+    }
+
+    pub(crate) fn finish_and_send_manager_dictation(&mut self, ctx: &egui::Context) {
+        self.finish_dictation(ctx);
+        self.manager.dictation.auto_send_on_final = self.dictation.is_transcribing();
     }
 
     /// Receives finalized voice transcript while the Manager Dictation overlay is open.
@@ -1613,6 +1617,9 @@ impl AppState {
 
     /// Submits the current Manager Dictation transcript directly to the persistent Manager agent.
     pub(crate) fn submit_manager_dictation(&mut self, ctx: &egui::Context) -> bool {
+        if self.dictation.is_recording() || self.dictation.is_transcribing() {
+            return false;
+        }
         let prompt = self.manager.dictation.text.trim().to_owned();
         if prompt.is_empty() {
             return false;
@@ -4387,6 +4394,37 @@ mod tests {
         assert_eq!(ui["daemon"]["tpManaged"], true);
         assert_eq!(ui["installedPlugins"][0]["id"], PLUGIN);
         assert_eq!(ui["spydr"]["timelineOpen"], false);
+    }
+
+    #[test]
+    fn manager_dictation_hold_sends_after_transcribing_when_attachments_are_removed() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.manager.agent_id = Some("manager".into());
+        state.open_manager_dictation(&ctx);
+        let attachments = state.manager.dictation.context.items().map(|(kind, _, _)| kind)
+            .collect::<Vec<_>>();
+        for attachment in attachments {
+            state.manager.dictation.context.remove(attachment);
+        }
+
+        let id = state.dictation.stream_id().unwrap().to_owned();
+        let _ = state.dictation.on_ack(&id, -1);
+        let frame = crate::dictation::analyze_pcm16_frame(&[0; 1280]);
+        let actions = state.dictation.ingest_frame(frame, true);
+        state.apply_dictation_actions(&ctx, actions);
+        state.release_manager_dictation_hold(&ctx, true);
+        assert!(state.dictation.is_transcribing());
+        assert!(state.manager.dictation.auto_send_on_final);
+
+        let transcript = state.dictation.on_final(&id, "Place this workspace first".into()).unwrap();
+        state.apply_dictation_actions(&ctx, vec![transcript]);
+        assert!(!state.manager.dictation.open);
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|command| matches!(
+            command,
+            UiCommand::SendMessage { agent_id, text, .. }
+                if agent_id == "manager" && text == "Place this workspace first"
+        )));
     }
 
     #[test]

@@ -589,7 +589,7 @@ impl DictationContext {
         self.items.retain(|(item, _, _)| *item != kind);
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 

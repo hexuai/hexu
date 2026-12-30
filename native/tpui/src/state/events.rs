@@ -2049,6 +2049,9 @@ impl AppState {
                     self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
                 }
                 DaemonEvent::DiffFinished { cwd, compare, epoch, omitted, error } => {
+                    if let Some(error) = error.as_deref().filter(|error| *error != crate::diff_stream::MALFORMED_DIFF) {
+                        self.observe_git_failure("Diff stream", true, &format!("Working directory: {cwd}\nComparison: {compare:?}"), error);
+                    }
                     if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
                         continue;
                     }
@@ -2550,14 +2553,21 @@ impl AppState {
                     error,
                     retryable,
                 } => {
-                    self.dictation
-                        .on_error(&dictation_id, error.clone(), retryable);
+                    if self.dictation.stream_id() == Some(&dictation_id) {
+                        self.manager.dictation.auto_send_on_final = false;
+                        if let Some(act) = self.dictation.on_error(&dictation_id, error.clone(), retryable) {
+                            self.apply_dictation_actions(ctx, vec![act]);
+                        }
+                    }
                     if !self.vibe.active {
                         self.show_toast(format!("Dictation: {error}"));
                     }
                 }
                 DaemonEvent::BrowserHostRegistered { label } => {
                     self.browser.registered_host_label = Some(label);
+                }
+                DaemonEvent::DaemonGitFailure { operation, git_operation, context, error } => {
+                    self.observe_git_failure(&operation, git_operation, &context, &error);
                 }
                 DaemonEvent::ErrorBanner(err) => {
                     self.show_toast(err);

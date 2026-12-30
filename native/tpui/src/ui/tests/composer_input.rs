@@ -47,7 +47,7 @@ fn space_hold_requires_an_empty_draft_and_continuous_press() {
         ctx.run_ui(input, |ui| render_app(ui, state)).textures_delta.clear();
     };
     frame(1.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
-    frame(1.2, vec![space(false)], &mut state);
+    frame(1.04, vec![space(false)], &mut state);
     assert_eq!(state.composer_text, " ");
     frame(2.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
     frame(4.1, vec![], &mut state);
@@ -55,10 +55,10 @@ fn space_hold_requires_an_empty_draft_and_continuous_press() {
     frame(4.2, vec![space(false)], &mut state);
     state.composer_text.clear();
     frame(5.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
-    frame(5.19, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    frame(5.04, vec![space(true), egui::Event::Text(" ".into())], &mut state);
     assert!(state.composer_text.is_empty());
     state.connection = ConnectionState::Connected(Default::default());
-    frame(5.2, vec![], &mut state);
+    frame(5.05, vec![], &mut state);
     assert!(state.composer_text.is_empty());
     assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
     frame(5.3, vec![space(true), egui::Event::Text(" ".into())], &mut state);
@@ -119,15 +119,15 @@ fn space_hold_uses_the_configured_delay() {
     assert!(!state.dictation.is_recording());
     assert!(state.space_hold.is_none());
 
-    // Out-of-range configured delay (0 ms) clamps to the 0.2 s minimum.
+    // 0 ms configured delay starts dictation immediately on the key-down frame.
     state.composer_text.clear();
     state.config.space_hold_dictation_delay_ms = 0;
     frame(12.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
-    frame(12.19, vec![], &mut state);
-    assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
-    frame(12.2, vec![], &mut state);
+    assert!(state.composer_text.is_empty());
     assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
-    frame(12.3, vec![space(false)], &mut state);
+    assert!(state.dictation.is_recording());
+    frame(12.1, vec![space(false)], &mut state);
+    assert!(!state.dictation.is_recording());
     assert!(state.space_hold.is_none());
 }
 
@@ -599,7 +599,13 @@ fn manager_dictation_shortcut_captures_context_and_reviews_before_sending() {
     assert_eq!(captured["activeView"], "conversation");
     state.active_view = crate::state::ActiveView::Settings;
 
-    // Releasing after the hold threshold transcribes and leaves the attachments available for review.
+    let id = state.dictation.stream_id().unwrap().to_owned();
+    let _ = state.dictation.on_ack(&id, -1);
+    let frame = crate::dictation::analyze_pcm16_frame(&[0; 1280]);
+    let actions = state.dictation.ingest_frame(frame, true);
+    state.apply_dictation_actions(&ctx, actions);
+
+    // Releasing the hold finishes transcription and leaves attachments available for review.
     run_frame(
         2.35,
         vec![egui::Event::Key {
@@ -611,9 +617,14 @@ fn manager_dictation_shortcut_captures_context_and_reviews_before_sending() {
         }],
         &mut state,
     );
+    assert!(state.dictation.is_transcribing());
     assert!(!state.manager.dictation.auto_send_on_final);
-    state.handle_manager_dictation_final(&ctx, "pin workspace api to top".into());
+    assert!(!state.submit_manager_dictation(&ctx));
+    let final_text = state.dictation.on_final(&id, "pin workspace api to top".into()).unwrap();
+    state.apply_dictation_actions(&ctx, vec![final_text]);
     assert!(state.manager.dictation.open);
+    assert!(std::iter::from_fn(|| rx.try_recv().ok())
+        .all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
     assert!(state.submit_manager_dictation(&ctx));
     assert!(!state.manager.dictation.open);
     let mut cmds = Vec::new();
@@ -693,8 +704,27 @@ fn manager_dictation_shortcut_captures_context_and_reviews_before_sending() {
         }],
         &mut state,
     );
-    assert!(!state.manager.dictation.open);
-    assert!(state.manager.ensuring);
+    assert!(state.manager.dictation.open);
+    assert!(state.dictation.is_recording());
+    assert!(!state.manager.dictation.auto_send_on_final);
+
+    run_frame(9.05, vec![], &mut state);
+    assert!(state.dictation.is_recording());
+
+    run_frame(
+        9.1,
+        vec![egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed: true,
+            repeat: false,
+            modifiers: shortcut_mod,
+        }],
+        &mut state,
+    );
+    assert!(state.manager.dictation.open);
+    assert!(!state.dictation.is_recording());
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
 }
 
 #[test]

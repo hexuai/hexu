@@ -66,16 +66,9 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
             || ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space));
         if !still_held {
             state.space_hold = None;
-            let held_to_talk = (now - started_at) >= manager_dictation::HOLD_TO_SEND_THRESHOLD_SECS;
-            let tapped = !held_to_talk && ctx.input(|i| {
-                i.focused && i.key_released(Key::Space) && !i.key_pressed(Key::Escape)
-            });
-            if tapped && state.manager.dictation.open {
-                state.cancel_manager_dictation(ctx);
-                state.open_manager_chat();
-            } else {
-                state.release_manager_dictation_hold(ctx, held_to_talk);
-            }
+            let held_to_talk = (now - started_at) >= manager_dictation::HOLD_TO_SEND_THRESHOLD_SECS
+                && ctx.input(|i| i.focused && i.key_released(Key::Space) && !i.key_pressed(Key::Escape));
+            state.release_manager_dictation_hold(ctx, held_to_talk);
             return;
         }
         ctx.input_mut(|i| {
@@ -91,7 +84,7 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
     let manager_shortcut_pressed = !state.vibe.active
         && state.setup.is_none()
         && state.manager_available()
-        && !state.manager.dictation.open
+        && (state.manager.dictation.open || !state.dictation.is_active())
         && ctx.input(|i| {
             i.focused
                 && i.events.iter().any(|event| {
@@ -108,8 +101,12 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
                 })
         });
     if manager_shortcut_pressed {
-        state.open_manager_dictation(ctx);
-        state.space_hold = Some(SpaceHold::ManagerHeld { started_at: now });
+        if state.manager.dictation.open {
+            state.toggle_dictation(ctx);
+        } else {
+            state.open_manager_dictation(ctx);
+            state.space_hold = Some(SpaceHold::ManagerHeld { started_at: now });
+        }
         ctx.input_mut(|i| {
             i.events.retain(|event| match event {
                 Event::Key { key: Key::Space, .. } => false,
@@ -183,18 +180,31 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
                 if modifiers.is_none()
             ))) {
                 let delay = state.config.space_hold_dictation_delay();
-                state.space_hold = Some(SpaceHold::Waiting {
-                    deadline: now + delay.as_secs_f64(),
-                    field,
-                    agent: state.selected_agent_id.clone(),
-                    started_focused: focused,
-                });
-                ctx.request_repaint_after(delay);
                 ctx.input_mut(|i| i.events.retain(|event| match event {
                     Event::Key { key: Key::Space, .. } => false,
                     Event::Text(text) => text != " ",
                     _ => true,
                 }));
+                if delay.is_zero() {
+                    if focused {
+                        draft.clear();
+                    } else {
+                        state.focus_composer = true;
+                    }
+                    state.toggle_dictation(ctx);
+                    state.space_hold = Some(SpaceHold::Held {
+                        stream: state.dictation.stream_id().map(str::to_owned),
+                    });
+                    state.changes.everything();
+                } else {
+                    state.space_hold = Some(SpaceHold::Waiting {
+                        deadline: now + delay.as_secs_f64(),
+                        field,
+                        agent: state.selected_agent_id.clone(),
+                        started_focused: focused,
+                    });
+                    ctx.request_repaint_after(delay);
+                }
             }
             return;
         };

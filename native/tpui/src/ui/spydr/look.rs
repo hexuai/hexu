@@ -1,5 +1,6 @@
 //! The colours of the web, taken from the theme.
 
+use super::role_style;
 use crate::spydr::Role;
 use crate::theme::Palette;
 use crate::ui::agent_graph::atlas;
@@ -19,6 +20,7 @@ pub struct Look {
     /// The middle of a bright light.
     pub core: Color32,
     roles: [Color32; Role::ALL.len()],
+    task_roles: [role_style::Style; Role::ALL.len()],
 }
 
 impl Look {
@@ -39,12 +41,17 @@ impl Look {
             waiting: p.foreground_extra_muted,
             core: p.foreground,
             roles: Role::ALL.map(role),
+            task_roles: Role::ALL.map(|role| role_style::Style::new(role, &p)),
         }
     }
 
-    /// The colour of a role: of its spiders, and of the task they are at.
+    /// The colour of a role in the graph animation.
     pub const fn role(&self, role: Role) -> Color32 {
         self.roles[role as usize]
+    }
+
+    pub(super) const fn task_role(&self, role: Role) -> role_style::Style {
+        self.task_roles[role as usize]
     }
 
     /// `color` for a label or an icon on a panel or on its own tint.

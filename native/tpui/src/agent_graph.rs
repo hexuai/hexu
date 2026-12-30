@@ -360,6 +360,7 @@ pub struct AgentGraph {
 impl AgentGraph {
     /// Drops the agents of a daemon, but not what is kept about them.
     pub fn reset_host(&mut self) {
+        self.view.invalidate_roster();
         *self = Self { view: std::mem::take(&mut self.view), ..Self::default() };
     }
 
@@ -599,23 +600,27 @@ impl AgentGraph {
         self.sync_when_due_with_subagents(agents, &ProviderSubagents::default(), project_color);
     }
 
-    /// Waits longer after an expensive sync, including provider subagents and swarm workers.
+    /// Returns the remaining delay when an expensive sync postpones a change.
     pub fn sync_when_due_with_subagents(
         &mut self,
         agents: &Agents,
         provider_subagents: &ProviderSubagents,
         project_color: impl Fn(&AgentEntry) -> Color32,
-    ) {
+    ) -> Option<Duration> {
         let source = |graph: &Self| (graph.source(agents), provider_subagents.revision());
         if self.synced_from == Some(source(self)) {
-            return;
+            return None;
         }
-        if self.synced.is_none_or(|(at, took)| at.elapsed() >= took * 20) {
-            let start = Instant::now();
-            self.sync_with_colors(agents, provider_subagents, project_color);
-            self.synced = Some((Instant::now(), start.elapsed()));
-            self.synced_from = Some(source(self));
+        if let Some((at, took)) = self.synced
+            && let Some(delay) = (took * 20).checked_sub(at.elapsed())
+        {
+            return Some(delay);
         }
+        let start = Instant::now();
+        self.sync_with_colors(agents, provider_subagents, project_color);
+        self.synced = Some((Instant::now(), start.elapsed()));
+        self.synced_from = Some(source(self));
+        None
     }
 
     #[cfg(test)]
@@ -658,6 +663,7 @@ impl AgentGraph {
                 project_color,
             );
             self.galaxy.mark = Some(mark);
+            self.view.invalidate_roster();
         }
         for (from, to) in std::mem::take(&mut self.arrivals) {
             self.galaxy.fly(&from, &to);

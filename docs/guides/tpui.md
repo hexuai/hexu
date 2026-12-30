@@ -177,7 +177,7 @@ Sidebar switches workspaces and shows attention state; header shows workspace/wo
 
 ### Manager
 
-With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Tap `Ctrl+Space` to open the Manager chat. Hold it to dictate.
+With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Tap `Ctrl+Space` to start dictating to Manager, then tap it again to stop and review. Holding the shortcut records until release. Review or remove the captured UI attachments before sending. If you removed every attachment during a hold, release sends after transcription. See [recording limits](#budgets-and-voice).
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 
@@ -325,6 +325,8 @@ First scan reads all transcripts + Paseo history (minutes); refreshes every 5 mi
 
 ## Budgets and voice
 
+In chat and Manager, toggle dictation stays on through pauses until you stop it. TPUI shows a countdown in the last minute of a 30-minute recording, then stops and keeps the transcript as a draft. Vibe mode's hands-free setting sends after 10 seconds of silence.
+
 **Settings → Budgets**: per-session token and USD limits (check [model prices/effort](model-usage.md)). **Reset to default** clears draft; **Apply budgets** saves. Warns or requests stop while connected (providers may omit/round/delay totals, so overrun is possible).
 
 **Settings → Voice**: **Test input** records 3 s locally. **Hold Space to dictate** sets empty-composer delay (default 200 ms). Pick benchmark preset or device (Auto/GPU/CPU) and provider: local (sherpa-onnx, downloadable transcribe.cpp GGUF) or OpenAI-compatible API. **Voice → Audio → Mute system audio while dictating** defaults on, restoring mute state afterward.
@@ -381,7 +383,8 @@ Collects crash logs from TPUI, the `paseo-tp` daemon, and the `tp` CLI; optional
 Checks on startup, in the background for `tp` CLI crashes, and on local daemon reconnect.
 - Recurring crashes reuse Bug ID; skips if PR open or **Don't ask again**.
 - Missing prereqs (Git, Rust, authenticated [GitHub CLI](https://cli.github.com)) listed with commands.
-- Local daemon required. Fatal TPUI crashes prompt next start (Windows: panics only). Unexpected `tp` CLI crashes record redacted crash metadata without free-form error text. **Settings → Bug reports → paseo-tp crashes** scans `daemon.log` on reconnect; daemon fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports or **Settings → Plugins**.
+- Local daemon required. Fatal TPUI crashes prompt next start (Windows: panics only). Unexpected `tp` CLI crashes record redacted crash metadata without free-form error text. **Settings → Bug reports → Daemon crashes and ugit failures** scans `daemon.log` on reconnect; daemon fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports or **Settings → Plugins**.
+- When TPUI receives a [ugit](daemon.md#git-executable) failure, it records the available command, stderr, and operation context. Identical failures reuse a case. Triage follows the configured consent and daily limit.
 
 ![A proposed fix with its diff and draft pull request](../images/screenshots/tpui-bug-reports.png)
 
