@@ -1770,11 +1770,6 @@ pub fn paint_hover(ui: &Ui, p: &Palette, id: Id, rect: Rect, radius: CornerRadiu
         Hover::Left(since) => pane::fading(ui.painter(), rect, radius, hover_fill(p), since),
         Hover::Off => {}
     }
-    // Hover alone would not tell where the keyboard is.
-    if p.high_contrast && ui.memory(|m| m.has_focus(id)) {
-        let ring = Stroke::new(high_contrast::FOCUS_WIDTH, p.border_focus);
-        ui.painter().rect_stroke(rect, radius, ring, StrokeKind::Inside);
-    }
 }
 
 /// Paints a horizontal fill bar for a `0.0..=1.0` fraction.

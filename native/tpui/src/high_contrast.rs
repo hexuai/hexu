@@ -244,6 +244,33 @@ fn dress_shape(shape: &mut Shape, p: &Palette) {
     }
 }
 
+/// The line around the round buttons of the composer.
+pub fn disc_edge(p: &Palette) -> Stroke {
+    if p.high_contrast { Stroke::new(1.0, p.border_accent) } else { Stroke::NONE }
+}
+
+/// Draws a ring around the control that has the keyboard focus. Many controls show the focus as
+/// they show hover, which would not tell where the keyboard is. Text fields draw their own line.
+fn ring_focus(ctx: &Context, p: &Palette) {
+    let Some(focused) = ctx.memory(|m| m.focused()) else {
+        return;
+    };
+    if ctx.text_edit_focused() {
+        return;
+    }
+    // A control that is scrolled out of view has an empty `interact_rect`.
+    let Some(at) = ctx.read_response(focused).filter(|at| at.interact_rect.is_positive()) else {
+        return;
+    };
+    let ring = at.rect.expand(FOCUS_WIDTH).intersect(ctx.content_rect());
+    ctx.layer_painter(at.layer_id).with_clip_rect(at.interact_rect.expand(FOCUS_WIDTH)).rect_stroke(
+        ring,
+        6.0,
+        Stroke::new(FOCUS_WIDTH, p.border_focus),
+        StrokeKind::Inside,
+    );
+}
+
 /// Draws the lines of this theme on everything painted in this frame. Other themes stay as they are.
 pub fn dress(ctx: &Context) {
     let Some(p) = &ACTIVE.get().map(Palette::for_theme) else {
@@ -263,6 +290,7 @@ pub fn dress(ctx: &Context) {
             }
         }
     });
+    ring_focus(ctx, p);
 }
 
 /// Does the work of [`dress`] for a part of the window that is kept as triangles ([`crate::pane`]).
@@ -472,6 +500,39 @@ mod tests {
             assert_eq!(line(ring(p.border_focus)).width, FOCUS_WIDTH, "{kind:?}");
             assert_eq!(line(ring(p.border)).width, 1.0, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn whatever_has_the_focus_gets_a_ring() {
+        for kind in KINDS {
+            let p = Palette::for_theme(kind);
+            set_active(&p);
+            let ctx = Context::default();
+            let place = Rect::from_min_size(egui::pos2(40.0, 40.0), Vec2::new(80.0, 24.0));
+            let id = egui::Id::new("control");
+            // The control paints nothing itself.
+            let rings = |focus: bool| {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let control = ui.interact(place, id, egui::Sense::click());
+                    if focus {
+                        control.request_focus();
+                    }
+                    dress(ui.ctx());
+                });
+                let of_focus = |shape: &ClippedShape| match &shape.shape {
+                    Shape::Rect(rect) if rect.stroke.color == p.border_focus => Some((rect.rect, rect.stroke.width)),
+                    _ => None,
+                };
+                let found = output.shapes.iter().filter_map(of_focus).collect::<Vec<_>>();
+                output.drop_without_applying_deltas();
+                found
+            };
+            assert_eq!(rings(false), [], "{kind:?}");
+            rings(true);
+            assert_eq!(rings(false), [(place.expand(FOCUS_WIDTH), FOCUS_WIDTH)], "{kind:?}");
+            assert_ne!(p.hover_border(), p.border_focus, "{kind:?}: hover looks like the focus");
+        }
+        set_active(&Palette::for_theme(ThemeKind::PaseoDark));
     }
 
     #[test]

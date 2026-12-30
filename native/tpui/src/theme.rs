@@ -833,6 +833,11 @@ impl Palette {
         if self.high_contrast { high_contrast::TEXT } else { 4.5 }
     }
 
+    /// The outline of a control under the pointer. Where the focus has a color of its own, hover does not use it.
+    pub fn hover_border(&self) -> Color32 {
+        if self.high_contrast { self.border_accent } else { self.border_focus }
+    }
+
     /// `ink` for less important text, `share` as strong where the theme may dim text.
     pub fn dimmed(&self, ink: Color32, share: f32) -> Color32 {
         if self.high_contrast { ink } else { ink.gamma_multiply(share) }

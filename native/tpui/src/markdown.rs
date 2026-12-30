@@ -2957,7 +2957,7 @@ fn paint_interactive_task_checkbox(
                 painter.rect_stroke(
                     rect,
                     CornerRadius::same(3),
-                    Stroke::new(1.0, p.border_focus),
+                    Stroke::new(1.0, p.hover_border()),
                     StrokeKind::Inside,
                 );
             }
@@ -2966,7 +2966,7 @@ fn paint_interactive_task_checkbox(
                 painter.rect_filled(rect, CornerRadius::same(3), hover_fill(p));
             }
             let border = if hovered || focused {
-                p.border_focus
+                p.hover_border()
             } else {
                 p.foreground_extra_muted
             };

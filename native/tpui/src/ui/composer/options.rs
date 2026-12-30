@@ -297,7 +297,7 @@ pub(in crate::ui) fn option_toggle_pill(
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(1.0, if hot { p.border_focus } else { accent.gamma_multiply(0.5) }),
+            Stroke::new(1.0, if hot { p.hover_border() } else { accent.gamma_multiply(0.5) }),
             StrokeKind::Inside,
         );
     } else {

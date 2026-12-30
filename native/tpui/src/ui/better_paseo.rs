@@ -31,7 +31,7 @@ use crate::ui::frame_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
     clear_of_fades, context_menu, copy_button, elided_galley, first_baseline,
-    empty_state, hairline, hover_fill, key_hints, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
+    empty_state, hairline, hover_fill, key_hints, neutral_fill, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
     tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
@@ -3078,7 +3078,7 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
     let pill_w = ((inner.width() - pill_gap) * 0.5).max(1.0);
     let pill_label_font = ui_font(Weight::Regular, if compact { 11.0 } else { 11.5 });
     let pill_num_font = ui_font(Weight::SemiBold, if compact { 12.0 } else { 12.5 });
-    let pill_fill = if p.dark { p.surface2 } else { p.surface1 };
+    let pill_fill = if p.high_contrast { neutral_fill(p) } else if p.dark { p.surface2 } else { p.surface1 };
     let pills = [
         (KanbanLane::Done, Icon::CircleCheck, p.dot_success, "Done", counts.done),
         (KanbanLane::Archived, Icon::Archive, p.foreground_muted, "Archived", counts.archived),
