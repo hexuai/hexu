@@ -574,7 +574,7 @@ fn show_control(
         });
         let error = state.cua.action_error.as_ref().or(state.cua.control.error.as_ref());
         if let Some(error) = error {
-            notice(ui, p, Icon::TriangleAlert, Tone::Danger, error);
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
         }
         let who = status.takeover.paused_by.as_deref();
         let by = who.map(|who| format!(" by {who}")).unwrap_or_default();
@@ -992,7 +992,7 @@ fn show_prerequisite_detail(
         return;
     }
     if let Some(error) = pull.and_then(|pull| pull.error.as_deref()) {
-        notice(ui, p, Icon::TriangleAlert, Tone::Danger, error);
+        notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
     }
     ui.add_enabled_ui(!busy, |ui| {
         if TextButton::new(ButtonKind::Primary, "Pull desktop image").icon(Icon::ArrowDown).show(ui, p).clicked() {
