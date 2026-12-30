@@ -6,6 +6,9 @@ mod win_resource;
 
 /// Where `make tpui-ghostty` puts the library.
 fn built_here() -> Option<PathBuf> {
+    if env::var_os("HOST") != env::var_os("TARGET") {
+        return None;
+    }
     let prefix = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR")?).join("../../builds/ghostty-vt");
     prefix.join("lib").join(terminal_library().1).exists().then_some(prefix)
 }
