@@ -3787,10 +3787,11 @@ mod tests {
     fn assert_host_row(state: &AppState, host: &SavedHost, detail: &str, dot: egui::Color32) {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(270.0);
             show_host_row(ui, state, &state.palette, host);
         });
+        out.textures_delta.clear();
         assert!(out.shapes.iter().any(|shape| {
             matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == detail)
         }), "missing visible status {detail}");
