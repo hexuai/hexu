@@ -1,6 +1,6 @@
 use super::*;
 use crate::spydr::Outcome;
-use crate::ui::execution_timeline::{duration, paint_pill_body};
+use crate::ui::execution_timeline::duration;
 use egui::{Align2, pos2, vec2};
 
 #[derive(Clone, Copy)]
@@ -38,6 +38,8 @@ struct Span {
     task: TaskId,
     depth: usize,
     role: Option<(Role, usize)>,
+    identity: Role,
+    chat: task_menu::ChatTarget,
     status: State,
     start: i64,
     end: i64,
@@ -144,13 +146,15 @@ fn layout(tasks: &BTreeMap<TaskId, Task>, active_calls: &[Call], events: &BTreeM
             task: id,
             depth,
             role: None,
+            identity: role_style::task_role(task, calls.iter().min_by_key(|call| call.is_queued()).map(|call| call.role)),
+            chat: task_menu::ChatTarget::Task,
             status,
             start,
             end,
             live: live && start != i64::MAX,
         });
 
-        for attempt in &task.attempts {
+        for (index, attempt) in task.attempts.iter().enumerate() {
             let status = match attempt.outcome {
                 Outcome::Completed => State::Completed,
                 Outcome::Failed => State::Failed,
@@ -161,6 +165,8 @@ fn layout(tasks: &BTreeMap<TaskId, Task>, active_calls: &[Call], events: &BTreeM
                 task: id,
                 depth: depth + 1,
                 role: Some((attempt.role, attempt.seat)),
+                identity: attempt.role,
+                chat: task_menu::ChatTarget::Recorded(index),
                 status,
                 start: attempt.began,
                 end: attempt.ended.max(attempt.began),
@@ -179,6 +185,8 @@ fn layout(tasks: &BTreeMap<TaskId, Task>, active_calls: &[Call], events: &BTreeM
                 task: id,
                 depth: depth + 1,
                 role: Some(call.seat()),
+                identity: call.role,
+                chat: task_menu::ChatTarget::Active(call.role, call.seat().1),
                 status,
                 start,
                 end: start,
@@ -251,13 +259,16 @@ fn split(rect: Rect) -> (f32, f32) {
     (rect.left() + label, (rect.right() - 64.0).max(rect.left() + label + 1.0))
 }
 
-pub(super) fn show(ui: &mut Ui, p: &Palette, spydr: &Spydr, run: TaskId, now: i64, projection: &mut Projection) -> Option<TaskId> {
+pub(super) fn show(ui: &mut Ui, state: &AppState, look: &Look, run: TaskId, projection: &mut Projection) -> (Option<TaskId>, Option<Action>) {
+    let p = &state.palette;
+    let spydr = &state.spydr;
+    let now = state.frame_now_secs;
     ui.label(heading_text(p, "Execution Timeline"));
     ui.add_space(8.0);
     projection.sync(spydr, run);
     let Some(mut axis) = projection.axis else {
         ui.label(muted(p, "No tasks in this run."));
-        return None;
+        return (None, None);
     };
     if projection.live {
         axis.end = axis.end.max(now);
@@ -270,6 +281,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, spydr: &Spydr, run: TaskId, now: i6
     let rows = &projection.rows;
     let (ruler, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui_row(24.0)), Sense::hover());
     let mut picked = None;
+    let mut action = None;
     let height = ui_row(42.0);
     ui.spacing_mut().item_spacing.y = 0.0;
     let area = egui::ScrollArea::vertical()
@@ -277,7 +289,9 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, spydr: &Spydr, run: TaskId, now: i6
         .auto_shrink([false, false])
         .show_rows(ui, height, rows.len(), |ui, shown| {
             for row in &rows[shown] {
-                if show_row(ui, p, axis, row, &spydr.tasks()[&row.task].title, now, height) {
+                let response = show_row(ui, look, axis, row, &spydr.tasks()[&row.task].title, now, height);
+                action = task_menu::show(ui, &response, state, row.task, row.chat).or(action.take());
+                if response.clicked() {
                     picked = Some(row.task);
                 }
             }
@@ -316,10 +330,11 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, spydr: &Spydr, run: TaskId, now: i6
     }
     painter.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0, p.border));
 
-    picked
+    (picked, action)
 }
 
-fn show_row(ui: &mut Ui, p: &Palette, axis: Axis, row: &Span, task_title: &str, now: i64, height: f32) -> bool {
+fn show_row(ui: &mut Ui, look: &Look, axis: Axis, row: &Span, task_title: &str, now: i64, height: f32) -> egui::Response {
+    let p = &look.p;
     let width = (ui.available_width() - 12.0).max(1.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     crate::render_cache::record_widget(&response);
@@ -328,7 +343,8 @@ fn show_row(ui: &mut Ui, p: &Palette, axis: Axis, row: &Span, task_title: &str, 
     let end = row.end_at(now);
     let elapsed = end.saturating_sub(row.start);
     let timing = duration(elapsed.saturating_mul(1000));
-    let (status, icon, accent) = row.status.style(p);
+    let (status, status_icon, accent) = row.status.style(p);
+    let identity = look.task_role(row.identity);
     let role = row.role.map(|(role, seat)| match role {
         Role::Worker => format!("{} {}", role.label(), seat + 1),
         _ => role.label().to_owned(),
@@ -342,9 +358,13 @@ fn show_row(ui: &mut Ui, p: &Palette, axis: Axis, row: &Span, task_title: &str, 
         painter.rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
     }
     let indent = (row.depth as f32 * 12.0).min(rect.width() * 0.15);
-    let x = rect.left() + 4.0 + indent;
+    let x = rect.left() + 10.0 + indent;
     let cy = rect.center().y;
-    paint_icon(ui, icon, pos2(x, cy - 7.0), 14.0, p.status_text(accent, p.surface1));
+    let mark = Rect::from_center_size(pos2(x + 1.0, cy - ui_row(8.0)), vec2(17.0, 17.0));
+    let ink = identity.ink;
+    painter.rect(mark, identity.radius(mark), p.surface1, Stroke::new(1.0, ink), StrokeKind::Inside);
+    paint_icon(ui, identity.icon, mark.center(), 11.0, ink);
+    paint_icon(ui, status_icon, pos2(x + 1.0, cy + ui_row(9.0)), 12.0, p.status_text(accent, p.surface1));
     let label_x = x + 20.0;
     let label_width = track_left - label_x - 8.0;
     paint_truncated_text(
@@ -368,23 +388,7 @@ fn show_row(ui: &mut Ui, p: &Palette, axis: Axis, row: &Span, task_title: &str, 
     let track = Rect::from_min_max(pos2(track_left, cy - 6.0), pos2(track_right, cy + 6.0));
     painter.rect_filled(track, 4.0, p.foreground.gamma_multiply(0.06));
     let bar = axis.bar(track, row.start, end);
-    if elapsed == 0 {
-        let center = bar.center();
-        let radius = 4.0_f32.min(track.width() * 0.5);
-        let center = pos2(center.x.clamp(track.left() + radius, track.right() - radius), center.y);
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                center - vec2(0.0, radius),
-                center + vec2(radius, 0.0),
-                center + vec2(0.0, radius),
-                center - vec2(radius, 0.0),
-            ],
-            accent,
-            Stroke::new(1.0, p.surface1),
-        ));
-    } else {
-        paint_pill_body(painter, bar, accent, p.foreground.gamma_multiply(0.18));
-    }
+    painter.rect_filled(bar, identity.radius(bar), ink);
     painter.text(
         rect.right_center(),
         Align2::RIGHT_CENTER,
@@ -396,18 +400,18 @@ fn show_row(ui: &mut Ui, p: &Palette, axis: Axis, row: &Span, task_title: &str, 
         let name = if let Some(role) = &role {
             format!("{}, {role}", task_title)
         } else {
-            task_title.to_owned()
+            format!("{}, {}", task_title, row.identity.label())
         };
         WidgetInfo::labeled(egui::Role::Button, true, format!("{name}, {status}, {timing}"))
     });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let response = if response.hovered() {
-        let details = role.map_or_else(|| format!("{status}, {timing}"), |role| format!("{role}, {status}, {timing}"));
+        let details = role.map_or_else(|| format!("{}, {status}, {timing}", row.identity.label()), |role| format!("{role}, {status}, {timing}"));
         lines_tooltip(response, p, &[(task_title.to_owned(), true), (details, false)])
     } else {
         response
     };
-    response.clicked()
+    response
 }
 
 #[cfg(test)]
@@ -458,6 +462,7 @@ mod tests {
             Attempt {
                 role: Role::Worker,
                 seat: 0,
+                agent_id: None,
                 began: 115,
                 ended: 130,
                 outcome: Outcome::Completed,
@@ -465,6 +470,7 @@ mod tests {
             Attempt {
                 role: Role::Reviewer,
                 seat: 0,
+                agent_id: None,
                 began: 130,
                 ended: 145,
                 outcome: Outcome::Completed,
