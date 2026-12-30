@@ -585,6 +585,23 @@ mod manager_toasts {
     }
 
     #[test]
+    fn manager_toast_minimized_window_uses_desktop_alert() {
+        let mut app = Harness::new();
+        app.state.select_agent(MANAGER.into());
+        app.state.config.set_alert_mode(AlertMode::Standard);
+        app.state.config.alerts.finished = true;
+        let id = app.submit();
+        app.events.send(DaemonEvent::Batch(vec![
+            user(id), reply("The report is ready."), end(TurnOutcome::Completed),
+        ])).unwrap();
+        app.state.work_while_hidden(&app.ctx);
+        assert!(app.state.toast.is_none());
+        assert!(std::iter::from_fn(|| app.commands.try_recv().ok()).any(|cmd| matches!(
+            cmd, UiCommand::ShowAlert(alert) if alert.id == MANAGER && alert.title == "Office replied"
+        )));
+    }
+
+    #[test]
     fn manager_toast_background_routes_through_alert_preferences() {
         let mut app = Harness::new();
         app.state.config.set_alert_mode(AlertMode::NeedsInput);

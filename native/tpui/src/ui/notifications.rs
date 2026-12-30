@@ -140,11 +140,18 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
                     Kind::Working => paint_waiting_ring(ui.painter(), mark, 5.5, tone.color(&p)),
                     _ => paint_icon(ui, icon, mark, if is_classic { 16.0 } else { 14.0 }, tone.color(&p)),
                 }
+                let mut show_text = |pos, galley| {
+                    if actionable {
+                        ui.painter().galley(pos, galley, p.foreground);
+                    } else {
+                        label_at(ui, pos, galley);
+                    }
+                };
                 let end = title.size().y;
-                label_at(ui, Pos2::new(left, top), title);
+                show_text(Pos2::new(left, top), title);
                 top += end;
                 if let Some(detail) = detail {
-                    label_at(ui, Pos2::new(left, top + 1.0), detail);
+                    show_text(Pos2::new(left, top + 1.0), detail);
                 }
                 if let Some(((count, width), share)) = count.zip(toast.share) {
                     let at = Pos2::new(left + text.x - width, row_galley_top(ui.painter(), first, &count));

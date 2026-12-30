@@ -274,14 +274,15 @@ impl AppState {
         reply: Option<Reply>,
     ) {
         self.manager.notices.automatic = Some(Instant::now());
-        if self.manager_chat_visible(agent) {
+        let hidden = self.manager.window_hidden;
+        if !hidden && self.manager_chat_visible(agent) {
             return;
         }
         let target = ManagerNoticeTarget {
             agent_id: agent.to_owned(),
             reply,
         };
-        if ctx.input(|i| i.focused) {
+        if !hidden && ctx.input(|i| i.focused) {
             self.show_toast(toast.open_manager(target));
             ctx.request_repaint();
         } else {

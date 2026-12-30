@@ -527,6 +527,7 @@ pub struct ManagerState {
     pub rename_focus: bool,
     pub memory: ManagerMemoryState,
     notices: notices::Notices,
+    pub(crate) window_hidden: bool,
 }
 
 impl ManagerState {
