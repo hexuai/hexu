@@ -104,7 +104,7 @@ pub fn show_timeline_for(
         if tl.rows.iter().any(|row| row.id == *row_id) {
             pending_jump = Some(*row_id);
             state.pending_timeline_jump = None;
-        } else if tl.loaded {
+        } else if tl.loaded && !tl.is_fetching() && !tl.is_fetching_older() {
             seek_older = tl.older_than().is_some() && tl.error.is_none();
             if !seek_older {
                 state.pending_timeline_jump = None;
@@ -114,6 +114,10 @@ pub fn show_timeline_for(
     }
 
     if tl.rows.is_empty() && permissions.is_empty() && !running {
+        if seek_older {
+            state.fetch_older(&agent_id);
+            return;
+        }
         let hint = "Write the first one below.";
         empty_state(ui, &p, Icon::MessageSquare, "No messages yet", hint, None);
         return;
