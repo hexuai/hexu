@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { checkSetting, help, note, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
+import { checkSetting, help, note, outputFormat, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
 import type { Invocation } from "./cli.ts";
 import { computerUsePrerequisites, computerUseText } from "./computer-use.ts";
 import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
@@ -28,10 +28,17 @@ import { fail } from "./errors.ts";
 import { acquireLockFile, flushDir, flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
 import type { LockHandle } from "./files.ts";
 import { defaultMigrateContext, emitMigrateReport, runMigrate } from "./migrate.ts";
-import { syncBundledPlugins } from "./plugins.ts";
+import { isUnmigratedExistingPaseoHome, syncBundledPlugins } from "./plugins.ts";
 import type { SyncBundledPluginsResult } from "./plugins.ts";
 import { CONFIG, DAEMON_SETTINGS, MOUNTS, normalizeDaemonSetting, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import type { DaemonSettingName } from "./settings.ts";
+import {
+  defaultSshContext,
+  formatSshConnectText,
+  formatSshListText,
+  parseSshConfig,
+  runSshConnect,
+} from "./ssh.ts";
 import {
   buildDaemonStatusDetail,
   detectServiceStatus,
@@ -339,7 +346,7 @@ function checkPaseoLink(): void {
   }
 }
 
-function linkPaseo(): boolean {
+function linkPaseo(opts?: { skipNewAlias?: boolean }): boolean {
   const binary = neededPaseo();
   let changed = false;
   for (const link of [PASEO_LINK, ALIAS_LINK]) {
@@ -347,6 +354,9 @@ function linkPaseo(): boolean {
     if (target === binary) continue;
     if (target === "") {
       warn(`left ${link}, not a turbopaseo link; the installed Paseo is ${PASEO_LINK}`);
+      continue;
+    }
+    if (link === ALIAS_LINK && target === undefined && opts?.skipNewAlias) {
       continue;
     }
     mkdirSync(BIN, { recursive: true });
@@ -449,7 +459,7 @@ async function unpack(
   tag: string,
   uiSpec: UiAssetSpec | undefined,
   put: (folder: string) => Promise<void>,
-  opts?: { uiTag?: string; preserveExistingUi?: boolean },
+  opts?: { uiTag?: string; preserveExistingUi?: boolean; skipNewAlias?: boolean },
 ): Promise<boolean> {
   checkPaseoLink();
   const stage = join(OPT, ".stage");
@@ -481,7 +491,7 @@ async function unpack(
   flushTree(files);
   renameSync(files, join(OPT, release));
   rmSync(stage, { recursive: true, force: true });
-  activateRelease(release);
+  activateRelease(release, opts);
   return uiInstalled;
 }
 
@@ -545,7 +555,7 @@ function unpackUi(file: string, files: string, spec: UiAssetSpec): boolean {
   return false;
 }
 
-function activateRelease(release: string): void {
+function activateRelease(release: string, opts?: { skipNewAlias?: boolean }): void {
   checkPaseoLink();
   const previous = currentRelease();
   const previousTag = installedTag();
@@ -561,7 +571,7 @@ function activateRelease(release: string): void {
   const record = join(OPT, "release");
   if (tag === undefined) rmSync(record, { force: true });
   else replaceFile(record, `${tag}\n`);
-  linkPaseo();
+  linkPaseo(opts);
   linkUi();
 }
 
@@ -787,7 +797,7 @@ async function updateUiOnly(tag: string, appImageFlag: boolean): Promise<boolean
 /** Installs a release (with optional independent `uiTag`). Returns `{ paseoChanged, tpuiChanged }`. */
 async function install(
   tag: string,
-  opts?: { appImage?: boolean; includeUi?: boolean; uiTag?: string },
+  opts?: { appImage?: boolean; includeUi?: boolean; uiTag?: string; skipNewAlias?: boolean },
 ): Promise<{ paseoChanged: boolean; tpuiChanged: boolean }> {
   checkPaseoLink();
   const includeUi = opts?.includeUi ?? true;
@@ -798,7 +808,7 @@ async function install(
 
   if (installedTag() === tag && installedPaseo() !== undefined && current !== undefined) {
     await fetchTranscribe(join(OPT, current));
-    const linkedPaseo = linkPaseo();
+    const linkedPaseo = linkPaseo({ skipNewAlias: opts?.skipNewAlias });
     let tpuiChanged = false;
     if (includeUi && uiSpec !== undefined) {
       if (uiSpec.isMacDmg) {
@@ -843,7 +853,7 @@ async function install(
         }
       }
     },
-    { uiTag: effectiveUiTag, preserveExistingUi: !includeUi },
+    { uiTag: effectiveUiTag, preserveExistingUi: !includeUi, skipNewAlias: opts?.skipNewAlias },
   );
   let macChanged = false;
   if (includeUi && uiSpec?.isMacDmg) {
@@ -853,7 +863,7 @@ async function install(
 }
 
 /** Installs the files of `make dist`: a paseo-tp, and the tpui beside it if there is one. Returns their tag. */
-async function installLocal(file: string, appImageFlag: boolean): Promise<string> {
+async function installLocal(file: string, appImageFlag: boolean, opts?: { skipNewAlias?: boolean }): Promise<string> {
   const uiSpec = resolveUiSpec(appImageFlag);
   const ui = uiSpec === undefined || uiSpec.isMacDmg ? undefined : join(dirname(file), uiSpec.asset);
   const files = ui !== undefined && existsSync(ui) ? [file, ui] : [file];
@@ -863,10 +873,15 @@ async function installLocal(file: string, appImageFlag: boolean): Promise<string
     if (sha256(readFileSync(path)) !== sum) fail("checksum", `checksum mismatch for ${path}`, "build it again: make dist");
   }
   const tag = `local:${basename(file)}`;
-  await unpack(tag, uiSpec, async (folder) => {
-    copyFileSync(file, join(folder, PASEO_FILE));
-    if (files.length > 1 && uiSpec !== undefined) copyFileSync(files[1], join(folder, uiSpec.asset));
-  });
+  await unpack(
+    tag,
+    uiSpec,
+    async (folder) => {
+      copyFileSync(file, join(folder, PASEO_FILE));
+      if (files.length > 1 && uiSpec !== undefined) copyFileSync(files[1], join(folder, uiSpec.asset));
+    },
+    opts,
+  );
   return tag;
 }
 
@@ -1148,9 +1163,22 @@ function reportPluginSyncNotes(paseoHome: string, sync: SyncBundledPluginsResult
   if (parts.length > 0) note(`${parts.join(", ")} in ${join(paseoHome, "plugins")}`);
 }
 
+function reportUnmigratedHomeNotice(paseoHome: string): void {
+  note(
+    `existing Paseo installation detected in ${paseoHome}; left config.json and plugins untouched`,
+  );
+  note(
+    `run "tp migrate" when ready to migrate to the TurboPaseo daemon, or "tp plugins sync" to seed bundled plugins explicitly`,
+  );
+}
+
 function syncActiveReleasePlugins(paseoHome: string, tagOverride?: string): SyncBundledPluginsResult | undefined {
   const current = currentRelease();
   if (current === undefined) return undefined;
+  if (isUnmigratedExistingPaseoHome(paseoHome)) {
+    reportUnmigratedHomeNotice(paseoHome);
+    return undefined;
+  }
   const releaseDir = join(OPT, current);
   const tag = tagOverride ?? installedTag() ?? current;
   const sync = syncBundledPlugins({ releaseDir, paseoHome, tag });
@@ -1180,12 +1208,17 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         tag = resolved.daemonTag;
         tpuiTag = resolved.uiTag;
       }
+      const preserveExistingHome = isUnmigratedExistingPaseoHome(directory);
       const changed = await locked(async () => {
         let installedChanged: boolean;
         if (file !== undefined) {
-          installedChanged = (await installLocal(file, appImage)) === tag;
+          installedChanged = (await installLocal(file, appImage, { skipNewAlias: preserveExistingHome })) === tag;
         } else {
-          const { paseoChanged, tpuiChanged } = await install(tag, { appImage, uiTag: tpuiTag ?? tag });
+          const { paseoChanged, tpuiChanged } = await install(tag, {
+            appImage,
+            uiTag: tpuiTag ?? tag,
+            skipNewAlias: preserveExistingHome,
+          });
           installedChanged = paseoChanged || tpuiChanged;
         }
         const pluginsSync = syncActiveReleasePlugins(directory, tag);
@@ -1198,7 +1231,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         changed ? `installed Paseo ${versionLabel} in ${path}` : `Paseo ${versionLabel} is installed already`,
       );
       if (changed && managedUiBinary() !== undefined) note("open the desktop client: tpui");
-      if (changed) note("start the daemon with tp start, or switch a running daemon with tp restart");
+      if (changed && !preserveExistingHome) note("start the daemon with tp start, or switch a running daemon with tp restart");
       return;
     }
     case "update": {
@@ -1257,11 +1290,16 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       let paseoChanged = false;
       let tpuiChanged = false;
       let pluginsChanged = false;
+      const preserveExistingHome = isUnmigratedExistingPaseoHome(directory);
       if (only === "tpui") {
         tpuiChanged = await locked(() => updateUiOnly(uiTag, appImage));
       } else if (only === "paseo-tp") {
         const res = await locked(async () => {
-          const updated = await install(daemonTag, { appImage: false, includeUi: false });
+          const updated = await install(daemonTag, {
+            appImage: false,
+            includeUi: false,
+            skipNewAlias: preserveExistingHome,
+          });
           const pluginsSync = syncActiveReleasePlugins(directory, daemonTag);
           return { ...updated, pluginsChanged: pluginsSync?.changed === true };
         });
@@ -1269,7 +1307,12 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         pluginsChanged = res.pluginsChanged;
       } else if (only === undefined) {
         const res = await locked(async () => {
-          const updated = await install(daemonTag, { appImage, includeUi: true, uiTag });
+          const updated = await install(daemonTag, {
+            appImage,
+            includeUi: true,
+            uiTag,
+            skipNewAlias: preserveExistingHome,
+          });
           const pluginsSync = syncActiveReleasePlugins(directory, daemonTag);
           return { ...updated, pluginsChanged: pluginsSync?.changed === true };
         });
@@ -1375,7 +1418,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
             items.find((release) => release.tag === args.tag);
         if (!item) fail("not_found", args.tag ? `no retained release matches ${args.tag}` : "no previous release", "see: tp releases");
         if (!item.active) {
-          activateRelease(item.directory);
+          activateRelease(item.directory, { skipNewAlias: isUnmigratedExistingPaseoHome(directory) });
           syncActiveReleasePlugins(directory, item.tag ?? item.directory);
           note("switch a running daemon with tp restart");
         }
@@ -1446,6 +1489,33 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         endpoint = daemon.listen ?? endpoint;
         return result({ ...daemon, home: directory, endpoint, changed }, `home: ${directory}\nendpoint: ${endpoint}\n${daemonText(daemon)}`);
       });
+    case "ssh": {
+      if (args.list === "true") {
+        const listReport = parseSshConfig(args.config, HOME_DIR);
+        return result(listReport, formatSshListText(listReport));
+      }
+      if (!args.host) {
+        fail("usage", "missing <host>", "usage: tp ssh <host> [options] or tp ssh --list");
+      }
+      const ui = installedUi();
+      const interactive = outputFormat() === "text" && Boolean(process.stdout.isTTY);
+      const ctx = defaultSshContext({
+        paseoHome: directory,
+        sshConfigPath: args.config,
+        interactive,
+        tpuiPath: ui?.executable ?? null,
+        onNote: (msg) => note(msg),
+      });
+      const sshReport = await runSshConnect(ctx, {
+        host: args.host,
+        bootstrap: args.bootstrap === "true",
+        localPort: args.port !== undefined ? Number(args.port) : undefined,
+        remotePort: args["remote-port"] !== undefined ? Number(args["remote-port"]) : undefined,
+        noOpen: args["no-open"] === "true",
+        sshConfigPath: args.config,
+      });
+      return result(sshReport, formatSshConnectText(sshReport));
+    }
     case "config list": {
       const saved = savedConfig();
       const items = [...Object.keys(SETTINGS).map((name) => settingRow(name, saved)), ...Object.keys(DAEMON_SETTINGS).map((name) => daemonSetting(name as DaemonSettingName, directory))];

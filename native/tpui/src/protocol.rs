@@ -59,6 +59,8 @@ pub struct ServerFeatures {
     #[serde(default, rename = "terminal-palette-ownership")]
     pub terminal_palette_ownership: bool,
     #[serde(default)]
+    pub terminal_stream_resume: bool,
+    #[serde(default)]
     pub speech_settings: bool,
     #[serde(default)]
     pub lan_pairing: bool,
@@ -4642,12 +4644,29 @@ pub fn build_terminal_colors(terminal_id: &str, colors: TerminalColors, claim: b
 }
 
 pub fn build_subscribe_terminal(request_id: &str, terminal_id: &str, rows: u16, cols: u16) -> String {
-    wrap_session(json!({
+    build_subscribe_terminal_with_resume(request_id, terminal_id, rows, cols, None)
+}
+
+pub fn build_subscribe_terminal_with_resume(
+    request_id: &str,
+    terminal_id: &str,
+    rows: u16,
+    cols: u16,
+    resume: Option<(&str, u64)>,
+) -> String {
+    let mut message = json!({
         "type": "subscribe_terminal_request",
         "requestId": request_id,
         "terminalId": terminal_id,
         "restore": { "mode": "full-snapshot", "size": { "rows": rows, "cols": cols } }
-    }))
+    });
+    if let Some((stream_epoch, offset)) = resume {
+        message["resume"] = json!({
+            "streamEpoch": stream_epoch,
+            "offset": offset,
+        });
+    }
+    wrap_session(message)
 }
 
 pub fn build_unsubscribe_terminal(terminal_id: &str) -> String {
@@ -4665,11 +4684,17 @@ pub fn build_terminal_resize(terminal_id: &str, rows: u16, cols: u16, claim: boo
     }))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalFrame {
     Output(Vec<u8>),
     Restore(Vec<u8>),
-    ReplayBegin { rows: u16, cols: u16 },
+    ReplayBegin {
+        rows: u16,
+        cols: u16,
+        stream_epoch: Option<String>,
+        stream_offset: Option<u64>,
+        preamble_bytes: u64,
+    },
     ReplayData(Vec<u8>),
     ReplayEnd,
 }
@@ -4682,12 +4707,35 @@ pub fn decode_terminal_frame(frame: &[u8]) -> Option<(u8, TerminalFrame)> {
         0x05 => TerminalFrame::Restore(payload.to_vec()),
         0x06 => {
             #[derive(Deserialize)]
-            struct Geometry { rows: u16, cols: u16 }
-            let Geometry { rows, cols } = serde_json::from_slice(payload).ok()?;
+            #[serde(rename_all = "camelCase")]
+            struct Geometry {
+                rows: u16,
+                cols: u16,
+                #[serde(default)]
+                stream_epoch: Option<String>,
+                #[serde(default)]
+                stream_offset: Option<u64>,
+                #[serde(default)]
+                preamble_bytes: u64,
+            }
+            let Geometry {
+                rows,
+                cols,
+                stream_epoch,
+                stream_offset,
+                preamble_bytes,
+            } = serde_json::from_slice(payload).ok()?;
             if rows == 0 || cols == 0 || usize::from(rows) * usize::from(cols) > 512 * 256 {
                 return None;
             }
-            TerminalFrame::ReplayBegin { rows, cols }
+            let stream_epoch = stream_epoch.filter(|s| !s.is_empty());
+            TerminalFrame::ReplayBegin {
+                rows,
+                cols,
+                stream_epoch,
+                stream_offset,
+                preamble_bytes,
+            }
         }
         0x07 => TerminalFrame::ReplayData(payload.to_vec()),
         0x08 if payload.is_empty() => TerminalFrame::ReplayEnd,
@@ -5459,6 +5507,67 @@ mod tests {
         assert_eq!(pub_msg["message"]["originId"], "orig-1");
         assert_eq!(pub_msg["message"]["originLabel"], "studio");
         assert_eq!(pub_msg["message"]["byteLength"], 5);
+    }
+
+    #[test]
+    fn terminal_stream_resume_protocol_backwards_compatible() {
+        // Older daemon omits terminalStreamResume -> defaults to false.
+        let legacy: ServerFeatures = serde_json::from_value(json!({})).unwrap();
+        assert!(!legacy.terminal_stream_resume);
+        let modern: ServerFeatures =
+            serde_json::from_value(json!({ "terminalStreamResume": true })).unwrap();
+        assert!(modern.terminal_stream_resume);
+
+        // Request without resume omits the field; request with resume includes epoch and offset.
+        let plain: Value =
+            serde_json::from_str(&build_subscribe_terminal("r1", "t1", 24, 80)).unwrap();
+        assert!(plain["message"].get("resume").is_none());
+
+        let resumed: Value = serde_json::from_str(&build_subscribe_terminal_with_resume(
+            "r2",
+            "t1",
+            24,
+            80,
+            Some(("ep-1", 4096)),
+        ))
+        .unwrap();
+        assert_eq!(
+            resumed["message"]["resume"],
+            json!({ "streamEpoch": "ep-1", "offset": 4096 })
+        );
+
+        // ReplayBegin frame decodes both legacy (no stream metadata) and modern payloads.
+        let mut legacy_frame = vec![0x06, 3];
+        legacy_frame.extend_from_slice(br#"{"rows":24,"cols":80,"retainedHistoryLines":10}"#);
+        let (slot, frame) = decode_terminal_frame(&legacy_frame).unwrap();
+        assert_eq!(slot, 3);
+        assert_eq!(
+            frame,
+            TerminalFrame::ReplayBegin {
+                rows: 24,
+                cols: 80,
+                stream_epoch: None,
+                stream_offset: None,
+                preamble_bytes: 0,
+            }
+        );
+
+        let mut modern_frame = vec![0x06, 4];
+        modern_frame.extend_from_slice(
+            br#"{"rows":30,"cols":120,"retainedHistoryLines":50,"streamEpoch":"abc","streamOffset":999,"preambleBytes":8}"#,
+        );
+        let (slot, frame) = decode_terminal_frame(&modern_frame).unwrap();
+        assert_eq!(slot, 4);
+        assert_eq!(
+            frame,
+            TerminalFrame::ReplayBegin {
+                rows: 30,
+                cols: 120,
+                stream_epoch: Some("abc".into()),
+                stream_offset: Some(999),
+                preamble_bytes: 8,
+            }
+        );
     }
 
     #[test]

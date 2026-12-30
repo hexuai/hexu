@@ -37,7 +37,7 @@ use std::collections::{HashMap, HashSet};
 #[cfg(tpui_ghostty)]
 use std::sync::Arc;
 #[cfg(tpui_ghostty)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Seconds without a key after which the next one takes the terminal back from another device.
 #[cfg(tpui_ghostty)]
@@ -331,17 +331,26 @@ fn show_session_in_slot(
     let pane = ui.available_rect_before_wrap();
     let area = cell_area(ui.ctx(), pane);
     let (rows, cols) = metrics.size_in(area);
-    if !matches!(state.connection, ConnectionState::Connected(_)) {
+    let connected = matches!(state.connection, ConnectionState::Connected(_));
+    let has_retained_grid = {
+        let dock = state.dock_for_slot_mut(slot);
+        dock.grid.is_some() && dock.shown.as_deref() == Some(id.as_str())
+    };
+    if !connected && !has_retained_grid {
         let hint = "The terminal is back once the daemon is connected.";
         empty_state(ui, &chrome, Icon::SquareTerminal, "Not connected", hint, None);
         return;
     }
-    if state.dock_for_slot_mut(slot).observing.as_ref() != Some(&id) {
+    if connected && state.dock_for_slot_mut(slot).observing.as_ref() != Some(&id) {
         state.observe_terminal_slot(slot, Some(id.clone()), rows, cols);
     }
     let shares_colors = state.features().terminal_palette_ownership;
     let next_paste_id = state.next_pasted_image_id;
     let dock = state.dock_for_slot_mut(slot);
+    let reconnecting = !connected || dock.reconnecting;
+    if reconnecting {
+        dock.pending_input.prune(Instant::now());
+    }
     let Some(grid) = &mut dock.grid else {
         look.fill(ui.painter(), pane, chrome.surface0);
         let error = dock.error.as_deref().unwrap_or("Could not initialize Ghostty");
@@ -398,13 +407,14 @@ fn show_session_in_slot(
         }
     }
     let gained_focus_now = pressed || response.gained_focus();
-    let claim = dock.ready && std::mem::take(&mut dock.claim);
-    let resize = dock.ready
+    let claim = connected && dock.ready && std::mem::take(&mut dock.claim);
+    let resize = connected
+        && dock.ready
         && (claim
             || ((grid.rows, grid.cols) != (rows, cols)
                 && (response.has_focus() || dock.size != Some((rows, cols)))));
     let colors = crate::protocol::TerminalColors::from(&term);
-    let recolor = shares_colors && dock.ready && (claim || dock.colors != Some(colors));
+    let recolor = connected && shares_colors && dock.ready && (claim || dock.colors != Some(colors));
     if recolor {
         dock.colors = Some(colors);
     }
@@ -533,6 +543,7 @@ fn show_session_in_slot(
             }
         });
     }
+    let can_encode_input = dock.ready || reconnecting;
     if response.has_focus() && !egui::Popup::is_any_open(ui.ctx()) {
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(
@@ -546,12 +557,16 @@ fn show_session_in_slot(
             )
         });
         let events = ui.input(|input| input.events.clone());
-        let events = with_typed_ahead(&mut dock.typed_ahead, dock.ready, events);
+        let events = if reconnecting {
+            events
+        } else {
+            with_typed_ahead(&mut dock.typed_ahead, dock.ready, events)
+        };
         let ctx = ui.ctx().clone();
         encode_events(
             grid,
             &mut dock.held_keys,
-            dock.ready,
+            can_encode_input,
             &events,
             &mut output,
             |text| write_clipboard_text(&ctx, text),
@@ -612,6 +627,18 @@ fn show_session_in_slot(
         &look,
         &chrome,
     );
+    let buffered_bytes = if reconnecting {
+        let now_inst = Instant::now();
+        for data in output.drain(..).filter(|data| !data.is_empty()) {
+            dock.pending_input.push(data, now_inst);
+        }
+        dock.pending_input.len_bytes()
+    } else {
+        0
+    };
+    if reconnecting && paint_reconnecting_banner(ui, pane, slot, &id, buffered_bytes, &chrome) {
+        dock.pending_input.clear();
+    }
     if let Some(error) = dock.error.as_deref() {
         let painter = ui.painter().with_clip_rect(pane);
         let font = ui_font(Weight::Regular, 12.0);
@@ -637,11 +664,13 @@ fn show_session_in_slot(
             claim,
         });
     }
-    for data in output.into_iter().filter(|data| !data.is_empty()) {
-        state.send_cmd(UiCommand::SendTerminalInput {
-            terminal_id: id.clone(),
-            data,
-        });
+    if !reconnecting {
+        for data in output.into_iter().filter(|data| !data.is_empty()) {
+            state.send_cmd(UiCommand::SendTerminalInput {
+                terminal_id: id.clone(),
+                data,
+            });
+        }
     }
     if gained_focus_now {
         state.focus_terminal_tab(&id);
@@ -652,6 +681,136 @@ fn show_session_in_slot(
         }
         state.handle_terminal_paste(id.clone(), pasted);
     }
+}
+
+/// Paints a non-intrusive, Palette-colored "Reconnecting..." status pill in the top-right
+/// of the terminal pane. Returns `true` if the user clicked the Clear button to discard
+/// buffered keystrokes.
+#[cfg(tpui_ghostty)]
+fn paint_reconnecting_banner(
+    ui: &mut Ui,
+    pane: Rect,
+    slot: TerminalSlot,
+    terminal_id: &str,
+    buffered_bytes: usize,
+    chrome: &Palette,
+) -> bool {
+    let ppp = ui.ctx().pixels_per_point();
+    let painter = ui.painter().with_clip_rect(pane);
+    let label = if buffered_bytes > 0 {
+        format!("Reconnecting... ({buffered_bytes} B queued)")
+    } else {
+        "Reconnecting...".to_owned()
+    };
+    let font = ui_font(Weight::Medium, 11.5);
+    let text_galley = painter.layout_no_wrap(label.clone(), font.clone(), chrome.foreground);
+    let clear_galley = (buffered_bytes > 0)
+        .then(|| painter.layout_no_wrap("Clear".to_owned(), font, Color32::PLACEHOLDER));
+
+    let pad_x = 10.0;
+    let pad_y = 5.0;
+    let icon_size = 12.0;
+    let gap = 6.0;
+    let clear_pad_x = 6.0;
+    let clear_w = clear_galley
+        .as_ref()
+        .map_or(0.0, |g| g.size().x + clear_pad_x * 2.0 + gap);
+    let pill_w = (pad_x * 2.0 + icon_size + gap + text_galley.size().x + clear_w).ceil();
+    let pill_h = (text_galley.size().y.max(icon_size) + pad_y * 2.0).ceil();
+    let margin = 10.0;
+    let pill_pos = Pos2::new(
+        (pane.right() - margin - pill_w).max(pane.left() + margin),
+        pane.top() + margin,
+    )
+    .round_to_pixels(ppp);
+    let pill_rect = Rect::from_min_size(pill_pos, Vec2::new(pill_w, pill_h));
+
+    let pill_resp = ui.interact(
+        pill_rect,
+        ui.scope_id().with(("terminal_reconnecting_pill", slot, terminal_id)),
+        Sense::hover(),
+    );
+    let spoken = if buffered_bytes > 0 {
+        format!("Terminal reconnecting, {buffered_bytes} bytes of input queued")
+    } else {
+        "Terminal reconnecting".to_owned()
+    };
+    pill_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, spoken.clone()));
+
+    let corner = CornerRadius::same((pill_h * 0.5).round() as u8);
+    painter.rect(
+        pill_rect,
+        corner,
+        chrome.surface1,
+        Stroke::new(1.0, chrome.status_warning),
+        egui::StrokeKind::Inside,
+    );
+
+    let icon_center = Pos2::new(pill_rect.left() + pad_x + icon_size * 0.5, pill_rect.center().y)
+        .round_to_pixels(ppp);
+    crate::ui::widgets::paint_icon_at(
+        ui.ctx(),
+        &painter,
+        Icon::RefreshCw,
+        icon_center,
+        icon_size,
+        chrome.status_warning,
+    );
+
+    let text_pos = Pos2::new(
+        pill_rect.left() + pad_x + icon_size + gap,
+        pill_rect.center().y - text_galley.size().y * 0.5,
+    )
+    .round_to_pixels(ppp);
+    painter.galley(text_pos, text_galley, chrome.foreground);
+
+    let mut cleared = false;
+    if let Some(clear_galley) = clear_galley {
+        let btn_w = (clear_galley.size().x + clear_pad_x * 2.0).ceil();
+        let btn_h = (pill_h - 6.0).max(14.0).round();
+        let btn_rect = Rect::from_min_size(
+            Pos2::new(
+                pill_rect.right() - pad_x - btn_w,
+                pill_rect.center().y - btn_h * 0.5,
+            )
+            .round_to_pixels(ppp),
+            Vec2::new(btn_w, btn_h),
+        );
+        let btn_resp = ui.interact(
+            btn_rect,
+            ui.scope_id().with(("terminal_reconnecting_clear", slot, terminal_id)),
+            Sense::click(),
+        );
+        btn_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                "Discard queued terminal input",
+            )
+        });
+        let hovered = btn_resp.hovered();
+        let focused = btn_resp.has_focus();
+        let fill = if hovered { chrome.surface2 } else { chrome.surface0 };
+        let stroke = if focused {
+            Stroke::new(1.5, chrome.border_focus)
+        } else {
+            Stroke::new(1.0, chrome.border)
+        };
+        painter.rect(
+            btn_rect,
+            CornerRadius::same((btn_h * 0.5).round() as u8),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        let clear_pos = (btn_rect.center() - clear_galley.size() * 0.5).round_to_pixels(ppp);
+        let clear_color = if hovered { chrome.foreground } else { chrome.foreground_muted };
+        painter.galley(clear_pos, clear_galley, clear_color);
+        if btn_resp.clicked() {
+            cleared = true;
+        }
+    }
+    cleared
 }
 
 /// Buffers input until the terminal is ready and flushes it before new input.
@@ -1783,5 +1942,123 @@ mod tests {
             ),
             "é"
         );
+    }
+
+    #[test]
+    fn terminal_pane_shows_reconnecting_banner_buffers_input_and_clears_on_resume() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+
+        let mut info = crate::protocol::ServerInfo::default();
+        info.features.terminal_stream_resume = true;
+        state.connection = crate::state::ConnectionState::Connected(info.clone());
+        state.terminal_tabs.entries.push(crate::protocol::TerminalInfo {
+            id: "t-ui".into(),
+            name: "shell".into(),
+            ..Default::default()
+        });
+        state.terminal_tabs.selected = Some("t-ui".into());
+        state.observe_terminal(false, Some("t-ui".into()), 24, 80);
+        let gen1 = state.terminal_dock.generation;
+        event_tx
+            .send(crate::client::DaemonEvent::TerminalFrame {
+                generation: gen1,
+                frame: crate::protocol::TerminalFrame::ReplayBegin {
+                    rows: 24,
+                    cols: 80,
+                    stream_epoch: Some("ep-ui".into()),
+                    stream_offset: Some(0),
+                    preamble_bytes: 0,
+                },
+            })
+            .unwrap();
+        event_tx
+            .send(crate::client::DaemonEvent::TerminalFrame {
+                generation: gen1,
+                frame: crate::protocol::TerminalFrame::ReplayEnd,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        while cmd_rx.try_recv().is_ok() {}
+
+        let run_frame =
+            |ctx: &egui::Context, state: &mut crate::state::AppState, events: Vec<egui::Event>| -> Vec<String> {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::Vec2::new(800.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| super::show(ui, state));
+                out.textures_delta.clear();
+                out.shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+
+        // Initial connected frame: focus terminal, no Reconnecting pill.
+        let texts = run_frame(&ctx, &mut state, vec![]);
+        assert!(!texts.iter().any(|t| t.contains("Reconnecting")));
+
+        // Transient disconnect keeps terminal grid visible and renders Reconnecting... pill.
+        event_tx
+            .send(crate::client::DaemonEvent::Disconnected {
+                reason: "network switched".into(),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        let texts = run_frame(
+            &ctx,
+            &mut state,
+            vec![
+                egui::Event::Text("ls".into()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Reconnecting... (3 B queued)")),
+            "expected Reconnecting... pill with queued bytes, got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "Not connected"),
+            "must keep terminal grid visible instead of Not connected empty state"
+        );
+        assert_eq!(state.terminal_dock.pending_input.len_bytes(), 3);
+
+        // Reconnect and resume: banner clears and buffered keystrokes flush.
+        event_tx
+            .send(crate::client::DaemonEvent::Connected(info))
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        let _ = run_frame(&ctx, &mut state, vec![]);
+        let gen2 = state.terminal_dock.generation;
+        event_tx
+            .send(crate::client::DaemonEvent::TerminalResumed {
+                generation: gen2,
+                stream_epoch: Some("ep-ui".into()),
+                stream_offset: Some(0),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        let texts = run_frame(&ctx, &mut state, vec![]);
+        assert!(
+            !texts.iter().any(|t| t.contains("Reconnecting")),
+            "Reconnecting pill must clear once stream resumes, got {texts:?}"
+        );
+        assert!(state.terminal_dock.pending_input.is_empty());
     }
 }

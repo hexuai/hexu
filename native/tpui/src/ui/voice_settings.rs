@@ -1,5 +1,6 @@
 //! Voice and transcription settings managed by the connected Paseo daemon.
 
+use crate::config::AppConfig;
 use crate::icons::Icon;
 use crate::protocol::{
     DaemonConfig, LocalSpeechModel, SpeechSttSettings, SpeechTtsSettings,
@@ -305,6 +306,35 @@ pub enum VoiceAction {
 pub struct VoiceOutcome {
     pub daemon_patch: Option<Value>,
     pub action: Option<VoiceAction>,
+}
+
+/// Renders local audio behavior toggles for Settings -> Voice (persisted in `AppConfig`).
+/// Returns `true` when any setting changed.
+pub fn show_audio_settings(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> bool {
+    let mut changed = false;
+    section_heading(
+        ui,
+        p,
+        "Audio",
+        "Control how this app handles system sound during dictation.",
+    );
+    card(ui, p, |ui| {
+        setting_row(
+            ui,
+            p,
+            "Mute system audio while dictating",
+            "Temporarily mutes system speakers during recording and restores the previous mute state when dictation stops.",
+            |ui| {
+                changed |= toggle_switch(
+                    ui,
+                    p,
+                    &mut config.mute_output_while_dictating,
+                    "Mute system audio while dictating",
+                );
+            },
+        );
+    });
+    changed
 }
 
 /// Renders Settings → Voice and returns any daemon config patch or local model action.
@@ -2147,5 +2177,75 @@ mod tests {
         );
         let many: Vec<String> = (0..25).map(|i| format!("l{i}")).collect();
         assert_eq!(format_languages_short(&many), "25 languages");
+    }
+
+    #[test]
+    fn audio_settings_toggle_flips_mute_output_while_dictating() {
+        use crate::theme::ThemeKind;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut config = AppConfig::default();
+        assert!(config.mute_output_while_dictating);
+        let mut time = 0.0;
+        let mut controls: Vec<(String, Pos2)> = Vec::new();
+        let mut run = |events: Vec<egui::Event>, config: &mut AppConfig, controls: &mut Vec<(String, Pos2)>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 400.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut changed = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.set_width(680.0);
+                changed = show_audio_settings(ui, config, &Palette::for_theme(ThemeKind::Light));
+            });
+            let update = output.platform_output.accesskit_update.take().expect("accesskit");
+            output.drop_without_applying_deltas();
+            controls.clear();
+            for (_, node) in &update.nodes {
+                if let Some(bounds) = node.bounds()
+                    && let Some(label) = node.label().or_else(|| node.value())
+                {
+                    let center =
+                        Pos2::new((bounds.x0 + bounds.x1) as f32, (bounds.y0 + bounds.y1) as f32)
+                            * 0.5;
+                    controls.push((label.to_owned(), center));
+                }
+            }
+            changed
+        };
+
+        assert!(!run(Vec::new(), &mut config, &mut controls));
+        let pos = controls
+            .iter()
+            .find(|(label, _)| label == "Mute system audio while dictating")
+            .unwrap_or_else(|| panic!("no mute toggle found in {controls:?}"))
+            .1;
+        run(vec![egui::Event::PointerMoved(pos)], &mut config, &mut controls);
+        run(
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut controls,
+        );
+        let changed = run(
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut controls,
+        );
+        assert!(changed);
+        assert!(!config.mute_output_while_dictating);
     }
 }

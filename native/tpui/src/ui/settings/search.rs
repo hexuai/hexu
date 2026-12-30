@@ -90,6 +90,11 @@ const GROUPS: &[Destination] = &[
     ),
     group(
         Voice,
+        "Audio",
+        "mute system audio speakers output while dictating recording restore",
+    ),
+    group(
+        Voice,
         "Dictation",
         "enable speech to text stt transcription provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode",
     ),

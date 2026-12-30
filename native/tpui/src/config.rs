@@ -1172,6 +1172,10 @@ pub struct AppConfig {
     /// How long Space must be held in an empty message box before dictation starts, in milliseconds.
     #[serde(default = "default_space_hold_dictation_delay_ms")]
     pub space_hold_dictation_delay_ms: u32,
+    /// Temporarily mutes system audio output while dictation is recording and restores the prior
+    /// mute state when recording ends.
+    #[serde(default = "default_true")]
+    pub mute_output_while_dictating: bool,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
     pub better_paseo: BetterPaseoConfig,
@@ -1338,6 +1342,7 @@ impl Default for AppConfig {
             bug_reports: crate::bug_reports::Settings::default(),
             chat_display: ChatDisplay::Full,
             space_hold_dictation_delay_ms: DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS,
+            mute_output_while_dictating: true,
             auto_expand_reasoning: false,
             better_paseo: BetterPaseoConfig::default(),
             builtin_plugin_uis: BuiltinPluginUisConfig::default(),
@@ -2810,5 +2815,20 @@ mod tests {
         let json = serde_json::to_string(&cfg).unwrap();
         let decoded: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded.clipboard_sync, cfg.clipboard_sync);
+    }
+
+    #[test]
+    fn mute_output_while_dictating_defaults_true_and_persists_false() {
+        let from_empty: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(from_empty.mute_output_while_dictating);
+
+        let mut cfg = AppConfig::default();
+        assert!(cfg.mute_output_while_dictating);
+        cfg.mute_output_while_dictating = false;
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"muteOutputWhileDictating\":false"));
+        let reloaded: AppConfig = serde_json::from_str(&json).unwrap();
+        assert!(!reloaded.mute_output_while_dictating);
     }
 }
