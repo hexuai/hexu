@@ -338,27 +338,8 @@ pub(crate) fn apply_model_preset(
         "quality" | "highest_quality" | "value" | "best_value" => {
             let is_value = matches!(key.as_str(), "value" | "best_value");
             let store = benchmarks::current();
-            let mut terminal = Vec::new();
-            let mut work = Vec::new();
-            for provider in eligible {
-                for model in provider.models.iter().flatten() {
-                    if model.is_selectable == Some(false) || model.id.is_empty() {
-                        continue;
-                    }
-                    let [worker, other] =
-                        store.candidates(&provider.provider, &model.id, &model.label, is_value);
-                    terminal.extend(worker);
-                    work.extend(other);
-                }
-            }
-            if terminal.is_empty() && work.is_empty() {
-                return Err("No selectable models match the benchmark snapshot.".into());
-            }
-            let worker = benchmarks::pick(&terminal, is_value.then_some(10.0));
-            let other = benchmarks::pick(&work, is_value.then_some(100.0));
-            if (worker.is_none() && !terminal.is_empty()) || (other.is_none() && !work.is_empty()) {
-                return Err("No priced model meets the quality threshold for Best value.".into());
-            }
+            let pools = ranked_pools(&store, eligible);
+            let (worker, other) = pools.pick(is_value)?;
             let Some(default) = other.or(worker) else {
                 return Err("No matching model was found for that preset.".into());
             };
@@ -2385,6 +2366,55 @@ fn preset_row(ui: &mut Ui, p: &Palette, is_first: &mut bool, (title, detail): (&
 }
 
 /// Presets by benchmark. Returns whether a model of `eligible` has a score.
+#[derive(Default)]
+struct RankedPools<'a> {
+    terminal: Vec<benchmarks::Candidate<'a>>,
+    work: Vec<benchmarks::Candidate<'a>>,
+    terminal_priced: Vec<benchmarks::Candidate<'a>>,
+    work_priced: Vec<benchmarks::Candidate<'a>>,
+}
+
+impl<'a> RankedPools<'a> {
+    fn pick(&self, value: bool) -> Result<(Option<benchmarks::Candidate<'a>>, Option<benchmarks::Candidate<'a>>), &'static str> {
+        let choose = |quality: &[benchmarks::Candidate<'a>], priced: &[benchmarks::Candidate<'a>], tolerance| {
+            let Some(best) = benchmarks::pick(quality, None) else {
+                return Ok(None);
+            };
+            if !value {
+                return Ok(Some(best));
+            }
+            benchmarks::pick_at_score(priced, Some(tolerance), best.score)
+                .map(Some)
+                .ok_or("No priced model meets the quality threshold for Best value.")
+        };
+        Ok((
+            choose(&self.terminal, &self.terminal_priced, 10.0)?,
+            choose(&self.work, &self.work_priced, 100.0)?,
+        ))
+    }
+}
+
+fn ranked_pools<'a>(
+    store: &'a benchmarks::Benchmarks,
+    eligible: &[&'a ProviderSnapshotEntry],
+) -> RankedPools<'a> {
+    let mut pools = RankedPools::default();
+    for provider in eligible {
+        for model in provider.models.iter().flatten() {
+            if model.is_selectable == Some(false) || model.id.is_empty() {
+                continue;
+            }
+            let [worker, other] = store.candidates(&provider.provider, &model.id, &model.label, false);
+            pools.terminal.extend(worker);
+            pools.work.extend(other);
+            let [worker, other] = store.candidates(&provider.provider, &model.id, &model.label, true);
+            pools.terminal_priced.extend(worker);
+            pools.work_priced.extend(other);
+        }
+    }
+    pools
+}
+
 fn ranked_presets(
     ui: &mut Ui,
     p: &Palette,
@@ -2394,46 +2424,35 @@ fn ranked_presets(
     set: &mut Settings,
 ) -> bool {
     let store = benchmarks::current();
-    let mut terminal = Vec::new();
-    let mut work = Vec::new();
-    let mut terminal_valued = Vec::new();
-    let mut work_valued = Vec::new();
-    for provider in eligible {
-        for model in provider.models.iter().flatten() {
-            if model.is_selectable == Some(false) || model.id.is_empty() {
-                continue;
-            }
-            let [worker, other] = store.candidates(&provider.provider, &model.id, &model.label, false);
-            terminal.extend(worker);
-            work.extend(other);
-            let [vw, vo] = store.candidates(&provider.provider, &model.id, &model.label, true);
-            terminal_valued.extend(vw);
-            work_valued.extend(vo);
-        }
-    }
-    if terminal.is_empty() && work.is_empty() {
+    let pools = ranked_pools(&store, eligible);
+    if pools.terminal.is_empty() && pools.work.is_empty() {
         return false;
     }
     for (title, button, value) in [("Highest quality", "Apply quality", false), ("Best value", "Apply value", true)] {
-        let (t_pool, w_pool) = if value {
-            (&terminal_valued[..], &work_valued[..])
-        } else {
-            (&terminal[..], &work[..])
-        };
-        let worker = benchmarks::pick(t_pool, value.then_some(10.0));
-        let other = benchmarks::pick(w_pool, value.then_some(100.0));
-        if (worker.is_none() && !terminal.is_empty()) || (other.is_none() && !work.is_empty()) {
-            if !std::mem::take(is_first) {
-                row_rule(ui, p);
+        let (worker, other) = match pools.pick(value) {
+            Ok(picks) => picks,
+            Err(issue) => {
+                if !std::mem::take(is_first) {
+                    row_rule(ui, p);
+                }
+                ui.label(muted(p, issue));
+                continue;
             }
-            ui.label(muted(p, "No priced model meets the quality threshold for Best value."));
-            continue;
-        }
+        };
         let Some(default) = other.or(worker) else { continue };
         let describe = |m: benchmarks::Candidate<'_>, unit: &str| {
             let price = if m.cost.is_finite() { format!("${:.2} per task", m.cost) } else { "unpriced".into() };
             let (provider, model) = (provider_name(providers, m.provider), model_name(providers, m.provider, m.id));
-            format!("{provider} · {model} ({:.0}{unit}, {price})", m.score)
+            let harness = m.harness.unwrap_or("unknown harness");
+            let variant = m.variant.unwrap_or("unknown variant");
+            let effort = m.effort.unwrap_or("unknown effort");
+            let source = if m.source_kind == benchmarks::SourceKind::Builtin {
+                benchmarks::BUILTIN_SOURCE_LABEL
+            } else {
+                m.source_kind.label()
+            };
+            let date = m.date.unwrap_or("unknown date");
+            format!("{provider} · {model} ({:.0}{unit}, {price}, {harness}, {variant}, effort {effort}, {source}, {date})", m.score)
         };
         let summary = match (worker, other) {
             (Some(w), Some(o)) => format!("Worker: {}\nOther roles: {}", describe(w, "%"), describe(o, " Elo")),
@@ -2457,7 +2476,7 @@ fn ranked_presets(
 fn benchmark_note(ui: &mut Ui, p: &Palette) {
     let store = benchmarks::current();
     let note = format!(
-        "Scores refresh weekly from models.dev when cached (latest: {}, {}). Built-in fallback and task costs: Source: {}. Best value picks the lowest cost within 10 percentage points of the best worker score, or 100 Elo for other roles. Versions are never mixed. Benchmark costs may differ from your bill.",
+        "Latest snapshot: {}, {}. Built-in source: {}. Best value uses measured task costs within 10 percentage points of the best Terminal-Bench 4.1 score or 100 Elo of the best GDPval-AA 2.1 score.",
         store.source,
         store.date,
         benchmarks::BUILTIN_SOURCE_LABEL,

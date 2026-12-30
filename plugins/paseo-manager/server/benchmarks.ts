@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { chmod, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -116,7 +115,7 @@ const overallIntelligenceSchema = z.object({
 const savedFileSchema = z.object({
   version: z.literal(CACHE_VERSION),
   source: z.string().min(1),
-  date: z.string(),
+  date: z.iso.date(),
   fetchedAt: z.string().nullable().optional(),
   models: z.record(
     z.string(),
@@ -213,39 +212,24 @@ export function canonicalizeBenchmark(
   rawVersion?: string | null,
 ): { name: string; version: string | null } {
   const collapsed = rawName.replace(/\s+/g, " ").trim();
-  let version = normalizeVersion(rawVersion);
-  let name = collapsed;
-
-  if (name === "Terminal Bench" || name.startsWith("Terminal Bench ")) {
-    const rest = name.slice("Terminal Bench".length).trim();
-    if (!version && isVersionToken(rest)) version = normalizeVersion(rest);
-    return { name: "Terminal-Bench", version };
+  const version = normalizeVersion(rawVersion);
+  for (const [alias, name] of [
+    ["Terminal-Bench-Science", "Terminal-Bench-Science"],
+    ["Terminal-Bench Science", "Terminal-Bench-Science"],
+    ["Terminal Bench", "Terminal-Bench"],
+    ["Terminal-Bench", "Terminal-Bench"],
+    ["GDPval-AA", "GDPval-AA"],
+  ]) {
+    if (collapsed === alias) return { name, version };
+    if (!collapsed.startsWith(alias + " ")) continue;
+    const suffix = collapsed.slice(alias.length + 1);
+    if (!isVersionToken(suffix)) continue;
+    const inName = normalizeVersion(suffix);
+    return version === null || version === inName
+      ? { name, version: inName }
+      : { name: collapsed, version: null };
   }
-  if (name.startsWith("Terminal-Bench-Science ") || name.startsWith("Terminal-Bench Science ")) {
-    const prefix = name.startsWith("Terminal-Bench-Science ")
-      ? "Terminal-Bench-Science "
-      : "Terminal-Bench Science ";
-    const rest = name.slice(prefix.length).trim();
-    if (!version && isVersionToken(rest)) version = normalizeVersion(rest);
-    return { name: "Terminal-Bench-Science", version };
-  }
-  if (name === "Terminal-Bench Science" || name === "Terminal-Bench-Science") {
-    return { name: "Terminal-Bench-Science", version };
-  }
-  if (name.startsWith("Terminal-Bench ")) {
-    const rest = name.slice("Terminal-Bench ".length).trim();
-    if (isVersionToken(rest)) {
-      if (!version) version = normalizeVersion(rest);
-      name = "Terminal-Bench";
-    }
-  } else if (name.startsWith("GDPval-AA ")) {
-    const rest = name.slice("GDPval-AA ".length).trim();
-    if (isVersionToken(rest)) {
-      if (!version) version = normalizeVersion(rest);
-      name = "GDPval-AA";
-    }
-  }
-  return { name, version };
+  return { name: collapsed, version };
 }
 
 export function extractEffort(variant: string | null | undefined): string | null {
@@ -307,7 +291,7 @@ export function parseModelsDevJson(
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("The benchmark list has an unrecognized format.");
   }
-  const models: Record<string, ModelBenchmarkRecord> = {};
+  const models: Record<string, ModelBenchmarkRecord> = Object.create(null);
   for (const [rawKey, value] of Object.entries(raw as Record<string, unknown>)) {
     if (!value || typeof value !== "object" || Array.isArray(value)) continue;
     const item = value as Record<string, unknown>;
@@ -332,12 +316,12 @@ export function parseModelsDevJson(
         metric: nonEmpty(bench.metric),
         harness: nonEmpty(bench.harness),
         variant,
-        effort: extractEffort(variant),
+        effort: nonEmpty(bench.effort) ?? extractEffort(variant),
         dataset: nonEmpty(bench.dataset),
         costPerTask: null,
         sourceKind: "models_dev",
         source: nonEmpty(bench.source) ?? MODELS_DEV_URL,
-        date: nonEmpty(bench.date),
+        date: typeof bench.date === "string" && z.iso.date().safeParse(bench.date).success ? bench.date : null,
       });
     }
     if (entries.length === 0) continue;
@@ -370,7 +354,7 @@ export function mergeBenchmarks(
   previous: SavedBenchmarksFile | null,
 ): SavedBenchmarksFile {
   if (!previous) return fresh;
-  const models: Record<string, ModelBenchmarkRecord> = {};
+  const models: Record<string, ModelBenchmarkRecord> = Object.create(null);
   for (const [key, record] of Object.entries(fresh.models)) {
     models[key] = {
       id: record.id,
@@ -393,7 +377,11 @@ export function mergeBenchmarks(
           b.name === prevBench.name &&
           b.version === prevBench.version &&
           b.harness === prevBench.harness &&
-          b.variant === prevBench.variant,
+          b.variant === prevBench.variant &&
+          b.effort === prevBench.effort &&
+          b.metric === prevBench.metric &&
+          b.dataset === prevBench.dataset &&
+          b.source === prevBench.source,
       );
       if (!exists) target.benchmarks.push(prevBench);
     }
@@ -408,27 +396,6 @@ export function mergeBenchmarks(
     fetchedAt: fresh.fetchedAt ?? previous.fetchedAt ?? null,
     models,
   };
-}
-
-async function writePrivateAtomic(dir: string, filename: string, content: string): Promise<void> {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  if (!IS_WIN) await chmod(dir, 0o700);
-  const target = path.join(dir, filename);
-  const tmp = path.join(dir, `.${filename}.${randomUUID()}.tmp`);
-  let handle;
-  try {
-    handle = await open(tmp, "wx", 0o600);
-    await handle.writeFile(content, "utf8");
-    await handle.sync();
-    await handle.close();
-    handle = undefined;
-    if (!IS_WIN) await chmod(tmp, 0o600);
-    await rename(tmp, target);
-  } catch (error) {
-    if (handle) await handle.close().catch(() => {});
-    await unlink(tmp).catch(() => {});
-    throw error;
-  }
 }
 
 async function readResponseWithLimit(response: Response, maxBytes: number): Promise<string> {
@@ -491,15 +458,25 @@ export interface LoadedBenchmarks {
   warning: string | null;
 }
 
-const lastAttemptByDir = new Map<string, number>();
+let lastAttempt: number | undefined;
+let memoryCache: SavedBenchmarksFile | null = null;
 
 export function resetBenchmarkCooldowns(): void {
-  lastAttemptByDir.clear();
+  lastAttempt = undefined;
+  memoryCache = null;
 }
 
 export async function readCachedBenchmarks(cacheDir: string): Promise<SavedBenchmarksFile | null> {
   try {
-    const raw = await readFile(path.join(cacheDir, BENCHMARKS_FILE), "utf8");
+    const file = await open(path.join(cacheDir, BENCHMARKS_FILE), "r");
+    let raw: string;
+    try {
+      const { size } = await file.stat();
+      if (size > MAX_DOWNLOAD_BYTES) return null;
+      raw = await file.readFile("utf8");
+    } finally {
+      await file.close();
+    }
     const parsed = savedFileSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) return null;
     if (Object.keys(parsed.data.models).length === 0) return null;
@@ -523,10 +500,9 @@ export async function loadOrRefreshBenchmarks(
   const maxBytes = options.maxBytes ?? MAX_DOWNLOAD_BYTES;
   const disableNetwork = options.disableNetwork === true || process.env.NODE_ENV === "test";
 
-  const cached = cacheDir ? await readCachedBenchmarks(cacheDir) : null;
+  const disk = cacheDir ? await readCachedBenchmarks(cacheDir) : null;
+  const cached = disk && (!memoryCache || disk.date >= memoryCache.date) ? disk : memoryCache;
   const stale = cached ? isCacheStale(cached.date, nowMs) : true;
-  const dirKey = cacheDir ?? "__no_cache__";
-  const lastAttempt = lastAttemptByDir.get(dirKey);
   const cooldownActive =
     lastAttempt !== undefined && nowMs - lastAttempt < RETRY_COOLDOWN_MS;
 
@@ -536,16 +512,14 @@ export async function loadOrRefreshBenchmarks(
 
   const canFetch = !disableNetwork || typeof options.fetcher === "function";
   if (stale && canFetch && !cooldownActive) {
-    lastAttemptByDir.set(dirKey, nowMs);
+    lastAttempt = nowMs;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
     const onAbort = () => controller.abort();
     options.signal?.addEventListener("abort", onAbort, { once: true });
+    if (options.signal?.aborted) controller.abort();
     try {
-      const fetcher = options.fetcher ?? ((url, signal) => fetch(url, { signal }));
-      if (!MODELS_DEV_URL.startsWith("https://")) {
-        throw new Error("Benchmark feed URL must use HTTPS.");
-      }
+      const fetcher = options.fetcher ?? ((url, signal) => fetch(url, { signal, redirect: "error" }));
       const response = await fetcher(MODELS_DEV_URL, controller.signal);
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
@@ -554,9 +528,7 @@ export async function loadOrRefreshBenchmarks(
       const parsed = parseModelsDevJson(text, todayDateString(nowMs), maxBytes);
       const merged = mergeBenchmarks(parsed, cached);
       merged.fetchedAt = new Date(nowMs).toISOString();
-      if (cacheDir) {
-        await writePrivateAtomic(cacheDir, BENCHMARKS_FILE, JSON.stringify(merged));
-      }
+      memoryCache = merged;
       active = merged;
       activeStale = false;
     } catch (error) {
@@ -605,6 +577,7 @@ export interface ModelBenchmarksQuery {
 
 interface QuotaInfo {
   accountId: string;
+  isDefault: boolean;
   label: string;
   family: string;
   plan: string | null;
@@ -624,15 +597,11 @@ function matchQuota(
   accounts: readonly QuotaInfo[],
   provider: string,
 ): QuotaInfo | null {
-  const norm = provider.trim().toLowerCase();
-  const base = norm.replace(/-cloud$/, "");
-  return (
-    accounts.find((a) => a.family.toLowerCase() === norm && a.status !== "disabled") ??
-    accounts.find((a) => a.family.toLowerCase() === base && a.status !== "disabled") ??
-    accounts.find((a) => a.family.toLowerCase() === norm) ??
-    accounts.find((a) => a.family.toLowerCase() === base) ??
-    null
-  );
+  const family = provider.trim().toLowerCase();
+  const candidates = accounts.filter((a) => a.family.toLowerCase() === family && a.status !== "disabled");
+  if (candidates.length === 1) return candidates[0];
+  const defaults = candidates.filter((a) => a.isDefault);
+  return defaults.length === 1 ? defaults[0] : null;
 }
 
 function bestEntryForSort(entries: readonly BenchmarkEntry[]): BenchmarkEntry | null {
@@ -657,13 +626,14 @@ export async function queryModelBenchmarks(
   loadOptions: BenchmarkLoadOptions = {},
 ): Promise<Record<string, unknown>> {
   const limit = Math.max(1, Math.min(200, input.limit ?? 50));
-  const [loaded, providersRes, quotaRes] = await Promise.all([
+  const [loaded, providersRes, usageRes, quotaRes] = await Promise.all([
     loadOrRefreshBenchmarks(loadOptions),
     paseo.providers.listAvailable().catch(() => null),
+    paseo.usage?.list({ forceRefresh: false }).catch(() => null),
     bridge.request("subscriptions", { action: "usage" }).catch(() => ({ ok: false, data: undefined })),
   ]);
 
-  let quotaStatus = "unavailable (no TPUI window open)";
+  let quotaStatus = "unavailable";
   const accounts: QuotaInfo[] = [];
   if (quotaRes.ok) {
     const parsedQuota = subscriptionSummarySchema.safeParse(quotaRes.data);
@@ -683,6 +653,7 @@ export async function queryModelBenchmarks(
             : null;
         accounts.push({
           accountId: account.id,
+          isDefault: account.isDefault,
           label: account.label,
           family: account.family,
           plan: account.plan,
@@ -698,6 +669,8 @@ export async function queryModelBenchmarks(
     }
   }
 
+  if (usageRes?.reports.some((entry) => entry.report.status === "available")) quotaStatus = "live";
+
   const rawProviders =
     (providersRes as { providers?: Array<Record<string, unknown>> } | null)?.providers ?? [];
   const providerFilter = input.provider?.trim().toLowerCase() ?? "";
@@ -708,13 +681,13 @@ export async function queryModelBenchmarks(
     : null;
   const explicitVersion = input.version ? normalizeVersion(input.version) : null;
   const filterName = benchFilter?.name ?? null;
-  const filterVersion = benchFilter ? (explicitVersion ?? benchFilter.version) : explicitVersion;
+  const filterVersion = benchFilter ? benchFilter.version : explicitVersion;
 
-  if (input.sortBy === "score" && (!filterName || filterVersion === null)) {
+  if ((input.sortBy === "score" || input.sortBy === "cost") && (!filterName || filterVersion === null)) {
     return {
       ok: false,
       error:
-        "Sorting by score requires both benchmark and version so scores are never compared across versions.",
+        "Sorting by score or cost requires both benchmark and version.",
       cache: {
         status: loaded.status,
         source: loaded.source,
@@ -738,6 +711,9 @@ export async function queryModelBenchmarks(
     costPerTask: number | null;
     remainingQuotaPercent: number | null;
     quota: QuotaInfo | null;
+    daemonQuotas: unknown[];
+    source: string | null;
+    date: string | null;
     overallIntelligence: OverallIntelligence | null;
     benchmarks: BenchmarkEntry[];
   }> = [];
@@ -749,7 +725,7 @@ export async function queryModelBenchmarks(
         : typeof prov.id === "string"
           ? prov.id
           : "";
-    if (!providerId) continue;
+    if (!providerId || prov.available === false) continue;
     if (providerFilter && !providerId.toLowerCase().includes(providerFilter)) continue;
 
     let models: Array<{ id: string; label: string }> = [];
@@ -780,6 +756,22 @@ export async function queryModelBenchmarks(
     }
 
     const quota = matchQuota(accounts, providerId);
+    const daemonQuotas = (usageRes?.reports ?? []).flatMap((entry) => {
+      if (!entry.providerInstances?.some(({ id }) => id === providerId)
+          || entry.report.status !== "available") return [];
+      const windows = entry.report.windows.flatMap((window) => {
+        const remaining = window.remainingPct ?? (window.usedPct == null ? null : 100 - window.usedPct);
+        if (remaining == null || !Number.isFinite(remaining) || remaining < 0 || remaining > 100) return [];
+        return [{ label: window.label, remainingPercent: remaining, resetsAt: window.resetsAt ?? null }];
+      });
+      if (windows.length === 0) return [];
+      return [{
+        source: entry.sourceLabel,
+        date: entry.report.observedAt ?? entry.fetchedAt ?? null,
+        windows,
+        remainingPercent: Math.min(...windows.map((window) => window.remainingPercent)),
+      }];
+    });
     for (const model of models) {
       if (
         queryFilter &&
@@ -790,8 +782,8 @@ export async function queryModelBenchmarks(
       const key = normalizeModelKey(model.id);
       const labelKey = model.label ? normalizeModelKey(model.label) : "";
       const record =
-        loaded.cache?.models[key] ??
-        (labelKey ? loaded.cache?.models[labelKey] : undefined) ??
+        (loaded.cache && Object.hasOwn(loaded.cache.models, key) ? loaded.cache.models[key] : null) ??
+        (loaded.cache && Object.hasOwn(loaded.cache.models, labelKey) ? loaded.cache.models[labelKey] : null) ??
         null;
 
       const filteredBenchmarks = (record?.benchmarks ?? []).filter((entry) => {
@@ -804,11 +796,6 @@ export async function queryModelBenchmarks(
         filterName && filterVersion !== null
           ? bestEntryForSort(filteredBenchmarks)
           : null;
-      const priced =
-        primary?.costPerTask !== null && primary?.costPerTask !== undefined
-          ? primary.costPerTask
-          : (filteredBenchmarks.find((b) => b.costPerTask !== null)?.costPerTask ?? null);
-
       rows.push({
         provider: providerId,
         modelId: model.id,
@@ -816,9 +803,13 @@ export async function queryModelBenchmarks(
         matchedKey: key,
         score: primary ? primary.score : null,
         scoreStatus: primary ? "measured" : "unknown",
-        costPerTask: priced,
-        remainingQuotaPercent: quota?.minRemainingPercent ?? null,
+        costPerTask: primary?.costPerTask ?? null,
+        source: primary?.source ?? null,
+        date: primary?.date ?? null,
+        remainingQuotaPercent: quota?.minRemainingPercent
+          ?? (daemonQuotas.length === 1 ? daemonQuotas[0].remainingPercent : null),
         quota,
+        daemonQuotas,
         overallIntelligence: record?.overallIntelligence ?? null,
         benchmarks: filteredBenchmarks,
       });

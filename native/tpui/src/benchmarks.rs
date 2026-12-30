@@ -11,6 +11,7 @@ use crossbeam_channel::{Receiver, TryRecvError};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -70,13 +71,6 @@ impl SourceKind {
     }
 }
 
-/// Exact benchmark identity used for strict comparisons. Never compare across versions.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct BenchmarkKey {
-    pub name: String,
-    pub version: Option<String>,
-}
-
 /// One immutable benchmark measurement. Cost stays attached to the exact measurement
 /// that produced it and is never copied across sources or versions.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,17 +100,6 @@ pub struct BenchmarkEntry {
 }
 
 impl BenchmarkEntry {
-    pub fn key(&self) -> BenchmarkKey {
-        BenchmarkKey {
-            name: self.name.clone(),
-            version: self.version.clone(),
-        }
-    }
-
-    pub fn comparable_to(&self, other: &Self) -> bool {
-        self.name == other.name && self.version == other.version
-    }
-
     pub fn finite_cost(&self) -> Option<f64> {
         self.cost_per_task.filter(|c| c.is_finite() && *c >= 0.0)
     }
@@ -188,6 +171,8 @@ struct ModelsDevBenchmark {
     #[serde(default)]
     variant: Option<String>,
     #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
     dataset: Option<String>,
     #[serde(default)]
     source: Option<String>,
@@ -205,7 +190,6 @@ pub struct Candidate<'a> {
     pub score: f64,
     pub cost: f64,
     pub source_kind: SourceKind,
-    pub source: &'a str,
     pub date: Option<&'a str>,
     pub harness: Option<&'a str>,
     pub effort: Option<&'a str>,
@@ -223,7 +207,10 @@ pub fn without_suffix(model: &str) -> &str {
 
 /// Applies configured model ID aliases.
 pub fn resolve_alias(model: &str) -> &str {
-    ALIASES.iter().find(|(alias, _)| *alias == model).map_or(model, |(_, target)| target)
+    ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == model)
+        .map_or(model, |(_, target)| target)
 }
 
 /// Normalizes a provider-qualified model ID or label into a lookup key.
@@ -241,7 +228,11 @@ pub fn normalize_model_key(raw: &str) -> String {
 fn non_empty(value: Option<String>) -> Option<String> {
     value.and_then(|s| {
         let trimmed = s.trim();
-        if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
     })
 }
 
@@ -268,49 +259,35 @@ fn is_version_token(token: &str) -> bool {
 }
 
 /// Canonicalizes a benchmark name and version without merging distinct versions.
-pub fn canonicalize_benchmark(raw_name: &str, raw_version: Option<&str>) -> (String, Option<String>) {
+pub fn canonicalize_benchmark(
+    raw_name: &str,
+    raw_version: Option<&str>,
+) -> (String, Option<String>) {
     let collapsed = raw_name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut version = raw_version.and_then(normalize_version);
-    let mut name = collapsed.as_str();
-
-    if name.starts_with("Terminal Bench ") || name == "Terminal Bench" {
-        let rest = name.strip_prefix("Terminal Bench").unwrap_or("").trim();
-        if version.is_none() && is_version_token(rest) {
-            version = normalize_version(rest);
+    let version = raw_version.and_then(normalize_version);
+    for (alias, name) in [
+        ("Terminal-Bench-Science", "Terminal-Bench-Science"),
+        ("Terminal-Bench Science", "Terminal-Bench-Science"),
+        ("Terminal Bench", TERMINAL_BENCH),
+        (TERMINAL_BENCH, TERMINAL_BENCH),
+        (GDPVAL_AA, GDPVAL_AA),
+    ] {
+        if collapsed == alias {
+            return (name.to_owned(), version);
         }
-        return (TERMINAL_BENCH.to_owned(), version);
-    }
-    if let Some(rest) = name.strip_prefix("Terminal-Bench-Science ") {
-        if version.is_none() && is_version_token(rest) {
-            version = normalize_version(rest);
+        if let Some(suffix) = collapsed
+            .strip_prefix(alias)
+            .and_then(|s| s.strip_prefix(' '))
+            && is_version_token(suffix)
+        {
+            let in_name = normalize_version(suffix);
+            if version.is_none() || version == in_name {
+                return (name.to_owned(), in_name);
+            }
+            return (collapsed, None);
         }
-        return ("Terminal-Bench-Science".to_owned(), version);
     }
-    if let Some(rest) = name.strip_prefix("Terminal-Bench Science ") {
-        if version.is_none() && is_version_token(rest) {
-            version = normalize_version(rest);
-        }
-        return ("Terminal-Bench-Science".to_owned(), version);
-    }
-    if name == "Terminal-Bench Science" || name == "Terminal-Bench-Science" {
-        return ("Terminal-Bench-Science".to_owned(), version);
-    }
-    if let Some(rest) = name.strip_prefix("Terminal-Bench ")
-        && is_version_token(rest)
-    {
-        if version.is_none() {
-            version = normalize_version(rest);
-        }
-        name = TERMINAL_BENCH;
-    } else if let Some(rest) = name.strip_prefix("GDPval-AA ")
-        && is_version_token(rest)
-    {
-        if version.is_none() {
-            version = normalize_version(rest);
-        }
-        name = GDPVAL_AA;
-    }
-    (name.to_owned(), version)
+    (collapsed, version)
 }
 
 /// Extracts a normalized effort/reasoning label when present in a variant string.
@@ -322,7 +299,10 @@ pub fn extract_effort(variant: Option<&str>) -> Option<String> {
     let lower = variant.to_ascii_lowercase();
     for part in lower.split([';', ',', '(', ')']) {
         let trimmed = part.trim();
-        if matches!(trimmed, "none" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra") {
+        if matches!(
+            trimmed,
+            "none" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+        ) {
             return Some(trimmed.to_owned());
         }
         if matches!(trimmed, "extra high" | "extra-high" | "extra_high") {
@@ -338,7 +318,10 @@ pub fn extract_effort(variant: Option<&str>) -> Option<String> {
             }
         }
         if let Some((_, suffix)) = trimmed.rsplit_once('_')
-            && matches!(suffix, "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
+            && matches!(
+                suffix,
+                "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+            )
         {
             return Some(suffix.to_owned());
         }
@@ -397,12 +380,14 @@ impl Benchmarks {
                     date: Some(builtin::BUILTIN_DATE.to_owned()),
                 });
             }
-            let entry = models.entry(key.to_owned()).or_insert_with(|| ModelBenchmarks {
-                id: key.to_owned(),
-                name: None,
-                benchmarks: Vec::new(),
-                overall_intelligence: None,
-            });
+            let entry = models
+                .entry(key.to_owned())
+                .or_insert_with(|| ModelBenchmarks {
+                    id: key.to_owned(),
+                    name: None,
+                    benchmarks: Vec::new(),
+                    overall_intelligence: None,
+                });
             entry.benchmarks.extend(entries);
         }
         Self {
@@ -427,9 +412,15 @@ impl Benchmarks {
     /// Loads cached data from `dir`, keeping built-in entries as fallback.
     pub fn load_from(dir: &Path) -> Self {
         let builtin = Self::builtin();
-        let Ok(bytes) = std::fs::read(dir.join(FILE)) else {
+        let Ok(file) = std::fs::File::open(dir.join(FILE)) else {
             return builtin;
         };
+        let mut bytes = Vec::new();
+        if file.take(MAX_DOWNLOAD + 1).read_to_end(&mut bytes).is_err()
+            || bytes.len() as u64 > MAX_DOWNLOAD
+        {
+            return builtin;
+        }
         let Ok(saved) = Self::parse_saved(&bytes) else {
             return builtin;
         };
@@ -440,12 +431,17 @@ impl Benchmarks {
     pub fn parse_saved(bytes: &[u8]) -> Result<Self, &'static str> {
         const INVALID: &str = "The benchmark cache has an unrecognized format.";
         let saved: SavedFile = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-        if saved.version != CACHE_VERSION || saved.models.is_empty() {
+        if saved.version != CACHE_VERSION
+            || saved.models.is_empty()
+            || saved.date.parse::<Date>().is_err()
+        {
             return Err(INVALID);
         }
         let mut models = HashMap::with_capacity(saved.models.len());
         for (raw_key, mut model) in saved.models {
-            model.benchmarks.retain(|entry| entry.score.is_finite() && !entry.name.trim().is_empty());
+            model
+                .benchmarks
+                .retain(|entry| entry.score.is_finite() && !entry.name.trim().is_empty());
             if let Some(overall) = &model.overall_intelligence
                 && !overall.score.is_finite()
             {
@@ -512,10 +508,9 @@ impl Benchmarks {
                 let Some(score) = bench.score.filter(|s| s.is_finite()) else {
                     continue;
                 };
-                let (name, version) =
-                    canonicalize_benchmark(&raw_name, bench.version.as_deref());
+                let (name, version) = canonicalize_benchmark(&raw_name, bench.version.as_deref());
                 let variant = non_empty(bench.variant);
-                let effort = extract_effort(variant.as_deref());
+                let effort = non_empty(bench.effort).or_else(|| extract_effort(variant.as_deref()));
                 let source = non_empty(bench.source).unwrap_or_else(|| ADDRESS.to_owned());
                 entries.push(BenchmarkEntry {
                     name,
@@ -529,7 +524,7 @@ impl Benchmarks {
                     cost_per_task: None,
                     source_kind: SourceKind::ModelsDev,
                     source,
-                    date: non_empty(bench.date),
+                    date: non_empty(bench.date).filter(|date| date.parse::<Date>().is_ok()),
                 });
             }
             if entries.is_empty() {
@@ -558,12 +553,14 @@ impl Benchmarks {
     pub fn merged_with(&self, fallback: &Self) -> Self {
         let mut models = self.models.clone();
         for (key, old_model) in &fallback.models {
-            let entry = models.entry(key.clone()).or_insert_with(|| ModelBenchmarks {
-                id: old_model.id.clone(),
-                name: old_model.name.clone(),
-                benchmarks: Vec::new(),
-                overall_intelligence: old_model.overall_intelligence.clone(),
-            });
+            let entry = models
+                .entry(key.clone())
+                .or_insert_with(|| ModelBenchmarks {
+                    id: old_model.id.clone(),
+                    name: old_model.name.clone(),
+                    benchmarks: Vec::new(),
+                    overall_intelligence: old_model.overall_intelligence.clone(),
+                });
             for old_bench in &old_model.benchmarks {
                 let duplicate = entry.benchmarks.iter().any(|b| {
                     b.source_kind == old_bench.source_kind
@@ -571,6 +568,10 @@ impl Benchmarks {
                         && b.version == old_bench.version
                         && b.harness == old_bench.harness
                         && b.variant == old_bench.variant
+                        && b.effort == old_bench.effort
+                        && b.metric == old_bench.metric
+                        && b.dataset == old_bench.dataset
+                        && b.source == old_bench.source
                 });
                 if !duplicate {
                     entry.benchmarks.push(old_bench.clone());
@@ -637,8 +638,11 @@ impl Benchmarks {
         let merged = fresh.merged_with(old);
         if let Some(dir) = dir {
             let saved = merged.to_saved(fetched_at);
-            let encoded = serde_json::to_vec(&saved)
-                .map_err(|_| "Could not serialize benchmark cache.")?;
+            let encoded =
+                serde_json::to_vec(&saved).map_err(|_| "Could not serialize benchmark cache.")?;
+            if encoded.len() as u64 > MAX_DOWNLOAD {
+                return Err("The benchmark cache exceeded the maximum size.");
+            }
             write_private(dir, FILE, &encoded)
                 .map_err(|_| "Could not save the benchmark cache.")?;
         }
@@ -750,7 +754,6 @@ impl Benchmarks {
             score: entry.score,
             cost: entry.finite_cost().unwrap_or(f64::INFINITY),
             source_kind: entry.source_kind,
-            source: &entry.source,
             date: entry.date.as_deref(),
             harness: entry.harness.as_deref(),
             effort: entry.effort.as_deref(),
@@ -781,37 +784,49 @@ impl Benchmarks {
     /// Compact multi-line benchmark note for model picker tooltips.
     /// Never guesses or displays 0 for missing scores, and always labels version/source/date.
     pub fn picker_note(&self, provider: &str, id: &str, label: &str) -> Option<String> {
-        let tb = self.best_entry(
-            provider,
-            id,
-            label,
-            TERMINAL_BENCH,
-            Some(TERMINAL_BENCH_VERSION),
-            false,
-        );
-        let gd = self.best_entry(provider, id, label, GDPVAL_AA, Some(GDPVAL_AA_VERSION), false);
         let model = self.lookup(provider, id, label)?;
         let mut lines = Vec::new();
         if let Some(overall) = &model.overall_intelligence {
-            let ver = overall.version.as_deref().map_or(String::new(), |v| format!(" v{v}"));
-            let effort = overall.effort.as_deref().map_or(String::new(), |e| format!(" · {e}"));
-            let date = overall.date.as_deref().map_or(String::new(), |d| format!(" · {d}"));
-            let src = overall.attribution.as_deref().unwrap_or(overall.source_kind.label());
-            lines.push(format!("Intelligence{ver}: {:.1}{effort} ({src}{date})", overall.score));
+            let ver = overall
+                .version
+                .as_deref()
+                .map_or(String::new(), |v| format!(" v{v}"));
+            let effort = overall
+                .effort
+                .as_deref()
+                .map_or(String::new(), |e| format!(" · {e}"));
+            let date = overall
+                .date
+                .as_deref()
+                .map_or(String::new(), |d| format!(" · {d}"));
+            let src = overall
+                .attribution
+                .as_deref()
+                .unwrap_or(overall.source_kind.label());
+            lines.push(format!(
+                "Intelligence{ver}: {:.1}{effort} ({src}{date})",
+                overall.score
+            ));
         }
-        for (entry, unit) in [(tb, "%"), (gd, " Elo")] {
-            let Some(e) = entry else { continue };
-            let ver = e.version.as_deref().map_or(String::new(), |v| format!(" {v}"));
-            let cost = e.finite_cost().map_or(String::new(), |c| format!(" · ${c:.2}/task"));
-            let harness = e.harness.as_deref().map_or(String::new(), |h| format!(" · {h}"));
-            let effort = e.effort.as_deref().map_or(String::new(), |ef| format!(" · {ef}"));
-            let date = e.date.as_deref().map_or(String::new(), |d| format!(" · {d}"));
-            let score = if unit == "%" { format!("{:.1}%", e.score) } else { format!("{:.0} Elo", e.score) };
-            let src = match e.source_kind {
-                SourceKind::Builtin => BUILTIN_SOURCE_LABEL,
-                other => other.label(),
+        for e in &model.benchmarks {
+            let version = e.version.as_deref().unwrap_or("unknown version");
+            let price = e
+                .finite_cost()
+                .map_or(String::new(), |cost| format!(" · {cost:.2} USD/task"));
+            let harness = e.harness.as_deref().unwrap_or("unknown harness");
+            let variant = e.variant.as_deref().unwrap_or("unknown variant");
+            let effort = e.effort.as_deref().unwrap_or("unknown effort");
+            let date = e.date.as_deref().unwrap_or("unknown date");
+            let metric = e.metric.as_deref().unwrap_or("unknown metric");
+            let source = if e.source_kind == SourceKind::Builtin {
+                BUILTIN_SOURCE_LABEL
+            } else {
+                &e.source
             };
-            lines.push(format!("{}{ver}: {score}{cost}{harness}{effort} ({src}{date})", e.name));
+            lines.push(format!(
+                "{} {version}: {} ({metric}){price} · {harness} · {variant} · Effort: {effort} · {source} · {date}",
+                e.name, e.score
+            ));
         }
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
@@ -820,6 +835,14 @@ impl Benchmarks {
 /// Picks the best candidate from a homogeneous benchmark+version pool.
 pub fn pick<'a>(pool: &[Candidate<'a>], tolerance: Option<f64>) -> Option<Candidate<'a>> {
     let best = pool.iter().map(|m| m.score).reduce(f64::max)?;
+    pick_at_score(pool, tolerance, best)
+}
+
+pub fn pick_at_score<'a>(
+    pool: &[Candidate<'a>],
+    tolerance: Option<f64>,
+    best: f64,
+) -> Option<Candidate<'a>> {
     pool.iter()
         .filter(|m| match tolerance {
             Some(delta) => m.score >= best - delta && m.cost.is_finite(),
@@ -835,7 +858,7 @@ pub fn pick<'a>(pool: &[Candidate<'a>], tolerance: Option<f64>) -> Option<Candid
 
 fn global_slot() -> &'static RwLock<Arc<Benchmarks>> {
     static CURRENT: OnceLock<RwLock<Arc<Benchmarks>>> = OnceLock::new();
-    CURRENT.get_or_init(|| RwLock::new(Arc::new(Benchmarks::load())))
+    CURRENT.get_or_init(|| RwLock::new(Arc::new(Benchmarks::builtin())))
 }
 
 /// Returns the current shared snapshot without performing file or network I/O.
@@ -856,69 +879,94 @@ fn publish(next: Arc<Benchmarks>) {
 /// Runs weekly without requiring the Statistics page to be open.
 #[derive(Default)]
 pub struct BenchmarksState {
-    data: Option<Arc<Benchmarks>>,
-    pub revision: u64,
+    load: Option<Receiver<Benchmarks>>,
     download: Option<Receiver<Result<Benchmarks, &'static str>>>,
-    tried: Option<Instant>,
-    pub issue: Option<&'static str>,
+    loaded: bool,
+    next_check: Option<Instant>,
 }
 
 impl BenchmarksState {
-    pub fn data(&mut self) -> Arc<Benchmarks> {
-        Arc::clone(self.data.get_or_insert_with(|| {
-            let loaded = current();
-            loaded
-        }))
-    }
-
     pub fn update(&mut self, ctx: &egui::Context) -> bool {
+        if cfg!(test) {
+            return false;
+        }
+
         let mut changed = false;
-        match self.download.as_ref().map(Receiver::try_recv) {
-            None | Some(Err(TryRecvError::Empty)) => {}
-            Some(answer) => {
-                self.download = None;
-                self.revision += 1;
-                changed = true;
-                match answer {
-                    Ok(Ok(fresh)) => {
-                        let arc = Arc::new(fresh);
-                        self.data = Some(Arc::clone(&arc));
-                        self.issue = None;
-                        publish(arc);
+        if !self.loaded {
+            if let Some(load) = &self.load {
+                match load.try_recv() {
+                    Err(TryRecvError::Empty) => return false,
+                    Ok(data) => {
+                        publish(Arc::new(data));
+                        changed = true;
                     }
-                    Ok(Err(issue)) => {
-                        self.issue = Some(issue);
-                        log::warn!("cannot refresh benchmark list: {issue}");
-                    }
-                    Err(_) => {
-                        self.issue = Some("The benchmark list could not be downloaded.");
-                        log::warn!("benchmark refresh thread exited without a result");
-                    }
+                    Err(TryRecvError::Disconnected) => {}
                 }
+                self.load = None;
+                self.loaded = true;
+            } else {
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                let ctx = ctx.clone();
+                if std::thread::Builder::new()
+                    .name("paseo-benchmark-cache".into())
+                    .spawn(move || {
+                        let _ = tx.send(Benchmarks::load());
+                        ctx.request_repaint();
+                    })
+                    .is_ok()
+                {
+                    self.load = Some(rx);
+                    return false;
+                }
+                self.loaded = true;
             }
         }
-        if cfg!(test) || self.download.is_some() {
+
+        if let Some(download) = &self.download {
+            match download.try_recv() {
+                Err(TryRecvError::Empty) => return changed,
+                Ok(Ok(fresh)) => {
+                    publish(Arc::new(fresh));
+                    changed = true;
+                    self.next_check = None;
+                }
+                Ok(Err(issue)) => log::warn!("cannot refresh benchmark list: {issue}"),
+                Err(TryRecvError::Disconnected) => log::warn!("benchmark refresh thread exited"),
+            }
+            self.download = None;
+        }
+
+        let now = Instant::now();
+        if let Some(deadline) = self.next_check
+            && deadline > now
+        {
+            ctx.request_repaint_after(deadline - now);
             return changed;
         }
-        let today = jiff::ZonedDateTime::now().date();
-        let now = Instant::now();
-        if is_refresh_due(&self.data().date, today, self.tried, now) {
-            self.tried = Some(now);
-            let old = self.data();
-            let (tx, download) = crossbeam_channel::bounded(1);
+
+        let utc = jiff::Timestamp::now();
+        let today = utc.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+        let old = current();
+        let wait = if is_refresh_due(&old.date, today, None, now) {
+            let (tx, rx) = crossbeam_channel::bounded(1);
             let ctx = ctx.clone();
             let date = today.to_string();
-            let spawned = std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name("paseo-benchmarks".into())
                 .spawn(move || {
                     let _ = tx.send(Benchmarks::download(date, &old));
                     ctx.request_repaint();
-                });
-            match spawned {
-                Ok(_) => self.download = Some(download),
-                Err(_) => self.issue = Some("The benchmark list could not be downloaded."),
+                })
+                .is_ok()
+            {
+                self.download = Some(rx);
             }
-        }
+            RETRY
+        } else {
+            Duration::from_secs((86_400 - utc.as_second().rem_euclid(86_400)) as u64)
+        };
+        self.next_check = Some(now + wait);
+        ctx.request_repaint_after(wait);
         changed
     }
 }
@@ -963,21 +1011,42 @@ mod tests {
             .filter_map(|id| store.candidates("test", id, "", true)[0])
             .collect();
         assert_eq!(pick(&quality_pool, None).unwrap().id, "claude-opus-5-6");
-        assert_eq!(pick(&value_pool, Some(10.0)).unwrap().id, "openai/gpt-6.3-astra");
+        assert_eq!(
+            pick(&value_pool, Some(10.0)).unwrap().id,
+            "openai/gpt-6.3-astra"
+        );
         assert!(store.candidates("test", "gpt-6.3-astra-mini", "", false)[0].is_none());
-        let missing = Candidate { cost: f64::INFINITY, ..quality_pool[0] };
+        let missing = Candidate {
+            cost: f64::INFINITY,
+            ..quality_pool[0]
+        };
         assert!(pick(&[missing], Some(10.0)).is_none());
+        assert!(pick_at_score(&value_pool, Some(10.0), 100.0).is_none());
     }
 
     #[test]
     fn alias_and_suffix_matching_resolves_gemini_helium() {
         let store = Benchmarks::builtin();
-        let direct = store.lookup("google", "gemini-helium", "").expect("gemini-helium");
-        let alias = store.lookup("google", "gemini-4-helium", "").expect("gemini-4-helium");
+        let direct = store
+            .lookup("google", "gemini-helium", "")
+            .expect("gemini-helium");
+        let alias = store
+            .lookup("google", "gemini-4-helium", "")
+            .expect("gemini-4-helium");
         assert_eq!(direct.benchmarks, alias.benchmarks);
-        assert_eq!(normalize_model_key("google/gemini-4-helium[1m]"), "gemini-helium");
-        assert_eq!(normalize_model_key("anthropic/claude-opus-4-5-20251101"), "claude-opus-4-5");
-        assert!(store.lookup("unknown", "does-not-exist-model", "").is_none());
+        assert_eq!(
+            normalize_model_key("google/gemini-4-helium[1m]"),
+            "gemini-helium"
+        );
+        assert_eq!(
+            normalize_model_key("anthropic/claude-opus-4-5-20251101"),
+            "claude-opus-4-5"
+        );
+        assert!(
+            store
+                .lookup("unknown", "does-not-exist-model", "")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1003,8 +1072,27 @@ mod tests {
         assert_eq!(v41[0].score, 60.0);
         assert_eq!(v41[0].harness.as_deref(), Some("Claude Code"));
         assert_eq!(v41[0].effort.as_deref(), Some("xhigh"));
-        assert!(parsed.entries_for("openai", "test-model", "", "Terminal-Bench", Some("2.1")).is_empty());
-        assert!(parsed.entries_for("openai", "test-model", "", "Terminal-Bench", None).is_empty());
+        assert!(
+            parsed
+                .entries_for("openai", "test-model", "", "Terminal-Bench", Some("2.1"))
+                .is_empty()
+        );
+        assert!(
+            parsed
+                .entries_for("openai", "test-model", "", "Terminal-Bench", None)
+                .is_empty()
+        );
+        assert!(
+            parsed
+                .entries_for(
+                    "openai",
+                    "test-model",
+                    "",
+                    "Terminal-Bench 4.1",
+                    Some("4.0")
+                )
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1030,31 +1118,55 @@ mod tests {
         .expect("saved good cache");
         #[cfg(unix)]
         {
-            let mode = std::fs::metadata(dir.0.join(FILE)).expect("stat").permissions().mode() & 0o777;
+            let mode = std::fs::metadata(dir.0.join(FILE))
+                .expect("stat")
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(mode, 0o600);
         }
 
         assert!(Benchmarks::parse_models_dev_with_limit(good, "2026-12-31".into(), 16).is_err());
 
-        for bad in [b"<html>".as_slice(), b"{}", br#"{"openai/empty":{"benchmarks":[]}}"#] {
-            assert!(Benchmarks::apply_models_dev_download(
-                bad,
-                Some(&dir.0),
-                "2026-12-31".into(),
-                None,
-                &saved,
-            )
-            .is_err());
+        for bad in [
+            b"<html>".as_slice(),
+            b"{}",
+            br#"{"openai/empty":{"benchmarks":[]}}"#,
+        ] {
+            assert!(
+                Benchmarks::apply_models_dev_download(
+                    bad,
+                    Some(&dir.0),
+                    "2026-12-31".into(),
+                    None,
+                    &saved,
+                )
+                .is_err()
+            );
         }
         let reloaded = Benchmarks::load_from(&dir.0);
         let best = reloaded
-            .best_entry("google", "gemini-4-helium", "", TERMINAL_BENCH, Some("4.1"), false)
+            .best_entry(
+                "google",
+                "gemini-4-helium",
+                "",
+                TERMINAL_BENCH,
+                Some("4.1"),
+                false,
+            )
             .expect("preserved good entry");
         assert_eq!(best.source_kind, SourceKind::ModelsDev);
         assert_eq!(best.score, 64.5);
 
         let priced = reloaded
-            .best_entry("google", "gemini-4-helium", "", TERMINAL_BENCH, Some("4.1"), true)
+            .best_entry(
+                "google",
+                "gemini-4-helium",
+                "",
+                TERMINAL_BENCH,
+                Some("4.1"),
+                true,
+            )
             .expect("builtin priced entry stays intact");
         assert_eq!(priced.source_kind, SourceKind::Builtin);
         assert!((priced.cost_per_task.unwrap() - 3.8333).abs() < 1e-4);
@@ -1070,13 +1182,21 @@ mod tests {
         assert!(!is_refresh_due("2030-01-04", today, None, now));
         assert!(is_refresh_due("2030-01-03", today, None, now));
         assert!(is_refresh_due("invalid", today, None, now));
-        assert!(!is_refresh_due("2030-01-01", today, Some(now), now + RETRY - Duration::from_secs(1)));
+        assert!(!is_refresh_due(
+            "2030-01-01",
+            today,
+            Some(now),
+            now + RETRY - Duration::from_secs(1)
+        ));
         assert!(is_refresh_due("2030-01-01", today, Some(now), now + RETRY));
     }
 
     #[test]
     fn source_priority_ranks_aa_api_above_public_models_dev_and_builtin() {
-        assert!(SourceKind::ArtificialAnalysisApi.priority() > SourceKind::ArtificialAnalysisPublic.priority());
+        assert!(
+            SourceKind::ArtificialAnalysisApi.priority()
+                > SourceKind::ArtificialAnalysisPublic.priority()
+        );
         assert!(SourceKind::ArtificialAnalysisPublic.priority() > SourceKind::ModelsDev.priority());
         assert!(SourceKind::ModelsDev.priority() > SourceKind::Builtin.priority());
         assert!(SourceKind::Builtin.priority() > SourceKind::Unknown.priority());
@@ -1112,8 +1232,15 @@ mod tests {
             .filter_map(|id| merged.candidates("test", id, "", true)[0])
             .collect();
         assert_eq!(pick(&quality_pool, None).unwrap().id, "claude-opus-5-6");
-        assert_eq!(pick(&value_pool, Some(10.0)).unwrap().id, "openai/gpt-6.3-astra");
-        assert!(merged.picker_note("google", "gemini-4-helium", "").is_some());
+        assert_eq!(
+            pick(&value_pool, Some(10.0)).unwrap().id,
+            "openai/gpt-6.3-astra"
+        );
+        assert!(
+            merged
+                .picker_note("google", "gemini-4-helium", "")
+                .is_some()
+        );
         assert!(merged.picker_note("unknown", "missing-model", "").is_none());
 
         let saved = SavedFile {
@@ -1133,7 +1260,9 @@ mod tests {
                         effort: Some("xhigh".into()),
                         source_kind: SourceKind::ArtificialAnalysisApi,
                         source: "https://artificialanalysis.ai/api/v2/language/models/free".into(),
-                        attribution: Some("Source: Artificial Analysis (artificialanalysis.ai)".into()),
+                        attribution: Some(
+                            "Source: Artificial Analysis (artificialanalysis.ai)".into(),
+                        ),
                         date: Some("2026-12-31".into()),
                     }),
                 },
@@ -1141,7 +1270,9 @@ mod tests {
         };
         let encoded = serde_json::to_vec(&saved).expect("encode");
         let parsed = Benchmarks::parse_saved(&encoded).expect("decode");
-        let note = parsed.picker_note("google", "gemini-4-helium", "").expect("intelligence note");
+        let note = parsed
+            .picker_note("google", "gemini-4-helium", "")
+            .expect("intelligence note");
         assert!(note.contains("Intelligence v5.1: 55.0") && note.contains("Artificial Analysis"));
     }
 }

@@ -192,7 +192,7 @@ export function buildManagerAgentTools(deps: {
       name: "manager_model_benchmarks",
       title: "List Model Benchmarks & Quota",
       description:
-        "Read-only lookup of models available in the user's providers with cached models.dev benchmark scores, cost per task where known, remaining subscription quota (when TPUI is open), source, harness, effort/variant, and data date. Missing scores are null/unknown (never 0 or guessed). Never compares across benchmark versions; sorting by score requires both benchmark and version.",
+        "List available models with benchmark scores, measured cost per task, quota, harness, effort, source and data date. Unknown fields are null. Sorting by score or cost requires a benchmark and version.",
       input: z.object({
         provider: z.string().max(120).optional(),
         query: z.string().max(300).optional(),

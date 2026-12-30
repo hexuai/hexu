@@ -1,7 +1,7 @@
 //! Built-in fallback benchmark table (Artificial Analysis, 2026-12-29).
 //! Source: /api/evaluations/{slug}/models on artificialanalysis.ai. Divide
 //! evalCost.total by 66 terminal tasks or 220 GDPval tasks. Missing or zero
-//! prices are stored as `None` (never 0) and excluded from value comparisons.
+//! source prices are excluded from value comparisons.
 
 pub const BUILTIN_DATE: &str = "2026-12-29";
 pub const BUILTIN_SOURCE_LABEL: &str = "Artificial Analysis (artificialanalysis.ai)";

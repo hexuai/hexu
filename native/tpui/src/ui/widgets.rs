@@ -2983,6 +2983,15 @@ pub fn menu_row_height() -> f32 {
 
 /// Full-width menu row (checkmark when selected).
 pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
+    menu_row_with_note(ui, p, row, || None)
+}
+
+fn menu_row_with_note(
+    ui: &mut Ui,
+    p: &Palette,
+    row: MenuRow<'_>,
+    extra_note: impl FnOnce() -> Option<String>,
+) -> Response {
     let p = &p.on_own_surface();
     let width = if ui.is_sizing_pass() { row.natural_width(ui) } else { ui.available_width() };
     let size = Vec2::new(width, menu_row_height());
@@ -3140,7 +3149,11 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     if resp.clicked() && !row.submenu {
         ui.close();
     }
-    if !resp.contains_pointer() || (!cut_off && row.usage_note.is_empty()) {
+    if !resp.contains_pointer() {
+        return resp;
+    }
+    let extra_note = extra_note();
+    if !cut_off && row.usage_note.is_empty() && extra_note.is_none() {
         return resp;
     }
     let mut whole = if row.detail.is_empty() {
@@ -3151,6 +3164,10 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     if !row.usage_note.is_empty() {
         whole.push('\n');
         whole.push_str(row.usage_note);
+    }
+    if let Some(note) = extra_note {
+        whole.push('\n');
+        whole.push_str(&note);
     }
     text_tooltip(resp, p, &whole, ui_font(Weight::Regular, 12.0))
 }
@@ -3443,16 +3460,6 @@ pub fn model_menu(
                     let brand = BrandIcon::for_model(&model.id, model.name(), &model.provider);
                     let (label, source) = rows[i];
                     let usage = mode_rates::lookup(provider, &model.id);
-                    let bench_note = bench_store.picker_note(provider, &model.id, model.name());
-                    let combined_note;
-                    let usage_note = match (usage.note, bench_note.as_deref()) {
-                        ("", Some(b)) => b,
-                        (u, None) => u,
-                        (u, Some(b)) => {
-                            combined_note = format!("{u}\n{b}");
-                            &combined_note
-                        }
-                    };
                     let combined;
                     let detail = match (source, usage.label) {
                         ("", rate) => rate,
@@ -3468,11 +3475,13 @@ pub fn model_menu(
                         icon_size: Some(tiers[i].icon_size()),
                         label,
                         detail,
-                        usage_note,
+                        usage_note: usage.note,
                         selected: selected == Some(model.id.as_str()),
                         ..Default::default()
                     };
-                    if ui.push_id(&model.id, |ui| menu_row(ui, p, row)).inner.clicked() {
+                    if ui.push_id(&model.id, |ui| {
+                        menu_row_with_note(ui, p, row, || bench_store.picker_note(provider, &model.id, model.name()))
+                    }).inner.clicked() {
                         picked = Some(model.id.clone());
                     }
                 } else {

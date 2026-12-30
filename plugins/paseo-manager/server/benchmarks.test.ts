@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { UiBridge } from "./actions";
@@ -99,9 +99,10 @@ describe("manager model benchmarks", () => {
     });
     expect(first.status).toBe("fresh");
     expect(first.source).toBe("models.dev");
-    if (process.platform !== "win32") {
-      expect(statSync(path.join(dir, BENCHMARKS_FILE)).mode & 0o777).toBe(0o600);
-    }
+    const cachePath = path.join(dir, BENCHMARKS_FILE);
+    expect(existsSync(cachePath)).toBe(false);
+    const original = JSON.stringify(first.cache);
+    writeFileSync(cachePath, original, { mode: 0o600 });
 
     // Force stale check after cooldown with failing download
     resetBenchmarkCooldowns();
@@ -130,7 +131,7 @@ describe("manager model benchmarks", () => {
     });
     expect(calls).toBe(0);
     expect(cooled.warning).toContain("cooldown");
-    expect(JSON.parse(readFileSync(path.join(dir, BENCHMARKS_FILE), "utf8")).date).toBe("2026-12-21");
+    expect(readFileSync(cachePath, "utf8")).toBe(original);
   });
 
   test("refuses cross-version score sorting and reports missing scores as null/unknown", async () => {
@@ -155,6 +156,7 @@ describe("manager model benchmarks", () => {
                 effort: "max",
                 sourceKind: "models_dev",
                 source: "https://example.com/40",
+                costPerTask: 0.42,
                 date: "2026-10-01",
               },
               {
@@ -210,6 +212,9 @@ describe("manager model benchmarks", () => {
     expect(models[0]?.modelId).toBe("gemini-4-helium");
     expect(models[0]?.score).toBe(62.5);
     expect(models[0]?.scoreStatus).toBe("measured");
+    expect(models[0]?.source).toBe("https://example.com/41");
+    expect(models[0]?.date).toBe("2026-12-20");
+    expect(models[0]?.costPerTask).toBeNull();
     expect(models[0]?.remainingQuotaPercent).toBeNull();
     const entries = models[0]?.benchmarks as Array<Record<string, unknown>>;
     expect(entries).toHaveLength(1);
@@ -222,6 +227,38 @@ describe("manager model benchmarks", () => {
     expect(models[1]?.score).toBeNull();
     expect(models[1]?.scoreStatus).toBe("unknown");
     expect(models[1]?.costPerTask).toBeNull();
+  });
+
+  test("reads daemon usage without a TPUI window and leaves missing quota unknown", async () => {
+    const paseo = fakePaseo([
+      { provider: "codex", models: [{ id: "model-with-quota" }, { id: "hidden", isSelectable: false }] },
+      { provider: "opencode", models: [{ id: "model-without-quota" }] },
+    ]);
+    const requested: unknown[] = [];
+    Object.assign(paseo, {
+      usage: {
+        async list(input: unknown) {
+          requested.push(input);
+          return {
+            reports: [{
+              sourceLabel: "Codex",
+              fetchedAt: "2026-12-30T10:00:00Z",
+              providerInstances: [{ id: "codex" }],
+              report: {
+                status: "available",
+                windows: [{ label: "Daily", remainingPct: 73 }, { label: "Weekly" }],
+              },
+            }],
+          };
+        },
+      },
+    });
+    const result = await queryModelBenchmarks(paseo, new UiBridge(), {}, { cacheDir: null, disableNetwork: true });
+    expect(requested).toEqual([{ forceRefresh: false }]);
+    expect(result.models).toMatchObject([
+      { modelId: "model-with-quota", remainingQuotaPercent: 73, score: null },
+      { modelId: "model-without-quota", remainingQuotaPercent: null, score: null },
+    ]);
   });
 
   test("surfaces remaining subscription quota when TPUI bridge responds and registers Manager tool", async () => {
