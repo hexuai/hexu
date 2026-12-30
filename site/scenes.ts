@@ -49,6 +49,7 @@ export const demos = {
   vibe: "A glowing record spins against a night sky, shrinks to the footer orb and returns",
   cua: "Watch two desktop previews, take control of the agent’s desktop and hand it back",
   split: "Drag a terminal tab to split an agent chat, then swap it with the browser beside Computer Use",
+  timeline: "A checkout chat shows a subagent review overlapping two tests, with a crosshair to inspect timings",
   ports: "An exit code appears on the terminal tab, a forwarded site opens in Browser and the tunnels reconnect",
   upload: "Drop a CSV file into a remote terminal, see the quoted remote path and enable clipboard sync",
   roam: "Connect with tp ssh using an SSH alias, switch networks and resume the test run after sleep",

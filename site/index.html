@@ -44,7 +44,7 @@
 <section class="hero wrap">
   <h1>A native Rust desktop for your coding agents</h1>
   <div class="lead">
-    <div><p>Run Claude Code, Codex, OpenCode and other agents side by side. <strong>TPUI is a Rust rewrite of the <a href="https://github.com/getpaseo/paseo">Paseo</a> desktop.</strong> It uses egui and wgpu to draw directly on the GPU.</p>
+    <div><p>Run Claude Code, Codex, OpenCode and other agents side by side. <strong>TPUI is a Rust rewrite of the <a href="https://github.com/getpaseo/paseo">Paseo</a> desktop.</strong> It uses egui and wgpu to draw directly on the GPU, without Electron or a WebView.</p>
       <a class="tour-link" href="#tour" hidden><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M9 6.8v10.4l8-5.2z"/></svg>Take the interactive tour</a>
     </div>
     <div class="get">
@@ -56,12 +56,12 @@
     <div class="say">
       <h2 id="manager-title">Pinned Manager</h2>
       <p>“Where can I change the terminal font size?”</p>
-      <p>Hold <kbd>Cmd+Space</kbd> on macOS or <kbd>Alt+Space</kbd> on Linux and Windows to ask from anywhere in TPUI. Manager scrolls to the setting and marks it with a radar ping.</p>
+      <p>Hold <kbd>Cmd+Space</kbd> on macOS or <kbd>Alt+Space</kbd> on Linux and Windows to dictate a request from anywhere in TPUI. Manager scrolls to the setting and marks it with an RTS-style radar ping.</p>
       <p><a href="doc:plugins/paseo-manager/README.md#features">Manager guide</a></p>
     </div>
     {{demo manager}}
     <div class="details">
-      <div><h3>Always in reach</h3><p>Manager is on by default. Give the chat a name of your own. It stays pinned above the left sidebar and the vertical tab rail in every view.</p></div>
+      <div><h3>Always in reach</h3><p>Manager is on by default. Give the chat a name of your own. It stays pinned at the top of the sidebar and the <a href="#vertical-tabs">vertical tab rail</a> in every view.</p></div>
       <div><h3>Control the workspace</h3><p>Ask Manager to change the layout, pin a workspace, coordinate subagents, enable a plugin or launch a Sortie VM. A smaller ping marks actions on controls already in view.</p></div>
       <div><h3>Edit what it remembers</h3><p>Open the chat to see the Memory Viewer on the right. Edit a fact in place or click <strong>Compress</strong> to shorten saved preferences while keeping their meaning.</p></div>
     </div>
@@ -117,12 +117,21 @@
     <div class="group pair">
       <figure>
         {{demo cua}}
-        <figcaption><h3>Computer Use</h3><p>Watch your computer and an isolated Linux desktop in the same grid. Choose <strong>Take control</strong> to pause the agent and use its desktop, then <strong>Hand back</strong> to resume. <a href="doc:tpui.md#computer-use">About Computer Use</a></p></figcaption>
+        <figcaption><h3>Computer Use</h3><p>Watch live previews of your computer and an isolated Linux desktop in a 2×2 grid. Choose <strong>Take control</strong> to pause the agent and use its desktop, then <strong>Hand back</strong> to resume. <a href="doc:tpui.md#computer-use">About Computer Use</a></p></figcaption>
       </figure>
       <figure>
         {{demo split}}
         <figcaption><h3>Unified split panes</h3><p>Drag an agent, terminal, browser or Computer Use tab to any pane edge to split it. Drop a pane header in the center of another pane to swap them. <a href="doc:tpui.md#terminals-and-browser-tabs">About split panes</a></p></figcaption>
       </figure>
+    </div>
+
+    <div class="group wide-first flip" id="timeline">
+      <div class="say">
+        <h3>Execution Timeline</h3>
+        <p>Which took longer, the tests or the subagent’s review? Expand the timeline under your prompt to see reasoning and parallel tool calls. Hover over a span to check its timing, then click to jump to that part of the chat.</p>
+        <p><a href="doc:tpui.md#agents-and-changes">Explore a conversation</a></p>
+      </div>
+      {{demo timeline}}
     </div>
 
     <div class="group pair">
@@ -153,18 +162,24 @@
         </figure>
         <figure>
           {{demo roam}}
-          <figcaption><h3>Resume after a network change</h3><p>The <a href="https://github.com/maci0/turbopaseo/pull/153">Eternal Terminal-inspired preview</a> uses <code>tp ssh &lt;host&gt;</code> with aliases from <code>~/.ssh/config</code>. After sleep or an IP change, a compatible daemon resumes the stream from the last byte received.</p></figcaption>
+          <figcaption><h3>Resume after a network change</h3><p>Use <a href="doc:daemon.md#connect-over-ssh-tp-ssh"><code>tp ssh &lt;host&gt;</code></a> with an alias from <code>~/.ssh/config</code>. Like Eternal Terminal, TPUI can resume after sleep or an IP change. It picks up at the last byte received if the daemon still has the output.</p></figcaption>
         </figure>
       </div>
     </section>
 
-    <div class="group wide-first">
-      <div class="say">
-        <h3>Review what agents changed</h3>
-        <p>Open a diff beside the conversation. Click a line to quote it in your next message, collect several comments and send them together. Ctrl+Shift+I opens the next agent that needs you.</p>
-        <p><a href="doc:tpui.md#agents-and-changes">Agents and changes</a></p>
-      </div>
-      {{shot tpui-changes | A conversation with the diff of three changed files beside it | (min-width: 1000px) 800px, 94vw}}
+    <div class="group pair">
+      <figure id="vertical-tabs">
+        {{shot tpui-tabs | The pinned Manager above colored Checkout, Storefront and Operations groups in the vertical tab rail | (min-width: 704px) 590px, 94vw}}
+        <figcaption><h3>Vertical tabs and tab groups</h3><p>Move tabs to the left, group them by task and give each group a color. Collapse a group to put it aside. Manager stays pinned at the top.</p></figcaption>
+      </figure>
+      <figure>
+        {{shot tpui-changes | A conversation with the diff of three changed files beside it | (min-width: 704px) 590px, 94vw}}
+        <figcaption>
+          <h3>Review what agents changed</h3>
+          <p>Open a diff beside the conversation. Click a line to quote it in your next message, collect several comments and send them together. Ctrl+Shift+I opens the next agent that needs you.</p>
+          <p><a href="doc:tpui.md#agents-and-changes">Agents and changes</a></p>
+        </figcaption>
+      </figure>
     </div>
 
     <div class="group wide-first flip">

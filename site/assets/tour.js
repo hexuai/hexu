@@ -42,14 +42,29 @@
   for (const demo of document.querySelectorAll(".demo")) {
     const video = demo.querySelector("video");
     const button = demo.querySelector("button");
+    const expand = demo.querySelector("a");
     const progress = demo.querySelector("progress");
     let enabled = !reduced.matches;
     let onscreen = false;
     const refresh = () => playback(video, enabled && onscreen && !document.hidden);
     const update = () => {
       demo.classList.toggle("running", !video.paused);
-      button.ariaLabel = video.paused ? "Play demo" : "Pause demo";
+      button.title = video.paused ? "Play demo" : "Pause demo";
+      button.ariaLabel = button.title + ". " + video.ariaLabel;
     };
+    if (document.fullscreenEnabled && demo.requestFullscreen) {
+      expand.onclick = event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (document.fullscreenElement === demo) document.exitFullscreen();
+        else demo.requestFullscreen().catch(() => location.assign(expand.href));
+      };
+      demo.onfullscreenchange = () => {
+        expand.title = document.fullscreenElement === demo ? "Exit full screen" : "View full screen";
+        expand.ariaLabel = expand.title + ". " + video.ariaLabel;
+      };
+    }
+    update();
     button.hidden = false;
     button.onclick = () => {
       enabled = video.paused;
@@ -104,7 +119,9 @@
   }
 
   function tick(now) {
-    elapsed += (now - (lastTime ?? now)) / 1000;
+    if (!clip || clip.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+      elapsed += (now - (lastTime ?? now)) / 1000;
+    }
     lastTime = now;
     if (elapsed >= duration(current)) {
       show(steps[steps.indexOf(current) + 1] ?? steps[0]);
@@ -159,7 +176,7 @@
   }
 
   function jump(index) {
-    tour.classList.remove("paused");
+    if (!tour.classList.contains("paused")) playing = !reduced.matches;
     const target = chapters[(index + chapters.length) % chapters.length];
     show(target.querySelector(".steps button"));
   }
@@ -259,10 +276,9 @@
     jump(0);
     tour.focus({ preventScroll: true });
   };
-  reduced.onchange = () => {
-    playing = false;
-    show(current);
-  };
+  reduced.addEventListener("change", () => {
+    if (reduced.matches && playing) toggle();
+  });
   document.addEventListener("visibilitychange", sync);
   new IntersectionObserver(([entry]) => {
     visible = entry.isIntersecting;

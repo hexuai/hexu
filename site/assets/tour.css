@@ -52,7 +52,7 @@
   font-weight: 580;
 }
 #tour .chapters button {
-  padding: .63rem clamp(.6rem, 1.2vw, 1.1rem);
+  padding: .63rem .75rem;
   border-radius: 2rem;
   border: 1px solid var(--line);
 }
@@ -169,6 +169,9 @@
 .patch ins, .patch del { display: block; text-decoration: none }
 .patch ins { color: #8deac5; background: #123a38 }
 .patch del { color: #ffa89f; background: #43252e }
+@media (max-width: 77rem) {
+  .chapters { max-width: 46rem }
+}
 @media (max-width: 69rem) {
   .chapter { grid-template-columns: 35% 65% }
   .story { padding: 1rem }
@@ -191,7 +194,7 @@
 @media (max-width: 35rem) {
   .transport h2 { font-size: 1.55rem }
   #tour .transport button { height: 2.45rem; width: 2.45rem }
-  #tour .chapters button { padding: .53rem .67rem; font-size: .86rem }
+  #tour .chapters button { padding: .53rem .45rem; font-size: .86rem }
   .story p { margin: .4rem 0 .7rem }
   .stage:not(:has(video)) { aspect-ratio: 1.32 }
   .view, .vibe { font-size: max(11px, 2.7cqw) }

@@ -26,7 +26,7 @@ export const tour: Chapter[] = [
   {
     label: "Manager",
     title: "Pinned Manager",
-    summary: "Hold Cmd+Space on macOS or Alt+Space on Linux and Windows anywhere in TPUI. Ask Manager to find a setting, then follow the radar ping. Edit what it remembers in the right pane or click Compress to keep the meaning in fewer words.",
+    summary: "Hold Cmd+Space on macOS or Alt+Space on Linux and Windows to ask for a setting by voice. Follow the radar ping. Rename the pinned chat or ask it to coordinate subagents, plugins and Sortie VMs. Edit facts or click Compress in the Memory Viewer.",
     guide: "plugins/paseo-manager/README.md#features",
     steps: [
       { label: "Dictation, radar and Memory", seconds: 8.5, demo: "manager" },
@@ -52,12 +52,22 @@ export const tour: Chapter[] = [
   {
     label: "Computer Use",
     title: "Watch or take over",
-    summary: "Follow the agent’s cursor on an isolated desktop. Take control when you need to, then check live resource use on a Sortie cloud VM.",
+    summary: "Pick a live desktop in the 2×2 grid. Take control to try the checkout yourself, then hand it back to the agent. Check resource use on a Sortie VM.",
     guide: "tpui.md#computer-use",
     steps: [
       { label: "Take control and hand back", seconds: 7, demo: "cua" },
       { label: "Try the handoff", seconds: 5, scene: "desktop" },
       { label: "Sortie VM stats", seconds: 5, scene: "stats" },
+    ],
+  },
+  {
+    label: "Chat",
+    title: "Execution Timeline",
+    summary: "Follow the reasoning in a checkout chat. Watch a subagent review overlap two test runs, then check their timing on the ruler. In the vertical rail, collapse a colored tab group and keep Manager pinned above it.",
+    guide: "tpui.md#agents-and-changes",
+    steps: [
+      { label: "Inspect parallel calls", seconds: 8, demo: "timeline" },
+      { label: "Vertical tabs and tab groups", seconds: 5, shot: "tpui-tabs", alt: "Manager pinned above three colored groups of tabs beside a checkout conversation" },
     ],
   },
   {
@@ -102,12 +112,12 @@ export const tour: Chapter[] = [
   {
     label: "Terminals",
     title: "Remote terminals",
-    summary: "Open a forwarded port in the Browser, reverse a tunnel and check OSC 133 exit badges. Preview drag-and-drop uploads, opt-in clipboard sync and terminal resume after sleep or an IP change.",
+    summary: "Open a forwarded port in the Browser, reverse a tunnel and check OSC 133 exit badges. Use tp ssh with a ~/.ssh/config alias and resume after a network change. Preview a file drop that uploads the file and inserts its quoted path. Clipboard sync is opt-in.",
     guide: "tpui.md#terminals-and-browser-tabs",
     steps: [
       { label: "Port forwarding and exit codes", seconds: 7, demo: "ports" },
-      { label: "Drop a file (preview)", seconds: 8, demo: "upload" },
-      { label: "tp ssh and resume (preview)", seconds: 7.5, demo: "roam" },
+      { label: "File drop and clipboard sync (preview)", seconds: 8, demo: "upload" },
+      { label: "tp ssh and resume", seconds: 7.5, demo: "roam" },
     ],
   },
   {
