@@ -307,7 +307,8 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
 }
 
 fn btrfs_cow_suggestion(filesystems: &[MountedFs], remote: bool) -> Option<Suggestion> {
-    let mounts: BTreeSet<_> = filesystems.iter()
+    let mounts: BTreeSet<_> = filesystems
+        .iter()
         .filter(|fs| fs.fstype.eq_ignore_ascii_case("btrfs"))
         .flat_map(|fs| std::iter::once(&fs.mount_point).chain(&fs.extra_mounts))
         .map(String::as_str)
@@ -317,7 +318,7 @@ fn btrfs_cow_suggestion(filesystems: &[MountedFs], remote: bool) -> Option<Sugge
         return None;
     }
 
-    let title = "Btrfs CoW can cause disk thrashing".to_owned();
+    let title = "Btrfs CoW thrashing risk".to_owned();
     let detail = mounts.into_iter().collect::<Vec<_>>().join(", ");
     let mitigation = if remote {
         "On the daemon host, put worktrees on a non-CoW filesystem or use tmpfs for disposable caches."
@@ -325,7 +326,7 @@ fn btrfs_cow_suggestion(filesystems: &[MountedFs], remote: bool) -> Option<Sugge
         "In Settings → Local daemon → Mounts and daemon settings, choose a non-CoW worktree directory or use tmpfs for disposable ~/.cache or /tmp data."
     };
     let tooltip = format!(
-        "{title}\nMounts: {detail}\n\nCopy-on-write can fragment files and cause heavy disk I/O during frequent Git operations, SQLite writes, and agent builds.\n\nRun chattr +C on a new, empty Btrfs worktree or cache directory before adding files. New files inherit the no-CoW flag and lose Btrfs data checksums and compression.\n\n{mitigation}"
+        "{title}\nMounts: {detail}\n\nCopy-on-write can fragment files and cause heavy disk I/O during frequent Git operations, SQLite writes, and agent builds.\n\nRun chattr +C <directory> on a new, empty Btrfs worktree or cache directory before adding files. New files inherit the no-CoW flag, which disables Btrfs data checksums and compression.\n\n{mitigation}"
     );
     Some(Suggestion {
         key: "btrfs-cow".into(),
@@ -1250,7 +1251,11 @@ fn show_suggestion(
     paint_name(ui, p, rect.left() + 40.0, cy, figure.left() - 16.0, names, Weight::Medium);
 
     resp.widget_info(|| {
-        let label = format!("{}, {}", item.title, item.figure);
+        let label = if item.key == "btrfs-cow" {
+            format!("{}\nOpen {}", item.tooltip, item.figure)
+        } else {
+            format!("{}, {}", item.title, item.figure)
+        };
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
     });
     text_tooltip(resp, p, &item.tooltip, font);
