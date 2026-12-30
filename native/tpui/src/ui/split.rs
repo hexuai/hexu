@@ -1763,16 +1763,27 @@ mod tests {
         out.shapes
     }
 
-    fn find_text_center(shapes: &[egui::epaint::ClippedShape], needle: &str, max_y: f32) -> Pos2 {
+    fn find_tab_text_center(
+        state: &AppState,
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+    ) -> Pos2 {
+        let min_y = crate::ui::titlebar::top_offset(state);
+        let max_y = min_y + crate::ui::sidebar::BAR_HEIGHT;
         shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == needle && t.pos.y <= max_y => {
-                    Some(t.visual_bounding_rect().center())
+                egui::Shape::Text(t)
+                    if t.galley.text() == needle && t.pos.y >= min_y && t.pos.y <= max_y =>
+                {
+                    let visible = t.visual_bounding_rect().intersect(s.clip_rect);
+                    (visible.width() > 2.0 && visible.height() > 2.0).then(|| visible.center())
                 }
                 _ => None,
             })
-            .unwrap_or_else(|| panic!("expected label {needle:?} above y={max_y}"))
+            .unwrap_or_else(|| {
+                panic!("expected visible tab label {needle:?} in y=[{min_y}, {max_y}]")
+            })
     }
 
     fn simulate_drag(ctx: &egui::Context, state: &mut AppState, from: Pos2, to: Pos2) {
@@ -1815,6 +1826,7 @@ mod tests {
         let (ctx, mut state, _cmd_rx, _br_rx) = unified_split_fixture();
         state.show_left_sidebar = false;
         state.show_right_explorer = true;
+        state.right_explorer_width = 360.0;
         state.explorer.active_tab = ExplorerTab::Cua;
         let right_edge = Pos2::new(820.0, 400.0);
 
@@ -1823,7 +1835,7 @@ mod tests {
         {
             // 1. Drag Terminal tab ("ShellOne") onto Agent conversation right edge -> Agent + Terminal.
             let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-            let shell1_pos = find_text_center(&shapes, "ShellOne", 50.0);
+            let shell1_pos = find_tab_text_center(&state, &shapes, "ShellOne");
             simulate_drag(&ctx, &mut state, shell1_pos, right_edge);
             assert!(state.is_split_visible());
             assert!(state.split_layout.as_ref().unwrap().pane_for_agent("ag-0").is_some());
@@ -1833,7 +1845,7 @@ mod tests {
             state.unsplit_to_content(Some(PaneContent::terminal(Some("term-1".into()), Some("ws-1".into()))));
             assert_eq!(state.active_view, ActiveView::Terminal);
             let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-            let shell2_pos = find_text_center(&shapes, "ShellTwo", 50.0);
+            let shell2_pos = find_tab_text_center(&state, &shapes, "ShellTwo");
             simulate_drag(&ctx, &mut state, shell2_pos, right_edge);
             assert!(state.is_split_visible());
             assert!(state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").is_some());
@@ -1842,7 +1854,7 @@ mod tests {
             // 3. From single Terminal view ("ShellOne"), drag Browser tab ("WebApp") onto right edge -> Terminal + Browser.
             state.unsplit_to_content(Some(PaneContent::terminal(Some("term-1".into()), Some("ws-1".into()))));
             let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-            let webapp_pos = find_text_center(&shapes, "WebApp", 50.0);
+            let webapp_pos = find_tab_text_center(&state, &shapes, "WebApp");
             simulate_drag(&ctx, &mut state, webapp_pos, right_edge);
             assert!(state.is_split_visible());
             assert!(state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").is_some());
@@ -1853,7 +1865,7 @@ mod tests {
         state.unsplit_to_content(Some(PaneContent::browser(Some("br-1".into()))));
         assert_eq!(state.active_view, ActiveView::Browser);
         let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-        let cua_pos = find_text_center(&shapes, "CUA", 50.0);
+        let cua_pos = find_tab_text_center(&state, &shapes, "CUA");
         simulate_drag(&ctx, &mut state, cua_pos, right_edge);
         assert!(state.is_split_visible());
         assert!(state.split_layout.as_ref().unwrap().pane_for_browser("br-1").is_some());
@@ -1864,7 +1876,7 @@ mod tests {
         state.unsplit_to_content(Some(PaneContent::terminal(Some("term-1".into()), Some("ws-1".into()))));
         assert_eq!(state.active_view, ActiveView::Terminal);
         let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-        let agent_pos = find_text_center(&shapes, "Main Agent", 50.0);
+        let agent_pos = find_tab_text_center(&state, &shapes, "Main Agent");
         simulate_drag(&ctx, &mut state, agent_pos, right_edge);
         assert!(state.is_split_visible());
         assert!(
@@ -1876,7 +1888,7 @@ mod tests {
         // 6. From single Agent view ("Main Agent"), drag CUA tab onto right edge -> CUA + Agent.
         state.unsplit_all(Some("ag-0".into()));
         let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-        let cua_pos = find_text_center(&shapes, "CUA", 50.0);
+        let cua_pos = find_tab_text_center(&state, &shapes, "CUA");
         simulate_drag(&ctx, &mut state, cua_pos, right_edge);
         assert!(state.is_split_visible());
         assert!(state.split_layout.as_ref().unwrap().pane_for_agent("ag-0").is_some());
@@ -1885,7 +1897,7 @@ mod tests {
         // 7. From single Agent view ("Main Agent"), drag Browser tab ("WebApp") onto right edge -> Agent + Browser.
         state.unsplit_all(Some("ag-0".into()));
         let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-        let webapp_pos = find_text_center(&shapes, "WebApp", 50.0);
+        let webapp_pos = find_tab_text_center(&state, &shapes, "WebApp");
         simulate_drag(&ctx, &mut state, webapp_pos, right_edge);
         assert!(state.is_split_visible());
         assert!(state.split_layout.as_ref().unwrap().pane_for_agent("ag-0").is_some());
@@ -2079,17 +2091,28 @@ mod tests {
         assert_eq!(state.active_view, crate::state::ActiveView::Terminal);
     }
 
-    fn find_pane_header_text_center(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Pos2 {
-        // Split pane headers sit below the top tab bar (y >= 40) and above the composer.
+    fn find_pane_header_text_center(
+        state: &AppState,
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+        min_x: f32,
+    ) -> Pos2 {
+        // Split pane headers sit below the custom titlebar and top tab bar.
+        let min_y = crate::ui::titlebar::top_offset(state) + crate::ui::sidebar::BAR_HEIGHT;
         shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == needle && t.pos.y >= 40.0 => {
-                    Some(t.visual_bounding_rect().center())
+                egui::Shape::Text(t)
+                    if t.galley.text() == needle && t.pos.y >= min_y && t.pos.x >= min_x =>
+                {
+                    let visible = t.visual_bounding_rect().intersect(s.clip_rect);
+                    (visible.width() > 2.0 && visible.height() > 2.0).then(|| visible.center())
                 }
                 _ => None,
             })
-            .unwrap_or_else(|| panic!("expected pane header label {needle:?} at y >= 40"))
+            .unwrap_or_else(|| {
+                panic!("expected pane header label {needle:?} at x >= {min_x}, y >= {min_y}")
+            })
     }
 
     fn has_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> bool {
@@ -2120,9 +2143,9 @@ mod tests {
         let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
 
         // 1. Drag Terminal pane header onto Browser pane Center -> swaps Terminal and Browser!
-        let term_hdr = find_pane_header_text_center(&shapes, "ShellOne");
-        let browser_hdr = find_pane_header_text_center(&shapes, "WebApp");
-        let browser_center = Pos2::new(browser_hdr.x + 120.0, browser_hdr.y + 150.0);
+        let term_hdr = find_pane_header_text_center(&state, &shapes, "ShellOne", 600.0);
+        let browser_hdr = find_pane_header_text_center(&state, &shapes, "WebApp", 0.0);
+        let browser_center = Pos2::new(browser_hdr.x + 260.0, browser_hdr.y + 150.0);
         let term_pane_before = state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").unwrap();
         let browser_pane_before = state.split_layout.as_ref().unwrap().pane_for_browser("br-1").unwrap();
 
@@ -2163,7 +2186,8 @@ mod tests {
 
         // 2. Drag CUA pane header onto itself -> clean no-op with no drop preview.
         let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-        let cua_hdr = find_pane_header_text_center(&shapes, "CUA");
+        let cua_pane_before = state.split_layout.as_ref().unwrap().pane_for_cua().unwrap();
+        let cua_hdr = find_pane_header_text_center(&state, &shapes, "CUA", 600.0);
         let cua_self = Pos2::new(cua_hdr.x + 80.0, cua_hdr.y + 120.0);
         let snapshot_before_self_drag = state.split_layout.clone();
         run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(cua_hdr)]);
@@ -2178,6 +2202,7 @@ mod tests {
             }],
         );
         let self_hover_shapes = run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(cua_self)]);
+        assert_eq!(crate::ui::tab_drag::dragged_pane(&ctx), Some(cua_pane_before));
         assert!(!has_text(&self_hover_shapes, "Swap panes"));
         assert!(!has_text(&self_hover_shapes, "Move left"));
         run_frame_shapes(
@@ -2200,9 +2225,9 @@ mod tests {
         // 3. Drag CUA pane header onto Agent pane's Left edge -> moves CUA left of Agent,
         // collapses CUA's old bottom-row parent split cleanly, and never duplicates panes.
         let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-        let cua_hdr = find_pane_header_text_center(&shapes, "CUA");
-        let agent_hdr = find_pane_header_text_center(&shapes, "Main Agent");
-        let agent_left_edge = Pos2::new(agent_hdr.x - 20.0, agent_hdr.y + 120.0);
+        let cua_hdr = find_pane_header_text_center(&state, &shapes, "CUA", 600.0);
+        let agent_hdr = find_pane_header_text_center(&state, &shapes, "Main Agent", 0.0);
+        let agent_left_edge = Pos2::new(36.0, agent_hdr.y + 120.0);
         run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(cua_hdr)]);
         run_frame_shapes(
             &ctx,
@@ -2216,6 +2241,7 @@ mod tests {
         );
         run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(cua_hdr.lerp(agent_left_edge, 0.4))]);
         let edge_shapes = run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(agent_left_edge)]);
+        assert_eq!(crate::ui::tab_drag::dragged_pane(&ctx), Some(cua_pane_before));
         assert!(has_text(&edge_shapes, "Move left"), "left-edge hover should display Move left preview");
         run_frame_shapes(
             &ctx,
