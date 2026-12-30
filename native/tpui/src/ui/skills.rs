@@ -715,8 +715,8 @@ fn show_metadata(ui: &mut Ui, p: &Palette, skill: &Skill, last_used: Option<&str
             let label = ui.label(muted(p, format!("~{} instruction tokens", format_tokens(tokens))));
             tooltip(label, p, "Estimated from SKILL.md size at about four bytes per token", None);
         }
-        if let Some(day) = last_used.and_then(|value| value.get(..10)) {
-            let label = ui.label(muted(p, format!("Used {day}")));
+        if let Some(at) = last_used.and_then(|at| at.parse::<jiff::Timestamp>().ok()) {
+            let label = ui.label(muted(p, format!("Used {}", usage::day(at.as_second()))));
             tooltip(label, p, "Based on successful SKILL.md reads in local agent history", None);
         }
     });
