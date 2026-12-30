@@ -19,7 +19,7 @@ TPUI uses smolvm directly on Linux, macOS, and Windows, running a non-interactiv
 
 Text-only panel with a separate draft (ordinary chat uses the daemon). Shows output tail on exit and keeps the draft on failure; closing clears the in-memory result. 30-min job limit. Keep TPUI open and check for leftover VMs after an interruption or timeout.
 
-The composer pill shows the workspace machine's state when MicroVM agents are enabled or a persistent machine is running or suspended. Click, right-click, or press Shift+F10 while focused to manage the machine or open its page. Network, workspace access, and resource choices set defaults for new machines.
+The composer control shows the workspace machine's state when MicroVM agents are enabled or a persistent machine is running or suspended. Click, right-click, or press Shift+F10 while focused to manage the machine or open its page. Network, workspace access, and resource choices set defaults for new machines.
 
 The launcher inherits only OS profile, search path, runtime-dir, and temp-dir variables; review the runtime's own profile and integrations before running a guest.
 

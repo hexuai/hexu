@@ -293,9 +293,6 @@ fn session_card(ui: &mut Ui, p: &Palette, panel: &mut Panel, rt: &Runtime, cfg: 
                 }
                 return;
             };
-            if TextButton::new(ButtonKind::Danger, "Destroy").icon(Icon::Trash).show(ui, p).clicked() {
-                panel.confirm_destroy = Some(machine.name().to_owned());
-            }
             let (label, icon, enabled, next) = match machine.status {
                 Status::Running => ("Suspend", Icon::Pause, rt.smol.ram && machine.branchable, Action::Suspend),
                 Status::Suspended => ("Resume", Icon::Play, rt.smol.ram, Action::Resume),
@@ -309,6 +306,10 @@ fn session_card(ui: &mut Ui, p: &Palette, panel: &mut Panel, rt: &Runtime, cfg: 
             });
             if button.clicked() {
                 action = Some(next);
+            }
+            // Not where "Create and start" was.
+            if TextButton::new(ButtonKind::Danger, "Destroy").icon(Icon::Trash).show(ui, p).clicked() {
+                panel.confirm_destroy = Some(machine.name().to_owned());
             }
         });
         if let Some(machine) = machine.filter(|_| !matches) {

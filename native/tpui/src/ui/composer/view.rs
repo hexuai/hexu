@@ -347,15 +347,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             .layout(egui::Layout::left_to_right(Align::Center)),
                     );
                     toolbar.spacing_mut().item_spacing.x = 2.0;
-                    let vm_button = super::microvm::button(state);
-                    let mut wrapped_vm_button = None;
-                    if let Some(button) = vm_button {
-                        if button.fits(&toolbar) {
-                            super::microvm::show(&mut toolbar, state, button);
-                        } else {
-                            wrapped_vm_button = Some(button);
-                        }
-                    }
+                    super::microvm::show(&mut toolbar, state);
                     let entry = state.providers.iter().find(|e| e.provider == provider);
                     let staged_cloud_account = staged_switch
                         .as_ref()
@@ -431,10 +423,6 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         &mut refresh_usage,
                         &mut aot_event,
                     );
-                    if let Some(button) = wrapped_vm_button {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| super::microvm::show(ui, state, button));
-                    }
                 });
             let status = state.agent_status(&agent_id);
             let edge = frame.response.rect;
