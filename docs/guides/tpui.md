@@ -318,7 +318,9 @@ Spydr opens alongside Chat and Arena in either tab layout. TPUI remembers the op
 
 Defaults: 4 agents total, 1 worker/task, 40 tasks/run. Multiple workers receive instructions to return answers without editing files. Finished chats archive unless **Keep chats** is on.
 
-Spydr settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Spydr and the model picker share benchmark scores that refresh weekly in the background from `models.dev/models.json` (MIT licensed, no usage sent) and fall back to the built-in table (`Source: Artificial Analysis (artificialanalysis.ai)`). Scores are compared strictly within the same benchmark name and version and show effort/variant, harness, source, and date. Disable Spydr in **Settings → Plugins**.
+Spydr settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Disable Spydr in **Settings → Plugins**.
+
+Spydr and the model picker share benchmark scores. TPUI refreshes scores weekly from `models.dev/models.json` without opening **Statistics** or sending usage data. TPUI saves the last valid snapshot to `model-benchmarks.json` in its state directory with user-only permissions. Spydr compares scores within the same benchmark and version. The built-in Artificial Analysis snapshot supplies fallback scores.
 
 **Reset this run** clears only the draft’s depth and split request. Reset icons restore individual defaults. In **Limits**, **Reset splitting and work** restores those two sections across runs and preserves review and model settings.
 
@@ -345,8 +347,6 @@ Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings
 **Statistics** (disable in **Settings → Plugins**) tracks local Claude Code, Codex, OpenCode, Antigravity, and microagent tokens, API list-price cost, edit-tool lines by model/thinking/provider/project/agent/subagent + 1-year calendar. **Your favorites**: top agent/model/project/weekday/hour (requests) and most-sent Paseo user prompt (excl. agent/schedule/restart; stored from 2nd send). Click days/rows/favorites to filter.
 
 First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.local/state/tpui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Manager's `manager_statistics` tool reads this database strictly read-only (respecting `XDG_STATE_HOME`, no TPUI window required), querying only `usage`, `contexts`, `agents`, and `projects`.
-
-Model benchmark scores refresh weekly in the background from models.dev. TPUI shares the cached scores with Manager’s read-only model benchmark tool.
 
 ![Daily cost by provider and totals for the past 30 days](../images/screenshots/tpui-statistics.png)
 
