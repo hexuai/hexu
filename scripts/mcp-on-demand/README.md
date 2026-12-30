@@ -1,35 +1,21 @@
 # Start Blender and SolidCraft on demand
 
-This optional Linux user service lets Claude Code and Codex discover Blender and SolidCraft
-without starting an MCP server per agent. It also handles SolidCraft for OpenCode. The service
-runs independently of the Paseo daemon.
+Optional Linux user service (independent of Paseo daemon) letting Claude Code/Codex discover Blender and SolidCraft (plus SolidCraft for OpenCode) without spawning one MCP server per agent.
 
-Initialization, ping and discovery use a saved catalog. The first tool call, resource operation,
-prompt retrieval or completion starts the requested server over stdio. Connections have separate
-backends. Agents sharing one MCP connection share its backend. Use absolute paths for files
-because the service runs in `~/.local/state/mcp-on-demand/work`.
-
-Save designs before closing a session. An explicit MCP session deletion closes the backend.
-Without a live event stream or an in-flight request, a session expires after one idle hour
-with a backend, or 24 idle hours without one. Restarting the proxy ends all its sessions.
+Init/ping/discovery use a saved catalog; first tool/resource/prompt/completion starts the stdio backend (one per connection; shared MCP connection shares backend). Use absolute file paths (`cwd`: `~/.local/state/mcp-on-demand/work`). Save before closing: session deletion closes backend; idle expiry (no live stream/request) is 1 h with backend or 24 h without; restart ends all sessions.
 
 ## Install
 
-Use Bun, Node.js at `/usr/bin/node`, systemd user services and the dependencies from
-`paseo/package-lock.json` (`make porffor-deps` in a fresh checkout). The Blender launcher uses `~/.local/bin/uvx --offline blender-mcp`,
-which needs a cached copy. SolidCraft uses `/usr/bin/solidcraft-cli mcp`.
+Requires Bun, `/usr/bin/node`, systemd user services, `paseo/package-lock.json` deps (`make porffor-deps`), cached `~/.local/bin/uvx --offline blender-mcp`, and `/usr/bin/solidcraft-cli mcp`.
 
-From the repository root, build the bundle and create the unit and private keys. The check uses
-a temporary home, a loopback port and a fake backend. Neither command changes client settings.
+Run from repo root (`check.ts` uses temp home, loopback port, and fake backend; `setup.ts` writes the unit, keys, and bundle; neither edits client settings):
 
 ```sh
 bun scripts/mcp-on-demand/check.ts
 bun scripts/mcp-on-demand/setup.ts
 ```
 
-The service binds to `127.0.0.1:31947`. The `/blender` and `/solidcraft` endpoints each require
-a different `X-Local-MCP-Key` header. Keep `~/.config/mcp-on-demand/keys.json`, client settings
-and backups private. Refresh starts each server once to capture its catalog.
+Binds `127.0.0.1:31947`. `/blender` and `/solidcraft` each require their own `X-Local-MCP-Key` header; keep `~/.config/mcp-on-demand/keys.json`, client settings, and backups private. Capture catalogs and start:
 
 ```sh
 node ~/.local/share/mcp-on-demand/proxy.mjs refresh &&
@@ -40,8 +26,7 @@ systemctl --user status mcp-on-demand.service
 
 ## Switch clients
 
-The switch expects the five direct stdio entries below. It checks values and formatting before
-writing and refuses custom settings. See [the settings test](check.ts) for the accepted layouts.
+Requires these five exact stdio entries (refuses custom settings; layouts in [check.ts](check.ts)):
 
 | File | Entries |
 | --- | --- |
@@ -54,12 +39,11 @@ bun ~/.local/share/mcp-on-demand/switch.ts install &&
 bun ~/.local/share/mcp-on-demand/switch.ts check
 ```
 
-Changes apply when clients load their settings. Existing stdio processes can remain until their
-sessions close. Each change saves the original files in `~/.local/state/mcp-on-demand/backup-<timestamp>`.
+Applies on client reload (existing stdio processes stay until session close). Backups save to `~/.local/state/mcp-on-demand/backup-<timestamp>`.
 
 ## Refresh after a backend upgrade
 
-Reload the catalog for new connections without ending current sessions.
+Reload catalog for new connections without ending active sessions:
 
 ```sh
 node ~/.local/share/mcp-on-demand/proxy.mjs refresh &&
@@ -68,5 +52,4 @@ systemctl --user reload mcp-on-demand.service
 
 ## Restore direct connections
 
-Run `bun ~/.local/share/mcp-on-demand/switch.ts restore`. Once the sessions using the proxy have
-closed, run `systemctl --user disable --now mcp-on-demand.service`.
+Run `bun ~/.local/share/mcp-on-demand/switch.ts restore`, then after proxy sessions close: `systemctl --user disable --now mcp-on-demand.service`.

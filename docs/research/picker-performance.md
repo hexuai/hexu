@@ -25,7 +25,7 @@ Cleared >=10% @ 100 agents (mentions) & 1K (empty split). Empty split: borrowed 
 
 ## Profiles
 
-At 10K, choose a diff by the run that sets the frame widths. The [profiles](../performance/benchmarks/picker-profiles/) capture user-space instructions separately from acceptance runs. No samples were lost. Without `bpftrace` or `CAP_DAC_READ_SEARCH`, the study excludes kernel, scheduler, I/O and off-CPU time. The 8 KiB DWARF stacks left 14, 338 and 656 candidate samples unresolved, so the remaining functions cannot be ranked.
+At 10K, choose a diff by the run setting frame widths. [Profiles](../performance/benchmarks/picker-profiles/) capture user-space instructions separately from acceptance runs (0 lost samples). Without `bpftrace` or `CAP_DAC_READ_SEARCH`, kernel, scheduler, I/O, and off-CPU time are excluded. 8 KiB DWARF stacks left 14, 338, and 656 candidate samples unresolved, so remaining functions cannot be ranked.
 
 | Workload and samples | Flamegraphs | Diff by width | Folded stacks |
 | --- | --- | --- | --- |
