@@ -189,7 +189,7 @@ const GROUPS: &[Destination] = &[
     group(
         Connection,
         "Clipboard sync",
-        "sync clipboard across hosts copy paste remote maximum size sensitive pause",
+        "sync clipboard across hosts copy paste remote maximum size limit sensitive pause leave out credentials private keys access tokens",
     ),
     group(
         Connection,
@@ -503,6 +503,8 @@ mod tests {
             ("agent shell", "Running agents", Expert),
             ("agent profiles", "Agent profiles", Standard),
             ("profile thinking", "Agent profiles", Standard),
+            ("leave out credentials", "Clipboard sync", SettingsLevel::Simple),
+            ("clipboard access tokens", "Clipboard sync", SettingsLevel::Simple),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),
             ("porffor aot", "Features", SettingsLevel::Experimental),
             ("qos", "Auto-optimize", SettingsLevel::Experimental),

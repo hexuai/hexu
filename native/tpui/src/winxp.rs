@@ -413,7 +413,7 @@ pub fn paint_button(
                 ]
             } else if hovered {
                 [
-                    (0.0, rgb(0x64_C6_64)),
+                    (0.0, rgb(0x64C664)),
                     (0.18, rgb(0x48_AA_48)),
                     (0.75, rgb(0x33_8A_33)),
                     (1.0, rgb(0x25_72_25)),
@@ -447,9 +447,9 @@ pub fn paint_button(
         XpButtonKind::Danger => {
             let stops: [(f32, Color32); 4] = if pressed {
                 [
-                    (0.0, rgb(0xA6_26_16)),
+                    (0.0, rgb(0xA62616)),
                     (0.30, rgb(0xBF_34_20)),
-                    (0.85, rgb(0xD2_48_32)),
+                    (0.85, rgb(0xD24832)),
                     (1.0, rgb(0xDC_56_40)),
                 ]
             } else if hovered {

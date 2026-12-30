@@ -15,7 +15,7 @@ use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
     MenuRow, menu_row, menu_separator, Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
-    paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
+    paint_file_icon, paint_focus_ring, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     put_line_edit, row_galley_top, scroll_into_view, selected_fill, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
@@ -2817,6 +2817,9 @@ fn show_search(
             ui.scope_id().with("scope_chip_clear"),
             Sense::click(),
         );
+        chip_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("Clear {label} scope"))
+        });
         let bg = if chip_resp.hovered() {
             hover_fill(p).blend(selected_fill(p))
         } else {
@@ -2829,6 +2832,7 @@ fn show_search(
             Stroke::new(1.0, p.border),
             StrokeKind::Inside,
         );
+        paint_focus_ring(ui, p, chip_rect, &chip_resp);
         let p = &p.on_selection();
         let text_top = row_galley_top(ui.painter(), cy, &galley);
         ui.painter()
@@ -2853,7 +2857,9 @@ fn show_search(
             Rect::from_center_size(Pos2::new(right_x - 10.0, cy), Vec2::splat(ui_row(22.0)))
                 .round_to_pixels(ppp);
         let clear_resp = ui.interact(clear_rect, ui.scope_id().with("cmd_clear"), Sense::click());
+        clear_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Clear search"));
         paint_hover(ui, p, clear_resp.id, clear_rect, CornerRadius::same(5), clear_resp.hovered());
+        paint_focus_ring(ui, p, clear_rect, &clear_resp);
         paint_icon(
             ui,
             Icon::X,
@@ -2988,7 +2994,9 @@ fn show_scope_bar(
             ui.scope_id().with(("scope_pill", scope as u8)),
             Sense::click(),
         );
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), active, label));
         let bare = !active || pill.select(ui, resp.id, pill_rect);
+        paint_focus_ring(ui, on_bar, pill_rect, &resp);
         paint_hover(ui, on_bar, resp.id, pill_rect, CornerRadius::same(6), bare && resp.hovered());
         let mut cx = pill_rect.left() + 8.0;
         if has_chat_icon {
@@ -3215,7 +3223,12 @@ fn show_sections(
                     paint_item(ui, state, p, &item, &matches, rect, asks);
                 }
             }
-            if resp.clicked() {
+            let activate = if selected && state.command_center.confirming {
+                super::widgets::clicked_alone(&resp)
+            } else {
+                resp.clicked()
+            };
+            if activate {
                 *chosen = scored.row.to_item(state);
             }
         }
@@ -4264,11 +4277,57 @@ mod tests {
     }
 
     #[test]
+    fn palette_exposes_clear_buttons_and_the_keyboard_selected_scope() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.command_center.open_with_scope(CommandScope::Commands);
+        state.command_center.query = "agent".into();
+        palette_frame(&ctx, &mut state, 1.0, vec![]);
+        for (time, scope) in [(1.1, CommandScope::Commands), (1.3, CommandScope::Files)] {
+            let out = palette_frame(&ctx, &mut state, time, vec![]);
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            for name in ["Clear search", &format!("Clear {} scope", scope.label())] {
+                assert!(nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Button && n.label() == Some(name)), "{name}");
+            }
+            let active = nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::RadioButton
+                && n.toggled() == Some(egui::accesskit::Toggled::True)).unwrap();
+            assert_eq!(active.1.label(), Some(scope.label()));
+            palette_frame(&ctx, &mut state, time + 0.01, crate::ui::tests::key_press(Key::Tab));
+        }
+    }
+
+    #[test]
+    fn archive_needs_a_separate_confirmation_click() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.command_center.open_with_scope(CommandScope::Commands);
+        state.command_center.query = "Archive current agent".into();
+        palette_frame(&ctx, &mut state, 1.0, vec![]);
+        let out = palette_frame(&ctx, &mut state, 1.1, vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let bounds = nodes.iter().find_map(|(_, node)| {
+            (node.label() == Some("Archive current agent")).then(|| node.bounds()).flatten()
+        }).unwrap();
+        let pos = Pos2::new((bounds.x0 + 12.0) as f32, (bounds.y0 + 12.0) as f32);
+        let button = |pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        palette_frame(&ctx, &mut state, 1.2, vec![egui::Event::PointerMoved(pos)]);
+        for time in [1.3, 1.4, 1.5, 2.5] {
+            palette_frame(&ctx, &mut state, time, vec![button(true)]);
+            palette_frame(&ctx, &mut state, time + 0.01, vec![button(false)]);
+            assert_eq!(state.command_center.open && state.command_center.confirming, time < 2.5, "{time}");
+        }
+    }
+
+    #[test]
     fn a_long_list_ends_with_a_whole_row_and_shows_cut_rows_when_scrolled() {
         let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
         ctx.enable_accesskit();
         state.command_center.open_with_scope(CommandScope::Commands);
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0));
+        // Keep the synthetic 15-point scroll independent of Wayland and user scaling.
+        state.scrolling.set_touchpad_scale(1.0);
         // How far the last row that is drawn reaches past the end of the list.
         let mut overhang = |events: Vec<egui::Event>| {
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
