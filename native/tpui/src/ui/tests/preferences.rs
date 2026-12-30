@@ -11,6 +11,48 @@ use egui::{Modifiers, Pos2, Rect, Vec2};
 use std::time::Duration;
 
 #[test]
+fn onboarding_self_install_dismissals_and_progress() {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.config.animate_interface = false;
+    setup::open(&mut state);
+    let find = |label: &str, state: &mut AppState| {
+        let out = ctx.run_ui(raw_input(vec![]), |ui| render_app(ui, state));
+        out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        })
+    };
+    assert!(find("Install TurboPaseo", &mut state).is_none());
+    state.tp_updates.installer.test_offer();
+    assert!(find("Install TurboPaseo", &mut state).is_some());
+    let later = find("Not now", &mut state).unwrap();
+    click_at(&ctx, &mut state, later);
+    assert!(!state.config.dismiss_self_install);
+    assert!(find("Install TurboPaseo", &mut state).is_none());
+
+    state.tp_updates.installer.test_offer();
+    let never = find("Don't ask again", &mut state).unwrap();
+    click_at(&ctx, &mut state, never);
+    let saved = serde_json::to_value(&state.config).unwrap();
+    state.config = serde_json::from_value(saved).unwrap();
+    assert!(state.config.dismiss_self_install);
+    state.tp_updates.installer.test_offer();
+    assert!(find("Install TurboPaseo", &mut state).is_none());
+
+    state.config.dismiss_self_install = false;
+    let install = find("Install TurboPaseo", &mut state).unwrap();
+    click_at(&ctx, &mut state, install);
+    assert!(find("Installing TurboPaseo…", &mut state).is_some());
+    state.tp_updates.installer.progress = None;
+    state.tp_updates.installer.installed = true;
+    state.tp_updates.installer.cli_error = Some("offline".into());
+    assert!(find("Relaunch TurboPaseo", &mut state).is_some());
+    let retry = find("Retry tp CLI", &mut state).unwrap();
+    click_at(&ctx, &mut state, retry);
+    assert!(find("Installing tp CLI…", &mut state).is_some());
+}
+
+#[test]
 fn setup_wizard_click_through_and_discard() {
     let (ctx, mut state) = test_ctx_and_state();
     state.config.animate_interface = false;

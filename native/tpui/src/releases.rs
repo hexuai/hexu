@@ -39,7 +39,7 @@ const MAC_APP_NAME: &str = "TurboPaseo.app";
 #[cfg(any(target_os = "macos", test))]
 const LEGACY_MAC_APP_NAME: &str = "TPUI.app";
 #[cfg(target_os = "macos")]
-const MAC_APP_EXE_REL: &str = "Contents/MacOS/TPUI";
+pub(crate) const MAC_APP_EXE_REL: &str = "Contents/MacOS/TPUI";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -267,7 +267,7 @@ fn swap(old: &Path, new: &Path) -> std::io::Result<()> {
 
 /// Windows file attribute helpers using `kernel32` directly so `Cargo.lock` stays unchanged.
 #[cfg(windows)]
-mod win_attrs {
+pub(crate) mod win_attrs {
     use std::os::windows::ffi::OsStrExt as _;
     use std::path::Path;
 
@@ -484,11 +484,25 @@ fn mac_tp_prefix() -> Option<PathBuf> {
         .or_else(|| std::env::home_dir().map(|home| home.join(".local")))
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn swap_bundles(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let cpath = |path: &Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))
+    };
+    let (from, to) = (cpath(from)?, cpath(to)?);
+    // SAFETY: both are paths that end with a zero byte.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Takes the app out of the disk image of the release `tag` and installs it at `target`,
 /// migrating legacy `TPUI.app` bundles to `TurboPaseo.app`.
 #[cfg(target_os = "macos")]
 fn install_app(base: &str, tag: &str, bundle: &Path, target: &Path, stage: &Path) -> Result<()> {
-    use std::os::unix::ffi::OsStrExt as _;
     let work = std::env::temp_dir().join("tpui-update");
     let (image, disk, app) = (work.join("tpui.dmg"), work.join("disk"), stage.join(MAC_APP_NAME));
     let eject = || run(Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&disk));
@@ -507,19 +521,7 @@ fn install_app(base: &str, tag: &str, bundle: &Path, target: &Path, stage: &Path
     let _ = std::fs::remove_dir_all(&work);
     let sha256 = done?;
     crate::update::probe(&app.join(MAC_APP_EXE_REL)).map_err(failed("the download does not start"))?;
-    let swap_existing = |from: &Path, to: &Path| -> std::io::Result<()> {
-        let cpath = |path: &Path| {
-            std::ffi::CString::new(path.as_os_str().as_bytes())
-                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))
-        };
-        let (from, to) = (cpath(from)?, cpath(to)?);
-        // SAFETY: both are paths that end with a zero byte.
-        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
-    };
-    install_staged_mac_bundle(&app, bundle, target, swap_existing)?;
+    install_staged_mac_bundle(&app, bundle, target, swap_bundles)?;
     if let Some(prefix) = mac_tp_prefix() {
         sync_mac_record(&prefix, bundle, target, tag, &sha256);
     }
@@ -527,7 +529,7 @@ fn install_app(base: &str, tag: &str, bundle: &Path, target: &Path, stage: &Path
 }
 
 /// Runs a tool to its end. Its last line of errors tells why it failed.
-fn run(command: &mut Command) -> Result<()> {
+pub(crate) fn run(command: &mut Command) -> Result<()> {
     let name = command.get_program().to_string_lossy().into_owned();
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(failed(&name))?;
@@ -613,8 +615,8 @@ fn select_latest_ui_tag(releases: &[ApiRelease], asset: &str) -> Option<String> 
     best.map(str::to_owned)
 }
 
-fn fetch_releases_list(base: &str) -> Result<Vec<ApiRelease>> {
-    let url = format!("{}/repos/{REPO}/releases?per_page=20", api_base(base));
+fn fetch_releases_list(base: &str, count: usize) -> Result<Vec<ApiRelease>> {
+    let url = format!("{}/repos/{REPO}/releases?per_page={count}", api_base(base));
     let response = agent(base, 5)
         .get(&url)
         .header("accept", "application/vnd.github+json")
@@ -643,7 +645,7 @@ pub fn latest_tag(base: &str) -> Result<String> {
 /// Resolves the newest non-draft, non-prerelease release containing `asset` (supporting both
 /// `tpui-v*` and `v*-tp-*` tags), falling back to `/releases/latest` if the API is unavailable.
 pub fn latest_tag_for_asset(base: &str, asset: &str) -> Result<String> {
-    match fetch_releases_list(base) {
+    match fetch_releases_list(base, 20) {
         Ok(releases) => {
             if let Some(tag) = select_latest_ui_tag(&releases, asset) {
                 return Ok(tag);
@@ -655,6 +657,31 @@ pub fn latest_tag_for_asset(base: &str, asset: &str) -> Result<String> {
             latest_tag(base)
         }
     }
+}
+
+/// Prefer the independent CLI track. macOS builds can still be on a combined release.
+pub(crate) fn latest_cli(base: &str, assets: &[&'static str]) -> Result<(String, &'static str)> {
+    let mut best: Option<(String, &'static str)> = None;
+    for release in fetch_releases_list(base, 100)? {
+        let tag = release.tag_name;
+        if release.draft || release.prerelease || !is_valid_tag(&tag) {
+            continue;
+        }
+        let Some(&asset) = assets.iter().find(|&&name| release.assets.iter().any(|a| a.name == name)) else {
+            continue;
+        };
+        let dedicated = tag.starts_with("tp-v");
+        if !dedicated && !(asset.starts_with("tp-darwin-") && tag.starts_with('v') && tag.contains("-tp-")) {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(old, _)| {
+            let previous = old.starts_with("tp-v");
+            if dedicated == previous { is_newer(&tag, old) } else { dedicated }
+        }) {
+            best = Some((tag, asset));
+        }
+    }
+    best.ok_or_else(|| "No compatible tp release found.".to_owned())
 }
 
 /// Compares two release tags for TPUI updates. Dedicated `tpui-v*` tags (independent TPUI semver)
@@ -691,7 +718,19 @@ pub(crate) fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<
         Ok::<_, String>(response.into_body().into_with_config().limit(limit).reader())
     };
     let mut sum = String::new();
-    get(&format!("{url}.sha256"), 1024)?.read_to_string(&mut sum).map_err(failed(&url))?;
+    match get(&format!("{url}.sha256"), 1024) {
+        Ok(mut reader) => {
+            reader.read_to_string(&mut sum).map_err(failed(&url))?;
+        }
+        Err(error) if tag.starts_with("tp-v") => {
+            let sums = format!("{base}/{REPO}/releases/download/{tag}/SHA256SUMS");
+            get(&sums, 1 << 16)?.read_to_string(&mut sum).map_err(failed(&sums))?;
+            sum = sum.lines().find(|line| {
+                line.split_whitespace().nth(1).is_some_and(|name| name.trim_start_matches('*') == asset)
+            }).ok_or(error)?.to_owned();
+        }
+        Err(error) => return Err(error),
+    }
     let mut body = get(&url, MAX_DOWNLOAD)?;
     let (mut hash, mut buffer) = (Sha256::new(), vec![0; 1 << 16]);
     loop {
@@ -978,7 +1017,7 @@ mod windows_tests {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
@@ -988,7 +1027,7 @@ mod tests {
 
     /// Serves one release with `files` (via both the releases API and `/releases/latest`),
     /// and lists the requests.
-    fn serve(tag: &str, files: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    pub(crate) fn serve(tag: &str, files: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
         let assets: Vec<serde_json::Value> = if files.is_empty() {
             vec![serde_json::json!({ "name": "tpui" })]
         } else {
@@ -1007,7 +1046,7 @@ mod tests {
 
     /// Serves custom `/releases/latest`, optional `/repos/{REPO}/releases` JSON (or 403 when None),
     /// and downloadable `(tag, asset, bytes)` entries.
-    fn serve_custom(
+    pub(crate) fn serve_custom(
         latest_tag: &str,
         api_json: Option<Vec<u8>>,
         files: Vec<(String, String, Vec<u8>)>,

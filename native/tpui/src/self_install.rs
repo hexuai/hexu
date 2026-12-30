@@ -1,0 +1,757 @@
+//! Install a downloaded desktop build and its CLI. Only workers touch the host.
+
+use crate::{host, releases};
+use std::env;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub(crate) struct Plan {
+    source: PathBuf,
+    pub destination: PathBuf,
+    pub bin: PathBuf,
+    pub missing_path: bool,
+    #[cfg(target_os = "linux")]
+    share: PathBuf,
+}
+
+pub(crate) fn bin_dir() -> Option<PathBuf> {
+    env::var_os("TP_PREFIX")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(env::home_dir()?.join(".local")))
+        .filter(|prefix| prefix.is_absolute())
+        .map(|prefix| prefix.join("bin"))
+}
+
+fn downloaded(os: &str, source: &Path, home: &Path, temp: &Path, flatpak: bool) -> bool {
+    if flatpak || releases::is_in_tp_prefix(source) {
+        return false;
+    }
+    let under = |dir: &Path| {
+        if os == "windows" {
+            let normalize = |p: &Path| {
+                p.to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .replace('\\', "/")
+                    .to_lowercase()
+            };
+            Path::new(&normalize(source)).starts_with(normalize(dir))
+        } else {
+            source.starts_with(dir)
+        }
+    };
+    if under(&home.join(".local/bin")) || under(Path::new("/usr/bin")) {
+        return false;
+    }
+    if os == "macos" {
+        if under(Path::new("/Applications")) || under(&home.join("Applications")) {
+            return false;
+        }
+        if under(Path::new("/Volumes")) || source.components().any(|part| part.as_os_str() == "AppTranslocation") {
+            return true;
+        }
+    }
+    ["Downloads", "Desktop", "Temp"]
+        .iter()
+        .any(|name| under(&home.join(name)))
+        || os == "windows" && under(&home.join("AppData/Local/Temp"))
+        || !temp.as_os_str().is_empty() && under(temp)
+        || os != "windows" && (under(Path::new("/tmp")) || under(Path::new("/private/tmp")))
+}
+
+pub(crate) fn detect() -> Option<Plan> {
+    if cfg!(test) || !matches!(env::consts::OS, "linux" | "windows" | "macos") {
+        return None;
+    }
+    let home = env::home_dir()?;
+    let bin = bin_dir()?;
+    let source = host::appimage().or_else(|| env::current_exe().ok())?;
+    if source.starts_with(&bin)
+        || !downloaded(
+            env::consts::OS,
+            &source,
+            &home,
+            &env::temp_dir(),
+            host::is_flatpak() || env::var_os("FLATPAK_ID").is_some(),
+        )
+    {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let (source, destination) = {
+        let bundle = source.ancestors().nth(3)?;
+        if bundle.extension()? != "app" || !source.ends_with(releases::MAC_APP_EXE_REL) {
+            return None;
+        }
+        let user = home.join("Applications/TurboPaseo.app");
+        // SAFETY: the path is a static, NUL-terminated string.
+        let writable = unsafe { libc::access(c"/Applications".as_ptr(), libc::W_OK) == 0 };
+        let target = if writable && !user.exists() {
+            PathBuf::from("/Applications/TurboPaseo.app")
+        } else {
+            user
+        };
+        (bundle.to_owned(), target)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let destination = bin.join(if cfg!(windows) { "TurboPaseo.exe" } else { "tpui" });
+    let missing_path =
+        !cfg!(windows) && !env::var_os("PATH").is_some_and(|path| env::split_paths(&path).any(|dir| dir == bin));
+    Some(Plan {
+        source,
+        destination,
+        bin,
+        missing_path,
+        #[cfg(target_os = "linux")]
+        share: home.join(".local/share"),
+    })
+}
+
+/// Each staging directory is private and on the same filesystem as its destination.
+struct Stage(PathBuf);
+
+impl Stage {
+    fn new(dir: &Path) -> io::Result<Self> {
+        fs::create_dir_all(dir)?;
+        let path = dir.join(format!(".tp-install-{}", crate::client::next_req_id("stage")));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.recursive(false).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn executable(file: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn publish(
+    target: &Path,
+    prepare: impl FnOnce(&Path) -> io::Result<()>,
+    finish: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let stage = Stage::new(target.parent().unwrap())?;
+    let new = stage.0.join(target.file_name().unwrap());
+    prepare(&new)?;
+    let old = stage.0.join("previous");
+    let replacing = match target.symlink_metadata() {
+        Ok(meta) if meta.is_file() => {
+            fs::hard_link(target, &old)?;
+            true
+        }
+        Ok(_) => {
+            return Err(io::Error::other(format!(
+                "Refusing to replace a link or folder at {}",
+                target.display()
+            )));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    fs::rename(new, target)?;
+    if let Err(error) = finish() {
+        let restore = if replacing {
+            fs::rename(&old, target)
+        } else {
+            fs::remove_file(target)
+        };
+        if let Err(undo) = restore {
+            std::mem::forget(stage);
+            return Err(io::Error::other(format!(
+                "{error}. Could not restore {} from {}: {undo}",
+                target.display(),
+                old.display()
+            )));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+impl Plan {
+    pub fn install(&self) -> io::Result<()> {
+        #[cfg(any(windows, target_os = "linux"))]
+        return publish(
+            &self.destination,
+            |new| {
+                fs::copy(&self.source, new)?;
+                #[cfg(unix)]
+                executable(new)?;
+                fs::OpenOptions::new().write(true).open(new)?.sync_all()
+            },
+            || self.register(),
+        );
+        #[cfg(target_os = "macos")]
+        {
+            let stage = Stage::new(self.destination.parent().unwrap())?;
+            let app = stage.0.join("TurboPaseo.app");
+            releases::run(std::process::Command::new("/usr/bin/ditto").arg(&self.source).arg(&app))
+                .map_err(io::Error::other)?;
+            if self.destination.try_exists()? {
+                if !self.destination.join(releases::MAC_APP_EXE_REL).is_file() || self.destination.is_symlink() {
+                    return Err(io::Error::other("Another app already uses this name."));
+                }
+                return releases::swap_bundles(&app, &self.destination);
+            }
+            fs::rename(app, &self.destination)
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        Err(io::Error::other("Unsupported platform"))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn register(&self) -> io::Result<()> {
+        let icon = self.share.join("icons/hicolor/512x512/apps/tpui.png");
+        let entry = self.share.join("applications/turbopaseo.desktop");
+        let path = self
+            .destination
+            .to_str()
+            .filter(|path| !path.contains(['\n', '\r']))
+            .ok_or_else(|| io::Error::other("This path cannot be used in a desktop entry."))?;
+        let mut escaped = String::new();
+        for ch in path.chars() {
+            if matches!(ch, '"' | '\\' | '`' | '$') {
+                escaped.push('\\');
+            } else if ch == '%' {
+                escaped.push('%');
+            }
+            escaped.push(ch);
+        }
+        let escaped = escaped.replace('\\', "\\\\");
+        let desktop =
+            include_str!("../assets/turbopaseo.desktop").replace("Exec=tpui %u", &format!("Exec=\"{escaped}\" %u"));
+        publish(
+            &icon,
+            |new| fs::write(new, include_bytes!("../assets/icons/512x512/tpui.png")),
+            || publish(&entry, |new| fs::write(new, desktop), || Ok(())),
+        )
+    }
+}
+
+fn cli_assets() -> &'static [&'static str] {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("linux", "x86_64") => &["tp-linux-x64"],
+        ("windows", "x86_64") => &["tp-windows-x64.exe"],
+        ("macos", "aarch64") => &["tp-macos-arm64", "tp-darwin-arm64"],
+        ("macos", "x86_64") => &["tp-macos-x64", "tp-darwin-x64"],
+        _ => &[],
+    }
+}
+
+pub(crate) fn install_cli(bin: &Path, base: &str) -> Result<(), String> {
+    static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = INSTALLING.lock().unwrap_or_else(|poison| poison.into_inner());
+    let target = bin.join(if cfg!(windows) { "tp.exe" } else { "tp" });
+    if target.is_file() {
+        return Ok(());
+    }
+    let (tag, asset) = releases::latest_cli(base, cli_assets())?;
+    let failed = |error: io::Error| format!("{}: {error}", target.display());
+    let stage = Stage::new(bin).map_err(failed)?;
+    let file = stage.0.join(asset);
+    releases::download(base, &tag, asset, &file)?;
+    #[cfg(unix)]
+    executable(&file).map_err(failed)?;
+    #[cfg(windows)]
+    releases::win_attrs::show_normal(&file);
+    // Setup and the desktop installer may finish concurrently. Never overwrite an existing CLI.
+    match fs::hard_link(file, &target) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && target.is_file() => Ok(()),
+        Err(e) => Err(failed(e)),
+    }
+}
+
+#[cfg(windows)]
+impl Plan {
+    fn register(&self) -> io::Result<()> {
+        let folder = |key| {
+            env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .ok_or_else(|| io::Error::other(format!("{key} is missing")))
+        };
+        let shell = folder("SystemRoot")?.join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let link = folder("APPDATA")?.join("Microsoft/Windows/Start Menu/Programs/TurboPaseo.lnk");
+        let run = |script: &str, shortcut: &Path| {
+            let mut command = std::process::Command::new(&shell);
+            host::without_console(&mut command);
+            command
+                .env("TPUI_LINK", shortcut)
+                .env("TPUI_APP", &self.destination)
+                .env("TPUI_BIN", &self.bin);
+            releases::run(command.args(["-NoProfile", "-NonInteractive", "-Command", script])).map_err(io::Error::other)
+        };
+        publish(
+            &link,
+            |new| {
+                run(
+                    r#"
+$ErrorActionPreference = 'Stop'
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TPUI_LINK)
+$link.TargetPath = $env:TPUI_APP
+$link.WorkingDirectory = $env:USERPROFILE
+$link.Save()
+"#,
+                    new,
+                )
+            },
+            || {
+                run(
+                    r#"
+$ErrorActionPreference = 'Stop'
+$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+try {
+    $path = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
+    $entries = [Environment]::ExpandEnvironmentVariables([string]$path).Split(';')
+    foreach ($dir in $entries) {
+        if ($dir.Trim().Trim('"').TrimEnd('\') -eq $env:TPUI_BIN) { return }
+    }
+    $kind = if ($null -eq $path) { 'ExpandString' } else { $key.GetValueKind('Path') }
+    $value = if ($path) { $path.TrimEnd(';') + ';' + $env:TPUI_BIN } else { $env:TPUI_BIN }
+    $key.SetValue('Path', $value, $kind)
+} finally { $key.Dispose() }
+"#,
+                    &link,
+                )
+            },
+        )?;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SendMessageTimeoutW(
+                hwnd: usize,
+                msg: u32,
+                w: usize,
+                l: *const u16,
+                flags: u32,
+                timeout: u32,
+                result: *mut usize,
+            ) -> isize;
+        }
+        let environment: Vec<u16> = "Environment\0".encode_utf16().collect();
+        // SAFETY: WM_SETTINGCHANGE reads the terminated string during this bounded broadcast.
+        unsafe {
+            SendMessageTimeoutW(0xffff, 0x001a, 0, environment.as_ptr(), 2, 2000, std::ptr::null_mut());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Installer {
+    checked: bool,
+    pub plan: Option<Plan>,
+    pub progress: Option<&'static str>,
+    pub installed: bool,
+    pub cli_error: Option<String>,
+    pub error: Option<String>,
+    pub relaunch: bool,
+    worker: Option<crossbeam_channel::Receiver<Event>>,
+}
+
+enum Event {
+    Detected(Option<Plan>),
+    DesktopReady,
+    Cli(Result<(), String>),
+    Failed(String),
+    Launched,
+}
+
+impl Installer {
+    fn spawn(&mut self, ctx: &egui::Context, job: impl FnOnce(&dyn Fn(Event)) + Send + 'static) {
+        if cfg!(test) || self.worker.is_some() {
+            return;
+        }
+        self.error = None;
+        let ctx = ctx.clone();
+        let (send, receive) = crossbeam_channel::unbounded();
+        let result = std::thread::Builder::new().name("tpui-install".into()).spawn(move || {
+            job(&|event| {
+                let _ = send.send(event);
+                ctx.request_repaint();
+            });
+        });
+        match result {
+            Ok(_) => self.worker = Some(receive),
+            Err(e) => {
+                self.progress = None;
+                self.error = Some(e.to_string());
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_offer(&mut self) {
+        self.checked = true;
+        self.plan = Some(Plan {
+            source: "/tmp/Downloads/tpui".into(),
+            destination: "/home/amy/.local/bin/tpui".into(),
+            bin: "/home/amy/.local/bin".into(),
+            missing_path: true,
+            #[cfg(target_os = "linux")]
+            share: "/home/amy/.local/share".into(),
+        });
+    }
+
+    pub fn check(&mut self, ctx: &egui::Context) {
+        if !self.checked {
+            self.checked = true;
+            self.spawn(ctx, |send| send(Event::Detected(detect())));
+        }
+    }
+
+    pub fn install(&mut self, ctx: &egui::Context) {
+        let Some(plan) = self.plan.clone() else {
+            return;
+        };
+        let cli_only = self.installed;
+        self.progress = Some(if cli_only {
+            "Installing tp CLI…"
+        } else {
+            "Installing TurboPaseo…"
+        });
+        self.spawn(ctx, move |send| {
+            if !cli_only {
+                if let Err(e) = plan.install() {
+                    send(Event::Failed(e.to_string()));
+                    return;
+                }
+                send(Event::DesktopReady);
+            }
+            send(Event::Cli(install_cli(&plan.bin, "https://github.com")));
+        });
+    }
+
+    pub fn launch(&mut self, ctx: &egui::Context, url: String, password: Option<String>, theme: String) {
+        let Some(plan) = self.plan.clone() else {
+            return;
+        };
+        self.progress = Some("Opening the installed app…");
+        self.spawn(ctx, move |send| {
+            let target = plan.destination;
+            #[cfg(target_os = "macos")]
+            let target = target.join(releases::MAC_APP_EXE_REL);
+            let mut cmd = crate::update::restart_command(&target, &url, password.as_deref(), &theme, "restart");
+            #[cfg(windows)]
+            cmd.env(crate::update::PREVIOUS_ENV, std::process::id().to_string());
+            if let Some(home) = env::home_dir() {
+                cmd.current_dir(home);
+            }
+            match cmd.spawn() {
+                Ok(_) => send(Event::Launched),
+                Err(e) => send(Event::Failed(format!("Could not open the installed app. {e}"))),
+            }
+        });
+    }
+
+    /// Returns whether the visible card changed and whether tp needs a fresh status check.
+    pub fn poll(&mut self, ctx: &egui::Context) -> (bool, bool) {
+        let mut changed = false;
+        let mut refresh = false;
+        while let Some(rx) = &self.worker {
+            let event = match rx.try_recv() {
+                Ok(event) => event,
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(_) => Event::Failed("The installer stopped unexpectedly.".into()),
+            };
+            changed = true;
+            match event {
+                Event::Detected(plan) => self.plan = plan,
+                Event::DesktopReady => {
+                    self.installed = true;
+                    self.progress = Some("Installing tp CLI…");
+                    continue;
+                }
+                Event::Cli(result) => {
+                    refresh = result.is_ok();
+                    self.cli_error = result.err();
+                }
+                Event::Failed(error) => self.error = Some(error),
+                Event::Launched => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+            self.progress = None;
+            self.worker = None;
+        }
+        (changed, refresh)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_downloads_desktop_and_temp_only() {
+        let offer = |exe: &str| {
+            downloaded(
+                "windows",
+                Path::new(exe),
+                Path::new(r"C:\Users\Amy"),
+                Path::new(r"D:\Temp"),
+                false,
+            )
+        };
+        for exe in [
+            r"C:\Users\Amy\Downloads\TurboPaseo.exe",
+            r"\\?\C:\Users\Amy\Downloads\TurboPaseo.exe",
+            r"c:\users\amy\DESKTOP\tpui.exe",
+            r"C:\Users\Amy\AppData\Local\Temp\123\tpui.exe",
+            r"D:\Temp\TurboPaseo.exe",
+        ] {
+            assert!(offer(exe), "{exe}");
+        }
+        for exe in [
+            r"C:\Users\Amy\.local\bin\TurboPaseo.exe",
+            r"C:\Users\Amy\DownloadsBackup\tpui.exe",
+            r"C:\Program Files\TurboPaseo.exe",
+        ] {
+            assert!(!offer(exe), "{exe}");
+        }
+    }
+
+    #[test]
+    fn linux_skips_flatpak_system_and_managed_copies() {
+        let offer = |exe: &str, flatpak| {
+            downloaded(
+                "linux",
+                Path::new(exe),
+                Path::new("/home/amy"),
+                Path::new("/tmp"),
+                flatpak,
+            )
+        };
+        for exe in [
+            "/home/amy/Downloads/tpui-linux-x64",
+            "/tmp/tpui.AppImage",
+            "/home/amy/Desktop/tpui",
+        ] {
+            assert!(offer(exe, false));
+            assert!(!offer(exe, true));
+        }
+        for exe in [
+            "/usr/bin/tpui",
+            "/home/amy/.local/bin/tpui",
+            "/tmp/install/opt/turbopaseo/v1/tpui",
+            "/home/amy/src/tpui",
+        ] {
+            assert!(!offer(exe, false));
+        }
+    }
+
+    #[test]
+    fn macos_dmg_and_downloads_without_prompting_shell_or_drag_installs() {
+        let offer = |exe: &str| {
+            downloaded(
+                "macos",
+                Path::new(exe),
+                Path::new("/Users/amy"),
+                Path::new("/tmp"),
+                false,
+            )
+        };
+        for root in [
+            "/Volumes/TurboPaseo",
+            "/Users/amy/Downloads",
+            "/private/var/folders/x/AppTranslocation/a/d",
+        ] {
+            assert!(offer(&format!("{root}/TurboPaseo.app/Contents/MacOS/TPUI")));
+        }
+        assert!(!offer("/Users/amy/.local/bin/tpui"));
+        for root in [
+            "/Applications",
+            "/Users/amy/Applications",
+            "/Users/amy/.local/opt/turbopaseo/current",
+        ] {
+            assert!(!offer(&format!("{root}/TurboPaseo.app/Contents/MacOS/TPUI")));
+        }
+    }
+
+    #[test]
+    fn onboarding_cli_failure_is_retryable_without_reinstalling_the_app() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut installer = Installer {
+            worker: Some(rx),
+            ..Default::default()
+        };
+        tx.send(Event::DesktopReady).unwrap();
+        assert_eq!(installer.poll(&ctx), (true, false));
+        assert_eq!(installer.progress, Some("Installing tp CLI…"));
+        tx.send(Event::Cli(Err("offline".into()))).unwrap();
+        assert_eq!(installer.poll(&ctx), (true, false));
+        assert!(installer.installed);
+        assert_eq!(installer.cli_error.as_deref(), Some("offline"));
+        assert!(installer.progress.is_none());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        installer.worker = Some(rx);
+        tx.send(Event::Cli(Ok(()))).unwrap();
+        assert_eq!(installer.poll(&ctx), (true, true));
+        assert!(installer.cli_error.is_none());
+        assert_eq!(installer.poll(&ctx), (false, false));
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::*;
+        use crate::releases::tests::{serve, serve_custom};
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+
+        fn fixture() -> (Stage, Plan) {
+            let tmp = Stage::new(&env::temp_dir()).unwrap();
+            let home = tmp.0.join("Amy 50%");
+            let bin = home.join(".local/bin");
+            let source = home.join("Downloads/tpui-linux-x64.AppImage");
+            fs::create_dir_all(source.parent().unwrap()).unwrap();
+            fs::write(&source, b"desktop").unwrap();
+            (
+                tmp,
+                Plan {
+                    source,
+                    destination: bin.join("tpui"),
+                    bin,
+                    missing_path: true,
+                    share: home.join(".local/share"),
+                },
+            )
+        }
+
+        #[test]
+        fn atomic_install_keeps_open_handles_and_is_repeatable() {
+            use std::io::Read;
+            let (_tmp, plan) = fixture();
+            plan.install().unwrap();
+            let mut original = fs::File::open(&plan.destination).unwrap();
+            fs::write(&plan.source, b"replacement").unwrap();
+            plan.install().unwrap();
+            plan.install().unwrap();
+            let mut contents = String::new();
+            original.read_to_string(&mut contents).unwrap();
+            assert_eq!(contents, "desktop");
+            assert_eq!(fs::read(&plan.destination).unwrap(), b"replacement");
+            assert_eq!(plan.destination.metadata().unwrap().permissions().mode() & 0o777, 0o755);
+            let entry = fs::read_to_string(plan.share.join("applications/turbopaseo.desktop")).unwrap();
+            let path = plan.destination.display().to_string().replace('%', "%%");
+            assert!(entry.contains(&format!("Exec=\"{path}\" %u\n")));
+            assert!(entry.contains("Icon=tpui\n"));
+            assert!(entry.contains("MimeType=x-scheme-handler/paseo;"));
+            assert!(plan.share.join("icons/hicolor/512x512/apps/tpui.png").is_file());
+            assert_eq!(plan.bin.read_dir().unwrap().count(), 1);
+        }
+
+        #[test]
+        fn failed_menu_registration_rolls_back_files_and_preserves_links() {
+            let (_tmp, plan) = fixture();
+            fs::create_dir_all(&plan.share).unwrap();
+            fs::write(plan.share.join("applications"), b"blocked").unwrap();
+            assert!(plan.install().is_err());
+            assert!(!plan.destination.exists());
+            let icon = plan.share.join("icons/hicolor/512x512/apps/tpui.png");
+            assert!(!icon.exists());
+            fs::write(&plan.destination, b"old").unwrap();
+            fs::write(&icon, b"old icon").unwrap();
+            assert!(plan.install().is_err());
+            assert_eq!(fs::read(&plan.destination).unwrap(), b"old");
+            assert_eq!(fs::read(&icon).unwrap(), b"old icon");
+            fs::remove_file(&plan.destination).unwrap();
+            std::os::unix::fs::symlink(&plan.source, &plan.destination).unwrap();
+            assert!(plan.install().is_err());
+            assert!(plan.destination.is_symlink());
+            assert_eq!(fs::read(&plan.source).unwrap(), b"desktop");
+        }
+
+        const CLI: &[u8] = b"verified launcher";
+        const ASSET: &str = "tp-linux-x64";
+
+        fn checksum(bytes: &[u8]) -> Vec<u8> {
+            let hex: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+            format!("{hex}  {ASSET}\n").into_bytes()
+        }
+
+        #[test]
+        fn verified_cli_uses_latest_stable_tp_asset_and_preserves_existing_binary() {
+            let (_tmp, plan) = fixture();
+            let releases = serde_json::json!([
+                {"tag_name":"tpui-v9.0.0","assets":[{"name":ASSET}]},
+                {"tag_name":"tp-v3.0.0","prerelease":true,"assets":[{"name":ASSET}]},
+                {"tag_name":"tp-v2.0.0","draft":true,"assets":[{"name":ASSET}]},
+                {"tag_name":"tp-v1.0.2","assets":[{"name":ASSET}]},
+                {"tag_name":"tp-v1.0.10","assets":[{"name":ASSET}]}
+            ]);
+            let tag = "tp-v1.0.10";
+            let (base, seen) = serve_custom(
+                tag,
+                Some(releases.to_string().into_bytes()),
+                vec![
+                    (tag.into(), ASSET.into(), CLI.into()),
+                    (tag.into(), format!("{ASSET}.sha256"), checksum(CLI)),
+                ],
+            );
+            install_cli(&plan.bin, &base).unwrap();
+            let target = plan.bin.join("tp");
+            assert_eq!(fs::read(&target).unwrap(), CLI);
+            assert_eq!(target.metadata().unwrap().permissions().mode() & 0o777, 0o755);
+            fs::write(&target, b"mine").unwrap();
+            install_cli(&plan.bin, &base).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"mine");
+            assert_eq!(seen.lock().unwrap().len(), 3);
+            assert_eq!(plan.bin.read_dir().unwrap().count(), 1);
+        }
+
+        #[test]
+        fn mac_cli_prefers_dedicated_releases_and_can_use_a_combined_darwin_build() {
+            let names = ["tp-macos-arm64", "tp-darwin-arm64"];
+            let old = serde_json::json!({"tag_name":"v0.23.0-tp-12","assets":[{"name":names[1]}]});
+            let new = serde_json::json!({"tag_name":"tp-v1.0.0","assets":[{"name":names[0]}]});
+            let latest = |rows: Vec<serde_json::Value>| {
+                let (base, _) = serve_custom("tpui-v9.0.0", Some(serde_json::to_vec(&rows).unwrap()), vec![]);
+                releases::latest_cli(&base, &names).unwrap()
+            };
+            assert_eq!(latest(vec![old.clone()]), ("v0.23.0-tp-12".to_owned(), names[1]));
+            assert_eq!(latest(vec![new, old]), ("tp-v1.0.0".to_owned(), names[0]));
+        }
+
+        #[test]
+        fn checksum_mismatch_never_publishes_a_cli() {
+            let (_tmp, plan) = fixture();
+            let (base, _) = serve(
+                "tp-v1.2.3",
+                vec![
+                    (ASSET.into(), CLI.into()),
+                    (format!("{ASSET}.sha256"), checksum(b"other")),
+                ],
+            );
+            assert!(install_cli(&plan.bin, &base).unwrap_err().contains("SHA-256"));
+            assert_eq!(plan.bin.read_dir().unwrap().count(), 0);
+        }
+
+        #[test]
+        fn offline_keeps_desktop_and_retry_accepts_named_manifest_entry() {
+            let (_tmp, plan) = fixture();
+            plan.install().unwrap();
+            let (offline, _) = serve_custom("tp-v1.0.0", None, vec![]);
+            assert!(install_cli(&plan.bin, &offline).is_err());
+            assert_eq!(fs::read(&plan.destination).unwrap(), b"desktop");
+            assert!(!plan.bin.join("tp").exists());
+            let sums = [b"wrong  other\n".to_vec(), checksum(CLI)].concat();
+            let (base, _) = serve(
+                "tp-v1.0.0",
+                vec![(ASSET.into(), CLI.into()), ("SHA256SUMS".into(), sums)],
+            );
+            install_cli(&plan.bin, &base).unwrap();
+            assert_eq!(fs::read(plan.bin.join("tp")).unwrap(), CLI);
+        }
+    }
+}

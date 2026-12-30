@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 const TAKEOVER_ENV: &str = "TPUI_TAKEOVER";
 /// The process that this one takes over from. Windows cannot replace a process by another one.
 #[cfg(windows)]
-const PREVIOUS_ENV: &str = "TPUI_PREVIOUS";
+pub(crate) const PREVIOUS_ENV: &str = "TPUI_PREVIOUS";
 /// How long the previous process may take to end.
 #[cfg(windows)]
 const PREVIOUS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -318,7 +318,7 @@ impl Updater {
     }
 }
 
-fn restart_command(
+pub(crate) fn restart_command(
     exe: &Path,
     url: &str,
     password: Option<&str>,
