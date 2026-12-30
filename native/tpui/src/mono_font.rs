@@ -15,6 +15,7 @@ pub const INCLUDED: &str = "JetBrains Mono";
 
 /// The faces of the font: regular, bold, italic and both.
 const FACES: [&str; 4] = ["Mono", "Mono Bold", "Mono Italic", "Mono Bold Italic"];
+const CHECK_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 const BOLD: f32 = 700.0;
 const REGULAR: f32 = 400.0;
 
@@ -193,6 +194,29 @@ impl Switch {
             self.read(ctx, name);
         }
         self.loading.is_some() && self.poll(ctx, rendering)
+    }
+
+    /// Looks, after the start, whether other fonts are installed or chosen than the `kept` ones that
+    /// the window started with. The next [`Self::follow`] uses them then.
+    pub fn check(&mut self, ctx: &Context, kept: crate::font_cache::Kept) {
+        if self.is_classic || self.loading.is_some() {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (name, ctx) = (self.name.clone(), ctx.clone());
+        let check = move || {
+            // It reads many files, which the rest of the start also does.
+            std::thread::sleep(CHECK_AFTER);
+            crate::perf::lower_worker_thread_priority();
+            if let Some(fonts) = kept.check() {
+                let _ = tx.send((faces(&name), Some(fonts)));
+                ctx.request_repaint();
+            }
+        };
+        match std::thread::Builder::new().name("tpui-check-fonts".into()).spawn(check) {
+            Ok(_) => self.loading = Some(rx),
+            Err(err) => log::warn!("could not check the fonts: {err}"),
+        }
     }
 
     fn read(&mut self, ctx: &Context, name: &str) {

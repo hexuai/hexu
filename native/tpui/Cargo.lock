@@ -5317,6 +5317,7 @@ dependencies = [
  "libc",
  "log",
  "memchr",
+ "memmap2",
  "merman",
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",

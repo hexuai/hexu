@@ -39,6 +39,7 @@ mod file_dialog;
 mod flatpak_portal;
 mod flow;
 mod folder_sizes;
+mod font_cache;
 mod frame_pacer;
 mod frame_stats;
 mod fs_stats;
@@ -157,6 +158,8 @@ struct StartupFonts {
     definitions: egui::FontDefinitions,
     /// Loaded, with the letters that the first frame draws most.
     loaded: Option<egui::epaint::text::Fonts>,
+    /// Where `definitions` come from, if they are the ones of an earlier start.
+    kept: Option<font_cache::Kept>,
 }
 
 struct StartupPreload {
@@ -203,7 +206,7 @@ fn load_fonts(
         }
     });
     startup_perf::mark("fonts_loaded");
-    StartupFonts { definitions, loaded: ctx.take_fonts() }
+    StartupFonts { definitions, loaded: ctx.take_fonts(), kept: None }
 }
 
 impl StartupPreload {
@@ -213,13 +216,6 @@ impl StartupPreload {
     fn spawn(daemon_url: String, config: &AppConfig, theme: ThemeKind, pixels_per_point: f32) -> Self {
         let ui_font_size = config.ui_font_size;
         let is_classic = theme.has_classic_font();
-        if !is_classic {
-            // Finds the interface font, which `fonts_of` below then has, while that looks through
-            // the installed ones.
-            let _ = std::thread::Builder::new().name("tpui-init-face".into()).spawn(|| {
-                fastframe_fonts::FontSetup::default().system_fallbacks(false).definitions()
-            });
-        }
         let font_config = config.clone();
         let (text_tx, text_rx) = crossbeam_channel::bounded(1);
         let (fonts_tx, fonts_rx) = crossbeam_channel::bounded(1);
@@ -227,10 +223,27 @@ impl StartupPreload {
             .name("tpui-init-fonts".into())
             .spawn(move || {
                 // The first frame waits for these, so not at a lower priority.
-                let mut fonts = theme::fonts_of(is_classic);
+                let kept = if is_classic { None } else { font_cache::load() };
+                let (kept, found) = match kept {
+                    Some((kept, fonts)) => (Some(kept), fonts),
+                    None => {
+                        // Finds the interface font, which `fonts_of` then has, while that looks
+                        // through the installed ones.
+                        let _ = std::thread::Builder::new().name("tpui-init-face".into()).spawn(|| {
+                            fastframe_fonts::FontSetup::default().system_fallbacks(false).definitions()
+                        });
+                        (None, theme::fonts_of(is_classic))
+                    }
+                };
+                let mut fonts = found.clone();
                 mono_font::add_to(&mut fonts, &font_config.mono_font);
                 let text_rendering = text_rx.recv().unwrap_or_else(|_| fastframe_text::detect());
-                let _ = fonts_tx.send(load_fonts(fonts, theme, &text_rendering, &font_config, pixels_per_point));
+                let is_new = kept.is_none() && !is_classic;
+                let loaded = load_fonts(fonts, theme, &text_rendering, &font_config, pixels_per_point);
+                let _ = fonts_tx.send(StartupFonts { kept, ..loaded });
+                if is_new {
+                    font_cache::save(&found);
+                }
             });
 
         let (meta_tx, meta_rx) = crossbeam_channel::bounded(1);
@@ -283,6 +296,8 @@ struct PaseoApp {
     session: Option<SessionKeeper>,
     updater: Option<Updater>,
     updater_started: bool,
+    /// To be checked once the window is shown.
+    kept_fonts: Option<font_cache::Kept>,
     pending_wayland_ptrs: Option<wayland_dnd::WaylandPtrs>,
     wayland_dnd_guard: Option<wayland_dnd::WaylandDndGuard>,
     bench_startup: bool,
@@ -341,6 +356,7 @@ impl PaseoApp {
             cc.egui_ctx.give_fonts(loaded);
         }
         startup_perf::mark("after_set_fonts");
+        let kept_fonts = fonts.kept;
 
         ui::accept_slow_clicks(&cc.egui_ctx);
 
@@ -458,6 +474,7 @@ impl PaseoApp {
             session,
             updater: None,
             updater_started: false,
+            kept_fonts,
             pending_wayland_ptrs,
             wayland_dnd_guard: None,
             bench_startup,
@@ -489,6 +506,9 @@ impl PaseoApp {
                 self.updater = Updater::spawn(self.state.config.updates_automatically(), &self.ctx);
                 self.state.managed_by_tp = releases::is_managed_by_tp();
                 perf::keep_in_memory();
+                if let Some(kept) = self.kept_fonts.take() {
+                    self.state.mono_font.check(&self.ctx, kept);
+                }
             }
         }
     }
