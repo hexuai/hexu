@@ -23,7 +23,7 @@ use crate::ui::question::{asked, short_title, subject};
 use crate::ui::timeline::{
     DetailStyle, has_known_detail, linked_subagent_description, linked_subagents, paint_call_icon,
     paint_diff_stats, relative_path, shorten_path, show_diff, show_known_detail, show_linked_subagents,
-    show_rule, show_todo_items, show_tool_detail, tool_row_icon, tool_target,
+    show_rule, show_todo_items, show_tool_detail, show_unconnected, tool_row_icon, tool_target,
 };
 use crate::ui::frame_stats;
 use crate::ui::widgets::{
@@ -1603,7 +1603,11 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         });
 
         if empty {
-            let (title, detail) = if query.is_empty() && provider_filter.is_empty() {
+            let unfiltered = query.is_empty() && provider_filter.is_empty();
+            if unfiltered && show_unconnected(ui, state, &p) {
+                return;
+            }
+            let (title, detail) = if unfiltered {
                 ("No tasks yet", "Agents you start show up here.")
             } else {
                 ("No matching tasks", "Try a title, a project or a provider.")

@@ -4855,8 +4855,38 @@ mod tests {
     }
 
     #[test]
+    fn a_page_without_a_connection_does_not_claim_to_be_empty() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.agents.clear();
+        state.rebuild_sorted_agents();
+        let pages = [
+            (ActiveView::BetterPaseoTasks, "No tasks yet"),
+            (ActiveView::Map, "No workspaces yet"),
+            (ActiveView::Sweep, "Nothing to sweep"),
+            (ActiveView::Subscriptions, "No accounts"),
+        ];
+        for (view, empty) in pages {
+            for connected in [false, true] {
+                state.connection = match connected {
+                    true => ConnectionState::Connected(Default::default()),
+                    false => ConnectionState::Disconnected("Connection refused".into()),
+                };
+                state.active_view = view;
+                run_pass(&ctx, &mut state, Vec::new());
+                let (shapes, _) = shapes_and_page(&mut state, &ctx);
+                let shows = |wanted: &str| {
+                    shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == wanted))
+                };
+                assert_eq!(shows(empty), connected, "{empty}");
+                assert_eq!(shows("Connection settings"), !connected, "{empty}");
+            }
+        }
+    }
+
+    #[test]
     fn the_empty_states_of_pages_are_at_the_same_height() {
         let (ctx, mut state) = test_ctx_and_state();
+        state.connection = ConnectionState::Connected(Default::default());
         state.agents.clear();
         state.rebuild_sorted_agents();
         let pages = [

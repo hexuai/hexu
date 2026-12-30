@@ -63,7 +63,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             });
         });
         if !is_connected && import.rows().is_empty() {
-            return show_unconnected(ui, state, &p);
+            show_unconnected(ui, state, &p);
+            return;
         }
         show_filters(ui, state, &p, &mut import);
         show_failures(ui, state, &p, &import);

@@ -20,6 +20,7 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::accounts::{account_menu, add_button, resets_line, usage_note};
 use crate::ui::composer::{take_enter, usage_tone};
 use crate::ui::processes::{end_button, paint_cpu_use, paint_name};
+use crate::ui::timeline::{open_connection_settings, show_unconnected, unconnected_note};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, TextButton, Tone, badge, confirm_removal, copy_button_at, elided_galley,
     empty_state, growing_field, hairline, hover_fill, muted, notice, page, page_column, page_header,
@@ -212,6 +213,9 @@ pub fn show_better_paseo_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 groups[group].push(ws_id);
             }
             if groups.iter().all(Vec::is_empty) {
+                if query.is_empty() && show_unconnected(ui, state, &p) {
+                    return;
+                }
                 let (title, detail) = if query.is_empty() {
                     ("No tasks yet", "Workspaces you start show up here.")
                 } else {
@@ -260,6 +264,9 @@ pub fn show_better_paseo_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 groups[group].push(id);
             }
             if groups.iter().all(Vec::is_empty) {
+                if query.is_empty() && show_unconnected(ui, state, &p) {
+                    return;
+                }
                 let (title, detail) = if query.is_empty() {
                     ("No tasks yet", "Workspaces you start show up here.")
                 } else {
@@ -613,6 +620,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
     let mut refresh = false;
     let mut added = None;
     let mut action: Option<(String, AccountAction)> = None;
+    let mut to_connection = false;
     let subs = &state.subscriptions;
 
     page(ui, "paseo_subscriptions_screen", PAGE_WIDTH, |ui| {
@@ -663,6 +671,10 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(8.0);
         }
         if subs.accounts.is_empty() {
+            if let Some(clicked) = unconnected_note(ui, &p, &state.connection) {
+                to_connection = clicked;
+                return;
+            }
             let detail = "Choose Add account to sign in to a provider.";
             empty_state(ui, &p, Icon::Gauge, "No accounts", detail, None);
             return;
@@ -702,6 +714,9 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
         }
     });
 
+    if to_connection {
+        open_connection_settings(state);
+    }
     if refresh {
         state.refresh_subscriptions_usage();
         ui.ctx().request_repaint();
@@ -1181,7 +1196,7 @@ pub fn show_aliases_screen(ui: &mut Ui, state: &mut AppState) {
         }
 
         if state.aliases.aliases.is_empty() && state.aliases.revision.is_empty() {
-            if state.aliases.load_error.is_none() {
+            if state.aliases.load_error.is_none() && !show_unconnected(ui, state, &p) {
                 empty_state(ui, &p, Icon::SquareSlash, "Loading aliases", "Reading them from the daemon.", None);
             }
             return;
@@ -1565,6 +1580,7 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
         (format!("{} checked", plural(checked, "agent")), Tone::Neutral)
     };
 
+    let mut to_connection = false;
     page(ui, "paseo_cleanup_screen", PAGE_WIDTH, |ui| {
         let subtitle = "End stuck subagents, and archive what was quiet for a week.";
         page_header(ui, &p, "Cleanup", subtitle, |ui| {
@@ -1628,6 +1644,10 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
         let stale = &cleanup.stale.1;
         let is_stuck = !cleanup.stuck_agents.is_empty() || !provider_candidates.is_empty() || !long_running.is_empty();
         if !is_stuck && stale.is_empty() {
+            if let Some(clicked) = unconnected_note(ui, &p, &state.connection) {
+                to_connection = clicked;
+                return;
+            }
             let sampling = state.sees_processes() && state.processes.snapshot.cores == 0;
             let (title, detail) = if scanning || sampling {
                 ("Scanning", "Checking transcripts, provider subagent status and subprocesses.")
@@ -1675,6 +1695,9 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
         clean = super::stale::show(ui, &p, stale);
     });
 
+    if to_connection {
+        open_connection_settings(state);
+    }
     if let Some(clean) = clean {
         super::stale::apply(state, clean);
     }

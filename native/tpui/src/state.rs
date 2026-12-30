@@ -2058,13 +2058,16 @@ pub fn plural(count: usize, noun: &str) -> String {
     }
 }
 
-/// Strips trailing OS error code from error message.
+/// The message of `error` without the kind before it and the system code behind it.
 pub fn error_text(error: &impl std::fmt::Display) -> String {
     let mut text = error.to_string();
     if let Some(at) = text.rfind(" (os error ") {
         text.truncate(at);
     }
-    text
+    match text.strip_prefix("IO error: ") {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    }
 }
 
 /// Shortens a path under `$HOME` to `~/…`.
@@ -14819,6 +14822,7 @@ mod tests {
         assert!(refused.to_string().contains("os error"));
         assert_eq!(error_text(&refused), "Operation not permitted");
         assert_eq!(error_text(&"it already ended"), "it already ended");
+        assert_eq!(error_text(&"IO error: Connection refused (os error 111)"), "Connection refused");
     }
 
     fn timeline(items: &[serde_json::Value]) -> AgentTimeline {

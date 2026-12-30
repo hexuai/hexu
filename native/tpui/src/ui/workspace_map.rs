@@ -7,6 +7,7 @@ use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, plural, relative_time};
 use crate::sidebar_tree::identity_initial;
 use crate::theme::{Palette, contrast, identity_color, ui_font, ui_row};
+use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
     empty_state, lines_tooltip, page, page_header, paint_cached_text, paint_project_icon, paint_status_indicator, paint_truncated_text, pulse_phase,
     search_field,
@@ -96,11 +97,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let opened = !std::mem::replace(&mut map.was_shown, true);
     let mut open = None;
     page(ui, "workspace_map", 1400.0, |ui| {
-        let subtitle = format!(
-            "{} in {}. The larger the tile, the more recently you were there.",
-            plural(state.workspaces.len(), "workspace"),
-            plural(map.blocks.len(), "project"),
-        );
+        let mut subtitle = "The larger the tile, the more recently you were there.".to_owned();
+        if !map.blocks.is_empty() {
+            let workspaces = plural(state.workspaces.len(), "workspace");
+            subtitle = format!("{workspaces} in {}. {subtitle}", plural(map.blocks.len(), "project"));
+        }
         let mut entered = false;
         page_header(ui, &p, "Map", &subtitle, |ui| {
             let width = ui.available_width().min(280.0);
@@ -111,7 +112,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         });
         if map.blocks.is_empty() {
-            empty_state(ui, &p, Icon::LayoutGrid, "No workspaces yet", "", None);
+            if !show_unconnected(ui, state, &p) {
+                empty_state(ui, &p, Icon::LayoutGrid, "No workspaces yet", "", None);
+            }
             return;
         }
         ui.scope(|ui| show_legend(ui, &p, !map.query.trim().is_empty()));

@@ -567,23 +567,35 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 }
             }
         }
-        _ => show_unconnected(ui, state, p),
+        _ => {
+            show_unconnected(ui, state, p);
+        }
     }
 }
 
-/// Placeholder before daemon data arrives.
-pub fn show_unconnected(ui: &mut Ui, state: &mut AppState, p: &Palette) {
-    match &state.connection {
-        ConnectionState::Connected(_) => {}
-        ConnectionState::Connecting(url) => {
-            empty_state(ui, p, Icon::Plug, "Connecting", url, None);
-        }
+/// Placeholder before daemon data arrives. Returns false, and shows nothing, while connected.
+pub fn show_unconnected(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
+    let clicked = unconnected_note(ui, p, &state.connection);
+    if clicked == Some(true) {
+        open_connection_settings(state);
+    }
+    clicked.is_some()
+}
+
+pub fn open_connection_settings(state: &mut AppState) {
+    settings::open_connection_section();
+    state.active_view = ActiveView::Settings;
+}
+
+/// Says that there is no connection, and why. Returns whether its button was clicked, or `None`
+/// while connected.
+pub fn unconnected_note(ui: &mut Ui, p: &Palette, connection: &ConnectionState) -> Option<bool> {
+    match connection {
+        ConnectionState::Connected(_) => None,
+        ConnectionState::Connecting(url) => Some(empty_state(ui, p, Icon::Plug, "Connecting", url, None)),
         ConnectionState::Disconnected(reason) => {
             let settings = TextButton::new(ButtonKind::Secondary, "Connection settings");
-            if empty_state(ui, p, Icon::Plug, "Not connected", reason, Some(settings)) {
-                settings::open_connection_section();
-                state.active_view = ActiveView::Settings;
-            }
+            Some(empty_state(ui, p, Icon::Plug, "Not connected", reason, Some(settings)))
         }
     }
 }
