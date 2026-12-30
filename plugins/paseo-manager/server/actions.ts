@@ -286,8 +286,29 @@ export async function ensureManagerAgent(
     }
   }
 
-  const provider = await pickProvider(paseo, input.provider, state.provider);
-  const model = input.model?.trim() || state.model || null;
+  const rawProvider = await pickProvider(paseo, input.provider, state.provider);
+  const slashIdx = rawProvider.indexOf("/");
+  const provider = slashIdx > 0 ? rawProvider.slice(0, slashIdx) : rawProvider;
+  let model =
+    input.model?.trim() ||
+    (slashIdx > 0 ? rawProvider.slice(slashIdx + 1).trim() : "") ||
+    state.model ||
+    null;
+  if (!model && typeof paseo.providers?.listModels === "function") {
+    try {
+      const listed = await paseo.providers.listModels(provider as never);
+      const models = Array.isArray(listed?.models) ? listed.models : [];
+      const chosen =
+        models.find((m) => m && typeof m === "object" && (m as { isDefault?: boolean }).isDefault) ??
+        models[0];
+      const id = chosen && typeof chosen === "object" ? (chosen as { id?: string }).id : null;
+      if (typeof id === "string" && id.trim()) {
+        model = id.trim();
+      }
+    } catch {
+      // Fall back below if the provider cannot enumerate models.
+    }
+  }
   const providerSpec = model ? `${provider}/${model}` : provider;
 
   let workspaceId: string | null = input.workspaceId?.trim() || state.workspaceId || null;
