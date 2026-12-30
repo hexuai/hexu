@@ -32,8 +32,8 @@ use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, hairline, menu_note, menu_row,
     badge, muted, notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_truncated_text,
-    row_text_top, segmented_control, segmented_control_focus, select, selected_fill, text_field, toggle_switch, tooltip,
-    wrapped_galley,
+    row_text_top, search_field, segmented_control, segmented_control_focus, select, selected_fill, text_field,
+    toggle_switch, tooltip, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -77,11 +77,12 @@ enum SettingsSection {
     Connection,
     LocalDaemon,
     Doctor,
+    Experimental,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Appearance,
         Self::Typography,
         Self::Sidebar,
@@ -98,6 +99,7 @@ impl SettingsSection {
         Self::Connection,
         Self::LocalDaemon,
         Self::Doctor,
+        Self::Experimental,
         Self::Updates,
     ];
 
@@ -105,7 +107,8 @@ impl SettingsSection {
     const fn minimum(self) -> SettingsLevel {
         match self {
             Self::Appearance | Self::Typography | Self::Chat | Self::Notifications
-            | Self::Connection | Self::LocalDaemon | Self::Budgets | Self::Updates => SettingsLevel::Simple,
+            | Self::Connection | Self::LocalDaemon | Self::Budgets | Self::Experimental
+            | Self::Updates => SettingsLevel::Simple,
             Self::Sidebar | Self::BetterPaseo | Self::Voice | Self::Agents
             | Self::Skills | Self::Plugins | Self::BugReports => SettingsLevel::Standard,
             Self::Git | Self::Doctor => SettingsLevel::Expert,
@@ -121,7 +124,8 @@ impl SettingsSection {
             Self::Appearance | Self::Typography | Self::Sidebar => ("settings/layout/closed", "Display"),
             Self::Chat | Self::BetterPaseo | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
             Self::Agents | Self::Budgets | Self::Skills | Self::Git => ("settings/work/closed", "Agent workflow"),
-            Self::BugReports | Self::Plugins | Self::Connection | Self::LocalDaemon | Self::Doctor | Self::Updates => ("settings/system/closed", "System"),
+            Self::BugReports | Self::Plugins | Self::Connection | Self::LocalDaemon
+            | Self::Doctor | Self::Experimental | Self::Updates => ("settings/system/closed", "System"),
         }
     }
 
@@ -143,6 +147,7 @@ impl SettingsSection {
             Self::Connection => "Connection",
             Self::LocalDaemon => "Local daemon",
             Self::Doctor => "Doctor",
+            Self::Experimental => "Experimental",
             Self::Updates => "Updates",
         }
     }
@@ -165,9 +170,266 @@ impl SettingsSection {
             Self::Connection => Icon::Plug,
             Self::LocalDaemon => Icon::SquareTerminal,
             Self::Doctor => Icon::Activity,
+            Self::Experimental => Icon::Sparkles,
             Self::Updates => Icon::CircleArrowUp,
         }
     }
+}
+
+/// Declarative descriptor for an experimental feature toggle.
+/// Add future experimental flags here to expose them in Settings -> Experimental,
+/// Settings search, reset-all handling, and live pane invalidation.
+struct ExperimentalFeature {
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    keywords: &'static str,
+    get: fn(&AppConfig) -> bool,
+    set: fn(&mut AppConfig, bool),
+    on_toggle: fn(bool, &mut SettingsAction),
+}
+
+const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
+    ExperimentalFeature {
+        id: "experimental_aot_plugins",
+        title: "Porffor AOT compiled plugins",
+        description: "Compiles plugin client code to native shared libraries with Porffor and loads them at runtime.",
+        keywords: "aot porffor compiled plugins tsx ts native shared library so",
+        get: |config| config.experimental_aot_plugins,
+        set: |config, enabled| config.experimental_aot_plugins = enabled,
+        on_toggle: |_, _| {},
+    },
+    ExperimentalFeature {
+        id: "experimental_plugin_catalog",
+        title: "Official daemon plugin catalog",
+        description: "Fetches and lists client plugin bundles reported by the connected daemon.",
+        keywords: "plugin catalog official daemon bundles registry",
+        get: |config| config.experimental_plugin_catalog,
+        set: |config, enabled| config.experimental_plugin_catalog = enabled,
+        on_toggle: |enabled, action| {
+            if enabled {
+                action.plugin_action = Some(PluginAction::FetchCatalog);
+            }
+        },
+    },
+];
+
+/// Number of experimental feature flags currently enabled.
+pub fn enabled_experimental_count(config: &AppConfig) -> usize {
+    EXPERIMENTAL_FEATURES
+        .iter()
+        .filter(|feature| (feature.get)(config))
+        .count()
+}
+
+/// Compact bitmask of all experimental flags so the shell can detect changes for pane invalidation.
+pub fn experimental_state_fingerprint(config: &AppConfig) -> u64 {
+    EXPERIMENTAL_FEATURES
+        .iter()
+        .enumerate()
+        .fold(0_u64, |mask, (idx, feature)| {
+            let bit = u64::from((feature.get)(config));
+            mask | (bit << (idx.min(63)))
+        })
+}
+
+fn reset_experimental_features(config: &mut AppConfig, action: &mut SettingsAction) {
+    let mut changed = false;
+    for feature in EXPERIMENTAL_FEATURES {
+        if (feature.get)(config) {
+            (feature.set)(config, false);
+            (feature.on_toggle)(false, action);
+            changed = true;
+        }
+    }
+    action.config_changed |= changed;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SettingsSearchHit {
+    section: SettingsSection,
+    title: &'static str,
+    subtitle: &'static str,
+    keywords: &'static str,
+    minimum_level: SettingsLevel,
+}
+
+const SETTINGS_SEARCH_INDEX: &[SettingsSearchHit] = &[
+    SettingsSearchHit {
+        section: SettingsSection::Appearance,
+        title: "Appearance",
+        subtitle: "Theme, window titlebar, terminal style, Zen mode, motion, and frame rate.",
+        keywords: "theme dark light win2k winxp vista aero liquid glass titlebar terminal colors zen motion vsync fps",
+        minimum_level: SettingsLevel::Simple,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Typography,
+        title: "Text and layout",
+        subtitle: "Interface, conversation, code, and terminal font sizes, code font, and reading width.",
+        keywords: "typography font size monospace jetbrains reading width bubble layout",
+        minimum_level: SettingsLevel::Simple,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Sidebar,
+        title: "Sidebar",
+        subtitle: "Workspace density, sorting, branch names, agents, subagents, CPU use, and nested projects.",
+        keywords: "sidebar density compact comfortable sort workspaces subagents cpu nested projects",
+        minimum_level: SettingsLevel::Standard,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Chat,
+        title: "Chat",
+        subtitle: "Send shortcut, running agent behavior, link opening target, tool calls, reasoning, and overview card.",
+        keywords: "composer enter ctrl steer queue interrupt links browser external tool calls reasoning overview",
+        minimum_level: SettingsLevel::Simple,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::BetterPaseo,
+        title: "Better Paseo",
+        subtitle: "Agent steps, program icons, details panel, reply details, quote buttons, and Kanban tasks board.",
+        keywords: "better paseo timeline steps icons details panel footer quote kanban tasks board",
+        minimum_level: SettingsLevel::Standard,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Voice,
+        title: "Voice",
+        subtitle: "Hold-Space dictation shortcut, local or API speech models, and audio device settings.",
+        keywords: "voice dictation speech microphone whisper sherpa transcribe space hold",
+        minimum_level: SettingsLevel::Standard,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Notifications,
+        title: "Notifications",
+        subtitle: "Desktop alerts, sound, and per-event notification filters.",
+        keywords: "notifications alerts desktop sound permission error finished quiet",
+        minimum_level: SettingsLevel::Simple,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Agents,
+        title: "Agents",
+        subtitle: "Daemon-wide agent providers, tools, idle behavior, and global system prompt.",
+        keywords: "agents providers models daemon tools system prompt claude codex gemini",
+        minimum_level: SettingsLevel::Standard,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Budgets,
+        title: "Budgets",
+        subtitle: "Per-session token and US dollar limits and stop-on-limit behavior.",
+        keywords: "budgets tokens cost usd spend limit cap stop",
+        minimum_level: SettingsLevel::Simple,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Skills,
+        title: "Skills",
+        subtitle: "Install local TPUI skills and daemon Paseo skills.",
+        keywords: "skills install tabbar tidy board bug triage",
+        minimum_level: SettingsLevel::Standard,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Git,
+        title: "Git",
+        subtitle: "Configure ugit support and managed worktree directory.",
+        keywords: "git ugit worktrees directory branch",
+        minimum_level: SettingsLevel::Expert,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::BugReports,
+        title: "Bug reports",
+        subtitle: "Crash capture, triage automation levels, and sandbox controls.",
+        keywords: "bug reports crash triage issue pull request sandbox",
+        minimum_level: SettingsLevel::Standard,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Plugins,
+        title: "Plugins",
+        subtitle: "Manage installed daemon plugins, browse the directory, and configure built-in or compiled plugin UIs.",
+        keywords: "plugins extensions directory browse install built-in ui compiled aot catalog",
+        minimum_level: SettingsLevel::Standard,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Connection,
+        title: "Connection",
+        subtitle: "Daemon WebSocket URL, local network pairing, encrypted relay, and saved remotes.",
+        keywords: "connection daemon websocket url pairing pin relay remote host",
+        minimum_level: SettingsLevel::Simple,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::LocalDaemon,
+        title: "Local daemon",
+        subtitle: "Start, stop, restart, inspect limits, and view logs for the local tp daemon.",
+        keywords: "local daemon tp start stop restart cgroup memory cpu sandbox logs",
+        minimum_level: SettingsLevel::Simple,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Doctor,
+        title: "Doctor",
+        subtitle: "Run tp doctor diagnostics for the local installation and daemon.",
+        keywords: "doctor diagnostics health check tp",
+        minimum_level: SettingsLevel::Expert,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Experimental,
+        title: "Experimental",
+        subtitle: "Opt-in features under active development, plus one-click reset.",
+        keywords: "experimental preview beta labs flags unstable opt-in reset",
+        minimum_level: SettingsLevel::Simple,
+    },
+    SettingsSearchHit {
+        section: SettingsSection::Updates,
+        title: "Updates",
+        subtitle: "Check for TPUI and local daemon updates and configure automatic installation.",
+        keywords: "updates release version download install restart check",
+        minimum_level: SettingsLevel::Simple,
+    },
+];
+
+fn search_settings(query: &str, level: SettingsLevel) -> Vec<SettingsSearchHit> {
+    let trimmed = query.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let experimental_hits = EXPERIMENTAL_FEATURES.iter().map(|feature| SettingsSearchHit {
+        section: SettingsSection::Experimental,
+        title: feature.title,
+        subtitle: feature.description,
+        keywords: feature.keywords,
+        minimum_level: SettingsLevel::Simple,
+    });
+    let mut ranked: Vec<(u8, usize, SettingsSearchHit)> = SETTINGS_SEARCH_INDEX
+        .iter()
+        .copied()
+        .chain(experimental_hits)
+        .enumerate()
+        .filter(|(_, hit)| hit.minimum_level <= level && hit.section.minimum() <= level)
+        .filter_map(|(order, hit)| {
+            let section_label = hit.section.label().to_ascii_lowercase();
+            let title = hit.title.to_ascii_lowercase();
+            let subtitle = hit.subtitle.to_ascii_lowercase();
+            let keywords = hit.keywords.to_ascii_lowercase();
+            let matches_all = tokens.iter().all(|tok| {
+                section_label.contains(tok)
+                    || title.contains(tok)
+                    || subtitle.contains(tok)
+                    || keywords.contains(tok)
+            });
+            if !matches_all {
+                return None;
+            }
+            let score = if title == trimmed || section_label == trimmed {
+                0
+            } else if title.starts_with(&trimmed) || section_label.starts_with(&trimmed) {
+                1
+            } else if title.contains(&trimmed) {
+                2
+            } else {
+                3
+            };
+            Some((score, order, hit))
+        })
+        .collect();
+    ranked.sort_by_key(|(score, order, _)| (*score, *order));
+    ranked.into_iter().map(|(_, _, hit)| hit).collect()
 }
 
 #[derive(Clone, Debug)]
@@ -229,6 +491,7 @@ pub struct SettingsAction {
     pub install_paseo_skills: bool,
     pub plugin_action: Option<PluginAction>,
     pub bug_report: Option<crate::bug_reports::Action>,
+    pub(super) open_experimental: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -322,6 +585,11 @@ pub fn open_budgets_section() {
     remember(SECTION_KEY, SettingsSection::Budgets);
 }
 
+/// Makes the Experimental section the one the Settings screen opens on.
+pub fn open_experimental_section() {
+    remember(SECTION_KEY, SettingsSection::Experimental);
+}
+
 /// This build, and whether a new one waits.
 #[derive(Clone, Copy)]
 pub struct Build<'a> {
@@ -389,11 +657,13 @@ pub fn show_settings_screen(
                 action.config_changed = true;
             }
         });
-        ui.add_space(16.0);
+        ui.add_space(12.0);
         let level = config.settings_level;
         if section.minimum() > level {
             section = SettingsSection::Appearance;
         }
+        show_settings_search(ui, &p, level, &mut section);
+        ui.add_space(16.0);
         let width = ui.available_width();
         if width < STACK_WIDTH {
             show_section_select(ui, &mut section, &p, level);
@@ -470,6 +740,10 @@ pub fn show_settings_screen(
             );
         });
     });
+
+    if action.open_experimental {
+        section = SettingsSection::Experimental;
+    }
 
     remember(SECTION_KEY, section);
 
@@ -663,10 +937,209 @@ fn show_section_body(
             daemon_control::show(ui, p, daemon_control_state, working_agents);
         }
         SettingsSection::Doctor => doctor::show(ui, p),
+        SettingsSection::Experimental => show_experimental_section(ui, config, p, action),
         SettingsSection::Updates => {
             updates::show(ui, config, p, build, tp_updates, working_agents, action)
         }
     }
+}
+
+fn show_settings_search(
+    ui: &mut Ui,
+    p: &Palette,
+    level: SettingsLevel,
+    active_section: &mut SettingsSection,
+) {
+    let query_id = egui::Id::unique("settings/search_query");
+    let mut query = ui
+        .data(|data| data.get_temp::<String>(query_id))
+        .unwrap_or_default();
+    let width = ui.available_width();
+    search_field(ui, p, "settings_search", &mut query, "Search settings", width);
+    if !query.trim().is_empty() {
+        let hits = search_settings(&query, level);
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            if hits.is_empty() {
+                ui.label(muted(p, "No matching settings."));
+                return;
+            }
+            for (idx, hit) in hits.iter().enumerate() {
+                if idx > 0 {
+                    row_rule(ui, p);
+                }
+                if settings_search_result_row(ui, p, hit).clicked() {
+                    *active_section = hit.section;
+                    query.clear();
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+    }
+    ui.data_mut(|data| data.insert_temp(query_id, query));
+}
+
+fn settings_search_result_row(ui: &mut Ui, p: &Palette, hit: &SettingsSearchHit) -> egui::Response {
+    let width = ui.available_width();
+    let row_h = ui_row(40.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
+    let hot = resp.hovered() || resp.has_focus();
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
+    if resp.has_focus() {
+        if p.win2k {
+            win2k::paint_focus(ui.painter(), rect.shrink(2.0), Color32::BLACK);
+        } else {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(6),
+                Stroke::new(1.5, p.border_focus),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    let accessible_name = if hit.title == hit.section.label() {
+        format!("{} settings", hit.title)
+    } else {
+        format!("{} in {}", hit.title, hit.section.label())
+    };
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), accessible_name.clone())
+    });
+
+    let cy = rect.center().y;
+    let icon_tint = if hot { p.foreground } else { p.foreground_muted };
+    paint_icon(ui, hit.section.icon(), Pos2::new(rect.left() + 14.0, cy), 16.0, icon_tint);
+
+    // Paint section badge on the right using Palette colors only.
+    let badge_text = hit.section.label();
+    let badge_fill = Tone::Neutral.badge_fill(p);
+    let badge_color = p.status_text(Tone::Neutral.color(p), p.surface1.blend(badge_fill));
+    let badge_font = ui_font(Weight::Medium, 11.0);
+    let badge_galley = ui
+        .painter()
+        .layout_no_wrap(badge_text.to_owned(), badge_font, badge_color);
+    let badge_w = (badge_galley.size().x + 12.0).ceil();
+    let badge_h = ui_row(18.0);
+    let badge_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - badge_w - 8.0, cy - badge_h * 0.5),
+        Vec2::new(badge_w, badge_h),
+    );
+    if p.win2k {
+        ui.painter().rect(
+            badge_rect,
+            CornerRadius::ZERO,
+            win2k::FACE,
+            Stroke::new(1.0, win2k::SHADOW),
+            StrokeKind::Inside,
+        );
+    } else {
+        ui.painter()
+            .rect_filled(badge_rect, CornerRadius::same(5), badge_fill);
+    }
+    ui.painter().galley(
+        badge_rect.center() - badge_galley.size() * 0.5,
+        badge_galley,
+        badge_color,
+    );
+
+    let text_left = rect.left() + 32.0;
+    let text_max_w = (badge_rect.left() - 12.0 - text_left).max(1.0);
+    paint_truncated_text(
+        ui.painter(),
+        text_left,
+        cy - ui_row(9.0),
+        text_max_w,
+        hit.title,
+        ui_font(Weight::Medium, 13.0),
+        p.foreground,
+    );
+    paint_truncated_text(
+        ui.painter(),
+        text_left,
+        cy + ui_row(9.0),
+        text_max_w,
+        hit.subtitle,
+        ui_font(Weight::Regular, 12.0),
+        p.foreground_muted,
+    );
+    resp
+}
+
+fn show_experimental_section(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    action: &mut SettingsAction,
+) {
+    section_heading(
+        ui,
+        p,
+        "Experimental",
+        "Opt-in features under active development.",
+    );
+    notice(
+        ui,
+        p,
+        Icon::TriangleAlert,
+        Tone::Warning,
+        "Experimental features are under active development and may change, have rough edges, or be removed.",
+    );
+    ui.add_space(16.0);
+
+    let enabled = enabled_experimental_count(config);
+    let total = EXPERIMENTAL_FEATURES.len();
+    card(ui, p, |ui| {
+        let (title, detail, dot_color) = if enabled > 0 {
+            (
+                format!("{enabled} of {total} enabled"),
+                "Changes apply immediately and are saved to your local settings.",
+                p.dot_warning,
+            )
+        } else {
+            (
+                format!("0 of {total} enabled"),
+                "All experimental features are currently turned off.",
+                p.foreground_muted,
+            )
+        };
+        status_row(ui, p, (&title, detail, dot_color), |ui| {
+            if enabled > 0
+                && TextButton::new(ButtonKind::Secondary, "Reset all experimental features")
+                    .icon(Icon::RotateCcw)
+                    .show(ui, p)
+                    .clicked()
+            {
+                reset_experimental_features(config, action);
+            }
+        });
+    });
+
+    section_gap(ui);
+    section_heading(
+        ui,
+        p,
+        "Features",
+        "Enable individual previews below. Disabling a feature reverts to standard behavior.",
+    );
+    card(ui, p, |ui| {
+        for (idx, feature) in EXPERIMENTAL_FEATURES.iter().enumerate() {
+            if idx > 0 {
+                row_rule(ui, p);
+            }
+            ui.push_id(feature.id, |ui| {
+                let mut is_on = (feature.get)(config);
+                setting_row(ui, p, feature.title, feature.description, |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if toggle_switch(ui, p, &mut is_on, feature.title) {
+                        (feature.set)(config, is_on);
+                        (feature.on_toggle)(is_on, action);
+                        action.config_changed = true;
+                    }
+                    badge(ui, p, Tone::Warning, "Experimental");
+                });
+            });
+        }
+    });
 }
 
 fn show_appearance_section(
@@ -2928,7 +3401,12 @@ mod tests {
         assert_eq!(config.settings_level, Standard);
         let simple: Vec<_> = SettingsSection::visible(Simple).collect();
         let standard: Vec<_> = SettingsSection::visible(Standard).collect();
-        assert!(simple.contains(&Connection) && simple.contains(&LocalDaemon) && simple.contains(&Budgets));
+        assert!(
+            simple.contains(&Connection)
+                && simple.contains(&LocalDaemon)
+                && simple.contains(&Budgets)
+                && simple.contains(&Experimental)
+        );
         assert!(!simple.contains(&Sidebar) && standard.contains(&Sidebar));
         assert!(!standard.contains(&Doctor));
         assert!(simple.iter().all(|item| standard.contains(item)));
@@ -3028,5 +3506,238 @@ mod tests {
                 preset.label()
             );
         }
+    }
+
+    #[test]
+    fn experimental_section_persists_and_deserializes_backwards_compatibly() {
+        // Legacy section names continue to deserialize.
+        assert_eq!(
+            serde_json::from_str::<SettingsSection>("\"Appearance\"").unwrap(),
+            SettingsSection::Appearance
+        );
+        assert_eq!(
+            serde_json::from_str::<SettingsSection>("\"Plugins\"").unwrap(),
+            SettingsSection::Plugins
+        );
+        // New Experimental section round-trips cleanly.
+        let encoded = serde_json::to_string(&SettingsSection::Experimental).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SettingsSection>(&encoded).unwrap(),
+            SettingsSection::Experimental
+        );
+        // Unknown persisted section names fall back cleanly without panicking.
+        assert!(serde_json::from_str::<SettingsSection>("\"UnknownFutureSection\"").is_err());
+        open_experimental_section();
+        assert_eq!(recall::<SettingsSection>(SECTION_KEY), Some(SettingsSection::Experimental));
+    }
+
+    #[test]
+    fn experimental_section_renders_at_simple_level_and_toggles_and_resets() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut config = AppConfig::default();
+        config.settings_level = SettingsLevel::Simple;
+        let mut time = 0.0;
+
+        let run_frame = |ctx: &egui::Context,
+                         config: &mut AppConfig,
+                         time: &mut f64,
+                         events: Vec<egui::Event>|
+         -> (SettingsAction, Vec<(String, Pos2)>, Vec<String>) {
+            *time += 0.1;
+            let mut action = SettingsAction::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 1200.0))),
+                time: Some(*time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show_experimental_section(ui, config, &p, &mut action);
+                });
+            });
+            let update = out
+                .platform_output
+                .accesskit_update
+                .take()
+                .expect("accesskit nodes");
+            let mut texts = Vec::new();
+            fn collect_text(shape: &egui::Shape, texts: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                    egui::Shape::Vec(shapes) => {
+                        for s in shapes {
+                            collect_text(s, texts);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for c in &out.shapes {
+                collect_text(&c.shape, &mut texts);
+            }
+            out.textures_delta.clear();
+            let controls = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    let center = Pos2::new(
+                        (bounds.x0 + bounds.x1) as f32 * 0.5,
+                        (bounds.y0 + bounds.y1) as f32 * 0.5,
+                    );
+                    Some((node.label()?.to_owned(), center))
+                })
+                .collect();
+            (action, controls, texts)
+        };
+
+        let click = |ctx: &egui::Context,
+                     config: &mut AppConfig,
+                     time: &mut f64,
+                     controls: &[(String, Pos2)],
+                     label: &str|
+         -> (SettingsAction, Vec<(String, Pos2)>, Vec<String>) {
+            let pos = controls
+                .iter()
+                .find(|(name, _)| name == label)
+                .unwrap_or_else(|| panic!("missing control {label:?} in {controls:?}"))
+                .1;
+            *time += 1.0;
+            run_frame(ctx, config, time, vec![egui::Event::PointerMoved(pos)]);
+            let _ = run_frame(
+                ctx,
+                config,
+                time,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let (mut action, _, _) = run_frame(
+                ctx,
+                config,
+                time,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let (follow, controls, texts) = run_frame(ctx, config, time, Vec::new());
+            action.config_changed |= follow.config_changed;
+            if action.plugin_action.is_none() {
+                action.plugin_action = follow.plugin_action;
+            }
+            (action, controls, texts)
+        };
+
+        let (_, controls, texts) = run_frame(&ctx, &mut config, &mut time, Vec::new());
+        assert!(texts.iter().any(|t| t.contains("Experimental features are under active development")));
+        assert!(texts.iter().any(|t| t == "Experimental"));
+        assert!(texts.iter().any(|t| t == "0 of 2 enabled"));
+        assert!(
+            !controls
+                .iter()
+                .any(|(name, _)| name == "Reset all experimental features"),
+            "Reset button should be hidden when no experimental features are enabled"
+        );
+        let initial_fp = experimental_state_fingerprint(&config);
+        assert_eq!(initial_fp, 0);
+
+        // Toggle Porffor AOT compiled plugins on.
+        let (action, controls, texts) =
+            click(&ctx, &mut config, &mut time, &controls, "Porffor AOT compiled plugins");
+        assert!(action.config_changed);
+        assert!(config.experimental_aot_plugins);
+        assert_ne!(experimental_state_fingerprint(&config), initial_fp);
+        assert!(texts.iter().any(|t| t == "1 of 2 enabled"));
+        assert!(controls
+            .iter()
+            .any(|(name, _)| name == "Reset all experimental features"));
+
+        // Toggle Official daemon plugin catalog on and verify FetchCatalog side effect.
+        let (action, controls, texts) = click(
+            &ctx,
+            &mut config,
+            &mut time,
+            &controls,
+            "Official daemon plugin catalog",
+        );
+        assert!(action.config_changed);
+        assert!(config.experimental_plugin_catalog);
+        assert!(matches!(action.plugin_action, Some(PluginAction::FetchCatalog)));
+        assert!(texts.iter().any(|t| t == "2 of 2 enabled"));
+
+        // Persisted AppConfig JSON keeps both flags enabled.
+        let round_trip: AppConfig =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert!(round_trip.experimental_aot_plugins);
+        assert!(round_trip.experimental_plugin_catalog);
+
+        // Clicking Reset all experimental features disables all experimental flags.
+        let (action, controls, texts) = click(
+            &ctx,
+            &mut config,
+            &mut time,
+            &controls,
+            "Reset all experimental features",
+        );
+        assert!(action.config_changed);
+        assert!(!config.experimental_aot_plugins);
+        assert!(!config.experimental_plugin_catalog);
+        assert_eq!(enabled_experimental_count(&config), 0);
+        assert_eq!(experimental_state_fingerprint(&config), 0);
+        assert!(texts.iter().any(|t| t == "0 of 2 enabled"));
+        assert!(!controls
+            .iter()
+            .any(|(name, _)| name == "Reset all experimental features"));
+    }
+
+    #[test]
+    fn search_settings_finds_experimental_section_and_toggles() {
+        assert!(search_settings("   ", SettingsLevel::Simple).is_empty());
+
+        let exp_hits = search_settings("experimental", SettingsLevel::Simple);
+        assert!(
+            exp_hits
+                .iter()
+                .any(|hit| hit.section == SettingsSection::Experimental && hit.title == "Experimental")
+        );
+
+        let aot_hits = search_settings("porffor aot", SettingsLevel::Simple);
+        assert!(
+            aot_hits.iter().any(|hit| {
+                hit.section == SettingsSection::Experimental
+                    && hit.title == "Porffor AOT compiled plugins"
+            }),
+            "expected Porffor AOT hit in {aot_hits:?}"
+        );
+
+        let catalog_hits = search_settings("plugin catalog", SettingsLevel::Simple);
+        assert!(
+            catalog_hits.iter().any(|hit| {
+                hit.section == SettingsSection::Experimental
+                    && hit.title == "Official daemon plugin catalog"
+            }),
+            "expected plugin catalog hit in {catalog_hits:?}"
+        );
+
+        // Expert-only sections stay hidden from Simple search results.
+        assert!(
+            !search_settings("doctor", SettingsLevel::Simple)
+                .iter()
+                .any(|hit| hit.section == SettingsSection::Doctor)
+        );
+        assert!(
+            search_settings("doctor", SettingsLevel::Expert)
+                .iter()
+                .any(|hit| hit.section == SettingsSection::Doctor)
+        );
     }
 }

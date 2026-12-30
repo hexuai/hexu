@@ -1406,6 +1406,22 @@ fn show_compiler(
         }
         row_rule(ui, p);
         show_plugin_catalog(ui, config, p, catalog, action);
+        row_rule(ui, p);
+        setting_row(
+            ui,
+            p,
+            "Experimental settings",
+            "Review or reset all experimental toggles in one place.",
+            |ui| {
+                if TextButton::new(ButtonKind::Secondary, "Manage in Experimental")
+                    .icon(Icon::Sparkles)
+                    .show(ui, p)
+                    .clicked()
+                {
+                    action.open_experimental = true;
+                }
+            },
+        );
     });
 }
 
