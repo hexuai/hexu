@@ -97,7 +97,7 @@ make dist            # release files in dist/ (UI= leaves out TPUI)
 
 The first build applies `patches/porffor/` to the pinned compiler in `.scratch/porffor/`. Set `PORF` to use another compiler, `PORFFOR_OPT` for C flags or `PORFFOR_JOBS` for parallelism (default 4). `make porffor-latest` updates the pin and runs the same smoke checks as the [daily workflow](.github/workflows/porffor-latest.yml).
 
-[Port notes and verification](docs/guides/porffor-port.md) · [Desktop build requirements](docs/guides/tpui.md#install-or-build) · [Release checks](docs/releases/releases.md)
+[Port notes and verification](docs/guides/porffor-port.md) · [Porffor patches](docs/guides/porffor-patches.md) · [Desktop build requirements](docs/guides/tpui.md#install-or-build) · [Release checks](docs/releases/releases.md)
 
 ## Docs
 

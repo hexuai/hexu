@@ -4,16 +4,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildUpdateCheckReport,
+  compareReleaseTags,
   detectInstalledUi,
   findMacDmgBundle,
   formatUpdateCheckText,
+  isNewerTag,
   legacyMacAppPath,
   macAppTarget,
+  normalizeUpdateTarget,
+  resolveReleaseTags,
+  selectLatestDaemonRelease,
+  selectLatestUiRelease,
   sha256Bytes,
   uiAssetSpec,
   windowsShimText,
   windowsUiShimTarget,
 } from "./updates.ts";
+import type { GitHubRelease } from "./updates.ts";
 import { parse } from "./cli.ts";
 
 const tempRoots: string[] = [];
@@ -300,7 +307,7 @@ describe("buildUpdateCheckReport and CLI parsing", () => {
     expect(onlyTpui.update_available).toBe(false);
   });
 
-  test("parses update --check, --only, and --appimage flags", () => {
+  test("parses update --check, --only (including ui and daemon aliases), and --appimage flags", () => {
     const check = parse(["update", "--check", "--json"]);
     expect(check.command).toBe("update");
     expect(check.args.check).toBe("true");
@@ -309,8 +316,198 @@ describe("buildUpdateCheckReport and CLI parsing", () => {
     expect(only.args.only).toBe("tpui");
     expect(only.args.appimage).toBe("true");
 
+    const onlyUi = parse(["update", "--only", "ui"]);
+    expect(onlyUi.args.only).toBe("ui");
+    expect(normalizeUpdateTarget(onlyUi.args.only)).toBe("tpui");
+
+    const onlyDaemon = parse(["update", "--only", "daemon"]);
+    expect(onlyDaemon.args.only).toBe("daemon");
+    expect(normalizeUpdateTarget(onlyDaemon.args.only)).toBe("paseo-tp");
+    expect(normalizeUpdateTarget("tp")).toBe("tp");
+    expect(normalizeUpdateTarget(undefined)).toBeUndefined();
+
     const installImg = parse(["install", "--appimage"]);
     expect(installImg.command).toBe("install");
     expect(installImg.args.appimage).toBe("true");
+  });
+
+  test("resolves decoupled tpui-v* and v*-tp-* releases independently with make_latest: false fallback", () => {
+    expect(isNewerTag("tpui-v1.0.0", "v0.23.0-tp-12")).toBe(true);
+    expect(isNewerTag("tpui-v1.0.1", "tpui-v1.0.0")).toBe(true);
+    expect(isNewerTag("v0.23.0-tp-12", "tpui-v1.0.0")).toBe(false);
+    expect(isNewerTag("v1.0.0-tp-1", "tpui-v1.0.0")).toBe(false);
+    expect(compareReleaseTags("tpui-v1.0.0", "tpui-v1.0.0")).toBe(0);
+
+    const mixed: GitHubRelease[] = [
+      {
+        tag_name: "tpui-v1.0.2",
+        draft: true,
+        prerelease: false,
+        assets: [{ name: "tpui-linux-x64" }],
+      },
+      {
+        tag_name: "tpui-v1.0.2-rc1",
+        draft: false,
+        prerelease: true,
+        assets: [{ name: "tpui-linux-x64" }],
+      },
+      {
+        tag_name: "tpui-v1.0.1",
+        draft: false,
+        prerelease: false,
+        assets: [{ name: "tpui-linux-x64" }, { name: "tpui-windows-x64.exe" }],
+      },
+      {
+        tag_name: "tpui-v1.0.0",
+        draft: false,
+        prerelease: false,
+        assets: [{ name: "tpui-linux-x64" }, { name: "tpui-macos.dmg" }],
+      },
+      {
+        tag_name: "v0.23.0-tp-12",
+        draft: false,
+        prerelease: false,
+        assets: [
+          { name: "tp-linux-x64" },
+          { name: "paseo-tp-linux-x64" },
+          { name: "tpui-linux-x64" },
+          { name: "tpui-macos.dmg" },
+        ],
+      },
+    ];
+
+    expect(selectLatestUiRelease(mixed, "tpui-linux-x64")).toBe("tpui-v1.0.1");
+    expect(selectLatestUiRelease(mixed, "tpui-macos.dmg")).toBe("tpui-v1.0.0");
+    expect(selectLatestDaemonRelease(mixed, ["paseo-tp-linux-x64", "tp-linux-x64"])).toBe("v0.23.0-tp-12");
+
+    // Combined resolution with /releases/latest staying on v0.23.0-tp-12 (make_latest: false on tpui-v*).
+    expect(
+      resolveReleaseTags({
+        releases: mixed,
+        fallbackLatest: "v0.23.0-tp-12",
+        uiAsset: "tpui-linux-x64",
+        daemonAssets: ["paseo-tp-linux-x64", "tp-linux-x64"],
+      }),
+    ).toEqual({
+      daemonTag: "v0.23.0-tp-12",
+      uiTag: "tpui-v1.0.1",
+    });
+
+    // API unavailable: falls back cleanly to /releases/latest for both daemon and UI.
+    expect(
+      resolveReleaseTags({
+        releases: undefined,
+        fallbackLatest: "v0.23.0-tp-12",
+        uiAsset: "tpui-linux-x64",
+        daemonAssets: ["paseo-tp-linux-x64", "tp-linux-x64"],
+      }),
+    ).toEqual({
+      daemonTag: "v0.23.0-tp-12",
+      uiTag: "v0.23.0-tp-12",
+    });
+  });
+
+  test("reports separate daemon and TPUI versions and avoids downgrading newer tpui-v* on fallback", () => {
+    const decoupled = buildUpdateCheckReport({
+      latestTag: "v0.23.0-tp-12",
+      latestUiTag: "tpui-v1.0.0",
+      currentTag: "v0.23.0-tp-12",
+      tpVersion: "v0.23.0-tp-12",
+      hasPaseo: true,
+      selfSha256: "aaa",
+      remoteTpSha256: "aaa",
+      installedUi: {
+        kind: "tp-binary",
+        path: "/opt/tpui",
+        asset: "tpui-linux-x64",
+        tag: "v0.23.0-tp-12",
+        sha256: "old-ui",
+      },
+      remoteUiSha256: "new-ui",
+      uiSupported: true,
+      only: undefined,
+    });
+    expect(decoupled.tag).toBe("v0.23.0-tp-12");
+    expect(decoupled.tpui_tag).toBe("tpui-v1.0.0");
+    expect(decoupled.current_tpui_tag).toBe("v0.23.0-tp-12");
+    expect(decoupled.paseo_update_available).toBe(false);
+    expect(decoupled.tp_update_available).toBe(false);
+    expect(decoupled.tpui_update_available).toBe(true);
+    expect(decoupled.update_available).toBe(true);
+    const text = formatUpdateCheckText(decoupled);
+    expect(text).toContain("latest release: v0.23.0-tp-12 (tpui: tpui-v1.0.0)");
+    expect(text).toContain("tpui: update available (v0.23.0-tp-12 -> tpui-v1.0.0)");
+
+    // `--only ui` displays only the TPUI release tag.
+    const uiOnly = buildUpdateCheckReport({
+      latestTag: "v0.23.0-tp-12",
+      latestUiTag: "tpui-v1.0.1",
+      currentTag: "v0.23.0-tp-12",
+      tpVersion: "v0.23.0-tp-12",
+      hasPaseo: true,
+      selfSha256: "aaa",
+      remoteTpSha256: "bbb",
+      installedUi: {
+        kind: "tp-binary",
+        path: "/opt/tpui",
+        asset: "tpui-linux-x64",
+        tag: "tpui-v1.0.0",
+        sha256: "v100",
+      },
+      remoteUiSha256: "v101",
+      uiSupported: true,
+      only: normalizeUpdateTarget("ui"),
+    });
+    expect(uiOnly.tpui_update_available).toBe(true);
+    expect(uiOnly.paseo_update_available).toBe(false);
+    expect(formatUpdateCheckText(uiOnly)).toContain("latest tpui release: tpui-v1.0.1");
+    expect(formatUpdateCheckText(uiOnly)).toContain("tpui: update available (tpui-v1.0.0 -> tpui-v1.0.1)");
+
+    // `--only daemon` ignores TPUI updates.
+    const daemonOnly = buildUpdateCheckReport({
+      latestTag: "v0.23.0-tp-12",
+      latestUiTag: "tpui-v1.0.1",
+      currentTag: "v0.23.0-tp-12",
+      tpVersion: "v0.23.0-tp-12",
+      hasPaseo: true,
+      selfSha256: "aaa",
+      remoteTpSha256: "aaa",
+      installedUi: {
+        kind: "tp-binary",
+        path: "/opt/tpui",
+        asset: "tpui-linux-x64",
+        tag: "v0.23.0-tp-12",
+        sha256: "old",
+      },
+      remoteUiSha256: "new",
+      uiSupported: true,
+      only: normalizeUpdateTarget("daemon"),
+    });
+    expect(daemonOnly.paseo_update_available).toBe(false);
+    expect(daemonOnly.tpui_update_available).toBe(false);
+    expect(daemonOnly.update_available).toBe(false);
+
+    // Installed tpui-v1.0.0 must not be downgraded when API fallback returns older v0.23.0-tp-12.
+    const fallbackNoDowngrade = buildUpdateCheckReport({
+      latestTag: "v0.23.0-tp-12",
+      latestUiTag: "v0.23.0-tp-12",
+      currentTag: "v0.23.0-tp-12",
+      tpVersion: "v0.23.0-tp-12",
+      hasPaseo: true,
+      selfSha256: "aaa",
+      remoteTpSha256: "aaa",
+      installedUi: {
+        kind: "tp-binary",
+        path: "/opt/tpui",
+        asset: "tpui-linux-x64",
+        tag: "tpui-v1.0.0",
+        sha256: "v100",
+      },
+      remoteUiSha256: "old-v023",
+      uiSupported: true,
+      only: undefined,
+    });
+    expect(fallbackNoDowngrade.tpui_update_available).toBe(false);
+    expect(fallbackNoDowngrade.update_available).toBe(false);
   });
 });

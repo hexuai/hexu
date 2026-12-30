@@ -1275,6 +1275,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let previous_budgets = state.config.budgets;
     let previous_alert_mode = state.config.alert_mode();
     let previous_terminal_theme = state.config.terminal_theme;
+    let previous_experimental = settings::experimental_state_fingerprint(&state.config);
     let previous_vsync = state.config.vsync;
     let previous_max_fps = state.config.effective_max_fps();
     let paseo_skills_host = match &state.connection {
@@ -1469,7 +1470,9 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         if previous_budgets != state.config.budgets {
             state.refresh_agent_budgets();
         }
-        if previous_terminal_theme != state.config.terminal_theme {
+        if previous_terminal_theme != state.config.terminal_theme
+            || previous_experimental != settings::experimental_state_fingerprint(&state.config)
+        {
             state.changes.everything();
             ui.ctx().request_repaint();
         }
@@ -7215,6 +7218,99 @@ mod tests {
         state.open_view(ActiveView::Settings);
         assert_eq!(run_titles(&mut state), vec!["Settings - TurboPaseo".to_owned()]);
         assert!(run_titles(&mut state).is_empty());
+    }
+
+    #[test]
+    fn toggling_experimental_setting_in_settings_view_invalidates_panes() {
+        let (ctx, mut state) = test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.settings_level = crate::config::SettingsLevel::Experimental;
+        state.active_view = ActiveView::Settings;
+        settings::open_experimental_section();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut time = 0.0;
+
+        let run_settings = |ctx: &egui::Context,
+                            state: &mut AppState,
+                            time: &mut f64,
+                            events: Vec<egui::Event>|
+         -> Vec<(String, Pos2)> {
+            *time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 900.0))),
+                time: Some(*time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show_settings(ui, state, &p);
+                });
+            });
+            let update = out
+                .platform_output
+                .accesskit_update
+                .take()
+                .expect("accesskit nodes");
+            out.textures_delta.clear();
+            update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    let center = Pos2::new(
+                        (bounds.x0 + bounds.x1) as f32 * 0.5,
+                        (bounds.y0 + bounds.y1) as f32 * 0.5,
+                    );
+                    Some((node.label()?.to_owned(), center))
+                })
+                .collect()
+        };
+
+        let controls = run_settings(&ctx, &mut state, &mut time, Vec::new());
+        let toggle_pos = controls
+            .iter()
+            .find(|(name, _)| name == "Porffor AOT compiled plugins")
+            .unwrap_or_else(|| panic!("missing Experimental toggle in {controls:?}"))
+            .1;
+        state.changes = crate::pane::Changes::default();
+        assert!(!state.config.experimental_aot_plugins);
+
+        time += 1.0;
+        run_settings(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerMoved(toggle_pos)],
+        );
+        run_settings(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerButton {
+                pos: toggle_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_settings(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerButton {
+                pos: toggle_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+
+        assert!(state.config.experimental_aot_plugins);
+        assert!(
+            state.changes != crate::pane::Changes::default(),
+            "toggling an experimental flag must invalidate panes"
+        );
     }
 
     #[test]

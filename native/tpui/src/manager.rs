@@ -630,6 +630,7 @@ pub fn build_ui_state_snapshot(state: &AppState) -> ManagerUiStateSnapshot {
         crate::config::SettingsLevel::Simple => "simple",
         crate::config::SettingsLevel::Standard => "standard",
         crate::config::SettingsLevel::Expert => "expert",
+        crate::config::SettingsLevel::Experimental => "experimental",
     };
     ManagerUiStateSnapshot {
         active_view: active_view_key(state.active_view),
@@ -1442,7 +1443,14 @@ impl AppState {
                 if !opened_by_target
                     && let Some(section) = payload.get("section").and_then(Value::as_str)
                 {
-                    crate::ui::settings::open_section_by_name(section);
+                    let prev_level = self.config.settings_level;
+                    crate::ui::settings::open_section_by_name(
+                        section,
+                        &mut self.config.settings_level,
+                    );
+                    if self.config.settings_level != prev_level {
+                        self.config.save();
+                    }
                 }
                 self.open_view(ActiveView::Settings);
                 true
@@ -2245,7 +2253,13 @@ impl AppState {
                     .get("paneId")
                     .and_then(Value::as_u64)
                     .unwrap_or(layout.active_pane);
-                layout.swap_with_next(pane_id);
+                let ids = layout.pane_ids();
+                if let Some(pos) = ids.iter().position(|&id| id == pane_id)
+                    && ids.len() > 1
+                {
+                    let next_id = ids[(pos + 1) % ids.len()];
+                    layout.move_pane(pane_id, next_id, crate::tabs_layout::SplitDropZone::Center);
+                }
                 self.changes.everything();
                 true
             }
