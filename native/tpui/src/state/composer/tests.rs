@@ -51,7 +51,7 @@ fn a_refused_message_returns_to_the_composer() {
     answer(&mut state, Some("busy"));
     assert_eq!(state.composer_text, "one\n\ntwo");
     assert_eq!(texts(&state.timelines["a1"]), [""; 0], "a refused message is not in the conversation");
-    assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Message not sent: busy"));
+    assert_eq!(state.toast_text().as_deref(), Some("Message not sent: Busy"));
 
     state.send_composer_message();
     answer(&mut state, None);

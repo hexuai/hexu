@@ -16,6 +16,7 @@ use crate::session::{recall, remember};
 use crate::sidebar_tree::identity_initial;
 use crate::state::{AppState, ConnectionState, ScheduleDerivedState, ScheduleDraft};
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
+use crate::toast::Toast;
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
@@ -800,7 +801,7 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
         state.fetch_schedule_logs(id.clone());
     }
     if refresh {
-        state.show_toast("Refreshing schedules");
+        state.show_toast(Toast::working("Refreshing schedules"));
         state.refresh_schedules();
         if let Some(ref id) = expanded_id {
             state.fetch_schedule_logs(id.clone());

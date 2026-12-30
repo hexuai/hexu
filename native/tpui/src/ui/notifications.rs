@@ -1,114 +1,354 @@
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::{ui_px, ui_row};
+use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Kind;
 use crate::ui::glass;
-use crate::ui::widgets::{ButtonKind, CONTROL_HEIGHT, TextButton, paint_icon};
-use egui::{Align2, Color32, CornerRadius, Pos2, RichText, Sense, Stroke, Vec2};
-use std::time::Duration;
+use crate::ui::widgets::{
+    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, cached_no_wrap_galley, key_cap, label_at, lines_galley, paint_icon,
+    paint_meter, paint_spinner, paint_waiting_ring, row_galley_top,
+};
+use crate::{motion, win2k, winxp};
+use egui::accesskit::{Live, Role};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
+use fastframe_fonts::Weight;
+use std::time::{Duration, Instant};
 
-/// Shows the latest toast above `anchor`, fading in and out.
-pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
+/// The widest text of a toast.
+const TOAST_WIDTH: f32 = 400.0;
+/// The disc of the icon with the space after it.
+const MARK: f32 = 31.0;
+/// The space between two groups of a toast.
+const TOAST_GAP: f32 = 12.0;
+
+fn toast_area() -> egui::Id {
+    egui::Id::unique("paseo_toast")
+}
+
+/// Shows the latest toast with its `pivot` at `anchor`. It stays while the pointer rests on it.
+pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2, pivot: Align2) {
     const FADE: f32 = 0.15;
-    let Some((ref message, created)) = state.toast else {
+    let undoable = state.toast_undo.is_some();
+    // An open menu is in use, so the toast stays behind it.
+    let is_behind = egui::Popup::is_any_open(ctx);
+    let Some(toast) = &mut state.toast else {
         return;
     };
-    // Long enough to notice a slip and take it back.
-    let lifetime = Duration::from_secs(if state.toast_undo.is_some() { 8 } else { 4 });
-    let age = created.elapsed();
-    if age >= lifetime {
+    let now = Instant::now();
+    let place = ctx.memory(|m| m.area_rect(toast_area())).filter(|_| toast.appeared < now);
+    let pointed = ctx.pointer_latest_pos().zip(place).is_some_and(|(at, place)| place.contains(at));
+    if pointed && !is_behind && (toast.held || now < toast.until) {
+        toast.held = true;
+    } else if std::mem::take(&mut toast.held) {
+        toast.until = toast.until.max(now + Duration::from_secs(2));
+    }
+    if !toast.held && now >= toast.until {
         state.toast = None;
         return;
     }
-    let remaining = (lifetime - age).as_secs_f32();
-    let opacity = (age.as_secs_f32() / FADE).min(remaining / FADE).min(1.0);
-    if opacity < 1.0 {
-        ctx.request_repaint();
+    let remaining = if toast.held { f32::INFINITY } else { (toast.until - now).as_secs_f32() };
+    let fade_in = |since: Instant| (now.saturating_duration_since(since).as_secs_f32() / FADE).min(1.0);
+    let (opacity, content) = if motion::is_on() {
+        (fade_in(toast.appeared).min(remaining / FADE).min(1.0), fade_in(toast.since))
     } else {
-        ctx.request_repaint_after(Duration::from_secs_f32(remaining - FADE));
+        (1.0, 1.0)
+    };
+    if opacity.min(content) < 1.0 {
+        ctx.request_repaint();
+    } else if !toast.held {
+        ctx.request_repaint_after(Duration::from_secs_f32((remaining - FADE).max(0.0)));
     }
     let p = state.palette;
-    let mut undo = false;
-    // An open menu is in use, so the toast stays behind it.
-    let order = if egui::Popup::is_any_open(ctx) { egui::Order::Middle } else { egui::Order::Tooltip };
-    egui::Area::new(egui::Id::unique("paseo_toast"))
-        .order(order)
-        .interactable(state.toast_undo.is_some())
-        .pivot(Align2::CENTER_BOTTOM)
+    let anim_time = state.anim_time();
+    let Some(toast) = &state.toast else {
+        return;
+    };
+    let is_problem = matches!(toast.kind, Kind::Warning | Kind::Failed);
+    let (icon, tone) = match toast.kind {
+        Kind::Note => (Icon::Info, Tone::Info),
+        Kind::Done => (Icon::Check, Tone::Success),
+        Kind::Working => (Icon::Hourglass, Tone::Info),
+        Kind::Warning => (Icon::TriangleAlert, Tone::Warning),
+        Kind::Failed => (Icon::CircleAlert, Tone::Danger),
+    };
+    let (mut undo, mut dismiss) = (false, false);
+    egui::Area::new(toast_area())
+        .order(if is_behind { egui::Order::Middle } else { egui::Order::Tooltip })
+        .interactable(undoable || is_problem)
+        .pivot(pivot)
         .fixed_pos(anchor)
         .show(ctx, |ui| {
             ui.set_opacity(opacity);
-            // Behind a menu it would lose the look that Windows 2000 gives to the topmost layer.
-            let (fill, edge) = if p.win2k {
-                (crate::win2k::INFO, Color32::BLACK)
-            } else {
-                (p.surface2, p.surface2.blend(p.border_accent))
-            };
-            let toast = egui::Frame::new()
-                .fill(fill)
-                .stroke(Stroke::new(1.0, edge))
-                .corner_radius(CornerRadius::same(8))
-                .shadow(ui.visuals().popup_shadow)
-                .inner_margin(egui::Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_max_width(420.0);
-                    let text = RichText::new(message).size(ui_px(13.0)).color(p.foreground);
-                    if state.toast_undo.is_none() {
-                        ui.add(egui::Label::new(text).selectable(true));
-                        return;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(ui_row(CONTROL_HEIGHT));
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        ui.add(egui::Label::new(text).selectable(false));
-                        undo = TextButton::new(ButtonKind::Secondary, "Undo").show(ui, &p).clicked();
-                    });
+            let right = if undoable || is_problem { 7 } else { 14 };
+            let card = show_card(ui, &p, is_problem.then_some(tone), right, |ui| {
+                ui.set_opacity(opacity * (0.3 + 0.7 * content));
+                // Its icon, its buttons and the space beside it take the rest.
+                let half = anchor.x.min(ctx.content_rect().right() - anchor.x);
+                let room = (2.0 * half - 110.0).clamp(160.0, TOAST_WIDTH);
+                let title = lines_galley(ui, &toast.title, ui_font(Weight::Medium, 13.0), p.foreground, room, 4);
+                let detail = (!toast.detail.is_empty()).then(|| {
+                    lines_galley(ui, &toast.detail, ui_font(Weight::Regular, 12.5), p.foreground_muted, room, 6)
                 });
-            if let Some(g) = p.glass {
-                glass::paint_glass_overlay_chrome(ui.painter(), toast.response.rect, 8.0, g, 0.9);
-            }
+                let done = toast.share.map(|share| format!("{}%", (share * 100.0).round()));
+                // As wide as the last one, or the toast would grow while it counts.
+                let percent = |text: &str| cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Regular, 12.5), p.foreground_muted);
+                let count = done.as_deref().map(|text| (percent(text), percent("100%").size().x));
+
+                let is_classic = p.classic_controls();
+                let bar_height = if is_classic { 8.0 } else { 4.0 };
+
+                let row = title.rows.first().map_or(18.0, |row| row.size.y);
+                let mut text = title.size();
+                if let Some(detail) = &detail {
+                    text = Vec2::new(text.x.max(detail.size().x), text.y + 1.0 + detail.size().y);
+                }
+                if let Some((_, width)) = &count {
+                    text = Vec2::new((text.x + TOAST_GAP + width).max(220.0), text.y + 5.0 + bar_height);
+                }
+                let button = TextButton::new(ButtonKind::Secondary, "Undo");
+                let undo_width = if undoable { button.width(ui) } else { 0.0 };
+                let buttons = match (undoable, is_problem) {
+                    (true, _) => TOAST_GAP + undo_width,
+                    (_, true) => 6.0 + 24.0,
+                    _ => 0.0,
+                };
+                let height = if undoable { text.y.max(ui_row(CONTROL_HEIGHT) - 6.0) } else { text.y };
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(MARK + text.x + buttons, height), Sense::hover());
+                let left = rect.left() + MARK;
+                let mut top = (rect.center().y - text.y * 0.5).round();
+                let first = top + row * 0.5;
+
+                let mark = Pos2::new(rect.left() + 11.0, first);
+                paint_disc(ui, &p, mark, tone);
+                match toast.kind {
+                    Kind::Working if motion::is_on() => {
+                        paint_spinner(ui.painter(), mark, 5.5, tone.color(&p), anim_time);
+                    }
+                    Kind::Working => paint_waiting_ring(ui.painter(), mark, 5.5, tone.color(&p)),
+                    _ => paint_icon(ui, icon, mark, if is_classic { 16.0 } else { 14.0 }, tone.color(&p)),
+                }
+                let end = title.size().y;
+                label_at(ui, Pos2::new(left, top), title);
+                top += end;
+                if let Some(detail) = detail {
+                    label_at(ui, Pos2::new(left, top + 1.0), detail);
+                }
+                if let Some(((count, width), share)) = count.zip(toast.share) {
+                    let at = Pos2::new(left + text.x - width, row_galley_top(ui.painter(), first, &count));
+                    ui.painter().galley(at, count, p.foreground_muted);
+                    let bar = Rect::from_min_size(Pos2::new(left, top + 5.0), Vec2::new(text.x, bar_height));
+                    paint_meter(ui, &p, bar, share, tone.fill(&p));
+                }
+                if undoable {
+                    let at = Rect::from_center_size(
+                        Pos2::new(rect.right() - undo_width * 0.5, rect.center().y),
+                        Vec2::new(undo_width, ui_row(CONTROL_HEIGHT)),
+                    );
+                    let mut place = ui.new_child(egui::UiBuilder::new().max_rect(at));
+                    undo = button.show(&mut place, &p).clicked();
+                } else if is_problem {
+                    let at = Pos2::new(rect.right() - 12.0, first);
+                    let id = ui.scope_id().with("dismiss");
+                    dismiss = IconButton::new(Icon::X, "Dismiss").small().show_at(ui, &p, at, id).clicked();
+                }
+            });
+            // Read out when it appears, a problem at once.
+            ctx.accesskit_node_builder(card.id, |node| {
+                node.set_role(if is_problem { Role::Alert } else { Role::Status });
+                node.set_live(if is_problem { Live::Assertive } else { Live::Polite });
+                node.set_label(toast.text());
+            });
         });
+    if dismiss {
+        state.toast = None;
+    }
     if undo && let Some(workspace_id) = state.toast_undo.take() {
         state.undo_archive(workspace_id);
     }
 }
 
-/// Shows a compact status pill while waiting for the second key of a multi-key chord.
+/// The card of a toast, its edge in the color of a problem.
+fn show_card(ui: &mut Ui, p: &Palette, problem: Option<Tone>, right: i8, content: impl FnOnce(&mut Ui)) -> Response {
+    // White on the page of a light theme, and raised above that of a dark one.
+    let surface = if p.dark || p.glass.is_some() { p.surface2 } else { p.surface0 };
+    let (fill, edge) = if p.win2k {
+        // Behind a menu it would lose the look that Windows 2000 gives to the topmost layer.
+        (win2k::INFO, Color32::BLACK)
+    } else if p.winxp {
+        (winxp::INFO, winxp::BORDER_DARK)
+    } else if let Some(tone) = problem.filter(|_| !p.macos9) {
+        (surface, surface.blend(tone.fill(p).gamma_multiply(0.4)))
+    } else {
+        (surface, surface.blend(p.border_accent))
+    };
+    let radius = if p.classic_controls() { 6 } else { 10 };
+    let card = egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, edge))
+        .corner_radius(CornerRadius::same(radius))
+        .shadow(ui.visuals().popup_shadow)
+        .inner_margin(egui::Margin { left: 10, right, top: 9, bottom: 9 })
+        .show(ui, content)
+        .response;
+    if let Some(g) = p.glass {
+        glass::paint_glass_overlay_chrome(ui.painter(), card.rect, f32::from(radius), g, 0.9);
+    }
+    card
+}
+
+/// The disc behind the icon of a toast. The classic themes have none.
+fn paint_disc(ui: &Ui, p: &Palette, center: Pos2, tone: Tone) {
+    if !p.classic_controls() {
+        ui.painter().circle_filled(center, 11.0, tone.badge_fill(p));
+    }
+}
+
+/// Shows the first keys of a shortcut while it waits for the next ones.
 pub(super) fn show_chord_indicator(ctx: &egui::Context, state: &AppState, anchor: Pos2) {
-    let Some(label) = state.chord_state.pending_label() else {
+    let Some(keys) = state.chord_state.pending_keys() else {
         return;
     };
     let p = state.palette;
-    let pos = if state.toast.is_some() {
-        anchor - Vec2::new(0.0, ui_row(44.0))
-    } else {
-        anchor
-    };
+    let toast = ctx.memory(|m| m.area_rect(toast_area())).filter(|_| state.toast.is_some());
+    let pos = toast.map_or(anchor, |toast| Pos2::new(anchor.x, toast.top() - 8.0));
     egui::Area::new(egui::Id::unique("paseo_chord_indicator"))
         .order(egui::Order::Tooltip)
         .interactable(false)
         .pivot(Align2::CENTER_BOTTOM)
         .fixed_pos(pos)
         .show(ctx, |ui| {
-            let frame = egui::Frame::new()
-                .fill(p.surface2)
-                .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.65)))
-                .corner_radius(CornerRadius::same(8))
-                .shadow(ui.visuals().popup_shadow)
-                .inner_margin(egui::Margin::symmetric(12, 6))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let icon_pos = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover()).0.center();
-                        paint_icon(ui, Icon::KeyRound, icon_pos, 14.0, p.accent_bright);
-                        ui.label(
-                            RichText::new(format!("Waiting for next key: {label}"))
-                                .size(ui_px(12.5))
-                                .color(p.foreground),
-                        );
-                    });
+            show_card(ui, &p, None, 14, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (mark, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                    paint_disc(ui, &p, mark.center(), Tone::Info);
+                    let size = if p.classic_controls() { 16.0 } else { 14.0 };
+                    paint_icon(ui, Icon::KeyRound, mark.center(), size, Tone::Info.color(&p));
+                    key_cap(ui, &p, &keys);
+                    ui.label(egui::RichText::new("Waiting for the next key").font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
                 });
-            if let Some(g) = p.glass {
-                glass::paint_glass_overlay_chrome(ui.painter(), frame.response.rect, 8.0, g, 0.9);
-            }
+            });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::toast::Toast;
+    use crate::ui::tests::test_ctx_and_state;
+
+    struct Seen {
+        texts: Vec<(String, Rect)>,
+        spoken: Vec<(Role, Option<Live>, String)>,
+    }
+
+    impl Seen {
+        fn at(&self, text: &str) -> Rect {
+            let found = self.texts.iter().find(|(shown, _)| shown == text);
+            found.unwrap_or_else(|| panic!("no {text:?} in {:?}", self.texts)).1
+        }
+    }
+
+    fn frame(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) -> Seen {
+        frame_at(ctx, state, 450.0, events)
+    }
+
+    fn frame_at(ctx: &egui::Context, state: &mut AppState, x: f32, events: Vec<egui::Event>) -> Seen {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0)));
+        let input = egui::RawInput { screen_rect, events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            show_toast(ui.ctx(), state, Pos2::new(x, 500.0), Align2::CENTER_BOTTOM);
+        });
+        let texts = out.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect())),
+            _ => None,
+        });
+        let texts = texts.collect();
+        let nodes = out.platform_output.accesskit_update.take().map(|update| update.nodes).unwrap_or_default();
+        let spoken = nodes.iter().filter_map(|(_, node)| Some((node.role(), node.live(), node.label()?.to_owned())));
+        let spoken = spoken.collect();
+        out.drop_without_applying_deltas();
+        Seen { texts, spoken }
+    }
+
+    fn run_out(state: &mut AppState) {
+        state.toast.as_mut().unwrap().until = Instant::now();
+    }
+
+    #[test]
+    fn a_problem_is_read_out_with_its_reason_and_can_be_dismissed() {
+        let (ctx, mut state) = test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.show_toast(Toast::failed("Project not removed").detail("the folder is busy"));
+        frame(&ctx, &mut state, vec![]);
+        let seen = frame(&ctx, &mut state, vec![]);
+        let (title, detail) = (seen.at("Project not removed"), seen.at("The folder is busy"));
+        assert!(title.bottom() <= detail.top() + 3.0 && (title.left() - detail.left()).abs() < 2.0, "{title:?} {detail:?}");
+        let text = "Project not removed: The folder is busy".to_owned();
+        assert!(seen.spoken.contains(&(Role::Alert, Some(Live::Assertive), text)), "{:?}", seen.spoken);
+
+        let place = ctx.memory(|m| m.area_rect(toast_area())).unwrap();
+        let close = Pos2::new(place.right() - 19.0, title.center().y);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: close,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut state, vec![egui::Event::PointerMoved(close), button(true)]);
+        frame(&ctx, &mut state, vec![button(false)]);
+        assert!(state.toast.is_none());
+    }
+
+    #[test]
+    fn a_toast_stays_while_the_pointer_rests_on_it() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.show_toast(Toast::done("Copied link"));
+        frame(&ctx, &mut state, vec![]);
+        let at = frame(&ctx, &mut state, vec![]).at("Copied link").center();
+        frame(&ctx, &mut state, vec![egui::Event::PointerMoved(at)]);
+        run_out(&mut state);
+        frame(&ctx, &mut state, vec![]);
+        assert!(state.toast.is_some());
+
+        // It does not go at once when the pointer leaves.
+        frame(&ctx, &mut state, vec![egui::Event::PointerMoved(Pos2::new(5.0, 5.0))]);
+        assert!(state.toast.is_some());
+        run_out(&mut state);
+        frame(&ctx, &mut state, vec![]);
+        assert!(state.toast.is_none());
+    }
+
+    #[test]
+    fn a_toast_keeps_its_width_while_it_counts() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let mut width = |share| {
+            state.show_toast(Toast::working("Uploading a-long-name-of-a-picture.png").share(share));
+            frame(&ctx, &mut state, vec![]);
+            frame(&ctx, &mut state, vec![]).at(&format!("{}%", share * 100.0));
+            ctx.memory(|m| m.area_rect(toast_area())).unwrap().width()
+        };
+        assert_eq!(width(0.04), width(1.0));
+    }
+
+    #[test]
+    fn a_long_reason_wraps_and_is_cut() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.show_toast(Toast::failed("Workspace not archived").detail("some words of a reason ".repeat(80)));
+        frame(&ctx, &mut state, vec![]);
+        frame(&ctx, &mut state, vec![]);
+        let place = ctx.memory(|m| m.area_rect(toast_area())).unwrap();
+        assert!(place.width() <= TOAST_WIDTH + 80.0 && place.height() < 160.0, "{place:?}");
+    }
+
+    #[test]
+    fn a_toast_keeps_away_from_a_near_edge_of_the_window() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.show_toast(Toast::failed("Workspace not archived").detail("some words of a reason ".repeat(80)));
+        for x in [160.0, 740.0] {
+            frame_at(&ctx, &mut state, x, vec![]);
+            frame_at(&ctx, &mut state, x, vec![]);
+            let place = ctx.memory(|m| m.area_rect(toast_area())).unwrap();
+            assert!(place.left() >= 8.0 && place.right() <= 892.0, "{place:?}");
+        }
+    }
 }

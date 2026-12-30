@@ -94,6 +94,7 @@ use crate::sidebar_tree::SidebarTree;
 use crate::subagents::Subagents;
 use crate::tabs_layout::{BroadcastState, SplitLayout, TabGroupsState};
 use crate::theme::{Palette, ThemeKind};
+use crate::toast::Toast;
 use crate::tracked::{Agents, ProviderSubagents};
 use crate::ui::processes::ProcessPage;
 use crate::units::Units;
@@ -494,7 +495,7 @@ pub struct AppState {
     pub settings_password_draft: String,
     pub daemon_control: crate::ui::settings::daemon_control::DaemonControlState,
 
-    pub toast: Option<(String, Instant)>,
+    pub toast: Option<Toast>,
     pub frame_stats: FrameStats,
     pub frame_pacer: crate::frame_pacer::SharedFramePacer,
     pub render_cache: crate::render_cache::RetainedFrameCache,
@@ -1011,7 +1012,7 @@ impl AppState {
         self.changes.pane(crate::pane::Pane::Composer);
         if matches!(self.connection, ConnectionState::Connected(_)) {
             self.send_cmd(UiCommand::RefreshAll);
-            self.show_toast("Refreshing");
+            self.show_toast(Toast::working("Refreshing"));
         } else {
             let (url, password) = (self.daemon_url.clone(), self.daemon_password.clone());
             self.reconnecting = false;
@@ -1077,7 +1078,7 @@ impl AppState {
                 self.settings_password_draft.clear();
                 crate::ui::settings::open_connection_section();
                 self.open_view(ActiveView::Settings);
-                self.show_toast("Pairing link loaded. Review and click Save and reconnect.");
+                self.show_toast(Toast::note("Pairing link loaded").detail("Check it, then click “Save and reconnect”"));
             }
             DeepLink::Host { host } => {
                 self.pending_deep_link = None;
@@ -1086,11 +1087,11 @@ impl AppState {
                     if !self.is_connected_to_host(&saved) {
                         self.connect_to_saved_host(&saved);
                     }
-                    self.show_toast(format!("Switching to {label}"));
+                    self.show_toast(Toast::working(format!("Switching to {label}")));
                 } else {
                     crate::ui::settings::open_connection_section();
                     self.open_view(ActiveView::Settings);
-                    self.show_toast(format!("Saved host \"{host}\" not found"));
+                    self.show_toast(Toast::warning(format!("No host “{host}” is saved")));
                 }
             }
             DeepLink::Agent { host, agent_id } => {
@@ -1103,14 +1104,14 @@ impl AppState {
                             });
                             let label = saved.label.clone();
                             self.connect_to_saved_host(&saved);
-                            self.show_toast(format!("Switching to {label}"));
+                            self.show_toast(Toast::working(format!("Switching to {label}")));
                             return;
                         }
                         Some(_) => {}
                         None => {
                             crate::ui::settings::open_connection_section();
                             self.open_view(ActiveView::Settings);
-                            self.show_toast(format!("Saved host \"{host_query}\" not found"));
+                            self.show_toast(Toast::warning(format!("No host “{host_query}” is saved")));
                             return;
                         }
                     }
@@ -1127,7 +1128,7 @@ impl AppState {
                     });
                 } else {
                     self.pending_deep_link = None;
-                    self.show_toast(format!("Agent \"{agent_id}\" not found"));
+                    self.show_toast(Toast::warning("The agent of this link is not on this host"));
                 }
             }
             DeepLink::Workspace { host, workspace_id } => {
@@ -1140,14 +1141,14 @@ impl AppState {
                             });
                             let label = saved.label.clone();
                             self.connect_to_saved_host(&saved);
-                            self.show_toast(format!("Switching to {label}"));
+                            self.show_toast(Toast::working(format!("Switching to {label}")));
                             return;
                         }
                         Some(_) => {}
                         None => {
                             crate::ui::settings::open_connection_section();
                             self.open_view(ActiveView::Settings);
-                            self.show_toast(format!("Saved host \"{host_query}\" not found"));
+                            self.show_toast(Toast::warning(format!("No host “{host_query}” is saved")));
                             return;
                         }
                     }
@@ -1164,7 +1165,7 @@ impl AppState {
                     });
                 } else {
                     self.pending_deep_link = None;
-                    self.show_toast(format!("Workspace \"{workspace_id}\" not found"));
+                    self.show_toast(Toast::warning("The workspace of this link is not on this host"));
                 }
             }
             DeepLink::BugReport { case_id } => {
@@ -1204,7 +1205,7 @@ impl AppState {
                     self.select_agent(agent_id);
                 } else if agents_listed {
                     self.pending_deep_link = None;
-                    self.show_toast(format!("Agent \"{agent_id}\" not found"));
+                    self.show_toast(Toast::warning("The agent of this link is not on this host"));
                 }
             }
             Some(DeepLink::Workspace { workspace_id, .. }) => {
@@ -1214,7 +1215,7 @@ impl AppState {
                     self.select_workspace(workspace_id);
                 } else if workspaces_listed {
                     self.pending_deep_link = None;
-                    self.show_toast(format!("Workspace \"{workspace_id}\" not found"));
+                    self.show_toast(Toast::warning("The workspace of this link is not on this host"));
                 }
             }
             _ => {}
@@ -1272,9 +1273,15 @@ impl AppState {
         self.send_cmd(UiCommand::Reconnect { url, password });
     }
 
-    pub fn show_toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now()));
+    pub fn show_toast(&mut self, toast: impl Into<Toast>) {
+        self.toast = Some(toast.into().replacing(self.toast.take()));
         self.toast_undo = None;
+    }
+
+    /// The whole message on screen.
+    #[cfg(test)]
+    pub fn toast_text(&self) -> Option<String> {
+        self.toast.as_ref().map(Toast::text)
     }
 
     /// The clock of spinners and shimmers in seconds, which stands still within a frame. All that look
@@ -1422,11 +1429,11 @@ impl AppState {
         }
         self.clipboard_sync.paused = !self.clipboard_sync.paused;
         self.sync_clipboard_subscription();
-        self.show_toast(if self.clipboard_sync.paused {
+        self.show_toast(Toast::done(if self.clipboard_sync.paused {
             "Clipboard sync paused"
         } else {
             "Clipboard sync resumed"
-        });
+        }));
     }
 
     /// Evaluates locally copied UTF-8 text and publishes it if opt-in clipboard sync is active.
@@ -1481,7 +1488,7 @@ impl AppState {
     pub fn submit_daemon_config_patch(&mut self, patch: serde_json::Value) {
         if patch.get("agentProfiles").is_some() {
             if !self.supports_profiles() || self.daemon_config.is_none() {
-                self.show_toast("Agent profiles are unavailable on this daemon");
+                self.show_toast(Toast::warning("This daemon has no agent profiles"));
                 return;
             }
             if self.daemon_drafts.profiles.saving {

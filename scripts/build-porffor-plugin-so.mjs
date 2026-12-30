@@ -1609,11 +1609,15 @@ export function openExternalUrl(url) {
   return syncPromise(undefined);
 }
 
+function toast(msg, variant) {
+  __hostEffects.push({ kind: "toast", message: "" + msg, variant: "" + (variant || "") });
+}
+
 const __toastApi = {
-  show(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
-  success(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
-  error(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
-  info(msg) { __hostEffects.push({ kind: "toast", message: "" + msg }); },
+  show(msg, options) { toast(msg, options && options.variant); },
+  success(msg) { toast(msg, "success"); },
+  error(msg) { toast(msg, "error"); },
+  info(msg) { toast(msg, "info"); },
 };
 export function useToast() { return __toastApi; }
 

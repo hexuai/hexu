@@ -19,6 +19,7 @@ use crate::protocol::{AgentOptionControl, DiffScope};
 use crate::state::{AppState, ExplorerTab};
 use crate::tabs_layout::PaneContent;
 use crate::theme::ui_row;
+use crate::toast::Toast;
 use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, show_agent_links};
 use crate::ui::widgets::CONTROL_HEIGHT;
@@ -512,7 +513,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 state.stop_agent(id);
             }
             if count > 0 {
-                state.show_toast(format!("Stopping {}", plural(count, "agent")));
+                state.show_toast(Toast::working(format!("Stopping {}", plural(count, "agent"))));
             }
         }
         Some(BroadcastAction::Clear) => state.clear_broadcast(),

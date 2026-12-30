@@ -319,18 +319,18 @@ fn bulk_tab_close_keeps_running_tabs_open() {
 
     state.close_tabs_to_right("a1");
     assert_eq!(state.workspace_tabs(), ["a1", "a2"]);
-    assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+    assert_eq!(state.toast_text().as_deref(), Some("Kept 1 running tab open"));
 
     state.select_agent("a3".into());
     state.close_other_tabs("a1");
     assert_eq!(state.workspace_tabs(), ["a1", "a2"]);
-    assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+    assert_eq!(state.toast_text().as_deref(), Some("Kept 1 running tab open"));
 
     let gid = state.create_tab_group(Some("a1".into()), None);
     state.add_tab_to_group("a2", &gid);
     state.close_tab_group(&gid);
     assert_eq!(state.workspace_tabs(), ["a2"]);
-    assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+    assert_eq!(state.toast_text().as_deref(), Some("Kept 1 running tab open"));
 }
 
 #[test]

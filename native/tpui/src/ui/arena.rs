@@ -21,6 +21,7 @@ use super::widgets::{
 use super::workspace_tab::{Action, Rail, Tab};
 use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use art::Art;
 use egui::{
     Align, Color32, Id, Layout, Rect, RichText, Role, Sense, Stroke, TextureHandle, TextureOptions,
@@ -254,7 +255,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     }
     if show.player.as_ref().is_some_and(|player| player.has_failed()) {
         state.arena.session_mut(workspace).sound_enabled = false;
-        state.show_toast("No audio player available for arena sounds");
+        state.show_toast(Toast::warning("No program here can play the arena sounds"));
     }
     let session = state.arena.session_mut(workspace);
     let fight = session.fight.get_or_insert_with(Fight::lobby);

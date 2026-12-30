@@ -6,8 +6,11 @@ use crate::client::UiCommand;
 use crate::clipboard::PastedImage;
 use crate::display::plural;
 use crate::protocol::UploadedImage;
+use crate::toast::Toast;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+
+const NO_UPLOADS: &str = "The daemon of this host takes no files";
 
 #[derive(Clone, Debug)]
 pub struct UserImage {
@@ -269,6 +272,23 @@ impl AppState {
         true
     }
 
+    /// What a toast says while files go to another host: how far the only one is, or how many are left.
+    pub(super) fn upload_toast(&self, file_name: &str, share: Option<f32>) -> Toast {
+        match (self.active_uploads.len(), share) {
+            (left @ 2.., _) => Toast::working(format!("Uploading {}", plural(left, "file"))),
+            (_, Some(share)) => Toast::working(format!("Uploading {file_name}")).share(share),
+            _ => Toast::working(format!("Uploading {file_name}")),
+        }
+    }
+
+    /// Says that a file arrived, or how many are left.
+    pub(super) fn show_uploaded(&mut self, file_name: &str) {
+        self.show_toast(match self.active_uploads.values().next() {
+            Some(left) => self.upload_toast(left, None),
+            None => Toast::done(format!("Uploaded {file_name}")),
+        });
+    }
+
     fn enqueue_remote_upload(
         &mut self,
         target: crate::client::UploadTarget,
@@ -300,11 +320,11 @@ impl AppState {
             }
             crate::clipboard::ClipboardTerminalPaste::Image(img) => {
                 if !self.is_remote_host() {
-                    self.show_toast("Clipboard images attach in the message box or remote terminals");
+                    self.show_toast(Toast::warning("A local terminal takes no images").detail("Paste the image into the message box"));
                     return;
                 }
                 if !self.features().uploaded_image_attachments {
-                    self.show_toast("Remote host does not support file uploads");
+                    self.show_toast(Toast::warning(NO_UPLOADS));
                     return;
                 }
                 let file_name = format!("clipboard-{}.png", img.id);
@@ -317,7 +337,7 @@ impl AppState {
                     },
                     file_name.clone(),
                 );
-                self.show_toast(format!("Uploading {file_name}"));
+                self.show_toast(self.upload_toast(&file_name, None));
             }
         }
     }
@@ -332,11 +352,11 @@ impl AppState {
     ) {
         if let Some(terminal_id) = terminal_target {
             if !self.is_remote_host() {
-                self.show_toast("Image drops attach in the message box or remote terminals");
+                self.show_toast(Toast::warning("A local terminal takes no images").detail("Drop the image on the message box"));
                 return;
             }
             if !self.features().uploaded_image_attachments {
-                self.show_toast("Remote host does not support file uploads");
+                self.show_toast(Toast::warning(NO_UPLOADS));
                 return;
             }
             let ext = if is_png { "png" } else { "bin" };
@@ -355,7 +375,7 @@ impl AppState {
                 },
                 file_name.clone(),
             );
-            self.show_toast(format!("Uploading {file_name}"));
+            self.show_toast(self.upload_toast(&file_name, None));
             return;
         }
 
@@ -365,7 +385,7 @@ impl AppState {
                 self.active_view = ActiveView::Conversation;
             }
             self.focus_composer = true;
-            self.show_toast("Attached 1 image");
+            self.show_toast(Toast::done("Attached 1 image"));
         }
     }
 
@@ -431,18 +451,14 @@ impl AppState {
                 if !raw.is_empty() {
                     let escaped = crate::clipboard::shell_escape_paths(&raw);
                     self.paste_text_into_terminal(&terminal_id, &escaped);
-                    self.show_toast(format!(
-                        "Inserted {} into terminal",
-                        plural(raw.len(), "path")
-                    ));
+                    self.show_toast(Toast::done(format!("Inserted {} into the terminal", plural(raw.len(), "path"))));
                 }
                 return;
             }
             if !self.features().uploaded_image_attachments {
-                self.show_toast("Remote host does not support file uploads");
+                self.show_toast(Toast::warning(NO_UPLOADS));
                 return;
             }
-            let count = paths.len();
             let first_name = paths
                 .first()
                 .and_then(|p| p.file_name())
@@ -463,11 +479,7 @@ impl AppState {
                     name,
                 );
             }
-            self.show_toast(if count == 1 {
-                format!("Uploading {first_name}")
-            } else {
-                format!("Uploading {}", plural(count, "file"))
-            });
+            self.show_toast(self.upload_toast(&first_name, None));
             return;
         }
 
@@ -517,7 +529,7 @@ impl AppState {
 
         if in_report {
             if !other_paths.is_empty() {
-                self.show_toast("Only pictures can go with a bug report");
+                self.show_toast(Toast::warning("A bug report takes only pictures"));
             }
             return;
         }
@@ -525,7 +537,7 @@ impl AppState {
         if !other_paths.is_empty() {
             if remote {
                 if !self.features().uploaded_image_attachments {
-                    self.show_toast("Remote host does not support file uploads");
+                    self.show_toast(Toast::warning(NO_UPLOADS));
                 } else {
                     for path in &other_paths {
                         let name = path
@@ -561,20 +573,13 @@ impl AppState {
             self.cursor_to_end |= attached_paths > 0;
             let images = plural(attached_imgs, "image");
             let files = plural(attached_paths, "file");
-            self.show_toast(match (attached_imgs, attached_paths) {
+            self.show_toast(Toast::done(match (attached_imgs, attached_paths) {
                 (_, 0) => format!("Attached {images}"),
                 (0, _) => format!("Attached {files}"),
                 _ => format!("Attached {images} and {files}"),
-            });
+            }));
         } else if queued_uploads > 0 {
-            self.show_toast(if queued_uploads == 1 {
-                format!(
-                    "Uploading {}",
-                    first_upload_name.as_deref().unwrap_or("file")
-                )
-            } else {
-                format!("Uploading {}", plural(queued_uploads, "file"))
-            });
+            self.show_toast(self.upload_toast(first_upload_name.as_deref().unwrap_or("file"), None));
         }
     }
 
@@ -628,7 +633,7 @@ impl AppState {
                     self.wayland_dnd_hovering = false;
                     if let Some(terminal_id) = terminal_target.clone() {
                         self.paste_text_into_terminal(&terminal_id, text.trim());
-                        self.show_toast("Inserted dropped text into terminal");
+                        self.show_toast(Toast::done("Inserted the text into the terminal"));
                         continue;
                     }
                     let target = if in_new_workspace {
@@ -645,7 +650,7 @@ impl AppState {
                     }
                     self.focus_composer = true;
                     self.cursor_to_end = true;
-                    self.show_toast("Inserted dropped text");
+                    self.show_toast(Toast::done("Inserted the text"));
                 }
             }
         }

@@ -783,10 +783,9 @@ impl ChordState {
         self.pending = None;
     }
 
-    /// Human-readable status label while awaiting the second key of a chord.
-    pub fn pending_label(&self) -> Option<String> {
-        self.pending
-            .map(|p| format!("{}, ...", p.stroke.display_label()))
+    /// The keys pressed so far while a chord waits for its second ones.
+    pub fn pending_keys(&self) -> Option<String> {
+        self.pending.map(|p| p.stroke.display_label())
     }
 }
 

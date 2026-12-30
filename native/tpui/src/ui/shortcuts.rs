@@ -2,6 +2,7 @@ use crate::keybindings::{ChordMatch, KeyStroke, ShortcutAction, is_function_key,
 use crate::motion;
 use crate::pane;
 use crate::state::{ActiveView, AppState, CommandScope};
+use crate::toast::Toast;
 use crate::ui::widgets::ScrollKey;
 use crate::ui::{
     better_paseo, browser, bug_reports, completions, explorer, find, quick_terminal, settings,
@@ -238,7 +239,7 @@ fn execute_shortcut_action(
         ShortcutAction::ToggleBroadcast => {
             if state.broadcast.active {
                 state.clear_broadcast();
-                state.show_toast("Cleared multi-send");
+                state.show_toast(Toast::done("Multi-send is off"));
             } else if state.is_split() {
                 state.broadcast_to_split_panes();
             } else {
@@ -249,10 +250,7 @@ fn execute_shortcut_action(
             if let Some(cur) = state.selected_agent_id.clone() {
                 let gid = state.create_tab_group(Some(cur), None);
                 if let Some(g) = state.tab_groups.get(&gid) {
-                    state.show_toast(format!(
-                        "Added to {}. Right-click the group to rename it.",
-                        g.name
-                    ));
+                    state.show_toast(Toast::done(format!("Added to {}", g.name)).detail(tabs::RENAME_GROUP));
                 }
             }
         }
@@ -293,7 +291,7 @@ fn execute_shortcut_action(
         }
         ShortcutAction::Stroll => {
             if motion::is_calm() {
-                state.show_toast("No paseo in Zen mode");
+                state.show_toast(Toast::note("Zen mode has no paseo"));
             } else {
                 stroll::open(ctx);
             }

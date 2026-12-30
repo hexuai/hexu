@@ -5,6 +5,7 @@ use crate::icons::{FileIcon, Icon};
 use crate::protocol::{AgentMetric, ProviderSnapshotEntry};
 use crate::state::{AppState, UserImage};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::better_paseo::{format_cost, format_tokens};
 use crate::ui::find;
 use crate::ui::widgets::{
@@ -55,7 +56,9 @@ fn is_probably_text_file(path: &Path) -> bool {
 
 pub(super) fn open_attached_file(ctx: &egui::Context, state: &mut AppState, path: PathBuf) {
     if !path.is_file() {
-        state.show_toast(format!("File not found: {}", path.display()));
+        state.show_toast(
+            Toast::warning("File not found").detail(crate::display::home_relative(&path)),
+        );
         return;
     }
     if is_previewable_image_path(&path) {
@@ -67,7 +70,7 @@ pub(super) fn open_attached_file(ctx: &egui::Context, state: &mut AppState, path
         return;
     }
     if let Err(err) = crate::browser::open_external_file(&path) {
-        state.show_toast(err);
+        state.show_toast(Toast::failed("Could not open the file").detail(err));
     }
 }
 

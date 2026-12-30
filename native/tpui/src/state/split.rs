@@ -1,6 +1,7 @@
 use super::{ActiveView, AppState};
 use crate::client::{TerminalSlot, UiCommand};
 use crate::tabs_layout::{PaneContent, SplitAxis, SplitDropZone, SplitLayout, SplitPreset};
+use crate::toast::Toast;
 
 impl AppState {
     /// Returns the `PaneContent` currently shown in the single-pane main area.
@@ -560,7 +561,7 @@ impl AppState {
             }
         }
         if valid.len() < 2 {
-            self.show_toast("Need at least two open tabs for a split layout");
+            self.show_toast(Toast::warning("A split needs at least two open tabs"));
             return;
         }
         let Some(layout) = SplitLayout::from_preset_contents(&valid, preset) else {
@@ -601,7 +602,7 @@ impl AppState {
             }
         }
         if valid.len() < 2 {
-            self.show_toast("Need at least two open tabs to split");
+            self.show_toast(Toast::warning("A split needs at least two open tabs"));
             return;
         }
         let Some(layout) = SplitLayout::from_agents(&valid, axis) else {

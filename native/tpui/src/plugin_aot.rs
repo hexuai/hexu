@@ -86,6 +86,9 @@ pub enum PluginEffect {
     Toast {
         #[serde(default)]
         message: String,
+        /// `success`, `warning`, `error`, `info` or nothing.
+        #[serde(default)]
+        variant: String,
     },
     Rpc {
         #[serde(default)]

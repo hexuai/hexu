@@ -19,6 +19,7 @@ use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree, identity_init
 use crate::protocol::{AgentStatus, HostStatus};
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, SidebarHoverTarget};
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::composer::DraggedSession;
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::help;
@@ -968,7 +969,7 @@ pub(crate) fn next_attention(state: &mut AppState) {
         .iter()
         .position(|(id, _)| Some(id.as_str()) == state.selected_agent_id.as_deref());
     if queue.is_empty() || (index.is_some() && queue.len() == 1) {
-        state.show_toast("No other agents need attention");
+        state.show_toast(Toast::note("No other agents need attention"));
         return;
     }
     let next = index.map_or(0, |i| (i + 1) % queue.len());
@@ -2344,11 +2345,11 @@ fn apply_actions(
     }
     if let Some((name, member)) = actions.new_focus {
         let name = state.add_focus_set(&name, [member].into());
-        state.show_toast(format!("Made the focus set {name}. Choose it above the list."));
+        state.show_toast(Toast::done(format!("Made the focus set {name}")).detail("Choose it above the list"));
     }
     if let Some(dir) = actions.copy_dir {
         crate::clipboard::write_clipboard_text(ctx, &dir);
-        state.show_toast("Copied directory");
+        state.show_toast(Toast::done("Copied path"));
     }
 }
 
@@ -2470,7 +2471,7 @@ fn draw_row(
                     if menu_row(ui, p, new_row).clicked() {
                         actions.new_workspace_in_dir = Some(dir.clone());
                     }
-                    let copy_row = MenuRow { icon: Some(Icon::Copy), label: "Copy directory", ..Default::default() };
+                    let copy_row = MenuRow { icon: Some(Icon::Copy), label: "Copy path", ..Default::default() };
                     if menu_row(ui, p, copy_row).clicked() {
                         actions.copy_dir = Some(dir.clone());
                     }
@@ -2956,7 +2957,7 @@ fn draw_workspace_row(
         if !ws_dir.is_empty() {
             let copy_row = MenuRow {
                 icon: Some(Icon::Copy),
-                label: "Copy directory",
+                label: "Copy path",
                 ..Default::default()
             };
             if menu_row(ui, p, copy_row).clicked() {
@@ -3265,7 +3266,7 @@ fn draw_agent_row(
         if !cwd.is_empty() {
             let copy_row = MenuRow {
                 icon: Some(Icon::Copy),
-                label: "Copy directory",
+                label: "Copy path",
                 ..Default::default()
             };
             if menu_row(ui, p, copy_row).clicked() {
@@ -3635,7 +3636,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
             state.config.save();
             crate::config::AppConfig::flush_saves();
             if state.toast_undo.is_none() {
-                state.show_toast(format!("Notifications · {}", next.label()));
+                state.show_toast(Toast::done(format!("Notifications: {}", next.label())));
             }
         }
     }
@@ -3934,7 +3935,7 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
     if let Some(host) = switch_to {
         let name = host.label.clone();
         state.connect_to_saved_host(&host);
-        state.show_toast(format!("Switching to {name}"));
+        state.show_toast(Toast::working(format!("Switching to {name}")));
     }
 }
 

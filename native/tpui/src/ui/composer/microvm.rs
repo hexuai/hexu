@@ -4,6 +4,7 @@ use crate::microvm::smol::{Action, Machine, Status};
 use crate::pane::Pane;
 use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::widgets::{
     MenuRow, SelectStyle, cached_no_wrap_galley, menu_caption, menu_row, menu_separator, select, submenu_row,
 };
@@ -22,7 +23,7 @@ pub(super) fn update(ui: &Ui, state: &mut AppState, agent_id: &str) {
     });
     let inspect = !state.microvm.busy() && !state.manager_microvm_busy();
     if let Some(error) = state.composer_microvm.update(ui.ctx(), target, inspect) {
-        state.show_toast(error);
+        state.show_toast(Toast::failed(error));
     }
 }
 

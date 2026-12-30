@@ -5,6 +5,7 @@ use super::{
 use crate::ask::Ask;
 use crate::qr::Qr;
 use crate::state::AppState;
+use crate::toast::Toast;
 use crate::ui::widgets::{CONTROL_HEIGHT, command_box, loading_mark};
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Ui, Vec2};
 use serde_json::Value;
@@ -208,7 +209,7 @@ impl AppState {
                     return;
                 };
                 crate::clipboard::write_clipboard_text(ctx, link);
-                self.show_toast("Copied pairing link");
+                self.show_toast(Toast::done("Copied pairing link"));
             }
             _ => return,
         }
@@ -362,7 +363,7 @@ mod tests {
                 .iter()
                 .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == LINK))
         );
-        assert_eq!(state.toast.as_ref().map(|(text, _)| text.as_str()), Some("Copied pairing link"));
+        assert_eq!(state.toast_text().as_deref(), Some("Copied pairing link"));
         state.config.clipboard_sync.enabled = true;
         state.config.clipboard_sync.exclude_sensitive = false;
         assert!(matches!(

@@ -3,6 +3,7 @@
 
 use crate::cpu_limit::Group;
 use crate::fs_stats::{DeviceRate, FsDetail, FsSnapshot, HealthLevel, PsiIo, classify_btrfs_health};
+use crate::toast::Toast;
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -743,7 +744,7 @@ impl IoThrottler {
         self.worker.as_ref().is_some_and(|w| !w.replies.is_empty())
     }
 
-    pub fn poll(&mut self) -> Option<Option<String>> {
+    pub fn poll(&mut self) -> Option<Option<Toast>> {
         let reply =
             self.worker.as_ref()?.replies.try_iter().filter(|r| r.generation == self.generation).last()?;
         let pending = std::mem::take(&mut self.pending);
@@ -751,12 +752,12 @@ impl IoThrottler {
             Ok(target) => {
                 self.target = target;
                 self.level = reply.level;
-                Some(pending.then(|| match self.mode {
-                    IoThrottleMode::Off => "Disk I/O throttle off".to_owned(),
-                    IoThrottleMode::Auto => "Automatic disk I/O control enabled".to_owned(),
-                    IoThrottleMode::Manual(level) => {
-                        format!("Disk I/O limit set to {}", level.label())
-                    }
+                Some(pending.then(|| {
+                    Toast::done(match self.mode {
+                        IoThrottleMode::Off => "Disk I/O limit removed".to_owned(),
+                        IoThrottleMode::Auto => "Disk I/O limit set to automatic".to_owned(),
+                        IoThrottleMode::Manual(level) => format!("Disk I/O limit set to {}", level.label()),
+                    })
                 }))
             }
             Err(err) => {
@@ -764,7 +765,7 @@ impl IoThrottler {
                 self.group = None;
                 self.level = ThrottleLevel::Calm;
                 self.target.clear();
-                Some(Some(format!("Could not change disk I/O limits: {err}")))
+                Some(Some(Toast::failed("Could not change the disk I/O limit").detail(err)))
             }
         }
     }
@@ -1012,11 +1013,11 @@ mod tests {
             result: Err(io::Error::other("not delegated")),
         };
         reply.send(fail(6)).unwrap();
-        assert_eq!(control.poll(), None);
+        assert!(control.poll().is_none());
         assert!(control.pending);
         assert_eq!(control.mode, IoThrottleMode::Auto);
         reply.send(fail(7)).unwrap();
-        assert!(control.poll().unwrap().unwrap().contains("not delegated"));
+        assert!(control.poll().unwrap().unwrap().detail.contains("Not delegated"));
         assert!(!control.pending);
         assert_eq!(control.mode, IoThrottleMode::Off);
     }

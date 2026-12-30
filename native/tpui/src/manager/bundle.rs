@@ -3,6 +3,7 @@ use crate::ask::Ask;
 use crate::client::UiCommand;
 use crate::plugins::PluginListItem;
 use crate::state::{AppState, ConnectionState};
+use crate::toast::Toast;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -172,7 +173,10 @@ impl AppState {
                 }
             }
             Ok(Action::Skip) if manual => {
-                self.show_toast("Could not prepare Manager. Check the daemon plugin configuration and bundled directory.");
+                self.show_toast(
+                    Toast::failed("Could not prepare Manager")
+                        .detail("Check the plugin settings of the daemon and the folder of its built-in plugins"),
+                );
             }
             Ok(Action::Reload(path))
                 if self
@@ -183,7 +187,7 @@ impl AppState {
                     plugin_id: PLUGIN.into(),
                 });
             }
-            Err(error) => self.show_toast(format!("Could not prepare Manager. {error}")),
+            Err(error) => self.show_toast(Toast::failed("Could not prepare Manager").detail(error)),
             _ => {}
         }
         true
@@ -213,7 +217,7 @@ impl AppState {
         self.changes.pane(crate::pane::Pane::Conversation);
         match output {
             Ok(_) => self.install_missing_manager(path, manual),
-            Err(error) => self.show_toast(format!("Could not enable plugins for Manager. {error}")),
+            Err(error) => self.show_toast(Toast::failed("Could not enable plugins for Manager").detail(error)),
         }
     }
 
@@ -226,12 +230,12 @@ impl AppState {
             Ok(_) => {
                 self.manager.bundle_install = InstallState::Refreshing;
                 if manual {
-                    self.show_toast("Installed Manager");
+                    self.show_toast(Toast::done("Installed Manager"));
                 }
             }
             Err(error) => {
                 self.manager.bundle_install = InstallState::Idle;
-                self.show_toast(format!("Could not install Manager. {error}"));
+                self.show_toast(Toast::failed("Could not install Manager").detail(error));
             }
         }
         self.send_cmd(UiCommand::PluginList);

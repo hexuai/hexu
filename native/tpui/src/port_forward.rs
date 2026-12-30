@@ -8,6 +8,7 @@
 
 use crate::connection::Connection;
 use crate::relay;
+use crate::toast::Toast;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -512,12 +513,12 @@ pub enum PortForwardCommand {
     Shutdown,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PortForwardEvent {
     Changed(Vec<PortForwardSummary>),
     RequestTicket,
     ReadyToOpen { id: u64, url: String },
-    Toast(String),
+    Toast(Toast),
 }
 
 #[derive(Clone)]
@@ -1026,9 +1027,7 @@ impl ManagerState {
                         || (self.server_id.is_none() && self.daemon_url != daemon_url));
                 if host_changed && !self.forwards.is_empty() {
                     self.stop_all_forwards().await;
-                    self.emit(PortForwardEvent::Toast(
-                        "Stopped port forwards from previous host".into(),
-                    ));
+                    self.emit(PortForwardEvent::Toast(Toast::note("The ports of the last host are no longer forwarded")));
                 }
                 self.daemon_connected = connected;
                 self.daemon_url = daemon_url;
@@ -1043,7 +1042,7 @@ impl ManagerState {
                     if self.forwards.len() != previous {
                         self.publish_summaries();
                         self.emit(PortForwardEvent::Toast(
-                            "Reverse port forwarding stopped. This daemon does not support it.".into(),
+                            Toast::warning("Reverse forwarding stopped").detail("This daemon has no support for it"),
                         ));
                     }
                 }
@@ -1113,18 +1112,18 @@ impl ManagerState {
                 let listener = match TcpListener::bind(("127.0.0.1", bind_port)).await {
                     Ok(l) => l,
                     Err(e) => {
-                        self.emit(PortForwardEvent::Toast(format!(
-                            "Could not bind local port for :{remote_port}: {e}"
-                        )));
+                        self.emit(PortForwardEvent::Toast(
+                            Toast::failed(format!("Could not forward port {remote_port}")).detail(e),
+                        ));
                         return true;
                     }
                 };
                 let bound_local = match listener.local_addr() {
                     Ok(a) => a.port(),
                     Err(e) => {
-                        self.emit(PortForwardEvent::Toast(format!(
-                            "Could not read bound local port: {e}"
-                        )));
+                        self.emit(PortForwardEvent::Toast(
+                            Toast::failed(format!("Could not forward port {remote_port}")).detail(e),
+                        ));
                         return true;
                     }
                 };
@@ -1194,9 +1193,9 @@ impl ManagerState {
                 label,
             } => {
                 if !self.supports_reverse {
-                    self.emit(PortForwardEvent::Toast(
-                        "Reverse forwarding requires TurboPaseo on the remote host".into(),
-                    ));
+                    self.emit(PortForwardEvent::Toast(Toast::warning(
+                        "Reverse forwarding needs TurboPaseo on the remote host",
+                    )));
                     return true;
                 }
                 if self.forwards.values().any(|f| {
@@ -1204,9 +1203,7 @@ impl ManagerState {
                         && f.local_port == local_port
                         && (remote_port == 0 || f.requested_remote_port == remote_port)
                 }) {
-                    self.emit(PortForwardEvent::Toast(format!(
-                        "Local port :{local_port} is already reverse-forwarded"
-                    )));
+                    self.emit(PortForwardEvent::Toast(Toast::warning(format!("Port {local_port} is forwarded already"))));
                     return true;
                 }
 
@@ -1816,7 +1813,7 @@ impl ManagerState {
                 }) {
                     fwd.status = PortForwardStatus::Error(err.clone());
                     self.publish_summaries();
-                    self.emit(PortForwardEvent::Toast(err));
+                    self.emit(PortForwardEvent::Toast(Toast::failed("Reverse forwarding failed").detail(err)));
                 }
             }
             TunnelFrame::ReverseListen { .. } | TunnelFrame::ReverseUnlisten { .. } => {}
@@ -2299,7 +2296,7 @@ mod tests {
         run_manager(commands, events, None).await;
         let log: Vec<_> = rx.try_iter().collect();
         assert_eq!(log.iter().filter(|e| **e == PortForwardEvent::RequestTicket).count(), 1);
-        assert!(log.iter().any(|e| matches!(e, PortForwardEvent::Toast(text) if text.contains("Reverse"))));
+        assert!(log.iter().any(|e| matches!(e, PortForwardEvent::Toast(toast) if toast.title.contains("Reverse"))));
     }
 
     #[tokio::test]

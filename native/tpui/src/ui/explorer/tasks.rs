@@ -7,6 +7,7 @@ use crate::pane::Pane;
 use crate::protocol::{AgentProgress, AgentStatus, TodoItem};
 use crate::state::{ActiveView, AppState, TaskStatus};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, empty_state, hairline, muted, paint_cached_text,
     paint_hover, paint_icon, paint_meter, paint_status_indicator, paint_truncated_text,
@@ -701,7 +702,7 @@ fn apply_action(state: &mut AppState, action: Option<TasksAction>, ctx: &egui::C
         }
         Some(TasksAction::CopyText(text)) => {
             write_clipboard_text(ctx, &text);
-            state.show_toast("Copied task");
+            state.show_toast(Toast::done("Copied task"));
         }
         Some(TasksAction::ClearFilter) => {
             with_explorer_state(view_id(), |view| {

@@ -77,6 +77,8 @@ Connection, install, account, and voice edits apply immediately; **Leave without
 
 **Notifications**: **Standard** (selected events), **Needs input** (questions/permissions), **Quiet** (desktop silent; phones alert). **Hide notification previews** replaces titles/messages with generic notice. **Send test notification** checks delivery.
 
+Toasts above the message box report results inside the window. A toast stays while the pointer rests on it; errors and warnings stay longer and can be dismissed.
+
 Daemon-wide (when supported):
 - **Agents → Check provider usage**: polls account usage.
 - **Agents → Terminal agent hooks**: reports terminal-agent activity (confirming edits host configs).

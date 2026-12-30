@@ -13,6 +13,7 @@ use crate::icons::{BrandIcon, Icon};
 use crate::protocol::ProviderSnapshotEntry;
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::toast::Toast;
 use crate::ui::detail_render::{cached_markdown_doc, code_well_frame};
 use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::widgets::{
@@ -160,19 +161,19 @@ fn perform(ui: &Ui, state: &mut AppState, what: Do) {
             if state.agents.contains_key(&agent) {
                 state.select_agent(agent);
             } else {
-                state.show_toast("The chat of this agent is gone");
+                state.show_toast(Toast::warning("The chat of this agent is gone"));
             }
         }
         Do::Url(url) => {
             let external = ui.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
             if let Err(error) = crate::browser::open_link(ui.ctx(), &url, None, external) {
-                state.show_toast(error);
+                state.show_toast(Toast::failed("Could not open the link").detail(error));
             }
         }
         Do::Copy(id) => {
             let report = state.bug_reports.clean_report(&id, &state.config.bug_reports);
             crate::clipboard::write_clipboard_text(ui.ctx(), &report);
-            state.show_toast("Copied the report without private data");
+            state.show_toast(Toast::done("Copied the report without private data"));
         }
         Do::Edit { id, step, title, body, done } => state.bug_reports.edit(&id, step, &title, &body, done),
         Do::Settings => open_settings(state),

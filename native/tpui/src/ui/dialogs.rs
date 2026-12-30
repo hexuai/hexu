@@ -3,6 +3,7 @@ use crate::display::single_line_summary;
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ui_font, ui_mono, ui_row};
+use crate::toast::Toast;
 use crate::ui::widgets::{
     ButtonKind, TextButton, Tone, confirm_dialog, muted, notice, segmented_control,
 };
@@ -120,7 +121,7 @@ pub(super) fn show_remove_host_confirm_modal(ctx: &egui::Context, state: &mut Ap
         if answer {
             if state.config.remove_saved_host(&host_id) {
                 state.config.save();
-                state.show_toast(format!("Removed {label}"));
+                state.show_toast(Toast::done(format!("Removed {label}")));
             }
         }
     }
@@ -220,7 +221,7 @@ pub(super) fn show_lan_pairing_incoming(ctx: &egui::Context, state: &mut AppStat
         let pid = req.pairing_id.clone();
         state.lan.incoming.retain(|item| item.pairing_id != pid);
         state.send_cmd(UiCommand::LanPairingCancel { pairing_id: pid });
-        state.show_toast("Pairing request denied");
+        state.show_toast(Toast::done("Pairing request denied"));
     }
 }
 

@@ -20,6 +20,7 @@ use crate::spydr::{
 };
 use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::toast::Toast;
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
@@ -591,7 +592,7 @@ pub(crate) fn worktree_created(
         Err(reason) => {
             let error = format!("Could not create the worktree. No run started. {reason}");
             view.worktree_error = Some(error.clone());
-            state.show_toast(error);
+            state.show_toast(Toast::failed("Could not create the worktree, so no run started").detail(reason));
         }
     }
 }
@@ -2431,7 +2432,7 @@ fn benchmark_note(ui: &mut Ui, p: &Palette) {
                 let external = ui.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
                 if let Err(err) = crate::browser::open_link(ui.ctx(), url, None, external) {
                     log::warn!("failed to open benchmark link {url}: {err}");
-                    crate::browser::request_toast(ui.ctx(), format!("Could not open link: {err}"));
+                    crate::browser::request_toast(ui.ctx(), Toast::failed("Could not open the link").detail(err));
                 }
             }
             crate::ui::link_menu::show_link_context_menu(&resp, p, url, None);
