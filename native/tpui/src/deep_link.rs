@@ -370,7 +370,7 @@ mod macos_events {
         if url.is_null() {
             return;
         }
-        // SAFETY: Swift/AppKit passes a NUL-terminated UTF-8 string for the duration of this call.
+        // SAFETY: The AppKit bridge passes a NUL-terminated UTF-8 string for the duration of this call.
         let Ok(raw) = unsafe { CStr::from_ptr(url) }.to_str() else {
             return;
         };

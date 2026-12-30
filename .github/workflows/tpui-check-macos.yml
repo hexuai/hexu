@@ -1,20 +1,6 @@
 name: TPUI macOS check
 
-# Apart from the check of Linux and Windows, as GitHub often has no Mac for hours.
 on:
-  push:
-    branches: [main]
-    paths: &paths
-      - 'native/tpui/**'
-      - '!native/tpui/mobile/**'
-      - 'native/tpui/mobile/src/connection.rs'
-      - 'native/tpui/mobile/src/relay.rs'
-      - 'native/ghostty/**'
-      - 'scripts/ci-source-times.sh'
-      - '.github/actions/cargo-cache/**'
-      - '.github/workflows/tpui-check-macos.yml'
-  pull_request:
-    paths: *paths
   workflow_dispatch:
 
 permissions:
@@ -30,7 +16,7 @@ env:
 
 jobs:
   check:
-    name: check (macos)
+    name: run tests (macos)
     runs-on: macos-15
     timeout-minutes: 30
     continue-on-error: true

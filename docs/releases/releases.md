@@ -8,11 +8,13 @@
 
 | Track | Tag | Version source | Workflow | Assets | `/releases/latest` |
 | --- | --- | --- | --- | --- | --- |
-| CLI (`tp-v*`) | `tp-v<major>.<minor>.<patch>[-N]` | [`tp/VERSION`](../../tp/VERSION) (`1.0.0`+) | [TP](../../.github/workflows/tp-release.yml) | [Rust `tp`](../../src/tp) (Linux x64, Windows x64, opt. macOS arm64/x64), `.sha256` + `SHA256SUMS` | `--latest=false` |
-| TPUI (`tpui-v*`) | `tpui-v<major>.<minor>.<patch>[-N]` | `native/tpui/Cargo.toml` (`1.0.0`+) | [TPUI](../../.github/workflows/tpui-release.yml) | `tpui-linux-x64`, `tpui-linux-x64.AppImage`, `tpui-linux-x64.flatpak`, `tpui-windows-x64.exe`, opt. `tpui-macos.dmg` (universal), `.sha256` + `SHA256SUMS` | `--latest=false` |
+| CLI (`tp-v*`) | `tp-v<major>.<minor>.<patch>[-N]` | [`tp/VERSION`](../../tp/VERSION) (`1.0.0`+) | [TP](../../.github/workflows/tp-release.yml) | [Rust `tp`](../../src/tp) (Linux x64, Windows x64, macOS arm64/x64), `.sha256` + `SHA256SUMS` | `--latest=false` |
+| TPUI (`tpui-v*`) | `tpui-v<major>.<minor>.<patch>[-N]` | `native/tpui/Cargo.toml` (`1.0.0`+) | [TPUI](../../.github/workflows/tpui-release.yml) | `tpui-linux-x64`, `tpui-linux-x64.AppImage`, `tpui-linux-x64.flatpak`, `tpui-windows-x64.exe`, `tpui-macos.zip` (universal app), optional `tpui-macos.dmg`, `.sha256` + `SHA256SUMS` | `--latest=false` |
 | Full / daemon | `v<paseo-version>[-tp][-N]` | `paseo/packages/server/package.json` | [Porffor](../../.github/workflows/porffor-release.yml) | Rust `tp`, patched Porffor `paseo-tp`, bundled plugins and `tpui` with installed-daemon and parity checks | `--latest` |
 
-Linux x64 and Windows x64 gate publish. macOS jobs set `continue-on-error: true`; `publish-macos` attaches macOS files afterward.
+Dedicated CLI and TPUI releases build Windows x64 and both macOS architectures on Linux Sortie runners. The native macOS job packages the TPUI disk image and runs launch and update checks when a runner is available.
+
+The dedicated Windows TPUI executable omits the built-in terminal while `libghostty-vt` lacks Linux-to-MSVC build support.
 
 ## How clients resolve updates
 
@@ -28,7 +30,7 @@ Only a matching tag push publishes; manual dispatch only verifies.
 1. Set the three-part version in [`tp/VERSION`](../../tp/VERSION).
 2. Push e.g. `tp-v1.0.0` (rebuild: append positive integer like `-2`).
 3. Confirm `tp --version` prints the full tag on published binaries (plain version elsewhere).
-4. Verify Linux/Windows sums; `publish-macos` adds macOS binaries, updates `SHA256SUMS`.
+4. Verify the Linux, Windows and macOS assets against `SHA256SUMS`. The release keeps the `tp-darwin-*` names as aliases for existing installers.
 
 ## Publish a TPUI release
 
@@ -36,8 +38,8 @@ Only a matching tag push publishes; manual dispatch only verifies.
 
 1. Bump `version` in `native/tpui/Cargo.toml` and `tpui` in `native/tpui/Cargo.lock` (deps unchanged for `--locked`).
 2. Push `tpui-v<version>` (e.g. `tpui-v1.0.0`; opt. `-N`).
-3. Linux/Windows `tpui` pass → `publish` checks sums, writes `SHA256SUMS`, publishes (`--latest=false`).
-4. `publish-macos` adds `tpui-macos.dmg`, `.sha256`, updated `SHA256SUMS`.
+3. After the Linux, Windows and macOS build jobs pass, `publish` verifies checksums and publishes the release.
+4. After the native macOS checks pass, `publish-macos` adds `tpui-macos.dmg` and updates `SHA256SUMS`. The macOS installer and in-app updater use this disk image.
 
 ## Publish a full / daemon release
 

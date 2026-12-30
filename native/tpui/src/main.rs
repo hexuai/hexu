@@ -1412,6 +1412,14 @@ fn main() -> eframe::Result {
     let bench_startup = args.bench_startup;
     #[cfg(target_os = "linux")]
     let default_renderer = args.renderer.is_none();
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn tpui_install_appkit_handlers();
+        }
+        // SAFETY: The AppKit handlers are installed once on the main thread before winit starts.
+        unsafe { tpui_install_appkit_handlers() };
+    }
     let result = eframe::run_native(
         ui::APP_TITLE,
         options,

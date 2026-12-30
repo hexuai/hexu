@@ -20,7 +20,7 @@ env:
 jobs:
   tpui:
     name: Package tpui for ${{ matrix.label }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.host == 'linux-x64' && 'ubuntu-24.04' || fromJSON('["self-hosted", "Linux", "X64", "sortie"]') }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -28,17 +28,17 @@ jobs:
         include:
           - host: linux-x64
             label: Linux x64
-            runner: ubuntu-24.04
-            zig: x86_64-linux
-            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
-            rust_targets: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-gnu
           - host: windows-x64
             label: Windows x64
-            runner: windows-2022
-            zig: x86_64-windows
-            zig_sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
-            rust_targets: x86_64-pc-windows-msvc
-    steps: &tpui_steps
+            target: x86_64-pc-windows-msvc
+          - host: macos-arm64
+            label: macOS arm64
+            target: aarch64-apple-darwin
+          - host: macos-x64
+            label: macOS x64
+            target: x86_64-apple-darwin
+    steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
@@ -52,32 +52,12 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
           test -n "$version"
           [[ "$GITHUB_REF_NAME" =~ ^"tpui-v$version"(-[1-9][0-9]*)?$ ]]
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: ./.github/actions/cross-rust
         with:
-          path: ${{ runner.temp }}/zig-archive
-          key: zig-0.17.1-${{ matrix.zig_sha256 }}
-      - name: Install Rust and Zig
-        shell: bash
-        env:
-          ZIG_BUILD: zig-${{ matrix.zig }}-0.17.1
-          ZIG_SHA256: ${{ matrix.zig_sha256 }}
-          RUST_TARGETS: ${{ matrix.rust_targets }}
-        run: |
-          rustup toolchain install 1.101.0 --profile minimal
-          rustup default 1.101.0
-          read -r -a targets <<< "$RUST_TARGETS"
-          rustup target add "${targets[@]}"
-          mkdir -p "$RUNNER_TEMP/zig-archive"
-          cd "$RUNNER_TEMP"
-          archive=zig-archive/$ZIG_BUILD.tar.xz tar=tar
-          # Only the tar of Windows itself unpacks zip files.
-          if [ "$RUNNER_OS" = Windows ]; then archive=zig-archive/$ZIG_BUILD.zip tar="$SYSTEMROOT/System32/tar.exe"; fi
-          [ -f "$archive" ] || curl -fsSL "https://ziglang.org/download/0.17.1/${archive#*/}" -o "$archive"
-          sum=$(command -v sha256sum || echo shasum -a 256)
-          printf '%s  %s\n' "$ZIG_SHA256" "$archive" | $sum -c -
-          "$tar" -xf "$archive"
-          printf '%s\n' "$RUNNER_TEMP/$ZIG_BUILD" >> "$GITHUB_PATH"
+          target: ${{ matrix.target }}
+          zig: ${{ matrix.host != 'windows-x64' && 'zig' || '' }}
       - uses: ./.github/actions/zig-cache
+        if: matrix.host != 'windows-x64'
         with:
           workload: tpui
       - uses: ./.github/actions/cargo-cache
@@ -86,9 +66,11 @@ jobs:
           lock-hash: ${{ hashFiles('native/tpui/Cargo.lock') }}
       - name: Read ghostty revision
         id: ghostty_key
+        if: matrix.host != 'windows-x64'
         shell: bash
         run: printf 'ghostty=%s\n' "$(sed -n 's/^TPUI_GHOSTTY_REVISION := //p' Makefile)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.host != 'windows-x64'
         with:
           path: builds/ghostty-vt*
           key: ghostty-${{ matrix.host }}-0.17.1-${{ steps.ghostty_key.outputs.ghostty }}
@@ -102,14 +84,14 @@ jobs:
       # OSTree can reuse runtime objects across SDK updates. Cache before installing the test app.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: flatpak
-        if: runner.os == 'Linux'
+        if: matrix.host == 'linux-x64'
         with:
           path: ~/.local/share/flatpak/repo
           key: flatpak-runtime-${{ runner.arch }}-${{ hashFiles('native/tpui/linux/io.github.maci0.tpui.yml') }}
           restore-keys: |
             flatpak-runtime-${{ runner.arch }}-
       - name: Install packaging tools (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.host == 'linux-x64'
         run: |
           sudo apt-get update
           sudo apt-get install -y squashfs-tools flatpak flatpak-builder mesa-vulkan-drivers xvfb
@@ -119,12 +101,12 @@ jobs:
           flatpak install --user -y --noninteractive flathub \
             org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: runner.os == 'Linux' && github.event_name != 'pull_request' && steps.flatpak.outputs.cache-hit != 'true'
+        if: matrix.host == 'linux-x64' && github.event_name != 'pull_request' && steps.flatpak.outputs.cache-hit != 'true'
         with:
           path: ~/.local/share/flatpak/repo
           key: ${{ steps.flatpak.outputs.cache-primary-key }}
       - name: Install what records the profile of tpui (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.host == 'linux-x64'
         run: |
           rustup component add llvm-tools
           cd "$RUNNER_TEMP"
@@ -133,7 +115,7 @@ jobs:
           unzip -q bun.zip
           printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
       - name: Build and verify the Linux binary, AppImage and Flatpak
-        if: runner.os == 'Linux'
+        if: matrix.host == 'linux-x64'
         run: |
           make -j2 tpui-dist tpui-appimage tpui-flatpak TPUI_PGO=1
           (cd dist && sha256sum -c ./*.sha256)
@@ -159,7 +141,7 @@ jobs:
           wait "$binary"
           wait "$appimage"
       - name: Verify that the AppImage and the Flatpak update themselves
-        if: runner.os == 'Linux'
+        if: matrix.host == 'linux-x64'
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
@@ -176,10 +158,119 @@ jobs:
           xvfb-run -a node scripts/tpui-update-check.ts \
             "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" dbus-run-session sh -c "flatpak run $app; sleep 90"
           test "$(flatpak info --user --show-commit $app)" != "$before"
-      - name: Build and verify the disk image
-        if: runner.os == 'macOS'
+      - name: Build and verify the program for Windows
+        if: matrix.host == 'windows-x64'
+        shell: bash
+        run: make tpui-cross-windows
+      - name: Build and verify the macOS executable
+        if: startsWith(matrix.host, 'macos-')
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.host }}
         run: |
-          make tpui-dmg
+          cpu=${TARGET%-apple-darwin}
+          make tpui-ghostty TPUI_GHOSTTY_DIR="ghostty-vt-$cpu" TPUI_ZIG_TARGET="$cpu-macos.$MACOSX_DEPLOYMENT_TARGET"
+          (
+            cd native/tpui
+            TPUI_GHOSTTY_PREFIX="$GITHUB_WORKSPACE/builds/ghostty-vt-$cpu" \
+              CARGO_TARGET_DIR="$GITHUB_WORKSPACE/builds/tpui-target" cargo build --release --locked --target "$TARGET" --bin tpui
+          )
+          mkdir -p slices
+          cp "builds/tpui-target/$TARGET/release/tpui" "slices/tpui-${PLATFORM#macos-}"
+          bash scripts/ci-verify-cross.sh "$TARGET" "slices/tpui-${PLATFORM#macos-}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: startsWith(matrix.host, 'macos-')
+        with:
+          name: tpui-macos-slice-${{ matrix.host }}
+          path: slices/tpui-*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !startsWith(matrix.host, 'macos-') }}
+        with:
+          name: tpui-release-${{ matrix.host }}
+          path: dist/tpui-*
+          if-no-files-found: error
+
+  tpui-macos-package:
+    name: Package the universal macOS app
+    needs: [tpui]
+    runs-on: ${{ fromJSON('["self-hosted", "Linux", "X64", "sortie"]') }}
+    timeout-minutes: 15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: tpui-macos-slice-*
+          merge-multiple: true
+          path: slices
+      - name: Install LLVM and zip packaging tools
+        shell: bash
+        run: |
+          if [[ ! -x /usr/lib/llvm-18/bin/llvm-lipo ]] || ! command -v zip >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends llvm-18 zip
+          fi
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Assemble, sign and verify the app archive
+        shell: bash
+        run: |
+          llvm-lipo -create slices/tpui-arm64 slices/tpui-x64 -output "$RUNNER_TEMP/TPUI"
+          llvm-lipo "$RUNNER_TEMP/TPUI" -verify_arch arm64 x86_64
+          stage="$RUNNER_TEMP/tpui-app"
+          node native/tpui/macos/bundle.ts "$stage/TurboPaseo.app" "$RUNNER_TEMP/TPUI" "$MACOSX_DEPLOYMENT_TARGET"
+          curl -fsSL --retry 3 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o "$RUNNER_TEMP/rcodesign.tar.gz"
+          printf '%s  %s\n' dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002 "$RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
+          tar -xf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign" sign "$stage/TurboPaseo.app"
+          test -s "$stage/TurboPaseo.app/Contents/_CodeSignature/CodeResources"
+          signed=$(llvm-objdump --macho --arch=arm64 --arch=x86_64 --private-headers "$stage/TurboPaseo.app/Contents/MacOS/TPUI")
+          test "$(grep -c LC_CODE_SIGNATURE <<< "$signed")" -eq 2
+          mkdir -p dist
+          (cd "$stage" && zip -q -r "$GITHUB_WORKSPACE/dist/tpui-macos.zip" TurboPaseo.app)
+          unzip -tq dist/tpui-macos.zip
+          (cd dist && sha256sum tpui-macos.zip > tpui-macos.zip.sha256 && sha256sum -c tpui-macos.zip.sha256)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tpui-release-macos
+          path: dist/tpui-macos.zip*
+          if-no-files-found: error
+
+  tpui-dmg:
+    name: Package the macOS disk image and run native checks
+    needs: [tpui-macos-package]
+    runs-on: macos-15
+    timeout-minutes: 30
+    continue-on-error: true
+    outputs:
+      uploaded: ${{ steps.dmg.outcome == 'success' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: tpui-release-macos
+          path: package
+      - name: Verify the downloaded app archive
+        run: cd package && shasum -a 256 -c tpui-macos.zip.sha256
+      - name: Build and verify the disk image
+        run: |
+          ditto -x -k package/tpui-macos.zip "$RUNNER_TEMP/stage"
+          ln -s /Applications "$RUNNER_TEMP/stage/Applications"
+          mkdir -p dist
+          hdiutil create -volname TurboPaseo -srcfolder "$RUNNER_TEMP/stage" -format ULFO dist/tpui-macos.dmg
+          (cd dist && shasum -a 256 tpui-macos.dmg > tpui-macos.dmg.sha256)
           (cd dist && shasum -a 256 -c ./*.sha256)
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
           mount="$RUNNER_TEMP/dmg"
@@ -206,7 +297,6 @@ jobs:
           ditto "$app" /Applications/TurboPaseo.app
           hdiutil detach -quiet "$mount"
       - name: Verify that the app updates itself
-        if: runner.os == 'macOS'
         run: |
           exe=/Applications/TurboPaseo.app/Contents/MacOS/TPUI
           before=$(stat -f %i "$exe")
@@ -217,84 +307,23 @@ jobs:
           screencapture -x "$RUNNER_TEMP/tpui-updated.png" || true
           test ! -e /Applications/.TurboPaseo.app.update
           pkill -f "$exe"
-      - name: Build and verify the program for Windows
-        if: runner.os == 'Windows'
-        shell: bash
-        env:
-          PYTHONUTF8: '1'
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
-        run: |
-          lld-link --version
-          mingw32-make tpui-exe PYTHON=python
-          (cd dist && sha256sum -c ./*.sha256)
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
-          test "$(dist/tpui-windows-x64.exe --version)" = "tpui $version"
-          # It opens no console, and needs only libraries that every Windows has.
-          objdump -p dist/tpui-windows-x64.exe > "$RUNNER_TEMP/tpui.txt"
-          grep -E 'Subsystem.*Windows GUI' "$RUNNER_TEMP/tpui.txt"
-          grep 'DLL Name' "$RUNNER_TEMP/tpui.txt"
-          if grep -iE 'DLL Name: (vcruntime|msvcp|libgcc|libstdc)' "$RUNNER_TEMP/tpui.txt"; then exit 1; fi
-          # Embedded PE resources (.rsrc): app icon, VS_VERSION_INFO, and DPI/UAC manifest.
-          objdump -h dist/tpui-windows-x64.exe | grep -E '[[:space:]]\.rsrc[[:space:]]'
-          grep -E 'Entry 2 [0-9a-fA-F]+ [0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]* Resource Directory \[\.rsrc\]' "$RUNNER_TEMP/tpui.txt"
-      - name: Test the replacement of a running program (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        working-directory: native/tpui
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/builds/tpui-target
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
-        run: |
-          cargo test --locked -- update:: releases:: win_resource:: session:: config:: | tee "$RUNNER_TEMP/tests.txt"
-          grep -E 'a_running_program_is_replaced_and_removed_later \.\.\. ok' "$RUNNER_TEMP/tests.txt"
-      - name: Verify that the program updates itself (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          mkdir "$RUNNER_TEMP/installed"
-          exe="$RUNNER_TEMP/installed/TurboPaseo.exe"
-          cp dist/tpui-windows-x64.exe "$exe"
-          # Windows itself does not set HOME.
-          env -u HOME node scripts/tpui-update-check.ts dist/tpui-windows-x64.exe \
-            "$exe" --url ws://127.0.0.1:1/ws
-          # The replaced program is gone and the renamed executable stays in place.
-          test "$(ls -A "$RUNNER_TEMP/installed")" = TurboPaseo.exe
-          powershell -NoProfile -ExecutionPolicy Bypass -File native/tpui/windows/window-check.ps1 \
-            "$exe" "$RUNNER_TEMP\\tpui-updated.png"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: dmg
         with:
-          name: tpui-release-${{ matrix.host }}
-          path: dist/tpui-*
+          name: tpui-dmg
+          path: dist/tpui-macos.dmg*
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        if: ${{ !cancelled() }}
         with:
-          name: tpui-${{ matrix.host }}-screenshot
+          name: tpui-macos-screenshot
           path: ${{ runner.temp }}/tpui*.png
           if-no-files-found: ignore
-
-  # Optional, as GitHub often has no Mac for hours: a release does not wait for the macOS job.
-  tpui-macos:
-    name: Package tpui for ${{ matrix.label }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - host: macos
-            label: macOS
-            runner: macos-15
-            zig: aarch64-macos
-            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
-            rust_targets: aarch64-apple-darwin x86_64-apple-darwin
-    steps: *tpui_steps
 
   publish:
     name: Publish TPUI GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [tpui]
+    needs: [tpui, tpui-macos-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -329,9 +358,8 @@ jobs:
 
   publish-macos:
     name: Add the macOS files to the TPUI release
-    # `always`, as a job without a runner counts as cancelled.
-    if: ${{ always() && needs.publish.result == 'success' }}
-    needs: [publish, tpui-macos]
+    if: ${{ always() && needs.publish.result == 'success' && needs.tpui-dmg.outputs.uploaded == 'true' }}
+    needs: [publish, tpui-dmg]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -339,26 +367,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: tpui-release-*
-          merge-multiple: true
+          name: tpui-dmg
           path: release
       - name: Add verified macOS assets
         working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          shopt -s nullglob
-          files=(*macos*)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo '::warning::The macOS job did not pass, so the release has no files for macOS.'
-            exit 0
-          fi
-          for sum in ./*macos*.sha256; do
-            sha256sum --check "$sum"
-          done
+          files=(tpui-macos.dmg*)
+          sha256sum --check tpui-macos.dmg.sha256
           if gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --output SHA256SUMS.existing; then
-            grep -v 'tpui-macos' SHA256SUMS.existing > SHA256SUMS.base || true
-            cat SHA256SUMS.base ./*macos*.sha256 | LC_ALL=C sort -k2 > SHA256SUMS
+            grep -v 'tpui-macos.dmg' SHA256SUMS.existing > SHA256SUMS.base || true
+            cat SHA256SUMS.base tpui-macos.dmg.sha256 | LC_ALL=C sort -k2 > SHA256SUMS
             files+=(SHA256SUMS)
           fi
           gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- "${files[@]}"

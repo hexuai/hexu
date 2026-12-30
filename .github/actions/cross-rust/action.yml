@@ -1,0 +1,51 @@
+name: Set up Linux Rust cross-compilation
+description: Install the target toolchain and restore its SDK cache.
+inputs:
+  target:
+    description: Rust target triple
+    required: true
+  zig:
+    description: Install Zig to build libghostty-vt
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Install LLVM tools
+      if: inputs.target != 'x86_64-unknown-linux-gnu'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        packages=()
+        if ! test -x /usr/lib/llvm-18/bin/clang || ! test -x /usr/lib/llvm-18/bin/llvm-readobj || ! test -x /usr/lib/llvm-18/bin/lld-link; then
+          packages+=(clang-18 lld-18 llvm-18)
+        fi
+        if [[ "$TARGET" == *-windows-msvc ]]; then
+          for tool in cmake ninja nasm; do
+            if ! command -v "$tool" >/dev/null; then
+              if [[ "$tool" == ninja ]]; then packages+=(ninja-build); else packages+=("$tool"); fi
+            fi
+          done
+        fi
+        if (( ${#packages[@]} )); then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+        fi
+        echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: endsWith(inputs.target, '-windows-msvc')
+      with:
+        path: ${{ runner.temp }}/tp-xwin/xwin
+        key: tp-xwin-x64-${{ hashFiles('scripts/ci-cross-rust.sh') }}
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/tp-cross-tools/*.tar.gz
+          ${{ runner.temp }}/tp-cross-tools/*.tar.xz
+        key: tp-cross-archives-${{ endsWith(inputs.target, '-apple-darwin') && 'macos' || inputs.target }}-${{ inputs.zig }}-${{ hashFiles('scripts/ci-cross-rust.sh') }}
+    - name: Install target and cross compiler
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        WITH_ZIG: ${{ inputs.zig }}
+      run: bash scripts/ci-cross-rust.sh "$TARGET" "$WITH_ZIG"

@@ -20,16 +20,8 @@ for arch in ${TPUI_ARCHS:-$(uname -m)}; do
             TPUI_ZIG_TARGET="$cpu-macos.$MACOSX_DEPLOYMENT_TARGET"
     fi
     TPUI_GHOSTTY_PREFIX="$prefix" cargo build --locked --profile "$profile" \
-        --target "$cpu-apple-darwin" --example tpui_appkit
-    swiftc -swift-version 6 -O -target "$arch-apple-macos$MACOSX_DEPLOYMENT_TARGET" \
-        -import-objc-header macos/Bridge.h macos/main.swift \
-        "$target/$cpu-apple-darwin/$profile/examples/libtpui_appkit.a" -o "$out/TPUI-$arch" \
-        -Xlinker -dead_strip \
-        -framework CoreText -framework OpenGL -framework ApplicationServices \
-        -framework CoreVideo -framework Carbon -framework QuartzCore -framework Metal \
-        -framework AudioToolbox -framework AVFoundation -framework IOKit \
-        -framework CoreFoundation -framework Foundation -framework UserNotifications -liconv
-    slices+=("$out/TPUI-$arch")
+        --target "$cpu-apple-darwin" --bin tpui
+    slices+=("$target/$cpu-apple-darwin/$profile/tpui")
 done
 lipo -create "${slices[@]}" -output "$bundle/Contents/MacOS/TPUI"
 if [[ $profile == release ]]; then strip -S "$bundle/Contents/MacOS/TPUI"; fi
