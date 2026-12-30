@@ -50,7 +50,9 @@ pub(super) fn nav_category(
         WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("{title}, {state}"))
     });
     let hot = resp.hovered() || resp.has_focus();
-    paint_hover(ui, p, resp.id, rect.shrink2(Vec2::new(inset, 0.0)), CONTROL_RADIUS, hot);
+    let row_rect = rect.shrink2(Vec2::new(inset, 0.0));
+    paint_hover(ui, p, resp.id, row_rect, CONTROL_RADIUS, hot);
+    super::ping::mark(ui, &format!("sidebar.section.{key}"), row_rect);
     let tint = if hot { p.foreground } else { p.foreground_muted };
     let cy = rect.center().y;
     let arrow = if open { Icon::ChevronDown } else { Icon::ChevronRight };

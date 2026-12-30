@@ -30,6 +30,7 @@ pub(super) enum QuickLaunch {
     VibeMode,
     Resources,
     Statistics,
+    Manager,
 }
 
 impl QuickLaunch {
@@ -44,6 +45,7 @@ impl QuickLaunch {
             Self::VibeMode => "Vibe mode",
             Self::Resources => "Resources",
             Self::Statistics => "Statistics",
+            Self::Manager => "Manager chat",
         }
     }
 
@@ -58,6 +60,7 @@ impl QuickLaunch {
             Self::VibeMode => Icon::Disc3,
             Self::Resources => Icon::Cpu,
             Self::Statistics => Icon::ChartColumn,
+            Self::Manager => Icon::Sparkles,
         }
     }
 
@@ -68,6 +71,7 @@ impl QuickLaunch {
             Self::Sortie | Self::Cua => Feature::ComputerUse,
             Self::VibeMode => Feature::VoiceVibe,
             Self::Resources | Self::Statistics => Feature::Observability,
+            Self::Manager => Feature::Manager,
         }
     }
 
@@ -82,6 +86,7 @@ impl QuickLaunch {
             Self::VibeMode => true,
             Self::Resources => state.config.builtin_plugin_uis.use_resources(),
             Self::Statistics => state.config.builtin_plugin_uis.use_statistics(),
+            Self::Manager => state.manager_available(),
         }
     }
 
@@ -106,6 +111,7 @@ impl QuickLaunch {
             }
             Self::Resources => state.open_view(ActiveView::Processes),
             Self::Statistics => state.open_view(ActiveView::Statistics),
+            Self::Manager => state.open_manager_chat(),
         }
     }
 }
@@ -127,6 +133,7 @@ const fn feature_launches(feature: Feature) -> &'static [QuickLaunch] {
         Feature::ComputerUse => &[QuickLaunch::Cua, QuickLaunch::Sortie],
         Feature::VoiceVibe => &[QuickLaunch::VibeMode],
         Feature::Observability => &[QuickLaunch::Resources, QuickLaunch::Statistics],
+        Feature::Manager => &[QuickLaunch::Manager],
     }
 }
 
@@ -259,12 +266,12 @@ fn beside(avail: f32) -> Option<Beside> {
 }
 
 /// Opens the wizard with the settings as they are.
-pub(super) fn open(state: &mut AppState) {
+pub(crate) fn open(state: &mut AppState) {
     state.setup = Some(Box::new(Wizard::new(&state.config)));
 }
 
 /// Opens the interactive feature tour directly at the Explore step.
-pub(super) fn open_tour(state: &mut AppState) {
+pub(crate) fn open_tour(state: &mut AppState) {
     state.setup = Some(Box::new(Wizard::new_tour(&state.config)));
 }
 
@@ -383,7 +390,15 @@ impl Wizard {
             } else if self.tour_only && i.key_pressed(Key::Escape) {
                 close = true;
             } else {
-                for (idx, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6]
+                for (idx, key) in [
+                    Key::Num1,
+                    Key::Num2,
+                    Key::Num3,
+                    Key::Num4,
+                    Key::Num5,
+                    Key::Num6,
+                    Key::Num7,
+                ]
                     .into_iter()
                     .enumerate()
                 {
@@ -536,7 +551,7 @@ impl Wizard {
         let mut close = false;
         let avail = ui.available_width();
         let cols: usize = if avail >= 440.0 { 2 } else { 1 };
-        let gap = 8.0;
+        let gap = 5.0;
         let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32).floor();
 
         for row in Feature::ALL.chunks(cols) {
@@ -553,7 +568,7 @@ impl Wizard {
             ui.add_space(gap);
         }
 
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         let active = self.feature;
         card(ui, p, |ui| {
             ui.horizontal(|ui| {
@@ -667,10 +682,10 @@ impl Wizard {
                 }
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(6.0);
         ui.label(muted(
             p,
-            "Tip: Use arrow keys or 1-6 to switch cards. Reopen anytime from Help, Settings, or Ctrl+K.",
+            "Tip: Use arrow keys or 1-7 to switch cards. Reopen anytime from Help, Settings, or Ctrl+K.",
         ));
         close
     }
@@ -924,7 +939,7 @@ fn feature_card(
     queued: bool,
     width: f32,
 ) -> egui::Response {
-    let height = ui_row(66.0);
+    let height = ui_row(42.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     crate::render_cache::record_widget(&resp);
     let hot = resp.hovered() || resp.has_focus();
@@ -947,8 +962,8 @@ fn feature_card(
     paint_focus_ring(ui, p, rect, &resp);
 
     let icon_box = Rect::from_center_size(
-        Pos2::new(rect.left() + 24.0, rect.center().y),
-        Vec2::splat(ui_row(28.0)),
+        Pos2::new(rect.left() + 19.0, rect.center().y),
+        Vec2::splat(ui_row(22.0)),
     );
     let icon_fill = if selected { p.accent.gamma_multiply(0.18) } else { neutral_fill(p) };
     ui.painter().rect_filled(icon_box, 6, icon_fill);
@@ -956,35 +971,35 @@ fn feature_card(
         ui,
         feature.icon(),
         icon_box.center(),
-        14.0,
+        12.5,
         if selected { p.accent_text() } else { p.foreground_muted },
     );
 
-    let text_left = icon_box.right() + 10.0;
-    let right_pad = if queued { 60.0 } else { 12.0 };
+    let text_left = icon_box.right() + 8.0;
+    let right_pad = if queued { 54.0 } else { 10.0 };
     let text_w = (rect.right() - right_pad - text_left).max(20.0);
     paint_truncated_text(
         ui.painter(),
         text_left,
-        rect.center().y - ui_row(9.0),
+        rect.center().y - ui_row(6.5),
         text_w,
         feature.title(),
-        ui_font(Weight::SemiBold, 13.0),
+        ui_font(Weight::SemiBold, 12.0),
         if selected { p.foreground } else { p.foreground_muted },
     );
     paint_truncated_text(
         ui.painter(),
         text_left,
-        rect.center().y + ui_row(10.0),
-        (rect.right() - 12.0 - text_left).max(20.0),
+        rect.center().y + ui_row(7.5),
+        (rect.right() - 10.0 - text_left).max(20.0),
         feature.subtitle(),
-        ui_font(Weight::Regular, 11.5),
+        ui_font(Weight::Regular, 10.5),
         p.foreground_extra_muted,
     );
     if queued {
         let tag_r = Rect::from_min_size(
-            Pos2::new(rect.right() - 54.0, rect.top() + 8.0),
-            Vec2::new(46.0, ui_row(17.0)),
+            Pos2::new(rect.right() - 50.0, rect.top() + 4.0),
+            Vec2::new(42.0, ui_row(15.0)),
         );
         ui.painter().rect_filled(tag_r, 8, p.accent.gamma_multiply(0.18));
         paint_truncated_text(
@@ -1418,6 +1433,7 @@ mod tests {
             (Feature::ComputerUse, "sortie-vm-01 · Isolated desktop"),
             (Feature::VoiceVibe, "Vibe Mode · Local Voice"),
             (Feature::Observability, "src/render.rs · Syntax diff"),
+            (Feature::Manager, "Terminal font size"),
         ] {
             let texts = preview_texts(|_| {}, Scene::Feature(feature));
             assert!(
@@ -1456,12 +1472,12 @@ mod tests {
 
         assert!(!send_key(&mut tour, &mut state, Key::ArrowRight));
         assert_eq!(tour.feature, Feature::SplitPanes);
-        assert!(!send_key(&mut tour, &mut state, Key::Num6));
-        assert_eq!(tour.feature, Feature::Observability);
+        assert!(!send_key(&mut tour, &mut state, Key::Num7));
+        assert_eq!(tour.feature, Feature::Manager);
         assert!(!send_key(&mut tour, &mut state, Key::ArrowRight));
         assert_eq!(tour.feature, Feature::Themes);
         assert!(!send_key(&mut tour, &mut state, Key::ArrowLeft));
-        assert_eq!(tour.feature, Feature::Observability);
+        assert_eq!(tour.feature, Feature::Manager);
 
         // Escape dismisses standalone tour mode without altering config.
         let before = state.config.clone();
