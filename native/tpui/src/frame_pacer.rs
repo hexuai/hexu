@@ -1,8 +1,4 @@
-//! Non-blocking frame rate pacer for animated/continuous repaints.
-//!
-//! Adjusts `egui` repaint delays so continuous animations sleep in `winit`'s event loop
-//! (`ControlFlow::WaitUntil`) until the next frame deadline without ever blocking the UI
-//! thread, delaying user input events, or waking up when idle.
+//! Non-blocking frame rate cap for native redraws.
 
 use crate::config::clamp_max_fps;
 use std::sync::{Arc, Mutex};
@@ -55,18 +51,17 @@ impl FramePacer {
 
     /// Records the start of a frame at `now_secs` and computes the next frame deadline.
     ///
-    /// Phase-locks to the previous deadline when waking within one interval to avoid drift,
-    /// and re-anchors to `now_secs` after stalls, idle gaps, or early input-driven frames.
+    /// Starts a fresh interval, including after a late wakeup or stall.
     pub fn begin_frame(&mut self, now_secs: f64) {
-        let Some(interval) = self.frame_interval() else {
-            self.next_deadline = None;
-            return;
-        };
-        let next = match self.next_deadline {
-            Some(prev) if now_secs >= prev && (now_secs - prev) < interval => prev + interval,
-            _ => now_secs + interval,
-        };
-        self.next_deadline = Some(next);
+        self.next_deadline = self.frame_interval().map(|interval| now_secs + interval);
+    }
+
+    fn try_begin_frame(&mut self, now_secs: f64) -> Duration {
+        let delay = self.pace_delay(Duration::ZERO, now_secs);
+        if delay.is_zero() {
+            self.begin_frame(now_secs);
+        }
+        delay
     }
 
     /// Returns the paced repaint delay for a requested delay at `now_secs`.
@@ -84,7 +79,7 @@ impl FramePacer {
         if remaining <= 0.0 || !remaining.is_finite() {
             return requested;
         }
-        requested.max(Duration::from_secs_f64(remaining))
+        requested.max(Duration::from_nanos((remaining * 1e9).ceil() as u64))
     }
 }
 
@@ -136,12 +131,12 @@ impl SharedFramePacer {
         true
     }
 
-    pub fn begin_frame(&self) {
-        let now = self.now_secs();
+    pub fn try_begin_frame(&self, now: Instant) -> Duration {
+        let now = now.duration_since(self.origin).as_secs_f64();
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .begin_frame(now);
+            .try_begin_frame(now)
     }
 
     pub fn pace_delay(&self, requested: Duration) -> Duration {
@@ -191,31 +186,30 @@ mod tests {
     }
 
     #[test]
-    fn phase_locks_under_small_jitter_and_clamps_after_stalls() {
-        let mut pacer = FramePacer::new(Some(60));
-        let interval = 1.0 / 60.0;
+    fn repeated_early_redraws_and_late_wakeups_respect_the_cap() {
+        for fps in [30, 60, 120, 240, 360, 1000] {
+            let mut pacer = FramePacer::new(Some(fps));
+            let interval = 1.0 / f64::from(fps);
+            let mut now = 0.0;
+            assert_eq!(pacer.try_begin_frame(now), Duration::ZERO);
+            for frame in 1..=2 * fps {
+                let delay = pacer.try_begin_frame(now + interval / 4.0);
+                assert!(approx_eq(delay.as_secs_f64(), interval * 0.75));
 
-        // Frame 0 at t = 0.0 -> deadline = interval.
-        pacer.begin_frame(0.0);
-        assert!(approx_eq(
-            pacer.pace_delay(Duration::ZERO, 0.002).as_secs_f64(),
-            interval - 0.002
-        ));
+                // Pointer input or an old timer may ask for another redraw before the deadline.
+                assert!(!pacer.try_begin_frame(now + interval * 0.9).is_zero());
+                let next = now + interval + if frame % 2 == 0 { 0.0005 } else { 1e-9 };
+                assert_eq!(pacer.try_begin_frame(next), Duration::ZERO);
+                assert!(next - now >= interval - 1e-12);
+                now = next;
+            }
+            assert!(f64::from(2 * fps) / now <= f64::from(fps));
 
-        // Frame 1 wakes 0.5ms late -> phase-locks to 2 * interval.
-        pacer.begin_frame(interval + 0.0005);
-        assert!(approx_eq(
-            pacer.pace_delay(Duration::ZERO, interval + 0.0005).as_secs_f64(),
-            interval - 0.0005
-        ));
-
-        // Frame 2 arrives after a 100ms stall -> re-anchors from now, no catch-up burst.
-        let stall_now = interval * 2.0 + 0.100;
-        pacer.begin_frame(stall_now);
-        assert!(approx_eq(
-            pacer.pace_delay(Duration::ZERO, stall_now).as_secs_f64(),
-            interval
-        ));
+            // A stall permits one redraw, followed by a full interval.
+            now += 0.1;
+            assert_eq!(pacer.try_begin_frame(now), Duration::ZERO);
+            assert!(pacer.pace_delay(Duration::ZERO, now).as_secs_f64() >= interval - 1e-12);
+        }
     }
 
     #[test]
@@ -237,23 +231,11 @@ mod tests {
     }
 
     #[test]
-    fn early_input_frame_reanchors_without_double_waiting() {
-        let mut pacer = FramePacer::new(Some(60));
-        let interval = 1.0 / 60.0;
-
-        pacer.begin_frame(0.0);
-        // Input event triggers a frame 4ms later (before the 16.67ms deadline).
-        pacer.begin_frame(0.004);
-        let delay = pacer.pace_delay(Duration::ZERO, 0.004);
-        assert!(approx_eq(delay.as_secs_f64(), interval));
-    }
-
-    #[test]
     fn set_max_fps_clamps_reanchors_and_cancels_stale_waits() {
         let mut pacer = FramePacer::new(Some(0));
         assert_eq!(pacer.max_fps(), Some(15));
 
-        // Unchanged effective cap returns false and keeps existing phase-locked deadline.
+        // Unchanged effective cap returns false and keeps the existing deadline.
         pacer.begin_frame(1.0);
         assert!(!pacer.set_max_fps(Some(10), 1.001));
         assert!(approx_eq(
@@ -303,7 +285,7 @@ mod tests {
         }
 
         // Start a frame and request an immediate repaint: delay should be paced near 1/60s.
-        pacer.begin_frame();
+        assert_eq!(pacer.try_begin_frame(Instant::now()), Duration::ZERO);
         ctx.request_repaint();
         let delays = seen.lock().unwrap().clone();
         assert_eq!(delays.len(), 1);
