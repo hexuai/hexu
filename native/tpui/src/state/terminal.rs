@@ -5,6 +5,7 @@ use crate::tabs_layout::PaneContent;
 #[cfg(tpui_ghostty)]
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::time::Instant;
 
 #[derive(Default)]
 pub struct TerminalTabs {
@@ -142,6 +143,8 @@ impl AppState {
         };
         let tab = self.tab_terminals().position(|terminal| terminal.id == id);
         self.terminal_tabs.entries.remove(index);
+        self.terminal_commands.remove(id);
+        self.dismiss_alert(&format!("terminal:{id}"));
         self.quick_terminal.closed(id);
         if self.terminal_tabs.selected.as_deref() == Some(id) {
             let next = tab.and_then(|at| self.tab_terminals().nth(at)).or_else(|| self.tab_terminals().last());
@@ -201,6 +204,7 @@ impl AppState {
         crate::theme::TerminalPalette::resolve(self.config.terminal_theme, &self.palette)
     }
 
+    /// Whether keys go to a terminal, or to the desktop of an agent.
     pub fn terminal_has_focus(&self, ctx: &egui::Context) -> bool {
         let has_focus = |dock: &TerminalDock| dock.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)));
         let split_focused = self.is_split_visible()
@@ -212,6 +216,7 @@ impl AppState {
                 .is_some_and(has_focus);
         (self.active_view == ActiveView::Terminal && has_focus(&self.terminal_dock)
             || split_focused
+            || self.cua.control.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
             || self.quick_terminal.open_id().is_some() && has_focus(&self.quick_terminal.dock))
             && !egui::Popup::is_any_open(ctx)
     }
@@ -287,20 +292,46 @@ impl AppState {
     }
 
     pub(super) fn apply_terminal_frame(&mut self, generation: u64, frame: crate::protocol::TerminalFrame) {
-        #[cfg(not(tpui_ghostty))]
-        let _ = (generation, frame);
-
+        use crate::protocol::TerminalFrame::*;
+        let Some(slot) = self.slot_for_terminal_generation(generation) else {
+            return;
+        };
         #[cfg(tpui_ghostty)]
-        {
-            use crate::protocol::TerminalFrame::*;
-            let Some(slot) = self.slot_for_terminal_generation(generation) else {
-                return;
-            };
-            let is_split = matches!(slot, TerminalSlot::SplitPane(_));
+        let is_split = matches!(slot, TerminalSlot::SplitPane(_));
+        let (terminal_id, was_ready) = {
             let dock = self.dock_for_slot_mut(slot);
             if generation != dock.generation {
                 return;
             }
+            (dock.observing.clone(), dock.ready)
+        };
+
+        // Feed OSC 133 / OSC 633 command lifecycle scanner without affecting ANSI rendering.
+        if let Some(ref tid) = terminal_id {
+            match &frame {
+                ReplayBegin { .. } => {
+                    if let Some(tracker) = self.terminal_commands.get_mut(tid) {
+                        tracker.reset_for_replay();
+                    }
+                }
+                Restore(data) => {
+                    let tracker = self.terminal_commands.entry(tid.clone()).or_default();
+                    tracker.reset_for_replay();
+                    self.record_terminal_osc_bytes(tid, data, false);
+                }
+                ReplayData(data) => {
+                    self.record_terminal_osc_bytes(tid, data, false);
+                }
+                Output(data) => {
+                    self.record_terminal_osc_bytes(tid, data, was_ready);
+                }
+                ReplayEnd => {}
+            }
+        }
+
+        #[cfg(tpui_ghostty)]
+        {
+            let dock = self.dock_for_slot_mut(slot);
             let mut reply_cmd = None;
             match frame {
                 ReplayBegin { rows, cols } => {
@@ -367,6 +398,58 @@ impl AppState {
             }
             if is_split {
                 self.changes.pane(crate::pane::Pane::Conversation);
+            }
+        }
+    }
+
+    pub fn terminal_command_status(&self, terminal_id: &str) -> crate::terminal_osc::TerminalCommandStatus {
+        self.terminal_commands
+            .get(terminal_id)
+            .map_or(crate::terminal_osc::TerminalCommandStatus::Idle, |t| t.status)
+    }
+
+    pub fn focus_terminal_tab(&mut self, terminal_id: &str) {
+        self.dismiss_alert(&format!("terminal:{terminal_id}"));
+        if let Some(tracker) = self.terminal_commands.get_mut(terminal_id)
+            && tracker.clear_done_on_focus()
+        {
+            self.changes.pane(crate::pane::Pane::Tabs);
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
+    }
+
+    pub fn is_terminal_focused(&self, terminal_id: &str) -> bool {
+        if !self.presence.window_focused() {
+            return false;
+        }
+        if self.quick_terminal.open_id() == Some(terminal_id) {
+            return true;
+        }
+        match self.active_view {
+            ActiveView::Terminal => self.terminal_tabs.selected.as_deref() == Some(terminal_id),
+            ActiveView::Conversation => self.split_layout.as_ref().is_some_and(|layout| {
+                matches!(
+                    layout.content_of_pane(layout.active_pane),
+                    Some(PaneContent::Terminal { id: Some(tid), .. }) if tid == terminal_id
+                )
+            }),
+            _ => false,
+        }
+    }
+
+    fn record_terminal_osc_bytes(&mut self, terminal_id: &str, bytes: &[u8], live: bool) {
+        let now = Instant::now();
+        let (changed, completed) = {
+            let tracker = self.terminal_commands.entry(terminal_id.to_owned()).or_default();
+            tracker.feed(bytes, live, now)
+        };
+        if changed {
+            self.changes.pane(crate::pane::Pane::Tabs);
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
+        for done in completed {
+            if let Some(duration) = done.duration {
+                self.notify_terminal_command_finished(terminal_id, done.exit_code, duration);
             }
         }
     }

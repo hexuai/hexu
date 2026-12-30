@@ -2023,6 +2023,11 @@ pub fn show_aot_plugin_screen(ui: &mut Ui, state: &mut AppState) {
     let Some((plugin_id, screen_id)) = state.selected_aot_screen.clone() else {
         return;
     };
+    // A compiled page has no pictures and takes no mouse or keyboard input for the agent's desktop.
+    if plugin_id == crate::cua::PLUGIN {
+        super::cua::show_page(ui, state);
+        return;
+    }
     let output = state.aot_plugins.output_for(&plugin_id).cloned();
     let screen = output.as_ref().and_then(|out| {
         out.screens

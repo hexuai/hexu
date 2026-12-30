@@ -10,6 +10,7 @@ mod cleanup;
 mod composer;
 mod events;
 mod explorer;
+mod forwarding;
 mod history;
 mod index;
 mod permissions;
@@ -437,6 +438,10 @@ pub struct AppState {
     pub terminal_dock: TerminalDock,
     /// Per-split-pane terminal docks keyed by `pane_id`.
     pub split_terminal_docks: HashMap<u64, TerminalDock>,
+    /// Per-terminal OSC 133 / OSC 633 command lifecycle and exit-code tracking.
+    pub terminal_commands: HashMap<String, crate::terminal_osc::TerminalCommandTracker>,
+    /// Active remote and reverse TCP port forwards over Paseo's network tunnel.
+    pub port_forwards: crate::port_forward::PortForwardState,
     /// Split pane waiting for a newly created terminal to be assigned to it.
     pub pending_terminal_pane: Option<u64>,
     next_terminal_generation: u64,
@@ -524,8 +529,8 @@ pub struct AppState {
     pub aot_viewport_width: f32,
     aot_feed: AotFeed,
     sortie_running: Option<(String, usize)>,
-    /// The plugin by the number of a request that the daemon has not answered.
-    aot_calls: BTreeMap<u64, String>,
+    /// Requests of the compiled plugins that the daemon has not answered. Two plugins can use the same number.
+    aot_calls: BTreeSet<(String, u64)>,
     /// Answers for the next run of each plugin.
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
     /// What the compiled plugins listen to on this connection.
@@ -779,6 +784,8 @@ impl AppState {
             manager: Default::default(),
             terminal_dock: TerminalDock::default(),
             split_terminal_docks: HashMap::new(),
+            terminal_commands: HashMap::new(),
+            port_forwards: crate::port_forward::PortForwardState::default(),
             pending_terminal_pane: None,
             next_terminal_generation: 0,
             terminal_tabs: TerminalTabs::default(),
@@ -845,7 +852,7 @@ impl AppState {
             aot_viewport_width: 1000.0,
             aot_feed: AotFeed::default(),
             sortie_running: None,
-            aot_calls: BTreeMap::new(),
+            aot_calls: BTreeSet::new(),
             aot_answers: BTreeMap::new(),
             aot_subs: BTreeSet::new(),
             aot_subs_lost: BTreeSet::new(),

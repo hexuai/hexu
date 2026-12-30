@@ -140,6 +140,53 @@ fn daybreak_rechecks_the_target_chat_for_native_and_compiled_controls() {
 }
 
 #[test]
+fn the_compiled_page_of_computer_use_gets_its_own_answers() {
+    let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }), AppConfig::default(),
+    );
+    state.connection = ConnectionState::Connected(Default::default());
+    let ctx = egui::Context::default();
+    let ask = |state: &mut AppState, plugin: &str, method: &str, call: u64| {
+        let effect = crate::plugin_aot::PluginEffect::Rpc { method: method.into(), input: json!({}), call: Some(call) };
+        state.apply_aot_effects(plugin, vec![effect], &ctx);
+    };
+    let answered = |plugin: &str, method: &str, call: u64, output: Result<serde_json::Value, String>| {
+        events.send(DaemonEvent::PluginCallAnswered {
+            plugin_id: plugin.into(), method: method.into(), call, output,
+        }).unwrap();
+    };
+    let cua = crate::cua::PLUGIN;
+    // The page of the app has a request out, and the compiled page has three.
+    let _ = state.cua.control("refresh_diagnostics");
+    ask(&mut state, cua, "get_status", 1_000);
+    ask(&mut state, cua, "get_status", 1_001);
+    ask(&mut state, cua, "capture_preview", 1_002);
+    // Another plugin that uses the same number keeps its own.
+    ask(&mut state, "p", "x.get", 1_000);
+    answered(cua, "get_status", 1_000, Ok(json!({ "hints": [] })));
+    answered(cua, "get_status", 1_001, Err("The plugin is not running".into()));
+    answered(cua, "capture_preview", 1_002, Ok(json!({ "ok": true })));
+    answered("p", "x.get", 1_000, Ok(json!(1)));
+    state.drain_daemon_events(&ctx);
+    let mut answers = std::mem::take(&mut state.aot_answers);
+    assert_eq!(answers.remove(cua), Some(vec![
+        json!({ "call": 1_000, "output": { "hints": [] } }),
+        json!({ "call": 1_001, "error": "The plugin is not running" }),
+        json!({ "call": 1_002, "output": { "ok": true } }),
+    ]));
+    assert_eq!(answers.remove("p"), Some(vec![json!({ "call": 1_000, "output": 1 })]));
+    // They change nothing on the page of the app, which still waits for its own.
+    assert!(state.cua.action_error.is_none());
+    assert_eq!(state.cua.pending_call, Some(1));
+    answered(cua, "control", 1, Err("No driver".into()));
+    state.drain_daemon_events(&ctx);
+    assert_eq!((state.cua.pending_call, state.cua.action_error.as_deref()), (None, Some("No driver")));
+}
+
+#[test]
 fn a_request_of_a_plugin_is_always_answered() {
     let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
     let (events, event_rx) = crossbeam_channel::unbounded();

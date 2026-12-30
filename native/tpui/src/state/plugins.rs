@@ -148,7 +148,9 @@ impl AppState {
                 !self.config.experimental_aot_plugins
                     || self.selected_aot_screen.as_ref().is_none_or(|(id, _)| {
                         self.config.disabled_plugin_uis.contains(id)
-                            || (!self.plugins.is_empty()
+                            // The app draws this page itself.
+                            || (id != crate::cua::PLUGIN
+                                && !self.plugins.is_empty()
                                 && self.aot_plugins.status(id)
                                     == &crate::plugin_aot::AotLoadStatus::Idle)
                     })
@@ -414,7 +416,7 @@ impl AppState {
     /// Sends a compiled plugin's request, or rejects it when disconnected.
     fn ask_for_plugin(&mut self, plugin_id: &str, call: u64, request: UiCommand) {
         if matches!(self.connection, ConnectionState::Connected(_)) {
-            self.aot_calls.insert(call, plugin_id.to_owned());
+            self.aot_calls.insert((plugin_id.to_owned(), call));
             self.send_cmd(request);
         } else {
             self.answer_plugin(plugin_id.to_owned(), call, Err("Paseo is not connected".to_owned()));

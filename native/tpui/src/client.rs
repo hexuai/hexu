@@ -1473,6 +1473,10 @@ pub enum DaemonEvent {
         refresh_usage: bool,
         reason: String,
     },
+    CuaPicture {
+        call: u64,
+        result: Result<crate::cua::Picture, String>,
+    },
     PluginCallAnswered {
         plugin_id: String,
         method: String,
@@ -4756,7 +4760,16 @@ fn handle_inbound_session_value(
         "plugin.rpc.invoke.response" => {
             let req_id = payload.get("requestId").and_then(Value::as_str).unwrap_or("");
             if let Some((plugin_id, method, call)) = requests.plugin_calls.remove(req_id) {
-                let output = Ok(payload.get("output").cloned().unwrap_or(Value::Null));
+                let output = payload.get("output").cloned().unwrap_or(Value::Null);
+                if plugin_id == crate::cua::PLUGIN && call & crate::cua::PICTURE != 0 {
+                    let (tx, ctx) = (tx.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let result = crate::cua::read_picture(output);
+                        emit(&tx, &ctx, DaemonEvent::CuaPicture { call, result });
+                    });
+                    return None;
+                }
+                let output = Ok(output);
                 emit(
                     tx,
                     ctx,
@@ -4838,10 +4851,10 @@ fn handle_inbound_session_value(
         {
             let watch = requests.cua.as_ref()?.watch;
             let result = if let Some(event) = payload.get("event") {
-                crate::cua::CuaStatus::deserialize(event).map_err(|e| format!("Invalid CUA update: {e}"))
+                crate::cua::CuaStatus::deserialize(event).map_err(|e| format!("Invalid update: {e}"))
             } else {
                 requests.cua = None;
-                Err(payload.get("error").and_then(Value::as_str).unwrap_or("CUA watch closed").to_owned())
+                Err(payload.get("error").and_then(Value::as_str).unwrap_or("The daemon stopped sending updates.").to_owned())
             };
             emit(tx, ctx, DaemonEvent::CuaStatus { watch, result });
         }

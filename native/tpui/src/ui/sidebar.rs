@@ -1351,7 +1351,10 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
             })
             .filter_map(|(plugin_id, out)| {
                 let screen = out.screens.first()?;
-                let label = if screen.title.is_empty() {
+                let label = if plugin_id == crate::cua::PLUGIN {
+                    // The app draws this page, so the title in the compiled library may be an older one.
+                    "Computer Use".to_owned()
+                } else if screen.title.is_empty() {
                     state.plugin_name(plugin_id).to_owned()
                 } else {
                     screen.title.clone()

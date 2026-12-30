@@ -95,6 +95,7 @@ impl AppState {
         if had_local {
             self.changes.everything();
         }
+        had_local |= self.poll_port_forward_events(ctx);
         had_local |= self.poll_timeline_cache(ctx, max_budget);
         self.compacting.learn();
         let Some(rx) = self.client.as_ref().map(|c| c.event_rx.clone()) else {
@@ -233,6 +234,7 @@ impl AppState {
                     self.last_connected_hostname = Some(info.hostname.clone());
                     let connected_server_id = (!info.server_id.is_empty()).then(|| info.server_id.clone());
                     self.connection = ConnectionState::Connected(info);
+                    self.sync_port_forward_connection();
                     // The daemon ended them with the connection before.
                     self.aot_subs.clear();
                     self.aot_subs_lost.clear();
@@ -315,6 +317,7 @@ impl AppState {
                     self.spydr.disconnected();
                     self.bug_reports.disconnected();
                     self.connection = ConnectionState::Disconnected(reason);
+                    self.sync_port_forward_connection();
                     self.sortie_running = None;
                     self.alias_not_saved("the connection dropped. Check the list once it is back.");
                     self.terminal_dock.observing = None;
@@ -364,7 +367,7 @@ impl AppState {
                         let error = "The connection dropped before the daemon answered";
                         self.add_project.error = Some(error.to_owned());
                     }
-                    for (call, plugin_id) in std::mem::take(&mut self.aot_calls) {
+                    for (plugin_id, call) in std::mem::take(&mut self.aot_calls) {
                         let error = "The connection dropped before the daemon answered";
                         self.answer_plugin(plugin_id, call, Err(error.to_owned()));
                     }
@@ -381,6 +384,7 @@ impl AppState {
                         self.changes.pane(crate::pane::Pane::Conversation);
                     }
                 }
+                DaemonEvent::CuaPicture { call, result } => self.receive_cua_picture(call, result),
                 DaemonEvent::ManagerEvent { watch, result } => {
                     self.handle_manager_event(watch, result);
                 }
@@ -390,12 +394,30 @@ impl AppState {
                     call,
                     output,
                 } => {
-                    if plugin_id == crate::board::PLUGIN && method == "post" {
+                    // First, because a plugin with a page of the app can have a compiled one as well.
+                    if self.aot_calls.remove(&(plugin_id.clone(), call)) {
+                        if let Ok(output) = &output {
+                            self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
+                        }
+                        self.answer_plugin(plugin_id, call, output);
+                    } else if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
                     } else if plugin_id == crate::board::PLUGIN && method == "pin" {
                         self.board.pin_answered(call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if plugin_id == crate::cua::PLUGIN && method == "capture_preview" {
+                        // Only failures come this way.
+                        self.receive_cua_picture(call, output.and_then(crate::cua::read_picture));
+                    } else if plugin_id == crate::cua::PLUGIN && method == "send_input" {
+                        let error = self.cua.control.error.clone();
+                        if let Some(command) = self.cua.input_answered(call, output) {
+                            self.send_cmd(command);
+                        }
+                        if self.cua.control.error != error {
+                            self.changes.pane(crate::pane::Pane::Explorer);
+                            self.changes.pane(crate::pane::Pane::Conversation);
+                        }
                     } else if plugin_id == crate::cua::PLUGIN {
                         self.cua.answered(&method, call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
@@ -410,11 +432,6 @@ impl AppState {
                             self.cleanup.error =
                                 Some(format!("The subagents ended, but their agent did not reload: {reason}"));
                         }
-                    } else if self.aot_calls.remove(&call).is_some() {
-                        if let Ok(output) = &output {
-                            self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
-                        }
-                        self.answer_plugin(plugin_id, call, output);
                     }
                 }
                 DaemonEvent::PluginSubscription { plugin_id, sub, news } => {

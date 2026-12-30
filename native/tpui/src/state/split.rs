@@ -616,7 +616,14 @@ impl AppState {
             return;
         }
         layout.active_pane = pane_id;
+        let focused_term = match layout.content_of_pane(pane_id) {
+            Some(PaneContent::Terminal { id, .. }) => id.clone(),
+            _ => None,
+        };
         self.sync_selection_to_active_pane();
+        if let Some(tid) = focused_term {
+            self.focus_terminal_tab(&tid);
+        }
         self.changes.pane(crate::pane::Pane::Conversation);
         self.changes.pane(crate::pane::Pane::Tabs);
     }
