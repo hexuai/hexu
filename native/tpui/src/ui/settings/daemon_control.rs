@@ -1482,10 +1482,10 @@ fn percent_slider(ui: &mut Ui, p: &Palette, title: &str, saved: u8) -> Option<St
     let id = ui.make_persistent_id(("tp_percent", title));
     let mut value = ui.data_mut(|data| data.remove_temp::<f32>(id)).unwrap_or(f32::from(saved));
     let before = value;
-    let (readout, _) = ui.allocate_exact_size(Vec2::new(ui_row(44.0), ui_row(24.0)), Sense::hover());
     let response = slider(ui, p, &mut value, 1.0..=100.0, 1.0, title);
     let text = format!("{value}%");
-    ui.painter().text(readout.center(), Align2::CENTER_CENTER, &text, ui_mono(12.0), p.foreground);
+    let (readout, _) = ui.allocate_exact_size(Vec2::new(ui_row(44.0), ui_row(24.0)), Sense::hover());
+    ui.painter().text(readout.left_center(), Align2::LEFT_CENTER, &text, ui_font(Weight::Medium, 13.0), p.foreground);
     if response.is_pointer_button_down_on() {
         ui.data_mut(|data| data.insert_temp(id, value));
         return None;
@@ -1503,9 +1503,6 @@ fn custom_config_field(
 ) -> Option<String> {
     let mut draft = drafts.get(&setting.name).unwrap_or(&setting.value).clone();
     let changed = |text: &str| !text.trim().is_empty() && text != setting.value && text.trim() != setting.value;
-    let dirty = changed(&draft);
-    let kind = if dirty { ButtonKind::Primary } else { ButtonKind::Secondary };
-    let apply = TextButton::new(kind, "Apply").enabled(dirty).show(ui, p);
     let hint = match setting.name.as_str() {
         "memory" | "swap" | "workspace-memory" | "workspace-swap" => "16G",
         "cpu" | "workspace-cpu" => "2.5",
@@ -1516,9 +1513,10 @@ fn custom_config_field(
     };
     let field = text_field(
         ui, p, ("tp_cfg", &setting.name), &mut draft, hint,
-        ui_row(132.0).min(ui.available_width()),
+        ui_row(200.0).min(ui.available_width() - 70.0),
         FieldStyle { mono: true, ..Default::default() },
     );
+    let apply = TextButton::new(ButtonKind::Primary, "Apply").enabled(changed(&draft)).show(ui, p);
     let commit = ((apply.clicked() || is_entered(ui, &field)) && changed(&draft))
         .then(|| draft.trim().to_owned());
     if field.changed() {
@@ -1546,14 +1544,6 @@ fn show_config_row(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState, set
     let mut reset = false;
     let mut picked = None;
     let mut commit = None;
-    let separate = ui.available_width() < ui_row(580.0);
-    let mut editor = |ui: &mut Ui| {
-        commit = match mode {
-            ConfigMode::Percent => percent_slider(ui, p, &title, percent(&setting.value).unwrap()),
-            ConfigMode::Custom => custom_config_field(ui, p, setting, &mut state.config_drafts, saved),
-            ConfigMode::Value(_) => None,
-        };
-    };
     let enabled = !state.loading_config && !state.saving_config.contains(name);
     ui.add_enabled_ui(enabled, |ui| {
         setting_row(ui, p, &title, &detail, |ui| {
@@ -1562,18 +1552,20 @@ fn show_config_row(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState, set
                 IconButton::new(Icon::Undo2, &format!("Reset {title} to default")).show(ui, p)
             }).inner.clicked();
             picked = config_picker(ui, p, setting, choices, mode, &title);
-            if !separate {
-                editor(ui);
-            }
         });
-        if separate && !matches!(mode, ConfigMode::Value(_)) {
-            ui.add_space(6.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT)),
-                egui::Layout::right_to_left(egui::Align::Center),
-                editor,
-            );
+        if matches!(mode, ConfigMode::Value(_)) {
+            return;
         }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.set_min_height(ui_row(24.0));
+            ui.spacing_mut().item_spacing.x = 8.0;
+            commit = if mode == ConfigMode::Percent {
+                percent_slider(ui, p, &title, percent(&setting.value).unwrap())
+            } else {
+                custom_config_field(ui, p, setting, &mut state.config_drafts, saved)
+            };
+        });
     });
     if reset && setting.is_default() {
         state.config_drafts.remove(name);
