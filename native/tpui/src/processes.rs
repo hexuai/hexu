@@ -1474,15 +1474,19 @@ impl ProcessMonitor {
             return;
         }
         if self.worker.is_some() {
-            self.signal
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .restore
-                .get_or_insert("TPUI started");
-            self.signal.changed.notify_one();
+            self.request_recovery();
         } else {
             self.start_sampler(ctx);
+        }
+    }
+
+    /// Asks a running sampler to put back what is left over. With a policy each of its samples does so.
+    fn request_recovery(&self) {
+        let mut state = self.signal.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.policy.is_none() {
+            state.restore.get_or_insert("Daemon connected");
+            drop(state);
+            self.signal.changed.notify_one();
         }
     }
 
@@ -2039,6 +2043,19 @@ mod tests {
             assert_eq!(app.processes.qos.error.as_deref(), error);
             assert!(app.toast.is_none());
         }
+    }
+
+    #[test]
+    fn a_recovery_leaves_a_running_policy_alone() {
+        let ctx = egui::Context::default();
+        let mut monitor = ProcessMonitor::default();
+        monitor.set_qos(qos::Policy::default(), &ctx);
+        monitor.request_recovery();
+        assert_eq!(monitor.signal.state.lock().unwrap().restore, None);
+        monitor.stop_qos("Auto-optimize turned off", &ctx);
+        monitor.signal.state.lock().unwrap().restore = None;
+        monitor.request_recovery();
+        assert!(monitor.qos_restore_requested());
     }
 
     fn process(parent: u32, own: u64, ended_children: u64, env: &str, command: &str) -> Known {
