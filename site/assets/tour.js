@@ -13,7 +13,7 @@
   const vibe = tour.querySelector(".vibe");
   const sound = vibe.querySelector(".sound");
   const audio = vibe.querySelector("audio");
-  const orb = vibe.querySelector(".dock button");
+  const orb = vibe.querySelector(".orb");
   let playing = !reduced.matches;
   let visible = false;
   let chapter = 0;
@@ -166,7 +166,6 @@
     clip = article.querySelector(".view:not([hidden]) video");
     vibe.hidden = !step.dataset.mode;
     if (!vibe.hidden) {
-      vibe.classList.toggle("end-docked", step.dataset.mode === "end" && vibe.dataset.mode === "menu");
       vibe.dataset.mode = step.dataset.mode;
       orb.ariaExpanded = String(step.dataset.mode === "menu");
     }
@@ -206,7 +205,7 @@
   tour.querySelector("[data-prev]").onclick = () => jump(chapter - 1);
   tour.querySelector("[data-next]").onclick = () => jump(chapter + 1);
   tour.onkeydown = event => {
-    if (event.altKey || event.metaKey || event.ctrlKey || event.target.matches("input, select")) return;
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
     if (event.key === " " && event.repeat) return;
     if (event.key === "ArrowLeft") jump(chapter - 1);
     else if (event.key === "ArrowRight") jump(chapter + 1);
@@ -239,34 +238,6 @@
     if (on && vibe.dataset.mode === "end") mode("full");
     else if (on && tour.classList.contains("paused")) inspect();
     else updateSound();
-  };
-
-  for (const input of tour.querySelectorAll(".limits input")) {
-    const update = () => input.nextElementSibling.value = input.value + (input.max === "100" ? "%" : " GB");
-    input.oninput = update;
-    update();
-  }
-  tour.querySelectorAll(".limits, .desktop, .meters, .database").forEach(view => {
-    view.addEventListener("focusin", () => inspect());
-    view.addEventListener("pointerdown", () => inspect());
-  });
-  for (const button of tour.querySelectorAll("[data-agent], [data-takeover]")) {
-    button.onclick = () => {
-      const on = button.ariaPressed !== "true";
-      button.ariaPressed = String(on);
-      button.textContent = button.hasAttribute("data-agent")
-        ? (on ? "Agent / Nova" : "Project / Store")
-        : (on ? "Hand back" : "Take control");
-    };
-  }
-  tour.querySelector("[data-compact]").onclick = event => {
-    const button = event.currentTarget;
-    const panel = button.closest(".panel");
-    const compact = panel.classList.toggle("compacted");
-    const [size, free] = panel.querySelectorAll("p span");
-    size.textContent = compact ? "512 MiB" : "640 MiB";
-    free.textContent = compact ? "0 MiB" : "128 MiB";
-    button.textContent = compact ? "128 MiB reclaimed · Reset" : "Preview compaction";
   };
 
   link.hidden = tour.hidden = false;
