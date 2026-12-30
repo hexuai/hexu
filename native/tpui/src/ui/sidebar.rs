@@ -49,7 +49,7 @@ const CLASSIC_DROP: f32 = 3.0;
 pub fn bar_center(ui: &Ui, bar: Rect) -> f32 {
     let scale = ui.pixels_per_point();
     let half = CONTROL_HEIGHT * 0.5;
-    let drop = if crate::win2k::is_active() || crate::winxp::is_active() { CLASSIC_DROP } else { 0.0 };
+    let drop = if crate::win2k::is_active() || crate::winxp::is_active() || crate::macos9::is_active() { CLASSIC_DROP } else { 0.0 };
     ((bar.top() + (BAR_HEIGHT - 1.0) * 0.5 - half + drop) * scale).round() / scale + half
 }
 
@@ -216,6 +216,10 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         let list = if p.win2k {
             let well = list.shrink2(Vec2::new(4.0, 0.0));
             crate::win2k::paint_bevel(ui.painter(), well, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
+            well.shrink(2.0)
+        } else if p.macos9 {
+            let well = list.shrink2(Vec2::new(4.0, 0.0));
+            crate::macos9::field(ui.painter(), well, false, false);
             well.shrink(2.0)
         } else if p.winxp {
             let well = list.shrink2(Vec2::new(4.0, 0.0));
@@ -1075,7 +1079,7 @@ fn attention_row(
         None
     };
     // One colour is readable on both kinds of row, except where the selection is dark.
-    let on_selection = selected || !(p.win2k || p.winxp);
+    let on_selection = selected || !p.classic_controls();
     let fill = if on_selection { super::widgets::selected_fill(p) } else { egui::Color32::TRANSPARENT };
     let text_color = p.status_text(color, p.surface_sidebar.blend(fill));
     let tag_text = quiet_label
@@ -1548,7 +1552,7 @@ fn paint_row_fill(
     compact: bool,
 ) {
     let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
-    if (p.win2k || p.winxp) && selected {
+    if p.classic_controls() && selected {
         // The list well covers the pill drawn beneath the rows.
         pill.select_unpainted(rect);
         let radius = if p.winxp { CornerRadius::same(2) } else { CornerRadius::ZERO };
