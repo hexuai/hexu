@@ -58,6 +58,7 @@ mod manager;
 mod markdown;
 mod media;
 mod mermaid;
+mod microvm;
 mod mono_font;
 mod motion;
 mod navigate;

@@ -216,6 +216,11 @@ const GROUPS: &[Destination] = &[
         "porffor aot compiled plugins tsx ts native shared library official daemon plugin catalog bundles registry",
     ),
     group(
+        SettingsSection::Experimental,
+        "Run agents in microVMs",
+        "microvm sandbox docker sbx edera firecracker libkrun isolation smolvm tart lima apple container suspend resume offline",
+    ),
+    group(
         Updates,
         "Updates",
         "tpui check auto update download updates restart automatically install version release github",
@@ -480,6 +485,10 @@ mod tests {
         ] {
             let item = search_settings(query).next().unwrap();
             assert_eq!((item.heading, item.level), (heading, level));
+        }
+        for query in ["microvm", "sandbox", "docker sbx", "edera", "firecracker", "libkrun", "isolation", "tart", "suspend"] {
+            assert!(search_settings(query).any(|item| item.section == SettingsSection::Experimental
+                && item.heading == "Run agents in microVMs" && item.level == SettingsLevel::Experimental), "{query}");
         }
         assert!(search_settings("branch names").any(|item| item.heading == "Metadata generation" && item.level == Expert));
         assert!(search_settings("standard paseo").any(|item| {
