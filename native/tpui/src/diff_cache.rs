@@ -2182,6 +2182,14 @@ pub enum ProcessConfirmTarget {
     Group { key: String },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TasksFilter {
+    #[default]
+    All,
+    Open,
+    Done,
+}
+
 #[derive(Default)]
 pub struct ExplorerViewState {
     pub changes_layout: ChangesLayout,
@@ -2229,6 +2237,10 @@ pub struct ExplorerViewState {
     pub process_toggled_version: u64,
     pub process_inspected: Option<String>,
     pub process_confirming: Option<ProcessConfirmTarget>,
+    /// Active status filter for the Explorer Tasks tab.
+    pub tasks_filter: TasksFilter,
+    /// Expanded task row key in the Explorer Tasks tab.
+    pub tasks_inspected: Option<String>,
 }
 
 impl ExplorerViewState {

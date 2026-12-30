@@ -281,7 +281,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 84] = [
+    const ALL: [Self; 85] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -328,6 +328,7 @@ impl Command {
         Self::NextFocusSet,
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
+        Self::ExplorerTab(ExplorerTab::Tasks),
         Self::ExplorerTab(ExplorerTab::Disk),
         Self::ExplorerTab(ExplorerTab::Processes),
         Self::ExplorerTab(ExplorerTab::Subagents),
@@ -523,6 +524,7 @@ impl Command {
             Self::Open(Page::BugReports) => "Bug reports",
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
+            Self::ExplorerTab(ExplorerTab::Tasks) => "Explorer: tasks",
             Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
             Self::ExplorerTab(ExplorerTab::Processes) => "Explorer: workspace processes",
             Self::ExplorerTab(ExplorerTab::Subagents) => "Explorer: subagents & swarm",
@@ -628,6 +630,7 @@ impl Command {
             Self::Open(Page::BugReports) => "report a bug crash log problem issue pull request fix broken",
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
+            Self::ExplorerTab(ExplorerTab::Tasks) => "tasks todo checklist plan steps progress",
             Self::ExplorerTab(ExplorerTab::Disk) => "git worktrees scratch tmp cache space size files",
             Self::ExplorerTab(ExplorerTab::Processes) => "processes running spawned pid port kill",
             Self::ExplorerTab(ExplorerTab::Subagents) => "subagents swarm workers roster transcripts antigravity",
@@ -721,6 +724,7 @@ impl Command {
             Self::Open(Page::BugReports) => Icon::Bug,
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
+            Self::ExplorerTab(ExplorerTab::Tasks) => Icon::ListChecks,
             Self::ExplorerTab(ExplorerTab::Disk) => Icon::HardDrive,
             Self::ExplorerTab(ExplorerTab::Processes) => Icon::Cpu,
             Self::ExplorerTab(ExplorerTab::Subagents) => Icon::Bot,
@@ -861,6 +865,16 @@ impl Command {
             )),
             Self::ExplorerTab(ExplorerTab::Changes) if !state.explorer.diff_files.is_empty() => {
                 Some((format!("{} changed", state.explorer.diff_files.len()), false))
+            }
+            Self::ExplorerTab(ExplorerTab::Tasks) => {
+                let (open, done, total) = explorer::tasks::explorer_task_totals(state);
+                if open > 0 {
+                    Some((format!("{open} open"), false))
+                } else if total > 0 {
+                    Some((format!("{done}/{total} done"), false))
+                } else {
+                    None
+                }
             }
             Self::ExplorerTab(ExplorerTab::Processes) => {
                 let count = state.workspace_spawned_processes().len();
