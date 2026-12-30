@@ -231,6 +231,15 @@ impl Page<'_> {
 
     fn show(mut self, ui: &mut Ui) -> Option<Action> {
         let spydr = &self.state.spydr;
+        if let Some(error) = &spydr.open_error {
+            let text = format!("Cannot open Spydr runs. Retrying in a few seconds. {error}");
+            notice(ui, &self.p, Icon::CircleAlert, Tone::Danger, &text);
+            return None;
+        }
+        if spydr.opening() {
+            empty_state(ui, &self.p, Icon::Clock, "Opening Spydr", "Loading runs for this daemon.", None);
+            return None;
+        }
         if spydr.is_elsewhere() {
             let detail = "It shows here once that window is closed.";
             empty_state(ui, &self.p, Icon::Lock, "Another window runs Spydr for this daemon", detail, None);

@@ -436,6 +436,14 @@ pub struct RunBadge {
     pub awaiting: usize,
 }
 
+struct Opened {
+    lock: std::fs::File,
+    saved: Saved,
+    roots: Vec<TaskId>,
+}
+
+type OpenResult = std::io::Result<Option<Opened>>;
+
 #[derive(Default)]
 pub struct Spydr {
     /// Where runs are kept. Without it they end with the app.
@@ -449,6 +457,8 @@ pub struct Spydr {
     activity: OnceCell<HashMap<TaskId, Vec<usize>>>,
     /// The daemon that the tree belongs to.
     host: Option<String>,
+    opening: Option<Receiver<OpenResult>>,
+    pub open_error: Option<String>,
     /// Before the lock, so that it ends first.
     writing: Option<Write>,
     /// Held while this window drives the runs of the daemon.
@@ -522,7 +532,11 @@ impl Spydr {
         self.saved.calls.iter().any(|call| call.agent_id() == agent_id)
     }
 
-    /// Whether another window drives the runs of this daemon.
+    pub const fn opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    /// No access until this window owns the lock and has read the runs.
     pub const fn is_elsewhere(&self) -> bool {
         self.dir.is_some() && self.host.is_some() && self.lock.is_none()
     }
@@ -1275,30 +1289,90 @@ impl Spydr {
 
     // -- Keeping it ------------------------------------------------------------------------------
 
-    /// Loads persisted runs for `url` if not yet loaded.
-    fn open_host(&mut self, url: &str, now: i64) {
-        let is_same = self.host.as_deref() == Some(url);
-        if is_same && (!self.is_elsewhere() || now - self.lock_tried < LOCK_INTERVAL) {
+    /// Transfer the old session to the reader. Its final write must precede a
+    /// switch back to the same daemon, even through several quick switches.
+    fn open_host(&mut self, url: &str, now: i64, ctx: &egui::Context) {
+        let same = self.host.as_deref() == Some(url);
+        if same {
+            if let Some(read) = &self.opening {
+                let result = match read.try_recv() {
+                    Ok(result) => result,
+                    Err(TryRecvError::Empty) => return,
+                    Err(err) => Err(std::io::Error::other(err)),
+                };
+                self.opening = None;
+                self.opened(result);
+                return;
+            }
+            if !self.is_elsewhere() {
+                self.open_error = None;
+                return;
+            }
+        }
+        if (same || self.open_error.is_some()) && now - self.lock_tried < LOCK_INTERVAL {
             return;
         }
-        if !is_same {
-            self.save();
-            *self = Self { dir: self.dir.take(), listed: self.listed, ..Self::default() };
-            self.host = Some(url.to_owned());
+        let mut next = Self {
+            dir: self.dir.clone(),
+            host: Some(url.to_owned()),
+            lock_tried: now,
+            listed: self.listed,
+            ..Self::default()
+        };
+        let keep_view = same || self.host.is_none();
+        if keep_view {
+            next.view = std::mem::take(&mut self.view);
         }
-        self.lock_tried = now;
-        let Some(dir) = self.dir.clone() else { return };
-        let Some(lock) = take_lock(&dir, &file_name(url, "lock")) else { return };
-        self.lock = Some(lock);
-        self.saved = load(&dir, &file_name(url, "json"));
-        self.activity.take();
-        self.roots = self.saved.tasks.iter().filter_map(|(&id, task)| task.parent.is_none().then_some(id)).collect();
-        self.badge.take();
-        self.stirred = true;
+        let Some(dir) = self.dir.clone() else {
+            *self = next;
+            return;
+        };
+        let url = url.to_owned();
+        let wake = ctx.clone();
+        let (retire, previous) = crossbeam_channel::bounded::<Self>(1);
+        let (done, read) = crossbeam_channel::bounded(1);
+        let open = move || {
+            if let Ok(mut old) = previous.recv() {
+                old.save();
+            }
+            let _ = done.send(open_runs(&dir, &url));
+            wake.request_repaint();
+        };
+        match std::thread::Builder::new().name("paseo-spydr-open".into()).spawn(open) {
+            Ok(_) => {
+                next.opening = Some(read);
+                let _ = retire.send(std::mem::replace(self, next));
+            }
+            Err(err) => {
+                if keep_view {
+                    self.view = next.view;
+                }
+                self.open_error = Some(err.to_string());
+                self.lock_tried = now;
+            }
+        }
     }
 
-    /// Writes the runs when they changed and waits for it.
+    fn opened(&mut self, result: OpenResult) {
+        match result {
+            Ok(Some(opened)) => {
+                self.lock = Some(opened.lock);
+                self.saved = opened.saved;
+                self.roots = opened.roots;
+                self.activity.take();
+                self.badge.take();
+                self.stirred = true;
+            }
+            Ok(None) => {}
+            Err(err) => self.open_error = Some(err.to_string()),
+        }
+    }
+
+    /// Wait only at shutdown or on the reader retiring this session.
     pub fn save(&mut self) {
+        if let Some(read) = self.opening.take() {
+            self.opened(read.recv().unwrap_or_else(|err| Err(std::io::Error::other(err))));
+        }
         self.finish_save();
         self.start_save(|| {});
         self.finish_save();
@@ -1374,7 +1448,8 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
 
 fn advance_runs(state: &mut AppState, ctx: &egui::Context) {
     let spydr = &mut state.spydr;
-    let is_open = spydr.host.as_deref() == Some(state.daemon_url.as_str()) && !spydr.is_elsewhere();
+    let is_open = spydr.host.as_deref() == Some(state.daemon_url.as_str())
+        && !spydr.is_elsewhere() && spydr.open_error.is_none();
     let is_idle = spydr.saved.calls.is_empty()
         && !(spydr.stirred || spydr.unsaved || spydr.writing.is_some())
         && spydr.outbox.is_empty()
@@ -1383,8 +1458,12 @@ fn advance_runs(state: &mut AppState, ctx: &egui::Context) {
         return;
     }
     let now = now();
-    spydr.open_host(&state.daemon_url, now);
-    if spydr.is_elsewhere() {
+    spydr.open_host(&state.daemon_url, now, ctx);
+    if spydr.is_elsewhere() || spydr.open_error.is_some() {
+        if !spydr.opening() {
+            let wait = (spydr.lock_tried + LOCK_INTERVAL - now).clamp(1, LOCK_INTERVAL);
+            ctx.request_repaint_after(Duration::from_secs(wait as u64));
+        }
         return;
     }
     if spydr.listed && matches!(state.connection, ConnectionState::Connected(_)) {
@@ -1545,29 +1624,29 @@ fn file_name(url: &str, extension: &str) -> String {
 
 /// Two windows that drive one run would start every agent twice. The system frees the lock when the
 /// window that holds it ends, however it ends.
-fn take_lock(dir: &Path, name: &str) -> Option<std::fs::File> {
-    let open = || {
-        std::fs::create_dir_all(dir)?;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        opts.open(dir.join(name))
-    };
-    let file = open().inspect_err(|err| log::warn!("could not open {name}: {err}")).ok()?;
-    file.try_lock().ok().map(|()| file)
+fn open_runs(dir: &Path, url: &str) -> OpenResult {
+    std::fs::create_dir_all(dir)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let lock = opts.open(dir.join(file_name(url, "lock")))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(err)) => return Err(err),
+    }
+    let saved = load(dir, &file_name(url, "json"))?;
+    let roots = saved.tasks.iter().filter_map(|(&id, task)| task.parent.is_none().then_some(id)).collect();
+    Ok(Some(Opened { lock, saved, roots }))
 }
 
-fn load(dir: &Path, name: &str) -> Saved {
+fn load(dir: &Path, name: &str) -> std::io::Result<Saved> {
     let path = dir.join(name);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(err) => {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                set_aside(&path, &err);
-            }
-            return Saved::default();
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Saved::default()),
+        Err(err) => return Err(err),
     };
     match serde_json::from_slice::<Saved>(&bytes) {
         Ok(mut saved) => {
@@ -1576,11 +1655,11 @@ fn load(dir: &Path, name: &str) -> Saved {
             calls.retain(|call| tasks.contains_key(&call.task));
             calls.iter_mut().for_each(resume);
             *next_id = tasks.keys().last().map_or(1, |last| last + 1).max(*next_id);
-            saved
+            Ok(saved)
         }
         Err(err) => {
             set_aside(&path, &err);
-            Saved::default()
+            Err(std::io::Error::new(std::io::ErrorKind::InvalidData, err))
         }
     }
 }
@@ -1940,15 +2019,18 @@ mod tests {
     #[test]
     fn runs_come_back_after_a_restart_and_belong_to_one_window() {
         let dir = std::env::temp_dir().join(format!("tpui-spydr-{}", std::process::id()));
+        let ctx = egui::Context::default();
         let open = || {
             let mut spydr = Spydr { dir: Some(dir.clone()), ..Default::default() };
-            spydr.open_host("ws://a", 0);
+            spydr.open_host("ws://a", 0, &ctx);
+            spydr.save();
             spydr
         };
         // Tries again like the app does, but sooner.
         let reopen = |spydr: &mut Spydr| {
             for tries in 0..500 {
-                spydr.open_host("ws://a", tries * LOCK_INTERVAL);
+                spydr.open_host("ws://a", tries * LOCK_INTERVAL, &ctx);
+                spydr.save();
                 if !spydr.is_elsewhere() {
                     return;
                 }
@@ -1975,7 +2057,8 @@ mod tests {
         assert_eq!(second.status(root), Status::Decomposing);
         assert_eq!((&second.saved.calls[0].key, &second.saved.calls[0].stage), (&key, &Stage::Queued { not_before: 0 }));
 
-        second.open_host("ws://b", 0);
+        second.open_host("ws://b", 0, &ctx);
+        second.save();
         assert!(second.tasks().is_empty(), "another daemon has its own runs");
         assert_eq!(second.badge(), RunBadge::default());
         reopen(&mut second);
@@ -1988,6 +2071,47 @@ mod tests {
         assert!(third.tasks().is_empty());
         assert!(dir.join(file_name("ws://a", "json.broken")).exists(), "an unreadable file is kept");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn switching_hosts_waits_for_the_old_write_off_the_frame_thread() {
+        let dir = std::env::temp_dir().join(format!("tpui-spydr-switch-{}", std::process::id()));
+        let ctx = egui::Context::default();
+        let mut spydr = Spydr { dir: Some(dir.clone()), ..Default::default() };
+        spydr.open_host("ws://a", 0, &ctx);
+        spydr.save();
+        let root = spydr.submit(&draft("first"), place());
+        let (finish, pending) = crossbeam_channel::bounded(1);
+        spydr.writing = Some(Write(pending));
+        spydr.open_host("ws://b", 1, &ctx);
+        spydr.open_host("ws://a", 2, &ctx);
+        assert!(spydr.opening());
+        assert_eq!(spydr.roots().len(), 0);
+        finish.send(Ok(())).unwrap();
+        drop(finish);
+        spydr.save();
+        assert!(spydr.roots().eq([root]));
+        assert_eq!(spydr.tasks()[&root].title, "first");
+        drop(spydr);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn storage_errors_are_distinct_from_another_window_holding_the_lock() {
+        let path = std::env::temp_dir().join(format!("tpui-spydr-blocked-{}", std::process::id()));
+        std::fs::write(&path, "file").unwrap();
+        let mut spydr = Spydr { dir: Some(path.clone()), ..Default::default() };
+        spydr.open_host("ws://a", 0, &egui::Context::default());
+        spydr.save();
+        assert!(spydr.open_error.is_some());
+        assert!(spydr.is_elsewhere());
+        std::fs::remove_file(&path).unwrap();
+        spydr.open_host("ws://a", LOCK_INTERVAL, &egui::Context::default());
+        spydr.save();
+        assert!(spydr.open_error.is_none());
+        assert!(!spydr.is_elsewhere());
+        drop(spydr);
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]
@@ -2008,7 +2132,13 @@ mod tests {
         state.spydr.dir = Some(dir.clone());
         let ctx = egui::Context::default();
         tick(&mut state, &ctx);
-        state.spydr.save();
+        {
+            let mut select = crossbeam_channel::Select::new();
+            select.recv(state.spydr.opening.as_ref().expect("reading runs off the frame thread"));
+            select.ready_timeout(Duration::from_secs(10)).expect("the reader finishes");
+        }
+        tick(&mut state, &ctx);
+        assert!(!state.spydr.is_elsewhere());
         state.spydr.listed = true;
         state.spydr.submit(&draft("root"), place());
         // A write that has not ended.
