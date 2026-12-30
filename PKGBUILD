@@ -46,7 +46,7 @@ package_turbopaseo() {
 
 package_tpui() {
   pkgdesc='TurboPaseo native desktop UI for the Paseo daemon (fastframe + egui)'
-  depends=('glibc' 'gcc-libs' 'libglvnd' 'wayland' 'libxkbcommon' 'libxcb' 'fontconfig')
+  depends=('glibc' 'gcc-libs' 'libglvnd' 'wayland' 'libxkbcommon' 'libxcb' 'fontconfig' 'desktop-file-utils')
   optdepends=('turbopaseo: native local Paseo daemon')
 
   local _bin="${_root}/builds/tpui/tpui"
