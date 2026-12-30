@@ -59,8 +59,17 @@ Test side by side: `PASEO_LISTEN=127.0.0.1:6770 tp start --home ~/.paseo-native`
 - `tp start | stop | restart` (`--force` for foreign daemon on stop/restart); `tp config [get|set|unset]`; `tp remove` (deletes release and links; `~/.paseo` & `tp` stay).
 - `tp doctor` (checks install, launchers, daemon target); `tp migrate` (`--include-daemon` + confirm to stop/restart); `tp logs -n 50 -f` (shows last 50 lines and follows).
 - `tp releases` (lists active release and rollback target); `tp rollback [tag]` (switches to previous or named release); `tp prune [--dry-run]` (Linux: deletes eligible old releases; preview with `--dry-run`); `tp plugins sync`.
+- `tp term` (scriptable daemon terminals; accepts `--home` or `--host <url>` and `PASEO_PASSWORD`):
+  - `tp term list [--workspace <id>] [--json]`: list active terminals with ID, label, status, exit code, cwd, and workspace.
+  - `tp term run [--label <name>] [--cwd <dir>] [--workspace <id>] [--] [cmd...]`: run a command (or default shell when omitted) in a new daemon-managed terminal, persist label/exit metadata (`0600`), and print its ID/label.
+  - `tp term wait <id-or-label> [--timeout <sec>]`: block until the terminal finishes and exit with its exit code.
+  - `tp term capture <id-or-label> [--lines <N>] [--raw]`: print terminal screen/scrollback text (ANSI stripped unless `--raw`).
+  - `tp term send <id-or-label> <text...> [--literal]`: send keystrokes or input (expands standalone tokens such as `Enter`, `Tab`, `C-c` unless `--literal`).
+  - `tp term attach <id-or-label>`: attach interactively with raw TTY pass-through, live resize forwarding, `Ctrl-]` detach, and automatic reconnect across transient disconnects or daemon restarts.
+  - `tp term kill <id-or-label>` / `tp term kill --orphans [--dry-run] [--workspace <id>]`: stop one terminal, or list/reap orphaned detached terminal sessions while preserving workspace scripts and live attached clients.
+- `tp events [--type <filter>] [--agent <id>] [--workspace <id>] [--home <dir>] [--host <url>] [--json]`: connect read-only to the daemon WebSocket and stream live daemon, agent, workspace, and terminal events as timestamped lines or NDJSON until `SIGINT`, `SIGTERM`, or stdout closes.
 
-`doctor`, `migrate`, `logs`, `plugins sync`, and lifecycle accept `--home` (default `PASEO_HOME`/`~/.paseo`). `tp` warns about and leaves a foreign `bin/paseo` alone (use `paseo-tp`), refuses to replace a foreign `bin/paseo-tp`, and both command names survive rollback. On `tp` <=v0.22.4-13 run `tp update` twice (1st updates `tp`). Run `tp restart` after `update`/`install`/`rollback` (old release files stay for running daemons).
+`doctor`, `migrate`, `logs`, `plugins sync`, `term`, `events`, and lifecycle accept `--home` (default `PASEO_HOME`/`~/.paseo`). `tp` warns about and leaves a foreign `bin/paseo` alone (use `paseo-tp`), refuses to replace a foreign `bin/paseo-tp`, and both command names survive rollback. On `tp` <=v0.22.4-13 run `tp update` twice (1st updates `tp`). Run `tp restart` after `update`/`install`/`rollback` (old release files stay for running daemons).
 
 ## Memory and CPU limits
 

@@ -38,6 +38,17 @@ type Command = {
 };
 
 const HOME: Arg = { name: "--home", type: "path", description: "Paseo directory of the daemon, instead of ~/.paseo" };
+const HOST_ARG: Arg = { name: "--host", type: "string", description: "Paseo daemon endpoint (ws://, wss://, host:port, or unix socket)" };
+const WORKSPACE: Arg = { name: "--workspace", type: "string", description: "filter or target a workspace ID" };
+const LABEL: Arg = { name: "--label", type: "string", description: "human-readable label/name for the terminal" };
+const CWD_ARG: Arg = { name: "--cwd", type: "path", description: "working directory for the terminal command" };
+const TIMEOUT_SEC: Arg = { name: "--timeout", type: "number", description: "maximum seconds to wait before timing out" };
+const RAW: Arg = { name: "--raw", type: "boolean", description: "preserve raw ANSI escape sequences in output" };
+const LITERAL: Arg = { name: "--literal", type: "boolean", description: "send text literally without expanding key tokens" };
+const ORPHANS: Arg = { name: "--orphans", type: "boolean", description: "target orphaned detached terminal sessions" };
+const EVENT_TYPE: Arg = { name: "--type", type: "string", description: "comma-separated event type, category, or glob filters" };
+const AGENT_ARG: Arg = { name: "--agent", type: "string", description: "filter events by agent ID or prefix" };
+const CAPTURE_LINES: Arg = { name: "--lines", short: "-n", type: "integer", description: "number of trailing lines to capture" };
 const FORCE: Arg = { name: "--force", type: "boolean", description: "allow stopping a daemon from another installation" };
 const FOLLOW: Arg = { name: "--follow", short: "-f", type: "boolean", description: "keep reading new log output" };
 const LINES: Arg = { name: "--lines", short: "-n", type: "integer", default: "100", description: "number of recent lines" };
@@ -196,6 +207,30 @@ const MIGRATION_OUTCOME: Field[] = [
 const NETWORK: ErrorKind[] = ["not_found", "unavailable", "timeout", "checksum"];
 const INSTALL: ErrorKind[] = [...NETWORK, "conflict", "io", "locked"];
 const START: ErrorKind[] = ["not_found", "parse", "unsupported", "daemon", "io"];
+const TERM_ROW: Field[] = [
+  { name: "id", type: "string" },
+  { name: "label", type: "string", nullable: true },
+  { name: "name", type: "string" },
+  { name: "title", type: "string", nullable: true },
+  { name: "workspace_id", type: "string", nullable: true },
+  { name: "cwd", type: "string" },
+  { name: "status", type: "string" },
+  integer("exit_code", "process exit code once finished, null while running"),
+  { name: "command", type: "string", nullable: true },
+  { name: "attached", type: "boolean" },
+  { name: "orphaned", type: "boolean" },
+  { name: "created_at", type: "string", nullable: true },
+];
+const EVENT_RECORD: Field[] = [
+  { name: "ts", type: "string", description: "ISO-8601 UTC event timestamp" },
+  { name: "type", type: "string", description: "daemon event type" },
+  { name: "category", type: "string", enum: ["agent", "terminal", "workspace", "daemon", "plugin", "other"] },
+  { name: "agent_id", type: "string", nullable: true },
+  { name: "workspace_id", type: "string", nullable: true },
+  { name: "terminal_id", type: "string", nullable: true },
+  { name: "summary", type: "string" },
+  { name: "payload", type: "object" },
+];
 
 export const COMMANDS: Command[] = [
   {
@@ -474,6 +509,171 @@ export const COMMANDS: Command[] = [
     output: { cardinality: "single", fields: [...SETTING, CHANGED] },
   },
   {
+    name: "term list",
+    description: "List active daemon-managed terminals",
+    examples: ["tp term list", "tp term list --workspace ws_123 --json"],
+    effects: "read_only",
+    args: [WORKSPACE, HOME, HOST_ARG],
+    errors: ["unavailable", "daemon", "io"],
+    output: { cardinality: "single", fields: [{ name: "items", type: "array", items: { type: "object", fields: TERM_ROW } }] },
+  },
+  {
+    name: "term run",
+    description: "Run a command in a new daemon-managed terminal",
+    notes: "Persists label and exit-code metadata for tp term list and tp term wait. Omit the command to start an interactive shell.",
+    examples: [
+      "tp term run --label build -- cargo test",
+      "tp term run --label dev --cwd /path/to/repo --json",
+    ],
+    effects: "non_idempotent",
+    args: [
+      { name: "cmd", type: "string[]", description: "command and arguments to run (omit for default shell)" },
+      LABEL,
+      CWD_ARG,
+      WORKSPACE,
+      HOME,
+      HOST_ARG,
+    ],
+    errors: ["unavailable", "daemon", "io"],
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "id", type: "string" },
+        { name: "label", type: "string", nullable: true },
+        { name: "name", type: "string" },
+        { name: "workspace_id", type: "string", nullable: true },
+        { name: "cwd", type: "string" },
+        { name: "command", type: "string", nullable: true },
+        { name: "status", type: "string" },
+        integer("exit_code", "null while running"),
+      ],
+    },
+  },
+  {
+    name: "term wait",
+    description: "Wait for a terminal command to finish and exit with its exit code",
+    examples: ["tp term wait build", "tp term wait trm_abc123 --timeout 60"],
+    effects: "read_only",
+    args: [
+      { name: "target", type: "string", required: true, description: "terminal ID, ID prefix, or label" },
+      TIMEOUT_SEC,
+      HOME,
+      HOST_ARG,
+    ],
+    errors: ["not_found", "conflict", "unavailable", "timeout", "daemon", "io"],
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "id", type: "string" },
+        { name: "label", type: "string", nullable: true },
+        { name: "status", type: "string" },
+        { name: "exit_code", type: "integer" },
+      ],
+    },
+  },
+  {
+    name: "term capture",
+    description: "Capture terminal screen and scrollback text to stdout",
+    examples: ["tp term capture build --lines 50", "tp term capture build --raw"],
+    effects: "read_only",
+    args: [
+      { name: "target", type: "string", required: true, description: "terminal ID, ID prefix, or label" },
+      CAPTURE_LINES,
+      RAW,
+      HOME,
+      HOST_ARG,
+    ],
+    errors: ["not_found", "conflict", "unavailable", "daemon", "io"],
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "id", type: "string" },
+        { name: "label", type: "string", nullable: true },
+        { name: "lines", type: "array", items: { type: "string" } },
+        { name: "total_lines", type: "integer" },
+        { name: "raw", type: "boolean" },
+      ],
+    },
+  },
+  {
+    name: "term send",
+    description: "Send keystrokes or text input to a running terminal",
+    notes: "Recognizes standalone key tokens (Enter, Tab, Escape, BSpace, C-c, C-d, Up, Down, Left, Right) unless --literal is set.",
+    examples: ["tp term send dev 'ls -la' Enter", "tp term send dev C-c"],
+    effects: "non_idempotent",
+    args: [
+      { name: "target", type: "string", required: true, description: "terminal ID, ID prefix, or label" },
+      { name: "text", type: "string[]", required: true, description: "text or key tokens to send" },
+      LITERAL,
+      HOME,
+      HOST_ARG,
+    ],
+    errors: ["not_found", "conflict", "unavailable", "daemon", "io"],
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "id", type: "string" },
+        { name: "label", type: "string", nullable: true },
+        { name: "bytes_sent", type: "integer" },
+      ],
+    },
+  },
+  {
+    name: "term attach",
+    description: "Attach interactively to a persistent daemon terminal session",
+    notes: "Uses raw TTY pass-through, forwards window resizes, detaches cleanly on Ctrl-], and reconnects automatically across transient disconnects or daemon restarts.",
+    examples: ["tp term attach dev", "tp term attach trm_abc123"],
+    effects: "non_idempotent",
+    args: [
+      { name: "target", type: "string", required: true, description: "terminal ID, ID prefix, or label" },
+      HOME,
+      HOST_ARG,
+    ],
+    errors: ["not_found", "conflict", "unavailable", "daemon", "io"],
+    output: { media_type: "application/octet-stream" },
+  },
+  {
+    name: "term kill",
+    description: "Stop a terminal or reap orphaned detached terminal sessions",
+    notes: "Pass a terminal ID/label to stop one terminal, or --orphans to reap orphaned detached sessions (preview with --dry-run).",
+    examples: ["tp term kill build", "tp term kill --orphans --dry-run", "tp term kill --orphans"],
+    effects: "idempotent",
+    args: [
+      { name: "target", type: "string", description: "terminal ID, ID prefix, or label (omit with --orphans)" },
+      ORPHANS,
+      DRY_RUN,
+      WORKSPACE,
+      HOME,
+      HOST_ARG,
+    ],
+    errors: ["not_found", "conflict", "unavailable", "daemon", "io"],
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "id", type: "string", nullable: true },
+        { name: "label", type: "string", nullable: true },
+        { name: "killed", type: "boolean", nullable: true },
+        { name: "orphans", type: "boolean", nullable: true },
+        { name: "dry_run", type: "boolean", nullable: true },
+        integer("killed_count", "number of orphaned sessions reaped"),
+      ],
+    },
+  },
+  {
+    name: "events",
+    description: "Stream live read-only daemon, agent, workspace, and terminal events",
+    notes: "Streams timestamped lines in text mode or newline-delimited JSON with --json until interrupted (SIGINT, SIGTERM, or closed stdout).",
+    examples: [
+      "tp events",
+      "tp events --type terminal --json",
+      "tp events --agent abc123 --workspace ws_123 --json",
+    ],
+    effects: "read_only",
+    args: [EVENT_TYPE, AGENT_ARG, WORKSPACE, HOME, HOST_ARG],
+    errors: ["unavailable", "daemon", "io"],
+    output: { cardinality: "bounded", fields: EVENT_RECORD },
+  },
+  {
     name: "schema",
     description: "Describe all commands as JSON, for scripts and agents",
     examples: ["tp schema", "tp schema config set"],
@@ -636,19 +836,70 @@ export function outputFormat(): "text" | "json" {
 
 /** Parses arguments in any order and sets output format before any failure. */
 export function parse(argv: string[]): Invocation {
-  for (const [index, arg] of argv.entries()) {
-    const chosen = arg === "--json" ? "json" : (/^(?:-o=?|--output=)(text|json)$/.exec(arg)?.[1] ?? (["-o", "--output"].includes(argv[index - 1]) ? arg : ""));
+  const local = [
+    HOME,
+    HOST_ARG,
+    WORKSPACE,
+    LABEL,
+    CWD_ARG,
+    TIMEOUT_SEC,
+    RAW,
+    LITERAL,
+    ORPHANS,
+    EVENT_TYPE,
+    AGENT_ARG,
+    FORCE,
+    FOLLOW,
+    LINES,
+    DRY_RUN,
+    CHECK,
+    ONLY,
+    APPIMAGE,
+    FIX,
+    APPLY,
+    YES,
+    INCLUDE_DAEMON,
+    INSTALL_SERVICE,
+  ];
+  const known = [...GLOBAL, ...local];
+  const findOption = (name: string) => known.find((candidate) => candidate.name === name || candidate.short === name);
+
+  // Pre-scan output format before any parse error, stopping at `--` or child command args of `term run`.
+  let preWords = 0;
+  let preIsTerm = false;
+  let preIsTermRun = false;
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    if (arg === "--") break;
+    if (preIsTermRun && preWords >= 3) break;
+    if (!arg.startsWith("-") || arg === "-") {
+      if (preWords === 0 && arg === "term") preIsTerm = true;
+      else if (preWords === 1 && preIsTerm && arg === "run") preIsTermRun = true;
+      preWords++;
+      continue;
+    }
+    const chosen =
+      arg === "--json"
+        ? "json"
+        : (/^(?:-o=?|--output=)(text|json)$/.exec(arg)?.[1] ??
+          (["-o", "--output"].includes(arg) ? (argv[index + 1] ?? "") : ""));
     if (chosen === "text" || chosen === "json") format = chosen;
+    const eq = arg.indexOf("=");
+    const optName = eq < 0 ? arg : arg.slice(0, eq);
+    const opt = findOption(optName);
+    if (opt && opt.type !== "boolean" && eq < 0) index++;
   }
+
   const words: string[] = [];
   const options: Record<string, string> = {};
-  const local = [HOME, FORCE, FOLLOW, LINES, DRY_RUN, CHECK, ONLY, APPIMAGE, FIX, APPLY, YES, INCLUDE_DAEMON, INSTALL_SERVICE];
-  const known = [...GLOBAL, ...local];
   let onlyWords = false;
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
     if (onlyWords || arg === "-" || !arg.startsWith("-")) {
       words.push(arg);
+      if (!onlyWords && words.length === 3 && words[0] === "term" && words[1] === "run") {
+        onlyWords = true;
+      }
       continue;
     }
     if (arg === "--") {
@@ -659,7 +910,7 @@ export function parse(argv: string[]): Invocation {
     let name = equals < 0 ? arg : arg.slice(0, equals);
     let value = equals < 0 ? undefined : arg.slice(equals + 1);
     if (/^-o[a-z]+$/.test(name)) [name, value] = ["-o", name.slice(2)];
-    const option = known.find((candidate) => candidate.name === name || candidate.short === name);
+    const option = findOption(name);
     if (option === undefined) {
       const guess = closest(name, known.map((candidate) => candidate.name));
       fail("usage", `unknown option ${name}`, guess === undefined ? "see: tp help" : `did you mean: ${guess}`);
@@ -676,6 +927,9 @@ export function parse(argv: string[]): Invocation {
     }
     if (option.type === "integer" && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) {
       fail("usage", `${name} needs a nonnegative integer`);
+    }
+    if (option.type === "number" && (!Number.isFinite(Number(value)) || Number(value) <= 0)) {
+      fail("usage", `${name} needs a positive number`);
     }
     options[option.name] = value;
   }
@@ -697,12 +951,27 @@ export function parse(argv: string[]): Invocation {
   if (command.name === "help" || command.name === "schema") return { command: command.name, args: {}, words: rest };
   const args: Record<string, string | undefined> = {};
   const positionals = command.args.filter(({ name }) => !name.startsWith("-"));
-  for (const [index, { name, required }] of positionals.entries()) {
-    if (rest[index] === undefined && required) fail("usage", `missing <${name}>`, `usage: ${usageOf(command)}`);
-    args[name] = rest[index];
-  }
-  if (rest.length > positionals.length) {
-    fail("usage", `unexpected argument "${rest[positionals.length]}"`, `usage: ${usageOf(command)}`);
+  const variadicIndex = positionals.findIndex(({ type }) => type.endsWith("[]"));
+  let extraWords: string[] = [];
+  if (variadicIndex >= 0) {
+    for (let index = 0; index < variadicIndex; index++) {
+      const { name, required } = positionals[index];
+      if (rest[index] === undefined && required) fail("usage", `missing <${name}>`, `usage: ${usageOf(command)}`);
+      args[name] = rest[index];
+    }
+    extraWords = rest.slice(variadicIndex);
+    const variadic = positionals[variadicIndex];
+    if (variadic.required && extraWords.length === 0) {
+      fail("usage", `missing <${variadic.name}>`, `usage: ${usageOf(command)}`);
+    }
+  } else {
+    for (const [index, { name, required }] of positionals.entries()) {
+      if (rest[index] === undefined && required) fail("usage", `missing <${name}>`, `usage: ${usageOf(command)}`);
+      args[name] = rest[index];
+    }
+    if (rest.length > positionals.length) {
+      fail("usage", `unexpected argument "${rest[positionals.length]}"`, `usage: ${usageOf(command)}`);
+    }
   }
   for (const option of local) {
     const value = options[option.name];
@@ -711,7 +980,7 @@ export function parse(argv: string[]): Invocation {
     }
     args[option.name.slice(2)] = value;
   }
-  return { command: command.name, args, words: [] };
+  return { command: command.name, args, words: extraWords };
 }
 
 /** The command in `tp start --help`, ignoring trailing arguments. */

@@ -24,6 +24,7 @@ import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemo
 import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
+import { streamEvents } from "./events.ts";
 import { flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
 import { defaultMigrateContext, emitMigrateReport, runMigrate } from "./migrate.ts";
 import { syncBundledPlugins } from "./plugins.ts";
@@ -37,6 +38,7 @@ import {
   readReleaseVersion,
 } from "./status.ts";
 import type { StatusReport } from "./status.ts";
+import { termAttach, termCapture, termKill, termList, termRun, termSend, termWait } from "./term.ts";
 import {
   buildUpdateCheckReport,
   detectInstalledUi,
@@ -1312,6 +1314,81 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       if (changed) note(Object.hasOwn(MOUNTS, name)
         ? "apply the mount to the daemon and terminal workers with tp stop followed by tp start"
         : "a running daemon keeps its limits until: tp restart");
+      return;
+    }
+    case "term list": {
+      await termList({ home: directory, host: args.host, workspace: args.workspace });
+      return;
+    }
+    case "term run": {
+      await termRun({
+        home: directory,
+        host: args.host,
+        label: args.label,
+        cwd: args.cwd,
+        workspace: args.workspace,
+        command: words,
+      });
+      return;
+    }
+    case "term wait": {
+      const waited = await termWait({
+        home: directory,
+        host: args.host,
+        target: args.target!,
+        timeoutSec: args.timeout === undefined ? undefined : Number(args.timeout),
+      });
+      if (waited.exit_code !== 0) process.exit(waited.exit_code);
+      return;
+    }
+    case "term capture": {
+      await termCapture({
+        home: directory,
+        host: args.host,
+        target: args.target!,
+        lines: args.lines === undefined ? undefined : Number(args.lines),
+        raw: args.raw === "true",
+      });
+      return;
+    }
+    case "term send": {
+      await termSend({
+        home: directory,
+        host: args.host,
+        target: args.target!,
+        text: words,
+        literal: args.literal === "true",
+      });
+      return;
+    }
+    case "term attach": {
+      const attached = await termAttach({
+        home: directory,
+        host: args.host,
+        target: args.target!,
+      });
+      if (!attached.detached && attached.exit_code !== 0) process.exit(attached.exit_code);
+      return;
+    }
+    case "term kill": {
+      await termKill({
+        home: directory,
+        host: args.host,
+        target: args.target,
+        orphans: args.orphans === "true",
+        dryRun: args["dry-run"] === "true",
+        workspace: args.workspace,
+      });
+      return;
+    }
+    case "events": {
+      await streamEvents({
+        home: directory,
+        host: args.host,
+        type: args.type,
+        agent: args.agent,
+        workspace: args.workspace,
+      });
       return;
     }
     case "schema":
