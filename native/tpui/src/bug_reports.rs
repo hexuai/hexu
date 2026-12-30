@@ -666,7 +666,7 @@ pub struct BugReports {
     /// Crashes to ask about once GitHub has answered for all of them.
     found: Vec<String>,
     /// The lines of changes that were looked at.
-    diffs: HashMap<String, Arc<Vec<String>>>,
+    diffs: HashMap<String, Result<Vec<String>, String>>,
     todo: Vec<Action>,
     lock: Option<std::fs::File>,
     opened: bool,
@@ -1142,8 +1142,13 @@ impl BugReports {
         self.opened && self.lock.is_none() && self.dir.is_some()
     }
 
-    pub fn diff(&self, id: &str) -> Option<&[String]> {
-        self.diffs.get(id).map(|lines| lines.as_slice())
+    #[cfg(test)]
+    pub fn set_diff(&mut self, id: &str, diff: Result<Vec<String>, String>) {
+        self.diffs.insert(id.into(), diff);
+    }
+
+    pub fn diff(&self, id: &str) -> Option<Result<&[String], &str>> {
+        self.diffs.get(id).map(|diff| diff.as_deref().map_err(String::as_str))
     }
 
     /// The crash that the user is asked about now.
@@ -1821,8 +1826,7 @@ impl BugReports {
                 }
             }
             Outcome::Diff(diff) => {
-                let lines = diff.unwrap_or_else(|error| vec![format!("The change cannot be shown: {error}")]);
-                self.diffs.insert(id, Arc::new(lines));
+                self.diffs.insert(id, diff);
             }
             Outcome::Deleted(result) => match result {
                 Ok(()) => {
@@ -2116,7 +2120,7 @@ impl BugReports {
             Action::ShowChange(id) => {
                 let Some(case) = self.case(&id).cloned() else { return };
                 if let Some(change) = case.change.clone()
-                    && !self.diffs.contains_key(&id)
+                    && !matches!(self.diffs.get(&id), Some(Ok(_)))
                     && !self.jobs.contains_key(&id)
                 {
                     self.job(&id, settings, ctx, move |desk| {

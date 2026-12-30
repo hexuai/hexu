@@ -14,7 +14,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, badge_width, card, checkbox, command_box, confirm_dialog,
     confirm_removal, copy_button,
     dialog_backdrop, dialog_buttons, empty_state, growing_field, hairline, icon_line, lines_tooltip, menu_message, menu_row, muted,
-    notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_path, paint_spinner,
+    notice, page, page_header, paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_path, paint_spinner,
     paint_truncated_text,
     segmented_control, select, single_line_summary, text_field, toggle_switch, tooltip, wrapped_galley,
 };
@@ -235,7 +235,7 @@ fn show_overview(
     cases.sort_by_key(|case| std::cmp::Reverse(case.updated));
     let is_new = |case: &Case| case.stage == Stage::New && !case.muted;
     let groups: [(&str, Vec<&Case>); 3] = [
-        ("Waiting for you", cases.iter().copied().filter(|case| case.waits_for_user() || is_new(case) || case.stage == Stage::Stopped).collect()),
+        ("Open", cases.iter().copied().filter(|case| case.waits_for_user() || is_new(case) || case.stage == Stage::Stopped).collect()),
         ("In progress", cases.iter().copied().filter(|case| case.is_under_way()).collect()),
         ("History", cases.iter().copied().filter(|case| case.stage == Stage::Done || (case.stage == Stage::New && case.muted)).collect()),
     ];
@@ -318,7 +318,8 @@ fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width
     let height = ui_row(56.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
     paint_hover(ui, p, resp.id, rect, CornerRadius::ZERO, resp.hovered() || resp.has_focus());
-    let icon_at = Pos2::new(rect.left() + 22.0, rect.center().y);
+    // In line with the content of a [`card`].
+    let icon_at = Pos2::new(rect.left() + 24.0, rect.center().y);
     if case.is_under_way() {
         paint_spinner(ui.painter(), icon_at, 6.0, p.accent_text(), ui.input(|i| i.time));
     } else {
@@ -326,7 +327,7 @@ fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width
         paint_icon(ui, icon, icon_at, 16.0, p.foreground_muted);
     }
     let (label, tone) = standing(case);
-    let mut right = rect.right() - 14.0;
+    let mut right = rect.right() - 16.0;
     let badge_rect = Rect::from_min_max(Pos2::new(right - badge_width, rect.top()), Pos2::new(right, rect.bottom()));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(badge_rect).layout(Layout::right_to_left(Align::Center)));
     badge(&mut child, p, tone, label);
@@ -336,7 +337,7 @@ fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width
         paint_dots(ui, p, case, Pos2::new(right, rect.center().y));
         right -= 14.0;
     }
-    let left = rect.left() + 42.0;
+    let left = rect.left() + 40.0;
     let title = title_line(case, 160);
     paint_truncated_text(ui.painter(), left, rect.top() + height * 0.34, right - left, &title, ui_font(Weight::Medium, 13.0), p.foreground);
     let facts = case_facts(state, case);
@@ -481,7 +482,7 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let (icon, tint) = if check.met { (Icon::CircleCheck, Tone::Success.color(p)) } else { (Icon::CircleX, Tone::Warning.color(p)) };
+            let (icon, tint) = if check.met { (Icon::CircleCheck, Tone::Success.color(p)) } else { (Icon::TriangleAlert, Tone::Warning.color(p)) };
             // In line with [`icon_line`] in the card above.
             let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, ui_row(20.0)), Sense::hover());
             paint_icon(ui, icon, rect.center(), 16.0, tint);
@@ -941,9 +942,11 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
         Stage::Done => {
             let (icon, tone) = match standing(case).1 {
                 Tone::Neutral => (Icon::Info, Tone::Info),
+                Tone::Warning => (Icon::TriangleAlert, Tone::Warning),
                 tone => (Icon::CircleCheck, tone),
             };
-            icon_line(ui, p, icon, tone.color(p), &case.note);
+            let note = if tone == Tone::Warning { format!("{}, and checks failed", case.note) } else { case.note.clone() };
+            icon_line(ui, p, icon, tone.color(p), &note);
             let is_known = case.triage.is_none() && case.is_crash;
             let is_open = case.progress(Step::Fix) != Progress::Done && case.pull_link.is_none();
             let lacks_checkout = is_open && reports.lacks(case, Step::Fix) == Some(Lack::Checkout);
@@ -1060,6 +1063,9 @@ fn show_change(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
             if TextButton::new(ButtonKind::Ghost, label).icon(Icon::Eye).show(ui, p).clicked() {
                 is_open = !is_open;
                 ui.data_mut(|data| data.insert_temp(key, is_open));
+                if is_open && matches!(state.bug_reports.diff(&case.id), Some(Err(_))) {
+                    todo.push(Do::Act(Action::ShowChange(case.id.clone())));
+                }
                 ui.ctx().request_repaint();
             }
         });
@@ -1079,6 +1085,13 @@ fn show_change(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
         return;
     };
     ui.add_space(6.0);
+    let lines = match lines {
+        Ok(lines) => lines,
+        Err(error) => {
+            icon_line(ui, p, Icon::TriangleAlert, Tone::Warning.color(p), &format!("The change cannot be shown: {error}"));
+            return;
+        }
+    };
     show_lines(ui, p, ("bug_change", &case.id), lines, 380.0, |line| {
         let is_file = line.starts_with("diff ") || line.starts_with("+++") || line.starts_with("---") || line.starts_with("index ");
         match line.as_bytes().first() {
@@ -1107,7 +1120,7 @@ fn show_lines(
 ) {
     let font = ui_mono(12.0);
     let row = ui_row(18.0);
-    code_well_frame(p).inner_margin(Margin::ZERO).show(ui, |ui| {
+    code_well_frame(p).inner_margin(Margin::symmetric(0, 6)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let area = egui::ScrollArea::both().id_salt(id).max_height(height.min(row * lines.len() as f32 + 12.0)).auto_shrink([false, true]);
         area.show_rows(ui, row, lines.len(), |ui, range| {
@@ -1176,7 +1189,7 @@ fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mu
             let text = if case.is_draft() && pull.state == LinkState::Open { "draft" } else { state_text(pull.state) };
             show_link(ui, p, pull, "Pull request", text, pull_look(pull.state, case.is_draft()), todo);
             if pull.state == LinkState::Open {
-                egui::Frame::new().inner_margin(Margin { left: 42, right: 14, top: 0, bottom: 12 }).show(ui, |ui| {
+                egui::Frame::new().inner_margin(Margin { left: 40, right: 16, top: 0, bottom: 12 }).show(ui, |ui| {
                     show_status(ui, p, state, case, todo);
                 });
             }
@@ -1193,7 +1206,7 @@ fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mu
             if shown {
                 hairline(ui, p);
             }
-            egui::Frame::new().inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 10 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
                 show_recheck(ui, p, state, case, todo);
             });
         }
@@ -1272,10 +1285,11 @@ fn show_link(ui: &mut Ui, p: &Palette, link: &Link, what: &str, state: &str, (ic
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(42.0)), Sense::click());
     paint_hover(ui, p, resp.id, rect, CornerRadius::same(8), resp.hovered() || resp.has_focus());
     let y = rect.center().y;
-    paint_icon(ui, icon, Pos2::new(rect.left() + 22.0, y), 16.0, tone.color(p));
+    // In line with the content of a [`card`].
+    paint_icon(ui, icon, Pos2::new(rect.left() + 24.0, y), 16.0, tone.color(p));
     let text = format!("{what} #{}, {state}", link.number);
-    paint_truncated_text(ui.painter(), rect.left() + 42.0, y, rect.width() - 80.0, &text, ui_font(Weight::Medium, 13.0), p.foreground);
-    paint_icon(ui, Icon::ExternalLink, Pos2::new(rect.right() - 20.0, y), 14.0, p.foreground_muted);
+    paint_truncated_text(ui.painter(), rect.left() + 40.0, y, rect.width() - 80.0, &text, ui_font(Weight::Medium, 13.0), p.foreground);
+    paint_icon(ui, Icon::ExternalLink, Pos2::new(rect.right() - 23.0, y), 14.0, p.foreground_muted);
     resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &text));
     let resp = tooltip(resp, p, &link.url, None);
     if resp.clicked() {
@@ -1310,7 +1324,8 @@ fn show_status(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
         if case.status.is_none() {
             ui.label(muted(p, "Not looked at yet"));
         }
-        if IconButton::new(Icon::RefreshCw, "Look again").small().show(ui, p).clicked() {
+        // Otherwise the button below the links checks GitHub.
+        if case.is_under_way() && IconButton::new(Icon::RefreshCw, "Check GitHub").small().show(ui, p).clicked() {
             todo.push(Do::Act(Action::Refresh(case.id.clone())));
         }
     });
@@ -1479,19 +1494,25 @@ fn show_history(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &
             let room = ui.available_width() - 24.0 - 70.0;
             let galley = wrapped_galley(ui, &event.text, font, p.foreground, room);
             let height = (galley.size().y + 10.0).max(ui_row(28.0));
-            let sense = if event.url.is_empty() { Sense::hover() } else { Sense::click() };
+            let is_link = !event.url.is_empty();
+            let sense = if is_link { Sense::click() } else { Sense::hover() };
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), sense);
             let dot = Pos2::new(rect.left() + 6.0, rect.top() + ui_row(14.0));
             if at + 1 < count {
                 ui.painter().vline(dot.x, (dot.y + 6.0)..=(rect.bottom() + ui_row(14.0) - 6.0), Stroke::new(1.0, p.border_accent));
             }
-            ui.painter().circle_filled(dot, 3.0, if at == 0 { p.accent_text() } else { p.foreground_extra_muted });
-            let color = if resp.hovered() && !event.url.is_empty() { p.accent_text() } else { p.foreground };
+            ui.painter().circle_filled(dot, 3.0, if at == 0 { standing(case).1.fill(p) } else { p.foreground_extra_muted });
+            let color = if is_link && (resp.hovered() || resp.has_focus()) { p.accent_text() } else { p.foreground };
             let top = dot.y - galley.rows.first().map_or(8.0, |row| row.height() * 0.5);
             ui.painter().galley_with_override_text_color(Pos2::new(rect.left() + 24.0, top), galley, color);
             let time = relative_time(event.at, state.frame_now_secs);
-            paint_cached_text(ui.painter(), Pos2::new(rect.right(), dot.y), Align2::RIGHT_CENTER, time, ui_font(Weight::Regular, 12.0), p.foreground_muted);
-            if resp.clicked() {
+            paint_cached_text(ui.painter(), Pos2::new(rect.right(), dot.y), Align2::RIGHT_CENTER, &time, ui_font(Weight::Regular, 12.0), p.foreground_muted);
+            resp.widget_info(|| WidgetInfo::labeled(if is_link { Role::Link } else { Role::Label }, true, format!("{}, {time}", event.text)));
+            if !is_link {
+                continue;
+            }
+            paint_focus_ring(ui, p, rect.expand2(Vec2::new(6.0, 0.0)), &resp);
+            if tooltip(resp.on_hover_cursor(egui::CursorIcon::PointingHand), p, &event.url, None).clicked() {
                 todo.push(Do::Url(event.url.clone()));
             }
         }
