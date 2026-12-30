@@ -7,6 +7,7 @@ import {
   browserAction,
   systemAction,
   microvmAction,
+  resourceAction,
   subscriptionsAction,
   viewsAction,
   type SurfaceResult,
@@ -15,6 +16,7 @@ import type { UiBridge } from "./actions";
 import { terminals } from "./terminals";
 import { layout, browser, views } from "./views";
 import { microvm, system, subscriptions } from "./system";
+import { resources } from "./resources";
 
 function tool<S extends z.ZodType>(
   bridge: UiBridge,
@@ -67,6 +69,13 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
       "Inspect local MicroVM settings, runtimes and workspace machine. Configure defaults with settings (backend smolVm or auto for persistent mode, image, mount, network, cpus, memoryMiB, diskGiB). Suspend, resume or destroy a workspace machine by workspaceId or workspace. Preview with dryRun. Destroy requires confirm.",
       microvmAction.input,
       microvm,
+    ),
+    tool(
+      bridge,
+      "manager_resource_action",
+      "Inspect Resources, page with offset, or refresh. Set enabled for Auto-optimize or agentId and priority under Experimental Automatic resource QoS. Use percent (null removes CPU limit) or diskMode for local limits. Preview and confirm compact_database with mode, clean_scratch with path and born, or stop_process with pid and started from inspect. File removal and stops also need window confirmation.",
+      resourceAction.input,
+      resources,
     ),
     tool(
       bridge,

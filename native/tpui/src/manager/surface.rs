@@ -58,13 +58,16 @@ impl AppState {
         let guarded = matches!(
             (domain, action),
             ("microvm", "destroy")
+                | ("resources", "stop_process" | "clean_scratch" | "compact_database")
                 | ("layout", "close_tab")
                 | ("browser", "close")
                 | ("ports", "forward" | "reverse" | "stop_forward")
                 | ("views", "archive" | "arena_launch" | "board_post")
                 | ("subscriptions", "switch")
         );
-        let result = if p["dryRun"] == true || (guarded && p["confirm"] != true) {
+        let result = if p["dryRun"] == true || (guarded && p["confirm"] != true)
+            || (domain == "resources" && p.get("dryRun").is_some_and(|v| v != false))
+        {
             Err("Execution requires confirmation and dryRun off.")
         } else if p["workspaceId"]
             .as_str()
@@ -73,6 +76,7 @@ impl AppState {
             Err("Workspace unavailable in this window.")
         } else {
             match domain {
+                "resources" => self.manager_resources(ctx, action, p),
                 "layout" => self.manager_layout(ctx, action, p),
                 "browser" => self.manager_browser(ctx, action, p),
                 "terminal" => self.manager_terminal(ctx, action, p),
@@ -89,6 +93,7 @@ impl AppState {
             && !matches!(
                 action,
                 "list"
+                    | "summary"
                     | "list_ports"
                     | "inspect"
                     | "skills"

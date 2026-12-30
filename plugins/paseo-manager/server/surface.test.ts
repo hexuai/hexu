@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   browserAction,
   layoutAction,
+  resourceAction,
   scheduleAction,
   subscriptionsAction,
   systemAction,
@@ -13,6 +14,7 @@ import {
 } from "../shared/contracts";
 import { UiBridge } from "./actions";
 import { dispatchUi } from "./guards";
+import { resources } from "./resources";
 import { scheduleActionHandler } from "./schedules";
 import { surfaceTools } from "./surface";
 import { microvm, subscriptions, system } from "./system";
@@ -183,6 +185,7 @@ describe("Manager live requests", () => {
     const tools = surfaceTools(new UiBridge());
     for (const contract of [
       terminalAction,
+      resourceAction,
       layoutAction,
       browserAction,
       systemAction,
@@ -190,7 +193,7 @@ describe("Manager live requests", () => {
       subscriptionsAction,
       viewsAction,
     ]) {
-      const name = contract.name.replaceAll(".", "_").replace("terminals", "terminal");
+      const name = contract.name.replaceAll(".", "_").replace("terminals", "terminal").replace("resources", "resource");
       const tool = tools.find((t) => t.name === name)!;
       expect(tool.input).toBe(contract.input);
       expect(z.toJSONSchema(tool.input, { target: "draft-7", io: "input" }).type).toBe("object");
@@ -475,5 +478,47 @@ describe("views, diagnostics and subscriptions", () => {
       },
     );
     expect(result.ok).toBe(true);
+  });
+});
+
+describe("Resources", () => {
+  test("validates controls and forwards the same live request and reply", async () => {
+    const { api, bridge, events } = setup();
+    const tool = surfaceTools(bridge).find((t) => t.name === "manager_resource_action")!;
+    for (const args of [
+      { action: "summary" }, { action: "inspect", offset: 50 }, { action: "refresh" },
+      { action: "set_auto_optimize", enabled: false },
+      { action: "set_agent_priority", priority: "background", agentId: "a" },
+      { action: "set_cpu_limit", percent: null }, { action: "set_cpu_limit", percent: 80 },
+      { action: "set_disk_limit", diskMode: "auto" },
+    ]) {
+      const input = resourceAction.input.parse(args);
+      expect((await resources(api, bridge, input)).data).toEqual({ ...args, domain: "resources" });
+    }
+    expect(events.length).toBe(8);
+    expect(tool.input).toBe(resourceAction.input);
+    for (const bad of [
+      { action: "set_cpu_limit", percent: 0 }, { action: "stop_process", pid: 1 },
+      { action: "set_agent_priority", priority: "super" }, { action: "clean_scratch", confirm: "true" },
+      { action: "stop_process", dryRun: "false" }, { action: "stop_process", started: 123 },
+    ]) expect(resourceAction.input.safeParse(bad).success).toBe(false);
+  });
+
+  test("dry runs and unconfirmed actions never reach TPUI", async () => {
+    const { api, bridge, events } = setup();
+    for (const args of [
+      { action: "compact_database", mode: "checkpoint" },
+      { action: "clean_scratch", path: "/tmp/file", born: 123 },
+      { action: "stop_process", pid: 42, started: "134567890123456789" },
+    ] as const) {
+      expect((await resources(api, bridge, { action: args.action, confirm: true })).ok).toBe(false);
+      expect((await resources(api, bridge, args)).requiresConfirmation).toBe(true);
+      const count = events.length;
+      expect((await resources(api, bridge, { ...args, confirm: true, dryRun: true })).dryRun).toBe(true);
+      expect(events.length).toBe(count);
+      expect((await resources(api, bridge, { ...args, confirm: true })).ok).toBe(true);
+      expect(events.length).toBe(count + 1);
+    }
+    expect(bridge.pendingCount()).toBe(0);
   });
 });

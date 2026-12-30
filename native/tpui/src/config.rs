@@ -1151,6 +1151,12 @@ pub struct AppConfig {
     /// Marks workspaces and projects whose processes keep the processor busy.
     #[serde(default = "default_true")]
     pub show_cpu_use: bool,
+    #[serde(default)]
+    pub experimental_resource_qos: bool,
+    #[serde(default)]
+    pub auto_optimize: bool,
+    #[serde(default)]
+    pub agent_priorities: std::collections::BTreeMap<String, crate::processes::qos::Priority>,
     /// Lists sessions to import that ran in a folder for temporary files.
     #[serde(default)]
     pub import_temporary: bool,
@@ -1341,6 +1347,9 @@ impl Default for AppConfig {
             tabs_on_left: false,
             list_subagents: false,
             show_cpu_use: true,
+            experimental_resource_qos: false,
+            auto_optimize: false,
+            agent_priorities: Default::default(),
             import_temporary: false,
             new_workspace_isolation: WorkspaceIsolation::default(),
             project_location: String::new(),

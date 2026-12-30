@@ -3,6 +3,7 @@ import { scheduleActionHandler } from "./server/schedules";
 import { terminals } from "./server/terminals";
 import { layout, browser, views } from "./server/views";
 import { microvm, system, subscriptions } from "./server/system";
+import { resources } from "./server/resources";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   terminalAction,
@@ -10,6 +11,7 @@ import {
   browserAction,
   systemAction,
   microvmAction,
+  resourceAction,
   subscriptionsAction,
   viewsAction,
   uiReply,
@@ -81,6 +83,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(layoutAction, (input, { paseo }) => layout(paseo, bridge, input));
   server.handle(browserAction, (input, { paseo }) => browser(paseo, bridge, input));
   server.handle(microvmAction, (input, { paseo }) => microvm(paseo, bridge, input));
+  server.handle(resourceAction, (input, { paseo }) => resources(paseo, bridge, input));
   server.handle(systemAction, (input, { paseo }) => system(paseo, bridge, input));
   server.handle(subscriptionsAction, (input, { paseo }) => subscriptions(paseo, bridge, input));
   server.handle(viewsAction, (input, { paseo }) => views(paseo, bridge, input));

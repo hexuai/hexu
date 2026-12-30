@@ -218,6 +218,11 @@ const GROUPS: &[Destination] = &[
     ),
     group(
         SettingsSection::Experimental,
+        "Automatic resource QoS",
+        "auto-optimize resources agent priority background scheduling cpu disk pressure",
+    ),
+    group(
+        SettingsSection::Experimental,
         "Run agents in microVMs",
         "microvm sandbox docker sbx edera firecracker libkrun isolation smolvm tart lima apple container suspend resume offline",
     ),
@@ -483,6 +488,7 @@ mod tests {
             ("profile thinking", "Agent profiles", Standard),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),
             ("porffor aot", "Features", SettingsLevel::Experimental),
+            ("auto-optimize", "Automatic resource QoS", SettingsLevel::Experimental),
             ("daemon plugin catalog", "Features", SettingsLevel::Experimental),
             ("experimental", "Experimental", SettingsLevel::Experimental),
             ("switch daemon", "Daemon runtime", SettingsLevel::Simple),

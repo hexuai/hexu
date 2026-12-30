@@ -129,6 +129,28 @@ export const microvmAction = defineRpc({
   }),
   output: surfaceResult,
 });
+export const resourceAction = defineRpc({
+  name: "manager.resources.action",
+  input: z.object({
+    ...guardFields,
+    action: z.enum([
+      "summary", "inspect", "refresh", "set_auto_optimize", "set_agent_priority",
+      "set_cpu_limit", "set_disk_limit", "compact_database", "clean_scratch", "stop_process",
+    ]),
+    offset: index.optional(),
+    enabled: z.boolean().optional(),
+    agentId: id.optional(),
+    priority: z.enum(["high", "normal", "low", "background"]).optional(),
+    percent: z.number().int().min(1).max(100).nullable().optional(),
+    diskMode: z.enum(["off", "auto", "gentle", "heavy", "strict"]).optional(),
+    mode: z.enum(["checkpoint", "vacuum"]).optional(),
+    path: z.string().min(1).max(4096).optional(),
+    born: index.optional(),
+    pid: z.number().int().min(2).max(4294967295).optional(),
+    started: z.string().regex(/^[1-9][0-9]{0,19}$/).optional(),
+  }).strict(),
+  output: surfaceResult,
+});
 export const systemAction = defineRpc({
   name: "manager.system.action",
   input: z.object({ action: z.enum(["diagnostics", "plugins", "skills"]), query: id.optional() }),

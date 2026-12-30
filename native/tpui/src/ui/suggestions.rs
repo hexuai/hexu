@@ -295,7 +295,17 @@ Please check whether this process is still needed, and cleanly stop it if it is 
     )
 }
 
+pub(crate) fn manager_suggestions(state: &AppState) -> Vec<serde_json::Value> {
+    suggestions(state, false).into_iter().take(50).map(|s| serde_json::json!({
+        "title": s.title, "detail": s.detail, "figure": s.figure, "severity": format!("{:?}", s.severity)
+    })).collect()
+}
+
 fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
+    suggestions(state, true)
+}
+
+fn suggestions(state: &AppState, scan_caches: bool) -> Vec<Suggestion> {
     let mut out = Vec::new();
     let snapshot = &state.processes.snapshot;
     // Files, units and process IDs of this computer mean nothing there.
@@ -552,7 +562,7 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
     for (bytes, agent, folder) in large_folders.into_iter().take(MAX_LARGE_FOLDERS) {
         let label = agent.project_label.clone();
         let rel = home_relative(Path::new(&folder));
-        let caches = detect_workspace_cache_dirs(&folder);
+        let caches = if scan_caches { detect_workspace_cache_dirs(&folder) } else { Vec::new() };
         let title = format!("Large workspace: {label}");
         let detail = if caches.is_empty() {
             rel.clone()

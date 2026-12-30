@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 mod net_io;
 #[cfg(any(target_os = "macos", windows))]
 mod portable;
+pub mod qos;
 
 /// History samples for live Resources graphs (~2 min at 2 s).
 pub const PERF_HISTORY_LEN: usize = 60;
@@ -511,7 +512,7 @@ impl ProcessSnapshot {
     }
 
     /// `pid` and everything it started, parents first.
-    fn tree(&self, pid: u32) -> Vec<&ProcessInfo> {
+    pub(crate) fn tree(&self, pid: u32) -> Vec<&ProcessInfo> {
         let mut found: Vec<&ProcessInfo> =
             self.processes.iter().filter(|p| p.pid == pid).collect();
         let mut next = 0;
@@ -1315,6 +1316,9 @@ fn find_owners(known: &HashMap<u32, Known>) -> HashMap<u32, Option<Owner>> {
 
 #[derive(Default)]
 struct SamplingState {
+    policy: Option<Arc<qos::Policy>>,
+    restore: bool,
+    shutdown: bool,
     active: bool,
     collect_history: bool,
     refresh: bool,
@@ -1322,6 +1326,8 @@ struct SamplingState {
 
 #[derive(Default)]
 struct Signal {
+    report: Mutex<Option<qos::Report>>,
+    report_pending: AtomicBool,
     /// Set when a Flatpak could not get at the processes of the computer.
     hidden: AtomicBool,
     state: Mutex<SamplingState>,
@@ -1343,6 +1349,9 @@ pub struct ProcessMonitor {
     /// Counts changes to `snapshot`.
     pub revision: u64,
     signal: Arc<Signal>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    pub qos: qos::Report,
+    pub qos_key: Option<(u64, Option<String>, Option<String>)>,
     samples: Option<Receiver<ProcessSnapshot>>,
     active: bool,
     collect_history: bool,
@@ -1368,6 +1377,9 @@ impl Default for ProcessMonitor {
             last_sample_at: None,
             revision: 0,
             signal: Arc::default(),
+            worker: None,
+            qos: Default::default(),
+            qos_key: None,
             samples: None,
             active: false,
             collect_history: false,
@@ -1379,7 +1391,21 @@ impl Default for ProcessMonitor {
     }
 }
 
+impl Drop for ProcessMonitor {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 impl ProcessMonitor {
+    pub fn shutdown(&mut self) {
+        self.signal.state.lock().unwrap_or_else(PoisonError::into_inner).shutdown = true;
+        self.signal.changed.notify_one();
+        if !crate::host::is_flatpak() && let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+
     #[inline]
     pub const fn is_active(&self) -> bool {
         self.active
@@ -1396,6 +1422,50 @@ impl ProcessMonitor {
     #[cfg(test)]
     pub fn hostname(&self) -> &str {
         &self.hostname
+    }
+
+    pub fn set_qos(&mut self, policy: Option<qos::Policy>, ctx: &egui::Context) {
+        let mut state = self.signal.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if policy.is_some() && state.policy.as_deref() == policy.as_ref() {
+            return;
+        }
+        state.restore |= policy.is_none();
+        state.policy = policy.map(Arc::new);
+        state.refresh = true;
+        drop(state);
+        self.signal.changed.notify_one();
+        if !cfg!(test) {
+            self.start_sampler(ctx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn qos_restore_requested(&self) -> bool {
+        let state = self.signal.state.lock().unwrap();
+        state.restore && state.policy.is_none()
+    }
+
+    pub fn poll_qos(&mut self) -> bool {
+        if !self.signal.report_pending.load(Ordering::Acquire) { return false; }
+        self.signal.report_pending.store(false, Ordering::Relaxed);
+        let Some(report) = self.signal.report.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+            return false;
+        };
+        self.qos = report;
+        self.revision += 1;
+        true
+    }
+
+    pub fn recover_qos(&mut self, ctx: &egui::Context) {
+        if cfg!(test) || crate::host::is_flatpak() {
+            return;
+        }
+        if self.worker.is_some() {
+            self.signal.state.lock().unwrap_or_else(PoisonError::into_inner).restore = true;
+            self.signal.changed.notify_one();
+        } else {
+            self.start_sampler(ctx);
+        }
     }
 
     /// Starts or pauses sampling.
@@ -1415,27 +1485,29 @@ impl ProcessMonitor {
         sampling.refresh = false;
         drop(sampling);
         self.signal.changed.notify_one();
-        if active && self.samples.is_none() {
-            // Nobody reads samples while the window is hidden. The sampler waits then.
+        if active {
+            self.start_sampler(ctx);
+        }
+        if !active {
+            self.clear();
+        }
+    }
+
+    fn start_sampler(&mut self, ctx: &egui::Context) {
+        if self.samples.is_none() {
+            // A hidden window must never block a pending restore.
             let (tx, rx) = crossbeam_channel::bounded(1);
             let (signal, ctx) = (Arc::clone(&self.signal), ctx.clone());
             let spawned = std::thread::Builder::new()
                 .name("paseo-processes".into())
                 .spawn(move || run_sampler(&signal, &tx, &ctx));
             match spawned {
-                Ok(_) => self.samples = Some(rx),
+                Ok(thread) => {
+                    self.worker = Some(thread);
+                    self.samples = Some(rx);
+                }
                 Err(error) => log::warn!("cannot start the process sampler: {error}"),
             }
-        }
-        if !active {
-            self.snapshot = ProcessSnapshot::default();
-            self.history.clear();
-            self.history_15m.clear();
-            self.coarse_acc = None;
-            self.coarse_count = 0;
-            self.owner_history.clear();
-            self.last_sample_at = None;
-            self.revision += 1;
         }
     }
 
@@ -1736,11 +1808,11 @@ fn check_process_start(process: &Path, started: u64) -> io::Result<()> {
 }
 
 #[cfg(any(target_os = "macos", windows))]
-use portable::terminate;
+pub(crate) use portable::terminate;
 
 #[cfg(not(any(target_os = "macos", windows)))]
 /// Sends SIGTERM to `pid` if its start time still matches `started`.
-fn terminate(pid: u32, started: u64) -> io::Result<()> {
+pub(crate) fn terminate(pid: u32, started: u64) -> io::Result<()> {
     check_process_start(Path::new(&format!("/proc/{pid}")), started)?;
     #[cfg(target_os = "linux")]
     {
@@ -1850,14 +1922,36 @@ fn sample_while_active(
     mut read: impl FnMut() -> io::Result<Reading>,
 ) -> io::Result<()> {
     let mut sent = ProcessSnapshot::default();
+    let mut engine = qos::Engine::default();
+    let mut last = qos::Report::default();
+    let mut publish = |report: &qos::Report| {
+        if last != *report {
+            last.clone_from(report);
+            *signal.report.lock().unwrap_or_else(PoisonError::into_inner) = Some(report.clone());
+            signal.report_pending.store(true, Ordering::Release);
+            ctx.request_repaint();
+        }
+    };
+    engine.reset("startup recovery");
+    publish(&engine.report);
     loop {
         let state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
         let paused = !state.active;
         let mut state = signal
             .changed
-            .wait_while(state, |state| !state.active)
+            .wait_while(state, |s| !s.active && s.policy.is_none() && !s.restore && !s.shutdown)
             .unwrap_or_else(PoisonError::into_inner);
-        state.refresh = false;
+        if state.shutdown || state.restore {
+            let shutdown = state.shutdown;
+            state.restore = false;
+            drop(state);
+            engine.reset(if shutdown { "TPUI exit" } else { "disabled or disconnected" });
+            if shutdown { return Ok(()); }
+            publish(&engine.report);
+            continue;
+        }
+        let refresh = std::mem::take(&mut state.refresh);
+        let active = state.active;
         let collect_history = state.collect_history;
         drop(state);
         if paused {
@@ -1865,10 +1959,18 @@ fn sample_while_active(
             sent = ProcessSnapshot::default();
         }
         let (warm, snapshot) = read()?;
-        if warm && (collect_history || snapshot != sent) {
-            if samples.send(snapshot.clone()).is_err() {
-                return Ok(());
-            }
+        let policy = {
+            let state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.restore || state.shutdown { continue; }
+            state.policy.clone()
+        };
+        if warm && let Some(policy) = policy {
+            engine.sample(&snapshot, &policy);
+            publish(&engine.report);
+        }
+        if warm && active && (refresh || collect_history || snapshot != sent)
+            && samples.try_send(snapshot.clone()).is_ok()
+        {
             sent = snapshot;
             ctx.request_repaint();
         }
@@ -1877,7 +1979,7 @@ fn sample_while_active(
         drop(
             signal
                 .changed
-                .wait_timeout_while(state, pause, |state| state.active && !state.refresh)
+                .wait_timeout_while(state, pause, |s| (s.active || s.policy.is_some()) && !s.refresh && !s.shutdown && !s.restore)
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }

@@ -438,6 +438,70 @@ pub(super) fn parse_remote_resources_payload(
 }
 
 impl AppState {
+    pub(crate) fn resource_qos_available(&self) -> bool {
+        self.config.experimental_resource_qos && self.sees_processes() && !crate::host::is_flatpak()
+            && cfg!(any(target_os = "linux", target_os = "macos", windows))
+    }
+
+    pub(crate) fn stop_resource_qos(&mut self, ctx: &egui::Context) {
+        if self.processes.qos_key.take().is_some() {
+            self.processes.set_qos(None, ctx);
+        }
+    }
+
+    pub(crate) fn sync_resource_qos(&mut self, ctx: &egui::Context) {
+        if self.processes.poll_qos() {
+            if let Some(error) = self.processes.qos.error.clone() {
+                self.show_toast(error);
+            }
+            self.changes.everything();
+        }
+        if !self.config.experimental_resource_qos {
+            self.config.auto_optimize = false;
+        }
+        if !self.config.auto_optimize || !self.resource_qos_available()
+            || !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.stop_resource_qos(ctx);
+            return;
+        }
+        let focus = self.selected_agent_id.as_deref();
+        let manager = self.manager.agent_id.as_deref();
+        if self.processes.qos_key.as_ref().is_some_and(|(revision, selected, protected)| {
+            *revision == self.agents_version && selected.as_deref() == focus && protected.as_deref() == manager
+        }) { return; }
+        let policy = crate::processes::qos::Policy {
+            focus: self.selected_agent_id.clone(),
+            agents: self.agents.keys().filter(|id| Some(id.as_str()) != manager)
+                .map(|id| (id.clone(), self.config.agent_priorities.get(id).copied().unwrap_or_default())).collect(),
+        };
+        self.processes.qos_key = Some((self.agents_version, self.selected_agent_id.clone(), self.manager.agent_id.clone()));
+        self.processes.set_qos(Some(policy), ctx);
+    }
+
+    pub(crate) fn set_auto_optimize(&mut self, enabled: bool, ctx: &egui::Context) {
+        self.config.auto_optimize = enabled && self.resource_qos_available();
+        self.sync_resource_qos(ctx);
+        self.config.save();
+        self.processes.revision += 1;
+        self.changes.everything();
+    }
+
+    pub(crate) fn set_agent_priority(&mut self, id: String, priority: crate::processes::qos::Priority, ctx: &egui::Context) {
+        if !self.resource_qos_available() { return; }
+        if priority == crate::processes::qos::Priority::Normal {
+            self.config.agent_priorities.remove(&id);
+        } else {
+            self.config.agent_priorities.insert(id, priority);
+        }
+        if self.config.auto_optimize && matches!(self.connection, ConnectionState::Connected(_)) {
+            self.processes.qos_key = None;
+        }
+        self.sync_resource_qos(ctx);
+        self.config.save();
+        self.processes.revision += 1;
+        self.changes.everything();
+    }
+
     /// Whether the connected daemon starts its processes where this app can read them.
     pub fn sees_processes(&self) -> bool {
         let host = match &self.connection {
@@ -616,6 +680,7 @@ impl AppState {
             || self.config.show_cpu_use
             || self.vibe.tracks_resources()
             || explorer_procs
+            || self.manager.resources.sampling()
             || self.processes.controls_io();
         let active = shown && self.sees_processes();
         self.processes.set_active(active, active && self.active_view == ActiveView::Processes, ctx);
@@ -634,7 +699,7 @@ impl AppState {
             self.folder_sizes.stop();
             self.agent_data.stop();
             self.scratch.stop();
-            if (self.active_view == ActiveView::Processes || explorer_procs)
+            if (self.active_view == ActiveView::Processes || explorer_procs || self.manager.resources.sampling())
                 && self.is_remote_resources()
             {
                 const REMOTE_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -669,7 +734,7 @@ impl AppState {
             Some(ProcessView::Suggestions) => SampleMode::Slow,
             Some(ProcessView::Filesystem) => SampleMode::Live,
             Some(_) => SampleMode::Summary,
-            None if self.processes.controls_io() => SampleMode::Summary,
+            None if self.processes.controls_io() || self.manager.resources.sampling() => SampleMode::Summary,
             None => SampleMode::Idle,
         };
         let mut fs_stats = std::mem::take(&mut self.fs_stats);
@@ -736,7 +801,7 @@ impl AppState {
             scratch.update(
                 self,
                 ctx,
-                matches!(view, Some(ProcessView::Scratch | ProcessView::Suggestions)),
+                self.manager.resources.sampling() || matches!(view, Some(ProcessView::Scratch | ProcessView::Suggestions)),
                 self.selected_workspace_id.as_deref().filter(|_| self.shows_disk_tab()),
             );
             self.scratch = scratch;

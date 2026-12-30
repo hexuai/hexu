@@ -236,6 +236,9 @@ impl AppState {
                 }
                 DaemonEvent::Connected(info) => {
                     self.pairing.hide();
+                    if self.last_connected_hostname.is_some() {
+                        self.processes.recover_qos(ctx);
+                    }
                     self.command_center.conversation_search.reset_connection();
                     let host_changed = self.last_connected_hostname.as_deref() != Some(info.hostname.as_str());
                     if host_changed {
@@ -388,6 +391,7 @@ impl AppState {
                     self.board.disconnect();
                     self.cua.disconnect();
                     self.manager.disconnect();
+                    self.stop_resource_qos(ctx);
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.

@@ -7,6 +7,7 @@ server/agent-tools.ts
 server/context.ts
 server/guards.ts
 server/inbox.ts
+server/resources.ts
 server/schedules.ts
 server/settings-guide.ts
 server/sortie-bridge.ts
