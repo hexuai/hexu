@@ -6,7 +6,7 @@ pub(super) const ID_PREFIX: &str = "tpui-ugit-";
 
 fn is_ugit(error: &str, git_operation: bool, enabled: bool) -> bool {
     let error = error.to_ascii_lowercase();
-    if error.trim().is_empty() {
+    if matches!(error.trim(), "" | "diff subscription cancelled" | "diff too large to display") {
         return false;
     }
 
@@ -108,6 +108,8 @@ mod tests {
         assert!(!is_ugit(error, true, false));
         assert!(!is_ugit(error, false, true));
         assert!(!is_ugit(" ", true, true));
+        assert!(!is_ugit("Diff subscription cancelled", true, true));
+        assert!(!is_ugit("Diff too large to display", true, true));
         assert!(!is_ugit("Git command failed: git diff -- ugit (exit code: 1)", true, true));
         assert!(!is_ugit("Git command timed out after 30000ms: git diff -- ugit", true, true));
         assert!(!is_ugit("Could not open /home/u/ugit", false, true));
