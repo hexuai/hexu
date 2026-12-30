@@ -310,7 +310,9 @@ Spydr opens alongside Chat and Arena in either tab layout. TPUI remembers the op
 
 Defaults: 4 agents total, 1 worker/task, 40 tasks/run. Multiple workers receive instructions to return answers without editing files. Finished chats archive unless **Keep chats** is on.
 
-Settings: **Limits**, **Models** (roles), **Presets** (replaces roles). Disable in **Settings → Plugins**. Reset icons restore single defaults; **Reset to defaults** in **Limits** resets **Splitting**/**Work** daemon-wide (in **Run options**, also clears draft overrides).
+Spydr settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Disable Spydr in **Settings → Plugins**.
+
+**Reset this run** clears only the draft’s depth and split request. Reset icons restore individual defaults. In **Limits**, **Reset splitting and work** restores those two sections across runs and preserves review and model settings.
 
 ![A task split into subtasks in a spider web, with a spider for each agent at work](../images/screenshots/tpui-spydr.png)
 
