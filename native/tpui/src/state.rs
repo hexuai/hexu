@@ -4033,6 +4033,12 @@ impl AppState {
                         self.show_toast(format!("Could not open the link: {err}"));
                     }
                 }
+                crate::plugin_aot::PluginEffect::OpenBrowser { url } => {
+                    // The address can hold a sign-in token, so the message leaves it out.
+                    if crate::browser::open_link_in_built_in_browser(ctx, &url).is_err() {
+                        self.show_toast("The plugin gave an address that is not a web page");
+                    }
+                }
                 crate::plugin_aot::PluginEffect::OpenScreen { screen_id } => {
                     self.open_aot_screen(plugin_id.to_owned(), screen_id);
                 }
@@ -14175,6 +14181,25 @@ mod tests {
             json!({ "call": 1, "output": null }),
             json!({ "call": 2, "error": "The agent is not open" }),
         ]);
+    }
+
+    #[test]
+    fn a_plugin_opens_only_web_pages_in_the_built_in_browser() {
+        let ctx = egui::Context::default();
+        let url = "ws://127.0.0.1:6767/ws".to_owned();
+        let text = fastframe_text::detect();
+        let mut state = AppState::new(url, None, ThemeKind::PaseoDark, text, None, AppConfig::default());
+        let open = |url: &str| {
+            let effect = json!({ "kind": "openBrowser", "url": url });
+            vec![serde_json::from_value(effect).expect("effect")]
+        };
+        let link = "http://127.0.0.1:7777/login#secret";
+        state.apply_aot_effects("sortie", open(link), &ctx);
+        assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx).as_deref(), Some(link));
+        assert!(state.toast.is_none());
+        state.apply_aot_effects("sortie", open("file:///etc/passwd#secret"), &ctx);
+        assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx), None);
+        assert!(state.toast.as_ref().is_some_and(|toast| !toast.0.contains("secret")));
     }
 
     #[test]
