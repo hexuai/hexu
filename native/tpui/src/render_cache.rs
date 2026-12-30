@@ -1026,6 +1026,7 @@ pub fn compute_frame_key(
                 .is_pinned_for_active(state.selected_workspace_id.as_deref()),
         ),
     );
+    h = hash_u64(h, u64::from(state.has_spydr_tab()));
     h = hash_u64(h, u64::from(state.terminal_tabs.creating));
     for terminal in &state.terminal_tabs.entries {
         h = hash_opt_str(h, Some(&terminal.id));

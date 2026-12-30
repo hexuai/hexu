@@ -305,6 +305,8 @@ pub struct Session {
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     sweep_later: crate::navigate::SweepLater,
     tabs: Vec<String>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeSet::is_empty")]
+    spydr_tabs: BTreeSet<String>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     tab_order: BTreeMap<String, Vec<String>>,
     closed_tabs: Vec<String>,
@@ -564,6 +566,7 @@ impl Session {
                 collapsed_folders,
             },
             tabs: layout.tabs,
+            spydr_tabs: layout.spydr_tabs,
             tab_order: layout.tab_order,
             closed_tabs: layout.closed_tabs,
             tab_groups: layout.tab_groups,
@@ -649,6 +652,7 @@ impl Session {
             host_key(&self.daemon_url),
             HostLayout {
                 tabs: self.tabs,
+                spydr_tabs: self.spydr_tabs,
                 tab_order: self.tab_order,
                 closed_tabs: self.closed_tabs,
                 tab_groups: self.tab_groups,
@@ -1418,6 +1422,7 @@ mod tests {
         before.add_project.repos.query = "example/repo".into();
         before.add_project.location = "/projects".into();
         remember("open/1", true);
+        before.spydr_tabs.insert("w".into());
         before.arena.open_in_workspace(Some("w"));
         let arena = before.arena.session_mut(Some("w"));
         arena.choices[2] = crate::arena::ModelChoice { provider: "claude".into(), model: Some("opus".into()) };
@@ -1461,6 +1466,7 @@ mod tests {
         assert_eq!(after.on_agents, OnAgents::RestoreView);
         assert_eq!(recall("open/1"), Some(true));
         let [arena, restored] = [&before, &after].map(|state| state.arena.session(Some("w")));
+        assert!(after.spydr_tabs.contains("w"));
         assert!(after.arena.is_pinned_to("w") && restored.sound_enabled);
         assert_eq!(restored.choices, arena.choices);
 
