@@ -423,6 +423,16 @@ impl View {
         self.texture.is_some()
     }
 
+    /// Keep the transition from fallback lines to textured silk outside measured frames.
+    #[cfg(feature = "bench")]
+    pub fn prepare_bench_texture(&mut self, ctx: &egui::Context) {
+        let start = std::time::Instant::now();
+        while self.texture(ctx).is_none() {
+            assert!(start.elapsed().as_secs() < 60, "graph texture did not load");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     fn select(&mut self, body: &Body) {
         self.selected = Some(body.id.clone());
         (self.follows, self.moved) = (true, true);

@@ -10,7 +10,7 @@ use std::time::Instant;
 
 const SIZE: [u32; 2] = [1280, 820];
 
-fn scene(name: &str) -> App {
+pub(super) fn scene(name: &str) -> App {
     let mut app = App::new();
     app.add_workspaces(40);
     let state = &mut app.state;
@@ -33,6 +33,12 @@ fn scene(name: &str) -> App {
         "Split" => {
             state.timelines.insert("ag-1".into(), history(203));
             state.split_active(crate::tabs_layout::SplitAxis::Horizontal, Some("ag-1".into()));
+        }
+        "Spydr.Loaded" => {
+            state.open_view(ActiveView::Spydr);
+            assert_eq!(state.active_view, ActiveView::Spydr);
+            state.spydr.populate_bench(&state.daemon_url);
+            state.graph.view.prepare_bench_texture(&app.ctx);
         }
         "Vibe" => state.vibe.active = true,
         "Diff" => {
@@ -101,6 +107,7 @@ pub fn run() {
         "AgentGraph",
         "Arena",
         "Spydr",
+        "Spydr.Loaded",
         "Schedules",
         "Vibe",
         "BetterPaseoTasks",
@@ -293,6 +300,9 @@ pub fn run() {
                         events.map_or(0, |e| e[1]) as f32,
                     ]);
                 }
+            }
+            if name == "Spydr.Loaded" {
+                assert_eq!((app.state.spydr.tasks().len(), app.state.spydr.all_calls().len()), (341, 256));
             }
             let of = |i: usize| percentiles(samples.iter().map(|s| s[i]));
             println!(

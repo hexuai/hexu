@@ -7,7 +7,7 @@ use crate::flow;
 use crate::icons::Icon;
 use crate::motion;
 use super::{Group, look::Look};
-use crate::spydr::{Role, Status, Task, TaskId};
+use crate::spydr::{Role, SparseSlots, Status, Task, TaskId};
 use crate::theme::{Palette, ui_font, ui_mono};
 use crate::ui::agent_graph::atlas::{Canvas, GLOW, NEBULAE, RAYS};
 use crate::ui::widgets::{elided_galley, lines_tooltip, paint_icon, paint_truncated_text};
@@ -83,11 +83,10 @@ impl Camera {
 
 /// What the picture says about a task.
 pub struct Card {
-    pub title: String,
     pub icon: Icon,
     pub group: Group,
     pub tint: Color32,
-    pub text: String,
+    pub text: std::borrow::Cow<'static, str>,
     /// How long it has taken, such as "2m 4s".
     pub time: String,
     pub status: Status,
@@ -195,24 +194,23 @@ impl Stage {
         self.now = Some(camera);
 
         // A subtask comes out of its parent.
-        let mut at = BTreeMap::new();
+        let mut nodes = Nodes::new(&self.places.at);
         for (id, goal) in &self.places.at {
-            let from = scene.tasks[id].parent.and_then(|parent| at.get(&parent)).copied().unwrap_or(*goal);
+            let from = scene.tasks[id].parent.and_then(|parent| nodes.get(parent)).map_or(*goal, |node| node.at);
             let key = ui.scope_id().with(("node", *id));
             let glide = |axis: &str, from, to| flow::toward_from(key.with(axis), from, to, 0.5);
-            at.insert(*id, Pos2::new(glide("x", from.x, goal.x), glide("y", from.y, goal.y)));
+            let at = Pos2::new(glide("x", from.x, goal.x), glide("y", from.y, goal.y));
+            nodes.push(*id, at, camera.node(scene.free, at));
         }
-        let rects: BTreeMap<TaskId, Rect> =
-            at.iter().map(|(id, at)| (*id, camera.node(scene.free, *at))).collect();
 
         let mut clicked = resp.clicked().then_some(Clicked { task: None, is_double: false });
         let mut hovered = None;
-        let mut responses = BTreeMap::new();
-        for (id, rect) in &rects {
+        let mut visible = Vec::new();
+        for (slot, Node { id, rect, .. }) in nodes.rows.iter().enumerate() {
             let card = &scene.cards[id];
             let node = ui.interact(*rect, ui.scope_id().with(("click", *id)), Sense::click());
             node.widget_info(|| {
-                let label = format!("{}, {}", card.title, card.text);
+                let label = format!("{}, {}", scene.tasks[id].title, card.text);
                 WidgetInfo::selected(egui::Role::Button, true, scene.selected == Some(*id), label)
             });
             if node.gained_focus() && !scene.free.contains_rect(*rect) {
@@ -225,28 +223,31 @@ impl Stage {
             if node.clicked() {
                 clicked = Some(Clicked { task: Some(*id), is_double: node.double_clicked() });
             }
-            let node = if camera.zoom < READABLE && !resp.dragged() {
-                let more = [&card.text, &card.time].map(String::as_str).join("  ");
-                lines_tooltip(node, &scene.look.p, &[(card.title.clone(), true), (more.trim_end().to_owned(), false)])
+            let node = if camera.zoom < READABLE && !resp.dragged() && node.contains_pointer() {
+                let more = [card.text.as_ref(), card.time.as_str()].join("  ");
+                lines_tooltip(node, &scene.look.p, &[(scene.tasks[id].title.clone(), true), (more.trim_end().to_owned(), false)])
             } else {
                 node
             };
-            responses.insert(*id, node);
+            if scene.view.intersects(*rect) {
+                visible.push((slot, node));
+            }
         }
         let near = near(scene, hovered);
         let clear = |id: &TaskId| {
             let is_near = near.as_ref().is_none_or(|near| near.contains(id));
             flow::toward(ui.scope_id().with(("clear", *id)), if is_near { 1.0 } else { 0.3 }, 0.01)
         };
-        let clear: BTreeMap<TaskId, f32> = rects.keys().map(|id| (*id, clear(id))).collect();
+        for node in &mut nodes.rows {
+            node.clear = clear(&node.id);
+        }
 
         let is_alive = self.watch(scene, time);
         let painter = ui.painter().clone();
         painter.rect_filled(scene.view, crate::ui::CARD_RADIUS, scene.look.p.surface0);
         let sight = Sight {
             scene,
-            rects: &rects,
-            clear: &clear,
+            nodes: &nodes,
             focus: hovered.or(scene.selected),
             zoom: camera.zoom,
             // Without motion the lights stand still.
@@ -264,17 +265,19 @@ impl Stage {
             sight.draw_lines(&painter);
         }
         let has_active_ping = crate::ui::ping::active_target(ui.ctx()).is_some();
-        for (id, rect) in rects.iter().filter(|(_, rect)| scene.view.intersects(**rect)) {
-            sight.draw_card(ui, &painter, *id, *rect, &responses[id]);
+        for (slot, response) in visible {
+            let node = &nodes.rows[slot];
+            sight.draw_card(ui, &painter, node, &response);
             if has_active_ping {
-                crate::ui::ping::mark_viewport(ui, &format!("spydr.task.{id}"), *rect);
+                crate::ui::ping::mark_viewport(ui, &format!("spydr.task.{}", node.id), node.rect);
             }
         }
         let mut lights = scene.texture.map(Canvas::new);
-        for (id, rect) in &rects {
+        for node in &nodes.rows {
+            let id = &node.id;
             for spider in &scene.cards[id].spiders {
                 let since = self.spiders.get(&(*id, spider.role, spider.seat)).copied().unwrap_or(time);
-                sight.draw_spider(&painter, lights.as_mut(), *id, *rect, spider, (time - since) as f32);
+                sight.draw_spider(&painter, lights.as_mut(), node, spider, (time - since) as f32);
             }
         }
         if let Some(lights) = lights {
@@ -283,7 +286,7 @@ impl Stage {
         if is_alive && moves {
             motion::next_frame(ui.ctx());
         }
-        let label = format!("The tasks of {}", scene.cards[&scene.root].title);
+        let label = format!("The tasks of {}", scene.tasks[&scene.root].title);
         resp.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, label.as_str()));
         clicked
     }
@@ -469,44 +472,74 @@ fn web<'a>(
     children: impl Fn(TaskId) -> &'a [TaskId],
     stretch: f32,
 ) -> BTreeMap<TaskId, Pos2> {
-    let mut leaves = BTreeMap::new();
-    for id in order.iter().rev() {
-        let below: f32 = children(*id).iter().map(|child| leaves[child]).sum();
-        leaves.insert(*id, below.max(1.0));
+    // Breadth-first order puts each parent's children in one contiguous slice.
+    let mut leaves = vec![0.0_f32; order.len()];
+    let mut end = order.len();
+    for (i, &id) in order.iter().enumerate().rev() {
+        let start = end - children(id).len();
+        leaves[i] = leaves[start..end].iter().sum::<f32>().max(1.0);
+        end = start;
     }
-    let root = order[0];
+    debug_assert_eq!(end, 1);
     // Rotate so root subtasks balance left/right of vertical.
-    let first = children(root).first().map_or(0.0, |child| TAU * leaves[child] / leaves[&root]);
-    let mut parts = BTreeMap::from([(root, (-FRAC_PI_2 - first, TAU, 0.0_f32))]);
+    let first = leaves.get(1).map_or(0.0, |child| TAU * child / leaves[0]);
+    let mut parts = Vec::with_capacity(order.len());
+    parts.push((-FRAC_PI_2 - first, TAU, 0.0_f32));
     let mut polar = Vec::with_capacity(order.len());
-    for id in order {
-        let (mut from, wide, depth) = parts[id];
-        polar.push((*id, from + wide * 0.5, depth));
-        for child in children(*id) {
-            let part = wide * leaves[child] / leaves[id];
-            parts.insert(*child, (from, part, depth + 1.0));
+    for (i, &id) in order.iter().enumerate() {
+        let (mut from, wide, depth) = parts[i];
+        let angle = from + wide * 0.5;
+        polar.push((id, Pos2::new(angle.cos() * stretch, angle.sin()), depth));
+        let start = parts.len();
+        for child in &leaves[start..start + children(id).len()] {
+            let part = wide * child / leaves[i];
+            parts.push((from, part, depth + 1.0));
             from += part;
         }
     }
     let mut ring = RING;
+    let mut places = Vec::with_capacity(order.len());
+    let point = |i: usize, ring: f32| {
+        let (_, direction, depth) = polar[i];
+        direction * (depth * ring)
+    };
     loop {
-        let on_ring = |(id, angle, depth): &(TaskId, f32, f32)| {
-            (*id, Pos2::new(angle.cos() * stretch, angle.sin()) * (depth * ring))
+        places.clear();
+        places.extend((0..polar.len()).map(|i| (i, point(i, ring))));
+        let Some((a, b)) = overlap(&mut places) else {
+            return places.into_iter().map(|(i, at)| (polar[i].0, at)).collect();
         };
-        let places: BTreeMap<_, _> = polar.iter().map(on_ring).collect();
-        if !is_crowded(&places) {
-            return places;
+        // The same pair rules out every intermediate ring until it separates.
+        loop {
+            ring *= 1.08;
+            if !crowded(point(a, ring), point(b, ring)) {
+                break;
+            }
         }
-        ring *= 1.08;
     }
 }
 
-fn is_crowded(places: &BTreeMap<TaskId, Pos2>) -> bool {
+fn crowded(a: Pos2, b: Pos2) -> bool {
     let room = NODE + AIR;
-    let at: Vec<_> = places.values().collect();
-    at.iter().enumerate().any(|(i, a)| {
-        at[i + 1..].iter().any(|b| (a.x - b.x).abs() < room.x && (a.y - b.y).abs() < room.y)
-    })
+    (a.x - b.x).abs() < room.x && (a.y - b.y).abs() < room.y
+}
+
+fn overlap(places: &mut [(usize, Pos2)]) -> Option<(usize, usize)> {
+    let sweep = places.len() > 128;
+    if sweep {
+        places.sort_unstable_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    }
+    for (i, &(a, left)) in places.iter().enumerate() {
+        for &(b, right) in &places[i + 1..] {
+            if sweep && right.x - left.x >= NODE.x + AIR.x {
+                break;
+            }
+            if crowded(left, right) {
+                return Some((a, b));
+            }
+        }
+    }
+    None
 }
 
 /// Places parents centered above their children's span.
@@ -566,12 +599,52 @@ impl Thread {
     }
 }
 
+struct Node {
+    id: TaskId,
+    at: Pos2,
+    rect: Rect,
+    clear: f32,
+    thread: std::cell::OnceCell<Option<Thread>>,
+}
+
+/// One frame in task ID order. Folded branches and interleaved runs can leave gaps.
+struct Nodes {
+    rows: Vec<Node>,
+    sparse: Option<SparseSlots>,
+}
+
+impl Nodes {
+    fn new<T>(order: &BTreeMap<TaskId, T>) -> Self {
+        let mut ids = order.keys();
+        let sparse = match (ids.next(), ids.next_back()) {
+            (Some(first), Some(last)) if (last - first) as usize != order.len() - 1 => {
+                Some(SparseSlots::new(order.len()))
+            }
+            _ => None,
+        };
+        Self { rows: Vec::with_capacity(order.len()), sparse }
+    }
+
+    fn push(&mut self, id: TaskId, at: Pos2, rect: Rect) {
+        if let Some(slots) = &mut self.sparse {
+            slots.insert(id, self.rows.len());
+        }
+        self.rows.push(Node { id, at, rect, clear: 1.0, thread: Default::default() });
+    }
+
+    fn get(&self, id: TaskId) -> Option<&Node> {
+        let slot = match &self.sparse {
+            Some(slots) => slots.get(id)?,
+            None => id.checked_sub(self.rows.first()?.id)? as usize,
+        };
+        self.rows.get(slot)
+    }
+}
+
 /// One frame of the picture.
 struct Sight<'a> {
     scene: &'a Scene<'a>,
-    rects: &'a BTreeMap<TaskId, Rect>,
-    /// Task opacity (`0..=1`).
-    clear: &'a BTreeMap<TaskId, f32>,
+    nodes: &'a Nodes,
     /// The task whose way to the root is lit.
     focus: Option<TaskId>,
     zoom: f32,
@@ -580,9 +653,13 @@ struct Sight<'a> {
 }
 
 impl Sight<'_> {
-    fn thread(&self, id: TaskId) -> Option<Thread> {
-        let parent = self.rects.get(&self.scene.tasks[&id].parent?)?;
-        let child = self.rects[&id];
+    fn thread(&self, node: &Node) -> Option<Thread> {
+        *node.thread.get_or_init(|| self.make_thread(node.id, node.rect))
+    }
+
+    fn make_thread(&self, id: TaskId, child: Rect) -> Option<Thread> {
+        let parent_id = self.scene.tasks[&id].parent?;
+        let parent = self.nodes.get(parent_id)?.rect;
         Some(Thread(match self.scene.mode {
             Mode::Web => {
                 let (from, to) = (parent.center(), child.center());
@@ -594,7 +671,7 @@ impl Sight<'_> {
                 let bend = gap.rot90() * (side + tremble);
                 [from, from + gap / 3.0 + bend, from + gap * 2.0 / 3.0 + bend, to]
             }
-            Mode::Tree if self.has_column(self.scene.tasks[&id].parent?) => {
+            Mode::Tree if self.has_column(parent_id) => {
                 let from = Pos2::new(parent.left() + COLUMN_INDENT * 0.5 * self.zoom, parent.bottom());
                 let to = child.left_center();
                 let corner = Pos2::new(from.x, to.y);
@@ -610,7 +687,7 @@ impl Sight<'_> {
 
     /// True if subtasks stack vertically (as in [`tree`]).
     fn has_column(&self, id: TaskId) -> bool {
-        let below = |id: &TaskId| self.scene.tasks[id].children.iter().filter(|id| self.rects.contains_key(id));
+        let below = |id: &TaskId| self.scene.tasks[id].children.iter().filter(|id| self.nodes.get(**id).is_some());
         below(&id).count() > ROW_OF_LEAVES && below(&id).all(|child| below(child).next().is_none())
     }
 
@@ -618,7 +695,7 @@ impl Sight<'_> {
     fn draw_backdrop(&self, canvas: &mut Canvas, camera: Camera, bounds: Option<Rect>) {
         let (view, look) = (self.scene.view, self.scene.look);
         let wide = view.size().max_elem();
-        let middle = self.rects.get(&self.scene.root).map_or(view.center(), Rect::center);
+        let middle = self.nodes.get(self.scene.root).map_or(view.center(), |node| node.rect.center());
         canvas.sprite(NEBULAE[0], middle, Vec2::splat(wide * 0.62), 0.4, look.mist(look.p.accent_bright, 0.34));
         canvas.sprite(NEBULAE[1], view.right_bottom(), Vec2::splat(wide * 0.5), 1.9, look.mist(look.p.dot_running, 0.32));
         canvas.glow(middle, wide * 0.5, look.mist(look.p.accent_bright, 0.3));
@@ -661,30 +738,35 @@ impl Sight<'_> {
             return;
         }
         let look = self.scene.look;
-        for (parent, rect) in self.rects {
-            let below: Vec<_> =
-                self.scene.tasks[parent].children.iter().filter(|id| self.rects.contains_key(id)).collect();
+        for Node { id: parent, rect, .. } in &self.nodes.rows {
+            let below = &self.scene.tasks[parent].children;
+            // Folding hides all siblings together.
+            if below.len() < 2 || self.nodes.get(below[0]).is_none() {
+                continue;
+            }
             let is_round = *parent == self.scene.root && below.len() > 2;
-            let pairs = below.windows(2).map(|pair| (pair[0], pair[1]));
-            let last = is_round.then(|| (below[below.len() - 1], below[0]));
+            let pairs = below.windows(2).map(|pair| (&pair[0], &pair[1]));
+            let last = is_round.then(|| (&below[below.len() - 1], &below[0]));
             for (a, b) in pairs.chain(last) {
-                let (Some(left), Some(right)) = (self.thread(*a), self.thread(*b)) else { continue };
+                let (Some(l), Some(r)) = (self.nodes.get(*a), self.nodes.get(*b)) else { continue };
+                let (Some(left), Some(right)) = (self.thread(l), self.thread(r)) else { continue };
                 let is_done = [a, b].iter().all(|id| self.scene.cards[id].status == Status::Closed);
                 let (tint, strength) = if is_done { (look.done, 0.42) } else { (look.silk, 0.22) };
-                let strength = strength * self.clear[a].min(self.clear[b]);
+                let strength = strength * l.clear.min(r.clear);
                 for part in [0.5, 0.72, 0.96] {
                     let (from, to) = (left.at(part), right.at(part));
                     let middle = from + (to - from) * 0.5;
                     // It sags towards the middle of the web.
                     let pull = middle + (rect.center() - middle) * 0.24;
-                    let line: Vec<_> = (0..=10_u16)
-                        .map(|step| {
-                            let way = f32::from(step) / 10.0;
-                            let at = from.lerp(pull, way).lerp(pull.lerp(to, way), way);
-                            (at, 1.0, look.light(tint, strength))
-                        })
-                        .collect();
-                    canvas.beam(&line);
+                    if !self.scene.view.intersects(Rect::from_points(&[from, pull, to]).expand(4.0)) {
+                        continue;
+                    }
+                    let color = look.light(tint, strength);
+                    canvas.line((0..=10_u16).map(|step| {
+                        let way = f32::from(step) / 10.0;
+                        let at = from.lerp(pull, way).lerp(pull.lerp(to, way), way);
+                        (at, 1.0, color)
+                    }));
                     canvas.glow(from, 3.2, look.light(tint, strength * 1.8));
                 }
             }
@@ -704,22 +786,24 @@ impl Sight<'_> {
 
     fn draw_threads(&self, canvas: &mut Canvas, seen: &HashMap<TaskId, (Status, f64)>) {
         let look = self.scene.look;
-        for id in self.rects.keys() {
-            let Some(thread) = self.thread(*id) else { continue };
+        for node in &self.nodes.rows {
+            let id = &node.id;
+            let Some(thread) = self.thread(node) else { continue };
+            // The curve stays in its control bounds. The largest comet glow extends 30 × 1.4 pt.
+            if !self.scene.view.intersects(Rect::from_points(&thread.0).expand(43.0)) {
+                continue;
+            }
             let card = &self.scene.cards[id];
             let is_lit = self.is_lit(*id);
             let is_busy = !card.spiders.is_empty();
-            let clear = self.clear[id];
+            let clear = node.clear;
             let strength = clear * if is_lit { 1.0 } else if is_busy || card.status.is_terminal() { 0.75 } else { 0.42 };
             let width = if is_lit { 3.0 } else { 2.0 } * self.zoom.clamp(0.6, 1.3);
             let tint = if is_lit && !is_busy && !card.status.is_terminal() { look.p.foreground } else { card.tint };
-            let line: Vec<_> = (0..=22_u16)
-                .map(|step| {
-                    let way = f32::from(step) / 22.0;
-                    (thread.at(way), width, look.light(look.silk.lerp_to_gamma(tint, 0.35 + 0.65 * way), strength))
-                })
-                .collect();
-            canvas.beam(&line);
+            canvas.line((0..=22_u16).map(|step| {
+                let way = f32::from(step) / 22.0;
+                (thread.at(way), width, look.light(look.silk.lerp_to_gamma(tint, 0.35 + 0.65 * way), strength))
+            }));
             if !self.moves {
                 continue;
             }
@@ -754,9 +838,9 @@ impl Sight<'_> {
     /// The light around tasks at which something happens.
     fn draw_glows(&self, canvas: &mut Canvas, seen: &HashMap<TaskId, (Status, f64)>) {
         let look = self.scene.look;
-        for (id, rect) in self.rects {
+        for Node { id, rect, clear, .. } in &self.nodes.rows {
             let card = &self.scene.cards[id];
-            let clear = self.clear[id];
+            let clear = *clear;
             let asks = card.status == Status::AwaitingApproval || card.spiders.iter().any(|spider| spider.asks);
             let beat = if self.moves { 0.5 + 0.5 * (self.time * 2.6).sin() as f32 } else { 0.5 };
             let strength = if asks {
@@ -821,22 +905,23 @@ impl Sight<'_> {
 
     /// Plain threads until glow texture loads.
     fn draw_lines(&self, painter: &Painter) {
-        for id in self.rects.keys() {
-            if let Some(Thread(points)) = self.thread(*id) {
-                let stroke = Stroke::new(1.0, self.scene.cards[id].tint.gamma_multiply(0.6));
+        for node in &self.nodes.rows {
+            if let Some(Thread(points)) = self.thread(node) {
+                let stroke = Stroke::new(1.0, self.scene.cards[&node.id].tint.gamma_multiply(0.6));
                 let curve = egui::epaint::CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, stroke);
                 painter.add(curve);
             }
         }
     }
 
-    fn draw_card(&self, ui: &Ui, painter: &Painter, id: TaskId, rect: Rect, resp: &Response) {
+    fn draw_card(&self, ui: &Ui, painter: &Painter, node: &Node, resp: &Response) {
+        let (id, rect) = (node.id, node.rect);
         let card = &self.scene.cards[&id];
         let look = self.scene.look;
         let (bright, soft, label) = (look.p.foreground, look.p.foreground_muted, look.text(card.tint));
         let zoom = self.zoom;
         let mut painter = painter.clone();
-        painter.set_opacity(self.clear[&id]);
+        painter.set_opacity(node.clear);
         let radius = CornerRadius::same((11.0 * zoom).round().clamp(2.0, 20.0) as u8);
         let is_quiet = card.spiders.is_empty() && card.group == Group::Waiting;
         // The threads below shine through a little.
@@ -856,11 +941,11 @@ impl Sight<'_> {
             let has_title = rect.width() > 84.0;
             let icon = if has_title { Pos2::new(rect.left() + 13.0, rect.center().y) } else { rect.center() };
             if rect.height() > 9.0 {
-                paint_icon(ui, card.icon, icon, 13.0, label.gamma_multiply(self.clear[&id]));
+                paint_icon(ui, card.icon, icon, 13.0, label.gamma_multiply(node.clear));
             }
             if has_title {
                 let font = ui_font(Weight::Medium, (13.5 * zoom).max(SMALLEST));
-                let mut job = egui::text::LayoutJob::simple(card.title.clone(), font, ink, rect.width() - 31.0);
+                let mut job = egui::text::LayoutJob::simple(self.scene.tasks[&id].title.clone(), font, ink, rect.width() - 31.0);
                 job.wrap.max_rows = if rect.height() > 32.0 { 2 } else { 1 };
                 let title = elided_galley(&painter, job);
                 let at = Pos2::new(rect.left() + 24.0, rect.center().y - title.size().y * 0.5);
@@ -873,13 +958,13 @@ impl Sight<'_> {
         let size = |points: f32| (points * zoom * 2.0).round() * 0.5;
         let pad = 13.0 * zoom;
         let font = ui_font(Weight::Medium, size(13.5));
-        let mut job = egui::text::LayoutJob::simple(card.title.clone(), font, ink, rect.width() - 2.0 * pad);
+        let mut job = egui::text::LayoutJob::simple(self.scene.tasks[&id].title.clone(), font, ink, rect.width() - 2.0 * pad);
         job.wrap.max_rows = 2;
         painter.galley(rect.min + Vec2::new(pad, 10.0 * zoom), elided_galley(&painter, job), ink);
 
         let y = rect.bottom() - 17.0 * zoom;
         let mark = Pos2::new(rect.left() + pad + 6.0 * zoom, y);
-        paint_icon(ui, card.icon, mark, 13.0 * zoom, label.gamma_multiply(self.clear[&id]));
+        paint_icon(ui, card.icon, mark, 13.0 * zoom, label.gamma_multiply(node.clear));
         let left = mark.x + 12.0 * zoom;
         let mut right = rect.right() - pad;
         let hidden = if card.hidden > 0 { format!("+{}", card.hidden) } else { String::new() };
@@ -914,18 +999,18 @@ impl Sight<'_> {
         &self,
         painter: &Painter,
         lights: Option<&mut Canvas>,
-        id: TaskId,
-        rect: Rect,
+        node: &Node,
         spider: &Spider,
         age: f32,
     ) {
         let look = self.scene.look;
+        let (id, rect) = (node.id, node.rect);
         let size = 1.25 * self.zoom.clamp(0.8, 1.3);
         let tint = if spider.asks { look.asks } else { look.role(spider.role) };
         let edge = rect.expand(2.0 * size);
         let mut painter = painter.clone();
-        painter.set_opacity(self.clear[&id].max(0.5));
-        let way_in = self.thread(id).unwrap_or_else(|| {
+        painter.set_opacity(node.clear.max(0.5));
+        let way_in = self.thread(node).unwrap_or_else(|| {
             // The first one lets itself down from above.
             let to = rect.center();
             let from = Pos2::new(to.x, self.scene.view.top() - 10.0);
@@ -1139,6 +1224,104 @@ mod tests {
         spydr.grow(second[0], &["h", "i"]);
         spydr.grow(first[3], &["j", "k", "l", "m"]);
         (spydr, root, first)
+    }
+
+    #[test]
+    fn frame_nodes_preserve_order_across_gaps() {
+        for ids in [[5, 6, 7], [5, 7, TaskId::MAX]] {
+            let order: BTreeMap<_, _> = ids.map(|id| (id, ())).into();
+            let mut nodes = Nodes::new(&order);
+            assert_eq!(nodes.sparse.is_some(), ids[1] == 7);
+            for id in ids {
+                assert!(nodes.get(id).is_none());
+                nodes.push(id, Pos2::ZERO, Rect::NOTHING);
+            }
+            assert!(nodes.rows.iter().map(|n| n.id).eq(ids));
+            for id in 0..10 {
+                assert_eq!(nodes.get(id).map(|n| n.id), ids.contains(&id).then_some(id));
+            }
+            assert_eq!(nodes.get(ids[2]).unwrap().id, ids[2]);
+        }
+    }
+
+    #[test]
+    fn offscreen_threads_emit_no_vertices_but_crossings_still_draw() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        let (spydr, root, first) = run();
+        state.spydr = spydr;
+        let p = state.palette;
+        let look = Look::new(p);
+        let mut view = std::mem::take(&mut state.spydr.view);
+        let page = super::super::Page { state: &state, p, look, texture: None, view: &mut view };
+        let cards = page.cards(root);
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
+        let scene = Scene {
+            tasks: state.spydr.tasks(), root, cards: &cards, selected: None, mode: Mode::Web,
+            stretch: 1.0, look: &look, texture: None, view: area, free: area,
+        };
+        let vertices = |x: f32| {
+            let mut nodes = Nodes::new(&cards);
+            for &id in cards.keys() {
+                let at = pos2(if id == first[0] { x } else { -300.0 }, 50.0);
+                nodes.push(id, at, Rect::from_center_size(at, NODE));
+            }
+            let sight = Sight { scene: &scene, nodes: &nodes, focus: None, zoom: 1.0, time: 0.0, moves: false };
+            let mut canvas = Canvas::new(TextureId::default());
+            sight.draw_silk(&mut canvas);
+            let silk = canvas.mesh.vertices.len();
+            sight.draw_threads(&mut canvas, &HashMap::new());
+            assert!(nodes.rows.iter().all(|node| node.thread.get().is_some()));
+            (silk, canvas.mesh.vertices.len() - silk)
+        };
+        assert_eq!(vertices(-200.0), (0, 0));
+        let (silk, threads) = vertices(400.0);
+        assert!(silk > 0 && threads > 0);
+    }
+
+    #[test]
+    fn overlap_sweep_matches_all_pairs_at_card_boundaries() {
+        let room = NODE + AIR;
+        for n in [4, 128, 129, 500] {
+            let mut places: Vec<_> = (0..n)
+                .map(|i| (i, pos2((i % 10) as f32 * room.x, (i / 10) as f32 * room.y)))
+                .collect();
+            for dx in [0.0, -0.01, 0.01] {
+                places[n - 1].1.x = ((n - 1) % 10) as f32 * room.x + dx;
+                let expected = places.iter().enumerate().any(|(i, &(_, a))| {
+                    places[i + 1..].iter().any(|&(_, b)| {
+                        (a.x - b.x).abs() < room.x && (a.y - b.y).abs() < room.y
+                    })
+                });
+                let mut copy = places.clone();
+                copy.reverse();
+                assert_eq!(overlap(&mut copy).is_some(), expected);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release microbenchmark"]
+    fn bench_radial_layout() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for n in [7, 40, 100, 500, 4000] {
+            let order: Vec<TaskId> = (0..n).collect();
+            let mut tasks = vec![Vec::new(); n as usize];
+            for id in 1..n {
+                tasks[((id - 1) / 4) as usize].push(id);
+            }
+            let start = Instant::now();
+            let mut reps = 0;
+            loop {
+                black_box(web(black_box(&order), |id| &tasks[id as usize], 1.4));
+                reps += 1;
+                if start.elapsed().as_millis() >= 50 {
+                    break;
+                }
+            }
+            eprintln!("{n} tasks, {} ns/layout", start.elapsed().as_nanos() / reps);
+        }
     }
 
     #[test]

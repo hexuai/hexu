@@ -729,7 +729,6 @@ impl Page<'_> {
             let is_closed = |id: &&TaskId| spydr.tasks()[id].status == Status::Closed;
             let share = || task.children.iter().filter(is_closed).count() as f32 / task.children.len() as f32;
             Card {
-                title: task.title.clone(),
                 icon: progress.icon,
                 group: progress.group,
                 tint: progress.tint,
@@ -737,7 +736,7 @@ impl Page<'_> {
                 time: self.time_of(id, task),
                 status: task.status,
                 done: (!task.children.is_empty()).then(share),
-                hidden: if self.view.folded.contains(&id) { spydr.subtree(id).len() - 1 } else { 0 },
+                hidden: if self.view.folded.contains(&id) { task.descendants } else { 0 },
                 is_paused: spydr.is_held(id),
                 spiders: spydr.calls(id).filter(|call| !call.is_queued()).map(spider).collect(),
             }
@@ -1012,7 +1011,9 @@ impl Page<'_> {
 
     fn progress(&self, id: TaskId, task: &Task) -> Progress {
         let spydr = self.spydr();
-        let say = |icon, group: Group, text: &str| Progress { icon, group, tint: group.tint(&self.look), text: text.to_owned() };
+        let say = |icon, group: Group, text: &'static str| Progress {
+            icon, group, tint: group.tint(&self.look), text: text.into(),
+        };
         if spydr.calls(id).any(|call| self.asks(call)) {
             return say(Icon::MessageCircleQuestionMark, Group::NeedsYou, "An agent asks you");
         }
@@ -1035,7 +1036,10 @@ impl Page<'_> {
             (Status::Blocked, _) => {
                 let is_done = |id: &&TaskId| spydr.tasks()[id].status == Status::Closed;
                 let done = task.children.iter().filter(is_done).count();
-                say(Icon::Hourglass, Group::Waiting, &format!("{done} of {} done", plural(task.children.len(), "subtask")))
+                Progress {
+                    text: format!("{done} of {} done", plural(task.children.len(), "subtask")).into(),
+                    ..say(Icon::Hourglass, Group::Waiting, "")
+                }
             }
             _ => say(Icon::Clock, Group::Waiting, "Waiting for its turn"),
         }
@@ -1250,7 +1254,7 @@ impl Page<'_> {
                     .inner;
             }
             Some(Asking::Delete) => {
-                let below = self.spydr().subtree(id).len() - 1;
+                let below = task.descendants;
                 let text = match below {
                     0 => "This stops its agents and removes the task.".to_owned(),
                     _ => format!("This stops its agents and removes the task with {} below it.", plural(below, "task")),
@@ -1896,7 +1900,7 @@ struct Progress {
     icon: Icon,
     group: Group,
     tint: Color32,
-    text: String,
+    text: std::borrow::Cow<'static, str>,
 }
 
 /// What happened, for the activity.
