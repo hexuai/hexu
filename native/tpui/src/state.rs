@@ -603,6 +603,7 @@ pub struct AppState {
     pub worktrees: crate::worktrees::Worktrees,
     pub disk_tab: crate::ui::disk::DiskTab,
     pub agent_data: AgentData,
+    pub benchmarks: crate::benchmarks::BenchmarksState,
     pub statistics: crate::statistics::Statistics,
     pub statistics_page: crate::ui::statistics::StatisticsPage,
     pub units: Units,
@@ -957,6 +958,7 @@ impl AppState {
             worktrees: crate::worktrees::Worktrees::default(),
             disk_tab: crate::ui::disk::DiskTab::default(),
             agent_data: AgentData::default(),
+            benchmarks: crate::benchmarks::BenchmarksState::default(),
             statistics: crate::statistics::Statistics::default(),
             statistics_page: crate::ui::statistics::StatisticsPage::default(),
             units: Units::default(),
@@ -1324,6 +1326,13 @@ impl AppState {
             .filter(|ahead| (frame_time + ahead - since_start).abs() < OFF)
             .unwrap_or(since_start - frame_time);
         self.anim_clock = Some((frame_time + ahead, ahead));
+    }
+
+    /// Refreshes cached model benchmarks weekly in the background without needing Statistics open.
+    pub fn poll_benchmarks(&mut self, ctx: &egui::Context) {
+        if self.benchmarks.update(ctx) {
+            self.changes.everything();
+        }
     }
 
     /// Counts what agents have used since the last look, and stops when the page is switched off.

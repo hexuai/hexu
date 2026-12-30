@@ -338,6 +338,8 @@ Defaults: 4 agents total, 1 worker/task, 40 tasks/run. Multiple workers receive 
 
 Spydr settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Disable Spydr in **Settings → Plugins**.
 
+Spydr and the model picker share benchmark scores. TPUI refreshes scores weekly from `models.dev/models.json` without opening **Statistics** or sending usage data. TPUI saves the last valid snapshot to `model-benchmarks.json` in its state directory with user-only permissions. Spydr compares scores within the same benchmark and version. The built-in Artificial Analysis snapshot supplies fallback scores.
+
 **Reset this run** clears only the draft’s depth and split request. Reset icons restore individual defaults. In **Limits**, **Reset splitting and work** restores those two sections across runs and preserves review and model settings.
 
 ![A task split into subtasks in a spider web, with a spider for each agent at work](../images/screenshots/tpui-spydr.png)
