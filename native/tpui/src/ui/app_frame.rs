@@ -56,8 +56,14 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         ctx.request_repaint();
     }
 
+    let zen_motion_was_on = motion::zen_motion();
+    motion::set_zen_motion(state.config.animate_interface);
     if motion::set_calm(state.config.zen_mode) {
         theme::apply_calm(&ctx);
+        state.changes.everything();
+    }
+
+    if zen_motion_was_on != motion::zen_motion() {
         state.changes.everything();
     }
 
@@ -199,7 +205,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
     if state.show_left_sidebar
-        && (phone || !state.focus_mode)
+        && (phone || (!state.focus_mode && !motion::is_calm()))
         && matches!(state.connection, crate::state::ConnectionState::Connected(_))
     {
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -346,38 +352,53 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         winxp_window::hide();
         ui
     };
-    let sidebar_open = !phone && state.show_left_sidebar && !state.focus_mode;
-    if !state.command_center.open && (!state.show_left_sidebar || (!phone && state.focus_mode)) {
+    let zen = motion::is_calm();
+    let chrome = state.zen_panels.update(input_snap.now_time, zen, state.config.animate_interface);
+    let chrome_target = if zen { 0.0 } else { 1.0 };
+    let chrome_moving = !phone && chrome != chrome_target;
+    let sidebar_open = !phone && state.show_left_sidebar && !state.focus_mode && chrome > 0.0;
+    if !state.command_center.open && (!state.show_left_sidebar || (!phone && (state.focus_mode || chrome == 0.0))) {
         state.restore_theme_preview(&ctx);
     }
-    let tabs_on_left = !phone && !sidebar_open && !state.focus_mode && state.config.tabs_on_left;
-    let explorer_open = !phone && state.show_right_explorer && !state.focus_mode;
+    let tabs_on_left = !phone && !sidebar_open && !state.focus_mode && state.config.tabs_on_left && chrome > 0.0;
+    let explorer_open = !phone && state.show_right_explorer && !state.focus_mode && chrome > 0.0;
     let sidebar_from = motion::mark(ui);
-    if sidebar_open {
-        let mut tree = std::mem::take(&mut state.sidebar_tree);
-        sidebar::show_left_sidebar(ui, state, &mut tree);
-        state.sidebar_tree = tree;
-    } else if tabs_on_left {
-        tabs::show_left_tabs(ui, state);
-    }
-    if trace_frame0 {
-        crate::startup_perf::mark("ui_after_sidebar");
-    }
-    let explorer_from = motion::mark(ui);
-    if explorer_open {
-        explorer::show_right_explorer(ui, state);
+    let mut paint_sides = |ui: &mut Ui| {
+        if sidebar_open {
+            let mut tree = std::mem::take(&mut state.sidebar_tree);
+            sidebar::show_left_sidebar(ui, state, &mut tree);
+            state.sidebar_tree = tree;
+        } else if tabs_on_left {
+            tabs::show_left_tabs(ui, state);
+        }
+        if trace_frame0 {
+            crate::startup_perf::mark("ui_after_sidebar");
+        }
+        let explorer_from = motion::mark(ui);
+        if explorer_open {
+            explorer::show_right_explorer(ui, state);
+        } else {
+            state.sync_board(false);
+            state.sync_cua(false);
+        }
+        explorer_from
+    };
+    let explorer_from = if chrome > 0.0 && chrome < 1.0 {
+        pane::paint_direct(|| paint_sides(ui))
     } else {
-        state.sync_board(false);
-        state.sync_cua(false);
-    }
+        paint_sides(ui)
+    };
     let explorer_to = motion::mark(ui);
+    if chrome < 1.0 {
+        flow::fade_since(ui, sidebar_from, chrome);
+    }
 
     let p = state.palette;
     let center = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }))
         .show(ui, |ui| {
             if (win2k || winxp) && !phone {
-                return show_sheet(ui, state, &p, tabs_on_left);
+                return show_sheet(ui, state, &p, tabs_on_left, chrome);
             }
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -393,7 +414,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                 }
                 rail_from
             } else {
-                show_tab_rail(ui, state, &p, tabs_on_left)
+                show_tab_rail(ui, state, &p, tabs_on_left, chrome)
             };
             let rail_to = motion::mark(ui);
             ui.spacing_mut().item_spacing = spacing;
@@ -532,6 +553,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_toast(&ctx, state, toast_anchor);
     show_chord_indicator(&ctx, state, toast_anchor);
     ping::paint_overlay(&ctx, &state.palette);
+    if chrome_moving {
+        motion::keep_moving();
+        crate::render_cache::mark_transition();
+    }
     if motion::is_moving() {
         crate::render_cache::mark_dynamic_animation();
     }

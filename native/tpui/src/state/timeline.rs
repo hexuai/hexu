@@ -307,6 +307,12 @@ pub struct AgentTimeline {
     pub last_activity_secs: Option<i64>,
 }
 
+enum ItemSource {
+    Prepared,
+    History,
+    Live,
+}
+
 impl AgentTimeline {
     pub fn new(agent_id: &str) -> Self {
         Self {
@@ -538,7 +544,7 @@ impl AgentTimeline {
                 Some(entry.seq_start),
                 entry.turn_id,
                 entry.turn_metrics,
-                false,
+                ItemSource::Prepared,
             );
         }
         tl.loaded_start = page.start.clone();
@@ -789,7 +795,14 @@ impl AgentTimeline {
         if matches!(live.item, TimelineItem::Other) && !live.turn_metrics.is_empty() {
             self.complete_turn_metrics(live.turn_id.as_deref(), &live.timestamp, live.turn_metrics);
         } else {
-            self.push_measured_item(live.item, &live.timestamp, seq, live.turn_id, live.turn_metrics);
+            self.push_measured_item_inner(
+                live.item,
+                &live.timestamp,
+                seq,
+                live.turn_id,
+                live.turn_metrics,
+                ItemSource::Live,
+            );
         }
     }
 
@@ -1029,7 +1042,7 @@ impl AgentTimeline {
         turn_id: Option<String>,
         turn_metrics: Vec<AgentMetric>,
     ) {
-        self.push_measured_item_inner(item, timestamp, seq, turn_id, turn_metrics, true);
+        self.push_measured_item_inner(item, timestamp, seq, turn_id, turn_metrics, ItemSource::History);
     }
 
     fn push_measured_item_inner(
@@ -1039,8 +1052,10 @@ impl AgentTimeline {
         seq: Option<u64>,
         turn_id: Option<String>,
         turn_metrics: Vec<AgentMetric>,
-        recall_open: bool,
+        source: ItemSource,
     ) {
+        let fade_incoming = matches!(source, ItemSource::Live) && crate::motion::zen_motion();
+        let recall_open = !matches!(source, ItemSource::Prepared);
         let set_metrics = |row: &mut TimelineRow, turn_id: Option<String>, metrics: Vec<AgentMetric>| {
             if turn_id.is_some() {
                 row.turn_id = turn_id;
@@ -1091,7 +1106,7 @@ impl AgentTimeline {
                     if let Some(target) = self.rows.get_mut(idx)
                         && let TimelineRowKind::Assistant { md, .. } = &mut target.kind
                     {
-                        md.append(&text);
+                        md.append_incoming(&text, fade_incoming);
                         if ts_secs.is_some() {
                             target.ts_secs = ts_secs;
                             target.time = clock;
@@ -1100,10 +1115,11 @@ impl AgentTimeline {
                     }
                     return;
                 }
-                TimelineRowKind::Assistant {
-                    md: CachedMarkdown::from_text(text),
-                    message_id,
+                let mut md = CachedMarkdown::from_text(text);
+                if fade_incoming {
+                    md.fade_new_reply();
                 }
+                TimelineRowKind::Assistant { md, message_id }
             }
             TimelineItem::Reasoning { text } => {
                 if let Some(last) = self.rows.last_mut()

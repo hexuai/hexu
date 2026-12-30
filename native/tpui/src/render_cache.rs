@@ -226,8 +226,12 @@ pub fn mark_dynamic_animation() {
     if crate::motion::is_calm() {
         return;
     }
+    mark_transition();
+}
+
+pub(crate) fn mark_transition() {
     crate::pane::stays_live();
-    mark_unbaked();
+    mark_recording_unbaked();
 }
 
 /// Like [`mark_dynamic_animation`], for what [`crate::pane`] can paint anew by itself.
@@ -236,6 +240,10 @@ pub fn mark_unbaked() {
     if crate::motion::is_calm() {
         return;
     }
+    mark_recording_unbaked();
+}
+
+fn mark_recording_unbaked() {
     RECORDER.with(|r| {
         if let Some(rec) = r.borrow_mut().as_mut() {
             rec.has_unbaked_anim = true;
@@ -982,6 +990,8 @@ pub fn compute_frame_key(
     h = hash_u64(h, u64::from(screen.min.x.to_bits()) | (u64::from(screen.min.y.to_bits()) << 32));
     h = hash_u64(h, u64::from(screen.max.x.to_bits()) | (u64::from(screen.max.y.to_bits()) << 32));
     h = hash_u64(h, u64::from(ppp_bits) | (u64::from(atlas_fill_bits) << 32));
+
+    h = hash_u64(h, u64::from(state.config.zen_mode));
 
     // Active view, layout flags, sidebar width, theme, config
     let view_tag: u64 = match state.active_view {

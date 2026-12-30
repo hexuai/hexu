@@ -385,6 +385,7 @@ pub struct TableCell {
     spans: Vec<InlineSpan>,
     cache: CachedJob,
     natural_width: Option<(TableMeasureKey, f32)>,
+    incoming: Option<Box<IncomingText>>,
 }
 
 impl TableCell {
@@ -393,6 +394,7 @@ impl TableCell {
             spans,
             cache: CachedJob::default(),
             natural_width: None,
+            incoming: None,
         }
     }
 }
@@ -449,6 +451,7 @@ struct MdBlock {
     quoted: bool,
     cache: CachedJob,
     table_cache: Option<Box<TableCache>>,
+    incoming: Option<Box<IncomingText>>,
     /// Last painted height (0 before first paint).
     height: f32,
 }
@@ -1930,6 +1933,7 @@ pub struct CachedMarkdown {
     doc_id: u64,
     content_rev: u64,
     task_overrides: HashMap<usize, bool>,
+    incoming_since: Option<f64>,
 }
 
 impl Default for CachedMarkdown {
@@ -1943,6 +1947,7 @@ impl Default for CachedMarkdown {
             doc_id: next_doc_id(),
             content_rev: 0,
             task_overrides: HashMap::new(),
+            incoming_since: None,
         }
     }
 }
@@ -1970,11 +1975,26 @@ impl CachedMarkdown {
             doc_id: next_doc_id(),
             content_rev: 0,
             task_overrides: HashMap::new(),
+            incoming_since: None,
         }
     }
 
     pub fn append(&mut self, delta: &str) {
         self.source.push_str(delta);
+    }
+
+    pub(crate) fn fade_new_reply(&mut self) {
+        let now = crate::motion::now();
+        for block in &mut self.blocks {
+            block.note_incoming(0, Some(now));
+        }
+    }
+
+    pub(crate) fn append_incoming(&mut self, delta: &str, fade: bool) {
+        if fade && !delta.is_empty() {
+            self.incoming_since = Some(crate::motion::now());
+        }
+        self.append(delta);
     }
 
     /// True if this document contains any standalone inline image blocks.
@@ -2173,6 +2193,9 @@ impl CachedMarkdown {
 
     fn ensure_parsed(&mut self) {
         if self.parsed_len != self.source.len() {
+            let incoming = self.incoming_since.take().filter(|&since| {
+                crate::motion::zen_motion() && crate::motion::now() - since < crate::motion::ZEN_TEXT_FADE
+            });
             // Fast path: appending into an unclosed top-level fenced code block when no touched
             // line can close the fence.
             if let Some(mut fence) = self.open_fence
@@ -2181,6 +2204,7 @@ impl CachedMarkdown {
                 && !self.source[self.parsed_len..].contains('\r')
                 && !lines_may_close_fence(&self.source, self.parsed_len, fence.fence_char)
             {
+                let previous = incoming.map_or(0, |_| code.chars().count());
                 let delta = &self.source[self.parsed_len..];
                 if let Some(last_nl) = delta.rfind('\n') {
                     let tail = &delta[last_nl + 1..];
@@ -2223,6 +2247,7 @@ impl CachedMarkdown {
                         fence.pending_spaces = 0;
                     }
                 }
+                last_block.note_incoming(previous, incoming);
                 last_block.cache.grows = true;
                 self.open_fence = Some(fence);
                 self.parsed_len = self.source.len();
@@ -2237,15 +2262,36 @@ impl CachedMarkdown {
             }
             let old_blocks = self.blocks.split_off(kept.blocks);
             let last = parsed.blocks.len().saturating_sub(1);
-            for (i, (block, mut old)) in parsed.blocks.iter_mut().zip(old_blocks).enumerate() {
+            let mut old_blocks = old_blocks.into_iter();
+            for (i, block) in parsed.blocks.iter_mut().enumerate() {
+                let Some(mut old) = old_blocks.next() else {
+                    block.note_incoming(0, incoming);
+                    continue;
+                };
+                let previous = incoming.map_or(0, |_| old.text_chars());
+                block.incoming = old.incoming;
+                if !matches!(old.kind, BlockKind::Table { .. }) || !matches!(block.kind, BlockKind::Table { .. }) {
+                    block.note_incoming(previous, incoming);
+                }
                 block.height = old.height;
                 if let (BlockKind::Table { rows: new_rows, .. }, BlockKind::Table { rows: old_rows, .. }) =
                     (&mut block.kind, &mut old.kind)
                 {
-                    let cells = new_rows.iter_mut().zip(old_rows).flat_map(|(new, old)| new.iter_mut().zip(old));
-                    for (new, old) in cells.filter(|(new, old)| new.spans == old.spans) {
-                        new.cache = std::mem::take(&mut old.cache);
-                        new.natural_width = old.natural_width;
+                    for (index, cells) in new_rows.iter_mut().enumerate() {
+                        let mut old_cells = old_rows.get_mut(index).into_iter().flatten();
+                        for cell in cells {
+                            if let Some(old) = old_cells.next() {
+                                cell.incoming = old.incoming.take();
+                                if cell.spans == old.spans {
+                                    cell.cache = std::mem::take(&mut old.cache);
+                                    cell.natural_width = old.natural_width;
+                                } else if let Some(since) = incoming {
+                                    cell.note_incoming(span_chars(&old.spans), since);
+                                }
+                            } else if let Some(since) = incoming {
+                                cell.note_incoming(0, since);
+                            }
+                        }
                     }
                 }
                 if block.indent == old.indent
@@ -2330,7 +2376,7 @@ impl CachedMarkdown {
         };
         if let [MdBlock { kind: BlockKind::Paragraph { spans }, .. }] = self.blocks.as_slice() {
             let key = DocBlockKey { block: 0, row: 0, col: 0 };
-            doc_inline_text(ui, p, galley, spans, cwd, &mut doc_ctx, key, Some(width));
+            doc_inline_text(ui, p, galley, spans, cwd, &mut doc_ctx, key, Some(width), None);
         }
         if doc_ctx.tracking {
             let doc_rect = Rect::from_min_max(pos2(origin_x, doc_top), pos2(origin_x + width, ui.cursor().top()));
@@ -2462,7 +2508,26 @@ impl MdBlock {
             quoted,
             cache: CachedJob::default(),
             table_cache: None,
+            incoming: None,
             height: 0.0,
+        }
+    }
+
+    fn text_chars(&self) -> usize {
+        match &self.kind {
+            BlockKind::CodeBlock { code, .. } => code.chars().count(),
+            _ => self.prose().map_or(0, |(_, spans)| span_chars(spans)),
+        }
+    }
+
+    fn note_incoming(&mut self, previous: usize, since: Option<f64>) {
+        let Some(since) = since else { return };
+        if let BlockKind::Table { rows, .. } = &mut self.kind {
+            for cell in rows.iter_mut().flatten() {
+                cell.note_incoming(0, since);
+            }
+        } else if previous < self.text_chars() {
+            self.incoming.get_or_insert_with(Default::default).push(previous, since);
         }
     }
 
@@ -2534,6 +2599,7 @@ impl MdBlock {
         doc_ctx: &mut DocRenderCtx<'_>,
     ) {
         let cache = &mut self.cache;
+        let incoming = IncomingText::active(&mut self.incoming);
         let size = style.font_size;
         let color = if style.muted {
             p.foreground_muted
@@ -2554,14 +2620,14 @@ impl MdBlock {
                 let galley = cache.get_or_build_galley(ui, p, size, width, || {
                     build_inline_job(spans, p, size, Weight::SemiBold, color)
                 });
-                doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width));
+                doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width), incoming);
             }
             BlockKind::Paragraph { spans } => {
                 let width = ui.available_width();
                 let galley = cache.get_or_build_galley(ui, p, size, width, || {
                     build_inline_job(spans, p, size, Weight::Regular, color)
                 });
-                doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width));
+                doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width), incoming);
             }
             BlockKind::Image { alt, src } => {
                 let top = ui.cursor().left_top();
@@ -2619,7 +2685,7 @@ impl MdBlock {
                     |ui| {
                         let size = style.code_font_size;
                         let galley = cache.code_galley(ui, p, size, lang, code);
-                        doc_code_area(ui, ("code_block", idx), galley, p, doc_ctx, key);
+                        doc_code_area(ui, ("code_block", idx), galley, p, doc_ctx, key, incoming);
                     },
                 );
             }
@@ -2670,14 +2736,14 @@ impl MdBlock {
                     let galley = cache.get_or_build_galley(ui, p, size, width, || {
                         build_inline_job(spans, p, size, Weight::Regular, color)
                     });
-                    doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width));
+                    doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width), incoming);
                 } else {
                     let galley = cache.get_or_build_galley(ui, p, size, width, || {
                         build_inline_job(spans, p, size, Weight::Regular, color)
                     });
                     let first_row = galley.rows.first().map_or(size, |row| row.size.y);
                     paint_list_marker(ui, p, *marker, *depth, pos, first_row, size);
-                    doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width));
+                    doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width), incoming);
                 }
             }
             BlockKind::Table {
@@ -2836,6 +2902,101 @@ fn select_sense(ui: &Ui) -> Sense {
     sense
 }
 
+#[derive(Clone, Debug, Default)]
+struct IncomingText {
+    batches: Vec<(usize, f64)>,
+}
+
+fn span_chars(spans: &[InlineSpan]) -> usize {
+    spans.iter().map(|span| span.text().chars().count()).sum()
+}
+
+impl TableCell {
+    fn note_incoming(&mut self, previous: usize, since: f64) {
+        if previous < span_chars(&self.spans) {
+            self.incoming.get_or_insert_with(Default::default).push(previous, since);
+        }
+    }
+}
+
+impl IncomingText {
+    fn active(slot: &mut Option<Box<Self>>) -> Option<&Self> {
+        if slot.as_mut().is_some_and(|incoming| {
+            !crate::motion::zen_motion() || !incoming.retain_active(crate::motion::now())
+        }) {
+            *slot = None;
+        }
+        slot.as_deref()
+    }
+
+    fn push(&mut self, from: usize, since: f64) {
+        self.retain_active(since);
+        // Reparsing can shorten the displayed text when Markdown punctuation closes.
+        // Coalesce arrivals within one visual step so a burst cannot grow this list unbounded.
+        while self.batches.last().is_some_and(|&(start, _)| start >= from) {
+            self.batches.pop();
+        }
+        if self.batches.last().is_none_or(|&(_, start)| since - start >= 1.0 / 60.0) {
+            self.batches.push((from, since));
+        }
+    }
+
+    fn retain_active(&mut self, now: f64) -> bool {
+        let expired = self.batches.partition_point(|&(_, since)| now - since >= crate::motion::ZEN_TEXT_FADE);
+        self.batches.drain(..expired);
+        !self.batches.is_empty()
+    }
+}
+
+fn paint_incoming_text(
+    ui: &Ui,
+    origin: Pos2,
+    galley: &Arc<Galley>,
+    fallback: Color32,
+    incoming: Option<&IncomingText>,
+) {
+    let painter = ui.painter();
+    let Some(incoming) = incoming else {
+        painter.galley(origin, Arc::clone(galley), fallback);
+        return;
+    };
+    let now = crate::motion::now();
+    let mut first = 0;
+    let mut painted = None;
+    for (index, row) in galley.rows.iter().enumerate() {
+        let end = first + row.glyphs.len();
+        let count = incoming.batches.partition_point(|&(start, _)| start < end);
+        if count > 0 && painter.clip_rect().intersects(row.rect().translate(origin.to_vec2())) {
+            let rows = &mut painted.get_or_insert_with(|| (**galley).clone()).rows;
+            let visuals = &mut Arc::make_mut(&mut rows[index].row).visuals;
+            let first_batch = incoming.batches.partition_point(|&(start, _)| start <= first).saturating_sub(1);
+            for (i, &(start, since)) in incoming.batches[..count].iter().enumerate().skip(first_batch) {
+                let from = start.saturating_sub(first);
+                let to = incoming.batches.get(i + 1).map_or(end, |&(start, _)| end.min(start)) - first;
+                let opacity = crate::motion::incoming_text_opacity(now - since, true, true);
+                for glyph in &row.glyphs[from..to] {
+                    if glyph.uv_rect.is_nothing() {
+                        continue;
+                    }
+                    let at = glyph.first_vertex as usize;
+                    for vertex in &mut visuals.mesh.vertices[at..at + 4] {
+                        let color = if vertex.color == Color32::PLACEHOLDER { fallback } else { vertex.color };
+                        vertex.color = color.gamma_multiply(opacity);
+                    }
+                }
+            }
+        }
+        first = end + usize::from(row.ends_with_newline);
+    }
+    if let Some(painted) = painted {
+        crate::render_cache::mark_transition();
+        ui.ctx().request_repaint();
+        painter.galley(origin, Arc::new(painted), fallback);
+    } else {
+        painter.galley(origin, Arc::clone(galley), fallback);
+    }
+}
+
 /// Shows text participating in document-level selection, with clickable links and previews.
 /// Links to files are relative to `cwd`.
 #[allow(clippy::too_many_arguments)]
@@ -2848,6 +3009,7 @@ fn doc_inline_text(
     doc_ctx: &mut DocRenderCtx<'_>,
     key: DocBlockKey,
     column_width: Option<f32>,
+    incoming: Option<&IncomingText>,
 ) {
     let highlight_slot = doc_ctx.tracking.then(|| ui.painter().add(Shape::Noop));
     let find_slot = find::slot(ui);
@@ -2855,7 +3017,7 @@ fn doc_inline_text(
     let (rect, resp) = ui.allocate_exact_size(galley.size(), sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text()));
     if ui.is_rect_visible(rect) {
-        ui.painter().galley(rect.min, Arc::clone(&galley), p.foreground);
+        paint_incoming_text(ui, rect.min, &galley, p.foreground, incoming);
     }
     let has_code_bg = galley
         .job
@@ -3088,6 +3250,7 @@ fn doc_code_area(
     p: &Palette,
     doc_ctx: &mut DocRenderCtx<'_>,
     key: DocBlockKey,
+    incoming: Option<&IncomingText>,
 ) {
     const CORNER: f32 = 8.0;
     let corner = if win2k::is_active() { 0.0 } else { CORNER };
@@ -3110,7 +3273,7 @@ fn doc_code_area(
                             egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
                         });
                         if ui.is_rect_visible(rect) {
-                            ui.painter().galley(rect.min, Arc::clone(&galley), p.foreground);
+                            paint_incoming_text(ui, rect.min, &galley, p.foreground, incoming);
                         }
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
@@ -3385,16 +3548,19 @@ fn render_table(
                                 .layout(Layout::top_down(Align::Min)),
                         );
                         let cell_key = DocBlockKey { block: idx, row: r, col: c };
+                        let cell = &mut row[c];
+                        let incoming = IncomingText::active(&mut cell.incoming);
                         let before_len = doc_ctx.visible.len();
                         doc_inline_text(
                             &mut cell_ui,
                             p,
                             galley,
-                            &row[c].spans,
+                            &cell.spans,
                             cwd,
                             doc_ctx,
                             cell_key,
                             None,
+                            incoming,
                         );
                         if doc_ctx.visible.len() > before_len {
                             let vb = doc_ctx.visible.last_mut().expect("pushed cell");
@@ -4111,6 +4277,52 @@ fn push_styled_span(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zen_motion_only_fades_the_new_glyphs_as_a_reply_streams() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let mut md = CachedMarkdown::from_text("Old".into());
+        let alphas = |md: &mut CachedMarkdown| {
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                crate::ui::widgets::begin_frame(ui.ctx());
+                md.render(ui, &p, test_md_style(), None);
+            });
+            let text = out.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == md.source => Some(text),
+                _ => None,
+            }).expect("the reply is painted");
+            let row = &text.galley.rows[0];
+            let alpha = |ch| {
+                let glyph = row.glyphs.iter().find(|glyph| glyph.chr == ch).unwrap();
+                row.visuals.mesh.vertices[glyph.first_vertex as usize].color.a()
+            };
+            let result = (alpha('O'), md.source.contains('n').then(|| alpha('n')), md.source.contains('x').then(|| alpha('x')));
+            out.drop_without_applying_deltas();
+            result
+        };
+
+        crate::motion::set_calm(true);
+        crate::motion::set_zen_motion(true);
+        crate::motion::tick(1.0, false);
+        assert_eq!(alphas(&mut md), (255, None, None));
+
+        md.append_incoming(" new", true);
+        assert_eq!(alphas(&mut md), (255, Some(0), None));
+        for frame in 1..=20 {
+            crate::motion::tick(1.0 + f64::from(frame) / 60.0, false);
+        }
+        let (_, partial, _) = alphas(&mut md);
+        assert!((1..255).contains(&partial.unwrap()));
+
+        md.append_incoming(" next", true);
+        assert_eq!(alphas(&mut md), (255, partial, Some(0)));
+
+        crate::motion::set_zen_motion(false);
+        assert_eq!(alphas(&mut md), (255, Some(255), Some(255)));
+        crate::motion::set_calm(false);
+    }
 
     #[test]
     fn code_that_is_being_written_looks_like_code_shown_at_once() {
