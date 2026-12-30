@@ -1,6 +1,6 @@
 use crate::client::{DaemonClientHandle, DaemonEvent};
 use crate::config::{AppConfig, SidebarSort};
-use crate::protocol::{AgentSnapshot, ProjectDescriptor, WorkspaceDescriptor};
+use crate::protocol::{AgentSnapshot, AgentStatus, ProjectDescriptor, WorkspaceDescriptor};
 use crate::state::{AgentEntry, AppState};
 use crate::theme::ThemeKind;
 use serde_json::json;
@@ -25,8 +25,67 @@ fn a_workspace_opens_the_agent_that_did_something_last() {
         state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
     }
     state.rebuild_sorted_agents();
+    assert_eq!(state.latest_agent_in("ws").as_deref(), Some("b"));
     state.select_workspace("ws".into());
     assert_eq!(state.selected_agent_id.as_deref(), Some("b"));
+    state.closed_tabs.insert("b".into());
+    state.agents.get_mut("c").unwrap().updated_secs = state.agents["a"].updated_secs;
+    assert_eq!(state.latest_agent_in("ws").as_deref(), Some("a"));
+}
+
+#[test]
+fn refreshing_workspace_totals_reads_each_agent_once_and_stops_ranking_at_needs_input() {
+    let mut slot = super::WorkspaceIndex::default();
+    let mut agents = std::collections::HashMap::new();
+    for i in 0..128 {
+        let id = format!("agent-{i}");
+        let snapshot = AgentSnapshot { id: id.clone(), waiting_on: Some(i), ..Default::default() };
+        let mut entry = AgentEntry::from_snapshot(snapshot, None);
+        entry.updated_secs = Some(i as i64);
+        agents.insert(id.clone(), entry);
+        slot.top_level_agents.push(id);
+    }
+    for urgent in [true, false] {
+        let (mut reads, mut ranks) = (0, 0);
+        slot.refresh_top_level(
+            |id| {
+                reads += 1;
+                agents.get(id)
+            },
+            |id, own| {
+                ranks += 1;
+                if urgent && id == "agent-3" { AgentStatus::NeedsInput } else { own }
+            },
+        );
+        assert_eq!(reads, 128);
+        assert_eq!(ranks, if urgent { 4 } else { 128 });
+        assert_eq!(slot.best_agent_status, Some(if urgent { AgentStatus::NeedsInput } else { AgentStatus::Idle }));
+        assert_eq!(slot.waiting_on, 127 * 64);
+        assert_eq!(slot.latest_agent_updated_secs, Some(127));
+    }
+}
+
+#[test]
+fn creation_changes_match_a_full_sort_with_logarithmic_key_lookups() {
+    let mut slot = super::WorkspaceIndex::default();
+    let mut created = std::collections::HashMap::new();
+    for i in 0..512 {
+        let id = format!("agent-{i:03}");
+        created.insert(id.clone(), Some(i / 4));
+        slot.top_level_agents.push(id);
+    }
+    let mut expected = slot.top_level_agents.clone();
+    for (id, key) in [("agent-511", None), ("agent-000", Some(999)), ("agent-125", Some(30)), ("agent-125", Some(31))] {
+        created.insert(id.into(), key);
+        expected.sort_by(|a, b| (created[a], a).cmp(&(created[b], b)));
+        let mut lookups = 0;
+        slot.reposition_created(id, |other| {
+            lookups += 1;
+            (created[other], other) < (key, id)
+        });
+        assert_eq!(slot.top_level_agents, expected);
+        assert!(lookups <= 20, "{lookups}");
+    }
 }
 
 #[test]

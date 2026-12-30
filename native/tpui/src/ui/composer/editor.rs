@@ -202,6 +202,7 @@ pub(super) fn show_text(
     is_focused: bool,
     agent_id: &str,
     cwd: &str,
+    broadcast_count: usize,
 ) -> Option<SendBehavior> {
     if is_focused {
         let completions = Completions { agent_id: Some(agent_id), cwd: Some(cwd) };
@@ -225,9 +226,8 @@ pub(super) fn show_text(
         .show(ui, |ui| {
             restore_focus(ui.ctx(), id);
             let area = egui::ScrollArea::vertical().max_height(max_height);
-            let bc_targets = state.broadcast_valid_targets();
-            let mut hint: std::borrow::Cow<'_, str> = if state.broadcast.active && bc_targets.len() > 1 {
-                format!("Send to {} tabs at once", bc_targets.len()).into()
+            let mut hint: std::borrow::Cow<'_, str> = if broadcast_count > 1 {
+                format!("Send to {broadcast_count} tabs at once").into()
             } else if state.viewing_provider_subagent.is_some() {
                 "Message the main agent".into()
             } else if state.is_split()

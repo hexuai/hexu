@@ -6,6 +6,15 @@ use serde_json::json;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+/// Keep the fresh list's order. Index bulk requests, but avoid hashing for a single row.
+fn requested_ids<T: Eq + std::hash::Hash>(ids: &[T]) -> impl Fn(&T) -> bool {
+    let index = (ids.len() >= 8).then(|| ids.iter().collect::<HashSet<_>>());
+    move |id| match &index {
+        Some(index) => index.contains(id),
+        None => ids.contains(id),
+    }
+}
+
 impl AppState {
     pub fn trigger_cleanup_scan(&mut self) {
         self.cleanup.provider_checked.clear();
@@ -61,7 +70,8 @@ impl AppState {
     /// Archives agents that are still stale. A list can be older than what its agents do now.
     pub fn archive_stale_agents(&mut self, ids: &[String]) {
         let stale = self.find_stale().agents;
-        let targets = stale.into_iter().filter(|item| ids.contains(&item.id));
+        let requested = requested_ids(ids);
+        let targets = stale.into_iter().filter(|item| requested(&item.id));
         let targets: Vec<_> = targets.map(|item| ArchiveTarget::Agent(item.id)).collect();
         if targets.is_empty() {
             self.show_toast("Not archived: something happened there in the meantime");
@@ -77,7 +87,8 @@ impl AppState {
             return;
         }
         let stale = self.find_stale().workspaces;
-        for item in stale.into_iter().filter(|item| ids.contains(&item.id)) {
+        let requested = requested_ids(ids);
+        for item in stale.into_iter().filter(|item| requested(&item.id)) {
             self.archive_workspace(item.id, false);
         }
     }
@@ -89,7 +100,8 @@ impl AppState {
             self.show_toast("Not removed: the daemon is not connected");
             return;
         }
-        for item in self.find_stale().projects.into_iter().filter(|item| ids.contains(&item.id)) {
+        let requested = requested_ids(ids);
+        for item in self.find_stale().projects.into_iter().filter(|item| requested(&item.id)) {
             self.ask(Ask::RemoveProject { project_id: item.id, force: false });
         }
     }
@@ -197,5 +209,39 @@ impl AppState {
         }
         candidates.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.agent_id.cmp(&b.agent_id)));
         candidates
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::requested_ids;
+
+    #[test]
+    fn bulk_requests_check_membership_without_rescanning_all_ids() {
+        thread_local! {
+            static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        #[derive(Eq)]
+        struct Id(usize);
+        impl std::hash::Hash for Id {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.0.hash(state);
+            }
+        }
+        impl PartialEq for Id {
+            fn eq(&self, other: &Self) -> bool {
+                COMPARISONS.set(COMPARISONS.get() + 1);
+                self.0 == other.0
+            }
+        }
+
+        for n in [0, 1, 7, 8, 4096] {
+            let ids = (0..n).rev().map(|i| Id(i / 2)).collect::<Vec<_>>();
+            COMPARISONS.set(0);
+            let requested = requested_ids(&ids);
+            let kept: Vec<_> = (0..n).filter(|&i| requested(&Id(i))).collect();
+            assert_eq!(kept, (0..n.div_ceil(2)).collect::<Vec<_>>());
+            assert!(COMPARISONS.get() <= 16 * n);
+        }
     }
 }

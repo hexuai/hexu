@@ -107,6 +107,47 @@ fn timeline_queues_match_a_full_sort_with_overlapping_tabs_and_workspaces() {
 }
 
 #[test]
+fn prefetch_checks_tabs_only_for_stale_rows_and_bounds_repeat_scans() {
+    let mut agents = super::Agents::default();
+    let mut timelines = std::collections::HashMap::new();
+    let ids: Vec<_> = (0..256).map(|i| format!("agent-{i}")).collect();
+    for id in &ids {
+        let snapshot = AgentSnapshot { id: id.clone(), ..Default::default() };
+        agents.insert(id.clone(), AgentEntry::from_snapshot(snapshot, None));
+        let mut tl = AgentTimeline::new(id);
+        tl.loaded = true;
+        tl.current = true;
+        timelines.insert(id.clone(), tl);
+    }
+    let visits = std::cell::Cell::new(0);
+    let tabs = |_: &&String| visits.set(visits.get() + 1);
+    let mut queue = ids.iter().cloned().collect();
+    assert_eq!(super::next_prefetch(&mut queue, &agents, &timelines, ids.iter().inspect(tabs)), None);
+    assert_eq!(visits.get(), 0);
+    assert!(queue.is_empty());
+
+    for tl in timelines.values_mut() {
+        tl.current = false;
+    }
+    queue.extend(ids.iter().cloned());
+    let open = &ids[128..];
+    let next = super::next_prefetch(&mut queue, &agents, &timelines, open.iter().inspect(tabs));
+    assert_eq!(next.as_ref(), Some(&ids[128]));
+    assert!(visits.get() <= 9 * open.len());
+    assert!(queue.iter().eq(&ids[129..]));
+
+    // An in-flight request leaves the queue intact. Recheck tab membership on the next call.
+    timelines.get_mut(&ids[128]).unwrap().fetching = true;
+    assert_eq!(super::next_prefetch(&mut queue, &agents, &timelines, ids.iter()), None);
+    assert!(queue.iter().eq(&ids[129..]));
+    timelines.get_mut(&ids[128]).unwrap().fetching = false;
+    timelines.remove(&ids[170]);
+    let next = super::next_prefetch(&mut queue, &agents, &timelines, std::iter::empty());
+    assert_eq!(next.as_ref(), Some(&ids[170]));
+    assert!(queue.iter().eq(&ids[171..]));
+}
+
+#[test]
 fn likely_conversations_load_ahead_one_at_a_time() {
     let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
     let (events, event_rx) = crossbeam_channel::unbounded();

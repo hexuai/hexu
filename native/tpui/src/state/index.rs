@@ -108,6 +108,45 @@ pub struct WorkspaceIndex {
     pub waiting_on: usize,
 }
 
+impl WorkspaceIndex {
+    /// Only for a workspace with no nested agents. Other entries can change locally between
+    /// snapshots, so read their current status while updating the time and wait totals.
+    fn refresh_top_level<'a>(
+        &mut self,
+        mut lookup: impl FnMut(&str) -> Option<&'a AgentEntry>,
+        mut status: impl FnMut(&str, AgentStatus) -> AgentStatus,
+    ) {
+        self.waiting_on = 0;
+        self.latest_agent_updated_secs = None;
+        self.best_agent_status = None;
+        for id in &self.top_level_agents {
+            let entry = lookup(id);
+            if let Some(entry) = entry {
+                self.waiting_on += entry.snapshot.workspace_waits_for();
+                self.latest_agent_updated_secs = self.latest_agent_updated_secs.max(entry.updated_secs);
+            }
+            if self.best_agent_status != Some(AgentStatus::NeedsInput) {
+                let own = entry.map_or(AgentStatus::Idle, |entry| entry.snapshot.agent_status());
+                let current = status(id, own);
+                self.best_agent_status = Some(self.best_agent_status.map_or(current, |best| best.min(current)));
+            }
+        }
+    }
+
+    /// Only the updated agent can have moved in creation order. The other IDs are still sorted.
+    fn reposition_created(&mut self, id: &str, mut earlier: impl FnMut(&str) -> bool) {
+        let ids = &mut self.top_level_agents;
+        let Some(at) = ids.iter().position(|other| other == id) else { return };
+        let to = ids[..at].partition_point(|other| earlier(other));
+        if to < at {
+            ids[to..=at].rotate_right(1);
+        } else {
+            let offset = ids[at + 1..].partition_point(|other| earlier(other));
+            ids[at..=at + offset].rotate_left(1);
+        }
+    }
+}
+
 /// Background work items that wait rather than run (such as heartbeats).
 pub(super) fn waiting_background_work(snap: &AgentSnapshot) -> usize {
     snap.background_work
@@ -137,13 +176,13 @@ impl AppState {
 
     /// The most recently active open agent in a workspace.
     pub fn latest_agent_in(&self, workspace_id: &str) -> Option<String> {
-        let latest = |id: &String| self.agents.get(id).and_then(|agent| agent.updated_secs);
         // The first of several is the last one in reverse, which `max_by_key` returns.
-        self.workspace_agents(workspace_id)
-            .into_iter()
+        self.agents_in(workspace_id)
+            .iter()
             .rev()
-            .filter(|id| !self.closed_tabs.contains(id))
-            .max_by_key(latest)
+            .filter(|id| !self.closed_tabs.contains(*id))
+            .max_by_key(|id| self.agents.get(*id).and_then(|agent| agent.updated_secs))
+            .cloned()
     }
 
     /// The agents of a workspace for which each word of `query`, which is in lower case, is in their
@@ -565,7 +604,7 @@ impl AppState {
         Ok(())
     }
 
-    /// Incremental O(log A + log W + shift) fast path for a single existing top-level agent upsert.
+    /// Reposition one existing top-level agent and refresh totals for its workspace.
     pub(super) fn try_upsert_agent_fast(
         &mut self,
         mut snap: AgentSnapshot,
@@ -642,7 +681,7 @@ impl AppState {
         } else {
             None
         };
-        let old_created = before.snapshot.created_at.clone();
+        let created_changed = snap.created_at != before.snapshot.created_at;
         if self
             .staged_switches
             .get(&snap.id)
@@ -658,7 +697,6 @@ impl AppState {
             snap.rate_limit_notice_at = previous.rate_limit_notice_at;
         }
         note_status(&snap, previous.agent_status());
-        let created_changed = snap.created_at != old_created;
         let needs_controls = snap.controls.is_none();
         let entry = self.agent_entry(snap, existing_proj);
         let id = entry.snapshot.id.clone();
@@ -746,30 +784,14 @@ impl AppState {
         if let Some((ws_id, old_ws_pos, old_ws_status, tree_loc)) = ws_ctx {
             let mut ws_index = std::mem::take(&mut self.workspace_index);
             if let Some(slot) = ws_index.get_mut(&ws_id) {
-                let mut best = None;
-                let mut latest = None;
-                slot.waiting_on = 0;
-                for aid in &slot.top_level_agents {
-                    slot.waiting_on += self.agents.get(aid).map_or(0, |e| e.snapshot.workspace_waits_for());
-                    let st = self.agent_status(aid);
-                    best = Some(match best {
-                        Some(prev) => AgentStatus::min(prev, st),
-                        None => st,
-                    });
-                    if let Some(secs) = self.agents.get(aid).and_then(|e| e.updated_secs) {
-                        latest = Some(match latest {
-                            Some(prev) => i64::max(prev, secs),
-                            None => secs,
-                        });
-                    }
-                }
-                slot.best_agent_status = best;
-                slot.latest_agent_updated_secs = latest;
+                slot.refresh_top_level(
+                    |aid| self.agents.get(aid),
+                    |aid, own| self.status_with_subagents(aid, own),
+                );
                 if created_changed && slot.top_level_agents.len() > 1 {
-                    slot.top_level_agents.sort_by(|a, b| {
-                        let ca = self.agents[a].snapshot.created_at.as_deref();
-                        let cb = self.agents[b].snapshot.created_at.as_deref();
-                        ca.cmp(&cb).then_with(|| a.cmp(b))
+                    let created = &self.agents[&id].snapshot.created_at;
+                    slot.reposition_created(&id, |other| {
+                        self.agents[other].snapshot.created_at.cmp(created).then_with(|| other.cmp(&id)).is_lt()
                     });
                 }
             }

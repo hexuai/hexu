@@ -108,10 +108,7 @@ fn show_children(
     let total = children.len() + provider_children.len();
     let mut statuses: Vec<_> = children.iter().map(|id| state.agent_status(id)).collect();
     statuses.extend(provider_children.iter().map(ProviderSubagentDescriptor::agent_status));
-    let pending = children.iter().filter(|id| state.is_archiving_subagent(id, None)).count()
-        + provider_children.iter().filter(|desc| {
-            state.is_archiving_subagent(&desc.id, Some(parent_id))
-        }).count();
+    let pending = state.pending_subagent_count(parent_id);
     let name = plural(total, "subagent");
     let mut parts = vec![(Mark::Icon(Icon::Bot), name.clone())];
     parts.extend(busy_parts(&statuses).into_iter().map(|(s, text)| (Mark::Status(s), text)));
