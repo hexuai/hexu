@@ -1275,7 +1275,8 @@ mod macos_gpu {
 
     impl CfOwned {
         fn new(ptr: *const c_void) -> Option<Self> {
-            (!ptr.is_null()).then_some(Self(ptr))
+            // Not `then_some`: it would build and drop `Self(null)`, and `CFRelease(NULL)` aborts.
+            if ptr.is_null() { None } else { Some(Self(ptr)) }
         }
     }
 
@@ -1290,7 +1291,7 @@ mod macos_gpu {
 
     impl IoOwned {
         fn new(handle: u32) -> Option<Self> {
-            (handle != 0).then_some(Self(handle))
+            if handle == 0 { None } else { Some(Self(handle)) }
         }
     }
 
@@ -1569,6 +1570,29 @@ mod macos_gpu {
             self.prev_gpu_ns = next_prev;
 
             (gpus, procs)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn absent_objects_are_not_released() {
+            assert!(CfOwned::new(std::ptr::null()).is_none());
+            assert!(IoOwned::new(0).is_none());
+        }
+
+        /// Apple Silicon has no `VRAM,totalMB`, so this reads absent properties of the real GPU.
+        #[test]
+        fn samples_the_gpus_of_this_mac() {
+            let tracked = HashMap::from([(std::process::id(), 1)]);
+            let mut sampler = MacGpuSampler::new();
+            for elapsed in [None, Some(Duration::from_secs(1))] {
+                let (gpus, _) = sampler.sample(&tracked, elapsed);
+                println!("{} GPUs", gpus.len());
+                assert!(gpus.iter().all(|gpu| !gpu.name.is_empty()));
+            }
         }
     }
 }

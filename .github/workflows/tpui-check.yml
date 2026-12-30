@@ -48,6 +48,12 @@ jobs:
       - name: Check tpui (--locked)
         working-directory: native/tpui
         run: cargo check --locked --tests
+      - name: Run GPU sampler tests on macOS
+        if: runner.os == 'macOS'
+        working-directory: native/tpui
+        run: |
+          cargo test --locked -- --nocapture gpu::macos_gpu::tests | tee "$RUNNER_TEMP/tests.txt"
+          grep -q "2 passed" "$RUNNER_TEMP/tests.txt"
       - name: Run unit tests on Linux
         if: runner.os == 'Linux'
         working-directory: native/tpui
