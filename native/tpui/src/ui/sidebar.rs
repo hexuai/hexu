@@ -936,7 +936,7 @@ fn priority(status: AgentStatus) -> u8 {
     AppState::attention_priority(status)
 }
 
-pub(super) fn next_attention(state: &mut AppState) {
+pub(crate) fn next_attention(state: &mut AppState) {
     let fallback;
     let rows: &[(String, AgentStatus)] = if state.attention_rows_fresh() {
         &state.attention_rows
@@ -996,6 +996,11 @@ fn attention_row(
     let p = &p.when_selected(selected);
     let hot = resp.hovered() || resp.has_focus();
     paint_row_fill(ui, p, pill, resp.id, slot, selected, hot, compact);
+    super::ping::mark_viewport(
+        ui,
+        &format!("agent.{id}"),
+        slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+    );
     let tasks = super::composer::latest_todos(state, id).unwrap_or_default();
     let agent_progress = agent.progress();
     let running = status == AgentStatus::Running;
@@ -1461,11 +1466,12 @@ impl<'a> NavRow<'a> {
         let p = &p.in_row(active);
         paint_row_fill(ui, p, pill, resp.id, slot, active, hot, compact);
         if indent == 0.0 {
-            super::ping::mark(
-                ui,
-                &format!("sidebar.fold.{}", label.to_ascii_lowercase()),
-                slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
-            );
+            let fold_rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
+            let lower = label.to_ascii_lowercase();
+            super::ping::mark(ui, &format!("sidebar.fold.{lower}"), fold_rect);
+            if lower == "finished" {
+                super::ping::mark(ui, "sidebar.fold.inbox", fold_rect);
+            }
         }
         let tint = if active || hot { p.foreground } else { p.foreground_muted };
         let cy = slot.center().y;

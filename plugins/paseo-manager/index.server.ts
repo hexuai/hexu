@@ -7,6 +7,8 @@ import {
   contextSnapshot,
   ensureAgent,
   getStatus,
+  inboxAction,
+  inboxList,
   memoryForget,
   memoryList,
   memoryRecall,
@@ -40,6 +42,7 @@ import {
   scheduleActionHandler,
   workspaceActionHandler,
 } from "./server/agent-ops";
+import { inboxActionHandler, listInboxAction } from "./server/inbox";
 import {
   buildManagerAgentTools,
   buildManagerSystemPrompt,
@@ -177,6 +180,14 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(scheduleAction, async (input, { paseo }) => {
     return scheduleActionHandler(paseo, bridge, input);
+  });
+
+  server.handle(inboxList, async (input, { paseo }) => {
+    return listInboxAction(paseo, store, input);
+  });
+
+  server.handle(inboxAction, async (input, { paseo }) => {
+    return inboxActionHandler(paseo, store, bridge, input);
   });
 
   server.handle(sortieSessions, async (input, { paseo }) => {

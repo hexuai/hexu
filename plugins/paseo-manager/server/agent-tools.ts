@@ -9,6 +9,8 @@ import {
   agentManageKindSchema,
   bulkAgentActionKindSchema,
   DEFAULT_MANAGER_NAME,
+  inboxActionKindSchema,
+  inboxFilterReasonSchema,
   MANAGER_PLUGIN_ID,
   memoryCategorySchema,
   scheduleActionKindSchema,
@@ -30,6 +32,7 @@ import {
   scheduleActionHandler,
   workspaceActionHandler,
 } from "./agent-ops";
+import { inboxActionHandler, listInboxAction } from "./inbox";
 import { buildContextSnapshot } from "./context";
 import { searchSettingsGuide } from "./settings-guide";
 import {
@@ -70,7 +73,8 @@ export function buildManagerSystemPrompt(
     `You are ${displayName}, the persistent Paseo Manager assistant pinned at the top of the user's left sidebar in TurboPaseo.`,
     "Your job is to help the user operate TurboPaseo, Paseo, and Sortie cleanly and quickly.",
     "Capabilities via your manager_* tools:",
-    "- Inspect live context with manager_context_snapshot (workspaces, projects, agents, subagents, terminals, schedules, plugins, Sortie sessions, host resources, and live TPUI state).",
+    "- Inspect live context with manager_context_snapshot (workspaces, projects, agents, subagents, Inbox/Working/Waiting queues, terminals, schedules, plugins, Sortie sessions, host resources, and live TPUI state).",
+    "- Work the Inbox, Working, and Attention queues with manager_inbox_list (inspect items needing attention grouped by question, permission, errored, and finished, plus Working/Waiting counts and exact pending permission/question details, filterable by reason or fuzzy workspace) and manager_inbox_action (open_inbox/expand_inbox/collapse_inbox/expand_working/collapse_working, next_attention to triage the next priority item, open_item to jump to an item by name/ID, mark_read to mark one or many items reviewed/dismissed, archive_finished to clear/archive finished inbox items with dryRun preview and Manager/running safeguards, and respond_permission/answer_question ONLY when the user explicitly instructs you to approve, deny, or answer a specific pending permission or question).",
     "- Look up where any TurboPaseo, Paseo, or Sortie setting, config key, CLI command, or shortcut lives with manager_settings_guide (each entry includes a pingTarget ID when available).",
     "- Find and jump to past or active chats/agents by title, workspace, or recency with manager_agents_search (set openTopMatch: true to open and highlight it immediately).",
     "- Detach attached Paseo subagents with manager_detach_subagents: detach one subagent (agentId/query), all subagents of a parent (parentAgentId), or all subagents in a workspace by fuzzy name or ID (workspace: 'xyz' or workspaceId). Supports dryRun: true preview and reports disambiguation candidates if a workspace name is ambiguous.",
@@ -374,6 +378,75 @@ export function buildManagerAgentTools(deps: {
         return jsonResult(
           result,
           !result.ok && !result.requiresConfirmation && result.ambiguousSchedules.length === 0,
+        );
+      },
+    }),
+
+    defineAgentTool({
+      name: "manager_inbox_list",
+      title: "List Inbox & Attention Queue",
+      description:
+        "List items in the user's Inbox (agents needing attention: question, permission, errored, finished, ordered by priority) along with unread, Working, Waiting, and pending permission/question counts. Filterable by reason ('all', 'finished', 'permission', 'question', 'errored', 'needs_input') and fuzzy workspace name or workspaceId.",
+      input: z.object({
+        reason: inboxFilterReasonSchema.optional(),
+        workspace: z.string().max(300).optional(),
+        workspaceId: z.string().optional(),
+        includeSubagents: z.boolean().optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      }),
+      async execute(input, context) {
+        const callerAgentId =
+          typeof (context as { agentId?: unknown }).agentId === "string"
+            ? (context as { agentId: string }).agentId
+            : null;
+        const result = await listInboxAction(context.paseo, deps.store, input, { callerAgentId });
+        return jsonResult(result, !result.ok && result.ambiguousWorkspaces.length === 0);
+      },
+    }),
+
+    defineAgentTool({
+      name: "manager_inbox_action",
+      title: "Work the Inbox & Triage Queue",
+      description:
+        "Triage and act on the Inbox and Working sidebar sections: open_inbox / expand_inbox / collapse_inbox / expand_working / collapse_working, next_attention (open the next highest-priority inbox item), open_item (jump to an inbox item by agentId or query, optionally openBeside: true), mark_read (mark one or more inbox items reviewed/dismissed, supports dryRun), archive_finished (archive finished inbox items globally or for a workspace, supports dryRun, never archives running agents or Manager), and respond_permission / answer_question (approve, deny, or answer a specific pending permission/question ONLY when explicitly instructed by the user).",
+      input: z.object({
+        action: inboxActionKindSchema,
+        agentId: z.string().optional(),
+        agentIds: z.array(z.string().min(1)).max(200).optional(),
+        query: z.string().max(300).optional(),
+        workspace: z.string().max(300).optional(),
+        workspaceId: z.string().optional(),
+        reason: inboxFilterReasonSchema.optional(),
+        all: z.boolean().optional(),
+        openBeside: z.boolean().optional(),
+        includeRunning: z.boolean().optional(),
+        dryRun: z.boolean().optional(),
+        requestId: z.string().optional(),
+        behavior: z.enum(["allow", "deny"]).optional(),
+        selectedActionId: z.string().optional(),
+        updatedInput: z.record(z.string(), z.unknown()).optional(),
+        answerText: z.string().max(4000).optional(),
+        message: z.string().max(1000).optional(),
+        interrupt: z.boolean().optional(),
+      }),
+      async execute(input, context) {
+        const callerAgentId =
+          typeof (context as { agentId?: unknown }).agentId === "string"
+            ? (context as { agentId: string }).agentId
+            : null;
+        const result = await inboxActionHandler(
+          context.paseo,
+          deps.store,
+          deps.bridge,
+          input,
+          { callerAgentId },
+        );
+        return jsonResult(
+          result,
+          !result.ok &&
+            result.ambiguousWorkspaces.length === 0 &&
+            result.ambiguousItems.length === 0 &&
+            result.ambiguousPermissions.length === 0,
         );
       },
     }),
