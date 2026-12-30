@@ -260,6 +260,11 @@ pub enum DaemonEvent {
         agent_id: String,
         request_id: String,
     },
+    PrefetchedFilesRoot {
+        cwd: String,
+        entries: Vec<FileEntry>,
+        error: Option<String>,
+    },
     FileListLoaded {
         cwd: String,
         path: String,
@@ -390,6 +395,7 @@ pub enum DaemonEvent {
         sub: u64,
         news: PluginNews,
     },
+    BoardPrefetched { workspace: String, feed: Option<crate::board::Feed> },
     BoardFeed {
         watch: u64,
         result: Result<crate::board::Feed, String>,

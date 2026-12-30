@@ -8,6 +8,7 @@ use crate::protocol::{DiffCompare, DiffScope, FileEntry, ParsedDiffFile};
 use crate::ui::explorer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExplorerTab {
@@ -76,6 +77,7 @@ pub struct CachedDirectory {
 
 #[derive(Clone, Debug, Default)]
 pub struct FileTreeStore {
+    prefetched_root_at: Option<Instant>,
     /// Cached directory listings keyed by normalized relative path (`""` = workspace root).
     pub dirs: HashMap<String, CachedDirectory>,
     /// Normalized directory paths currently expanded in Tree view.
@@ -125,6 +127,9 @@ impl FileTreeStore {
     pub fn apply_loaded(&mut self, raw_path: &str, mut entries: Vec<FileEntry>, error: Option<String>) {
         let key = normalize_explorer_dir_path(raw_path);
         self.loading.remove(&key);
+        if key.is_empty() {
+            self.prefetched_root_at = None;
+        }
         for entry in &mut entries {
             entry.path = normalize_explorer_entry_path(&key, &entry.path, &entry.name);
         }
@@ -482,6 +487,87 @@ impl AppState {
             })
     }
 
+    pub(super) fn explorer_tab_for_workspace(&self, workspace: &str) -> ExplorerTab {
+        self.workspaces.get(workspace)
+            .and_then(|ws| self.workspace_panels.get(ws.directory()))
+            .map_or(self.explorer.active_tab, |panel| panel.tab)
+    }
+
+    pub(super) fn prefetch_checkout_status(&mut self, workspace: &str) {
+        if let Some(cwd) = self.workspaces.get(workspace).map(|ws| ws.directory())
+            && !cwd.is_empty()
+            && !self.checkout_statuses.contains_key(cwd)
+            && self.checkout_status_requested.insert(cwd.to_owned())
+        {
+            self.send_cmd(UiCommand::FetchCheckoutStatus { cwd: cwd.to_owned() });
+        }
+    }
+
+    pub(super) fn prefetch_files_root(&mut self, workspace: &str) {
+        let Some(cwd) = self.workspaces.get(workspace).map(|ws| ws.directory()) else {
+            return;
+        };
+        if cwd.is_empty() || cwd == self.explorer.current_cwd
+            || self.prefetched_files_request.is_some()
+            || self.explorer.file_tree_lru.iter().any(|(key, tree)| key == cwd && tree.get_dir("").is_some())
+        {
+            return;
+        }
+        self.prefetched_files_request = Some((cwd.to_owned(), false));
+        self.send_cmd(UiCommand::PrefetchFilesRoot(cwd.to_owned()));
+    }
+
+    pub(super) fn receive_prefetched_files(
+        &mut self,
+        cwd: String,
+        entries: Vec<FileEntry>,
+        error: Option<String>,
+    ) {
+        let Some((_, superseded)) = self.prefetched_files_request.take_if(|(dir, _)| *dir == cwd) else {
+            return;
+        };
+        if superseded {
+            return;
+        }
+        if self.explorer.current_cwd == cwd {
+            let loaded = error.is_none();
+            self.receive_file_list(cwd, "", entries, error);
+            self.explorer.file_tree.prefetched_root_at = loaded.then(Instant::now);
+        } else if error.is_none() {
+            let lru = &mut self.explorer.file_tree_lru;
+            let mut tree = lru.iter().position(|(key, _)| *key == cwd)
+                .map(|i| lru.remove(i).1).unwrap_or_default();
+            tree.apply_loaded("", entries, None);
+            tree.prefetched_root_at = Some(Instant::now());
+            lru.insert(0, (cwd, tree));
+            lru.truncate(MAX_EXPLORER_WORKSPACE_CACHES);
+        }
+    }
+
+    pub(super) fn receive_file_list(
+        &mut self,
+        cwd: String,
+        path: &str,
+        entries: Vec<FileEntry>,
+        error: Option<String>,
+    ) {
+        if !self.explorer.takes_answer_for(&cwd) {
+            return;
+        }
+        self.explorer.current_cwd = cwd;
+        let dir = normalize_explorer_dir_path(path);
+        self.explorer.file_tree.apply_loaded(&dir, entries, error);
+        if dir == normalize_explorer_dir_path(&self.explorer.current_path) {
+            self.explorer.current_path = dir.clone();
+            if let Some(cached) = self.explorer.file_tree.get_dir(&dir) {
+                self.explorer.files.clone_from(&cached.entries);
+                self.explorer.file_error.clone_from(&cached.error);
+            }
+            self.explorer.files_loaded = true;
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+
     /// Ensures the active explorer tab has data for the selected workspace without tearing down
     /// an already-live diff subscription for the same `(cwd, ignore_whitespace)`.
     pub fn sync_explorer_for_selected(&mut self) {
@@ -738,6 +824,9 @@ impl AppState {
                 }
                 let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
                 if force {
+                    if let Some((_, superseded)) = self.prefetched_files_request.as_mut().filter(|(dir, _)| *dir == cwd) {
+                        *superseded = true;
+                    }
                     self.explorer.files_loaded = false;
                     self.explorer.file_error = None;
                     let mut to_fetch = self.explorer.file_tree.invalidate_all_keep_expanded();
@@ -757,7 +846,14 @@ impl AppState {
                     if self.explorer.file_tree.get_dir("").is_none() {
                         self.explorer.files_loaded = false;
                     }
-                    if self.explorer.file_tree.begin_loading("") {
+                    let warm_root = self.explorer.file_tree.get_dir("").is_some()
+                        && self.explorer.file_tree.prefetched_root_at.is_some_and(|at| {
+                            at.elapsed() < Duration::from_secs(15)
+                        });
+                    if !warm_root
+                        && self.explorer.file_tree.begin_loading("")
+                        && !self.prefetched_files_request.as_ref().is_some_and(|(dir, superseded)| *dir == cwd && !superseded)
+                    {
                         self.send_cmd(UiCommand::ListFiles {
                             cwd: cwd.clone(),
                             path: None,

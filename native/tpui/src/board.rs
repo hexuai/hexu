@@ -315,6 +315,8 @@ fn hash_str(text: &str) -> u64 {
 }
 
 pub struct Board {
+    prefetching: Option<String>,
+    prefetched: VecDeque<(String, Feed)>,
     pub workspace: Option<String>,
     pub feed: Option<Feed>,
     pub error: Option<String>,
@@ -374,6 +376,8 @@ pub struct Board {
 impl Default for Board {
     fn default() -> Self {
         Self {
+            prefetching: None,
+            prefetched: VecDeque::new(),
             workspace: None,
             feed: None,
             error: None,
@@ -414,6 +418,12 @@ impl Default for Board {
 
 /// The posts that the plugin keeps for each workspace. It deletes older ones.
 pub const KEPT_POSTS: usize = 250;
+
+pub(crate) fn prepare_prefetched_feed(mut feed: Feed) -> Feed {
+    feed.posts.drain(..feed.posts.len().saturating_sub(KEPT_POSTS));
+    feed.posts.iter_mut().for_each(Post::read_time);
+    feed
+}
 
 fn read_key(workspace: &str) -> String {
     format!("board/read/{workspace}")
@@ -531,12 +541,20 @@ impl Board {
             });
             self.seen = self.read.unwrap_or_default();
         }
-        self.replaces = true;
         self.error = None;
+        if let Some(index) = self.prefetched.iter().position(|(id, _)| Some(id) == self.workspace.as_ref()) {
+            let (_, feed) = self.prefetched.remove(index).unwrap();
+            if self.feed.is_none() {
+                self.receive_feed(Ok(feed), true);
+            }
+        }
+        self.replaces = true;
         UiCommand::WatchBoard(self.workspace.clone().map(|id| (self.watch, id)))
     }
 
     pub fn disconnect(&mut self) {
+        self.prefetching = None;
+        self.prefetched.clear();
         self.select(None);
         for draft in self.drafts.values_mut().chain(self.thread_drafts.values_mut()) {
             if draft.pending.take().is_some() {
@@ -553,10 +571,37 @@ impl Board {
         if watch != self.watch || self.workspace.is_none() {
             return;
         }
+        self.receive_feed(result, false);
+    }
+
+    pub(crate) fn receive_prefetch(&mut self, workspace: String, feed: Option<Feed>) -> bool {
+        if self.prefetching.as_deref() != Some(&workspace) {
+            return false;
+        }
+        self.prefetching = None;
+        let Some(feed) = feed else { return false };
+        if self.workspace.as_deref() == Some(&workspace) {
+            if self.feed.is_some() {
+                return false;
+            }
+            self.receive_feed(Ok(feed), true);
+            self.replaces = true;
+            return true;
+        }
+        if self.prefetched.len() == crate::state::MAX_EXPLORER_WORKSPACE_CACHES {
+            self.prefetched.pop_front();
+        }
+        self.prefetched.push_back((workspace, feed));
+        false
+    }
+
+    fn receive_feed(&mut self, result: Result<Feed, String>, prepared: bool) {
         match result {
             Err(reason) => self.error = Some(reason),
             Ok(mut update) => {
-                update.posts.iter_mut().for_each(Post::read_time);
+                if !prepared {
+                    update.posts.iter_mut().for_each(Post::read_time);
+                }
                 let replaces = std::mem::take(&mut self.replaces) || update.replace;
                 if let Some(pins) = update.pinned_ids.clone() {
                     self.pinned_ids = pins;
@@ -865,6 +910,17 @@ impl AppState {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn prefetch_board(&mut self, workspace: &str) {
+        if !self.features().workspace_board || self.board.prefetching.is_some()
+            || self.board.workspace.as_deref() == Some(workspace)
+            || self.board.prefetched.iter().any(|(id, _)| id == workspace)
+        {
+            return;
+        }
+        self.board.prefetching = Some(workspace.to_owned());
+        self.send_cmd(UiCommand::PrefetchBoard(workspace.to_owned()));
     }
 
     pub fn sync_board(&mut self, visible: bool) {
