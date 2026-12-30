@@ -284,7 +284,7 @@ pub(super) fn show(ui: &mut Ui, state: &AppState, look: &Look, run: TaskId, proj
     let now = state.frame_now_secs;
     projection.sync(spydr, run);
     let Some(mut axis) = projection.axis else {
-        ui.label(heading_text(p, "Execution Timeline"));
+        ui.label(heading_text(p, "Execution timeline"));
         ui.label(muted(p, "No tasks in this run."));
         return (None, None);
     };
@@ -348,7 +348,7 @@ fn show_rows(
     let tasks = replay.map_or_else(|| state.spydr.tasks(), |(_, frame)| &frame.tasks);
     let cursor = replay.map(|(cursor, _)| cursor);
     let now = state.frame_now_secs;
-    ui.label(heading_text(p, "Execution Timeline"));
+    ui.label(heading_text(p, "Execution timeline"));
     ui.add_space(8.0);
     let Axis { start, end } = axis;
     let (ruler, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui_row(24.0)), Sense::hover());
@@ -400,7 +400,8 @@ fn show_rows(
             Align2::CENTER_CENTER
         };
         let x = left + (right - left) * fraction as f32;
-        painter.text(pos2(x, ruler.center().y), anchor, duration(ms), ui_mono(10.0), p.foreground_muted);
+        let label = if tick == 0 { "0".to_owned() } else { duration(ms) };
+        painter.text(pos2(x, ruler.center().y), anchor, label, ui_mono(10.0), p.foreground_muted);
     }
     painter.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0, p.border));
     if let Some(cursor) = cursor {
