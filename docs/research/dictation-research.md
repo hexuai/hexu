@@ -2,6 +2,8 @@
 
 Written 2026-12-29. Next steps: [dictation roadmap](dictation-roadmap.md). Sources: **Code** = TPUI `b756f50` + Paseo `f5703a450`; **Benchmark** = [transcription benchmark](transcription-benchmark.md) (Dec 2026); **Measured** = Aug 2026, Ryzen 9 9950X CPU, `sherpa-onnx` 1.13 (no scripts/raw data in repo; re-verify before defaults); **Published** = linked source (unverified).
 
+[All documentation](../README.md) · [Voice settings](../guides/tpui.md#budgets-and-voice) · [Latency](#where-the-time-goes-today) · [Live text](#text-while-speaking) · [Evaluation](#measuring-it)
+
 ## Settings
 
 - **EN whole phrase:** Parakeet v2, GPU if available (Benchmark: 0% WER; 11 s in 45 ms GPU / 763-966 ms CPU).

@@ -2,20 +2,14 @@
 //! `tp`-managed updates) and local native daemon (`paseo-tp` & `tp`) updates via background workers.
 
 use super::{
-    Build, ButtonKind, Palette, SettingsAction, TextButton, Ui, badge, card, muted, row_rule,
+    Build, ButtonKind, LocalAgents, Palette, SettingsAction, TextButton, Ui, badge, card, muted, row_rule,
     section_gap, section_heading, setting_row, setting_row_with, status_row_with,
 };
 use crate::config::{AppConfig, SettingsLevel};
-use crate::display::plural;
 use crate::releases::ReleaseStatus;
-use crate::theme::ui_font;
 use crate::tp::{self, Local, Trouble, UpdateCheck, UpdateOutcome};
-use crate::ui::widgets::{
-    Tone, confirm_dialog, copy_button, field_fill, toggle_switch, wrapped_galley,
-};
+use crate::ui::widgets::{Tone, command_box, confirm_dialog, toggle_switch};
 use crossbeam_channel::Receiver;
-use egui::{Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use fastframe_fonts::Weight;
 
 const INSTALL_UNIX: &str =
     "curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh";
@@ -199,7 +193,7 @@ impl TpUpdatesState {
         }
     }
 
-    /// Restarts the local TurboPaseo daemon after explicit user confirmation.
+    /// Reloads the local TurboPaseo daemon after explicit user confirmation.
     fn restart_daemon_confirmed(&mut self, ctx: &egui::Context) {
         if self.is_restarting_daemon() {
             return;
@@ -248,6 +242,26 @@ impl TpUpdatesState {
             && (self.daemon_updated_since_restart || local.report.daemon_needs_restart())
     }
 
+    /// Cached local TurboPaseo daemon detection (`Some(tag)` when `tp` sees a running
+    /// TurboPaseo daemon, with `None` for the tag if the running process predates an update).
+    pub(crate) fn running_turbopaseo_daemon(&self) -> Option<Option<&str>> {
+        let local = self.local()?;
+        if !local.report.runs_turbopaseo() {
+            return None;
+        }
+        let tag = (!self.daemon_needs_restart())
+            .then(|| {
+                local
+                    .report
+                    .tag
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+            })
+            .flatten();
+        Some(tag)
+    }
+
     /// Test helper: injects a progress/done channel for deterministic unit tests.
     #[cfg(test)]
     fn attach_update_channel(&mut self) -> crossbeam_channel::Sender<UpdateEvent> {
@@ -267,6 +281,11 @@ fn inspect_local_tp() -> Result<TpUpdateSnapshot, Trouble> {
     Ok(TpUpdateSnapshot { local, check, checked_at })
 }
 
+pub(super) fn available(build: Build<'_>, state: &TpUpdatesState) -> bool {
+    build.update_ready || matches!(build.status, ReleaseStatus::Available { .. } | ReleaseStatus::Installed { .. })
+        || state.update_check().is_some_and(|check| check.as_ref().is_ok_and(|c| c.update_available))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ui::settings) fn show(
     ui: &mut Ui,
@@ -274,24 +293,25 @@ pub(in crate::ui::settings) fn show(
     p: &Palette,
     build: Build<'_>,
     tp_updates: &mut TpUpdatesState,
-    working_agents: usize,
+    local_agents: LocalAgents,
     action: &mut SettingsAction,
 ) {
     tp_updates.ensure_checked(ui.ctx());
 
-    let subtitle = "Check for and install updates for TPUI and the local TurboPaseo daemon.";
-    section_heading(ui, p, "Updates", subtitle);
+    let subtitle = "Manage this app and the local daemon separately.";
+    super::group_heading(ui, p, super::Icon::CircleArrowUp, "Updates", subtitle);
     show_tpui_card(ui, config, p, build, tp_updates, action);
 
     section_gap(ui);
-    section_heading(
+    super::group_heading(
         ui,
         p,
+        super::Icon::Server,
         "TurboPaseo daemon",
-        "Update the daemon of this computer (paseo-tp) and its launcher (tp).",
+        "Update the local daemon (paseo-tp) and its launcher (tp).",
     );
     show_daemon_card(ui, p, tp_updates, action);
-    show_restart_confirm_dialog(ui, p, tp_updates, working_agents);
+    show_restart_confirm_dialog(ui, p, tp_updates, local_agents);
 
     if config.settings_level < SettingsLevel::Expert {
         return;
@@ -323,47 +343,8 @@ fn show_tpui_card(
     let any_checking = build.status.is_busy() || tp_updates.is_checking();
     card(ui, p, |ui| {
         if build.updates_itself {
-            let (detail, color) = match build.status {
-                ReleaseStatus::Failed(error) => (error.as_str(), p.status_danger),
-                ReleaseStatus::Checking => ("Checking GitHub for a new release", p.foreground_muted),
-                ReleaseStatus::Downloading(tag) => {
-                    // Rendered below with dynamic string.
-                    let _ = tag;
-                    ("", p.foreground_muted)
-                }
-                ReleaseStatus::UpToDate { .. } => {
-                    ("Checked GitHub: TPUI is up to date.", p.foreground_muted)
-                }
-                ReleaseStatus::Available { .. } => {
-                    ("A newer release is available on GitHub.", p.foreground_muted)
-                }
-                ReleaseStatus::Installed { .. } => {
-                    ("A new release was installed and is ready after restart.", p.foreground_muted)
-                }
-                ReleaseStatus::Idle => (
-                    build
-                        .note
-                        .unwrap_or("Looks for a new release on GitHub every 6 hours and installs it."),
-                    p.foreground_muted,
-                ),
-            };
-            let dynamic;
-            let detail = match build.status {
-                ReleaseStatus::Downloading(tag) => {
-                    dynamic = format!("Downloading {tag}");
-                    dynamic.as_str()
-                }
-                ReleaseStatus::Available { latest } => {
-                    dynamic = format!("{latest} is available. Click Install update to download it.");
-                    dynamic.as_str()
-                }
-                ReleaseStatus::UpToDate { latest } => {
-                    dynamic = format!("Up to date (latest release: {latest}).");
-                    dynamic.as_str()
-                }
-                _ => detail,
-            };
-            setting_row_with(ui, p, ("Download updates", detail, color), |ui| {
+            let detail = "Look for a new release on GitHub every 6 hours, and install it.";
+            setting_row(ui, p, "Download updates", detail, |ui| {
                 let on = &mut config.download_updates;
                 action.config_changed |= toggle_switch(ui, p, on, "Download updates");
             });
@@ -430,68 +411,51 @@ fn show_tpui_card(
         );
         row_rule(ui, p);
 
-        let available_tag = match build.status {
-            ReleaseStatus::Available { latest } => Some(latest.as_str()),
-            _ => None,
-        };
-        let (kind, title, label) = if build.update_ready {
-            (ButtonKind::Primary, "A new build is installed".to_owned(), "Restart to update")
-        } else if let Some(tag) = available_tag {
-            (ButtonKind::Secondary, format!("{tag} is available"), "Restart now")
-        } else if build.status.is_busy() {
-            (ButtonKind::Secondary, "Checking for updates".to_owned(), "Restart now")
-        } else if matches!(build.status, ReleaseStatus::Failed(_)) || build.note.is_some() {
-            (ButtonKind::Secondary, "TPUI could not look for updates".to_owned(), "Restart now")
-        } else if matches!(build.status, ReleaseStatus::UpToDate { .. }) {
-            (ButtonKind::Secondary, "TPUI is up to date".to_owned(), "Restart now")
-        } else {
-            (ButtonKind::Secondary, "Installed build".to_owned(), "Restart now")
-        };
         let version = crate::releases::version();
         let pkg = build.package_label;
         let version_text = match build.time {
             Some(time) => format!("Version {version} ({pkg}), built {time}."),
             None => format!("Version {version} ({pkg})."),
         };
-        setting_row(ui, p, &title, &version_text, |ui| {
+        let mut detail = (version_text.as_str(), p.foreground_muted);
+        let title = match build.status {
+            _ if build.update_ready => "A new build is installed".to_owned(),
+            ReleaseStatus::Installed { latest } => format!("{latest} is installed"),
+            ReleaseStatus::Available { latest } => format!("{latest} is available"),
+            ReleaseStatus::Downloading(tag) => format!("Downloading {tag}"),
+            ReleaseStatus::Checking => "Checking for updates".to_owned(),
+            ReleaseStatus::UpToDate { .. } => "TPUI is up to date".to_owned(),
+            ReleaseStatus::Failed(error) => {
+                detail = (error, p.status_danger);
+                "Could not update TPUI".to_owned()
+            }
+            ReleaseStatus::Idle => "Installed build".to_owned(),
+        };
+        setting_row_with(ui, p, (&title, detail.0, detail.1), |ui| {
             // Row runs right-to-left.
             ui.spacing_mut().item_spacing.x = 8.0;
+            let (kind, label) = if build.update_ready {
+                (ButtonKind::Primary, "Restart to update")
+            } else {
+                (ButtonKind::Secondary, "Restart now")
+            };
             action.restart |= TextButton::new(kind, label).show(ui, p).clicked();
-            if build.updates_itself && !build.update_ready {
-                if available_tag.is_some()
-                    && TextButton::new(ButtonKind::Primary, "Install update")
-                        .show(ui, p)
-                        .clicked()
-                {
-                    action.install_tpui_update = true;
-                }
-                let check_btn = if any_checking {
-                    TextButton::new(ButtonKind::Secondary, "Checking").busy()
-                } else {
-                    TextButton::new(ButtonKind::Secondary, "Check for updates")
-                };
-                if ui
-                    .add_enabled_ui(!any_checking, |ui| check_btn.show(ui, p))
-                    .inner
-                    .clicked()
-                {
-                    action.check_updates = true;
-                    tp_updates.check_now(ui.ctx());
-                }
-            } else if !build.updates_itself && !build.managed_by_tp {
-                let check_btn = if any_checking {
-                    TextButton::new(ButtonKind::Secondary, "Checking").busy()
-                } else {
-                    TextButton::new(ButtonKind::Secondary, "Check for updates")
-                };
-                if ui
-                    .add_enabled_ui(!any_checking, |ui| check_btn.show(ui, p))
-                    .inner
-                    .clicked()
-                {
-                    action.check_updates = true;
-                    tp_updates.check_now(ui.ctx());
-                }
+            if !build.updates_itself || build.update_ready {
+                return;
+            }
+            if matches!(build.status, ReleaseStatus::Available { .. }) {
+                action.install_tpui_update |=
+                    TextButton::new(ButtonKind::Primary, "Install update").show(ui, p).clicked();
+                return;
+            }
+            let check = match build.status {
+                ReleaseStatus::Downloading(_) => TextButton::new(ButtonKind::Secondary, "Downloading").busy(),
+                _ if any_checking => TextButton::new(ButtonKind::Secondary, "Checking").busy(),
+                _ => TextButton::new(ButtonKind::Secondary, "Check for updates"),
+            };
+            if ui.add_enabled_ui(!any_checking, |ui| check.show(ui, p)).inner.clicked() {
+                action.check_updates = true;
+                tp_updates.check_now(ui.ctx());
             }
         });
     });
@@ -521,11 +485,11 @@ fn show_daemon_card(
             setting_row(
                 ui,
                 p,
-                "Restarting daemon",
+                "Reloading daemon",
                 "Waiting for the updated TurboPaseo daemon to answer.",
                 |ui| {
                     ui.add_enabled_ui(false, |ui| {
-                        TextButton::new(ButtonKind::Secondary, "Restarting").busy().show(ui, p);
+                        TextButton::new(ButtonKind::Secondary, "Reloading").busy().show(ui, p);
                     });
                 },
             );
@@ -570,6 +534,7 @@ fn show_daemon_card(
                     },
                 );
                 let install_cmd = if cfg!(windows) { INSTALL_WINDOWS } else { INSTALL_UNIX };
+                ui.add_space(12.0);
                 command_box(ui, p, install_cmd);
                 return;
             }
@@ -596,6 +561,11 @@ fn show_daemon_card(
         let check_err = snapshot.check.as_ref().and_then(|res| res.as_ref().err());
         let has_release = report.has_release();
         let update_available = check_ok.is_some_and(|check| check.update_available);
+        let up_to_date = if tp_updates.daemon_needs_restart() {
+            "The newest release is installed"
+        } else {
+            "The daemon is up to date"
+        };
 
         let (title, detail, dot_color, text_color) = if let Some(Err(error)) = &tp_updates.last_outcome {
             (
@@ -635,14 +605,14 @@ fn show_daemon_card(
         } else if let Some(err) = check_err {
             (
                 "Could not check for updates".to_owned(),
-                format!("{installed} is installed. {err}"),
+                format!("{err}\n{installed} is installed"),
                 p.dot_warning,
-                p.status_danger,
+                p.foreground_muted,
             )
         } else if let Some(Ok(done)) = &tp_updates.last_outcome {
             let summary = outcome_summary(done);
             (
-                "The daemon is up to date".to_owned(),
+                up_to_date.to_owned(),
                 format!("{summary}\n{}", snapshot.checked_at),
                 p.dot_success,
                 p.foreground_muted,
@@ -653,7 +623,7 @@ fn show_daemon_card(
                 .map(|v| format!(", tp {v}"))
                 .unwrap_or_default();
             (
-                "The daemon is up to date".to_owned(),
+                up_to_date.to_owned(),
                 format!("paseo-tp {installed}{tp_ver}\n{}", snapshot.checked_at),
                 p.dot_success,
                 p.foreground_muted,
@@ -710,7 +680,7 @@ fn show_daemon_card(
             let detail = match &tp_updates.daemon_restart_error {
                 Some(err) => err.clone(),
                 None => format!(
-                    "The running daemon ({pid_label}{service_note}) is still on an earlier release. Hot-reloading switches the worker while active agents and terminals keep running."
+                    "The running daemon ({pid_label}{service_note}) is still on an earlier release."
                 ),
             };
             let color = if tp_updates.daemon_restart_error.is_some() {
@@ -723,7 +693,9 @@ fn show_daemon_card(
                 p,
                 ("Reload daemon to apply update", &detail, color),
                 |ui| {
-                    if TextButton::new(ButtonKind::Primary, "Reload daemon")
+                    // A card has one main button, and a newer release comes first.
+                    let kind = if update_available { ButtonKind::Secondary } else { ButtonKind::Primary };
+                    if TextButton::new(kind, "Reload daemon")
                         .show(ui, p)
                         .clicked()
                     {
@@ -786,7 +758,7 @@ fn show_restart_confirm_dialog(
     ui: &Ui,
     p: &Palette,
     tp_updates: &mut TpUpdatesState,
-    working_agents: usize,
+    local_agents: LocalAgents,
 ) {
     if !tp_updates.confirm_daemon_restart {
         return;
@@ -796,28 +768,15 @@ fn show_restart_confirm_dialog(
         .and_then(|local| local.service.as_deref())
         .map(str::to_owned);
     let content = |ui: &mut Ui| {
-        let base = match &service {
-            Some(unit) => format!(
-                "Hot-reload the daemon worker for {unit} to switch to the installed paseo-tp release. Clients briefly reconnect; active agents, terminals, projects, and conversations keep running."
-            ),
-            None => "Hot-reload the local TurboPaseo daemon worker to switch to the installed paseo-tp release. Clients briefly reconnect; active agents, terminals, projects, and conversations keep running.".to_owned(),
-        };
-        ui.label(muted(p, &base));
-        if working_agents > 0 {
-            ui.add_space(4.0);
-            let verb = if working_agents == 1 { "is" } else { "are" };
-            let note = format!(
-                "{} {verb} working and will stay running across the reload.",
-                plural(working_agents, "agent")
-            );
-            ui.label(
-                egui::RichText::new(note)
-                    .font(ui_font(Weight::Regular, 13.0))
-                    .color(p.foreground_muted),
-            );
-        }
+        let daemon = service.as_deref().unwrap_or("the local TurboPaseo daemon");
+        let text = format!(
+            "Reloading {daemon} switches it to the installed release. {} Clients reconnect on their own.",
+            local_agents.fate(),
+        );
+        ui.label(muted(p, &text));
+        local_agents.show_notice(ui, p);
     };
-    let button = TextButton::new(ButtonKind::Primary, "Reload daemon");
+    let button = TextButton::new(local_agents.restart_button(), "Reload daemon");
     match confirm_dialog(
         ui.ctx(),
         p,
@@ -831,28 +790,6 @@ fn show_restart_confirm_dialog(
         Some(false) => tp_updates.confirm_daemon_restart = false,
         None => {}
     }
-}
-
-fn command_box(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.add_space(12.0);
-    let width = ui.available_width();
-    let galley = wrapped_galley(ui, text, crate::theme::ui_mono(12.0), p.foreground, width - 52.0);
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(width, (galley.size().y + 16.0).round()), Sense::hover());
-    ui.painter().rect(
-        rect,
-        6,
-        field_fill(p),
-        Stroke::new(1.0, p.border),
-        StrokeKind::Inside,
-    );
-    ui.painter()
-        .galley(rect.min + Vec2::new(12.0, 8.0), galley, p.foreground);
-    let button =
-        Rect::from_center_size(Pos2::new(rect.right() - 20.0, rect.center().y), Vec2::splat(24.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
-        copy_button(ui, p, "Copy the command", text)
-    });
 }
 
 #[cfg(test)]
@@ -955,7 +892,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         let mut out = ctx.run_ui(input, |ui| {
-            show_restart_confirm_dialog(ui, &p, &mut updates, 2);
+            show_restart_confirm_dialog(ui, &p, &mut updates, LocalAgents::default());
         });
         out.textures_delta.clear();
         assert!(!updates.confirm_daemon_restart);
@@ -983,14 +920,59 @@ mod tests {
             managed_by_tp: true,
             package_label: "managed by tp",
             status: &ReleaseStatus::Idle,
-            note: None,
         };
         let mut action = SettingsAction::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            show(ui, &mut state.config, &p, build, &mut tp_updates, 1, &mut action);
+            show(ui, &mut state.config, &p, build, &mut tp_updates, LocalAgents::default(), &mut action);
         });
         out.textures_delta.clear();
         assert!(!tp_updates.is_updating());
         assert!(!action.restart);
+    }
+
+    #[test]
+    fn the_row_of_the_build_tells_what_became_of_an_update() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let mut texts = |updates_itself: bool, status: ReleaseStatus| {
+            let build = Build {
+                time: None,
+                update_ready: false,
+                updates_itself,
+                managed_by_tp: false,
+                package_label: "standalone",
+                status: &status,
+            };
+            let mut tp_updates = TpUpdatesState::default();
+            let mut action = SettingsAction::default();
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                show_tpui_card(ui, &mut state.config, &p, build, &mut tp_updates, &mut action);
+            });
+            let mut texts = Vec::new();
+            for shape in &out.shapes {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    texts.push(text.galley.text().to_owned());
+                }
+            }
+            out.drop_without_applying_deltas();
+            texts
+        };
+        let tag = || "v9".to_owned();
+        for (status, wanted) in [
+            (ReleaseStatus::Idle, ["Installed build", "Check for updates"]),
+            (ReleaseStatus::Checking, ["Checking for updates", "Checking"]),
+            (ReleaseStatus::Downloading(tag()), ["Downloading v9", "Downloading"]),
+            (ReleaseStatus::Available { latest: tag() }, ["v9 is available", "Install update"]),
+            (ReleaseStatus::UpToDate { latest: tag() }, ["TPUI is up to date", "Check for updates"]),
+            (ReleaseStatus::Failed("no network".into()), ["Could not update TPUI", "no network"]),
+        ] {
+            let shown = texts(true, status.clone());
+            for text in wanted {
+                let count = shown.iter().filter(|shown| *shown == text).count();
+                assert_eq!(count, 1, "{text} for {status:?} in {shown:?}");
+            }
+        }
+        let local = texts(false, ReleaseStatus::Idle);
+        assert!(!local.iter().any(|text| text == "Check for updates"), "a local build has no releases: {local:?}");
     }
 }

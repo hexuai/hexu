@@ -3290,8 +3290,8 @@ async fn run_client_loop(
                     continue;
                 }
             }
-            Err(reason) => {
-                emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
+            Err(error) => {
+                emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason: error_text(&error) });
             }
         }
 

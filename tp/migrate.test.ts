@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -849,7 +850,7 @@ describe("tp migrate", () => {
     expect(readFileSync(unitPath, "utf8")).toContain("# user customization");
   });
 
-  test("audits stale sockets, orphaned Paseo processes, PASEO_HOME writability, worktrees.root, legacy ~/.paseo-bun, git/cgroup/bwrap/glibc, autostart, tpui.desktop, agent configs, and crontab", async () => {
+  test("audits stale sockets, orphaned Paseo processes, PASEO_HOME writability, worktrees.root, legacy ~/.paseo-bun, git/cgroup/bwrap/glibc, autostart, turbopaseo.desktop, agent configs, and crontab", async () => {
     const f = makeFixture({
       includeGit: false,
       commandHandler: (cmd, args) => {
@@ -888,14 +889,17 @@ describe("tp migrate", () => {
     );
     mkdirSync(join(f.homeDir, ".paseo-bun"), { recursive: true });
 
-    // tpui installed with stale tpui.desktop Exec=
+    // tpui installed with stale turbopaseo.desktop Exec=
     writeFileSync(join(f.releaseDir, "tpui"), "#!/bin/sh\n");
-    writeFileSync(join(f.releaseDir, "tpui.desktop"), "[Desktop Entry]\nName=TPUI\nExec=/placeholder\nIcon=/placeholder\n");
+    writeFileSync(
+      join(f.releaseDir, "turbopaseo.desktop"),
+      "[Desktop Entry]\nName=TurboPaseo\nExec=/placeholder\nIcon=/placeholder\n",
+    );
     symlinkSync(join(f.optDir, "current", "tpui"), join(f.binDir, "tpui"));
     const desktopDir = join(f.prefix, "share", "applications");
     mkdirSync(desktopDir, { recursive: true });
-    const tpuiDesktop = join(desktopDir, "tpui.desktop");
-    writeFileSync(tpuiDesktop, "[Desktop Entry]\nName=TPUI\nExec=/opt/old/tpui\n");
+    const tpuiDesktop = join(desktopDir, "turbopaseo.desktop");
+    writeFileSync(tpuiDesktop, "[Desktop Entry]\nName=TurboPaseo\nExec=/opt/old/tpui\n");
 
     // XDG autostart entries (user + system)
     const userAutostart = join(f.xdgConfigHome, "autostart");
@@ -932,7 +936,7 @@ describe("tp migrate", () => {
     expect(ids).toContain("environment.agent_config_old_paseo");
     expect(ids).toContain("service.crontab_old_paseo");
 
-    // Safe fixes applied: stale sockets removed, user autostart disabled with backup, tpui.desktop refreshed with backup
+    // Safe fixes applied: stale sockets removed, user autostart disabled with backup, turbopaseo.desktop refreshed with backup
     expect(existsSync(homeSock)).toBe(false);
     expect(existsSync(runtimeSock)).toBe(false);
     expect(existsSync(`${userAutoFile}.pre-tp-migrate.bak`)).toBe(true);
@@ -986,5 +990,131 @@ describe("tp migrate", () => {
     // 3. Re-running migrate is clean (idempotent).
     const after = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
     expect(after.findings.some((i) => i.id === "service.systemd_kill_mode")).toBe(false);
+  });
+
+  test("migrates legacy tp-managed tpui.desktop to turbopaseo.desktop without duplicates and preserves custom files", async () => {
+    const f = makeFixture();
+    const desktopDir = join(f.prefix, "share", "applications");
+    mkdirSync(desktopDir, { recursive: true });
+    writeFileSync(join(f.releaseDir, "tpui"), "#!/bin/sh\n");
+    // Older release dir containing only legacy tpui.desktop template
+    writeFileSync(
+      join(f.releaseDir, "tpui.desktop"),
+      "[Desktop Entry]\nName=TurboPaseo\nExec=tpui\nIcon=tpui\n",
+    );
+    symlinkSync(join(f.optDir, "current", "tpui"), join(f.binDir, "tpui"));
+
+    // Existing tp-managed legacy tpui.desktop
+    const legacyDesktop = join(desktopDir, "tpui.desktop");
+    const canonicalDesktop = join(desktopDir, "turbopaseo.desktop");
+    writeFileSync(
+      legacyDesktop,
+      `[Desktop Entry]\nName=TurboPaseo\nExec="${join(f.binDir, "tpui")}"\nX-Turbopaseo-Managed=true\n`,
+    );
+
+    // XDG autostart turbopaseo.desktop should not be flagged as legacy Paseo autostart
+    const userAutostart = join(f.xdgConfigHome, "autostart");
+    mkdirSync(userAutostart, { recursive: true });
+    writeFileSync(join(userAutostart, "turbopaseo.desktop"), "[Desktop Entry]\nName=TurboPaseo\nExec=tpui\n");
+
+    const report = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
+    expect(report.findings.some((i) => i.id === "links.stale_tpui")).toBe(true);
+    expect(report.findings.some((i) => i.id === "service.xdg_autostart_paseo")).toBe(false);
+    expect(existsSync(canonicalDesktop)).toBe(true);
+    expect(existsSync(legacyDesktop)).toBe(false);
+    const written = readFileSync(canonicalDesktop, "utf8");
+    expect(written).toContain("Name=TurboPaseo");
+    expect(written).toContain(`Exec="${join(f.binDir, "tpui")}"`);
+    expect(written).toContain("X-Turbopaseo-Managed=true");
+
+    // Re-running migrate is clean (idempotent)
+    const after = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
+    expect(after.findings.some((i) => i.id === "links.stale_tpui")).toBe(false);
+
+    // If a legacy tp-managed tpui.desktop reappears alongside canonical turbopaseo.desktop, migrate removes it
+    writeFileSync(
+      legacyDesktop,
+      "[Desktop Entry]\nName=TurboPaseo\nExec=tpui\nX-Turbopaseo-Managed=true\n",
+    );
+    const dedupe = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
+    expect(dedupe.findings.some((i) => i.id === "links.stale_tpui")).toBe(true);
+    expect(existsSync(canonicalDesktop)).toBe(true);
+    expect(existsSync(legacyDesktop)).toBe(false);
+
+    // User-custom (unmanaged) tpui.desktop is never clobbered or deleted
+    const customContent = "[Desktop Entry]\nName=My Custom TPUI\nExec=/usr/local/bin/my-tpui\n";
+    writeFileSync(legacyDesktop, customContent);
+    const customCheck = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
+    expect(customCheck.findings.some((i) => i.id === "links.stale_tpui")).toBe(false);
+    expect(existsSync(legacyDesktop)).toBe(true);
+    expect(readFileSync(legacyDesktop, "utf8")).toBe(customContent);
+  });
+
+  test("tp CLI linkUi and removeUi migrate managed tpui.desktop to turbopaseo.desktop and preserve custom entries", () => {
+    const f = makeFixture();
+    const tpEntry = join(import.meta.dir, "index.ts");
+    const runTp = (...args: string[]) =>
+      spawnSync(process.execPath, [tpEntry, ...args], {
+        env: {
+          ...process.env,
+          HOME: f.homeDir,
+          XDG_CONFIG_HOME: f.xdgConfigHome,
+          TP_PREFIX: f.prefix,
+          PASEO_HOME: f.paseoHome,
+          TP_GITHUB: "http://127.0.0.1:9",
+        },
+        encoding: "utf8",
+      });
+
+    // Release with legacy tpui.desktop template (older release fallback) + pre-existing tp-managed tpui.desktop
+    const relA = join(f.optDir, "paseo-0.23.0-porffor-linux-x64-a");
+    mkdirSync(relA, { recursive: true });
+    writeFileSync(join(relA, ".tp-tag"), "v0.23.0-a\n");
+    writeFileSync(join(relA, "paseo-tp"), "#!/bin/sh\necho ok\n");
+    writeFileSync(join(relA, "tpui"), "#!/bin/sh\necho ui\n");
+    writeFileSync(join(relA, "tpui.desktop"), "[Desktop Entry]\nName=TurboPaseo\nExec=tpui\nIcon=tpui\n");
+    writeFileSync(join(relA, "tpui.png"), "png");
+
+    const desktopDir = join(f.prefix, "share", "applications");
+    mkdirSync(desktopDir, { recursive: true });
+    const legacyDesktop = join(desktopDir, "tpui.desktop");
+    const canonicalDesktop = join(desktopDir, "turbopaseo.desktop");
+    writeFileSync(legacyDesktop, "[Desktop Entry]\nName=turbopaseo\nExec=tpui\nX-Turbopaseo-Managed=true\n");
+
+    // Switching to relA via `tp rollback` invokes activateRelease -> linkUi
+    const rb = runTp("rollback", "v0.23.0-a");
+    expect(rb.status).toBe(0);
+    expect(existsSync(canonicalDesktop)).toBe(true);
+    expect(existsSync(legacyDesktop)).toBe(false);
+    const written = readFileSync(canonicalDesktop, "utf8");
+    expect(written).toContain("Name=TurboPaseo");
+    expect(written).toContain("X-Turbopaseo-Managed=true");
+
+    // `tp remove` removes both managed turbopaseo.desktop and any managed legacy tpui.desktop
+    writeFileSync(legacyDesktop, "[Desktop Entry]\nName=turbopaseo\nExec=tpui\nX-Turbopaseo-Managed=true\n");
+    const rm1 = runTp("remove");
+    expect(rm1.status).toBe(0);
+    expect(existsSync(canonicalDesktop)).toBe(false);
+    expect(existsSync(legacyDesktop)).toBe(false);
+
+    // User-custom (unmanaged) tpui.desktop is never removed by linkUi or removeUi
+    mkdirSync(relA, { recursive: true });
+    writeFileSync(join(relA, ".tp-tag"), "v0.23.0-b\n");
+    writeFileSync(join(relA, "paseo-tp"), "#!/bin/sh\necho ok\n");
+    writeFileSync(join(relA, "tpui"), "#!/bin/sh\necho ui\n");
+    writeFileSync(join(relA, "turbopaseo.desktop"), "[Desktop Entry]\nName=TurboPaseo\nExec=tpui\nIcon=tpui\n");
+    writeFileSync(join(relA, "tpui.png"), "png");
+    const custom = "[Desktop Entry]\nName=Custom\nExec=/opt/custom/tpui\n";
+    writeFileSync(legacyDesktop, custom);
+    const rb2 = runTp("rollback", "v0.23.0-b");
+    expect(rb2.status).toBe(0);
+    expect(existsSync(canonicalDesktop)).toBe(true);
+    expect(existsSync(legacyDesktop)).toBe(true);
+    expect(readFileSync(legacyDesktop, "utf8")).toBe(custom);
+    const rm2 = runTp("remove");
+    expect(rm2.status).toBe(0);
+    expect(existsSync(canonicalDesktop)).toBe(false);
+    expect(existsSync(legacyDesktop)).toBe(true);
+    expect(readFileSync(legacyDesktop, "utf8")).toBe(custom);
   });
 });

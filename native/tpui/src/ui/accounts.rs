@@ -156,7 +156,7 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
     let account = state.subscriptions.accounts.iter().find(|account| Some(&account.id) == dialog.account_id.as_ref());
     let (title, kind, label, is_ready) = question(&dialog);
     let waits = dialog.busy || dialog.login.as_ref().is_some_and(|login| login.is_open() && login.step != "waiting");
-    let confirm = TextButton::new(if is_ready { kind } else { ButtonKind::Secondary }, label);
+    let confirm = TextButton::new(kind, label).enabled(is_ready && !waits);
     let confirm = if waits { confirm.busy() } else { confirm };
     let mut other_method = None;
     let mut enter = false;
@@ -171,7 +171,7 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
             }
             AccountTask::Remove => {
                 let moves = matches!(dialog.family.as_str(), "claude" | "pi");
-                wrapped(ui, muted(&p, "The plugin signs the account out on the daemon's computer and keeps its folder for 7 days. An account whose folder the plugin did not make only leaves the list."));
+                wrapped(ui, muted(&p, "The plugin signs the account out on the daemon’s computer and keeps its folder for 7 days. An account whose folder the plugin did not make only leaves the list."));
                 wrapped(ui, muted(&p, if moves {
                     "Agents on it move to the default account and keep their conversations."
                 } else {
@@ -206,9 +206,9 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
                         }
                     }
                 }
-                Some(login) if login.is_open() => wrapped(ui, muted(&p, if login.step == "verifying" { "Checking the account…" } else { "Preparing the sign-in…" })),
+                Some(login) if login.is_open() => wrapped(ui, muted(&p, if login.step == "verifying" { "Checking the account" } else { "Preparing the sign-in" })),
                 Some(login) => wrapped(ui, RichText::new(login.message.as_deref().unwrap_or("The sign-in did not finish.")).color(p.status_danger)),
-                None if dialog.busy => wrapped(ui, muted(&p, "Preparing the sign-in…")),
+                None if dialog.busy => wrapped(ui, muted(&p, "Preparing the sign-in")),
                 None => {}
             },
         }
@@ -305,6 +305,23 @@ mod tests {
             assert_eq!(state.account_dialog.as_ref().unwrap().busy, is_sent, "{task:?}");
             press(&ctx, &mut state, Some(Key::Escape));
             assert!(state.account_dialog.is_none());
+        }
+    }
+
+    #[test]
+    fn an_unchanged_name_leaves_the_button_dimmed() {
+        let (ctx, mut state) = page();
+        ctx.enable_accesskit();
+        open(&mut state, AccountTask::Rename);
+        for (name, is_dimmed) in [("Work", true), ("Office", false), ("", true)] {
+            state.account_dialog.as_mut().unwrap().text = name.into();
+            press(&ctx, &mut state, None);
+            let mut output = ctx.run_ui(Default::default(), |ui| show_account_dialog(ui.ctx(), &mut state));
+            let update = output.platform_output.accesskit_update.take().unwrap();
+            output.drop_without_applying_deltas();
+            let mut buttons = update.nodes.iter().filter(|(_, node)| node.label() == Some("Rename"));
+            let (_, button) = buttons.next().expect("a button");
+            assert_eq!(button.is_disabled(), is_dimmed, "{name:?}");
         }
     }
 

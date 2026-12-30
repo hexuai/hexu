@@ -1183,10 +1183,15 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                     state.vibe.sky.lens.track(focus, ctx.input(|i| i.stable_dt));
                     show_record(ui, state, stage.center(), radius, true, &c, now);
                     let top = rect.with_max_y(stage.top() + 8.0);
-                    let bottom = rect.with_min_y(stage.bottom() - 12.0).with_max_y(stage.bottom() + 18.0);
                     fade_out(ui.painter(), top, c.bg, Color32::TRANSPARENT);
-                    fade_out(ui.painter(), bottom, Color32::TRANSPARENT, c.bg);
-                    ui.painter().rect_filled(rect.with_min_y(bottom.bottom()), 0.0, c.bg);
+                    // Most of it goes behind the caption, and the rest so slowly that no edge shows.
+                    let bottom = rect.with_min_y(stage.bottom() - 12.0);
+                    let cover = |t: f32| c.bg.gamma_multiply(1.0 - (1.0 - t).powi(5));
+                    for i in 0..10 {
+                        let [from, to] = [i, i + 1].map(|i| (i as f32 / 10.0).powi(2));
+                        let y = |t: f32| egui::lerp(bottom.y_range(), t);
+                        fade_out(ui.painter(), bottom.with_min_y(y(from)).with_max_y(y(to)), cover(from), cover(to));
+                    }
                     show_legend(ui, state, rect, &c);
                 }
                 let caption = Rect::from_min_max(Pos2::new(rect.left(), stage.bottom() + 10.0), rect.max);
@@ -1479,12 +1484,12 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
             let dot = Pos2::new(center.x - 15.0, center.y - at);
             paint_status_indicator(&painter, dot, groove.status, &p, state.anim_time());
             let font = groove.font(12.5, is_selected);
-            let name = truncated_galley(&painter, &groove.title, font, color, (dot.x - 17.0 - row.left()).max(20.0));
-            let text_at = Pos2::new(dot.x - 15.0 - name.size().x, dot.y - name.size().y * 0.5);
+            let name = truncated_galley(&painter, &groove.title, font, color, (dot.x - 20.0 - row.left()).max(20.0));
+            let text_at = Pos2::new(dot.x - 18.0 - name.size().x, dot.y - name.size().y * 0.5);
             if is_selected || is_hovered {
                 let pill = Rect::from_min_max(
                     text_at - Vec2::new(8.0, 2.0),
-                    Pos2::new(dot.x - 7.0, dot.y + name.size().y * 0.5 + 2.0),
+                    Pos2::new(dot.x - 10.0, dot.y + name.size().y * 0.5 + 2.0),
                 );
                 painter.rect_filled(pill, 5.0, groove.color.gamma_multiply(if is_selected { 0.24 } else { 0.13 }));
             }
@@ -1663,7 +1668,7 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
     }
 
     let icon = match &phase {
-        DictationPhase::Error(_) => Icon::TriangleAlert,
+        DictationPhase::Error(_) => Icon::CircleAlert,
         DictationPhase::Transcribing => Icon::Ellipsis,
         _ => Icon::MicVocal,
     };
@@ -1942,7 +1947,13 @@ fn show_stream(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
     };
     let mut content = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     content.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let surface2 = state.palette.surface2;
+    if !state.palette.dark {
+        // The gray behind inline code would vanish on the tint of the mood.
+        state.palette.surface2 = c.bg.lerp_to_gamma(Color32::BLACK, 0.06);
+    }
     timeline::show_timeline(&mut content, state, opts);
+    state.palette.surface2 = surface2;
     let height = Vec2::new(rect.width(), 32.0);
     fade_out(ui.painter(), Rect::from_min_size(rect.min, height), c.bg, Color32::TRANSPARENT);
     fade_out(ui.painter(), Rect::from_min_size(rect.left_bottom() - Vec2::new(0.0, 32.0), height), Color32::TRANSPARENT, c.bg);

@@ -42,9 +42,17 @@ const MAC_APP_EXE_REL: &str = "Contents/MacOS/TPUI";
 
 type Result<T> = std::result::Result<T, String>;
 
+/// The embedded release tag if this binary was built from a tagged TurboPaseo release.
+pub fn release_tag() -> Option<&'static str> {
+    TAG.map(str::trim).filter(|tag| !tag.is_empty())
+}
+
 /// The version to show. Releases of the same Paseo version differ only in their tag.
 pub fn version() -> &'static str {
-    TAG.and_then(|tag| tag.strip_prefix('v')).unwrap_or(env!("CARGO_PKG_VERSION"))
+    release_tag()
+        .map(|tag| tag.strip_prefix('v').unwrap_or(tag))
+        .filter(|tag| !tag.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// Base URL for GitHub releases (`TPUI_GITHUB` override in tests).
@@ -615,16 +623,6 @@ impl ReleaseStatus {
     pub fn is_busy(&self) -> bool {
         matches!(self, Self::Checking | Self::Downloading(_))
     }
-
-    pub fn note(&self) -> Option<String> {
-        match self {
-            Self::Idle | Self::UpToDate { .. } | Self::Installed { .. } => None,
-            Self::Checking => Some("Checking for updates".into()),
-            Self::Downloading(tag) => Some(format!("Downloading {tag}")),
-            Self::Available { latest } => Some(format!("{latest} is available.")),
-            Self::Failed(error) => Some(error.clone()),
-        }
-    }
 }
 
 /// Checks for a new release and, when `install` is true, downloads and installs it.
@@ -693,8 +691,6 @@ pub struct Releases {
     updates: Receiver<ReleaseStatus>,
     /// Detailed status of release checks and downloads.
     pub status: ReleaseStatus,
-    /// What is being installed, or why a release was not.
-    pub note: Option<String>,
 }
 
 impl Releases {
@@ -778,7 +774,6 @@ impl Releases {
             wake,
             updates,
             status: ReleaseStatus::Idle,
-            note: None,
         })
     }
 
@@ -786,7 +781,6 @@ impl Releases {
     pub fn check_now(&mut self) {
         if !self.status.is_busy() {
             self.status = ReleaseStatus::Checking;
-            self.note = self.status.note();
             let _ = self.wake.try_send(Wake::ManualCheck);
         }
     }
@@ -795,18 +789,16 @@ impl Releases {
     pub fn install_now(&mut self) {
         if !self.status.is_busy() {
             self.status = ReleaseStatus::Checking;
-            self.note = self.status.note();
             let _ = self.wake.try_send(Wake::ManualInstall);
         }
     }
 
-    /// Takes the setting, which looks for a release at once when it was turned on, and new notes.
+    /// Takes the setting, which looks for a release at once when it was turned on, and the latest status.
     pub fn poll(&mut self, is_on: bool) {
         if !self.is_on.swap(is_on, Ordering::Relaxed) && is_on {
             let _ = self.wake.try_send(Wake::Auto);
         }
         while let Ok(status) = self.updates.try_recv() {
-            self.note = status.note();
             self.status = status;
         }
     }
@@ -997,7 +989,7 @@ mod tests {
             assert_eq!(folder.program(), "old", "{name}");
             assert_eq!(folder.names(), ["app"], "{name}");
             let notes = notes.into_inner().expect("notes");
-            let last = notes.last().and_then(ReleaseStatus::note).expect("a note");
+            let Some(ReleaseStatus::Failed(last)) = notes.last() else { panic!("{notes:?}") };
             assert!(last.starts_with("v9 is available") && last.contains(why), "{last}");
         }
     }

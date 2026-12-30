@@ -574,7 +574,16 @@ impl AppState {
                     self.remote_resources.in_flight = false;
                     self.remote_resources.unsupported = None;
                     self.remote_resources.received_any = true;
-                    if let Some((proc_snap, fs_snap)) = parse_remote_resources_payload(&payload) {
+                    if let Some((proc_snap, mut fs_snap)) = parse_remote_resources_payload(&payload) {
+                        if self.remote_resources.asked_fs {
+                            self.remote_resources.received_fs = true;
+                        } else if self.remote_resources.received_fs {
+                            // Without them the answer has none, which does not mean that they are gone.
+                            let known = &self.fs_stats.snapshot;
+                            fs_snap.filesystems.clone_from(&known.filesystems);
+                            fs_snap.kernel.nvme.clone_from(&known.kernel.nvme);
+                            fs_snap.overall_health = known.overall_health.clone();
+                        }
                         self.processes.apply_remote(proc_snap);
                         self.fs_stats.apply_remote(fs_snap);
                         self.refresh_busy_agents();
@@ -1930,7 +1939,7 @@ impl AppState {
                         }
                     }
                     self.graph.invalidate_projects();
-                    self.sidebar_tree.mark_dirty();
+                    self.projects_changed();
                 }
                 DaemonEvent::ProjectUpsert(prj) => {
                     let pid = prj.project_id.clone();
@@ -1949,7 +1958,7 @@ impl AppState {
                         }
                     }
                     self.graph.invalidate_projects();
-                    self.sidebar_tree.mark_dirty();
+                    self.projects_changed();
                 }
                 DaemonEvent::ProjectRemoved(project_id) => {
                     self.projects.remove(&project_id);
@@ -1960,7 +1969,7 @@ impl AppState {
                     }
                     self.project_icon_colors.remove(&project_id);
                     self.graph.invalidate_projects();
-                    self.sidebar_tree.mark_dirty();
+                    self.projects_changed();
                 }
                 DaemonEvent::ProjectIconLoaded {
                     project_id,

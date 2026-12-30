@@ -22,6 +22,9 @@ pub struct RemoteResourcesState {
     pub last_requested: Option<Instant>,
     pub unsupported: Option<String>,
     pub received_any: bool,
+    /// Whether the last request asked for the filesystems too.
+    pub asked_fs: bool,
+    pub received_fs: bool,
 }
 
 /// Parses a `resources.snapshot.response` daemon payload into `ProcessSnapshot` + `FsSnapshot`.
@@ -29,8 +32,9 @@ pub(super) fn parse_remote_resources_payload(
     v: &serde_json::Value,
 ) -> Option<(crate::processes::ProcessSnapshot, crate::fs_stats::FsSnapshot)> {
     use crate::fs_stats::{
-        FsDetail, FsHealth, FsSnapshot, FsSpace, InotifyStats, KernelMem, KernelStorage, MountedFs,
-        NetIfaceRate, NetStats, NvmeHealth, PsiIo, SwapZramStats, VfsStats,
+        FsDetail, FsSnapshot, FsSpace, InotifyStats, KernelMem, KernelStorage, MountedFs,
+        NetIfaceRate, NetStats, NvmeHealth, PsiIo, SwapZramStats, VfsStats, classify_fs_health,
+        compute_overall_health,
     };
     use crate::gpu::GpuInfo;
     use crate::processes::{DiskSpace, DiskUse, NetUse, Owner, ProcessInfo, ProcessSnapshot};
@@ -288,14 +292,8 @@ pub(super) fn parse_remote_resources_payload(
                 total_inodes,
                 used_inodes: total_inodes.saturating_sub(free_inodes),
             };
-            let pct = sp.used_pct();
-            let health = if pct >= 95.0 {
-                FsHealth::crit("FULL", format!("{mount_point} is {pct:.0}% full"))
-            } else if pct >= 85.0 {
-                FsHealth::warn("TIGHT", format!("{mount_point} is {pct:.0}% full"))
-            } else {
-                FsHealth::ok("HEALTHY", format!("{pct:.0}% used"))
-            };
+            let space = (total_bytes > 0).then_some(sp);
+            let health = classify_fs_health(&FsDetail::Generic, space.as_ref(), None);
             filesystems.push(MountedFs {
                 id: format!("remote:{mount_point}"),
                 mount_point,
@@ -304,7 +302,7 @@ pub(super) fn parse_remote_resources_payload(
                 source,
                 options: Vec::new(),
                 read_only,
-                space: (total_bytes > 0).then_some(sp),
+                space,
                 device_rate: None,
                 health,
                 detail: FsDetail::Generic,
@@ -317,25 +315,6 @@ pub(super) fn parse_remote_resources_payload(
         .and_then(serde_json::Value::as_i64)
         .map(|ms| ms / 1000)
         .unwrap_or_else(|| jiff::Timestamp::now().as_second());
-
-    let mut overall_health = FsHealth::ok("HEALTHY", "Remote host storage nominal");
-    if oom_delta > 0 {
-        overall_health = FsHealth::crit("OOM KILL", format!("+{oom_delta} OOM kill(s)"));
-    } else if let Some(hot) = nvme.iter().find(|n| n.is_crit()) {
-        overall_health = FsHealth::crit(
-            "NVME HOT",
-            format!("{} at {}°C", hot.ctrl, hot.temp_c.unwrap_or(0)),
-        );
-    } else if let Some(bad) = filesystems.iter().find(|f| f.health.level == crate::fs_stats::HealthLevel::Crit) {
-        overall_health = bad.health.clone();
-    } else if let Some(warm) = nvme.iter().find(|n| n.is_warn()) {
-        overall_health = FsHealth::warn(
-            "NVME WARM",
-            format!("{} at {}°C", warm.ctrl, warm.temp_c.unwrap_or(0)),
-        );
-    } else if let Some(warn) = filesystems.iter().find(|f| f.health.level == crate::fs_stats::HealthLevel::Warn) {
-        overall_health = warn.health.clone();
-    }
 
     let kernel = KernelStorage {
         psi_io: parse_psi("psiIo"),
@@ -382,6 +361,13 @@ pub(super) fn parse_remote_resources_payload(
         nvme,
         devices: Vec::new(),
     };
+    let overall_health = compute_overall_health(
+        &filesystems,
+        kernel.psi_io.as_ref(),
+        kernel.psi_mem.as_ref(),
+        &kernel.nvme,
+        &kernel.swap,
+    );
 
     let workspace_cgroups: Vec<crate::processes::WorkspaceCgroupStat> = v
         .get("workspaceCgroups")
@@ -477,6 +463,12 @@ impl AppState {
         !self.sees_processes()
             && matches!(self.connection, ConnectionState::Connected(_))
             && self.remote_resources.unsupported.is_none()
+    }
+
+    /// What to say in place of the processes of a daemon that does not report them, while connected.
+    pub fn no_resources_text(&self) -> Option<String> {
+        let ConnectionState::Connected(info) = &self.connection else { return None };
+        Some(format!("The daemon on {} does not report them. It may need an update.", info.hostname))
     }
 
     /// Whether Resources telemetry is available locally or from the daemon.
@@ -643,17 +635,19 @@ impl AppState {
                 const REMOTE_POLL_INTERVAL: Duration = Duration::from_secs(2);
                 let now = Instant::now();
                 if !self.remote_resources.in_flight {
-                    let due = self
-                        .remote_resources
-                        .last_requested
-                        .is_none_or(|t| now.saturating_duration_since(t) >= REMOTE_POLL_INTERVAL);
+                    let include_fs = self.active_view == ActiveView::Processes
+                        && matches!(
+                            self.process_page.view(),
+                            ProcessView::Filesystem | ProcessView::Suggestions
+                        );
+                    let due = (include_fs && !self.remote_resources.asked_fs)
+                        || self
+                            .remote_resources
+                            .last_requested
+                            .is_none_or(|t| now.saturating_duration_since(t) >= REMOTE_POLL_INTERVAL);
                     if due {
-                        let include_fs = self.active_view == ActiveView::Processes
-                            && matches!(
-                                self.process_page.view(),
-                                ProcessView::Filesystem | ProcessView::Suggestions
-                            );
                         self.remote_resources.in_flight = true;
+                        self.remote_resources.asked_fs = include_fs;
                         self.remote_resources.last_requested = Some(now);
                         self.send_cmd(UiCommand::FetchHostResources { include_fs });
                     } else if let Some(last) = self.remote_resources.last_requested {

@@ -9,14 +9,14 @@ use crate::state::{AppState, normalize_explorer_dir_path};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::explorer::{
     FILE_ROW_HEIGHT, MARGIN, TREE_INDENT_STEP, TREE_LEFT_PAD, is_raster_image_path,
-    show_error, show_file_preview, show_loading, sub_bar, sub_bar_height, tab_scroll, view_id,
+    show_error, show_file_preview, show_waiting, sub_bar, sub_bar_height, tab_scroll, view_id,
 };
 use crate::ui::fit;
 use crate::ui::widgets::{
     ButtonKind, IconButton, MenuRow, ScrollKey, TextButton, context_menu, empty_state,
     has_open_menu, menu_row, menu_separator, middle_elided_galley, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_vertical_rule,
-    row_galley_top, search_field, segmented_control, tooltip,
+    paint_selection, row_galley_top, search_field, segmented_control, selected_fill, tooltip,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, Id, Key, Layout, Pos2, Rect, Response, Sense, Stroke,
@@ -335,7 +335,7 @@ fn show_files_tree_body(
     let root_loading = (root_cached.is_none() && !state.explorer.files_loaded && !has_root_entries)
         || (state.explorer.file_tree.is_loading("") && !has_root_entries);
     if root_loading {
-        show_loading(ui, p, "Loading files");
+        show_waiting(ui, p, &state.connection, "Loading files");
         return None;
     }
 
@@ -521,6 +521,9 @@ fn paint_file_tree_row(
 ) -> Option<FilesAction> {
     let mut action = None;
     let cy = slot.center().y.round();
+    // A menu or a tooltip of the row keeps the colours of its own surface.
+    let base = p;
+    let p = &base.in_row(is_selected);
 
     match row {
         FileTreeRow::Dir {
@@ -534,15 +537,11 @@ fn paint_file_tree_row(
             let id = ui.scope_id().with(("file_tree_dir", path));
             let resp = ui.interact(slot, id, Sense::click());
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
-            paint_tree_row_chrome(ui, p, id, slot, is_selected, hot, is_focused || resp.has_focus());
-            paint_file_tree_indent_guides(ui, slot, *depth, lines, p);
+            let chevron_x = chevron_x(slot, *depth);
+            let icon_x = chevron_x + ICON_GAP_FROM_CHEVRON;
+            paint_tree_row_chrome(ui, p, id, slot, icon_x, is_selected, hot, is_focused || resp.has_focus());
+            paint_file_tree_indent_guides(ui, slot, *depth, lines, base);
 
-            let chevron_x = (slot.left()
-                + TREE_LEFT_PAD
-                + f32::from(*depth) * TREE_INDENT_STEP
-                + CHEVRON_SLOT * 0.5)
-                .round();
-            let icon_x = (chevron_x + ICON_GAP_FROM_CHEVRON).round();
             let icon_center = Pos2::new(icon_x, cy);
 
             if p.win2k {
@@ -570,7 +569,7 @@ fn paint_file_tree_row(
                 paint_icon(ui, folder_icon, icon_center, 16.0, p.foreground_muted);
             }
 
-            let mut right = (slot.right() - 10.0).floor();
+            let mut right = (row_rect(slot).right() - 8.0).floor();
             if *loading {
                 let spinner_center = Pos2::new(right - 6.0, cy);
                 paint_spinner(
@@ -584,17 +583,12 @@ fn paint_file_tree_row(
             }
 
             let left = (icon_x + NAME_GAP_FROM_ICON).round();
-            let name_color = if is_selected || hot {
-                p.foreground
-            } else {
-                p.foreground.gamma_multiply(0.9)
-            };
             let font = ui_font(Weight::Regular, 13.0);
             let avail = (right - left).max(0.0);
             fit::lacks(ui.painter(), |width| width(name, &font) - avail);
-            let galley = middle_elided_galley(ui.painter(), name, font, name_color, avail);
+            let galley = middle_elided_galley(ui.painter(), name, font, p.foreground, avail);
             let top = row_galley_top(ui.painter(), cy, &galley);
-            ui.painter().galley(Pos2::new(left, top), galley, name_color);
+            ui.painter().galley(Pos2::new(left, top), galley, p.foreground);
 
             let spoken = if *loading {
                 format!("{name}, loading")
@@ -615,7 +609,7 @@ fn paint_file_tree_row(
             context_menu(&resp, |ui| {
                 if menu_row(
                     ui,
-                    p,
+                    base,
                     MenuRow {
                         icon: Some(if *expanded {
                             Icon::ChevronRight
@@ -636,7 +630,7 @@ fn paint_file_tree_row(
                 }
                 if menu_row(
                     ui,
-                    p,
+                    base,
                     MenuRow {
                         icon: Some(Icon::FolderOpen),
                         label: "Open folder view here",
@@ -652,7 +646,7 @@ fn paint_file_tree_row(
                 }
                 if menu_row(
                     ui,
-                    p,
+                    base,
                     MenuRow {
                         icon: Some(Icon::RefreshCw),
                         label: "Refresh folder",
@@ -666,7 +660,7 @@ fn paint_file_tree_row(
                 if *expanded
                     && menu_row(
                         ui,
-                        p,
+                        base,
                         MenuRow {
                             icon: Some(Icon::ListChevronsDownUp),
                             label: "Collapse subtree",
@@ -680,7 +674,7 @@ fn paint_file_tree_row(
                 if has_expanded
                     && menu_row(
                         ui,
-                        p,
+                        base,
                         MenuRow {
                             icon: Some(Icon::ListCollapse),
                             label: "Collapse all",
@@ -691,10 +685,10 @@ fn paint_file_tree_row(
                 {
                     action = Some(FilesAction::CollapseAllTreeDirs);
                 }
-                menu_separator(ui, p);
+                menu_separator(ui, base);
                 if menu_row(
                     ui,
-                    p,
+                    base,
                     MenuRow {
                         icon: Some(Icon::Copy),
                         label: "Copy relative path",
@@ -707,7 +701,7 @@ fn paint_file_tree_row(
                 }
                 if menu_row(
                     ui,
-                    p,
+                    base,
                     MenuRow {
                         icon: Some(Icon::Copy),
                         label: "Copy full path",
@@ -720,7 +714,7 @@ fn paint_file_tree_row(
                 }
                 if menu_row(
                     ui,
-                    p,
+                    base,
                     MenuRow {
                         icon: Some(Icon::ExternalLink),
                         label: "Open externally",
@@ -750,18 +744,14 @@ fn paint_file_tree_row(
             let id = ui.scope_id().with(("file_tree_file", path));
             let resp = ui.interact(slot, id, Sense::click());
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
-            paint_tree_row_chrome(ui, p, id, slot, is_selected, hot, is_focused || resp.has_focus());
-            paint_file_tree_indent_guides(ui, slot, *depth, lines, p);
+            let chevron_x = chevron_x(slot, *depth);
+            let icon_x = chevron_x + ICON_GAP_FROM_CHEVRON;
+            paint_tree_row_chrome(ui, p, id, slot, icon_x, is_selected, hot, is_focused || resp.has_focus());
+            paint_file_tree_indent_guides(ui, slot, *depth, lines, base);
 
-            let chevron_x = (slot.left()
-                + TREE_LEFT_PAD
-                + f32::from(*depth) * TREE_INDENT_STEP
-                + CHEVRON_SLOT * 0.5)
-                .round();
-            let icon_x = (chevron_x + ICON_GAP_FROM_CHEVRON).round();
             paint_file_icon(ui, FileIcon::for_name(name), Pos2::new(icon_x, cy), 16.0);
 
-            let mut right = (slot.right() - 10.0).floor();
+            let mut right = (row_rect(slot).right() - 8.0).floor();
             if let Some(bytes) = *size {
                 let text = format_file_size(bytes);
                 let size_w = paint_cached_text(
@@ -777,17 +767,12 @@ fn paint_file_tree_row(
             }
 
             let left = (icon_x + NAME_GAP_FROM_ICON).round();
-            let name_color = if is_selected || hot {
-                p.foreground
-            } else {
-                p.foreground.gamma_multiply(0.9)
-            };
             let font = ui_font(Weight::Regular, 13.0);
             let avail = (right - left).max(0.0);
             fit::lacks(ui.painter(), |width| width(name, &font) - avail);
-            let galley = middle_elided_galley(ui.painter(), name, font, name_color, avail);
+            let galley = middle_elided_galley(ui.painter(), name, font, p.foreground, avail);
             let top = row_galley_top(ui.painter(), cy, &galley);
-            ui.painter().galley(Pos2::new(left, top), galley, name_color);
+            ui.painter().galley(Pos2::new(left, top), galley, p.foreground);
 
             resp.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), is_selected, name)
@@ -796,7 +781,7 @@ fn paint_file_tree_row(
             context_menu(&resp, |ui| {
                 if menu_row(
                     ui,
-                    p,
+                    base,
                     MenuRow {
                         icon: Some(Icon::Eye),
                         label: "Preview file",
@@ -809,7 +794,7 @@ fn paint_file_tree_row(
                 }
                 if menu_row(
                     ui,
-                    p,
+                    base,
                     MenuRow {
                         icon: Some(Icon::ExternalLink),
                         label: "Open externally",
@@ -820,10 +805,10 @@ fn paint_file_tree_row(
                 {
                     action = Some(FilesAction::OpenExternally(path.clone()));
                 }
-                menu_separator(ui, p);
+                menu_separator(ui, base);
                 if menu_row(
                     ui,
-                    p,
+                    base,
                     MenuRow {
                         icon: Some(Icon::Copy),
                         label: "Copy relative path",
@@ -836,7 +821,7 @@ fn paint_file_tree_row(
                 }
                 if menu_row(
                     ui,
-                    p,
+                    base,
                     MenuRow {
                         icon: Some(Icon::Copy),
                         label: "Copy full path",
@@ -855,17 +840,12 @@ fn paint_file_tree_row(
                 action = Some(FilesAction::Preview(path.clone()));
             }
             if !has_open_menu(ui, &resp) {
-                tooltip(resp, p, path, None);
+                tooltip(resp, base, path, None);
             }
         }
         FileTreeRow::Loading { depth, .. } => {
             paint_file_tree_indent_guides(ui, slot, *depth, lines, p);
-            let left = (slot.left()
-                + TREE_LEFT_PAD
-                + f32::from(*depth) * TREE_INDENT_STEP
-                + CHEVRON_SLOT * 0.5
-                + ICON_GAP_FROM_CHEVRON)
-                .round();
+            let left = chevron_x(slot, *depth) + ICON_GAP_FROM_CHEVRON;
             paint_spinner(
                 ui.painter(),
                 Pos2::new(left, cy),
@@ -877,7 +857,7 @@ fn paint_file_tree_row(
                 ui.painter(),
                 Pos2::new(left + 12.0, cy),
                 Align2::LEFT_CENTER,
-                "Loading...",
+                "Loading",
                 ui_font(Weight::Regular, 12.0),
                 p.foreground_extra_muted,
             );
@@ -889,17 +869,12 @@ fn paint_file_tree_row(
         } => {
             let id = ui.scope_id().with(("file_tree_err", dir_path));
             let resp = ui.interact(slot, id, Sense::click());
-            paint_hover(ui, p, id, slot, CornerRadius::ZERO, resp.hovered() || resp.has_focus());
+            paint_hover(ui, p, id, row_rect(slot), CornerRadius::same(6), resp.hovered() || resp.has_focus());
             paint_file_tree_indent_guides(ui, slot, *depth, lines, p);
-            let icon_x = (slot.left()
-                + TREE_LEFT_PAD
-                + f32::from(*depth) * TREE_INDENT_STEP
-                + CHEVRON_SLOT * 0.5
-                + ICON_GAP_FROM_CHEVRON)
-                .round();
+            let icon_x = chevron_x(slot, *depth) + ICON_GAP_FROM_CHEVRON;
             paint_icon(ui, Icon::CircleAlert, Pos2::new(icon_x, cy), 14.0, p.status_danger);
             let left = (icon_x + NAME_GAP_FROM_ICON).round();
-            let right = (slot.right() - 10.0).floor();
+            let right = (row_rect(slot).right() - 8.0).floor();
             let font = ui_font(Weight::Regular, 12.0);
             let galley = middle_elided_galley(
                 ui.painter(),
@@ -914,17 +889,27 @@ fn paint_file_tree_row(
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
                     ui.is_enabled(),
-                    format!("Error loading {dir_path}: {message}. Activate to retry."),
+                    format!("{dir_path} could not load: {message}. Load again."),
                 )
             });
             if resp.clicked() {
                 action = Some(FilesAction::RefreshTreeDir(dir_path.clone()));
             }
-            tooltip(resp, p, "Click to retry loading directory", None);
+            tooltip(resp, base, "Load the folder again", None);
         }
     }
 
     action
+}
+
+/// The middle of the arrow of a row of the tree.
+fn chevron_x(slot: Rect, depth: u16) -> f32 {
+    (slot.left() + TREE_LEFT_PAD + f32::from(depth) * TREE_INDENT_STEP + CHEVRON_SLOT * 0.5).round()
+}
+
+/// The part of a row that lights up, the same as in the folder view.
+fn row_rect(slot: Rect) -> Rect {
+    slot.shrink2(Vec2::new(MARGIN, 0.0))
 }
 
 fn paint_tree_row_chrome(
@@ -932,38 +917,42 @@ fn paint_tree_row_chrome(
     p: &Palette,
     id: Id,
     slot: Rect,
+    icon_x: f32,
     selected: bool,
     hot: bool,
     focused: bool,
 ) {
-    if selected {
-        ui.painter()
-            .rect_filled(slot, CornerRadius::ZERO, p.surface_sidebar_selected);
+    const RADIUS: u8 = 6;
+    let mut rect = row_rect(slot);
+    if p.win2k {
+        // The lines of the tree stay outside.
+        rect.min.x = icon_x - 11.0;
+    }
+    if selected && p.win2k {
+        ui.painter().rect_filled(rect, 0.0, selected_fill(p));
+    } else if selected {
+        paint_selection(ui.painter(), p, rect, if p.winxp { 2 } else { RADIUS }, selected_fill(p));
     } else {
-        paint_hover(ui, p, id, slot, CornerRadius::ZERO, hot);
+        paint_hover(ui, p, id, rect, CornerRadius::same(RADIUS), hot);
     }
     if focused {
-        if p.win2k {
-            crate::win2k::paint_focus(ui.painter(), slot.shrink(1.0), p.foreground);
-        } else {
-            ui.painter().rect_stroke(
-                slot.shrink(0.5),
-                CornerRadius::ZERO,
-                Stroke::new(1.0, p.border_focus),
-                StrokeKind::Inside,
-            );
-        }
+        paint_row_focus(ui, p, rect);
+    }
+}
+
+/// The frame of the row that the keyboard is on.
+fn paint_row_focus(ui: &Ui, p: &Palette, rect: Rect) {
+    if p.win2k {
+        crate::win2k::paint_focus(ui.painter(), rect.shrink(1.0), p.foreground);
+    } else {
+        let radius = CornerRadius::same(6);
+        ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border_focus), StrokeKind::Inside);
     }
 }
 
 fn paint_file_tree_indent_guides(ui: &Ui, slot: Rect, depth: u16, lines: u32, p: &Palette) {
     if p.win2k {
-        let icon_x = (slot.left()
-            + TREE_LEFT_PAD
-            + f32::from(depth) * TREE_INDENT_STEP
-            + CHEVRON_SLOT * 0.5
-            + ICON_GAP_FROM_CHEVRON)
-            .round();
+        let icon_x = chevron_x(slot, depth) + ICON_GAP_FROM_CHEVRON;
         let icon = Rect::from_center_size(Pos2::new(icon_x, slot.center().y), Vec2::splat(16.0));
         return crate::win2k::paint_tree_lines(
             ui.painter(),
@@ -1000,7 +989,7 @@ fn show_files_folder_body(
         return action;
     }
     if !state.explorer.files_loaded && state.explorer.files.is_empty() {
-        show_loading(ui, p, "Loading files");
+        show_waiting(ui, p, &state.connection, "Loading files");
         return action;
     }
     view.file_filter_cache.ensure_fresh(
@@ -1116,20 +1105,11 @@ fn folder_file_row(
     let size = Vec2::new(ui.available_width(), row_h);
     let (slot, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &entry.name));
-    let rect = slot.shrink2(Vec2::new(MARGIN, 0.0));
+    let rect = row_rect(slot);
     let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
     paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
     if resp.has_focus() {
-        if p.win2k {
-            crate::win2k::paint_focus(ui.painter(), rect.shrink(1.0), p.foreground);
-        } else {
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(6),
-                Stroke::new(1.0, p.border_focus),
-                StrokeKind::Inside,
-            );
-        }
+        paint_row_focus(ui, p, rect);
     }
     let cy = rect.center().y.round();
     let icon_at = Pos2::new((rect.left() + 16.0).round(), cy);
