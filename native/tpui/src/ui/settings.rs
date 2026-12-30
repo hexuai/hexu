@@ -2114,8 +2114,17 @@ fn show_voice_shortcuts_section(
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 // The row runs right to left. The reset slot stays reserved so the slider never shifts.
+                let fmt_delay = |ms: u32| -> String {
+                    if ms < 1000 {
+                        format!("{ms} ms")
+                    } else if ms % 100 == 0 {
+                        format!("{:.1} s", f64::from(ms) / 1000.0)
+                    } else {
+                        format!("{:.2} s", f64::from(ms) / 1000.0)
+                    }
+                };
                 ui.add_enabled_ui(delay_ms != default_ms, |ui| {
-                    let tip = format!("Reset to {:.1} s", f64::from(default_ms) / 1000.0);
+                    let tip = format!("Reset to {}", fmt_delay(default_ms));
                     if IconButton::new(Icon::Undo2, &tip)
                         .small()
                         .show(ui, p)
@@ -2134,11 +2143,11 @@ fn show_voice_shortcuts_section(
                     }
                 });
                 let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(ui_row(48.0), 24.0), Sense::hover());
+                    ui.allocate_exact_size(Vec2::new(ui_row(52.0), 24.0), Sense::hover());
                 ui.painter().text(
                     rect.center(),
                     Align2::CENTER_CENTER,
-                    format!("{:.1} s", f64::from(delay_ms) / 1000.0),
+                    fmt_delay(delay_ms),
                     ui_font(Weight::Medium, 12.0),
                     p.foreground,
                 );

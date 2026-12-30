@@ -183,18 +183,31 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
                 if modifiers.is_none()
             ))) {
                 let delay = state.config.space_hold_dictation_delay();
-                state.space_hold = Some(SpaceHold::Waiting {
-                    deadline: now + delay.as_secs_f64(),
-                    field,
-                    agent: state.selected_agent_id.clone(),
-                    started_focused: focused,
-                });
-                ctx.request_repaint_after(delay);
                 ctx.input_mut(|i| i.events.retain(|event| match event {
                     Event::Key { key: Key::Space, .. } => false,
                     Event::Text(text) => text != " ",
                     _ => true,
                 }));
+                if delay.is_zero() {
+                    if focused {
+                        draft.clear();
+                    } else {
+                        state.focus_composer = true;
+                    }
+                    state.toggle_dictation(ctx);
+                    state.space_hold = Some(SpaceHold::Held {
+                        stream: state.dictation.stream_id().map(str::to_owned),
+                    });
+                    state.changes.everything();
+                } else {
+                    state.space_hold = Some(SpaceHold::Waiting {
+                        deadline: now + delay.as_secs_f64(),
+                        field,
+                        agent: state.selected_agent_id.clone(),
+                        started_focused: focused,
+                    });
+                    ctx.request_repaint_after(delay);
+                }
             }
             return;
         };

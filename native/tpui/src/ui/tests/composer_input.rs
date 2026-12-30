@@ -47,7 +47,7 @@ fn space_hold_requires_an_empty_draft_and_continuous_press() {
         ctx.run_ui(input, |ui| render_app(ui, state)).textures_delta.clear();
     };
     frame(1.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
-    frame(1.2, vec![space(false)], &mut state);
+    frame(1.04, vec![space(false)], &mut state);
     assert_eq!(state.composer_text, " ");
     frame(2.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
     frame(4.1, vec![], &mut state);
@@ -55,10 +55,10 @@ fn space_hold_requires_an_empty_draft_and_continuous_press() {
     frame(4.2, vec![space(false)], &mut state);
     state.composer_text.clear();
     frame(5.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
-    frame(5.19, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    frame(5.04, vec![space(true), egui::Event::Text(" ".into())], &mut state);
     assert!(state.composer_text.is_empty());
     state.connection = ConnectionState::Connected(Default::default());
-    frame(5.2, vec![], &mut state);
+    frame(5.05, vec![], &mut state);
     assert!(state.composer_text.is_empty());
     assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
     frame(5.3, vec![space(true), egui::Event::Text(" ".into())], &mut state);
@@ -119,15 +119,15 @@ fn space_hold_uses_the_configured_delay() {
     assert!(!state.dictation.is_recording());
     assert!(state.space_hold.is_none());
 
-    // Out-of-range configured delay (0 ms) clamps to the 0.2 s minimum.
+    // 0 ms configured delay starts dictation immediately on the key-down frame.
     state.composer_text.clear();
     state.config.space_hold_dictation_delay_ms = 0;
     frame(12.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
-    frame(12.19, vec![], &mut state);
-    assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
-    frame(12.2, vec![], &mut state);
+    assert!(state.composer_text.is_empty());
     assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
-    frame(12.3, vec![space(false)], &mut state);
+    assert!(state.dictation.is_recording());
+    frame(12.1, vec![space(false)], &mut state);
+    assert!(!state.dictation.is_recording());
     assert!(state.space_hold.is_none());
 }
 
