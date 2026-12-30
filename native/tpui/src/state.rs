@@ -3295,6 +3295,7 @@ pub struct AppState {
 
     pub toast: Option<(String, Instant)>,
     pub frame_stats: FrameStats,
+    pub frame_pacer: crate::frame_pacer::SharedFramePacer,
     pub render_cache: crate::render_cache::RetainedFrameCache,
     pub panes: crate::pane::Panes,
     /// Cached wall-clock Unix seconds for the current frame.
@@ -3534,6 +3535,7 @@ impl AppState {
         config.theme = theme;
         config.daemon_url = daemon_url.clone();
         let show_hud = config.show_fps_hud;
+        let max_fps = config.max_fps;
         // Started in a project, the app offers it. A desktop entry starts it in the home folder.
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let is_project = |dir: &std::path::PathBuf| dir.parent().is_some() && Some(dir) != home.as_ref();
@@ -3684,6 +3686,7 @@ impl AppState {
             bug_reports: crate::bug_reports::BugReports::default(),
             toast: None,
             frame_stats: FrameStats::new(show_hud),
+            frame_pacer: crate::frame_pacer::SharedFramePacer::new(max_fps),
             render_cache: crate::render_cache::RetainedFrameCache::default(),
             panes: crate::pane::Panes::default(),
             frame_now_secs: jiff::Timestamp::now().as_second(),
@@ -5200,6 +5203,25 @@ impl AppState {
     /// Whether the app's saved theme is the plugin theme `id`.
     pub fn shows_plugin_theme(&self, id: &str) -> bool {
         self.config.active_plugin_theme.as_deref() == Some(id)
+    }
+
+    /// Applies any change to `config.max_fps` to the frame pacer immediately, reschedules
+    /// pending repaints so stale waits are cancelled, and resets the HUD FPS sample window.
+    pub fn sync_max_fps(&mut self, ctx: &egui::Context) -> bool {
+        if !self.frame_pacer.set_max_fps_and_reschedule(self.config.max_fps, ctx) {
+            return false;
+        }
+        self.frame_stats
+            .reset_fps_window(self.start_instant.elapsed().as_secs_f64());
+        true
+    }
+
+    /// Resets the HUD FPS sample window and wakes the event loop after a VSync toggle.
+    pub fn on_vsync_changed(&mut self, ctx: &egui::Context) {
+        self.frame_stats
+            .reset_fps_window(self.start_instant.elapsed().as_secs_f64());
+        ctx.reschedule_repaints();
+        ctx.request_repaint();
     }
 
     /// Keeps the colours in step with the picked theme, the system appearance and the loaded

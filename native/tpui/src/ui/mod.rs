@@ -1271,6 +1271,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let previous_budgets = state.config.budgets;
     let previous_alert_mode = state.config.alert_mode();
     let previous_terminal_theme = state.config.terminal_theme;
+    let previous_vsync = state.config.vsync;
+    let previous_max_fps = state.config.effective_max_fps();
     let paseo_skills_host = match &state.connection {
         ConnectionState::Connected(info) if info.features.skill_management => {
             Some(if info.hostname.is_empty() {
@@ -1464,6 +1466,12 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         if previous_terminal_theme != state.config.terminal_theme {
             state.changes.everything();
             ui.ctx().request_repaint();
+        }
+        if previous_max_fps != state.config.effective_max_fps() {
+            state.sync_max_fps(ui.ctx());
+        }
+        if previous_vsync != state.config.vsync {
+            state.on_vsync_changed(ui.ctx());
         }
         state.sync_compiled_plugin_uis();
         state.enforce_active_view_enabled();
@@ -7232,5 +7240,89 @@ mod tests {
                 "Escape cancel must not send a message: {cmd:?}"
             );
         }
+    }
+
+    #[test]
+    fn settings_max_fps_change_updates_frame_pacer_and_reschedules_same_frame() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+        {
+            let seen = std::sync::Arc::clone(&seen);
+            ctx.set_request_repaint_callback(move |info| {
+                seen.lock().unwrap().push(info.delay);
+            });
+        }
+        {
+            let pacer = state.frame_pacer.clone();
+            ctx.map_request_repaint_callback(move |mut info| {
+                info.delay = pacer.pace_delay(info.delay);
+                info
+            });
+        }
+
+        // Start at 15 FPS on Settings -> Appearance.
+        state.config.max_fps = Some(15);
+        state.sync_max_fps(&ctx);
+        assert_eq!(state.frame_pacer.max_fps(), Some(15));
+        state.active_view = ActiveView::Settings;
+        state.focus_composer = false;
+
+        let run_settings = |state: &mut AppState, events: Vec<egui::Event>| {
+            state.frame_pacer.begin_frame();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 2200.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        let find_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<Pos2> {
+            fn walk(shape: &egui::Shape, needle: &str) -> Option<Pos2> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == needle => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| walk(s, needle)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| walk(&c.shape, needle))
+        };
+
+        // Ensure Appearance section is open and find the "Uncapped" preset button.
+        let shapes = run_settings(&mut state, Vec::new());
+        let uncapped = find_text(&shapes, "Uncapped").expect("Uncapped preset in Appearance");
+
+        // Simulate an active animation requesting an immediate repaint at 15 FPS (~66.7ms),
+        // then clicking "Uncapped" during the next frame: render_app must update SharedFramePacer
+        // and re-dispatch a 0ms repaint on that same frame without waiting for main.rs.
+        seen.lock().unwrap().clear();
+        let press = egui::Event::PointerButton {
+            pos: uncapped,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        let release = egui::Event::PointerButton {
+            pos: uncapped,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = run_settings(&mut state, vec![egui::Event::PointerMoved(uncapped), press]);
+        ctx.request_repaint();
+        seen.lock().unwrap().clear();
+        let _ = run_settings(&mut state, vec![egui::Event::PointerMoved(uncapped), release]);
+
+        assert_eq!(state.config.max_fps, None);
+        assert_eq!(state.frame_pacer.max_fps(), None);
+        let delays = seen.lock().unwrap().clone();
+        assert!(
+            delays.contains(&Duration::ZERO),
+            "expected immediate 0ms reschedule on same frame when raising cap to Uncapped, got {delays:?}"
+        );
     }
 }

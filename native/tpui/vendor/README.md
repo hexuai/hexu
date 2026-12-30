@@ -3,8 +3,9 @@
 `egui`, `epaint`, `egui-wgpu` and `egui_glow` 0.38.1 and `wgpu-core` 30.0.2 from crates.io, with [`local.patch`](local.patch):
 
 - `egui` gets `Ui::interact_many`, which registers the widgets of a kept panel together instead of one by
-  one (`pane.rs` does it in every frame), and `Context::map_request_repaint_callback`, which lets `frame_pacer.rs`
-  pace continuous repaint delays without replacing `eframe`'s callback.
+  one (`pane.rs` does it in every frame), and `Context::map_request_repaint_callback` plus
+  `Context::reschedule_repaints`, which let `frame_pacer.rs` pace continuous repaint delays and
+  cancel stale waits immediately when Max FPS changes without replacing `eframe`'s callback.
 - `epaint` keeps the plan that `harfrust` shapes a script in a face with, up to 32 for a face. It made one
   for each text, a third of what a new text costs. Its glyph atlas starts 128 pixels high instead of 32.
 - `epaint` keeps the auto-hinter's measurements of a font at up to 8 locations for all sizes; it measured again at
