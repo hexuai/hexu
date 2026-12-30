@@ -1270,7 +1270,12 @@ impl<'a> TextButton<'a> {
         }
         let hot = resp.hovered() || resp.has_focus();
         let glow = motion::hover(resp.id, hot);
-        let (fill, stroke, text) = match self.kind {
+        // Its label would vanish in a dimmed accent.
+        let kind = match self.kind {
+            ButtonKind::Primary if !ui.is_enabled() => ButtonKind::Secondary,
+            kind => kind,
+        };
+        let (fill, stroke, text) = match kind {
             ButtonKind::Primary => {
                 let fill = p.accent.lerp_to_gamma(p.accent_hover, glow);
                 (fill, Color32::TRANSPARENT, p.on_accent(fill))
@@ -1297,7 +1302,7 @@ impl<'a> TextButton<'a> {
             ),
         };
         if let Some(g) = p.glass {
-            let style = match self.kind {
+            let style = match kind {
                 ButtonKind::Primary => super::glass::GlassStyle::PrimaryButton,
                 ButtonKind::Secondary => super::glass::GlassStyle::SecondaryButton,
                 ButtonKind::Ghost => super::glass::GlassStyle::Hover,
@@ -3523,7 +3528,9 @@ fn segmented_control_inner<T: Copy + PartialEq>(
 
 /// An on/off switch. Returns whether it was flipped.
 pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) -> bool {
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(34.0, 20.0), Sense::click());
+    // The classic themes draw a check box, which is narrower.
+    let width = if p.has_classic_font() { 16.0 } else { 34.0 };
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
     if resp.clicked() {
         *value = !*value;
         resp.mark_changed();
@@ -4888,6 +4895,38 @@ pub fn text_baselines(ppp: f32, mut content: impl FnMut(&mut Ui)) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disabled_main_action_keeps_a_readable_label() {
+        for theme in [ThemeKind::Light, ThemeKind::PaseoDark, ThemeKind::Zinc, ThemeKind::LiquidGlass] {
+            let p = Palette::for_theme(theme);
+            let draw = |kind| {
+                let ctx = egui::Context::default();
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    TextButton::new(kind, "Add account").enabled(false).show(ui, &p);
+                });
+                out.textures_delta.clear();
+                format!("{:?}", out.shapes)
+            };
+            assert_eq!(draw(ButtonKind::Primary), draw(ButtonKind::Secondary), "{theme:?}");
+        }
+    }
+
+    #[test]
+    fn a_stepper_keeps_its_width_for_every_number() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        for (width, words) in [(40.0, "100%"), (72.0, "Automatic")] {
+            let mut size = Vec2::ZERO;
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let show = |ui: &mut Ui| stepper_in_words(ui, &p, "Share", &mut 5, 0..=9, 1, width, |_| words.into());
+                size = ui.scope(show).response.rect.size();
+            });
+            output.drop_without_applying_deltas();
+            assert_eq!(size, Vec2::new(ui_row(width + 48.0) + 8.0, ui_row(24.0)), "{words}");
+        }
+    }
 
     fn assert_picker_detail(output: &egui::FullOutput, label: &str, detail: &str) {
         let position = |value: &str| {
