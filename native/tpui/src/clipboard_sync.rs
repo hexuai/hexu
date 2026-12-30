@@ -267,6 +267,12 @@ impl ClipboardSyncState {
         if text.is_empty() {
             return OutboundDecision::SkipEmpty;
         }
+        // A copied pairing link grants access even when ordinary sensitive-text filtering is off.
+        if (text.contains("#offer=") || text.contains("#connect="))
+            && crate::connection::Connection::parse(text).is_ok_and(|c| c.relay.is_some())
+        {
+            return OutboundDecision::SkipSensitive { kind: "pairing link" };
+        }
         let hash = content_hash(text);
         if self.suppress_copy_hash.as_deref() == Some(hash.as_str()) {
             self.suppress_copy_hash = None;
