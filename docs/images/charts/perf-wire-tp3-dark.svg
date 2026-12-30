@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 581" width="560" height="581" role="img" aria-label="Full session payload: Legacy JSON 377,452 B, TP3 7,842 B, 48.1× smaller (-97.9%). Full session packets: Legacy JSON 769 pkts, TP3 30 pkts, 25.6× fewer packets. Cold 180-entry timeline: Legacy JSON 57,676 B, TP3 LZ4 4,593 B, TP3 DictDeflate 2,519 B, TP3 Zstd 2,228 B, 25.9× smaller timeline. 3,638 B WAN frame: Legacy JSON 3,638 B, TP3 LZ4 391 B, TP3 Zstd 311 B, TP3 Dict-Zstd 230 B, 15.8× smaller WAN frame. Dict-Zstd encode (4,125 B): node:zlib 42.97 µs, tp3_native.node 1.12 µs, 38.4× faster encode">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 15px; fill: #9198a1; }
+    .heading { font-size: 17px; font-weight: 700; fill: #f0f6fc; }
+    .title { font-size: 16px; font-weight: 600; fill: #f0f6fc; }
+    .native { font-weight: 700; fill: #f0f6fc; }
+  </style>
+  <text x="8" y="25" class="heading">Session traffic</text>
+  <path d="M8 31.5H552" stroke="#3d444d"/>
+  <text x="8" y="53" class="title">Full session payload</text>
+  <text x="552" y="53" text-anchor="end" class="native">48.1× smaller (-97.9%)</text>
+  <text x="8" y="74">Legacy JSON</text>
+  <path d="M139 62h314.0a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#6e7681"/>
+  <text x="465.0" y="74">377,452 B</text>
+  <text x="8" y="97" class="native">TP3</text>
+  <path d="M139 85h2.6a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#e87a0c"/>
+  <text x="153.6" y="97" class="native">7,842 B</text>
+  <path d="M138.5 59v46" stroke="#3d444d"/>
+  <text x="8" y="133" class="title">Full session packets</text>
+  <text x="552" y="133" text-anchor="end" class="native">25.6× fewer packets</text>
+  <text x="8" y="154">Legacy JSON</text>
+  <path d="M139 142h314.0a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#6e7681"/>
+  <text x="465.0" y="154">769 pkts</text>
+  <text x="8" y="177" class="native">TP3</text>
+  <path d="M139 165h8.4a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#e87a0c"/>
+  <text x="159.4" y="177" class="native">30 pkts</text>
+  <path d="M138.5 139v46" stroke="#3d444d"/>
+  <text x="8" y="213" class="heading">Compression by workload</text>
+  <path d="M8 219.5H552" stroke="#3d444d"/>
+  <text x="8" y="241" class="title">Cold 180-entry timeline</text>
+  <text x="552" y="241" text-anchor="end" class="native">25.9× smaller timeline</text>
+  <text x="8" y="262">Legacy JSON</text>
+  <path d="M139 250h314.0a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#6e7681"/>
+  <text x="465.0" y="262">57,676 B</text>
+  <text x="8" y="285">TP3 LZ4</text>
+  <path d="M139 273h21.3a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#6e7681"/>
+  <text x="172.3" y="285">4,593 B</text>
+  <text x="8" y="308">TP3 DictDeflate</text>
+  <path d="M139 296h9.9a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#6e7681"/>
+  <text x="160.9" y="308">2,519 B</text>
+  <text x="8" y="331" class="native">TP3 Zstd</text>
+  <path d="M139 319h8.3a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#e87a0c"/>
+  <text x="159.3" y="331" class="native">2,228 B</text>
+  <path d="M138.5 247v92" stroke="#3d444d"/>
+  <text x="8" y="367" class="title">3,638 B WAN frame</text>
+  <text x="552" y="367" text-anchor="end" class="native">15.8× smaller WAN frame</text>
+  <text x="8" y="388">Legacy JSON</text>
+  <path d="M139 376h314.0a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#6e7681"/>
+  <text x="465.0" y="388">3,638 B</text>
+  <text x="8" y="411">TP3 LZ4</text>
+  <path d="M139 399h30.2a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#6e7681"/>
+  <text x="181.2" y="411">391 B</text>
+  <text x="8" y="434">TP3 Zstd</text>
+  <path d="M139 422h23.2a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#6e7681"/>
+  <text x="174.2" y="434">311 B</text>
+  <text x="8" y="457" class="native">TP3 Dict-Zstd</text>
+  <path d="M139 445h16.1a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#e87a0c"/>
+  <text x="167.1" y="457" class="native">230 B</text>
+  <path d="M138.5 373v92" stroke="#3d444d"/>
+  <text x="8" y="493" class="heading">Compression cost</text>
+  <path d="M8 499.5H552" stroke="#3d444d"/>
+  <text x="8" y="521" class="title">Dict-Zstd encode (4,125 B)</text>
+  <text x="552" y="521" text-anchor="end" class="native">38.4× faster encode</text>
+  <text x="8" y="542">node:zlib</text>
+  <path d="M139 530h314.0a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#6e7681"/>
+  <text x="465.0" y="542">42.97 µs</text>
+  <text x="8" y="565" class="native">tp3_native.node</text>
+  <path d="M139 553h4.3a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H139z" fill="#e87a0c"/>
+  <text x="155.3" y="565" class="native">1.12 µs</text>
+  <path d="M138.5 527v46" stroke="#3d444d"/>
+</svg>

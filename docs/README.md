@@ -56,6 +56,7 @@ Use the [performance log](performance/performance.md) for measurements, rejected
 
 - [Desktop](performance/performance-tpui.md): Electron vs TPUI, latency, flamegraphs
 - [Daemon](performance/performance-runtime.md): Porffor vs Node.js
+- [Network and wire protocol](performance/performance-network.md)
 - [Picker/web timing](research/picker-performance.md): split/mention benchmarks, profiles
 - [Transcription](research/transcription-benchmark.md): latency, noise, accuracy
 - [SQLite/libSQL/Turso](research/turso-vs-sqlite.md): queries, contention, scaling
