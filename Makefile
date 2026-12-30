@@ -679,7 +679,7 @@ tpui-dmg:
 	@mkdir -p "$(DIST_DIR)"
 	TPUI_PROFILE=release TPUI_ARCHS="arm64 x86_64" CARGO_TARGET_DIR="$(TPUI_TARGET)" "$(ROOT)/native/tpui/macos/build.sh"
 	@set -eu; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
-	  cp -R "$(TPUI_TARGET)/release/TPUI.app" "$$stage/"; \
+	  cp -R "$(TPUI_TARGET)/release/TurboPaseo.app" "$$stage/"; \
 	  ln -s /Applications "$$stage/Applications"; \
 	  for try in 1 2 3; do \
 	    hdiutil create -ov -volname TurboPaseo -srcfolder "$$stage" -format ULFO "$(TPUI_PACKAGE).dmg" && break; \

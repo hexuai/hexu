@@ -9,7 +9,7 @@ Native Rust Paseo desktop client (`egui`/`wgpu`; no Electron or WebView), in dev
 Linux x64 and macOS [install script](daemon.md#installation) installs TPUI with the native daemon (Linux needs Vulkan/OpenGL and Wayland/X11). Standalone [releases](https://github.com/maci0/turbopaseo/releases):
 - `tpui-linux-x64` / `.AppImage`: glibc 2.28+; `chmod +x` and run.
 - `tpui-linux-x64.flatpak`: `flatpak install --user <file>`, `flatpak run io.github.maci0.tpui` ([Flatpak differences](../../native/tpui/linux/README.md#flatpak)).
-- `tpui-macos.dmg`: macOS 13+ universal; unnotarized (allow in **System Settings → Privacy & Security** after first block).
+- `tpui-macos.dmg`: macOS 13+ universal (`TurboPaseo.app`); unnotarized (allow in **System Settings → Privacy & Security** after first block).
 - `tpui-windows-x64.exe`: Windows 10+ x64 standalone binary (renameable; no installer, console, or DLLs; state in `%APPDATA%\tpui` and `%LOCALAPPDATA%\tpui`; unsigned: **More info → Run anyway**; keep in a writable folder, not `Program Files`, for in-place SHA-256 self-updates).
 
 Standalone builds check GitHub 10 s after launch and every 6 h, verify SHA-256, install, and restart on pause. **Settings → Updates** adds **Check for updates**, auto-update toggles, and updates for **TPUI** (incl. `tp`-managed) and local daemon (`paseo-tp`/`tp` via `tp update`; **Restart daemon** confirms if running). Source builds never self-update.
@@ -43,6 +43,8 @@ Open via **Settings → Local daemon**, sidebar host switcher, **Settings → Co
 
 Agent, terminal, browser, and CUA tabs split identically: drag to viewport/pane edge or center, right-click (**Split right/down**, **Open in split**, **Move to pane**, **Close pane**), or use pane header selector; supports multiple side-by-side terminals/browsers, shortcuts (`Ctrl+\`, `Ctrl+Shift+\`, `Ctrl+[`, `Ctrl+]`, `Ctrl+Shift+W`, `Ctrl+Alt+\`), and palette split actions.
 
+![Agent conversation with an inline diff split alongside an embedded browser and a terminal](../images/screenshots/tpui-split.png)
+
 Agents use Paseo tools on these tabs (incl. stock daemons): `browser_*` (incl. frames; off until enabled in daemon settings or empty browser tab; agent-clicked popups open as background tabs), `capture_terminal`, `send_terminal_keys`. Page `confirm`/`prompt` works for user clicks/typing; under agent control, auto-denies and reports to agent.
 
 Right-click links to copy or **Open In → Built-in/External Browser**; left-click default in **Settings → Chat → Links** (**Open In → Settings**); Ctrl/Cmd-click opens externally. Defaults to bundled JetBrains Mono; **Settings → Text and layout** sets installed monospace font and terminal size; box/block/arrow glyphs join on pixel edges; low-contrast text flips light/dark.
@@ -73,9 +75,11 @@ Reload agent skills after install.
 
 ### Computer use (CUA)
 
-[CUA driver plugin](../../plugins/cua-driver/README.md) on daemon host adds right-pane **CUA** tab, composer **CUA** pill, and palette **Explorer: CUA computer use** / **Split with CUA computer use** (splittable):
+[CUA driver plugin](../../plugins/cua-driver/README.md) on daemon host adds right-pane **CUA** tab, active-use composer **CUA** pill, and palette **Explorer: CUA computer use** / **Split with CUA computer use** (splittable):
 - Modes (per-agent or workspace default): **Off**, **Let it choose**, **This computer** (host `cua-driver`; **Enable local control** defaults off; **Take control** pauses agent input, **Hand back** resumes), **Its own desktop** (Podman/Docker Linux container, **Shared**/**Per-agent**, optional RO/RW workspace mount, confirmed **Reset desktop**).
 - **Screen preview** takes on-demand screenshots; **Diagnostics** checks health, permissions, custom socket override.
+
+![CUA panel showing local driver controls, isolated desktop status and a live screen preview beside an active agent](../images/screenshots/tpui-cua.png)
 
 ### Finding a workspace
 
@@ -160,7 +164,7 @@ First scan reads all transcripts + Paseo history (minutes); open TPUI refreshes 
 
 ## Bug reports
 
-Captures crash logs and can run an agent (most-used agent/model/thinking) to triage, file an issue, or draft a fix PR in `~/turbopaseo-bugs`. Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description+screenshots); agent asks in chat.
+Captures crash logs and can run an agent (most-used agent/model/thinking) to triage, file an issue, or draft a fix PR in `~/turbopaseo-bugs`, creating one workspace per bug under the **TurboPaseo Bug Triage** project. Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description+screenshots); agent asks in chat.
 
 ### Automation levels and publishing
 
@@ -209,7 +213,7 @@ All except Classic track local **Resources** (CPU accents, RAM stereo width, dis
 
 ## Appearance and motion
 
-Sidebar palette icon previews themes on hover (click saves, Esc cancels); also **Settings → Appearance**. **Afterburner**: navy panels, amber buttons, ice-blue links. **Windows 2000** (`tpui --theme win2k`): own window controls, menu/status bars, beveled controls, scroll arrows, [win2kcss](https://github.com/maci0/win2kcss) icons.
+Sidebar palette icon previews themes on hover (click saves, Esc cancels); also **Settings → Appearance**. **Afterburner**: navy panels, amber buttons, ice-blue links. **Windows 2000** (`tpui --theme win2k`): own window controls, menu/status bars, beveled controls, scroll arrows, [win2kcss](https://github.com/maci0/win2kcss) icons, dark Command Prompt terminal. **Windows XP** (`tpui --theme winxp`): Luna cream chrome, glossy royal-blue titlebar with coral-red close button, rounded controls with amber hover glow, orange-topped tabs, green primary accents, dark Command Prompt terminal.
 
 ![A conversation and its changes in the Windows 2000 theme](../images/screenshots/tpui-windows-2000.png)
 

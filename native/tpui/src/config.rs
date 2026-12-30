@@ -196,6 +196,24 @@ impl WorkspaceIsolation {
     }
 }
 
+/// Layout of the Explorer Files tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FilesViewMode {
+    #[default]
+    Tree,
+    Folder,
+}
+
+impl FilesViewMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tree => "Tree",
+            Self::Folder => "Folder",
+        }
+    }
+}
+
 /// Where web links open when clicked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -922,6 +940,9 @@ pub struct AppConfig {
     /// Leaves changes of whitespace out of the diffs.
     #[serde(default)]
     pub hide_whitespace: bool,
+    /// Layout of the Explorer Files tab (inline tree or single-folder drill-down).
+    #[serde(default)]
+    pub explorer_files_view: FilesViewMode,
     /// Lists agents under each workspace in the sidebar.
     #[serde(default)]
     pub sidebar_show_agents: bool,
@@ -1013,6 +1034,41 @@ pub struct AppConfig {
     pub daemon_url: String,
     #[serde(default)]
     pub hosts: Vec<SavedHost>,
+    /// Owner's avatar preference for the Workspace Board (default JRPG, custom seed, or image).
+    #[serde(default)]
+    pub owner_avatar: OwnerAvatarConfig,
+}
+
+/// Persisted Owner avatar configuration for the Workspace Board.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum OwnerAvatarConfig {
+    #[default]
+    Default,
+    /// Deterministic JRPG portrait derived from a user-chosen or rerolled seed.
+    Seed { seed: String },
+    /// Square downscaled PNG encoded as base64.
+    Image { png_base64: String },
+    #[serde(other)]
+    Unknown,
+}
+
+impl OwnerAvatarConfig {
+    /// Stable deterministic key used when generating a JRPG portrait for the Owner.
+    pub fn jrpg_seed(&self) -> &str {
+        match self {
+            Self::Seed { seed } if !seed.trim().is_empty() => seed.trim(),
+            _ => "owner",
+        }
+    }
+
+    /// Custom PNG base64 bytes if the Owner configured a custom image.
+    pub fn custom_png_base64(&self) -> Option<&str> {
+        match self {
+            Self::Image { png_base64 } if !png_base64.is_empty() => Some(png_base64.as_str()),
+            _ => None,
+        }
+    }
 }
 
 /// A known Paseo host (imported from official Paseo client `@paseo:daemon-registry`,
@@ -1069,6 +1125,7 @@ impl Default for AppConfig {
             sidebar_trailing: SidebarTrailing::Timestamp,
             workspace_names: WorkspaceNames::Title,
             hide_whitespace: false,
+            explorer_files_view: FilesViewMode::Tree,
             sidebar_show_agents: false,
             bundle_workspaces: true,
             focus_sets: Vec::new(),
@@ -1115,6 +1172,7 @@ impl Default for AppConfig {
                 is_relay: false,
                 status: "local".into(),
             }],
+            owner_avatar: OwnerAvatarConfig::Default,
         }
     }
 }
@@ -2019,6 +2077,7 @@ mod tests {
         assert_eq!(config.sidebar_trailing, SidebarTrailing::Provider);
         assert_eq!((config.desktop_alerts, config.alerts), (false, AlertsConfig::default()));
         assert!(!config.hide_whitespace);
+        assert_eq!(config.explorer_files_view, FilesViewMode::Tree);
         assert_eq!(config.user_bubble_percent, DEFAULT_USER_BUBBLE_PERCENT);
         assert_eq!(
             config.space_hold_dictation_delay_ms,
@@ -2068,6 +2127,21 @@ mod tests {
             config.clamp();
             assert_eq!(config.space_hold_dictation_delay_ms, expected);
         }
+    }
+
+    #[test]
+    fn explorer_files_view_defaults_to_tree_and_roundtrips() {
+        let default = AppConfig::default();
+        assert_eq!(default.explorer_files_view, FilesViewMode::Tree);
+
+        let folder = AppConfig {
+            explorer_files_view: FilesViewMode::Folder,
+            ..AppConfig::default()
+        };
+        let encoded = serde_json::to_string(&folder).unwrap();
+        assert!(encoded.contains("\"explorerFilesView\":\"folder\""));
+        let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.explorer_files_view, FilesViewMode::Folder);
     }
 
     #[test]
@@ -2213,11 +2287,22 @@ mod tests {
             ("glass", ThemeKind::LiquidGlass),
             ("macos-liquid-glass", ThemeKind::LiquidGlass),
             ("liquidGlass", ThemeKind::LiquidGlass),
+            ("winxp", ThemeKind::WinXp),
+            ("winXp", ThemeKind::WinXp),
+            ("xp", ThemeKind::WinXp),
+            ("windows-xp", ThemeKind::WinXp),
+            ("windowsXp", ThemeKind::WinXp),
+            ("luna", ThemeKind::WinXp),
         ] {
             let cfg: AppConfig =
                 serde_json::from_str(&format!("{{\"theme\":\"{raw}\"}}")).expect(raw);
             assert_eq!(cfg.theme, expected, "{raw}");
         }
+        let mut cfg = AppConfig::default();
+        cfg.theme = ThemeKind::WinXp;
+        let json = serde_json::to_string(&cfg).expect("serialize winxp config");
+        let reparsed: AppConfig = serde_json::from_str(&json).expect("reparse winxp config");
+        assert_eq!(reparsed.theme, ThemeKind::WinXp);
     }
 
     #[test]

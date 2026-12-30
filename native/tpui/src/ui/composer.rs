@@ -1414,9 +1414,8 @@ fn show_status_pills(
             action = Some(PillAction::Budgets);
         }
     }
-    if state.sortie_available() {
-        let open = state.show_right_explorer && !state.focus_mode
-            && state.explorer.active_tab == ExplorerTab::Sortie;
+    if state.show_sortie_composer_pill() {
+        let open = state.sortie_explorer_open();
         let running = state.sortie_running().filter(|n| *n > 0);
         let text = running.map_or_else(|| "Sortie".to_owned(), |n| format!("Sortie · {n} running"));
         let resp = pill(ui, state, p, &[(Mark::Icon(Icon::Server), text)], open);
@@ -1429,13 +1428,10 @@ fn show_status_pills(
             action = Some(PillAction::Sortie);
         }
     }
-    if state.cua_available() {
+    if state.show_cua_composer_pill() {
         let split_visible = state.is_split_visible();
         let cua_pane = if split_visible {
-            state
-                .split_layout
-                .as_ref()
-                .and_then(|layout| layout.pane_for_cua())
+            state.cua_split_pane()
         } else {
             None
         };
@@ -1456,9 +1452,7 @@ fn show_status_pills(
         } else {
             Vec::new()
         };
-        let open = (state.show_right_explorer && !state.focus_mode
-            && state.explorer.active_tab == ExplorerTab::Cua)
-            || cua_pane.is_some();
+        let open = state.cua_explorer_open() || cua_pane.is_some();
         let text = crate::ui::cua::cua_pane_title(state);
         let resp = draggable_pill(ui, state, p, &[(Mark::Icon(Icon::Monitor), text)], open);
         let label = "Open CUA computer-use panel (drag or right-click to split)";
@@ -3782,5 +3776,167 @@ mod tests {
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
         let rows: Vec<_> = rows.into_iter().map(|(_, text)| text).collect();
         assert_eq!(rows, ["Claude", "Grok Build", "-", "Antigravity Cloud", "Grok Build Cloud"]);
+    }
+
+    #[test]
+    fn sortie_and_cua_pills_hide_when_idle_and_show_when_actively_used() {
+        use crate::cua::{CuaStatus, EffectiveTarget, PrivateDesktopState};
+        use crate::plugins::PluginListItem;
+        use crate::state::ConnectionState;
+
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.connection = ConnectionState::Connected(Default::default());
+        state.config.experimental_aot_plugins = true;
+        state.selected_workspace_id = Some("ws-1".into());
+        state.selected_agent_id = Some("agent-0".into());
+        state.show_right_explorer = false;
+        state.focus_mode = false;
+        state.explorer.active_tab = ExplorerTab::Files;
+        state.plugins.push(PluginListItem {
+            id: "sortie".into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        state.plugins.push(PluginListItem {
+            id: crate::cua::PLUGIN.into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+
+        let render_pills = |state: &AppState| -> Vec<String> {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.horizontal(|ui| {
+                    show_status_pills(ui, state, &state.palette, "agent-0", false);
+                });
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|item| match item.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Both plugins are installed and accessible in Explorer, but idle: both pills stay hidden.
+        assert!(state.sortie_available());
+        assert!(state.cua_available());
+        assert!(!state.show_sortie_composer_pill());
+        assert!(!state.show_cua_composer_pill());
+        let idle_texts = render_pills(&state);
+        assert!(!idle_texts.iter().any(|t| t.starts_with("Sortie")), "{idle_texts:?}");
+        assert!(!idle_texts.iter().any(|t| t.starts_with("CUA")), "{idle_texts:?}");
+
+        // Sortie with 0 running or running in another workspace stays hidden.
+        state.set_sortie_running(Some(("ws-1".into(), 0)));
+        assert!(!state.show_sortie_composer_pill());
+        state.set_sortie_running(Some(("ws-other".into(), 3)));
+        assert!(!state.show_sortie_composer_pill());
+
+        // Sortie with running sessions in this workspace shows the pill.
+        state.set_sortie_running(Some(("ws-1".into(), 2)));
+        assert!(state.show_sortie_composer_pill());
+        assert!(render_pills(&state).iter().any(|t| t == "Sortie · 2 running"));
+
+        // Sortie with 0 running shows while its Explorer tab is open, and hides in focus mode.
+        state.set_sortie_running(None);
+        state.show_right_explorer = true;
+        state.explorer.active_tab = ExplorerTab::Sortie;
+        assert!(state.show_sortie_composer_pill());
+        assert!(render_pills(&state).iter().any(|t| t == "Sortie"));
+        state.focus_mode = true;
+        assert!(!state.show_sortie_composer_pill());
+        state.focus_mode = false;
+        state.show_right_explorer = false;
+        state.explorer.active_tab = ExplorerTab::Files;
+
+        // CUA with idle/off status stays hidden even if local driver binary is available.
+        let mut status = CuaStatus::default();
+        status.workspace_id = Some("ws-1".into());
+        status.agent_id = Some("agent-0".into());
+        status.local.available = true;
+        status.resolution.effective = EffectiveTarget::Off;
+        status.private_desktop.state = PrivateDesktopState::Stopped;
+        state.cua.status = Some(status.clone());
+        assert!(!state.show_cua_composer_pill());
+        assert!(!render_pills(&state).iter().any(|t| t.starts_with("CUA")));
+
+        // Active CUA status for a different workspace or agent stays hidden.
+        let mut other_ws = status.clone();
+        other_ws.workspace_id = Some("ws-other".into());
+        other_ws.resolution.effective = EffectiveTarget::ThisComputer;
+        state.cua.status = Some(other_ws);
+        assert!(!state.show_cua_composer_pill());
+
+        let mut other_agent = status.clone();
+        other_agent.agent_id = Some("agent-other".into());
+        other_agent.resolution.effective = EffectiveTarget::ThisComputer;
+        state.cua.status = Some(other_agent);
+        assert!(!state.show_cua_composer_pill());
+
+        // CUA active via effective target (Local / Desktop), takeover pause, running driver/desktop,
+        // pending call, preview capture, open Explorer tab, or open split pane all show the pill.
+        let mut local_active = status.clone();
+        local_active.resolution.effective = EffectiveTarget::ThisComputer;
+        state.cua.status = Some(local_active);
+        assert!(state.show_cua_composer_pill());
+        assert!(render_pills(&state).iter().any(|t| t == "CUA · Local"));
+
+        let mut desktop_active = status.clone();
+        desktop_active.resolution.effective = EffectiveTarget::PrivateDesktop;
+        state.cua.status = Some(desktop_active);
+        assert!(state.show_cua_composer_pill());
+        assert!(render_pills(&state).iter().any(|t| t == "CUA · Desktop"));
+
+        let mut paused = status.clone();
+        paused.takeover.paused = true;
+        state.cua.status = Some(paused);
+        assert!(state.show_cua_composer_pill());
+        assert!(render_pills(&state).iter().any(|t| t == "CUA · Paused"));
+
+        let mut local_running = status.clone();
+        local_running.local.running = true;
+        state.cua.status = Some(local_running);
+        assert!(state.show_cua_composer_pill());
+        assert!(render_pills(&state).iter().any(|t| t == "CUA"));
+
+        let mut desktop_running = status.clone();
+        desktop_running.private_desktop.state = PrivateDesktopState::Running;
+        state.cua.status = Some(desktop_running);
+        assert!(state.show_cua_composer_pill());
+
+        state.cua.status = Some(status.clone());
+        state.cua.pending_call = Some(1);
+        assert!(state.show_cua_composer_pill());
+        state.cua.pending_call = None;
+
+        state.cua.preview.loading = true;
+        assert!(state.show_cua_composer_pill());
+        state.cua.preview.loading = false;
+
+        // Idle CUA shows while its Explorer tab is open (unless in focus mode).
+        state.show_right_explorer = true;
+        state.explorer.active_tab = ExplorerTab::Cua;
+        assert!(state.show_cua_composer_pill());
+        assert!(render_pills(&state).iter().any(|t| t == "CUA"));
+        state.focus_mode = true;
+        assert!(!state.show_cua_composer_pill());
+        state.focus_mode = false;
+        state.show_right_explorer = false;
+        state.explorer.active_tab = ExplorerTab::Files;
+        assert!(!state.show_cua_composer_pill());
+
+        // Idle CUA shows while a CUA split pane is open.
+        state.open_content_in_split(PaneContent::cua(Some("ws-1".into())), SplitAxis::Horizontal);
+        assert!(state.show_cua_composer_pill());
+        assert!(render_pills(&state).iter().any(|t| t == "CUA"));
     }
 }

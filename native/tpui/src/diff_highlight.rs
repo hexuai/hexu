@@ -422,6 +422,7 @@ pub struct DiffGalleyKey {
     kind: u8,
     dark: bool,
     win2k: bool,
+    winxp: bool,
     surface: [u8; 4],
     foreground: [u8; 4],
     foreground_extra_muted: [u8; 4],
@@ -569,6 +570,7 @@ pub fn cached_diff_galley(
         },
         dark: p.dark,
         win2k: p.win2k,
+        winxp: p.winxp,
         surface: surface.to_array(),
         foreground: p.foreground.to_array(),
         foreground_extra_muted: p.foreground_extra_muted.to_array(),
@@ -1512,6 +1514,8 @@ mod tests {
             check("light_theme", &light, light.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             let win2k = Palette::for_theme(ThemeKind::Windows2000);
             check("win2k_theme", &win2k, win2k.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
+            let winxp = Palette::for_theme(ThemeKind::WinXp);
+            check("winxp_theme", &winxp, winxp.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             let vista = Palette::for_theme(ThemeKind::VistaAero);
             check("vista_theme", &vista, vista.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             check("surface", &base_p, base_p.surface0, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);

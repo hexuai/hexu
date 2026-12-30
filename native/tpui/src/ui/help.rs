@@ -128,6 +128,11 @@ pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
                 crate::clipboard::write_clipboard_text(ui.ctx(), &diagnostics(state));
                 state.show_toast("Copied diagnostics");
             }
+            let tour = MenuRow { icon: Some(Icon::Sparkles), label: "Feature tour", ..Default::default() };
+            if menu_row(ui, p, tour).clicked() {
+                super::setup::open_tour(state);
+                ui.ctx().request_repaint();
+            }
             for (icon, label, url) in [
                 (Icon::Bug, "Report a tpui issue", "https://github.com/maci0/turbopaseo/issues"),
                 (Icon::BookOpen, "Paseo documentation", "https://paseo.sh/docs"),

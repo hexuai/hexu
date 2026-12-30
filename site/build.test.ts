@@ -23,6 +23,7 @@ test("only files of the release get a link", () => {
 test("a release with TPUI files offers them without the note", () => {
   const html = downloads(release("tpui-macos.dmg", "tpui-windows-x64.exe"));
   expect(html).toContain("v1.0.0/tpui-macos.dmg");
+  expect(html).toContain("TurboPaseo.app disk image");
   expect(html).toContain("v1.0.0/tpui-windows-x64.exe");
   expect(html).not.toContain("has no separate TPUI files");
 });

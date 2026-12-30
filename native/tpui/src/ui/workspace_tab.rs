@@ -247,12 +247,14 @@ impl Tab<'_> {
         let hot = self.selected || lit;
         let fill = if palette.win2k {
             crate::win2k::FACE
+        } else if palette.winxp {
+            if self.selected { crate::winxp::WINDOW } else { crate::winxp::FACE }
         } else if self.selected {
             palette.surface_sidebar_selected
         } else {
             hover_fill(palette)
         };
-        if palette.win2k {
+        if palette.win2k || palette.winxp {
             super::tabs::paint_classic_tab(ui, palette, rect, self.selected, lit);
         } else if hot {
             if let Some(g) = palette.glass {
