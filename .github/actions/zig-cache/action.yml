@@ -11,7 +11,7 @@ runs:
       shell: bash
       env:
         WORKLOAD: ${{ inputs.workload }}
-        INPUT_HASH: ${{ hashFiles('Makefile', 'porffor-revision', 'native/static/sources.sha256') }}
+        INPUT_HASH: ${{ hashFiles('Makefile', 'porffor-revision', 'native/static/sources.sha256', 'native/ghostty/prefetch-arocc.sh') }}
       run: |
         version=$(zig version)
         if [ "$RUNNER_OS" = Windows ]; then
