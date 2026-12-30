@@ -2356,7 +2356,8 @@ fn draw_workspace_row(
                 ui_font(Weight::Regular, 11.0),
                 p.foreground_extra_muted,
             );
-            let icon_at = Pos2::new(count.left() - 9.0, title_y);
+            // The classic drawing is 16 px wide.
+            let icon_at = Pos2::new(count.left() - if p.win2k { 11.0 } else { 9.0 }, title_y);
             paint_icon(ui, Icon::Bot, icon_at, 12.0, p.foreground_extra_muted);
             right = icon_at.x - 14.0;
         }
