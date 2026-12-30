@@ -320,11 +320,6 @@ fn overview(
             (Filter::Usage, Icon::ChartColumn, "Usage", None, Tone::Accent),
         ] {
             let active = current == filter;
-            let color = if active || (filter != Filter::All && count.is_some_and(|count| count > 0)) {
-                tone.color(p)
-            } else {
-                p.foreground_muted
-            };
             let card_width = if filter == Filter::Usage { last_width } else { card_width };
             let size = Vec2::new(card_width, ui_row(56.0));
             let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -347,6 +342,11 @@ fn overview(
                 egui::StrokeKind::Inside,
             );
             let p = &p.when_selected(active);
+            let color = if active || (filter != Filter::All && count.is_some_and(|count| count > 0)) {
+                tone.color(p)
+            } else {
+                p.foreground_muted
+            };
             let cy = rect.center().y;
             paint_icon(ui, icon, egui::pos2(rect.left() + 24.0, cy), 18.0, color);
             let left = rect.left() + 44.0;
