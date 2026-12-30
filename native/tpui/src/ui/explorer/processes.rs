@@ -1,6 +1,6 @@
 //! Explorer Processes tab: agent-grouped, coalesced, filterable workspace process manager.
 
-use super::{MARGIN, sub_bar, sub_bar_height, tab_scroll, view_id};
+use super::{MARGIN, show_waiting, sub_bar, sub_bar_height, tab_scroll, view_id};
 use crate::clipboard::write_clipboard_text;
 use crate::diff_cache::{
     ProcessConfirmTarget, ProcessFoldMode, ProcessGroupMode, ProcessQuickFilter, ProcessSort,
@@ -1758,7 +1758,12 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         return;
     }
     if !state.has_resources_view() {
-        empty_state(ui, &p, Icon::Cpu, "Processes not available", &state.no_resources_text(), None);
+        match state.no_resources_text() {
+            Some(text) => {
+                empty_state(ui, &p, Icon::Cpu, "Processes not available", &text, None);
+            }
+            None => show_waiting(ui, &p, &state.connection, "Loading processes"),
+        }
         return;
     }
     let has_sample = if state.sees_processes() {
@@ -3291,6 +3296,25 @@ mod tests {
         state.selected_workspace_id = Some("ws-1".into());
         state.processes.snapshot.cores = 8;
         state
+    }
+
+    #[test]
+    fn the_tab_says_why_it_shows_no_processes() {
+        let ctx = egui::Context::default();
+        let mut state = test_state();
+        state.show_right_explorer = true;
+        state.explorer.active_tab = ExplorerTab::Processes;
+        state.remote_resources.unsupported = Some("not on this daemon".into());
+        let mut shows = |connection: ConnectionState, wanted: &str| {
+            state.connection = connection;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show_right_explorer(ui, &mut state));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == wanted))
+        };
+        let elsewhere = serde_json::from_value(serde_json::json!({ "hostname": "elsewhere" })).unwrap();
+        assert!(shows(ConnectionState::Connected(elsewhere), "Processes not available"));
+        assert!(shows(ConnectionState::Disconnected("gone".into()), "Not connected"));
+        assert!(shows(ConnectionState::Connecting(String::new()), "Loading processes"));
     }
 
     #[test]

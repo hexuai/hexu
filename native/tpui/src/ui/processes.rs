@@ -32,6 +32,7 @@ use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::scratch::{ScratchPage, prepare_scratch, progress_text, show_scratch};
 use crate::ui::settings::slider;
 use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, show_suggestions};
+use crate::ui::timeline::show_unconnected;
 use crate::ui::units::show_units;
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, Tone, empty_state, first_baseline, hairline, hover_fill,
@@ -1128,7 +1129,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 &mut view.storage,
             );
             ui.add_space(10.0);
-            empty_state(ui, &p, Icon::Cpu, "Resources not available", &state.no_resources_text(), None);
+            if !show_unconnected(ui, state, &p)
+                && let Some(text) = state.no_resources_text()
+            {
+                empty_state(ui, &p, Icon::Cpu, "Resources not available", &text, None);
+            }
             return;
         }
         let sampled = state.processes.snapshot.cores != 0;

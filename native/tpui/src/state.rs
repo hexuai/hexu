@@ -5096,14 +5096,10 @@ impl AppState {
             && self.remote_resources.unsupported.is_none()
     }
 
-    /// What to say in place of the processes of a daemon that does not report them.
-    pub fn no_resources_text(&self) -> String {
-        match &self.connection {
-            ConnectionState::Connected(info) => {
-                format!("The daemon on {} does not report them. It may need an update.", info.hostname)
-            }
-            _ => "Connect to a daemon to see them.".to_owned(),
-        }
+    /// What to say in place of the processes of a daemon that does not report them, while connected.
+    pub fn no_resources_text(&self) -> Option<String> {
+        let ConnectionState::Connected(info) = &self.connection else { return None };
+        Some(format!("The daemon on {} does not report them. It may need an update.", info.hostname))
     }
 
     /// Whether Resources telemetry is available locally or from the daemon.

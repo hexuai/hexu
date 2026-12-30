@@ -7,9 +7,9 @@ use crate::fs_stats::{WorktreeEntry, WorktreeLink};
 use crate::icons::{FileIcon, Icon};
 use crate::scratch::{self, Owner, PLACES, Place, Progress, Scratch};
 use crate::sidebar_tree::normalize_folder_path;
-use crate::state::{AppState, home_relative, relative_time};
+use crate::state::{AppState, ConnectionState, home_relative, relative_time};
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::explorer::{MARGIN, show_loading, tab_scroll};
+use crate::ui::explorer::{MARGIN, show_loading, show_waiting, tab_scroll};
 use crate::ui::processes::format_memory;
 use crate::ui::scratch::{describe as describe_entry, progress_text, time_ago};
 use crate::ui::widgets::{
@@ -90,8 +90,12 @@ pub fn show_disk_tab(ui: &mut Ui, state: &mut AppState) {
         return;
     }
     if !state.sees_processes() {
-        let hint = "Shown when the daemon runs on this computer.";
-        empty_state(ui, &p, Icon::HardDrive, "Not on this computer", hint, None);
+        if matches!(state.connection, ConnectionState::Connected(_)) {
+            let hint = "Shown when the daemon runs on this computer.";
+            empty_state(ui, &p, Icon::HardDrive, "Not on this computer", hint, None);
+        } else {
+            show_waiting(ui, &p, &state.connection, "Loading worktrees");
+        }
         return;
     }
     let Some(listing) = state.worktrees.listing() else {
@@ -425,7 +429,7 @@ fn show_file(
 mod tests {
     use super::*;
     use crate::scratch::{AgentName, WorkspaceName, linked, unlinked};
-    use crate::state::{ConnectionState, ExplorerTab};
+    use crate::state::ExplorerTab;
     use serde_json::json;
 
     fn worktree(path: &str, branch: &str, link: Option<WorktreeLink>) -> WorktreeEntry {
@@ -630,6 +634,8 @@ mod tests {
         assert!(shows(&mut state, "Nothing to list"));
         connect(&mut state, Some("elsewhere"));
         assert!(shows(&mut state, "Not on this computer"));
+        state.connection = ConnectionState::Disconnected("Connection refused".into());
+        assert!(shows(&mut state, "Not connected") && shows(&mut state, "Connection refused"));
         state.selected_workspace_id = None;
         assert!(shows(&mut state, "No workspace open"));
     }

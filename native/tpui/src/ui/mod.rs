@@ -4884,7 +4884,9 @@ mod tests {
             (ActiveView::Map, "No workspaces yet"),
             (ActiveView::Sweep, "Nothing to sweep"),
             (ActiveView::Subscriptions, "No accounts"),
+            (ActiveView::Processes, "Resources not available"),
         ];
+        state.remote_resources.unsupported = Some("not on this daemon".into());
         for (view, empty) in pages {
             for connected in [false, true] {
                 state.connection = match connected {
