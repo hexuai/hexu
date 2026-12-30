@@ -1350,6 +1350,13 @@ fn liquid_glass_controls_stay_retained_and_material_switch_invalidates_panes() {
     painted.set(0);
     window.frame(Vec::new(), paint_panel(flat_same_colors));
     assert_eq!(painted.get(), 1, "toggling glass material must invalidate retained panes");
+
+    // Switching terminal_theme (with app palette unchanged) must invalidate retained panes.
+    window.settle(paint_panel(flat_same_colors));
+    painted.set(0);
+    window.state.config.terminal_theme = crate::config::TerminalTheme::TokyoNight;
+    window.frame(Vec::new(), paint_panel(flat_same_colors));
+    assert_eq!(painted.get(), 1, "changing terminal_theme must invalidate retained panes");
 }
 
 #[test]

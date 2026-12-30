@@ -1,4 +1,4 @@
-use crate::config::DEFAULT_UI_FONT_SIZE;
+use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
 use crate::win2k;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
 use fastframe_fonts::Weight;
@@ -1624,11 +1624,390 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn default_terminal_theme_is_white_on_black_across_all_app_themes() {
+        for kind in [
+            ThemeKind::Light,
+            ThemeKind::PaseoDark,
+            ThemeKind::VistaAero,
+            ThemeKind::LiquidGlass,
+            ThemeKind::Windows2000,
+        ]
+        .into_iter()
+        .chain(ThemeKind::ALL)
+        {
+            let app = Palette::for_theme(kind);
+            let term = TerminalPalette::resolve(TerminalTheme::default(), &app);
+            assert!(term.dark, "{kind:?} default terminal must be dark");
+            assert!(
+                term.background.intensity() < 0.08,
+                "{kind:?} default terminal background should be near-black: {:?}",
+                term.background
+            );
+            assert!(
+                term.foreground.intensity() > 0.85,
+                "{kind:?} default terminal foreground should be bright white: {:?}",
+                term.foreground
+            );
+            assert!(
+                contrast(term.foreground, term.background) >= 15.0,
+                "{kind:?} default terminal should have crisp white-on-black contrast"
+            );
+            assert!(
+                contrast(term.cursor, term.background) >= 15.0,
+                "{kind:?} default terminal cursor should be clear on black"
+            );
+            for (idx, color) in term.ansi.into_iter().enumerate().skip(1) {
+                assert!(
+                    contrast(color, term.background) >= 4.5,
+                    "{kind:?} default ANSI {idx} ({color:?}) contrast too low on {:?}",
+                    term.background
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_theme_presets_have_valid_contrast_and_match_app_follows_app_theme() {
+        for kind in [
+            ThemeKind::Light,
+            ThemeKind::PaseoDark,
+            ThemeKind::VistaAero,
+            ThemeKind::LiquidGlass,
+            ThemeKind::Windows2000,
+        ] {
+            let app = Palette::for_theme(kind);
+            for preset in TerminalTheme::ALL {
+                let term = TerminalPalette::resolve(preset, &app);
+                assert!(
+                    contrast(term.foreground, term.background) >= 4.5,
+                    "{preset:?} on {kind:?}: fg/bg contrast too low"
+                );
+                assert!(
+                    contrast(term.cursor, term.background) >= 4.5,
+                    "{preset:?} on {kind:?}: cursor/bg contrast too low"
+                );
+                assert!(
+                    contrast(term.muted_foreground(), term.background) >= 4.5,
+                    "{preset:?} on {kind:?}: muted/bg contrast too low"
+                );
+                assert!(
+                    term.selection.a() > 0,
+                    "{preset:?} on {kind:?}: selection highlight must be visible"
+                );
+                let selected_bg = term.background.blend(term.selection);
+                assert_ne!(
+                    selected_bg, term.background,
+                    "{preset:?} on {kind:?}: selection must visibly tint the background"
+                );
+                assert!(
+                    contrast(term.foreground, selected_bg) >= 3.5,
+                    "{preset:?} on {kind:?}: foreground on selection contrast too low"
+                );
+                assert_ne!(
+                    term.ansi[1], term.ansi[2],
+                    "{preset:?}: ANSI red and green should be distinct"
+                );
+                assert_ne!(
+                    term.ansi[2], term.ansi[4],
+                    "{preset:?}: ANSI green and blue should be distinct"
+                );
+            }
+
+            // MatchApp follows the active app theme's light/dark polarity and surfaces.
+            let matched = TerminalPalette::resolve(TerminalTheme::MatchApp, &app);
+            assert_eq!(matched.dark, app.dark, "{kind:?}");
+            assert_eq!(matched.background, app.surface0, "{kind:?}");
+            assert_eq!(matched.foreground, app.foreground, "{kind:?}");
+
+            // Light preset stays light even on dark app themes.
+            let light = TerminalPalette::resolve(TerminalTheme::Light, &app);
+            assert!(!light.dark, "{kind:?}");
+            assert!(light.background.intensity() > 0.9, "{kind:?}");
+            assert!(light.foreground.intensity() < 0.2, "{kind:?}");
+        }
+    }
+}
+
+const fn rgb_u32(rgb: u32) -> Color32 {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+/// Complete color scheme for a terminal canvas, independent of the app UI chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TerminalPalette {
+    pub dark: bool,
+    pub background: Color32,
+    pub foreground: Color32,
+    pub cursor: Color32,
+    pub cursor_unfocused: Color32,
+    pub selection: Color32,
+    pub ansi: [Color32; 16],
+}
+
+impl TerminalPalette {
+    /// Resolves `theme` into concrete terminal colors, consulting `app` only for `MatchApp`.
+    pub fn resolve(theme: TerminalTheme, app: &Palette) -> Self {
+        match theme {
+            TerminalTheme::Dark => Self::dark(),
+            TerminalTheme::ClassicConsole => Self::classic_console(),
+            TerminalTheme::MatchApp => Self::from_app(app),
+            TerminalTheme::Light => Self::light(),
+            TerminalTheme::TokyoNight => Self::tokyo_night(),
+            TerminalTheme::GruvboxDark => Self::gruvbox_dark(),
+            TerminalTheme::SolarizedDark => Self::solarized_dark(),
+            TerminalTheme::Nord => Self::nord(),
+        }
+    }
+
+    /// Derives a terminal palette directly from the active TPUI app palette.
+    pub fn from_app(app: &Palette) -> Self {
+        Self {
+            dark: app.dark,
+            background: app.surface0,
+            foreground: app.foreground,
+            cursor: app.foreground,
+            cursor_unfocused: app.foreground_muted,
+            selection: app.foreground.gamma_multiply(if app.dark { 0.2 } else { 0.15 }),
+            ansi: app.terminal_ansi(),
+        }
+    }
+
+    /// Default: crisp white text on a near-black canvas with a high-contrast 16-color ANSI palette.
+    pub const fn dark() -> Self {
+        Self {
+            dark: true,
+            background: Color32::from_rgb(0x0C, 0x0C, 0x0C),
+            foreground: Color32::from_rgb(0xF0, 0xF0, 0xF0),
+            cursor: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            cursor_unfocused: Color32::from_rgb(0x9A, 0x9A, 0x9A),
+            selection: rgba_translucent(0x78, 0xB4, 0xFF, 78),
+            ansi: [
+                rgb_u32(0x0C0C0C),
+                rgb_u32(0xE55561),
+                rgb_u32(0x4EC96B),
+                rgb_u32(0xE5C04B),
+                rgb_u32(0x5B9BF8),
+                rgb_u32(0xC678DD),
+                rgb_u32(0x4AC3C8),
+                rgb_u32(0xD8D8D8),
+                rgb_u32(0x7A7A7A),
+                rgb_u32(0xFF7A85),
+                rgb_u32(0x72E08B),
+                rgb_u32(0xFFE073),
+                rgb_u32(0x82B6FF),
+                rgb_u32(0xDF9AF5),
+                rgb_u32(0x76E2E6),
+                rgb_u32(0xFFFFFF),
+            ],
+        }
+    }
+
+    /// Classic Windows cmd.exe: pure black canvas, light gray text, and authentic VGA ANSI colors.
+    pub const fn classic_console() -> Self {
+        Self {
+            dark: true,
+            background: Color32::from_rgb(0x00, 0x00, 0x00),
+            foreground: Color32::from_rgb(0xC0, 0xC0, 0xC0),
+            cursor: Color32::from_rgb(0xF0, 0xF0, 0xF0),
+            cursor_unfocused: Color32::from_rgb(0x80, 0x80, 0x80),
+            selection: rgba_translucent(0xFF, 0xFF, 0xFF, 76),
+            ansi: [
+                rgb_u32(0x000000),
+                rgb_u32(0x800000),
+                rgb_u32(0x008000),
+                rgb_u32(0x808000),
+                rgb_u32(0x000080),
+                rgb_u32(0x800080),
+                rgb_u32(0x008080),
+                rgb_u32(0xC0C0C0),
+                rgb_u32(0x808080),
+                rgb_u32(0xFF0000),
+                rgb_u32(0x00FF00),
+                rgb_u32(0xFFFF00),
+                rgb_u32(0x0000FF),
+                rgb_u32(0xFF00FF),
+                rgb_u32(0x00FFFF),
+                rgb_u32(0xFFFFFF),
+            ],
+        }
+    }
+
+    /// Dark text on a crisp light terminal background.
+    pub const fn light() -> Self {
+        Self {
+            dark: false,
+            background: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            foreground: Color32::from_rgb(0x18, 0x18, 0x1B),
+            cursor: Color32::from_rgb(0x18, 0x18, 0x1B),
+            cursor_unfocused: Color32::from_rgb(0x71, 0x71, 0x7A),
+            selection: rgba_translucent(0x25, 0x63, 0xEB, 48),
+            ansi: [
+                rgb_u32(0x18181B),
+                rgb_u32(0xDC2626),
+                rgb_u32(0x15803D),
+                rgb_u32(0xA16207),
+                rgb_u32(0x2563EB),
+                rgb_u32(0x9333EA),
+                rgb_u32(0x0E7490),
+                rgb_u32(0x52525B),
+                rgb_u32(0x71717A),
+                rgb_u32(0xB91C1C),
+                rgb_u32(0x166534),
+                rgb_u32(0x854D0E),
+                rgb_u32(0x1D4ED8),
+                rgb_u32(0x7E22CE),
+                rgb_u32(0x155E75),
+                rgb_u32(0x3F3F46),
+            ],
+        }
+    }
+
+    /// Tokyo Night terminal palette.
+    pub const fn tokyo_night() -> Self {
+        Self {
+            dark: true,
+            background: Color32::from_rgb(0x1A, 0x1B, 0x26),
+            foreground: Color32::from_rgb(0xC0, 0xCA, 0xF5),
+            cursor: Color32::from_rgb(0xC0, 0xCA, 0xF5),
+            cursor_unfocused: Color32::from_rgb(0x56, 0x5F, 0x89),
+            selection: rgba_translucent(0x51, 0x6E, 0xB8, 96),
+            ansi: [
+                rgb_u32(0x15161E),
+                rgb_u32(0xF7768E),
+                rgb_u32(0x9ECE6A),
+                rgb_u32(0xE0AF68),
+                rgb_u32(0x7AA2F7),
+                rgb_u32(0xBB9AF7),
+                rgb_u32(0x7DCFFF),
+                rgb_u32(0xA9B1D6),
+                rgb_u32(0x565F89),
+                rgb_u32(0xFF7A93),
+                rgb_u32(0xB9F27C),
+                rgb_u32(0xFF9E64),
+                rgb_u32(0x7DA6FF),
+                rgb_u32(0xC0A3F7),
+                rgb_u32(0x89DDFF),
+                rgb_u32(0xC0CAF5),
+            ],
+        }
+    }
+
+    /// Gruvbox Dark terminal palette.
+    pub const fn gruvbox_dark() -> Self {
+        Self {
+            dark: true,
+            background: Color32::from_rgb(0x28, 0x28, 0x28),
+            foreground: Color32::from_rgb(0xEB, 0xDB, 0xB2),
+            cursor: Color32::from_rgb(0xEB, 0xDB, 0xB2),
+            cursor_unfocused: Color32::from_rgb(0x92, 0x83, 0x74),
+            selection: rgba_translucent(0xEB, 0xDB, 0xB2, 56),
+            ansi: [
+                rgb_u32(0x282828),
+                rgb_u32(0xCC241D),
+                rgb_u32(0x98971A),
+                rgb_u32(0xD79921),
+                rgb_u32(0x458588),
+                rgb_u32(0xB16286),
+                rgb_u32(0x689D6A),
+                rgb_u32(0xA89984),
+                rgb_u32(0x928374),
+                rgb_u32(0xFB4934),
+                rgb_u32(0xB8BB26),
+                rgb_u32(0xFABD2F),
+                rgb_u32(0x83A598),
+                rgb_u32(0xD3869B),
+                rgb_u32(0x8EC07C),
+                rgb_u32(0xEBDBB2),
+            ],
+        }
+    }
+
+    /// Solarized Dark terminal palette.
+    pub const fn solarized_dark() -> Self {
+        Self {
+            dark: true,
+            background: Color32::from_rgb(0x00, 0x2B, 0x36),
+            foreground: Color32::from_rgb(0x93, 0xA1, 0xA1),
+            cursor: Color32::from_rgb(0x93, 0xA1, 0xA1),
+            cursor_unfocused: Color32::from_rgb(0x58, 0x6E, 0x75),
+            selection: rgba_translucent(0x2A, 0xA1, 0x98, 68),
+            ansi: [
+                rgb_u32(0x073642),
+                rgb_u32(0xDC322F),
+                rgb_u32(0x859900),
+                rgb_u32(0xB58900),
+                rgb_u32(0x268BD2),
+                rgb_u32(0xD33682),
+                rgb_u32(0x2AA198),
+                rgb_u32(0xEEE8D5),
+                rgb_u32(0x586E75),
+                rgb_u32(0xCB4B16),
+                rgb_u32(0x859900),
+                rgb_u32(0xB58900),
+                rgb_u32(0x839496),
+                rgb_u32(0x6C71C4),
+                rgb_u32(0x93A1A1),
+                rgb_u32(0xFDF6E3),
+            ],
+        }
+    }
+
+    /// Nord terminal palette.
+    pub const fn nord() -> Self {
+        Self {
+            dark: true,
+            background: Color32::from_rgb(0x2E, 0x34, 0x40),
+            foreground: Color32::from_rgb(0xEC, 0xEF, 0xF4),
+            cursor: Color32::from_rgb(0xEC, 0xEF, 0xF4),
+            cursor_unfocused: Color32::from_rgb(0x61, 0x6E, 0x88),
+            selection: rgba_translucent(0x88, 0xC0, 0xD0, 68),
+            ansi: [
+                rgb_u32(0x3B4252),
+                rgb_u32(0xBF616A),
+                rgb_u32(0xA3BE8C),
+                rgb_u32(0xEBCB8B),
+                rgb_u32(0x81A1C1),
+                rgb_u32(0xB48EAD),
+                rgb_u32(0x88C0D0),
+                rgb_u32(0xE5E9F0),
+                rgb_u32(0x616E88),
+                rgb_u32(0xBF616A),
+                rgb_u32(0xA3BE8C),
+                rgb_u32(0xEBCB8B),
+                rgb_u32(0x81A1C1),
+                rgb_u32(0xB48EAD),
+                rgb_u32(0x8FBCBB),
+                rgb_u32(0xECEFF4),
+            ],
+        }
+    }
+
+    /// Muted ink guaranteed readable on [`Self::background`] (used for placeholder messages).
+    pub fn muted_foreground(&self) -> Color32 {
+        let candidate = self.foreground.lerp_to_gamma(self.background, 0.35);
+        if contrast(candidate, self.background) >= 4.5 {
+            candidate
+        } else {
+            self.foreground
+        }
+    }
 }
 
 impl From<&Palette> for crate::protocol::TerminalColors {
     fn from(p: &Palette) -> Self {
         let packed = packed_rgb;
         Self { foreground: packed(p.foreground), background: packed(p.surface0) }
+    }
+}
+
+impl From<&TerminalPalette> for crate::protocol::TerminalColors {
+    fn from(t: &TerminalPalette) -> Self {
+        Self {
+            foreground: packed_rgb(t.foreground),
+            background: packed_rgb(t.background),
+        }
     }
 }

@@ -47,9 +47,9 @@ Agent, terminal, browser, and CUA tabs split identically: drag to viewport/pane 
 
 Agents use Paseo tools on these tabs (incl. stock daemons): `browser_*` (incl. frames; off until enabled in daemon settings or empty browser tab; agent-clicked popups open as background tabs), `capture_terminal`, `send_terminal_keys`. Page `confirm`/`prompt` works for user clicks/typing; under agent control, auto-denies and reports to agent.
 
-Right-click links to copy or **Open In → Built-in/External Browser**; left-click default in **Settings → Chat → Links** (**Open In → Settings**); Ctrl/Cmd-click opens externally. Defaults to bundled JetBrains Mono; **Settings → Text and layout** sets installed monospace font and terminal size; box/block/arrow glyphs join on pixel edges; low-contrast text flips light/dark.
+Right-click links to copy or **Open In → Built-in/External Browser**; left-click default in **Settings → Chat → Links** (**Open In → Settings**); Ctrl/Cmd-click opens externally. Defaults to bundled JetBrains Mono and **White on Black** terminal colors across all app themes; **Settings → Appearance → Terminal style** picks the terminal scheme independently, **Settings → Text and layout** sets installed monospace font and terminal size; box/block/arrow glyphs join on pixel edges; low-contrast text flips light/dark.
 
-**Ctrl+\`**, palette **Quick terminal**, or backtick when no text field or terminal has focus toggles the workspace Quick Terminal (runs until `exit`; dark translucent except Win 2000; disabling in **Settings → Plugins** shows as a tab).
+**Ctrl+\`**, palette **Quick terminal**, or backtick when no text field or terminal has focus toggles the workspace Quick Terminal (runs until `exit`; uses the selected terminal style, translucent except Win 2000; disabling in **Settings → Plugins** shows as a tab).
 
 ## Skills
 
