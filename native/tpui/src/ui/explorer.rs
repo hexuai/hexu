@@ -1728,9 +1728,13 @@ pub(crate) fn manager_turn_edits(
             return None;
         }
         let path = detail.file_path.as_deref().or(detail.path.as_deref()).unwrap_or("Patch");
-        Some(json!({"rowId":row.id.to_string(),"path":super::timeline::relative_path(path, Some(cwd))}))
+        Some((row.id, path, detail))
     }).skip(offset);
-    let changes: Vec<_> = edits.by_ref().take(20).collect();
+    let changes: Vec<_> = edits.by_ref().take(20).map(|(row, path, detail)| {
+        let (added, removed) = detail.diff_stats();
+        json!({"rowId":row.to_string(),"path":super::timeline::relative_path(path, Some(cwd)),
+            "added":added,"removed":removed})
+    }).collect();
     Ok(json!({"promptRowId":prompt.id.to_string(),"edits":changes,"more":edits.next().is_some()}))
 }
 

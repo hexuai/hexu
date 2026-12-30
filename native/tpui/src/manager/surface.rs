@@ -124,6 +124,8 @@ impl AppState {
                     | "review_turn"
                     | "timeline_inspect"
                     | "focus_sets"
+                    | "usage_summary"
+                    | "profiles"
                     | "sweep_list"
                     | "arena_inspect"
                     | "cases"
@@ -535,6 +537,27 @@ impl AppState {
         }
     }
 
+    fn manager_usage(&self, p: &Value) -> Reply {
+        use crate::statistics::{Amount, SLOT_SECS};
+        if !self.is_local_host() || !self.config.builtin_plugin_uis.use_statistics() {
+            return Err("Usage statistics need a local host with Statistics enabled.");
+        }
+        let days = p["days"].as_i64().unwrap_or(7).clamp(1, 30);
+        let since = jiff::Timestamp::now().as_second() - days * 86400;
+        let Some(data) = self.statistics.data() else {
+            return Ok(json!({"loading":true,"issue":self.statistics.issue}));
+        };
+        let rows = &data.rows[data.rows.partition_point(|row| row.slot < since.div_euclid(SLOT_SECS))..];
+        const MAX_ROWS: usize = 5000;
+        let mut usage = Amount::default();
+        for row in rows.iter().rev().take(MAX_ROWS) {
+            usage += row.amount;
+        }
+        Ok(json!({"days":days,"tokens":usage.tokens(),"requests":usage.requests,
+            "reportedUsd":usage.reported as f64 / 1_000_000.0,"truncated":rows.len() > MAX_ROWS,
+            "scanning":self.statistics.progress().is_some(),"issue":self.statistics.issue}))
+    }
+
     fn manager_views(&mut self, ctx: &egui::Context, action: &str, p: &Value, id: &str) -> Reply {
         match action {
             "review_open" | "review_turn" | "review_stage" | "review_send" => {
@@ -635,6 +658,27 @@ impl AppState {
                     self.jump_to_timeline_row(agent, row);
                 }
                 return Ok(data);
+            }
+            "usage_summary" => return self.manager_usage(p),
+            "profiles" => {
+                if !self.supports_profiles() {
+                    return Err("Agent profiles unavailable on this daemon.");
+                }
+                let profiles: Vec<_> = self.available_profiles().take(40).map(|(profile, _)| {
+                    json!({"id":profile.id,"name":profile.name,"provider":profile.provider,"model":profile.model,
+                        "mode":profile.mode_id,"thinking":profile.thinking_option_id})
+                }).collect();
+                return Ok(json!({"profiles":profiles}));
+            }
+            "profile_select" => {
+                if self.active_view != ActiveView::NewWorkspace {
+                    return Err("Open the new agent launch form first.");
+                }
+                let id = field(p, "profileId")?;
+                if !self.select_profile(id) {
+                    return Err("Could not select that profile.");
+                }
+                return Ok(json!({"profileId":id}));
             }
             "graph_classic" => {
                 let flat = match p["dimension"].as_str() {
