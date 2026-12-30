@@ -5515,12 +5515,11 @@ mod tests {
     }
 
     #[test]
-    fn manager_microvm_config_is_atomic_and_inspection_omits_launcher_secrets() {
+    fn manager_microvm_config_is_atomic_and_inspection_reports_smolvm() {
         let (mut state, mut rx) = connected_state_with_manager();
         let ctx = egui::Context::default();
-        state.config.microvm.custom = "private launcher".into();
         let configure = |patch| request(json!({"domain":"microvm","action":"configure","settings":patch}));
-        let patch = json!({"enabled":true, "backend":"smolVm", "persistent":true, "image":"guest",
+        let patch = json!({"enabled":true, "persistent":true, "image":"guest",
             "network":"offline", "mount":"read-only", "cpus":4, "memoryMiB":4096, "diskGiB":12});
         assert!(state.apply_manager_action(&ctx, &configure(patch.clone())));
         assert_eq!(response(&mut rx)["data"]["settings"], patch);
@@ -5542,8 +5541,8 @@ mod tests {
         state.finish_manager_microvm();
         let reply = response(&mut rx);
         assert_eq!(reply["data"]["settings"], patch);
-        assert!(reply["data"]["runtimes"].is_array());
-        assert!(!reply.to_string().contains("private launcher"));
+        assert_eq!(reply["data"]["runtimes"].as_array().unwrap().len(), 1);
+        assert_eq!(reply["data"]["runtimes"][0]["backend"], "smolVm");
         state.daemon_url = "wss://remote.test/ws".into();
         assert!(!state.apply_manager_action(&ctx, &configure(json!({"enabled":false}))));
         assert_eq!(response(&mut rx)["ok"], false);

@@ -39,7 +39,7 @@ that require confirmation.
 | `manager.browser.action` / `manager_browser_action` | `list`, `open`, `focus`, `navigate`, `reload`, `back`, `forward`, `close`. Use `browserId` for an existing tab. URLs must use HTTP or HTTPS without embedded credentials. | `close` |
 | `manager.schedules.action` / `manager_schedule_action` | `list`, `create`, `update`, `pause`, `resume`, `run_once`, `delete`. Select an existing schedule by `scheduleId` or unique `query`. | `create`, `update`, `run_once`, `delete` |
 | `manager.subscriptions.action` / `manager_subscriptions_action` | `list`, `usage`, `routing`, `open`, `switch`. Use `accountId` to set the family default or add an agent to route one chat. Summaries exclude credentials and raw provider responses. | `switch` |
-| `manager.microvm.action` / `manager_microvm_action` | `inspect` reports local runtimes, settings and the selected or specified workspace machine. `configure` updates window defaults with a partial `settings` object. Use a workspace for `suspend`, `resume` or `destroy`. | `destroy` |
+| `manager.microvm.action` / `manager_microvm_action` | `inspect` reports smolvm support, settings and the selected or specified workspace machine. `configure` updates window defaults with a partial `settings` object. Use a workspace for `suspend`, `resume` or `destroy`. | `destroy` |
 | `manager.system.action` / `manager_system_action` | `diagnostics` reports host resources, connected hosts and the live daemon version and runtime (Standard Paseo or TurboPaseo). Filter `plugins` and `skills` with `query`. Without live inventory, plugins fall back to daemon configuration. Retry skills while `loading` is true. | |
 | `manager.resources.action` / `manager_resource_action` | `summary` or `inspect` reads Resources in pages of 50 agents, processes and scratch entries. Advance `offset` by 50. Use `refresh` to request a sample. For [Automatic resource QoS](../../docs/guides/tpui.md#resources-and-cleanup), use `set_auto_optimize` with `enabled` or `set_agent_priority` with `agentId` and `priority`. | |
 | Same Resources RPC and tool | `set_cpu_limit` takes `percent` (1 to 100 or `null` to remove). `set_disk_limit` takes `diskMode` (`off`, `auto`, `gentle`, `heavy` or `strict`). Both need a controllable local Linux daemon group. | |
@@ -49,9 +49,9 @@ that require confirmation.
 | Same views RPC and tool | `explorer` selects a tab (`git` selects Changes). `open_file` takes a workspace-relative path and optional one-based line. `board_read` opens the workspace Board and returns up to 50 recent posts. `board_post` accepts text and optional `parentId`. | `board_post` |
 | Same views RPC and tool | `vibe`, `minimize_vibe` (keeps music playing in the dock orb), `zen`, `bug_triage`, `cases`. Select a specific bug with `caseId`. | |
 
-For MicroVM defaults, set `enabled`, `backend`, `persistent`, `image`, `mount` (`read-only` or `read-write`),
-`network` (`offline` or `allow`), `cpus`, `memoryMiB` or `diskGiB`. Persistent mode requires
-`smolVm` or `auto`. See [limits and machine lifecycle](../../docs/research/agent-microvms.md#set-smolvm-limits).
+For MicroVM defaults, set `enabled`, `persistent`, `image`, `mount` (`read-only` or `read-write`),
+`network` (`offline` or `allow`), `cpus`, `memoryMiB` or `diskGiB`.
+See [limits and machine lifecycle](../../docs/research/agent-microvms.md#set-smolvm-limits).
 Manager requires a local TPUI connection. Enable MicroVMs before changing machine state.
 
 To create a schedule, supply `prompt`, `cron` and optionally `timezone`. Choose an existing agent

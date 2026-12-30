@@ -1,6 +1,5 @@
 //! Local agent jobs. No daemon request can express a required VM boundary.
 
-mod firecracker;
 mod probe;
 mod run;
 pub mod smol;
@@ -11,155 +10,47 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MicroVmBackend {
-    #[default]
-    Auto,
-    Firecracker,
-    Tart,
-    DockerSandbox,
-    SmolVm,
-    AppleContainer,
-    Libkrun,
-    Edera,
-    Lima,
-    Custom,
-    #[serde(other)]
-    Unknown,
-}
-
-use MicroVmBackend::*;
-
-impl MicroVmBackend {
-    pub const ALL: [Self; 10] = [
-        Auto,
-        SmolVm,
-        Firecracker,
-        Tart,
-        DockerSandbox,
-        AppleContainer,
-        Libkrun,
-        Edera,
-        Lima,
-        Custom,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Auto => "Auto",
-            Firecracker => "Firecracker",
-            Tart => "Tart",
-            DockerSandbox => "Docker Sandboxes",
-            SmolVm => "smolvm",
-            AppleContainer => "Apple container",
-            Libkrun => "libkrun (Podman)",
-            Edera => "Edera",
-            Lima => "Lima",
-            Custom => "Custom",
-            Unknown => "Unsupported backend",
-        }
-    }
-
-    pub fn suspend(self) -> &'static str {
-        match self {
-            Firecracker => "RAM snapshots via the Firecracker API",
-            Tart => "RAM suspend with compatible guests (Linux from Tart 2.42)",
-            SmolVm => "RAM pause and resume on branchable machines",
-            DockerSandbox => "Local stop keeps files only",
-            Edera => "Zone suspend and version-dependent RAM export",
-            Lima => "RAM snapshots only with running, mount-free QEMU guests",
-            AppleContainer | Libkrun => "No portable RAM resume",
-            _ => "Resume support depends on the launcher",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub enabled: bool,
-    pub backend: MicroVmBackend,
     pub persistent: bool,
     pub limits: smol::Limits,
     pub writable: bool,
     pub offline: bool,
     pub harness: String,
     pub image: String,
-    pub tap: String,
-    pub custom: String,
-    pub extra_args: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
-            backend: Auto,
             persistent: false,
             limits: smol::Limits::default(),
             writable: false,
             offline: false,
             harness: r#"["opencode","run","--"]"#.into(),
             image: String::new(),
-            tap: String::new(),
-            custom: String::new(),
-            extra_args: "[]".into(),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runtime {
-    pub backend: MicroVmBackend,
     program: PathBuf,
     pub smol: smol::Support,
-    // Guest bundle for Firecracker, OCI runtime for Podman.
-    resource: Option<PathBuf>,
 }
 
 impl Runtime {
     pub fn policy(&self, settings: &Settings) -> Result<(), &'static str> {
-        match self.backend {
-            SmolVm if !settings.limits.valid() => Err("Invalid smolvm resource limits."),
-            SmolVm if !settings.offline && !self.smol.allow => {
-                Err("Update smolvm for --block-private or choose Offline.")
-            }
-            Firecracker if settings.writable => Err("Firecracker needs an isolated copy. Choose Protect host."),
-            Tart | DockerSandbox if settings.offline => {
-                Err("Offline is unavailable here. Choose a backend with network isolation.")
-            }
-            Custom if self.program != std::path::Path::new(&settings.custom) => {
-                Err("Check the new launcher path again.")
-            }
-            _ => Ok(()),
+        if !settings.limits.valid() {
+            return Err("Invalid smolvm resource limits.");
         }
-    }
-}
-
-#[derive(Default)]
-pub struct Report(Vec<(MicroVmBackend, Result<Runtime, &'static str>)>);
-
-impl Report {
-    pub fn resolve(&self, choice: MicroVmBackend, settings: &Settings) -> Result<&Runtime, &'static str> {
-        if choice == Auto {
-            return self
-                .0
-                .iter()
-                .filter_map(|(_, result)| result.as_ref().ok())
-                .find(|rt| rt.backend != Custom && rt.policy(settings).is_ok())
-                .ok_or("No compatible runtime. Select a backend for setup instructions.");
+        if !settings.offline && !self.smol.allow {
+            return Err("Update smolvm for --block-private or choose Offline.");
         }
-        let runtime = self
-            .0
-            .iter()
-            .find(|(backend, _)| *backend == choice)
-            .ok_or("Choose a supported backend.")?
-            .1
-            .as_ref()
-            .map_err(|e| *e)?;
-        runtime.policy(settings)?;
-        Ok(runtime)
+        Ok(())
     }
 }
 
@@ -178,35 +69,33 @@ fn worker<T: Send + Sync + 'static>(
             .map_err(|e| e.to_string())
             .and_then(task);
         let _ = result.set(answer);
-        // New agent and Experimental settings draw outside the retained panes.
-        crate::pane::wake_for_events(&ctx);
+        crate::pane::wake_panes(&ctx, &[crate::pane::Pane::Composer]);
     }) {
         let _ = job.set(Err(error.to_string()));
     }
     job
 }
 
-pub fn check(ctx: egui::Context, custom: String) -> Job<Report> {
+pub fn check(ctx: egui::Context) -> Job<Runtime> {
     if cfg!(test) {
-        return Arc::new(OnceLock::from(Ok(Report::default())));
+        return Arc::new(OnceLock::from(Err("smolvm probes are disabled in tests.".into())));
     }
-    worker(ctx, move |rt| Ok(probe::local(&rt, &custom)))
+    worker(ctx, |rt| probe::local(&rt).map_err(str::to_owned))
 }
 
 pub fn launch(ctx: egui::Context, runtime: Runtime, settings: Settings, folder: String, prompt: String) -> Job<String> {
     if cfg!(test) || !settings.enabled {
         return Arc::new(OnceLock::from(Err("VM launch is disabled.".into())));
     }
-    worker(ctx, move |rt| {
-        rt.block_on(run::launch(runtime, settings, folder, prompt))
-    })
+    worker(ctx, move |rt| rt.block_on(run::launch(runtime, settings, folder, prompt)))
 }
 
 #[derive(Default)]
 pub struct Panel {
     pub target: Option<(String, String, String)>,
     pub prompt: String,
-    pub result: Option<(MicroVmBackend, Job<String>)>,
+    pub return_to_chat: bool,
+    pub result: Option<Job<String>>,
     pub persistent: bool,
     pub session: Option<Job<smol::Session>>,
     pub confirm_destroy: Option<String>,
@@ -214,7 +103,7 @@ pub struct Panel {
 
 impl Panel {
     pub fn busy(&self) -> bool {
-        self.result.as_ref().is_some_and(|(_, job)| job.get().is_none())
+        self.result.as_ref().is_some_and(|job| job.get().is_none())
             || self.session.as_ref().is_some_and(|job| job.get().is_none())
     }
 }
