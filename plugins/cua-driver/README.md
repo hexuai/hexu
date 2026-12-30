@@ -1,30 +1,49 @@
-# CUA Driver for Paseo and TurboPaseo
+# Computer Use for Paseo and TurboPaseo
 
-Configure computer-use targets for agents using the official `@trycua/cua-driver` binary and MCP server. Each agent or workspace can be set to **Off**, **Let it choose**, **This computer**, or **Its own desktop** (an isolated Linux desktop container).
+Lets agents see and operate a screen through [Cua Driver](https://cua.ai): the screen of the daemon host, or a Linux desktop of their own in a container. You can watch either screen live and take control of the desktop.
 
 ## Install
 
-Use Paseo 0.23.0 or later. Install `cua-driver` on the daemon host (for example via `@trycua/cua-driver` or `~/.local/bin/cua-driver`) and verify `cua-driver manifest --pretty` works. Enable plugin loading in **Settings -> Plugins**, then install this plugin from the TurboPaseo checkout:
+Use Paseo 0.23.0 or later. Enable plugin loading in **Settings → Plugins**, then install this plugin from the TurboPaseo checkout:
 
 ```sh
 paseo plugin install "$PWD/plugins/cua-driver"
 ```
 
-When connected to a daemon with `cua-driver` installed, TPUI automatically shows the **CUA** tab in the Explorer, the **CUA** pill in the composer toolbar, and the **Explorer: CUA computer use** command palette entry. Paseo web and mobile clients also receive the **CUA** workspace panel and sidebar screen.
+TPUI shows the **Computer Use** tab in the Explorer, a composer pill while an agent uses it, and the palette command **Explorer: Computer Use**. Paseo web and mobile clients get the **Computer Use** workspace panel and sidebar screen.
 
-## Targets
+## Set up the daemon host
 
-- **Off**: No CUA MCP server is injected into the agent.
-- **Let it choose** (`auto`): Uses **Its own desktop** when the container is running, otherwise **This computer** when local control is enabled.
-- **This computer** (`this-computer`): Connects agents to the host `cua-driver` embedded daemon (`cua-driver serve --embedded --socket <path>` and `cua-driver mcp --embedded --socket <path>`). Requires turning on **Enable local control** (off by default). Never silently falls back when unavailable.
-- **Its own desktop** (`private-desktop`): Connects agents to an isolated Linux desktop container running `cua-driver` over Podman (preferred) or Docker (`podman exec -i <container> cua-driver mcp`). Supports **Shared** (one desktop per workspace) and **Per-agent** isolation plus optional read-only or read-write workspace mounts.
+The **Setup** list in the panel shows what is ready and what is missing, with a command to copy for each gap. `tp doctor` prints the same list, and `tp doctor --json` has it under `computer_use`; a gap there does not fail the check.
 
-## Safety and control
+| Place | Needs |
+| --- | --- |
+| **This computer** | `cua-driver`, a graphical session on Linux, and the Accessibility and Screen Recording permissions on macOS |
+| **Its own desktop** | Podman (preferred) or Docker, and the desktop image |
 
-- **Enable local control** starts off by default so agents cannot touch the local screen until you opt in.
-- **Take control** pauses CUA immediately, revokes live `cua-driver` sessions, and blocks new CUA MCP injection until you click **Hand back**.
-- Custom binary paths (`CUA_DRIVER_PATH` or plugin config) and custom socket endpoints (for remote hosts or Sortie VMs forwarding `cua-driver`) are supported without replacing the official `cua-driver` MCP protocol.
+**Pull desktop image** downloads `docker.io/trycua/xfce-cua:latest`. The npm package `@trycua/cua-driver` has no `cua-driver` command, so use the installer that the list names.
+
+## Choose where an agent works
+
+Set the place for one agent or as the default of a workspace:
+
+- **Off**: The agent gets no computer use tools.
+- **Let it choose** (`auto`): Uses **Its own desktop** while that runs, otherwise **This computer** if local control is enabled.
+- **This computer** (`this-computer`): Uses the `cua-driver` of the daemon host. Needs **Enable local control**, which is off by default. If the driver is unavailable, nothing else takes its place.
+- **Its own desktop** (`private-desktop`): Uses `cua-driver` in a container. **Shared** gives each workspace one desktop, **Per-agent** gives each agent one. The workspace folder can be mounted read-only or read-write.
+
+## Watch and take control
+
+The tiles of **This computer** and **Its own desktop** show the live screen while they are in view.
+
+- **Take control** pauses the agent on both screens and gives no new agent computer use until you click **Hand back**.
+- On its own desktop, the agent's driver is suspended. A call that the agent makes then waits until you hand back, or fails at the agent's own time limit.
+- TPUI also sends your mouse and keyboard to its own desktop while you have control. Paseo web and mobile clients only pause the agent.
+
+## Use another driver or socket
+
+Set `CUA_DRIVER_PATH` or the plugin configuration to use another `cua-driver` binary. Set a socket under **Diagnostics** to use a driver elsewhere, such as one forwarded from a Sortie VM.
 
 ## Diagnostics
 
-The plugin runs read-only checks on demand using `cua-driver manifest --pretty`, `cua-driver doctor --json`, `cua-driver status`, and `cua-driver permissions status --json` (macOS), plus `podman info` / `docker info` for Private Desktop readiness.
+The plugin runs these read-only checks on demand: `cua-driver manifest --pretty`, `cua-driver doctor --json`, `cua-driver status`, `cua-driver permissions status --json` (macOS), and `podman info` or `docker info`.

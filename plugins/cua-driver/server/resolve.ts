@@ -57,7 +57,7 @@ export function resolveTarget(input: ResolveInput): TargetResolution {
       ...base,
       effective: "unavailable",
       ready: false,
-      reason: "User has taken control (CUA input is paused).",
+      reason: "You have control. The agent waits until you hand it back.",
     };
   }
 
@@ -88,7 +88,7 @@ export function resolveTarget(input: ResolveInput): TargetResolution {
       effective: "unavailable",
       ready: false,
       reason:
-        "No computer target is ready. Start Private Desktop or enable local control in the CUA panel.",
+        "Nothing is ready. Start its own desktop or enable local control.",
     };
   }
 
@@ -98,7 +98,7 @@ export function resolveTarget(input: ResolveInput): TargetResolution {
         ...base,
         effective: "unavailable",
         ready: false,
-        reason: "Local control is disabled. Turn on Enable local control in the CUA panel.",
+        reason: "Local control is off. Turn on Enable local control below.",
       };
     }
     if (!local.available && !local.usingCustomSocket) {
@@ -136,7 +136,7 @@ export function resolveTarget(input: ResolveInput): TargetResolution {
       reason:
         privateDesktop.error ??
         privateDesktop.setupHint ??
-        "Private desktop is not running. Start it in the CUA panel.",
+        "Its own desktop is not running. Start it below.",
     };
   }
   return {
@@ -160,7 +160,7 @@ export function buildGuidancePrompt(input: {
       ? `via custom socket ${local.socketPath}`
       : "on the user's local desktop";
     return [
-      `Computer use (CUA) is enabled for **This computer** (${modeNote}) through the \`cua\` MCP server.`,
+      `Computer use is enabled for **This computer** (${modeNote}) through the \`cua\` MCP server.`,
       "You are sharing the user's real screen and apps: avoid disturbing unrelated windows, inspect state before clicking, and stop immediately if the user takes control.",
     ].join(" ");
   }
@@ -173,7 +173,7 @@ export function buildGuidancePrompt(input: {
           ? "The workspace folder is mounted read-only at /workspace."
           : "No host workspace folders are mounted.";
     return [
-      `Computer use (CUA) is enabled for **Its own desktop** (isolated ${privateDesktop.isolation} Linux desktop container \`${privateDesktop.containerName}\`) through the \`cua\` MCP server.`,
+      `Computer use is enabled for **Its own desktop** (isolated ${privateDesktop.isolation} Linux desktop container \`${privateDesktop.containerName}\`) through the \`cua\` MCP server.`,
       `${shareNote} Your desktop actions do not touch the user's own screen.`,
     ].join(" ");
   }
@@ -188,7 +188,7 @@ export function buildGuidancePrompt(input: {
         ? "This computer"
         : "Its own desktop";
     const reason = resolution.reason ?? "The configured target is not ready.";
-    return `Computer use (CUA) is pinned to **${label}**, which is currently unavailable: ${reason} Do not assume computer-use tools are active; tell the user how to enable or start it in the CUA panel.`;
+    return `Computer use is pinned to **${label}**, which is currently unavailable: ${reason} Do not assume computer-use tools are active; tell the user how to enable or start it in the Computer Use panel.`;
   }
 
   return null;
@@ -267,10 +267,10 @@ export function buildStatusHints(input: {
   const { state, resolution, local, privateDesktop } = input;
 
   if (state.takeover.paused) {
-    hints.push("Control is paused. Click Hand back to allow agent screen actions again.");
+    hints.push("You have control. Hand it back to let the agent go on.");
   }
   if (!local.available && !local.usingCustomSocket) {
-    hints.push("Install cua-driver (`npm i -g @trycua/cua-driver` or place `cua-driver` in `~/.local/bin`).");
+    hints.push("Install Cua Driver to use this computer.");
   } else if (local.permissions.actionHint) {
     hints.push(local.permissions.actionHint);
   }

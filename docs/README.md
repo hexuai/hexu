@@ -6,7 +6,7 @@
 - [Native daemon](guides/daemon.md): install, migrate, and configure the Porffor daemon (`tp`).
 - [Porffor port](guides/porffor-port.md): build architecture, compiler patches, verification.
 - [Model usage](guides/model-usage.md): picker rate hints, billing routes, refresh steps.
-- [CUA driver plugin](../plugins/cua-driver/README.md): `@trycua/cua-driver` setup for local or private-desktop computer use.
+- [Computer Use plugin](../plugins/cua-driver/README.md): agents on this computer or their own desktop, setup, live view, and control.
 
 ## Releases (`releases/`)
 
