@@ -90,6 +90,12 @@ jobs:
         shell: bash
         run: scripts/ci-source-times.sh restore native/tpui/target native/tpui
       # The tests spend their time in dependencies, so those are optimized. The cache has them built.
+      # A step of its own, so that a failed test does not leave main without a cache.
+      - name: Build the tests
+        id: build
+        shell: bash
+        working-directory: ${{ env.SOURCE }}/native/tpui
+        run: cargo test --locked --config 'profile.dev.package."*".opt-level=2' --no-run
       - name: Run unit tests on Linux
         if: runner.os == 'Linux'
         working-directory: ${{ env.SOURCE }}/native/tpui
@@ -117,11 +123,11 @@ jobs:
           grep -E 'a_running_program_is_replaced_and_removed_later \.\.\. ok' "$RUNNER_TEMP/tests.txt"
       # Pull requests read the caches of main and save none, which would push those out.
       - name: List what was built
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' }}
         shell: bash
         run: scripts/ci-source-times.sh save native/tpui/target native/tpui
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' }}
         with:
           path: *cached
           key: ${{ steps.cache.outputs.cache-primary-key }}
