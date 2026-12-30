@@ -2894,6 +2894,32 @@ fn show_sidebar_section(
     action.config_changed |= changed;
 }
 
+fn connection_target(draft: &str) -> Result<&str, &'static str> {
+    let url = match draft.trim() {
+        "" => DEFAULT_DAEMON_URL,
+        url => url,
+    };
+    parse_connection(url)?;
+    Ok(url)
+}
+
+fn parse_connection(url: &str) -> Result<crate::connection::Connection, &'static str> {
+    let parsed = crate::connection::Connection::parse(url)?;
+    if parsed.url.port() == Some(0) {
+        return Err("Use a port from 1 to 65535.");
+    }
+    Ok(parsed)
+}
+
+#[test]
+fn connection_target_checks_the_address_before_switching_hosts() {
+    assert_eq!(connection_target("  "), Ok(DEFAULT_DAEMON_URL));
+    assert_eq!(connection_target(" ws://[::1]:1234/ws "), Ok("ws://[::1]:1234/ws"));
+    for invalid in ["localhost", "ws://localhost:0", "ws://localhost:65536", "https://host/#offer=bad"] {
+        assert!(connection_target(invalid).is_err());
+    }
+}
+
 fn show_connection_section(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -2949,7 +2975,14 @@ fn show_connection_section(
             mono: true,
             ..Default::default()
         };
-        text_field(ui, p, "daemon_url", url_draft, DEFAULT_DAEMON_URL, width, mono);
+        let error_id = ui.make_persistent_id("daemon_url_error");
+        if text_field(ui, p, "daemon_url", url_draft, DEFAULT_DAEMON_URL, width, mono).changed() {
+            ui.data_mut(|d| d.remove::<String>(error_id));
+        }
+        if let Some(message) = ui.data(|d| d.get_temp::<String>(error_id)) {
+            ui.add_space(8.0);
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, &message);
+        }
         ui.add_space(14.0);
         field_label(ui, p, "Password");
         let masked = FieldStyle {
@@ -2963,19 +2996,16 @@ fn show_connection_section(
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
             let connect = TextButton::new(ButtonKind::Primary, "Save and reconnect").icon(Icon::Plug);
             if connect.show(ui, p).clicked() {
-                let trimmed = url_draft.trim();
-                let url = if trimmed.is_empty() {
-                    DEFAULT_DAEMON_URL.to_owned()
-                } else {
-                    trimmed.to_owned()
-                };
-                url_draft.clone_from(&url);
-                if crate::connection::Connection::parse(&url).is_ok_and(|c| c.rememberable()) {
-                    config.daemon_url.clone_from(&url);
+                match connection_target(url_draft) {
+                    Ok(url) => {
+                        let password = (!password_draft.is_empty()).then(|| password_draft.clone());
+                        action.reconnect = Some((url.to_owned(), password));
+                    }
+                    Err(message) => {
+                        ui.data_mut(|d| d.insert_temp(error_id, message.to_owned()));
+                        ui.ctx().request_repaint();
+                    }
                 }
-                let password = (!password_draft.is_empty()).then(|| password_draft.clone());
-                action.reconnect = Some((url, password));
-                action.config_changed = true;
             }
             if url_draft.trim() != DEFAULT_DAEMON_URL
                 && TextButton::new(ButtonKind::Secondary, "Use the default URL")
@@ -2983,6 +3013,7 @@ fn show_connection_section(
                     .clicked()
             {
                 *url_draft = DEFAULT_DAEMON_URL.to_owned();
+                ui.data_mut(|d| d.remove::<String>(error_id));
             }
         });
         ui.add_space(2.0);
@@ -3445,7 +3476,7 @@ fn show_connection_section(
             .clicked()
         {
             let url = lan_view.state.manual_url.trim().to_owned();
-            match crate::connection::Connection::parse(&url) {
+            match parse_connection(&url) {
                 Ok(parsed) => {
                     let is_relay = parsed.relay.is_some()
                         && !(url.starts_with("relay://") && url.contains("ssl=false"));
@@ -3560,7 +3591,7 @@ fn show_worktree_settings(
             ui.available_width(), FieldStyle { mono: true, ..Default::default() },
         );
         ui.add_space(6.0);
-        ui.label(muted(p, "Leave blank to use the default. Changing this directory requires a daemon restart."));
+        ui.label(muted(p, "Relative paths start at the daemon home. Leave blank for its worktrees folder. Restart the daemon to apply changes."));
         if worktrees.restart_required {
             ui.add_space(6.0);
             badge(ui, p, Tone::Warning, "Restart required");
