@@ -731,8 +731,7 @@ endif
 ifeq ($(UNAME_S),Linux)
   SINGLE_RUST_TARGET := $(subst -linux-,-unknown-linux-,$(MUSL_TARGET))
   SINGLE_RUST_ENV := ZIG="$(ZIG)" ZIG_TARGET="$(MUSL_TARGET)" \
-    CC_$(subst -,_,$(SINGLE_RUST_TARGET))="$(ROOT)/scripts/zig-cc.sh" \
-    CARGO_TARGET_$(shell echo $(SINGLE_RUST_TARGET) | tr a-z- A-Z_)_LINKER="$(ROOT)/scripts/zig-cc.sh"
+    CC_$(subst -,_,$(SINGLE_RUST_TARGET))="$(ROOT)/scripts/zig-cc.sh"
 else ifneq ($(EXE),)
   SINGLE_RUST_TARGET := x86_64-pc-windows-msvc
   SINGLE_RUST_ENV := env -u CC -u CXX CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
