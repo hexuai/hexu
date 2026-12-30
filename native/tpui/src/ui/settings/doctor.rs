@@ -19,10 +19,12 @@ struct Snapshot {
 type Check = Arc<OnceLock<Result<Snapshot, String>>>;
 
 fn run() -> Result<Snapshot, String> {
-    let (report, json) = tp::doctor().map_err(|trouble| match trouble {
+    let (mut report, json) = tp::doctor().map_err(|trouble| match trouble {
         Trouble::Missing => "Could not start tp doctor. Check that tp is installed.".to_owned(),
         Trouble::Failed(error) => error,
     })?;
+    // The local check stays live after an update, even with an older tp.
+    report.issues.retain(|issue| !issue.starts_with("Outdated local skill: "));
     Ok(Snapshot {
         report,
         checked: jiff::Timestamp::now()
@@ -49,6 +51,9 @@ fn start(ctx: egui::Context) -> Check {
 }
 
 pub(super) fn warning(ui: &Ui) -> bool {
+    if super::skills::warning(ui) {
+        return true;
+    }
     ui.data(|d| d.get_temp::<Check>(egui::Id::unique("settings/doctor")))
         .is_some_and(|check| match check.get() {
             Some(Err(_)) => true,
@@ -57,7 +62,7 @@ pub(super) fn warning(ui: &Ui) -> bool {
         })
 }
 
-pub(super) fn show(ui: &mut Ui, p: &Palette) {
+pub(super) fn show(ui: &mut Ui, p: &Palette, active: &mut super::SettingsSection) {
     super::group_heading(
         ui,
         p,
@@ -65,6 +70,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
         "Doctor",
         "Check the local installation and daemon with tp doctor.",
     );
+    super::skills::banner(ui, p, Some(active));
     let id = egui::Id::unique("settings/doctor");
     let check = ui
         .data(|data| data.get_temp::<Check>(id))
@@ -88,7 +94,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
                 Some(_) => "Daemon stopped".into(),
                 None => "Daemon status unavailable".into(),
             };
-            match report.issues.len() {
+            match report.issues.len() + usize::from(super::skills::warning(ui)) {
                 0 => ("No issues found".to_owned(), detail, p.dot_success),
                 n => (format!("{} found", plural(n, "issue")), detail, p.dot_warning),
             }
@@ -100,6 +106,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
                 .show(ui, p)
                 .clicked()
             {
+                super::skills::refresh(ui);
                 let next = start(ui.ctx().clone());
                 ui.data_mut(|data| data.insert_temp(id, next));
                 ui.ctx().request_repaint();
@@ -172,4 +179,11 @@ fn fact(ui: &mut Ui, p: &Palette, name: &str, value: &str) {
     let columns = Layout::left_to_right(Align::Center);
     let mut cell = ui.new_child(UiBuilder::new().max_rect(area).layout(columns));
     cell.add(egui::Label::new(RichText::new(value).font(font).color(p.foreground)).truncate());
+}
+
+#[cfg(test)]
+pub(super) fn healthy(ctx: &egui::Context) {
+    let snapshot = Snapshot { report: Report::default(), checked: "Now".into(), json: "{}".into() };
+    let check: Check = Arc::new(OnceLock::from(Ok(snapshot)));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("settings/doctor"), check));
 }

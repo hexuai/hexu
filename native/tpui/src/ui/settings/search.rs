@@ -153,7 +153,7 @@ const GROUPS: &[Destination] = &[
         "Budgets",
         "session tokens input output limit cost usd dollars spending stop the active turn warn cap apply reset default",
     ),
-    group(Skills, "Skills", "install tpui paseo daemon computer"),
+    group(Skills, "Skills", "install update outdated tpui turbopaseo paseo daemon computer"),
     group(Git, "Git", "use ugit commands processes limits concurrent concurrency parallel starts per second rate"),
     group(Git, "Worktrees", "worktree root directory folder path managed"),
     group(BugReports, "Bug reports", "crashes logs daemon"),
@@ -203,7 +203,7 @@ const GROUPS: &[Destination] = &[
     ),
     group(LocalDaemon, "Logs and diagnostics", "daemon logs lines doctor migration check safe fixes copy refresh"),
     group(LocalDaemon, "Installed releases", "local versions release history roll back rollback"),
-    group(Doctor, "Doctor", "health check issues warnings report json run again"),
+    group(Doctor, "Doctor", "health check issues warnings outdated skills report json run again"),
     group(Doctor, "Daemon", "endpoint listener port executable"),
     group(Doctor, "Installation", "release prefix paseo home folders executable another installation restart reload"),
     group(

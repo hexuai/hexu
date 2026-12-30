@@ -286,37 +286,11 @@ fn connect(instance: Option<u32>) -> io::Result<UnixStream> {
     }))
 }
 
-/// The files of the bundled skills, by their path in a skills directory.
-const SKILL_FILES: [(&str, &[u8]); 7] = [
-    (
-        "tpui-tabbar/SKILL.md",
-        include_bytes!("../skills/tpui-tabbar/SKILL.md"),
-    ),
-    (
-        "tpui-plugin/SKILL.md",
-        include_bytes!("../skills/tpui-plugin/SKILL.md"),
-    ),
-    (
-        "tpui-plugin/scripts/preview.ts",
-        include_bytes!("../skills/tpui-plugin/scripts/preview.ts"),
-    ),
-    (
-        "paseo-tidy/SKILL.md",
-        include_bytes!("../skills/paseo-tidy/SKILL.md"),
-    ),
-    (
-        "paseo-tidy/scripts/tidy.ts",
-        include_bytes!("../skills/paseo-tidy/scripts/tidy.ts"),
-    ),
-    ("tpui-bug-triage/SKILL.md", crate::bug_reports::TRIAGE_SKILL.as_bytes()),
-    ("tpui-bug-fix/SKILL.md", crate::bug_reports::FIX_SKILL.as_bytes()),
-];
-
 /// Installs every bundled skill it can. The error names each file it could not install.
 pub fn install_skills(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut paths = Vec::new();
     let mut errors = Vec::new();
-    for (file, content) in SKILL_FILES {
+    for (file, content) in crate::skills::SKILL_FILES {
         match install_skill_file(&root.join(file), content) {
             Ok(()) => paths.push(root.join(file)),
             Err(error) => errors.push(format!("{file}: {error}")),

@@ -82,9 +82,21 @@ pub enum Status {
     Stopped,
 }
 
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Phase {
+    Creating,
+    #[default]
+    Live,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
     version: u32,
+    #[serde(default)]
+    phase: Phase,
+    #[serde(default)]
+    limits: Option<Limits>,
     folder: String,
     name: String,
     owner: String,
@@ -180,7 +192,7 @@ fn named(rt: &Runtime, action: &str, name: &str) -> Command {
     cmd
 }
 
-fn inspect(record: Record, listing: &str) -> Result<Option<Machine>, String> {
+fn owned_entry(record: &Record, listing: &str) -> Result<Option<Value>, String> {
     let entries: Vec<Value> = serde_json::from_str(listing).map_err(|_| "Invalid smolvm machine list.")?;
     let mut found = None;
     for entry in entries {
@@ -193,44 +205,53 @@ fn inspect(record: Record, listing: &str) -> Result<Option<Machine>, String> {
                 "Cannot verify ownership of {name}. Check smolvm machine ls --json."
             ));
         }
-        let mode = if record.writable { "rw" } else { "ro" };
-        let shares = &entry["shared_folders"];
-        if shares.as_array().map(Vec::len) != Some(1)
-            || shares[0]["guest"] != "/workspace"
-            || shares[0]["host"] != record.folder
-            || shares[0]["mode"] != mode
-            || entry["network"] != !record.offline
-            || (!record.offline && entry["block_private"] != serde_json::json!([]))
-        {
-            return Err(format!(
-                "Workspace or network policy changed on {name}. Inspect it in smolvm."
-            ));
-        }
-        let status = match entry["state"].as_str() {
-            Some("running") => Status::Running,
-            Some("paused") => Status::Suspended,
-            Some("created" | "stopped") => Status::Stopped,
-            _ => return Err(format!("Unknown state for {name}. Refresh after checking smolvm.")),
-        };
-        let number = |key: &str| {
-            entry[key]
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or("Missing smolvm resource limits.")
-        };
-        let limits = Limits {
-            cpus: number("cpus")?,
-            memory_mib: number("memory_mib")?,
-            disk_gib: number("storage_gb")?,
-        };
-        found = Some((status, entry["branchable"] == true, limits));
+        found = Some(entry);
     }
-    Ok(found.map(|(status, branchable, limits)| Machine {
+    Ok(found)
+}
+
+fn inspect(record: Record, entry: Value) -> Result<Machine, String> {
+    let name = &record.name;
+    let mode = if record.writable { "rw" } else { "ro" };
+    let shares = &entry["shared_folders"];
+    if shares.as_array().map(Vec::len) != Some(1)
+        || shares[0]["guest"] != "/workspace"
+        || shares[0]["host"] != record.folder
+        || shares[0]["mode"] != mode
+        || entry["network"] != !record.offline
+        || (!record.offline && entry["block_private"] != serde_json::json!([]))
+    {
+        return Err(format!(
+            "Workspace or network policy changed on {name}. Inspect it in smolvm."
+        ));
+    }
+    let status = match entry["state"].as_str() {
+        Some("running") => Status::Running,
+        Some("paused") => Status::Suspended,
+        Some("created" | "stopped") => Status::Stopped,
+        _ => return Err(format!("Unknown state for {name}. Refresh after checking smolvm.")),
+    };
+    let number = |key: &str| {
+        entry[key]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or("Missing smolvm resource limits.")
+    };
+    let limits = Limits {
+        cpus: number("cpus")?,
+        memory_mib: number("memory_mib")?,
+        disk_gib: number("storage_gb")?,
+    };
+    // smolvm can replace the requested image path with a cache reference in inventory.
+    if record.phase == Phase::Creating && record.limits != Some(limits) {
+        return Err(format!("Resource limits differ from the create intent for {name}."));
+    }
+    Ok(Machine {
         limits,
         record,
         status,
-        branchable,
-    }))
+        branchable: entry["branchable"] == true,
+    })
 }
 
 struct Store<'a> {
@@ -240,6 +261,22 @@ struct Store<'a> {
 }
 
 impl Store<'_> {
+    fn save(&self, record: &Record) -> Result<(), String> {
+        let bytes = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+        write_private(&self.dir, "machine.json", &bytes).map_err(|e| e.to_string())
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        std::fs::remove_file(self.dir.join("machine.json")).map_err(|e| e.to_string())
+    }
+
+    async fn entry(&self, record: &Record) -> Result<Option<Value>, String> {
+        let mut cmd = run::command(&self.rt.program);
+        cmd.args(["machine", "ls", "--json"]);
+        let listing = run::output_limit(cmd, Duration::from_secs(10), 8 * 1024 * 1024).await?;
+        owned_entry(record, &listing)
+    }
+
     async fn load(&self) -> Result<Option<Machine>, String> {
         let file = self.dir.join("machine.json");
         let data = match std::fs::read(&file) {
@@ -248,23 +285,44 @@ impl Store<'_> {
             Err(e) => return Err(e.to_string()),
         };
         let record: Record = serde_json::from_slice(&data).map_err(|e| format!("Invalid machine record: {e}"))?;
-        if record.version != 1 || record.folder != self.folder || !record.name.starts_with("tp-") {
+        let supported = match record.version {
+            1 => record.phase == Phase::Live,
+            2 => record.limits.is_some(),
+            _ => false,
+        };
+        if !supported || record.folder != self.folder || !record.name.starts_with("tp-") {
             return Err("Unsupported or mismatched smolvm record.".into());
         }
-        let mut cmd = run::command(&self.rt.program);
-        cmd.args(["machine", "ls", "--json"]);
-        let listing = run::output_limit(cmd, Duration::from_secs(10), 8 * 1024 * 1024).await?;
-        let machine = inspect(record, &listing)?;
-        if machine.is_none() {
-            std::fs::remove_file(file).map_err(|e| e.to_string())?;
+        let Some(entry) = self.entry(&record).await? else {
+            self.clear()?;
+            return Ok(None);
+        };
+        let mut machine = inspect(record, entry)?;
+        if machine.record.phase == Phase::Creating {
+            machine.record.phase = Phase::Live;
+            self.save(&machine.record)?;
         }
-        Ok(machine)
+        Ok(Some(machine))
     }
 
-    async fn create(&self, cfg: &Settings) -> Result<Machine, String> {
+    async fn cleanup_failed_create(&self, record: &Record) -> Result<(), String> {
+        if self.entry(record).await?.is_some() {
+            let mut remove = named(self.rt, "rm", &record.name);
+            remove.arg("--force");
+            run::output(remove, run::SETUP).await?;
+            if self.entry(record).await?.is_some() {
+                return Err(format!("{} is still listed by smolvm.", record.name));
+            }
+        }
+        self.clear()
+    }
+
+    async fn create(&self, cfg: &Settings, _lock: &std::fs::File) -> Result<Machine, String> {
         let volume = run::volume(cfg, self.folder)?;
         let record = Record {
-            version: 1,
+            version: 2,
+            phase: Phase::Creating,
+            limits: Some(cfg.limits),
             name: format!("tp-{}", crate::browser::new_uuid_v4()),
             owner: crate::browser::new_uuid_v4(),
             folder: self.folder.to_owned(),
@@ -275,10 +333,31 @@ impl Store<'_> {
         let mut cmd = named(self.rt, "create", &record.name);
         cmd.args(["--label", &format!("tpui={}", record.owner)]);
         configure(&mut cmd, cfg, &volume);
-        // Publish ownership before launch so an interrupted create can be reconciled.
-        let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
-        write_private(&self.dir, "machine.json", &bytes).map_err(|e| e.to_string())?;
-        run::output(cmd, run::SETUP).await?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd as _;
+            let fd = _lock.as_raw_fd();
+            // The create process keeps the workspace locked if TPUI exits while it runs.
+            // SAFETY: The lock file lives through spawn. fcntl changes only the child's descriptor.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        self.save(&record)?;
+        let (status, output) = run::output_status(cmd, run::SETUP, run::OUTPUT_LIMIT).await?;
+        if !status.success() {
+            if status.code().is_some() {
+                self.cleanup_failed_create(&record)
+                    .await
+                    .map_err(|e| format!("{output}\nCreate cleanup failed: {e}"))?;
+            }
+            return Err(output);
+        }
         self.load().await?.ok_or_else(|| "Created machine is missing.".into())
     }
 }
@@ -341,7 +420,7 @@ async fn operate(
         return Err("The workspace machine changed. Refresh before continuing.".into());
     }
     let machine = match (current, &action) {
-        (None, Action::Create) => store.create(cfg).await?,
+        (None, Action::Create) => store.create(cfg, &_lock).await?,
         (Some(machine), _) => machine,
         _ => return Err("Create a workspace machine first.".into()),
     };

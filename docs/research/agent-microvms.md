@@ -58,7 +58,7 @@ With **Auto** or **smolvm** selected, open **New microVM agent** and choose **Pe
 
 TPUI probes for [RAM pause and resume](https://github.com/smol-machines/smolvm/blob/main/docs/pause-resume.md) and starts compatible machines with `--branchable`. **Suspend** uses `machine pause`. Host-backed image layers such as an unpacked root directory can prevent capture. Use a compatible image archive instead. Saved RAM can contain secrets. The shared host directory can change while the machine is suspended.
 
-After an interruption or external change, choose **Refresh status**. TPUI checks the ownership label, mount and network policy before each operation. If the machine is gone, TPUI clears its private record. If the selected image or access settings change, restore the original settings or destroy the machine before creating another. Settings changes do not revoke a running machine's existing access. A failed resume never triggers a fresh boot.
+After an interruption or external change, choose **Refresh status**. TPUI checks the ownership label, mount and network policy before each operation. After an interrupted create, TPUI also checks the resource limits before adopting the machine. If the machine is gone, TPUI clears its private record. If the selected image or access settings change, restore the original settings or destroy the machine before creating another. Settings changes do not revoke a running machine's existing access. A failed resume never triggers a fresh boot.
 
 ### Firecracker guest bundle
 

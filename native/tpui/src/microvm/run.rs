@@ -1,6 +1,6 @@
 use super::*;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
@@ -37,7 +37,7 @@ pub(super) fn command(bin: &Path) -> Command {
     cmd
 }
 
-const OUTPUT_LIMIT: usize = 32 * 1024;
+pub(super) const OUTPUT_LIMIT: usize = 32 * 1024;
 
 // Drain both pipes through EOF even when the guest writes more than we display.
 async fn tail(mut pipe: impl AsyncRead + Unpin, limit: usize) -> std::io::Result<String> {
@@ -66,7 +66,16 @@ pub(super) async fn output(cmd: Command, deadline: Duration) -> Result<String, S
     output_limit(cmd, deadline, OUTPUT_LIMIT).await
 }
 
-pub(super) async fn output_limit(mut cmd: Command, deadline: Duration, limit: usize) -> Result<String, String> {
+pub(super) async fn output_limit(cmd: Command, deadline: Duration, limit: usize) -> Result<String, String> {
+    let (status, output) = output_status(cmd, deadline, limit).await?;
+    if status.success() { Ok(output) } else { Err(output) }
+}
+
+pub(super) async fn output_status(
+    mut cmd: Command,
+    deadline: Duration,
+    limit: usize,
+) -> Result<(ExitStatus, String), String> {
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -81,9 +90,9 @@ pub(super) async fn output_limit(mut cmd: Command, deadline: Duration, limit: us
     .map_err(|_| "Runtime timed out. Check for a remaining VM.")?
     .map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err(format!("Runtime exited with {status}\n{err}{out}"));
+        return Ok((status, format!("Runtime exited with {status}\n{err}{out}")));
     }
-    Ok(if out.is_empty() { err } else { out })
+    Ok((status, if out.is_empty() { err } else { out }))
 }
 
 fn arguments(json: &str) -> Result<Vec<String>, String> {
