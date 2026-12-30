@@ -317,7 +317,7 @@ impl<'a> Entry<'a> {
         let own = self.plugin.and_then(|plugin| plugin.description.as_deref());
         let own = own.filter(|text| !text.trim().is_empty());
         if let Some(text) = own.or(self.builtin.map(|ui| ui.summary)) {
-            return single_line_summary(text, 400);
+            return with_period(single_line_summary(text, 400));
         }
         if shown.adds.is_empty() {
             return "No description.".to_owned();
@@ -325,6 +325,14 @@ impl<'a> Entry<'a> {
         let adds: Vec<&str> = shown.adds.iter().map(|(_, text)| text.as_str()).collect();
         adds.join(", ")
     }
+}
+
+/// Some plugins end their description with a period and some do not. Those of settings all do.
+fn with_period(mut text: String) -> String {
+    if text.ends_with(|c: char| c.is_alphanumeric() || c == ')') {
+        text.push('.');
+    }
+    text
 }
 
 fn is_starting(plugin: &PluginListItem) -> bool {
@@ -534,7 +542,8 @@ fn show_directory(
                 .chain(item.categories.iter().map(String::as_str))
                 .collect();
             let source = source.join(" · ");
-            let summary = if item.description.is_empty() { source } else { format!("{}\n{source}", item.description) };
+            let about = with_period(item.description.trim().to_owned());
+            let summary = if about.is_empty() { source } else { format!("{about}\n{source}") };
             ui.push_id(&item.id, |ui| {
                 setting_row(ui, p, &item.name, &summary, |ui| {
                     if installed.contains(item.id.as_str()) {
@@ -1898,6 +1907,20 @@ mod tests {
         let plugin = PluginListItem { name: None, ..alias() };
         let section = Section::with_settings(AppConfig::default(), vec![plugin], 660.0);
         assert!(section.has("Aliases details"), "{:?}", section.controls);
+    }
+
+    #[test]
+    fn the_descriptions_of_all_plugins_end_alike() {
+        for (given, shown) in [
+            ("Dark schemes and 3D controls", "Dark schemes and 3D controls."),
+            ("Ends stuck subagents.", "Ends stuck subagents."),
+            ("Cloud agents (beta)", "Cloud agents (beta)."),
+            ("Ready?", "Ready?"),
+        ] {
+            let plugin = PluginListItem { description: Some(given.into()), ..alias() };
+            assert_eq!(Entry::installed(&plugin).summary(&Shown::default()), shown);
+        }
+        assert_eq!(with_period(String::new()), "");
     }
 
     #[test]
