@@ -1027,6 +1027,17 @@ pub fn cached_markdown_doc(text: &str) -> Arc<Mutex<CachedMarkdown>> {
     })
 }
 
+pub(crate) fn install_markdown_doc(doc: CachedMarkdown) {
+    DETAIL_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.markdown_docs.get(doc.source.as_str()).is_none() {
+            let key = Box::from(doc.source.as_str());
+            let weight = doc.source.len().saturating_mul(2);
+            cache.markdown_docs.insert(key, Arc::new(Mutex::new(doc)), weight);
+        }
+    });
+}
+
 /// Classifies a detail block using the bounded cache so the section header can show a format badge
 /// before rendering the body without parsing twice.
 pub fn classify_block(

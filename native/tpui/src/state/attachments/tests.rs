@@ -82,6 +82,7 @@ fn new_chat_pasted_image_stays_previewable_through_creation_and_reload() {
     };
     event_tx
         .send(DaemonEvent::TimelineLoaded {
+            prepared: None,
             agent_id: "agent-new".into(),
             page: legacy_page,
         })
@@ -125,6 +126,7 @@ fn new_chat_pasted_image_stays_previewable_through_creation_and_reload() {
     };
     event_tx
         .send(DaemonEvent::TimelineLoaded {
+            prepared: None,
             agent_id: "agent-new".into(),
             page: canonical_page,
         })
