@@ -3,6 +3,7 @@ mod tests;
 
 use super::next_req_id;
 use super::requests::{PluginRpcRequest, Requests, ScheduleRequest};
+use crate::plugins::PluginListItem;
 use crate::protocol::{
     ProjectDescriptor, build_daemon_get_status, build_get_daemon_config,
     build_get_providers_snapshot, build_plugin_list, build_plugin_rpc_invoke,
@@ -19,16 +20,32 @@ pub(super) const AUX_SCHEDULES: u8 = 1 << 4;
 const AUX_SUBSCRIPTIONS: u8 = 1 << 5;
 const AUX_ALIASES: u8 = 1 << 6;
 
-pub(super) fn mark_aux_plugin_rpc_done(requests: &mut Requests, plugin_id: &str, method: &str) {
-    match (plugin_id, method) {
-        ("paseo-subscriptions", "subscriptions.state") => {
-            requests.aux_bootstrap_done |= AUX_SUBSCRIPTIONS;
+pub(super) const PLUGIN_BOOTSTRAP: u8 = AUX_PLUGINS | AUX_SUBSCRIPTIONS | AUX_ALIASES;
+
+pub(super) fn plugin_bootstrap(requests: &mut Requests, plugins: &[PluginListItem]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (bit, id, method) in [
+        (AUX_SUBSCRIPTIONS, "paseo-subscriptions", "subscriptions.state"),
+        (AUX_ALIASES, "paseo-alias", "settings.aliases.read"),
+    ] {
+        if !plugins.iter().any(|plugin| plugin.is_running(id)) {
+            requests.aux_bootstrap_done &= !bit;
+            continue;
         }
-        ("paseo-alias", "settings.aliases.read") => {
-            requests.aux_bootstrap_done |= AUX_ALIASES;
+        if requests.aux_bootstrap_done & bit != 0 {
+            continue;
         }
-        _ => {}
+        requests.aux_bootstrap_done |= bit;
+        let request_id = next_req_id("prpc");
+        requests.plugin_rpcs.insert(request_id.clone(), PluginRpcRequest {
+            plugin_id: id.into(),
+            method: method.into(),
+            refresh_usage: false,
+        });
+        let input = if bit == AUX_SUBSCRIPTIONS { json!({ "refreshUsage": false }) } else { json!({}) };
+        out.push(build_plugin_rpc_invoke(&request_id, id, method, input));
     }
+    out
 }
 
 pub(super) fn append_missing_aux_bootstrap(requests: &mut Requests, out: &mut Vec<String>, force_all: bool) {
@@ -51,40 +68,6 @@ pub(super) fn append_missing_aux_bootstrap(requests: &mut Requests, out: &mut Ve
             .schedules
             .insert(sched_req.clone(), ScheduleRequest::List);
         out.push(build_schedule_list(&sched_req));
-    }
-    if need(AUX_SUBSCRIPTIONS) {
-        let sub_req = next_req_id("prpc");
-        requests.plugin_rpcs.insert(
-            sub_req.clone(),
-            PluginRpcRequest {
-                plugin_id: "paseo-subscriptions".into(),
-                method: "subscriptions.state".into(),
-                refresh_usage: false,
-            },
-        );
-        out.push(build_plugin_rpc_invoke(
-            &sub_req,
-            "paseo-subscriptions",
-            "subscriptions.state",
-            json!({ "refreshUsage": false }),
-        ));
-    }
-    if need(AUX_ALIASES) {
-        let alias_req = next_req_id("prpc");
-        requests.plugin_rpcs.insert(
-            alias_req.clone(),
-            PluginRpcRequest {
-                plugin_id: "paseo-alias".into(),
-                method: "settings.aliases.read".into(),
-                refresh_usage: false,
-            },
-        );
-        out.push(build_plugin_rpc_invoke(
-            &alias_req,
-            "paseo-alias",
-            "settings.aliases.read",
-            json!({}),
-        ));
     }
 }
 

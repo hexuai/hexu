@@ -43,6 +43,12 @@ pub struct PluginListItem {
     pub error: Option<String>,
 }
 
+impl PluginListItem {
+    pub fn is_running(&self, id: &str) -> bool {
+        self.id == id && self.enabled && self.status == "running"
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Installation {
     #[serde(default)]
@@ -482,6 +488,8 @@ pub struct AgentRoute {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionsStateView {
+    #[serde(default)]
+    pub local_sign_in_import: bool,
     #[serde(default)]
     pub accounts: Vec<SubscriptionAccount>,
     #[serde(default)]

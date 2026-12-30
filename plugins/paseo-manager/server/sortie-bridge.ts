@@ -254,6 +254,7 @@ export async function runSortieAction(
     sessionId: string;
     profile: string;
     backend: string;
+    dryRun?: boolean;
     confirm: boolean;
     confirmation: string;
   },
@@ -290,6 +291,7 @@ export async function runSortieAction(
     const args = ["run", "--detach", `--backend=${input.backend}`, input.profile];
     const title = `Sortie launch - ${input.profile}`;
     const command = `sortie ${args.join(" ")}`;
+    if (input.dryRun) return { ok: true, title, command, requiresConfirmation: DESTRUCTIVE_ACTIONS.has(input.action), message: "Would run " + command };
     await deps.createTerminal({ name: title, command: "sortie", args });
     return {
       ok: true,
@@ -318,7 +320,7 @@ export async function runSortieAction(
     const confirmed =
       input.confirm &&
       (input.confirmation.trim() === expectedConfirm || input.confirmation.trim() === sessionId);
-    if (!confirmed) {
+    if (!confirmed && !input.dryRun) {
       return {
         ok: false,
         title: "",
@@ -349,6 +351,7 @@ export async function runSortieAction(
   const label = matchedSession?.name || sessionId;
   const title = `Sortie - ${spec.title} - ${label}`;
   const command = `sortie ${args.join(" ")}`;
+  if (input.dryRun) return { ok: true, title, command, requiresConfirmation: DESTRUCTIVE_ACTIONS.has(input.action), message: "Would run " + command };
   await deps.createTerminal({ name: title, command: "sortie", args });
   return {
     ok: true,

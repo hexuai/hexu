@@ -434,3 +434,191 @@ fn wheel_over_conversation_scrolls_up_and_down_including_during_restore_and_star
         "wheel down during restore should stick: restored_y={restored_y} scrolled_y={scrolled_y}"
     );
 }
+
+#[test]
+fn image_preview_scrollwheel_zooms_without_scrolling_conversation() {
+    let (ctx, mut state) = test_ctx_and_state();
+    crate::media::install_fast_image_loaders(&ctx);
+    state.config.animate_interface = false;
+    let tl = state.timelines.get_mut("agent-0").expect("timeline");
+    for i in 0..60 {
+        tl.push_item(message(&format!("Message {i}")), "2026-12-27T10:00:00Z", Some(i));
+    }
+    for _ in 0..24 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+
+    let text_y = |state: &mut AppState, label: &str| -> Option<f32> {
+        let (shapes, _) = shapes_and_page(state, &ctx);
+        shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
+            _ => None,
+        })
+    };
+
+    let (_, page) = shapes_and_page(&mut state, &ctx);
+    let over_timeline = page.center();
+    let y0 = text_y(&mut state, "Message 55").expect("Message 55 visible at bottom");
+    assert!(state.timelines["agent-0"].stick_to_bottom);
+
+    // Open image preview over the active conversation.
+    let pixel = egui::ColorImage::new([240, 180], vec![egui::Color32::from_rgb(80, 140, 220); 240 * 180]);
+    let img = crate::clipboard::pasted_image_from_color_image(1, &pixel).unwrap();
+    let uri = img.uri.clone();
+    crate::media::preview_attachments(&ctx, &[img], 0, crate::ui::composer::composer_id());
+    for _ in 0..80 {
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(over_timeline)]);
+        let ready = matches!(
+            ctx.try_load_texture(&uri, Default::default(), egui::load::SizeHint::default()),
+            Ok(egui::load::TexturePoll::Ready { .. })
+        );
+        if ready {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(over_timeline)]);
+    assert!(crate::media::is_lightbox_open(&ctx));
+    assert!((crate::media::lightbox_zoom(&ctx).unwrap() - 1.0).abs() < 1e-4);
+
+    // 1. Plain scrollwheel UP over the preview zooms in without scrolling the conversation.
+    run_pass(
+        &ctx,
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(over_timeline),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 2.0),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    for _ in 0..24 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    let zoom_after_up = crate::media::lightbox_zoom(&ctx).expect("lightbox still open");
+    assert!(
+        zoom_after_up > 1.2,
+        "plain scrollwheel up must zoom preview in, got {zoom_after_up}"
+    );
+    assert!(
+        state.timelines["agent-0"].stick_to_bottom,
+        "background conversation must not unstick when zooming preview"
+    );
+    let y_after_up = text_y(&mut state, "Message 55").expect("Message 55 still laid out");
+    assert!(
+        (y_after_up - y0).abs() < 1.0,
+        "background conversation must not scroll on preview wheel up: y0={y0} y_after_up={y_after_up}"
+    );
+
+    // 2. Plain scrollwheel DOWN zooms preview out without scrolling the conversation.
+    run_pass(
+        &ctx,
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(over_timeline),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, -3.0),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    for _ in 0..24 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    let zoom_after_down = crate::media::lightbox_zoom(&ctx).expect("lightbox still open");
+    assert!(
+        zoom_after_down < zoom_after_up - 0.2,
+        "plain scrollwheel down must zoom preview out: {zoom_after_up} -> {zoom_after_down}"
+    );
+    let y_after_down = text_y(&mut state, "Message 55").expect("Message 55 still laid out");
+    assert!(
+        (y_after_down - y0).abs() < 1.0,
+        "background conversation must not scroll on preview wheel down: y0={y0} y_after_down={y_after_down}"
+    );
+
+    // 3. Ctrl/Cmd + scrollwheel UP zooms preview in without scrolling the conversation.
+    run_pass(
+        &ctx,
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(over_timeline),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 2.0),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::COMMAND,
+            },
+        ],
+    );
+    for _ in 0..16 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    let zoom_after_cmd = crate::media::lightbox_zoom(&ctx).expect("lightbox still open");
+    assert!(
+        zoom_after_cmd > zoom_after_down + 0.05,
+        "command+wheel up must zoom preview in: {zoom_after_down} -> {zoom_after_cmd}"
+    );
+    let y_after_cmd = text_y(&mut state, "Message 55").expect("Message 55 still laid out");
+    assert!(
+        (y_after_cmd - y0).abs() < 1.0,
+        "background conversation must not scroll on command+wheel: y0={y0} y_after_cmd={y_after_cmd}"
+    );
+
+    // 4. Closing the preview mid-wheel-spring stops residual momentum from scrolling conversation.
+    run_pass(
+        &ctx,
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(over_timeline),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 2.0),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    run_pass(&ctx, &mut state, key_press(Key::Escape));
+    assert!(!crate::media::is_lightbox_open(&ctx));
+    for _ in 0..24 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    let y_after_close = text_y(&mut state, "Message 55").expect("Message 55 still at bottom");
+    assert!(
+        (y_after_close - y0).abs() < 1.0,
+        "closing preview mid-wheel must not leak momentum to conversation: y0={y0} y_after_close={y_after_close}"
+    );
+
+    // 5. Once the preview is closed, scrollwheel scrolls the conversation normally again.
+    run_pass(
+        &ctx,
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(over_timeline),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 2.0),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    for _ in 0..24 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    let y_scrolled = text_y(&mut state, "Message 55").unwrap_or(f32::INFINITY);
+    assert!(
+        y_scrolled > y0 + 2.0 * fastframe_scroll::WHEEL_STEP - 2.0,
+        "conversation should scroll normally after closing preview: y0={y0} y_scrolled={y_scrolled}"
+    );
+}

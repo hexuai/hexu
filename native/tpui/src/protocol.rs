@@ -63,6 +63,10 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub speech_settings: bool,
     #[serde(default)]
+    pub usage_setting: bool,
+    #[serde(default)]
+    pub metadata_generation_instructions: bool,
+    #[serde(default)]
     pub lan_pairing: bool,
     #[serde(default)]
     pub relay_controls: bool,
@@ -112,6 +116,9 @@ where
 #[serde(default, rename_all = "camelCase")]
 pub struct DaemonConfig {
     pub git: Option<GitSettings>,
+    pub usage: Option<UsageSettings>,
+    pub enable_terminal_agent_hooks: Option<bool>,
+    pub metadata_generation: Option<MetadataSettings>,
     pub worktrees: Option<WorktreeSettings>,
     pub tools: Option<ToolSettings>,
     /// Legacy browser tools setting (`daemon.browserTools.enabled`) kept for older configs/daemons.
@@ -165,9 +172,23 @@ pub struct BrowserToolsSettings {
     pub enabled: Option<bool>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct MetadataSettings {
+    pub instructions: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct UsageSettings {
+    pub enabled: Option<bool>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GitSettings {
+    pub max_processes_per_second: Option<u64>,
+    pub max_process_concurrency: Option<u64>,
     pub use_ugit: Option<bool>,
 }
 
@@ -2908,6 +2929,8 @@ pub struct ScheduleNewAgentConfig {
     #[serde(default)]
     pub cwd: String,
     #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
     pub mode_id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
@@ -2970,6 +2993,8 @@ pub struct ScheduleSummary {
     pub prompt: String,
     pub cadence: ScheduleCadence,
     pub target: ScheduleTarget,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
     #[serde(default)]
     pub status: String, // "active" | "paused" | "completed"
     #[serde(default)]
@@ -3094,7 +3119,11 @@ pub fn build_hello_with_device(
         "evolvable_hello_rejection": true,
         "explicit_event_subscriptions": true,
         "selective_agent_timeline": true,
+        "agent_active_turn_behaviors": true,
+        "provider_subagents": true,
         "projected_subagent_timeline": true,
+        "project_updates": true,
+        "plugin_timeline_items": true,
         "owned_subscriptions": true,
         "all_providers": true,
         "projectless_workspaces": true,

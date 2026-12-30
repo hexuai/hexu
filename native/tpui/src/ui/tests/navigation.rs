@@ -307,6 +307,7 @@ fn sidebar_schedules_entrance_opens_standing_schedules_view() {
             paused_at: None,
             expires_at: None,
             max_runs: None,
+            workspace_id: None,
         },
         crate::protocol::ScheduleSummary {
             id: "sched-2".into(),
@@ -331,6 +332,7 @@ fn sidebar_schedules_entrance_opens_standing_schedules_view() {
             paused_at: Some("2026-12-28T00:00:00Z".into()),
             expires_at: None,
             max_runs: None,
+            workspace_id: None,
         },
     ];
 
@@ -447,6 +449,7 @@ fn builtin_schedule_view_runs_with_plugin_ui_disabled_and_failed_pause_restores_
         paused_at: None,
         expires_at: None,
         max_runs: None,
+        workspace_id: None,
     }];
     state.open_view(ActiveView::Schedules);
     run_pass(&ctx, &mut state, Vec::new());

@@ -34,14 +34,21 @@ For the Swift AppKit shell, see [macOS builds](../../native/tpui/macos/).
 
 ## Setup wizard
 
-The wizard opens on first launch. Reopen it from **Settings → Setup wizard** or the command palette. The preview shows theme, spacing, sidebar and alert changes. **Enable dictation** downloads a model for your language and hardware. Choose **Show advanced settings** to select the provider, model and device.
+The wizard opens on first launch. Reopen it from **Settings → Setup wizard** or the command palette.
 
-If you have existing Paseo data, the wizard compares daemons. **Confirming the switch stops one daemon and starts the other on the same `~/.paseo`.**
+1. Choose how many settings to show. This leaves agent permissions unchanged.
+2. Keep the current connection, choose **Install & start** to run TurboPaseo locally, or connect to another computer. **Skip for now** lets you finish offline.
+3. Review the coding tools found on this computer. **Details** shows the install location. If none are installed, select a tool and choose **Install & set up**. Setup checks the download and scans again when installation finishes.
+4. For each supported tool, choose **Reuse**, **Sign in fresh** or **Skip**. Reuse copies a file-based sign-in into a private Subscriptions profile on this computer. The original files stay in place. You may need to sign in again when the copy expires. For a Keychain login or an older Subscriptions plugin, use fresh sign-in.
+5. Preview the layout, select a send shortcut and choose when to receive alerts. Where available, **Enable dictation** downloads a model for your language and hardware. **Show advanced settings** lets you select the provider, model and device.
+6. Review the choices and select **Finish** to save desktop preferences. If you chose **Choose sessions**, select past conversations to import next.
+
+Connections, installations, account changes and voice settings take effect immediately. **Discard preferences** leaves those changes in place.
+
+If the wizard offers **Review switch**, **confirming the switch stops one daemon and starts the other on the same `~/.paseo`.**
 
 - **systemd user service:** keeps name, writes `~/.config/systemd/user/<service>.d/zz-turbopaseo.conf`, restarts, auto-reverts after 45 s if unresponsive (same as **Go back**).
 - **No service:** runs `tp restart --force`.
-
-The wizard shows commands for missing dependencies. It leaves installation to you.
 
 ## Find a setting
 
@@ -50,6 +57,15 @@ In **Settings**, press **Ctrl+F** (**Cmd+F** on macOS) to search all levels. Use
 **Standard** is the default. **Simple** shows everyday controls, **Expert** shows all stable sections, and **Experimental** adds opt-in preview features. Choosing a result marked **Switch to Standard**, **Switch to Expert**, or **Switch to Experimental** changes the saved level. Lowering the level keeps hidden values.
 
 Select a sample in **Text and layout** to focus its size slider. Adjust it with the arrow keys. **Appearance** and **Sidebar** share the same density setting. The **Chat** preview uses the reading width from **Text and layout** and the agent steps from **Better Paseo**.
+
+**Notifications → Hide notification previews** replaces desktop alert titles and messages on this computer. Use **Send test notification** to check the result.
+
+These settings affect everyone on the connected daemon. TPUI shows each control when the daemon supports it.
+
+- **Agents → Check provider usage** allows the daemon to check account usage.
+- **Agents → Terminal agent hooks** reports activity from agents started in terminals. Confirming installation or removal edits agent configuration files on the daemon host.
+- At Expert level, **Agents → Metadata generation** sets instructions for workspace titles, branch names, commit messages and pull request drafts. Save an empty field to restore the default.
+- At Expert level, **Git** limits how many Git processes start per second and how many run at once. Save each limit separately.
 
 ## Connect to a daemon
 
@@ -64,6 +80,7 @@ TPUI restores tabs, groups and splits for each daemon. Open **?** in the sidebar
 Open via **Settings → Local daemon**, sidebar host switcher, **Settings → Connection**, or **Ctrl+K → Local daemon** (wraps [`tp`](daemon.md#commands)):
 - **Lifecycle:** state, PID, listen address, release tag, active Linux cgroup limits; **Start**, **Restart**, **Stop** (last two confirm and warn on active agents).
 - **Daemon runtime:** detects installed **TurboPaseo (native)** and **Standard Paseo** builds with version, path, and active badge; confirmed switching stops the running daemon and starts the selected runtime on port 6767, with one-click retry or restore if startup fails.
+- **Standard Paseo** uses JSON over WebSocket. The switch confirmation and **Settings → Connection** show the [features unavailable on Standard Paseo](../../native/tpui/standard-paseo.ts). For a local daemon, see **Settings → Local daemon** or run `tp status`. Manage a running Standard Paseo daemon with `paseo daemon`.
 - **Config:** edit/reset `memory`, `cpu`, `swap`, `tasks`, `sandbox`, mounts (limits apply next start/restart; mounts require stop+start).
 - **Diagnostics:** copy `tp logs`, run `tp doctor` / `tp migrate --dry-run` (confirmed safe fixes without `--include-daemon`).
 - **Installed releases** lists local versions. TPUI asks for confirmation before running `tp rollback`.
@@ -176,9 +193,16 @@ Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**)
 
 ## Spydr
 
-**Tools → Spydr** splits large tasks recursively (<=3 levels) across a workspace: workers execute parts, reviewers return notes, results merge upward, you approve the final result. The run is drawn as a spider web; click or use arrow keys for a task's result, review, and chats.
+**Tools → Spydr** splits work across agents in one workspace. Agents share your permissions and may incur charges. Keep TPUI open to launch new agents. Runs resume when you reopen it.
 
-Defaults: 4 concurrent agents (changeable mid-run), 1 worker/task (multi-worker tasks told not to edit files), 40 tasks/run. Shares workspace permissions; may incur charges. Launches new agents only while TPUI is open (resumes on reopen); archives finished chats unless **Keep chats** is on. Disable in **Settings → Plugins**.
+1. Name the task, choose a [workspace](#choosing-a-workspace) and check the provider and model.
+2. Open **Run options** to adjust the split depth for this run. The default is three levels. A high workload warning estimates how many tasks the run can create before retries. Changes to concurrency, workers per task and task limits also affect other runs on this daemon.
+3. Select **Start** or press Ctrl+Enter (⌘ Enter on macOS). The sidebar counts active runs and those awaiting approval.
+4. Select a task or use the arrow keys to inspect results, reviews and chats. Enter opens the root from the web when no task is selected. Approve the final result or send it back with feedback. Press N on the web to start another draft.
+
+Spydr defaults to four agents across runs, one worker per task and 40 tasks per run. Multiple workers receive instructions to return answers without editing files. Spydr archives finished chats unless **Keep chats** is on.
+
+Open Spydr settings for **Limits**, role assignments under **Models**, and **Presets**. Applying a preset replaces role assignments. Disable Spydr in **Settings → Plugins**.
 
 ![A task split into subtasks in a spider web, with a spider for each agent at work](../images/screenshots/tpui-spydr.png)
 

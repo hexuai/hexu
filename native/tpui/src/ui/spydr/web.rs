@@ -403,7 +403,13 @@ impl Stage {
         let frame = Rect::from_min_max(on_map(seen.min), on_map(seen.max)).intersect(map.shrink(2.0));
         painter.rect_stroke(frame, 3.0, Stroke::new(1.0, look.p.foreground.gamma_multiply(0.7)), StrokeKind::Inside);
         let resp = ui.interact(map, ui.scope_id().with("map"), Sense::click_and_drag());
-        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, "Map of the tasks"));
+        resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "Center task map"));
+        if resp.hovered() || resp.has_focus() {
+            painter.rect_stroke(map, 12.0, Stroke::new(2.0, look.p.border_focus), StrokeKind::Inside);
+        }
+        if resp.clicked() && resp.interact_pointer_pos().is_none() {
+            self.hold(Camera { target: bounds.center(), zoom: camera.zoom });
+        }
         if let Some(at) = resp.interact_pointer_pos() {
             let target = bounds.center() + (at - inner.center()) / scale;
             self.hold(Camera { target, zoom: camera.zoom });
@@ -1082,6 +1088,9 @@ pub fn paint_spider(painter: &Painter, look: &Look, at: Pos2, heading: f32, size
 pub fn paint_empty(ui: &Ui, look: &Look, view: Rect, texture: Option<TextureId>, spider: Pos2, ready: f32) {
     let painter = ui.painter();
     painter.rect_filled(view, crate::ui::CARD_RADIUS, look.p.surface0);
+    if view.width() < crate::theme::ui_row(520.0) {
+        return;
+    }
     let time = if motion::is_on() { ui.input(|i| i.time) } else { 0.0 };
     let sway = Vec2::new((time * 0.9).sin() as f32 * 7.0, (time * 1.7).sin() as f32 * 3.0 - 26.0 * ready);
     let at = spider + sway;

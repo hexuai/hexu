@@ -655,6 +655,13 @@ export async function spydrActionHandler(
     });
   }
 
+  if (!dryRun && input.confirm !== true && ["start_run", "retry_run", "stop_run", "approve_run", "reject_run"].includes(action)) {
+    return baseResult(action, { ok: false, requiresConfirmation: true, message: "Use confirm: true to " + action + "." });
+  }
+  if (dryRun && !["start_run", "stop_run", "delete_run", "clear_completed", "update_settings", "apply_preset", "set_view_mode"].includes(action)) {
+    return baseResult(action, { ok: true, dryRun, message: "Would perform " + action + "." });
+  }
+
   if (action === "open_spydr") {
     const payload: Record<string, unknown> = { action: "open_spydr" };
     if (resolvedWs) payload.workspaceId = resolvedWs.id;
@@ -764,6 +771,7 @@ export async function spydrActionHandler(
 
     const payload: Record<string, unknown> = {
       action: "start_run",
+      confirm: true,
       title,
       description,
       workspaceId: targetWs.id,
@@ -1314,6 +1322,7 @@ export async function spydrActionHandler(
 
   const payload: Record<string, unknown> = {
     action,
+    ...(input.confirm === true ? { confirm: true } : {}),
     ...(action === "focus_run" || action === "approve_run" || action === "reject_run"
       ? { runId: targetTaskId }
       : { taskId: targetTaskId }),

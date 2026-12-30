@@ -333,7 +333,6 @@ impl Board {
         feed.posts.iter().filter(|post| post.id > self.seen).count()
     }
 
-    #[cfg(test)]
     pub const fn watch(&self) -> u64 {
         self.watch
     }

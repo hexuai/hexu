@@ -1185,6 +1185,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         view.storage
             .poll(ui.ctx(), state, refresh, view.is_database_open());
         if !available {
+            if has_port_forwards(state)
+                && let Some(port) = show_port_forwards_card(ui, state, &p, "resources_port_forwards")
+            {
+                action = Some(Action::Port(port));
+            }
             daemon_compact = show_database_summary_only(
                 ui,
                 state,
@@ -4527,26 +4532,25 @@ fn show_port_forward_form(
     let mut answer = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-        if let Some(is_reverse) = segmented_control(ui, p, &sides, draft.is_reverse) {
+        if !can_reverse {
+            draft.is_reverse = false;
+            ui.label(muted(p, "To this computer only"))
+                .on_hover_text("Reverse forwarding requires TurboPaseo on the remote host.");
+        } else if let Some(is_reverse) = segmented_control(ui, p, &sides, draft.is_reverse) {
             draft.is_reverse = is_reverse;
             draft.is_focused = false;
         }
-        let mut was_entered = false;
-        if draft.is_reverse && !can_reverse {
-            ui.label(muted(p, format!("Update the daemon on {host} to offer it ports of this computer")));
-        } else {
-            let hint = if draft.is_reverse { "Port here".to_owned() } else { format!("Port on {host}") };
-            let mut fields = vec![text_field(ui, p, "port", &mut draft.port, &hint, width, FieldStyle::default())];
-            if !std::mem::replace(&mut draft.is_focused, true) {
-                fields[0].request_focus();
-            }
-            if draft.is_reverse {
-                let hint = format!("Same on {host}");
-                fields.push(text_field(ui, p, "host_port", &mut draft.host_port, &hint, width, FieldStyle::default()));
-            }
-            was_entered = fields.iter().any(egui::Response::lost_focus) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let hint = if draft.is_reverse { "Port here".to_owned() } else { format!("Port on {host}") };
+        let mut fields = vec![text_field(ui, p, "port", &mut draft.port, &hint, width, FieldStyle::default())];
+        if !std::mem::replace(&mut draft.is_focused, true) {
+            fields[0].request_focus();
         }
-        let action = draft.action().filter(|_| can_reverse || !draft.is_reverse);
+        if draft.is_reverse {
+            let hint = format!("Same on {host}");
+            fields.push(text_field(ui, p, "host_port", &mut draft.host_port, &hint, width, FieldStyle::default()));
+        }
+        let was_entered = fields.iter().any(egui::Response::lost_focus) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let action = draft.action();
         let label = if draft.is_reverse { "Forward" } else { "Forward and open" };
         let send = TextButton::new(ButtonKind::Primary, label).enabled(action.is_some());
         if send.show(ui, p).clicked() || was_entered && action.is_some() {

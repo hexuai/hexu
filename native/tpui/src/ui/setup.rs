@@ -1,15 +1,17 @@
 mod daemon;
+mod install;
 mod preview;
 mod speech;
+mod tools;
 
 use self::preview::{Feature, Scene};
 use super::settings::{row_rule, section_heading, setting_row, setting_row_with, theme_card};
 use super::widgets::{
     ButtonKind, TextButton, card, muted, neutral_fill, page_column, page_shifted,
-    paint_focus_ring, paint_icon, paint_truncated_text, segmented_control, toggle_switch,
+    hairline, paint_focus_ring, paint_icon, paint_truncated_text, segmented_control, toggle_switch,
     wrapped_galley,
 };
-use crate::config::{AlertMode, AppConfig, DensityPreset, SendShortcut};
+use crate::config::{AlertMode, AppConfig, DensityPreset, SendShortcut, SettingsLevel};
 use crate::flow;
 use crate::icons::Icon;
 use crate::motion;
@@ -145,9 +147,11 @@ pub(crate) struct Wizard {
     advanced: bool,
     import: bool,
     editing: bool,
+    presets: bool,
     /// True when opened directly as the standalone feature tour.
     tour_only: bool,
     daemon: daemon::Daemon,
+    tools: tools::Tools,
     /// What the preview shows of the layout: the part that the pointer was last on the options of.
     scene: Scene,
     /// Currently highlighted capability on the Explore showcase step.
@@ -161,8 +165,8 @@ enum Step {
     Start,
     /// Interactive showcase of TurboPaseo's standout features.
     Explore,
-    /// Only for those who come from Paseo.
     Daemon,
+    Tools,
     Layout,
     Messages,
     Dictation,
@@ -173,8 +177,8 @@ enum Step {
 impl Step {
     const ALL: [Self; 8] = [
         Self::Start,
-        Self::Explore,
         Self::Daemon,
+        Self::Tools,
         Self::Layout,
         Self::Messages,
         Self::Dictation,
@@ -187,6 +191,7 @@ impl Step {
             Self::Start => "setup-start",
             Self::Explore => "setup-explore",
             Self::Daemon => "setup-daemon",
+            Self::Tools => "setup-tools",
             Self::Layout => "setup-layout",
             Self::Messages => "setup-chat",
             Self::Dictation => "setup-voice",
@@ -196,11 +201,11 @@ impl Step {
     }
 
     /// The title and what the step is about.
-    fn text(self, daemon: &daemon::Daemon, tour_only: bool) -> (&'static str, String) {
+    fn text(self, tour_only: bool) -> (&'static str, String) {
         let (title, hint) = match self {
             Self::Start => (
                 "Welcome to TurboPaseo",
-                "How do you work? Pick a starting point or continue with your current settings.",
+                "How much would you like to see in Settings? You can change this at any time.",
             ),
             Self::Explore if tour_only => (
                 "Explore TurboPaseo",
@@ -210,20 +215,21 @@ impl Step {
                 "Explore TurboPaseo",
                 "What the app can do. Try its themes, or continue with your settings.",
             ),
-            Self::Daemon => {
-                let folder = daemon::data_folder();
-                let hint = format!(
-                    "Your projects and conversations are in {folder}. Either daemon works with them, and you can change back."
-                );
-                return (daemon.question(), hint);
-            }
+            Self::Daemon => (
+                "Where should your agents run?",
+                "Run coding tools here or connect to a computer that already has them.",
+            ),
+            Self::Tools => (
+                "Which accounts would you like to add?",
+                "Choose a sign-in for each tool. Skipped tools stay as they are.",
+            ),
             Self::Layout => (
                 "Make room for your work",
                 "Choose a theme and decide what stays visible beside your conversation.",
             ),
             Self::Messages => (
-                "Messages and interruptions",
-                "Choose how to send a prompt and when agents can interrupt you.",
+                "Messages and notifications",
+                "Choose how to send messages and when to get desktop alerts.",
             ),
             Self::Dictation => (
                 "Speak your prompts",
@@ -235,7 +241,7 @@ impl Step {
             ),
             Self::Review => (
                 "Review your workspace",
-                "Finish saves your desktop preferences. You can run setup or the feature tour again from Settings or Help.",
+                "Finish saves your preferences. You can run setup again from Settings or Help.",
             ),
         };
         (title, hint.to_owned())
@@ -284,8 +290,10 @@ impl Wizard {
             advanced: false,
             import: false,
             editing: false,
+            presets: false,
             tour_only: false,
             daemon: daemon::Daemon::default(),
+            tools: tools::Tools::default(),
             scene: Scene::Conversation,
             feature: Feature::Themes,
             launch_after: None,
@@ -302,8 +310,13 @@ impl Wizard {
 
     /// The steps that apply here, in their order.
     fn steps(&self, state: &AppState) -> Vec<Step> {
-        let has_daemon = self.step == Step::Daemon || self.daemon.matters(state);
-        Step::ALL.into_iter().filter(|step| *step != Step::Daemon || has_daemon).collect()
+        Step::ALL.into_iter()
+            .filter(|step| match step {
+                Step::Dictation => self.step == *step || state.features().speech_settings,
+                Step::Sessions => state.config.builtin_plugin_uis.enabled,
+                _ => true,
+            })
+            .collect()
     }
 
     /// The colors of the theme that is chosen.
@@ -336,16 +349,7 @@ impl Wizard {
     fn finish(&self, ui: &Ui, state: &mut AppState) {
         let d = &self.draft;
         let c = &mut state.config;
-        c.density = d.density;
-        c.sidebar_show_agents = d.sidebar_show_agents;
-        c.list_subagents = d.list_subagents;
-        c.show_cpu_use = d.show_cpu_use;
-        c.show_overview = d.show_overview;
-        c.animate_interface = d.animate_interface;
-        c.animate_home = d.animate_home;
-        c.auto_expand_reasoning = d.auto_expand_reasoning;
-        c.send_shortcut = d.send_shortcut;
-        c.set_alert_mode(d.alert_mode());
+        c.apply_setup(d);
         if c.theme != d.theme || c.active_plugin_theme != d.active_plugin_theme {
             state.set_theme(ui.ctx(), d.theme);
         }
@@ -414,7 +418,10 @@ impl Wizard {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, state: &mut AppState) -> bool {
-        self.daemon.poll(ui.ctx(), state);
+        if !self.tour_only {
+            self.daemon.poll(ui.ctx(), state);
+            self.tools.poll(ui.ctx(), state);
+        }
         let palette = state.palette;
         let p = &palette;
         let mut close = false;
@@ -425,9 +432,17 @@ impl Wizard {
         let step = self.step;
         let steps = self.steps(state);
         let index = steps.iter().position(|at| *at == step).unwrap_or(0);
-        let (title, hint) = step.text(&self.daemon, self.tour_only);
+        let (title, hint) = if step == Step::Tools && self.tools.empty() {
+            ("Choose a coding agent to install", "We didn’t find a coding tool on this computer. Pick one to get started or skip for now.".into())
+        } else {
+            step.text(self.tour_only)
+        };
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0, p.surface0);
+        let footer = if area.width() < 480.0 { ui_row(94.0) } else { ui_row(66.0) };
+        let body = area.with_max_y(area.bottom() - footer);
+        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body));
+        content.set_clip_rect(body.intersect(ui.clip_rect()));
         let scene = match step {
             Step::Explore => Some(Scene::Feature(self.feature)),
             Step::Layout => Some(self.scene),
@@ -438,7 +453,7 @@ impl Wizard {
         let shift = flow::toward(egui::Id::unique("setup_shift"), place.map_or(0.0, |place| place.shift), 0.5).round();
         let column = place.map_or(COLUMN, |place| place.column);
         let mut top = area.top();
-        page_shifted(ui, step.id(), column, shift, |ui| {
+        page_shifted(&mut content, step.id(), column, shift, |ui| {
             ui.add_space(12.0);
             if self.tour_only {
                 ui.label(muted(
@@ -457,23 +472,41 @@ impl Wizard {
                 paint_progress(ui, p, index, steps.len());
             }
             ui.add_space(24.0);
-            if step == Step::Start && !crate::motion::is_calm() && ui.ctx().content_rect().height() >= 700.0 {
+            if step == Step::Start && !crate::motion::is_calm() && ui.ctx().content_rect().height() >= 770.0 && ui.available_width() >= 430.0 {
                 self.show_hero(ui, p);
             }
             section_heading(ui, p, title, &hint);
             top = ui.cursor().top();
-            if let Some(scene) = scene.filter(|_| place.is_none()) {
+            if let Some(scene) = scene.filter(|_| place.is_none() && (self.tour_only || ui.available_width() >= 500.0 && body.height() > 820.0)) {
                 let size = Vec2::new(ui.available_width(), ui_row(preview::HEIGHT_ABOVE));
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 preview::show(ui, p, &self.palette(ui.ctx(), state), &self.draft, scene, rect);
                 ui.add_space(14.0);
             }
             ui.push_id(step.id(), |ui| match step {
-                Step::Start => self.start(ui, p, &steps),
+                Step::Start => self.start(ui, p, state.config.settings_level == SettingsLevel::Experimental),
                 Step::Explore => close |= self.explore(ui, p, state),
                 Step::Daemon => self.daemon.show(ui, p, state),
+                Step::Tools => self.tools.show(ui, p, state),
                 Step::Layout => {
                     theme(ui, p, &mut self.draft, state);
+                    let label = if self.presets { "Hide presets" } else { "Workspace presets" };
+                    if TextButton::new(ButtonKind::Ghost, label).show(ui, p).clicked() {
+                        self.presets = !self.presets;
+                    }
+                    if self.presets {
+                        for (parallel, name, detail) in [
+                            (false, "Focus", "Comfortable rows, no sidebar agents, activity or overview. Alerts only for questions."),
+                            (true, "Multi-agent", "Compact rows, agents and subagents, activity, overview and standard alerts."),
+                        ] {
+                            setting_row(ui, p, name, detail, |ui| {
+                                if TextButton::new(ButtonKind::Secondary, if parallel { "Multi-agent preset" } else { "Focus preset" }).show(ui, p).clicked() {
+                                    self.preset(parallel);
+                                }
+                            });
+                        }
+                    }
+                    ui.add_space(10.0);
                     layout(ui, p, &mut self.draft, &mut self.scene);
                 }
                 Step::Messages => messages(ui, p, &mut self.draft),
@@ -484,8 +517,17 @@ impl Wizard {
                 Step::Sessions => self.sessions(ui, p, state),
                 Step::Review => self.review(ui, p, state, &steps),
             });
-            ui.add_space(22.0);
-            close |= self.buttons(ui, p, state, &steps, index);
+        });
+        let left = area.left() + ((area.width() - page_column(area.width(), column)) * 0.5).floor() - shift;
+        let controls = Rect::from_min_max(
+            Pos2::new(left, body.bottom() + 14.0),
+            Pos2::new(left + page_column(area.width(), column), area.bottom()),
+        );
+        ui.painter().hline(controls.x_range(), body.bottom(), Stroke::new(1.0, p.border));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(controls), |ui| {
+            if self.step == step {
+                close |= self.buttons(ui, p, state, &steps, index);
+            }
         });
         if let (Some(scene), Some(place)) = (scene, place) {
             let left = area.left() + ((area.width() - page_column(area.width(), column)) * 0.5).floor() - shift + column + GAP;
@@ -516,35 +558,30 @@ impl Wizard {
         ui.add_space(16.0);
     }
 
-    fn start(&mut self, ui: &mut Ui, p: &Palette, steps: &[Step]) {
+    pub(crate) fn import_answered(&mut self, call: u64, added: bool) {
+        self.tools.answered(call, added);
+    }
+
+    fn start(&mut self, ui: &mut Ui, p: &Palette, experimental: bool) {
         card(ui, p, |ui| {
-            for (parallel, name, detail, label) in [
-                (
-                    false,
-                    "One task at a time",
-                    "Comfortable spacing, a quiet sidebar and alerts only when you’re needed.",
-                    "Focus",
-                ),
-                (
-                    true,
-                    "Several agents at once",
-                    "Compact rows, agents and subagents, CPU activity, overview and standard alerts.",
-                    "Multi-agent",
-                ),
+            for (level, detail) in [
+                (SettingsLevel::Simple, "Everyday options for appearance, chat, alerts and connections."),
+                (SettingsLevel::Standard, "Also show agent, sidebar, voice and plugin settings."),
+                (SettingsLevel::Expert, "Show all stable settings, including Git and troubleshooting."),
+                (SettingsLevel::Experimental, "Also show preview features."),
             ] {
-                if parallel {
-                    row_rule(ui, p);
+                if level == SettingsLevel::Experimental && !experimental {
+                    continue;
                 }
-                setting_row(ui, p, name, detail, |ui| {
-                    if TextButton::new(ButtonKind::Secondary, label).show(ui, p).clicked() {
-                        self.preset(parallel);
-                        self.step = steps[1];
-                    }
-                });
+                if level != SettingsLevel::Simple { row_rule(ui, p); }
+                if ui.radio(self.draft.settings_level == level, level.label()).clicked() {
+                    self.draft.settings_level = level;
+                }
+                ui.label(muted(p, detail));
             }
         });
-        ui.add_space(16.0);
-        ui.label(muted(p, "You can adjust each choice before saving. Setup won’t change agent permissions."));
+        ui.add_space(14.0);
+        ui.label(muted(p, "This changes which settings you see. Your agent permissions stay the same."));
     }
 
     /// Interactive showcase grid + detail panel. Returns whether a quick-try action closed tour mode.
@@ -694,30 +731,49 @@ impl Wizard {
             });
             return close;
         }
+        let first = index == 0;
+        let last = index + 1 == steps.len();
+        let action = match self.step {
+            Step::Daemon => self.daemon.primary(),
+            Step::Tools => self.tools.primary(),
+            _ => None,
+        };
+        let busy = self.step == Step::Daemon && self.daemon.busy() || self.tools.busy();
+        let next = action.unwrap_or(if last { "Finish" } else if self.editing || index + 2 == steps.len() {
+            "Review"
+        } else {
+            "Continue"
+        });
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let is_first = index == 0;
-            let back = !is_first && !self.editing;
-            if back && TextButton::new(ButtonKind::Secondary, "Back").show(ui, p).clicked() {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            let mut advance = false;
+            let enabled = !(busy || self.step == Step::Tools && self.tools.installing());
+            let button = TextButton::new(ButtonKind::Primary, next).enabled(enabled).show(ui, p);
+            if enabled && (button.clicked() || takes_enter(ui.ctx())) {
+                if action.is_some() {
+                    if self.step == Step::Daemon {
+                        self.daemon.run(ui.ctx(), state);
+                    } else {
+                        self.tools.begin(ui.ctx(), state);
+                    }
+                } else {
+                    advance = true;
+                }
+            }
+            if !first && !self.editing && TextButton::new(ButtonKind::Secondary, "Back").enabled(!busy).show(ui, p).clicked() {
                 self.step = steps[index - 1];
             }
-            let last = index + 1 == steps.len();
-            let next = if last {
-                "Finish"
-            } else if is_first {
-                "Customize"
-            } else if index + 2 == steps.len() || self.editing {
-                "Review"
+            if action.is_some() {
+                let can_skip = !self.tools.busy() && (self.step != Step::Daemon || self.daemon.can_skip());
+                if TextButton::new(ButtonKind::Ghost, "Skip for now").enabled(can_skip).show(ui, p).clicked() {
+                    if self.step == Step::Tools { self.tools.skip(); }
+                    advance = true;
+                }
             } else {
-                "Continue"
-            };
-            // An error of the daemon must not go unseen.
-            let can_close = !self.daemon.is_changing();
-            // A page has one primary button.
-            let is_secondary = self.step == Step::Daemon && self.daemon.has_offer();
-            let kind = if is_secondary { ButtonKind::Secondary } else { ButtonKind::Primary };
-            let resp = ui.add_enabled_ui(!last || can_close, |ui| TextButton::new(kind, next).show(ui, p));
-            if resp.inner.clicked() || (resp.inner.enabled() && !is_secondary && takes_enter(ui.ctx())) {
+                let label = if first { "Skip setup" } else { "Discard preferences" };
+                close |= TextButton::new(ButtonKind::Ghost, label).enabled(!busy).show(ui, p).clicked();
+            }
+            if advance {
                 if last {
                     self.finish(ui, state);
                     close = true;
@@ -728,9 +784,6 @@ impl Wizard {
                     self.step = steps[index + 1];
                 }
             }
-            let skip = if is_first { "Skip setup" } else { "Discard desktop changes" };
-            let resp = ui.add_enabled_ui(can_close, |ui| TextButton::new(ButtonKind::Ghost, skip).show(ui, p));
-            close |= resp.inner.clicked();
         });
         close
     }
@@ -738,6 +791,10 @@ impl Wizard {
     fn sessions(&mut self, ui: &mut Ui, p: &Palette, state: &AppState) {
         if !state.config.builtin_plugin_uis.enabled {
             ui.label(muted(p, "Built-in pages are disabled. Enable them in Settings → Plugins to use Import sessions."));
+            return;
+        }
+        if !matches!(state.connection, ConnectionState::Connected(_)) {
+            ui.label(muted(p, "You’re offline. After you connect, open Tools → Import sessions to choose conversations."));
             return;
         }
         card(ui, p, |ui| {
@@ -775,11 +832,10 @@ impl Wizard {
             let source = match &state.connection {
                 ConnectionState::Connected(info) if !info.hostname.is_empty() =>
                     format!("The session picker will search enabled providers on {}.", info.hostname),
-                ConnectionState::Connected(_) => "The session picker will search enabled providers on the connected daemon.".into(),
-                _ => "Connect to the daemon on the computer where you used your agents to see its sessions.".into(),
+                ConnectionState::Connected(_) => "The session picker will search your connected computer.".into(),
+                _ => "Connect to the computer where you worked to see its sessions.".into(),
             };
             ui.label(muted(p, source));
-            ui.label(muted(p, "On Windows, start the daemon from the PowerShell or MSYS shell where your agents work. Check Settings → Agents if a provider is missing."));
         } else {
             ui.label(muted(p, "Your existing conversations stay where they are. To bring them in later, open Tools → Import sessions."));
         }
@@ -817,20 +873,23 @@ impl Wizard {
                 site.stt.provider.clone()
             }
         } else {
-            "Waiting for daemon settings".into()
+            "Waiting for voice settings".into()
         };
         let mut is_first = true;
         card(ui, p, |ui| {
             for (step, name, value) in [
-                (Step::Daemon, "Daemon", self.daemon.summary()),
+                (Step::Start, "Settings", d.settings_level.label().to_owned()),
+                (Step::Daemon, "Connection", self.daemon.summary()),
+                (Step::Tools, "Subscriptions", self.tools.summary()),
                 (
                     Step::Layout,
                     "Appearance",
                     format!(
-                        "{} · {} · Motion {}",
+                        "{} · {} · Motion {} · Tabs {}",
                         d.active_plugin_theme.as_deref().unwrap_or(d.theme.name()),
                         d.density.label(),
-                        on_off(d.animate_interface)
+                        on_off(d.animate_interface),
+                        if d.tabs_on_left { "on the left" } else { "on top" }
                     ),
                 ),
                 (
@@ -846,10 +905,11 @@ impl Wizard {
                     Step::Messages,
                     "Messages",
                     format!(
-                        "{} to send · Expand reasoning {} · Alerts: {}",
+                        "{} to send · Expand reasoning {} · Alerts {} · Sound {}",
                         d.send_shortcut.label(),
                         on_off(d.auto_expand_reasoning),
-                        d.alert_mode().label()
+                        d.alert_mode().label(),
+                        on_off(d.desktop_alerts && d.alerts.sound)
                     ),
                 ),
                 (Step::Dictation, "Dictation", speech),
@@ -870,7 +930,7 @@ impl Wizard {
                     continue;
                 }
                 if !std::mem::take(&mut is_first) {
-                    row_rule(ui, p);
+                    compact_rule(ui, p);
                 }
                 setting_row(ui, p, name, &value, |ui| {
                     if TextButton::new(ButtonKind::Secondary, "Edit")
@@ -884,7 +944,7 @@ impl Wizard {
             }
             if let Some(launch) = self.launch_after.filter(|l| !self.import && l.is_available(state)) {
                 if !std::mem::take(&mut is_first) {
-                    row_rule(ui, p);
+                    compact_rule(ui, p);
                 }
                 setting_row(ui, p, "Open after setup", launch.label(), |ui| {
                     if TextButton::new(ButtonKind::Secondary, "Edit")
@@ -898,7 +958,7 @@ impl Wizard {
                 });
             }
         });
-        ui.add_space(16.0);
+        ui.add_space(10.0);
         let footer = if self.import {
             "Finish opens the session picker. You decide which sessions to import.".to_owned()
         } else if let Some(launch) = self.launch_after.filter(|l| l.is_available(state)) {
@@ -1040,7 +1100,12 @@ fn theme(ui: &mut Ui, p: &Palette, d: &mut AppConfig, state: &AppState) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         for (kind, plugin, colors) in themes {
-            let name = if plugin.is_some() { "Plugin theme" } else { kind.name() };
+            let name = match kind {
+                _ if plugin.is_some() => "Plugin theme",
+                ThemeKind::LiquidGlass => "Liquid Glass",
+                ThemeKind::VistaAero => "Vista Aero",
+                _ => kind.name(),
+            };
             let selected = d.active_plugin_theme == plugin && (plugin.is_some() || d.theme == kind);
             if theme_card(ui, name, &colors, selected, width, p).clicked() {
                 (d.theme, d.active_plugin_theme) = (kind, plugin);
@@ -1054,7 +1119,7 @@ fn layout(ui: &mut Ui, p: &Palette, d: &mut AppConfig, scene: &mut Scene) {
     let had_home_animation = d.animate_home;
     let mut is_about_home = false;
     let options = card(ui, p, |ui| {
-        setting_row(ui, p, "Spacing", "Space between rows.", |ui| {
+        setting_row(ui, p, "Spacing", d.density.description(), |ui| {
             if let Some(v) = segmented_control(
                 ui,
                 p,
@@ -1094,6 +1159,7 @@ fn layout(ui: &mut Ui, p: &Palette, d: &mut AppConfig, scene: &mut Scene) {
             "Show details beside chat when space allows.",
             &mut d.show_overview,
         );
+        toggle(ui, p, "Tabs on the left", "With the sidebar closed, put tabs on the left instead of on top.", &mut d.tabs_on_left);
         toggle(ui, p, "Motion", "Animate transitions and highlights.", &mut d.animate_interface);
         if d.animate_interface {
             let row = toggle(ui, p, "Home animation", "Animate the new conversation screen.", &mut d.animate_home);
@@ -1110,9 +1176,15 @@ fn layout(ui: &mut Ui, p: &Palette, d: &mut AppConfig, scene: &mut Scene) {
     }
 }
 
+fn compact_rule(ui: &mut Ui, p: &Palette) {
+    ui.add_space(6.0);
+    hairline(ui, p);
+    ui.add_space(6.0);
+}
+
 /// A row with a switch. Returns where its text is.
 fn toggle(ui: &mut Ui, p: &Palette, title: &str, hint: &str, value: &mut bool) -> Rect {
-    row_rule(ui, p);
+    compact_rule(ui, p);
     setting_row_with(ui, p, (title, hint, p.foreground_muted), |ui| {
         toggle_switch(ui, p, value, title);
     })
@@ -1124,7 +1196,7 @@ fn messages(ui: &mut Ui, p: &Palette, d: &mut AppConfig) {
             ui,
             p,
             "Send shortcut",
-            "Use Ctrl+Enter to keep Enter for new lines.",
+            d.send_shortcut.description(),
             |ui| {
                 if let Some(v) = segmented_control(
                     ui,
@@ -1143,12 +1215,16 @@ fn messages(ui: &mut Ui, p: &Palette, d: &mut AppConfig) {
             "Open reasoning details automatically.",
             &mut d.auto_expand_reasoning,
         );
-        row_rule(ui, p);
+        compact_rule(ui, p);
         setting_row(
             ui,
             p,
             "Desktop alerts",
-            "Choose when an agent can notify you while you’re away.",
+            match d.alert_mode() {
+                AlertMode::Standard => "Notify me about events enabled in Settings → Notifications.",
+                AlertMode::Quiet => "Turn off desktop alerts and their sounds.",
+                AlertMode::NeedsInput => "Only notify me when an agent needs my input.",
+            },
             |ui| {
                 if let Some(v) = segmented_control(
                     ui,
@@ -1160,6 +1236,9 @@ fn messages(ui: &mut Ui, p: &Palette, d: &mut AppConfig) {
                 }
             },
         );
+        if d.desktop_alerts {
+            toggle(ui, p, "Alert sound", "Play a sound with desktop alerts.", &mut d.alerts.sound);
+        }
     });
 }
 
@@ -1181,6 +1260,54 @@ mod tests {
                 .unwrap()
                 .setup_pending
         );
+    }
+
+    #[test]
+    fn answers_survive_the_configuration_round_trip() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        for level in SettingsLevel::ALL {
+            for (i, density) in DensityPreset::ALL.into_iter().enumerate() {
+                for enabled in [false, true] {
+                    let mut wizard = Wizard::new(&state.config);
+                    let draft = &mut wizard.draft;
+                    draft.settings_level = level;
+                    draft.density = density;
+                    draft.theme = [ThemeKind::Light, ThemeKind::Auto, ThemeKind::PaseoDark][i];
+                    draft.set_alert_mode(AlertMode::ALL[i]);
+                    draft.send_shortcut = if enabled { SendShortcut::Enter } else { SendShortcut::ModEnter };
+                    draft.alerts.sound = enabled;
+                    draft.tabs_on_left = enabled;
+                    draft.sidebar_show_agents = !enabled;
+                    draft.list_subagents = enabled;
+                    draft.show_cpu_use = !enabled;
+                    draft.show_overview = enabled;
+                    draft.animate_interface = !enabled;
+                    draft.animate_home = enabled;
+                    draft.auto_expand_reasoning = !enabled;
+                    draft.import_temporary = enabled;
+                    wizard.import = true;
+                    let expected = draft.clone();
+                    ctx.run_ui(Default::default(), |ui| wizard.finish(ui, &mut state)).textures_delta.clear();
+                    let saved: AppConfig = serde_json::from_slice(&serde_json::to_vec(&state.config).unwrap()).unwrap();
+                    assert_eq!(saved.settings_level, level);
+                    assert_eq!(saved.density, density);
+                    assert_eq!(saved.theme, expected.theme);
+                    assert_eq!(saved.alert_mode(), AlertMode::ALL[i]);
+                    assert_eq!(saved.alerts.sound, enabled);
+                    assert_eq!(saved.send_shortcut, expected.send_shortcut);
+                    assert_eq!(saved.tabs_on_left, enabled);
+                    assert_eq!(saved.sidebar_show_agents, !enabled);
+                    assert_eq!(saved.list_subagents, enabled);
+                    assert_eq!(saved.show_cpu_use, !enabled);
+                    assert_eq!(saved.show_overview, enabled);
+                    assert_eq!(saved.animate_interface, !enabled);
+                    assert_eq!(saved.animate_home, enabled);
+                    assert_eq!(saved.auto_expand_reasoning, !enabled);
+                    assert!(saved.builtin_plugin_uis.import_sessions);
+                    assert_eq!(saved.import_temporary, enabled);
+                }
+            }
+        }
     }
 
     #[test]

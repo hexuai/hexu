@@ -190,7 +190,8 @@ impl Page {
             Self::Arena => state.config.builtin_plugin_uis.use_agent_arena(),
             Self::Skills => state.config.builtin_plugin_uis.use_skills(),
             Self::Processes => {
-                state.config.builtin_plugin_uis.use_resources() && state.has_resources_view()
+                state.config.builtin_plugin_uis.use_resources()
+                    && (state.has_resources_view() || state.features().network_tunnel)
             }
             Self::Map => state.config.builtin_plugin_uis.use_map(),
             Self::Sweep => state.config.builtin_plugin_uis.use_sweep(),
@@ -412,6 +413,9 @@ impl Command {
 
     fn is_available(self, state: &AppState) -> bool {
         match self {
+            Self::LocalDaemonStart | Self::LocalDaemonStop | Self::LocalDaemonRestart => {
+                !standard_local_daemon(state)
+            }
             Self::Open(page) => page.is_available(state),
             Self::ExplorerTab(ExplorerTab::Subagents) => state.selected_subagent_count() > 0,
             Self::ExplorerTab(ExplorerTab::Board) => state.features().workspace_board,
@@ -1312,7 +1316,7 @@ struct PaletteStateKey {
     active_view: ActiveView,
     flags: u32,
     aot_count: usize,
-    plugins_len: usize,
+    plugins_revision: u64,
     workspace_names: crate::config::WorkspaceNames,
     ws_tabs_gt_one: bool,
     visual_tabs_non_empty: bool,
@@ -1320,6 +1324,15 @@ struct PaletteStateKey {
     selected_running: bool,
     selected_in_group: bool,
     selected_has_dir: bool,
+}
+
+fn standard_local_daemon(state: &AppState) -> bool {
+    if crate::local_diff::is_local_daemon(&state.daemon_url)
+        && let crate::state::ConnectionState::Connected(info) = &state.connection
+    {
+        return !info.is_turbopaseo_daemon();
+    }
+    state.daemon_control.effective_active_runtime() == Some(crate::tp::DaemonRuntime::StandardPaseo)
 }
 
 impl PaletteStateKey {
@@ -1332,7 +1345,7 @@ impl PaletteStateKey {
             | (u32::from(state.closed_tabs.is_empty()) << 3)
             | (u32::from(state.config.experimental_aot_plugins) << 4)
             | (u32::from(state.use_builtin_better_paseo()) << 5)
-            | (u32::from(state.has_resources_view()) << 6)
+            | (u32::from(state.has_resources_view() || state.features().network_tunnel) << 6)
             | (u32::from(state.use_builtin_subscriptions()) << 7)
             | (u32::from(state.use_builtin_aliases()) << 8)
             | (u32::from(state.use_builtin_cleanup()) << 9)
@@ -1345,7 +1358,9 @@ impl PaletteStateKey {
             | (u32::from(state.config.builtin_plugin_uis.use_agent_arena()) << 16)
             | (u32::from(state.config.builtin_plugin_uis.use_resources()) << 17)
             | (u32::from(state.config.builtin_plugin_uis.use_import_sessions()) << 18)
-            | (u32::from(state.config.builtin_plugin_uis.use_bug_reports()) << 19);
+            | (u32::from(state.config.builtin_plugin_uis.use_bug_reports()) << 19)
+            | (u32::from(standard_local_daemon(state)) << 20)
+            | (u32::from(state.features().workspace_board) << 21);
         let selected_pinned = state
             .selected_workspace_id
             .as_deref()
@@ -1377,7 +1392,7 @@ impl PaletteStateKey {
             active_view: state.active_view,
             flags,
             aot_count: state.aot_plugins.loaded_outputs().count(),
-            plugins_len: state.plugins.len(),
+            plugins_revision: state.plugins_revision,
             workspace_names: state.config.workspace_names,
             ws_tabs_gt_one: state.selected_agent_id.is_some() && state.workspace_tabs().len() > 1,
             visual_tabs_non_empty: !state.visual_workspace_tabs().is_empty(),
@@ -4246,6 +4261,12 @@ mod tests {
         run(&ctx, &mut state, Item::Command(Command::LocalDaemonRestart));
         assert_eq!(state.active_view, ActiveView::Settings);
         assert!(state.daemon_control.has_modal(), "Restart from palette must ask confirmation");
+
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
+        assert!(Command::LocalDaemonControl.is_available(&state));
+        assert!(!Command::LocalDaemonStart.is_available(&state));
+        assert!(!Command::LocalDaemonStop.is_available(&state));
+        assert!(!Command::LocalDaemonRestart.is_available(&state));
     }
 
     #[test]

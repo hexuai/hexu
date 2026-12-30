@@ -8,7 +8,7 @@ use crate::protocol::{
 use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, card, growing_field, menu_row,
+    ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, card, confirm_dialog, growing_field, menu_row,
     muted, notice, paint_provider, select, text_field, toggle_switch,
 };
 use egui::Ui;
@@ -23,6 +23,10 @@ const ICON_COLUMN: f32 = 30.0;
 /// Prompts and custom fields that are typed and not saved yet.
 #[derive(Clone, Debug, Default)]
 pub struct Drafts {
+    confirm_hooks: Option<bool>,
+    metadata: Option<String>,
+    git_rate: Option<String>,
+    git_concurrency: Option<String>,
     resume_prompt: Option<String>,
     system_prompt: Option<String>,
     agent_shell: Option<String>,
@@ -39,6 +43,8 @@ struct WorkspaceSandboxLimitsDraft {
 }
 
 pub struct DaemonView<'a> {
+    pub features: crate::protocol::ServerFeatures,
+    pub saving: bool,
     pub connected: bool,
     /// `None` without a connection, and until the daemon has sent it.
     pub config: Option<&'a mut DaemonConfig>,
@@ -451,16 +457,124 @@ fn show_workspace_sandbox_section(
     })
 }
 
+/// Keep the draft until the daemon echoes the saved value, so a failed write can be retried.
+fn save_draft(
+    ui: &mut Ui,
+    p: &Palette,
+    draft: &mut Option<String>,
+    saved: &str,
+    error: Option<&str>,
+    saving: bool,
+) -> Option<String> {
+    let value = draft.as_ref()?;
+    if value == saved {
+        *draft = None;
+        return None;
+    }
+    ui.add_space(8.0);
+    if let Some(error) = error {
+        notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
+        ui.add_space(8.0);
+    }
+    let (save, discard) = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let save = ui.add_enabled_ui(error.is_none() && !saving, |ui| {
+            let label = if saving { "Saving…" } else { "Save" };
+            TextButton::new(ButtonKind::Primary, label).show(ui, p).clicked()
+        }).inner;
+        let discard = TextButton::new(ButtonKind::Secondary, "Discard").show(ui, p).clicked();
+        (save, discard)
+    }).inner;
+    if discard {
+        *draft = None;
+        return None;
+    }
+    save.then(|| value.trim().to_owned())
+}
+
+pub(super) fn git_limits(
+    ui: &mut Ui,
+    p: &Palette,
+    git: &crate::protocol::GitSettings,
+    drafts: &mut Drafts,
+    saving: bool,
+) -> Option<Value> {
+    let mut patch = None;
+    for (key, title, hint, saved, draft) in [
+        ("maxProcessesPerSecond", "Starts per second", "Limit how many Git processes the daemon starts each second.",
+            git.max_processes_per_second, &mut drafts.git_rate),
+        ("maxProcessConcurrency", "Concurrent processes", "Limit how many Git processes run at once.",
+            git.max_process_concurrency, &mut drafts.git_concurrency),
+    ] {
+        let Some(saved) = saved else { continue };
+        row_rule(ui, p);
+        ui.push_id(key, |ui| {
+            let saved = saved.to_string();
+            let mut text = draft.clone().unwrap_or_else(|| saved.clone());
+            setting_row(ui, p, title, hint, |ui| {
+                if text_field(ui, p, key, &mut text, title, 112.0, FieldStyle::default()).changed() {
+                    *draft = Some(text.clone());
+                }
+            });
+            let limit = text.trim().parse::<u64>().ok().filter(|n| (1..=9_007_199_254_740_991).contains(n));
+            let error = limit.is_none().then_some("Enter a whole number between 1 and 9,007,199,254,740,991.");
+            if save_draft(ui, p, draft, &saved, error, saving).is_some() && let Some(limit) = limit {
+                *draft = Some(limit.to_string());
+                patch = Some(json!({ "git": { key: limit } }));
+            }
+        });
+    }
+    patch
+}
+
+fn terminal_hooks(rows: &mut Rows<'_>, on: &mut bool, pending: &mut Option<bool>) {
+    rows.separate();
+    let title = "Terminal agent hooks";
+    let hint = "Get status and notifications from agents started in terminals.";
+    setting_row(rows.ui, rows.p, title, hint, |ui| {
+        let mut next = *on;
+        if toggle_switch(ui, rows.p, &mut next, title) {
+            *pending = Some(next);
+        }
+    });
+    let Some(next) = *pending else { return };
+    if next == *on {
+        *pending = None;
+        return;
+    }
+    let (question, detail, button) = if next {
+        ("Install terminal agent hooks?", "Paseo will edit agent configuration files on the daemon host to report terminal activity.", "Install hooks")
+    } else {
+        ("Remove terminal agent hooks?", "Paseo will remove its hooks from agent configuration files on the daemon host.", "Remove hooks")
+    };
+    if let Some(accepted) = confirm_dialog(
+        rows.ui.ctx(), rows.p, "terminal_hooks", 420.0, question,
+        |ui| { ui.label(muted(rows.p, detail)); },
+        TextButton::new(ButtonKind::Primary, button),
+    ) {
+        *pending = None;
+        if accepted {
+            *on = next;
+            rows.patch = Some(json!({ "enableTerminalAgentHooks": next }));
+        }
+    }
+}
+
 /// Shows the settings and changes `daemon` at once. Returns what to tell the daemon.
 pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::config::SettingsLevel) -> Option<Value> {
-    let DaemonView { connected, config, providers, drafts } = daemon;
+    let DaemonView { connected, config, providers, drafts, features, saving } = daemon;
     let Some(config) = config else {
         crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Manage agent startup, cleanup and providers.");
         show_missing(ui, p, connected);
         return None;
     };
 
-    let has_agents = (level == crate::config::SettingsLevel::Expert && config.agent_shell.is_some())
+    let expert = level >= crate::config::SettingsLevel::Expert;
+    let metadata = config.metadata_generation.as_ref().filter(|_| features.metadata_generation_instructions);
+    let usage = config.usage.as_mut().filter(|_| features.usage_setting);
+    let has_agents = (expert && config.agent_shell.is_some())
+        || usage.as_ref().is_some_and(|u| u.enabled.is_some())
+        || config.enable_terminal_agent_hooks.is_some()
         || config.resume_on_startup.is_some()
         || config.idle_runtime_cleanup.is_some()
         || config.auto_archive_after_merge.is_some();
@@ -469,12 +583,13 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         notice(ui, p, Icon::Info, Tone::Neutral, "No standard agent settings are available on this daemon.");
         return None;
     }
-    if !has_agents && !has_prompt && config.tools.is_none() {
+    let empty = !has_agents && !has_prompt && config.tools.is_none() && metadata.is_none();
+    if empty {
         let why = "This daemon has no settings for running agents. Update the daemon to set them up here.";
         notice(ui, p, Icon::Info, Tone::Info, why);
     }
     // A gap goes before every section but the first.
-    let mut is_below = !has_agents && !has_prompt && config.tools.is_none();
+    let mut is_below = empty;
     let mut gap = |ui: &mut Ui| {
         if std::mem::replace(&mut is_below, true) {
             section_gap(ui);
@@ -486,7 +601,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         gap(ui);
         crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Changes affect everyone using this daemon.");
         patch = rows(ui, p, |rows| {
-            if level >= crate::config::SettingsLevel::Expert
+            if expert
                 && let Some(saved) = &mut config.agent_shell
             {
                 let inherited = config.default_agent_shell.as_deref();
@@ -522,11 +637,42 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
                 "Archive a clean workspace once its pull request is merged.",
                 |on| json!({ "autoArchiveAfterMerge": on }),
             );
+            if let Some(usage) = usage {
+                rows.switch(
+                    &mut usage.enabled,
+                    "Check provider usage",
+                    "Allow this daemon to check account usage for all connected devices.",
+                    |on| json!({ "usage": { "enabled": on } }),
+                );
+            }
+            if let Some(on) = &mut config.enable_terminal_agent_hooks {
+                terminal_hooks(rows, on, &mut drafts.confirm_hooks);
+            }
         });
     }
 
     if level < crate::config::SettingsLevel::Expert {
         return patch;
+    }
+
+    if let Some(metadata) = metadata {
+        gap(ui);
+        section_heading(ui, p, "Metadata generation", "Instructions for workspace titles, branch names, commits and pull request drafts.");
+        card(ui, p, |ui| {
+            let saved = &metadata.instructions;
+            let draft = &mut drafts.metadata;
+            let mut text = draft.clone().unwrap_or_else(|| saved.clone());
+            let width = ui.available_width();
+            if growing_field(ui, p, "metadata_instructions", &mut text, "Use short, descriptive titles.", width).changed() {
+                *draft = Some(text);
+            }
+            ui.add_space(6.0);
+            ui.label(muted(p, "Leave blank to use the default instructions."));
+            if let Some(value) = save_draft(ui, p, draft, saved, None, saving) {
+                *draft = Some(value.clone());
+                patch = Some(json!({ "metadataGeneration": { "instructions": value } }));
+            }
+        });
     }
 
     if has_prompt {
@@ -773,8 +919,14 @@ mod tests {
     use crate::theme::ThemeKind;
     use egui::{Pos2, Rect, Vec2};
 
+    use crate::config::SettingsLevel;
+
     struct Page {
+        git_page: bool,
+        saving: bool,
+        level: SettingsLevel,
         ctx: egui::Context,
+        features: crate::protocol::ServerFeatures,
         connected: bool,
         config: Option<DaemonConfig>,
         providers: Vec<ProviderSnapshotEntry>,
@@ -796,6 +948,10 @@ mod tests {
             };
             let mut page = Self {
                 ctx,
+                git_page: false,
+                saving: false,
+                level: SettingsLevel::Expert,
+                features: Default::default(),
                 connected: true,
                 config,
                 providers: vec![codex],
@@ -821,12 +977,20 @@ mod tests {
                 ui.set_width(660.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let daemon = DaemonView {
+                    features: self.features,
+                    saving: self.saving,
                     connected: self.connected,
                     config: self.config.as_mut(),
                     providers: &mut self.providers,
                     drafts: &mut self.drafts,
                 };
-                patch = show(ui, &Palette::for_theme(ThemeKind::Light), daemon, crate::config::SettingsLevel::Expert);
+                let p = Palette::for_theme(ThemeKind::Light);
+                patch = if self.git_page {
+                    let git = daemon.config.as_deref().unwrap().git.as_ref().unwrap();
+                    git_limits(ui, &p, git, daemon.drafts, self.saving)
+                } else {
+                    show(ui, &p, daemon, self.level)
+                };
             });
             let update = output.platform_output.accesskit_update.take().expect("accessible names");
             output.drop_without_applying_deltas();
@@ -858,6 +1022,91 @@ mod tests {
             }
             self.pass(Vec::new());
         }
+    }
+
+    #[test]
+    fn host_controls_follow_capabilities_and_level() {
+        let mut page = Page::new(Some(serde_json::from_value(json!({
+            "usage": { "enabled": true },
+            "metadataGeneration": { "providers": [] }
+        })).unwrap()));
+        assert!(!page.shows("Check provider usage"));
+        assert!(!page.shows("Metadata generation"));
+        assert!(!page.shows("Terminal agent hooks"));
+        page.features = serde_json::from_value(json!({
+            "usageSetting": true, "metadataGenerationInstructions": true
+        })).unwrap();
+        page.level = SettingsLevel::Standard;
+        page.pass(vec![]);
+        assert!(!page.shows("Metadata generation"));
+        page.click("Check provider usage");
+        assert_eq!(page.patches, [json!({"usage": {"enabled": false}})]);
+        assert_eq!(page.config.as_ref().unwrap().usage.unwrap().enabled, Some(false));
+
+        page.level = SettingsLevel::Experimental;
+        page.drafts.metadata = Some("  Keep titles short.  ".into());
+        page.pass(vec![]);
+        assert!(page.shows("Metadata generation"));
+        page.click("Save");
+        let change = json!({"metadataGeneration": {"instructions": "Keep titles short."}});
+        assert_eq!(page.patches.last(), Some(&change));
+        assert!(page.drafts.metadata.is_some());
+        page.saving = true;
+        page.pass(vec![]);
+        assert!(page.shows("Saving…"));
+        page.saving = false;
+        page.config = Some(serde_json::from_value(change).unwrap());
+        page.pass(vec![]);
+        assert!(page.drafts.metadata.is_none());
+        page.drafts.metadata = Some("  ".into());
+        page.pass(vec![]);
+        page.click("Save");
+        assert_eq!(page.patches.last(), Some(&json!({"metadataGeneration": {"instructions": ""}})));
+    }
+
+    #[test]
+    fn terminal_hooks_require_confirmation_in_both_directions() {
+        let mut page = Page::new(Some(serde_json::from_value(json!({"enableTerminalAgentHooks": false})).unwrap()));
+        page.level = SettingsLevel::Standard;
+        page.click("Terminal agent hooks");
+        page.click("Cancel");
+        assert!(page.patches.is_empty());
+        for (button, value) in [("Install hooks", true), ("Remove hooks", false)] {
+            page.click("Terminal agent hooks");
+            assert_eq!(page.config.as_ref().unwrap().enable_terminal_agent_hooks, Some(!value));
+            page.click(button);
+            assert_eq!(page.patches.last(), Some(&json!({"enableTerminalAgentHooks": value})));
+            assert_eq!(page.config.as_ref().unwrap().enable_terminal_agent_hooks, Some(value));
+        }
+    }
+
+    #[test]
+    fn git_limits_validate_and_patch_one_field_at_a_time() {
+        let mut page = Page::new(Some(serde_json::from_value(json!({
+            "git": {"maxProcessesPerSecond": 64, "maxProcessConcurrency": 8}
+        })).unwrap()));
+        page.git_page = true;
+        for bad in ["0", "-1", "1.5", "", "9007199254740992"] {
+            page.drafts.git_rate = Some(bad.into());
+            page.pass(vec![]);
+            page.click("Save");
+            assert!(page.patches.is_empty());
+        }
+        page.drafts.git_rate = Some(" 32 ".into());
+        page.pass(vec![]);
+        page.click("Save");
+        assert_eq!(page.patches, [json!({"git": {"maxProcessesPerSecond": 32}})]);
+        assert_eq!(page.drafts.git_rate.as_deref(), Some("32"));
+        page.click("Discard");
+        page.drafts.git_concurrency = Some("4".into());
+        page.pass(vec![]);
+        page.click("Save");
+        let change = json!({"git": {"maxProcessConcurrency": 4}});
+        assert_eq!(page.patches.last(), Some(&change));
+        page.config = Some(serde_json::from_value(change).unwrap());
+        page.pass(vec![]);
+        assert!(page.drafts.git_concurrency.is_none());
+        assert!(!page.shows("Starts per second"));
     }
 
     fn full() -> DaemonConfig {

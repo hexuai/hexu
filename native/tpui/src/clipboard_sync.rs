@@ -385,7 +385,7 @@ impl ClipboardSyncState {
         }
         match daemon_supported {
             None => return "Waiting for the daemon".to_owned(),
-            Some(false) => return "Update the daemon to sync the clipboard".to_owned(),
+            Some(false) => return "Sync still works on hosts that support it".to_owned(),
             Some(true) => {}
         }
         if self.paused {
@@ -607,7 +607,7 @@ mod tests {
         let mut cfg = ClipboardSyncConfig { enabled: true, max_kib: 1024, ..Default::default() };
         let mut sync = ClipboardSyncState::default();
         assert_eq!(sync.summary_text(&cfg, None), "Waiting for the daemon");
-        assert_eq!(sync.summary_text(&cfg, Some(false)), "Update the daemon to sync the clipboard");
+        assert_eq!(sync.summary_text(&cfg, Some(false)), "Sync still works on hosts that support it");
         assert_eq!(sync.summary_text(&cfg, Some(true)), "Nothing copied yet");
         sync.prepare_outbound(&"a".repeat(2048), &cfg, true);
         assert_eq!(sync.summary_text(&cfg, Some(true)), "Sent 2.0 KB");

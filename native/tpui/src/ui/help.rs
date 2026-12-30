@@ -94,12 +94,10 @@ fn local_tp_daemon(state: &AppState) -> Option<Option<&str>> {
 }
 
 fn daemon_fact(state: &AppState, info: &ServerInfo) -> Option<(&'static str, String)> {
-    let local_tp = local_tp_daemon(state);
-    let is_turbopaseo = info.is_turbopaseo_daemon() || local_tp.is_some();
-    let tag = info.turbopaseo_tag().or_else(|| local_tp.flatten());
     let version = info.version.trim();
 
-    if is_turbopaseo {
+    if info.is_turbopaseo_daemon() {
+        let tag = info.turbopaseo_tag().or_else(|| local_tp_daemon(state).flatten());
         let value = match (tag, version.is_empty()) {
             (Some(tag), false) if !tag.contains(version) => format!("{version} · {tag}"),
             (Some(tag), _) => tag.to_owned(),
@@ -491,6 +489,11 @@ mod tests {
             "{}",
             diagnostics(&state)
         );
+
+        // A cached local release must not relabel a newly connected Standard daemon.
+        connect(&mut state, r#"{"hostname":"localbox","version":"0.23.0"}"#);
+        assert!(diagnostics(&state).contains("Paseo daemon: 0.23.0\n"));
+        assert!(!diagnostics(&state).contains("TurboPaseo daemon:"));
     }
 
     #[test]

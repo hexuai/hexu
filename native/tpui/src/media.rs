@@ -1920,6 +1920,11 @@ pub fn is_lightbox_open(ctx: &egui::Context) -> bool {
         || recall::<(String, String)>(LIGHTBOX_KEY).is_some()
 }
 
+#[cfg(test)]
+pub(crate) fn lightbox_zoom(ctx: &egui::Context) -> Option<f32> {
+    ctx.data(|d| d.get_temp::<LightboxState>(lightbox_id()).map(|g| g.view.zoom))
+}
+
 /// Draws the open lightbox, if any. Supports cursor-anchored zoom, drag/keyboard pan,
 /// 1:1 inspection, backdrop switching (dark/checker/light), gallery navigation, and an interactive
 /// minimap when zoomed.
@@ -2077,6 +2082,9 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
+            // Keep pointer hit-tests, wheel scrolling, and focus off background panels.
+            ctx.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
+            ui.set_min_size(screen.size());
             ui.painter()
                 .rect_filled(screen, 0.0, Color32::from_black_alpha(242));
 
@@ -2104,28 +2112,32 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
                     } else {
                         None
                     };
-                let pointer_in_minimap = minimap_layout.is_some_and(|(frame, _)| {
-                    ui.ctx()
-                        .pointer_hover_pos()
-                        .is_some_and(|pos| frame.contains(pos))
-                });
+                let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+                let pointer_in_minimap = minimap_layout
+                    .is_some_and(|(frame, _)| pointer_pos.is_some_and(|pos| frame.contains(pos)));
+                let can_wheel_zoom = !menu_open
+                    && !pointer_in_minimap
+                    && (canvas_resp.hovered() || pointer_pos.is_none_or(|pos| canvas.contains(pos)));
 
-                if canvas_resp.hovered() && !pointer_in_minimap {
+                if can_wheel_zoom && ctx.current_pass_index() == 0 {
                     let zoom_factor = ui.input(|i| {
                         let pinch = i.zoom_delta();
-                        if (pinch - 1.0).abs() > 0.001 {
+                        if (pinch - 1.0).abs() > 1e-4 {
                             pinch
                         } else {
                             let dy = i.smooth_scroll_delta.y;
-                            if dy.abs() > 0.1 {
+                            if dy.abs() > 1e-3 {
                                 (dy * 0.0035).exp()
                             } else {
                                 1.0
                             }
                         }
                     });
-                    if (zoom_factor - 1.0).abs() > 0.001 {
-                        let anchor = canvas_resp.hover_pos().unwrap_or(area.center());
+                    if (zoom_factor - 1.0).abs() > 1e-5 {
+                        let anchor = canvas_resp
+                            .hover_pos()
+                            .or(pointer_pos)
+                            .unwrap_or(area.center());
                         apply_lightbox_zoom(&mut gallery.view, zoom_factor, anchor, area.center());
                     }
                 }
@@ -2478,6 +2490,13 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
                 ui_font(Weight::Medium, 13.0),
                 p.foreground,
             );
+
+            // Always consume wheel input while the lightbox is open so nothing underneath scrolls.
+            ui.input_mut(|i| {
+                i.smooth_scroll_delta = Vec2::ZERO;
+                i.events
+                    .retain(|ev| !matches!(ev, egui::Event::MouseWheel { .. }));
+            });
         });
 
     if close {
@@ -3929,6 +3948,167 @@ mod tests {
         assert!(
             delays.is_empty(),
             "unhovered image should not request tooltip repaint on scroll, got {delays:?}"
+        );
+    }
+
+    #[test]
+    fn lightbox_scrollwheel_zooms_and_blocks_background_scroll() {
+        let ctx = egui::Context::default();
+        install_fast_image_loaders(&ctx);
+        let p = Palette::for_theme(ThemeKind::PaseoDark);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0));
+        let pixel = egui::ColorImage::new([200, 150], vec![Color32::from_rgb(40, 120, 200); 200 * 150]);
+        let img = crate::clipboard::pasted_image_from_color_image(1, &pixel).unwrap();
+        let field = Id::unique("lightbox-wheel-field");
+        preview_attachments(&ctx, &[img], 0, field);
+
+        let time = std::cell::Cell::new(0.0f64);
+        let mut bg_offset = 240.0f32;
+        let run_frame = |events: Vec<egui::Event>, init_offset: Option<f32>| -> (f32, Vec2) {
+            let t = time.get() + 1.0 / 60.0;
+            time.set(t);
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                predicted_dt: 1.0 / 60.0,
+                events,
+                ..Default::default()
+            };
+            let mut offset_out = 0.0;
+            let mut remaining_delta = Vec2::ZERO;
+            let mut out = ctx.run_ui(input, |ui| {
+                let mut area = egui::ScrollArea::vertical()
+                    .id_salt("bg_scroll_under_lightbox")
+                    .auto_shrink([false, false]);
+                if let Some(off) = init_offset {
+                    area = area.vertical_scroll_offset(off);
+                }
+                let scroll = area.show(ui, |ui| {
+                    ui.allocate_space(vec2(900.0, 2400.0));
+                });
+                offset_out = scroll.state.clamped_offset().y;
+                show_lightbox_if_open(ui.ctx(), &p);
+                remaining_delta = ui.input(|i| i.smooth_scroll_delta);
+            });
+            out.textures_delta.clear();
+            (offset_out, remaining_delta)
+        };
+
+        // Prime background scroll offset and wait for texture + area sizing pass to finish.
+        let center = pos2(500.0, 400.0);
+        let (off, _) = run_frame(vec![egui::Event::PointerMoved(center)], Some(bg_offset));
+        bg_offset = off;
+        for _ in 0..80 {
+            let (off, _) = run_frame(vec![egui::Event::PointerMoved(center)], None);
+            bg_offset = off;
+            let ready = ctx
+                .data(|d| d.get_temp::<LightboxState>(lightbox_id()))
+                .and_then(|g| g.images.first().map(|img| img.uri.clone()))
+                .is_some_and(|uri| {
+                    matches!(
+                        ctx.try_load_texture(&uri, Default::default(), SizeHint::default()),
+                        Ok(TexturePoll::Ready { .. })
+                    )
+                });
+            if ready && time.get() > 0.2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let zoom0 = lightbox_zoom(&ctx).expect("lightbox open");
+        assert!((zoom0 - 1.0).abs() < 1e-4);
+
+        // Plain wheel up zooms in and never scrolls the background ScrollArea.
+        let wheel_up = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, 2.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        };
+        let (off, rem) = run_frame(vec![egui::Event::PointerMoved(center), wheel_up], None);
+        assert_eq!(rem, Vec2::ZERO, "lightbox must consume smooth_scroll_delta");
+        assert!((off - bg_offset).abs() < 0.01, "background scrolled on wheel up: {bg_offset} -> {off}");
+        for _ in 0..10 {
+            let (off, rem) = run_frame(Vec::new(), None);
+            assert_eq!(rem, Vec2::ZERO);
+            assert!((off - bg_offset).abs() < 0.01);
+        }
+        let zoom_up = lightbox_zoom(&ctx).expect("lightbox open");
+        assert!(zoom_up > zoom0 + 0.1, "wheel up must zoom in: {zoom0} -> {zoom_up}");
+
+        // Plain wheel down zooms out and still never scrolls the background ScrollArea.
+        let wheel_down = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, -4.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        };
+        let (off, rem) = run_frame(vec![egui::Event::PointerMoved(center), wheel_down], None);
+        assert_eq!(rem, Vec2::ZERO);
+        assert!((off - bg_offset).abs() < 0.01, "background scrolled on wheel down: {bg_offset} -> {off}");
+        for _ in 0..10 {
+            let (off, _) = run_frame(Vec::new(), None);
+            assert!((off - bg_offset).abs() < 0.01);
+        }
+        let zoom_down = lightbox_zoom(&ctx).expect("lightbox open");
+        assert!(zoom_down < zoom_up - 0.1, "wheel down must zoom out: {zoom_up} -> {zoom_down}");
+
+        // Ctrl/Cmd + wheel up zooms in and does not scroll background.
+        let cmd_wheel_up = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, 2.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::COMMAND,
+        };
+        let (off, _) = run_frame(vec![egui::Event::PointerMoved(center), cmd_wheel_up], None);
+        assert!((off - bg_offset).abs() < 0.01);
+        for _ in 0..10 {
+            let (off, _) = run_frame(Vec::new(), None);
+            assert!((off - bg_offset).abs() < 0.01);
+        }
+        let zoom_cmd_up = lightbox_zoom(&ctx).expect("lightbox open");
+        assert!(
+            zoom_cmd_up > zoom_down + 0.05,
+            "command+wheel up must zoom in: {zoom_down} -> {zoom_cmd_up}"
+        );
+
+        // Once settled, an idle frame must not request repaints from show_lightbox_if_open.
+        for _ in 0..20 {
+            run_frame(Vec::new(), None);
+        }
+        let in_lightbox = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let repaints = Arc::new(Mutex::new(Vec::<std::time::Duration>::new()));
+        let flag = Arc::clone(&in_lightbox);
+        let log = Arc::clone(&repaints);
+        ctx.set_repaint_observer(move |req| {
+            if flag.load(Relaxed) {
+                log.lock().unwrap().push(req.delay);
+            }
+        });
+        let next_t = time.get() + 1.0 / 60.0;
+        time.set(next_t);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(next_t),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            },
+            |ui| {
+                in_lightbox.store(true, Relaxed);
+                show_lightbox_if_open(ui.ctx(), &p);
+                in_lightbox.store(false, Relaxed);
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            repaints.lock().unwrap().is_empty(),
+            "settled lightbox should not request idle repaints: {:?}",
+            *repaints.lock().unwrap()
         );
     }
 }

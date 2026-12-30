@@ -2,7 +2,7 @@ import { arch, freemem, hostname, loadavg, platform, totalmem, uptime } from "no
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerHost } from "@getpaseo/plugin/server";
 import type { UiBridge } from "./actions";
-import { extractParentAgentId } from "./agent-ops";
+import { agentSnapshot, extractParentAgentId } from "./agent-ops";
 import { buildInboxStateFromRaw } from "./inbox";
 import { listSortieSessions, type CommandRunner } from "./sortie-bridge";
 import { buildSpydrContextSection, extractFallbackSpydrAgents } from "./spydr";
@@ -114,9 +114,7 @@ export async function buildContextSnapshot(
 
   const agentsData = settled(agentsRes, { entries: [] } as never);
   if (agentsData.error) errors.agents = agentsData.error;
-  const rawAgentEntries = ((agentsData.value as { entries?: unknown[] })?.entries ?? []) as Array<
-    Record<string, unknown>
-  >;
+  const rawAgentEntries = (agentsData.value.entries ?? []).map(agentSnapshot);
   const agents = rawAgentEntries.map((a) => {
     const pendingPermissions = Array.isArray(a.pendingPermissions) ? a.pendingPermissions.length : 0;
     const bgWork = a.backgroundWork as { count?: number } | undefined;
@@ -217,8 +215,8 @@ export async function buildContextSnapshot(
       return {
         id: s.id ?? "",
         name: s.name ?? "",
-        paused: Boolean(s.paused),
-        cron: s.cron ?? s.schedule ?? null,
+        paused: s.status === "paused" || Boolean(s.paused),
+        cron: s.cron ?? s.schedule ?? (s.cadence as { expression?: string })?.expression ?? null,
         nextRunAt: s.nextRunAt ?? null,
         lastRunStatus: s.lastRunStatus ?? null,
       };

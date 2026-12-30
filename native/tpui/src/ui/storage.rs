@@ -1205,11 +1205,11 @@ impl StoragePage {
                     } else if any_actionable_warn {
                         badge(ui, p, Tone::Warning, "Needs compaction");
                     } else if any_unactionable_warn {
-                        let resp = badge(ui, p, Tone::Warning, "Update daemon to compact");
+                        let resp = badge(ui, p, Tone::Warning, "Compaction unavailable");
                         tooltip(
                             resp,
                             p,
-                            "paseo.db takes more space than its data needs. This daemon is too old to compact it.",
+                            "This daemon cannot compact paseo.db. Use TurboPaseo with database compaction support.",
                             None,
                         );
                     } else if self.snapshot.is_some() {
@@ -2048,7 +2048,7 @@ fn show_group_card(
                             tooltip_text(
                                 ui,
                                 p,
-                                "This needs a newer daemon",
+                                "Daemon database compaction requires TurboPaseo with compaction support.",
                                 None,
                             );
                         });

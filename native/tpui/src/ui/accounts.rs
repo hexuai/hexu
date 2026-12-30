@@ -164,7 +164,7 @@ fn sign_in_steps(ui: &mut Ui, p: &Palette, login: &LoginView, code: &mut String)
     if let Some(link) = link {
         ui.horizontal(|ui| {
             copy_button(ui, p, "Copy the link", link);
-            ui.add(Label::new(muted(p, link)).truncate());
+            ui.label(muted(p, "Copy the link to use another browser."));
         });
         wrapped(
             ui,
@@ -290,6 +290,16 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
         ctx.request_repaint_after(wait);
     }
     let Some(mut dialog) = state.account_dialog.take() else { return };
+    if let Some(opening) = &dialog.opening {
+        match opening.try_recv() {
+            Ok(true) => dialog.opening = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            _ => {
+                dialog.opening = None;
+                dialog.error = Some("We couldn’t open a browser. Copy the link and open it yourself.".into());
+            }
+        }
+    }
     let p = state.palette;
     let account = state.subscriptions.accounts.iter().find(|account| Some(&account.id) == dialog.account_id.as_ref());
     let (title, kind, label, is_ready) = question(&dialog);
@@ -302,7 +312,7 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
     let removal = dialog.task == AccountTask::Remove && label != "Retry";
     let only_shows = matches!(dialog.task, AccountTask::Edit(Editor::Activity | Editor::Preview));
     let read = dialog.preload();
-    let scroll = matches!(dialog.task, AccountTask::Edit(_) | AccountTask::Remove);
+    let scroll = matches!(dialog.task, AccountTask::Edit(_) | AccountTask::Remove | AccountTask::SignIn);
     let content = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         let mut draw = |ui: &mut Ui| {
@@ -385,9 +395,6 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
                         Some(login) if login.step == "waiting" => {
                             let login = login.clone();
                             enter |= sign_in_steps(ui, &p, &login, &mut dialog.text) && label == "Continue";
-                            if let Some(message) = &login.message {
-                                wrapped(ui, muted(&p, message));
-                            }
                             let has_both = login.family != "claude" || login.url.is_some() && login.code_url.is_some();
                             let has_browser = state.subscriptions.browser_sign_in && state.sees_processes();
                             if has_browser
@@ -415,9 +422,9 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
                                 },
                             ),
                         ),
-                        Some(login) => wrapped(
+                        Some(_) => wrapped(
                             ui,
-                            RichText::new(login.message.as_deref().unwrap_or("The sign-in did not finish."))
+                            RichText::new("Sign-in didn’t finish. Try again or cancel to skip.")
                                 .color(p.status_danger),
                         ),
                         None if dialog.busy => wrapped(ui, muted(&p, "Preparing the sign-in")),
@@ -491,8 +498,15 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
                 }
             }
             "Open sign-in page" => {
-                if let Some(Err(error)) = link.map(|link| crate::browser::open_external_url(&link)) {
-                    state.show_toast(format!("Could not open the page: {error}"));
+                if !cfg!(test) && let (Some(link), Some(dialog)) = (link, &mut state.account_dialog) {
+                    let (send, recv) = std::sync::mpsc::channel();
+                    dialog.opening = Some(recv);
+                    dialog.error = None;
+                    let ctx = ctx.clone();
+                    let _ = std::thread::Builder::new().name("tpui-login-page".into()).spawn(move || {
+                        let _ = send.send(crate::browser::open_external_url(&link).is_ok());
+                        ctx.request_repaint();
+                    });
                 }
             }
             "Try again" => state.start_sign_in(&method),

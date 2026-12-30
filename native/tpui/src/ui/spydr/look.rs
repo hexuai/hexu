@@ -23,17 +23,12 @@ pub struct Look {
 
 impl Look {
     pub fn new(p: Palette) -> Self {
-        // The theme has a violet and a blue. The other roles get hues that lie apart from these and
-        // from the colours of the states.
-        let role = |role| match (role, p.dark) {
-            (Role::Decomposer, _) => p.dot_rate_limit,
-            (Role::Worker, _) => p.dot_running,
-            (Role::Synthesizer, true) => Color32::from_rgb(247, 124, 200),
-            (Role::Synthesizer, false) => Color32::from_rgb(190, 24, 120),
-            (Role::Reviewer, true) => Color32::from_rgb(58, 219, 200),
-            (Role::Reviewer, false) => Color32::from_rgb(0, 122, 104),
-            (Role::Aggregator, true) => Color32::from_rgb(190, 226, 84),
-            (Role::Aggregator, false) => Color32::from_rgb(70, 118, 0),
+        let role = |role| match role {
+            Role::Decomposer => p.dot_rate_limit,
+            Role::Worker => p.dot_running,
+            Role::Synthesizer => p.dot_rate_limit.lerp_to_gamma(p.dot_danger, 0.5),
+            Role::Reviewer => p.dot_success.lerp_to_gamma(p.dot_running, 0.5),
+            Role::Aggregator => p.dot_success.lerp_to_gamma(p.dot_warning, 0.5),
         };
         Self {
             p,
@@ -42,7 +37,7 @@ impl Look {
             failed: p.dot_danger,
             asks: p.dot_warning,
             waiting: p.foreground_extra_muted,
-            core: if p.dark { Color32::WHITE } else { p.foreground },
+            core: p.foreground,
             roles: Role::ALL.map(role),
         }
     }

@@ -6,7 +6,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { tour, type Chapter } from "./tour.ts";
-import { demos, scenes, vibe, type Demo } from "./scenes.ts";
+import { demos, vibe, type Demo } from "./scenes.ts";
 
 const REPO = "maci0/turbopaseo";
 const GITHUB = `https://github.com/${REPO}`;
@@ -127,10 +127,11 @@ async function writePicture(name: string): Promise<{ full: string; srcset: strin
   return { full: url(width), srcset: sizes.map((size) => `${url(size)} ${size}w`).join(", "), width, height };
 }
 
-/** `{{shot name | alt | sizes}}`: a picture that opens in full size. */
-async function shot(name: string, alt: string, sizes: string): Promise<string> {
+/** Use `shot` for a full-size link or `frame` beneath interactive controls. */
+async function shot(name: string, alt: string, sizes: string, link = true): Promise<string> {
   const { full, srcset, width, height } = await picture(name);
-  return `<a class="shot" href="${full}"><img src="${full}" srcset="${srcset}" sizes="${sizes}" width="${width}" height="${height}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async"></a>`;
+  const image = `<img src="${full}" srcset="${srcset}" sizes="${sizes}" width="${width}" height="${height}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async">`;
+  return link ? `<a class="shot" href="${full}">${image}</a>` : image;
 }
 
 function checkDemo(name: string): asserts name is Demo {
@@ -141,7 +142,7 @@ function checkDemo(name: string): asserts name is Demo {
   }
 }
 
-function demo(name: string, inTour = false) {
+export function demo(name: string, inTour = false) {
   checkDemo(name);
   const path = `demos/${name}`;
   const label = escapeHtml(demos[name]);
@@ -198,6 +199,14 @@ export function validateTour(chapters: Chapter[]) {
   }
 }
 
+function renderGallery() {
+  return tour.flatMap(chapter => chapter.steps.flatMap(step => {
+    if (!("shot" in step) || !step.gallery) return [];
+    return [`<figure>{{shot ${step.shot} | ${step.alt} | (min-width: 704px) 590px, 94vw}}
+      <figcaption><h3>${escapeHtml(step.label)}</h3></figcaption></figure>`];
+  })).join("");
+}
+
 function renderTour(readme: string) {
   validateTour(tour);
   const pills = tour.map(({ label }) => `<button type="button">${escapeHtml(label)}</button>`);
@@ -213,12 +222,11 @@ function renderTour(readme: string) {
       let content: string;
       if ("shot" in step) content = `{{shot ${step.shot} | ${step.alt} | (min-width: 1200px) 800px, (min-width: 860px) 60vw, 94vw}}`;
       else if ("demo" in step) content = demo(step.demo, true);
-      else if ("scene" in step) content = scenes[step.scene];
       else content = `<div class="numbers">${benchmarks(readme, true)}
         <p>Linux VM medians. Shorter is better. <a href="#benchmarks">Test setup</a></p>
         <p>In a separate <a href="doc:performance-tpui.md#1-whole-frame-latency-retained-gpu-panels-paners">Linux frame test</a>, median UI CPU time was under 1 ms at load 9 to 13.</p></div>`;
       const flag = step.theme ? `<code>tpui --theme ${escapeHtml(step.theme)}</code>` : "";
-      const kind = "scene" in step ? step.scene : "shot" in step || "demo" in step ? "capture" : "chart";
+      const kind = "shot" in step || "demo" in step ? "capture" : "chart";
       return `<div class="view" data-scene="${kind}"${step.theme ? ` data-look="${escapeHtml(step.theme)}"` : ""} data-view="${index}" hidden>${content}${flag}</div>`;
     });
     return `<article class="chapter" hidden>
@@ -386,7 +394,9 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
 
   let html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
   html = html.replace("{{tour}}", () => renderTour(readme));
-  html = await replaceAsync(html, /\{\{shot ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g, shot);
+  html = html.replace("{{gallery}}", renderGallery);
+  html = await replaceAsync(html, /\{\{(shot|frame) ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g,
+    (kind, name, alt, sizes) => shot(name, alt, sizes, kind === "shot"));
   html = await replaceAsync(html, /\{\{glass ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g, glass);
   html = await replaceAsync(html, /\{\{demo ([^}]+)\}\}/g, name => demo(name));
   html = await replaceAsync(html, /"doc:([^"]+)"/g, (target) => `"${docUrl(target)}"`);

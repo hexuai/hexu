@@ -50,8 +50,10 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
         let hint = if state.features().workspace_board {
             "Select a workspace to see its posts."
-        } else {
+        } else if !state.features().plugin_subscriptions {
             "Update the daemon to use the board."
+        } else {
+            "Install and enable the workspace-board plugin on this daemon."
         };
         empty_state(ui, p, Icon::MessageSquare, "Messaging board", hint, None);
         return;
@@ -2019,6 +2021,11 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("Update the daemon"))
         );
+        assert!(state.board.workspace.is_none());
+        state.connection = ConnectionState::Connected(
+            serde_json::from_value(json!({"features":{"pluginSubscriptions":true}})).unwrap(),
+        );
+        assert!(render(&mut state).iter().any(|s| s.contains("Install and enable the workspace-board plugin")));
         assert!(state.board.workspace.is_none());
         state.connection = ConnectionState::Connected(
             serde_json::from_value(json!({"features":{"workspaceBoard":true}})).unwrap(),

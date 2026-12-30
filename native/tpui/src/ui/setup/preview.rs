@@ -136,7 +136,7 @@ impl Feature {
                 },
             ],
             Self::Orchestration => vec![
-                "Spydr splits a task into a web of smaller ones and checks each result".into(),
+                "Spydr splits work across agents and combines the reviewed results".into(),
                 "In the arena two agents answer the same question and a third is the judge".into(),
                 "The agent graph shows who works on what".into(),
             ],
