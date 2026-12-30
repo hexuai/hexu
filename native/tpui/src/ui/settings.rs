@@ -8,7 +8,8 @@ use crate::config::{
     AgentStepsLevel, AlertMode, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
     ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
     DEFAULT_DAEMON_URL, DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, LinkOpenTarget, SavedHost, SendBehavior,
-    SendShortcut, SettingsLevel, SidebarSort, SidebarTrailing, TitlebarStyle, UI_FONT_RANGE,
+    SendShortcut, SettingsLevel, SidebarSort, SidebarTrailing, TerminalTheme, TitlebarStyle,
+    UI_FONT_RANGE,
     USER_BUBBLE_RANGE, WorkspaceNames,
 };
 use crate::config::{
@@ -22,7 +23,7 @@ use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{DaemonRelayStatus, WorktreeSettings};
 use crate::session::{recall, remember};
 use crate::state::{ActiveView, LanPairingState, home_relative};
-use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
+use crate::theme::{Palette, TerminalPalette, ThemeKind, ui_font, ui_row};
 use crate::ui::daemon_settings::{self, DaemonView};
 use crate::ui::plugin_settings;
 use crate::ui::plugins::PAGE_WIDTH;
@@ -757,6 +758,30 @@ fn show_appearance_section(
         });
     }
     section_gap(ui);
+    section_heading(
+        ui,
+        p,
+        "Terminal style",
+        "Color scheme for terminal tabs, split panes, and the quick terminal.",
+    );
+    ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+    for row in TerminalTheme::ALL.chunks(cols) {
+        ui.horizontal(|ui| {
+            for (col, &preset) in row.iter().enumerate() {
+                let selected = config.terminal_theme == preset;
+                let card_w = left(col + 1) - left(col) - GAP;
+                let preview = TerminalPalette::resolve(preset, p);
+                if terminal_theme_card(ui, preset, &preview, selected, card_w, p).clicked()
+                    && !selected
+                {
+                    config.terminal_theme = preset;
+                    action.config_changed = true;
+                }
+            }
+        });
+    }
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    section_gap(ui);
     section_heading(ui, p, "Calm", "For fewer distractions.");
     card(ui, p, |ui| {
         let title = "Zen mode";
@@ -908,6 +933,163 @@ pub(super) fn theme_card(
         egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, name)
     });
     resp
+}
+
+/// A miniature terminal canvas and ANSI color-swatch card for selecting a terminal color scheme.
+fn terminal_theme_card(
+    ui: &mut Ui,
+    preset: TerminalTheme,
+    term: &TerminalPalette,
+    selected: bool,
+    width: f32,
+    p: &Palette,
+) -> egui::Response {
+    const PREVIEW_H: f32 = 64.0;
+    let label_h = ui_row(34.0);
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(width, PREVIEW_H + label_h), Sense::click());
+    let radius = CornerRadius::same(8);
+    let hot = resp.hovered() || resp.has_focus();
+    ui.painter().rect_filled(
+        rect,
+        radius,
+        if selected || hot { p.surface2 } else { p.surface1 },
+    );
+
+    let preview = Rect::from_min_size(rect.min, Vec2::new(width, PREVIEW_H));
+    paint_terminal_theme_preview(&ui.painter_at(preview), preview, term);
+    ui.painter().hline(
+        rect.x_range().shrink(1.0),
+        preview.bottom() - 0.5,
+        Stroke::new(1.0, p.border),
+    );
+
+    let stroke = if selected {
+        Stroke::new(2.0, p.accent_bright)
+    } else if hot {
+        Stroke::new(1.5, p.border_focus)
+    } else {
+        Stroke::new(1.0, p.border)
+    };
+    ui.painter()
+        .rect_stroke(rect, radius, stroke, StrokeKind::Inside);
+    if resp.has_focus() {
+        if p.win2k {
+            win2k::paint_focus(ui.painter(), rect.shrink(2.0), Color32::BLACK);
+        } else if selected {
+            ui.painter().rect_stroke(
+                rect.expand(1.5),
+                CornerRadius::same(9),
+                Stroke::new(1.0, p.border_focus),
+                StrokeKind::Outside,
+            );
+        }
+    }
+
+    let cy = preview.bottom() + label_h * 0.5;
+    let label_max_w = (rect.width() - if selected { 38.0 } else { 22.0 }).max(1.0);
+    paint_truncated_text(
+        ui.painter(),
+        rect.left() + 11.0,
+        cy,
+        label_max_w,
+        preset.label(),
+        ui_font(Weight::Medium, 13.0),
+        if selected { p.foreground } else { p.foreground_muted },
+    );
+    if selected {
+        paint_icon(
+            ui,
+            Icon::Check,
+            Pos2::new(rect.right() - 17.0, cy),
+            14.0,
+            p.accent_bright,
+        );
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, preset.label())
+    });
+    tooltip(resp, p, preset.description(), None)
+}
+
+fn paint_terminal_theme_preview(painter: &egui::Painter, rect: Rect, term: &TerminalPalette) {
+    let top = CornerRadius {
+        nw: 8,
+        ne: 8,
+        sw: 0,
+        se: 0,
+    };
+    painter.rect_filled(rect, top, term.background);
+
+    let pad_x = 11.0;
+    let inner_w = (rect.width() - pad_x * 2.0).max(12.0);
+    let left = rect.left() + pad_x;
+
+    // Row 1: prompt accent + command bar + block cursor.
+    let y1 = rect.top() + 12.0;
+    let prompt_w = (inner_w * 0.18).min(22.0);
+    let cmd_w = (inner_w * 0.44).min(64.0);
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::new(left, y1), Vec2::new(prompt_w, 4.0)),
+        CornerRadius::same(2),
+        term.ansi[2],
+    );
+    let cmd_x = left + prompt_w + 5.0;
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::new(cmd_x, y1), Vec2::new(cmd_w, 4.0)),
+        CornerRadius::same(2),
+        term.foreground,
+    );
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::new(cmd_x + cmd_w + 4.0, y1 - 2.0), Vec2::new(5.0, 8.0)),
+        CornerRadius::same(1),
+        term.cursor,
+    );
+
+    // Row 2: selected output highlight + primary text + blue accent output.
+    let y2 = rect.top() + 26.0;
+    let sel_w = (inner_w * 0.50).min(76.0);
+    let sel_bg = term.background.blend(term.selection);
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::new(left - 2.0, y2 - 2.0), Vec2::new(sel_w + 4.0, 8.0)),
+        CornerRadius::same(2),
+        sel_bg,
+    );
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::new(left, y2), Vec2::new(sel_w * 0.65, 4.0)),
+        CornerRadius::same(2),
+        term.foreground,
+    );
+    let accent_x = left + sel_w + 6.0;
+    let accent_w = (rect.right() - pad_x - accent_x).max(0.0);
+    if accent_w >= 8.0 {
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(accent_x, y2), Vec2::new(accent_w, 4.0)),
+            CornerRadius::same(2),
+            term.ansi[4],
+        );
+    }
+
+    // Row 3: ANSI color-swatch strip (red, green, yellow, blue, magenta, cyan, muted, bright white).
+    let swatches = [
+        term.ansi[1],
+        term.ansi[2],
+        term.ansi[3],
+        term.ansi[4],
+        term.ansi[5],
+        term.ansi[6],
+        term.ansi[8],
+        term.ansi[15],
+    ];
+    let gap = 4.0;
+    let count = swatches.len() as f32;
+    let sw = ((inner_w - gap * (count - 1.0)) / count).max(4.0);
+    let y3 = rect.bottom() - 16.0;
+    for (i, color) in swatches.into_iter().enumerate() {
+        let x = left + i as f32 * (sw + gap);
+        let swatch_rect = Rect::from_min_size(Pos2::new(x, y3), Vec2::new(sw, 7.0));
+        painter.rect_filled(swatch_rect, CornerRadius::same(2), color);
+    }
 }
 
 /// A miniature of the window of the Windows 2000 theme.
@@ -2809,5 +2991,42 @@ mod tests {
         assert!(has_text("Open links in"));
         assert!(has_text("Built-in Browser"));
         assert!(has_text("External Browser"));
+    }
+
+    #[test]
+    fn appearance_section_renders_terminal_style_presets_at_simple_level() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut config = AppConfig::default();
+        config.settings_level = SettingsLevel::Simple;
+        let mut action = SettingsAction::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 2000.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                show_appearance_section(ui, &mut config, &p, &[], &mut action);
+            });
+        });
+        out.textures_delta.clear();
+        let has_text = |needle: &str| {
+            fn find(shape: &egui::Shape, needle: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => text.galley.text().contains(needle),
+                    egui::Shape::Vec(shapes) => shapes.iter().any(|s| find(s, needle)),
+                    _ => false,
+                }
+            }
+            out.shapes.iter().any(|c| find(&c.shape, needle))
+        };
+        assert!(has_text("Terminal style"));
+        for preset in TerminalTheme::ALL {
+            assert!(
+                has_text(preset.label()),
+                "missing terminal style preset label: {}",
+                preset.label()
+            );
+        }
     }
 }

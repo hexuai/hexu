@@ -19,7 +19,7 @@ use crate::{
     terminal::{
         ImageLayer, KeyAction, KeyCode, KeyInput, MouseAction, Pointer, key_mods, mouse_button,
     },
-    theme::{contrast, packed_rgb, ui_font},
+    theme::{TerminalPalette, contrast, packed_rgb, ui_font},
     ui::{cell_lines, widgets::{FxBuildHasher, MenuRow, context_menu, menu_row}},
 };
 #[cfg(tpui_ghostty)]
@@ -192,7 +192,7 @@ pub(super) fn cell_area(ctx: &egui::Context, pane: Rect) -> Rect {
 #[cfg(tpui_ghostty)]
 #[derive(Clone, Copy)]
 pub(super) struct Look {
-    pub palette: Palette,
+    pub terminal: TerminalPalette,
     /// How much its background hides of what is behind it.
     pub opacity: f32,
     /// The corners of the part in view.
@@ -244,7 +244,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         empty_state(ui, &p, Icon::SquareTerminal, title, hint, None);
         return;
     };
-    let look = Look { palette: p, opacity: 1.0, corners: CornerRadius::ZERO };
+    let look = Look { terminal: state.terminal_palette(), opacity: 1.0, corners: CornerRadius::ZERO };
     show_session(ui, state, false, id, look);
 }
 
@@ -291,22 +291,23 @@ pub fn show_in_pane(
         }
         return;
     };
-    let look = Look { palette: p, opacity: 1.0, corners: CornerRadius::ZERO };
+    let look = Look { terminal: state.terminal_palette(), opacity: 1.0, corners: CornerRadius::ZERO };
     show_session_in_slot(ui, state, TerminalSlot::SplitPane(pane_id), id, look, is_active);
 }
 
 /// Paints what the Quick Terminal showed last, while it goes away.
 #[cfg(tpui_ghostty)]
 pub(super) fn show_leaving(ui: &Ui, state: &mut AppState, pane: Rect, look: Look) {
+    let chrome = state.palette;
     let metrics = CodeMetrics::new(ui.ctx(), state.config.terminal_font_size);
     let dock = state.dock_mut(true);
     let Some(grid) = &mut dock.grid else {
-        look.fill(ui.painter(), pane, look.palette.terminal_bg());
+        look.fill(ui.painter(), pane, look.terminal.background);
         return;
     };
     let area = cell_area(ui.ctx(), pane);
     let scale = ui.ctx().pixels_per_point();
-    paint_terminal(ui, pane, area, &metrics, scale, grid.render(), &dock.kitty_textures, true, &look);
+    paint_terminal(ui, pane, area, &metrics, scale, grid.render(), &dock.kitty_textures, true, &look, &chrome);
 }
 
 #[cfg(tpui_ghostty)]
@@ -324,15 +325,15 @@ fn show_session_in_slot(
     look: Look,
     auto_focus: bool,
 ) {
-    let p = look.palette;
-    let menu_palette = state.palette;
+    let chrome = state.palette;
+    let term = look.terminal;
     let metrics = CodeMetrics::new(ui.ctx(), state.config.terminal_font_size);
     let pane = ui.available_rect_before_wrap();
     let area = cell_area(ui.ctx(), pane);
     let (rows, cols) = metrics.size_in(area);
     if !matches!(state.connection, ConnectionState::Connected(_)) {
         let hint = "The terminal is back once the daemon is connected.";
-        empty_state(ui, &p, Icon::SquareTerminal, "Not connected", hint, None);
+        empty_state(ui, &chrome, Icon::SquareTerminal, "Not connected", hint, None);
         return;
     }
     if state.dock_for_slot_mut(slot).observing.as_ref() != Some(&id) {
@@ -341,12 +342,12 @@ fn show_session_in_slot(
     let shares_colors = state.features().terminal_palette_ownership;
     let dock = state.dock_for_slot_mut(slot);
     let Some(grid) = &mut dock.grid else {
-        look.fill(ui.painter(), pane, p.terminal_bg());
+        look.fill(ui.painter(), pane, chrome.surface0);
         let error = dock.error.as_deref().unwrap_or("Could not initialize Ghostty");
-        empty_state(ui, &p, Icon::SquareTerminal, "No terminal", error, None);
+        empty_state(ui, &chrome, Icon::SquareTerminal, "No terminal", error, None);
         return;
     };
-    grid.set_colors(theme_colors(&p));
+    grid.set_colors(theme_colors(&term));
     ui.allocate_space(pane.size());
     let response = ui.interact(
         area,
@@ -380,7 +381,7 @@ fn show_session_in_slot(
         && (claim
             || ((grid.rows, grid.cols) != (rows, cols)
                 && (response.has_focus() || dock.size != Some((rows, cols)))));
-    let colors = crate::protocol::TerminalColors::from(&p);
+    let colors = crate::protocol::TerminalColors::from(&term);
     let recolor = shares_colors && dock.ready && (claim || dock.colors != Some(colors));
     if recolor {
         dock.colors = Some(colors);
@@ -477,7 +478,7 @@ fn show_session_in_slot(
             ..Default::default()
         };
         let selected = grid.copy().filter(|text| !text.is_empty());
-        let row = ui.add_enabled_ui(selected.is_some(), |ui| menu_row(ui, &menu_palette, copy)).inner;
+        let row = ui.add_enabled_ui(selected.is_some(), |ui| menu_row(ui, &chrome, copy)).inner;
         if let Some(text) = selected.filter(|_| row.clicked()) {
             write_clipboard_text(ui.ctx(), &text);
         }
@@ -487,7 +488,7 @@ fn show_session_in_slot(
             shortcut: "Ctrl+Shift+V",
             ..Default::default()
         };
-        let row = ui.add_enabled_ui(dock.ready, |ui| menu_row(ui, &menu_palette, paste)).inner;
+        let row = ui.add_enabled_ui(dock.ready, |ui| menu_row(ui, &chrome, paste)).inner;
         if row.clicked()
             && let Some(text) = crate::clipboard::read_clipboard_text()
             && let Some(bytes) = grid.paste(&text)
@@ -568,16 +569,17 @@ fn show_session_in_slot(
         &dock.kitty_textures,
         response.has_focus(),
         &look,
+        &chrome,
     );
     if let Some(error) = dock.error.as_deref() {
         let painter = ui.painter().with_clip_rect(pane);
         let font = ui_font(Weight::Regular, 12.0);
-        let galley = painter.layout(error.to_owned(), font, p.status_danger, area.width() - 20.0);
+        let galley = painter.layout(error.to_owned(), font, chrome.status_danger, area.width() - 20.0);
         let text = Align2::LEFT_BOTTOM
             .align_size_within_rect(galley.size(), area.shrink2(Vec2::new(10.0, 6.0)));
         let back = text.expand2(Vec2::new(10.0, 6.0));
-        painter.rect(back, 6.0, p.surface1, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-        painter.galley(text.min, galley, p.status_danger);
+        painter.rect(back, 6.0, chrome.surface1, Stroke::new(1.0, chrome.border), egui::StrokeKind::Inside);
+        painter.galley(text.min, galley, chrome.status_danger);
     }
     if resize {
         state.send_cmd(UiCommand::ResizeTerminal {
@@ -1112,11 +1114,11 @@ fn shifted_or_unshifted_char(key: Key, unshifted: Option<char>, shift: bool) -> 
 }
 
 #[cfg(tpui_ghostty)]
-fn theme_colors(p: &Palette) -> crate::terminal::Colors {
+fn theme_colors(term: &TerminalPalette) -> crate::terminal::Colors {
     crate::terminal::Colors {
-        foreground: packed_rgb(p.terminal_fg()),
-        background: packed_rgb(p.terminal_bg()),
-        ansi: p.terminal_ansi().map(packed_rgb),
+        foreground: packed_rgb(term.foreground),
+        background: packed_rgb(term.background),
+        ansi: term.ansi.map(packed_rgb),
     }
 }
 
@@ -1130,18 +1132,24 @@ fn edge_gain(text: Color32, behind: Color32) -> f32 {
 /// The colour of text on a background. Programs choose it for a dark or a light terminal, so it can
 /// be hard to read on the other. On the terminal's own background it keeps as much of its hue as it can.
 #[cfg(tpui_ghostty)]
-fn legible(text: Color32, behind: Color32, p: &Palette) -> Color32 {
+fn legible(text: Color32, behind: Color32, term: &TerminalPalette) -> Color32 {
     const LEAST: f32 = 4.5;
     // Text of the same colour is hidden on purpose.
     if text == behind || contrast(text, behind) >= LEAST {
         return text;
     }
     let of = |color: Color32| contrast(color, behind);
-    let bg = p.terminal_bg();
-    let [a, b] = [p.terminal_fg(), bg];
-    let clearest = if of(a) > of(b) { a } else { b };
+    let [a, b] = [term.foreground, term.background];
+    let mut clearest = if of(a) > of(b) { a } else { b };
+    if of(clearest) < LEAST {
+        for extreme in [Color32::WHITE, Color32::BLACK] {
+            if of(extreme) > of(clearest) {
+                clearest = extreme;
+            }
+        }
+    }
     let mut steps = (1..10).map(|tenths| text.lerp_to_gamma(clearest, tenths as f32 / 10.0));
-    steps.find(|step| behind == bg && of(*step) >= LEAST).unwrap_or(clearest)
+    steps.find(|step| behind == term.background && of(*step) >= LEAST).unwrap_or(clearest)
 }
 
 /// Paints the cells and Kitty graphics into `area`. The rest of `pane` takes the terminal's background.
@@ -1157,8 +1165,9 @@ fn paint_terminal(
     textures: &HashMap<(u32, u64), (TextureHandle, [u32; 2])>,
     focused: bool,
     look: &Look,
+    chrome: &Palette,
 ) {
-    let p = &look.palette;
+    let term = &look.terminal;
     let color = |rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
     let painter = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));
     let image_painter = painter.with_clip_rect(area.intersect(painter.clip_rect()));
@@ -1199,8 +1208,7 @@ fn paint_terminal(
 
     paint_images(ImageLayer::BelowBackground);
 
-    let selection = p.terminal_selection();
-    let cursor_fg = p.terminal_cursor(focused);
+    let selection = term.selection;
     let block = frame.cursor.filter(|&(_, _, style)| focused && style == 1);
     let size = Vec2::new(metrics.column_width, metrics.row_height);
     let rect_at = |x: u16, y: u16| {
@@ -1236,21 +1244,21 @@ fn paint_terminal(
     paint_images(ImageLayer::BelowText);
 
     if let Some((x, y, _)) = block {
-        painter.rect_filled(rect_at(x, y), 0.0, cursor_fg);
+        painter.rect_filled(rect_at(x, y), 0.0, term.cursor);
     }
     // What the lines and the letters of a cell are painted with, and how much of the letters twice.
     let colors_of = |cell: &crate::terminal::Cell, is_under_cursor: bool| {
         let is_selected = cell.flags & 32 != 0;
         let [mut foreground, mut behind] = [cell.foreground, cell.background].map(color);
         if is_under_cursor {
-            [foreground, behind] = [color(frame.background), cursor_fg];
+            [foreground, behind] = [color(frame.background), term.cursor];
         } else if is_selected {
             behind = color(frame.background).blend(selection);
         }
         let dimmed = |text: Color32| if cell.flags & 16 != 0 { text.gamma_multiply(0.65) } else { text };
         // Parts of a line that lie over each other would show in a see-through colour.
         let lines = behind.blend(dimmed(foreground));
-        let letters = dimmed(legible(foreground, behind, p));
+        let letters = dimmed(legible(foreground, behind, term));
         (lines, letters, edge_gain(behind.blend(letters), behind))
     };
     // Neighbours mostly have the same ones.
@@ -1281,7 +1289,7 @@ fn paint_terminal(
     letters.show();
     if let Some((x, y, style)) = frame.cursor.filter(|_| block.is_none()) {
         let rect = rect_at(x, y);
-        let stroke = Stroke::new(1.0, cursor_fg);
+        let stroke = Stroke::new(1.0, if focused { term.cursor } else { term.cursor_unfocused });
         match (style, focused) {
             (0, true) => {
                 painter.vline(rect.left(), rect.y_range(), stroke);
@@ -1299,9 +1307,9 @@ fn paint_terminal(
 
     // Classic Windows Command Prompt viewport framing (3D sunken bevel in Win2k, crisp Luna border in WinXP).
     if look.corners == CornerRadius::ZERO {
-        if p.win2k {
+        if chrome.win2k {
             crate::win2k::paint_bevel(&painter, pane, Color32::TRANSPARENT, crate::win2k::Edge::Sunken);
-        } else if p.winxp {
+        } else if chrome.winxp {
             painter.rect_stroke(
                 pane,
                 CornerRadius::same(1),
@@ -1503,28 +1511,44 @@ mod tests {
     #[cfg(tpui_ghostty)]
     #[test]
     fn text_stays_readable_in_every_theme() {
-        use crate::theme::{Palette, ThemeKind, contrast};
+        use crate::config::TerminalTheme;
+        use crate::theme::{Palette, TerminalPalette, ThemeKind, contrast};
         for kind in ThemeKind::ALL {
-            let p = Palette::for_theme(kind);
-            let ansi = p.terminal_ansi();
-            for (text, behind) in ansi.iter().flat_map(|text| ansi.iter().map(move |behind| (*text, *behind))) {
-                let shown = super::legible(text, behind, &p);
-                if text == behind {
-                    assert_eq!(shown, text, "hidden text stays hidden");
-                } else {
-                    assert!(contrast(shown, behind) >= 3.0, "{} {text:?} on {behind:?}", kind.name());
+            let app = Palette::for_theme(kind);
+            for preset in TerminalTheme::ALL {
+                let term = TerminalPalette::resolve(preset, &app);
+                let ansi = term.ansi;
+                for (text, behind) in ansi
+                    .iter()
+                    .flat_map(|text| ansi.iter().map(move |behind| (*text, *behind)))
+                {
+                    let shown = super::legible(text, behind, &term);
+                    if text == behind {
+                        assert_eq!(shown, text, "hidden text stays hidden");
+                    } else {
+                        assert!(
+                            contrast(shown, behind) >= 3.0,
+                            "{} / {:?} {text:?} on {behind:?}",
+                            kind.name(),
+                            preset
+                        );
+                    }
                 }
-            }
-            let bg = p.terminal_bg();
-            for text in ansi.into_iter().filter(|text| *text != bg) {
-                let shown = super::legible(text, bg, &p);
-                assert!(contrast(shown, bg) >= 4.5, "{} {text:?}", kind.name());
+                for text in ansi.into_iter().filter(|text| *text != term.background) {
+                    let shown = super::legible(text, term.background, &term);
+                    assert!(
+                        contrast(shown, term.background) >= 4.5,
+                        "{} / {:?} {text:?}",
+                        kind.name(),
+                        preset
+                    );
+                }
             }
         }
         let [white, black] = [egui::Color32::WHITE, egui::Color32::BLACK];
-        let light = Palette::for_theme(ThemeKind::Light);
+        let light = TerminalPalette::light();
         assert_eq!(super::legible(white, black, &light), white, "readable as it is");
-        let green = super::legible(egui::Color32::from_rgb(60, 200, 90), light.surface0, &light);
+        let green = super::legible(egui::Color32::from_rgb(60, 200, 90), light.background, &light);
         assert!(green.g() > green.r() + 30 && green.g() > green.b() + 20, "still green: {green:?}");
         assert!(super::edge_gain(white, black) > 0.5 && super::edge_gain(black, white) == 0.0);
     }

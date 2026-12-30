@@ -223,6 +223,67 @@ pub enum LinkOpenTarget {
     ExternalBrowser,
 }
 
+/// Independent color scheme for terminal canvases (tabs, split panes, and quick terminal).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TerminalTheme {
+    #[serde(alias = "classic-console", alias = "cmd", alias = "vga")]
+    ClassicConsole,
+    #[serde(alias = "match-app", alias = "app")]
+    MatchApp,
+    #[serde(alias = "black-on-white", alias = "blackOnWhite")]
+    Light,
+    #[serde(alias = "tokyo-night")]
+    TokyoNight,
+    #[serde(alias = "gruvbox-dark", alias = "gruvbox")]
+    GruvboxDark,
+    #[serde(alias = "solarized-dark", alias = "solarized")]
+    SolarizedDark,
+    Nord,
+    #[default]
+    #[serde(other)]
+    Dark,
+}
+
+impl TerminalTheme {
+    pub const ALL: [Self; 8] = [
+        Self::Dark,
+        Self::ClassicConsole,
+        Self::MatchApp,
+        Self::Light,
+        Self::TokyoNight,
+        Self::GruvboxDark,
+        Self::SolarizedDark,
+        Self::Nord,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "White on Black",
+            Self::ClassicConsole => "Classic Windows cmd.exe",
+            Self::MatchApp => "Match app theme",
+            Self::Light => "Light",
+            Self::TokyoNight => "Tokyo Night",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::SolarizedDark => "Solarized Dark",
+            Self::Nord => "Nord",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Dark => "Crisp white text on a black terminal background.",
+            Self::ClassicConsole => "Classic DOS and Windows command prompt VGA colors.",
+            Self::MatchApp => "Follows the active TPUI light or dark app theme.",
+            Self::Light => "Dark text on a clean white terminal background.",
+            Self::TokyoNight => "Deep indigo canvas with luminous Tokyo Night ANSI accents.",
+            Self::GruvboxDark => "Warm retro dark canvas with earthy Gruvbox hues.",
+            Self::SolarizedDark => "Precision low-glare teal canvas with Solarized accents.",
+            Self::Nord => "Arctic slate canvas with crisp frosty Nord colors.",
+        }
+    }
+}
+
 impl LinkOpenTarget {
     pub const ALL: [Self; 2] = [Self::BuiltInBrowser, Self::ExternalBrowser];
 
@@ -956,6 +1017,9 @@ pub struct AppConfig {
     /// Optional active theme ID contributed by a loaded AOT plugin (e.g. `"windows-2000"`).
     #[serde(default)]
     pub active_plugin_theme: Option<String>,
+    /// Independent color scheme for terminals (defaults to White on Black).
+    #[serde(default)]
+    pub terminal_theme: TerminalTheme,
     #[serde(default = "default_ui_font_size")]
     pub ui_font_size: f32,
     #[serde(default = "default_content_font_size")]
@@ -1154,6 +1218,7 @@ impl Default for AppConfig {
             theme: ThemeKind::PaseoDark,
             titlebar_style: TitlebarStyle::Custom,
             active_plugin_theme: None,
+            terminal_theme: TerminalTheme::Dark,
             ui_font_size: DEFAULT_UI_FONT_SIZE,
             content_font_size: DEFAULT_CONTENT_FONT_SIZE,
             code_font_size: DEFAULT_CODE_FONT_SIZE,
@@ -2390,6 +2455,54 @@ mod tests {
         let serialized = serde_json::to_string(&built_in).expect("serialize");
         let reparsed: AppConfig = serde_json::from_str(&serialized).expect("reparse");
         assert_eq!(reparsed.link_open_target, LinkOpenTarget::BuiltInBrowser);
+    }
+
+    #[test]
+    fn terminal_theme_defaults_roundtrips_and_falls_back_on_unknown() {
+        let default = AppConfig::default();
+        assert_eq!(default.terminal_theme, TerminalTheme::Dark);
+        assert_eq!(TerminalTheme::default(), TerminalTheme::Dark);
+        assert_eq!(TerminalTheme::Dark.label(), "White on Black");
+
+        // Missing field in older config files loads as White on Black (Dark).
+        let legacy: AppConfig = serde_json::from_str("{}").expect("legacy config");
+        assert_eq!(legacy.terminal_theme, TerminalTheme::Dark);
+
+        // Unknown future values gracefully fall back to Dark via #[serde(other)].
+        for unknown in ["\"futureTheme\"", "\"white-on-black\"", "\"monokaiPro\""] {
+            let parsed: TerminalTheme = serde_json::from_str(unknown).expect(unknown);
+            assert_eq!(parsed, TerminalTheme::Dark, "{unknown}");
+            let cfg: AppConfig =
+                serde_json::from_str(&format!("{{\"terminalTheme\":{unknown}}}")).expect(unknown);
+            assert_eq!(cfg.terminal_theme, TerminalTheme::Dark, "{unknown}");
+        }
+
+        // Every preset round-trips cleanly through AppConfig JSON.
+        for preset in TerminalTheme::ALL {
+            let config = AppConfig {
+                terminal_theme: preset,
+                ..AppConfig::default()
+            };
+            let encoded = serde_json::to_string(&config).expect("serialize");
+            let decoded: AppConfig = serde_json::from_str(&encoded).expect("deserialize");
+            assert_eq!(decoded.terminal_theme, preset, "{preset:?}");
+        }
+
+        // Friendly aliases deserialize to the expected presets.
+        for (raw, expected) in [
+            ("classic-console", TerminalTheme::ClassicConsole),
+            ("cmd", TerminalTheme::ClassicConsole),
+            ("match-app", TerminalTheme::MatchApp),
+            ("tokyo-night", TerminalTheme::TokyoNight),
+            ("gruvbox-dark", TerminalTheme::GruvboxDark),
+            ("solarized-dark", TerminalTheme::SolarizedDark),
+            ("nord", TerminalTheme::Nord),
+            ("black-on-white", TerminalTheme::Light),
+        ] {
+            let cfg: AppConfig =
+                serde_json::from_str(&format!("{{\"terminalTheme\":\"{raw}\"}}")).expect(raw);
+            assert_eq!(cfg.terminal_theme, expected, "{raw}");
+        }
     }
 
     #[test]
