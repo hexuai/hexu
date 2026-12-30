@@ -17,7 +17,7 @@ use crate::port_forward::{PortForwardDirection, PortForwardStatus, PortForwardSu
 use crate::io_throttle::{IoThrottleMode, IoThrottler, ThrottleLevel};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::processes::ProcessPriority;
-use crate::processes::qos::Priority;
+use crate::processes::qos::{self, DecisionKind, Priority};
 use crate::processes::{
     DiskSpace, DiskUse, NetUse, Owner, PERF_HISTORY_LEN, PerfSample, ProcessInfo,
     ROW_SPARKLINE_LEN,
@@ -102,6 +102,7 @@ pub enum ProcessView {
     Scratch,
     AgentData,
     Suggestions,
+    AutoOptimize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +202,8 @@ pub struct ProcessPage {
     /// Key of the leaf process row whose inline inspector drawer is open.
     #[serde(skip)]
     inspected: Option<String>,
+    #[serde(skip)]
+    qos_filter: QosFilter,
 }
 
 impl ProcessPage {
@@ -1116,33 +1119,176 @@ fn io_throttle_menu(ui: &mut Ui, p: &Palette, limit: &CpuLimit, control: &IoThro
     picked
 }
 
-fn qos_header(ui: &mut Ui, state: &AppState, enabled: &mut bool) {
-    if !state.resource_qos_available() { return; }
+fn qos_header(ui: &mut Ui, state: &AppState, enabled: &mut bool) -> bool {
+    if !state.resource_qos_available() {
+        return false;
+    }
     let p = &state.palette;
     super::widgets::checkbox(ui, p, enabled, "Auto-optimize");
     let report = &state.processes.qos;
     let count = report.throttled.len();
-    let (tone, label) = if count > 0 {
-        (Tone::Warning, format!("{count} throttled"))
+    let (icon, label) = if count > 0 && report.error.is_some() {
+        (Icon::CircleAlert, format!("{count} throttled · Limited"))
+    } else if count > 0 {
+        (Icon::Gauge, format!("{count} throttled"))
     } else if !*enabled {
-        (Tone::Neutral, "Off".to_owned())
+        (Icon::CirclePause, "Off".to_owned())
     } else if report.error.is_some() {
-        (Tone::Warning, "Limited".to_owned())
+        (Icon::CircleAlert, "Limited".to_owned())
+    } else if report.headroom.is_none() {
+        (Icon::Clock, "Monitoring".to_owned())
     } else {
-        (Tone::Success, "Balanced".to_owned())
+        (Icon::CircleCheck, "Balanced".to_owned())
     };
-    let badge = super::widgets::badge(ui, p, tone, &label);
+    let badge = TextButton::new(ButtonKind::Secondary, &label).icon(icon).show(ui, p);
     badge.widget_info(|| egui::WidgetInfo::labeled(
-        egui::Role::Label, ui.is_enabled(), format!("Auto-optimize · {label}"),
+        egui::Role::Button, ui.is_enabled(), format!("Auto-optimize · {label} · Open decision log"),
     ));
-    if badge.hovered() {
-        let mut tip = String::from("Focused and High priority agents stay responsive. Other agents may yield CPU and disk time under pressure.");
-        for line in report.error.iter().chain(report.recent.iter()) {
-            tip.push('\n');
-            tip.push_str(line);
+    let clicked = badge.clicked();
+    tooltip(badge, p, "Open the Auto-optimize decision log", None);
+    clicked
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum QosFilter {
+    #[default]
+    All,
+    Actions,
+    Restored,
+    Diagnostics,
+}
+
+impl QosFilter {
+    fn includes(self, kind: DecisionKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Actions => matches!(kind, DecisionKind::Throttled | DecisionKind::Restored | DecisionKind::PolicyChanged),
+            Self::Restored => kind == DecisionKind::Restored,
+            Self::Diagnostics => matches!(kind, DecisionKind::Skipped | DecisionKind::Refused | DecisionKind::Error),
         }
-        tooltip(badge, p, &tip, None);
     }
+}
+
+fn qos_agent_name<'a>(state: &'a AppState, id: &'a str) -> &'a str {
+    state.agents.get(id).map_or(id, |agent| agent.snapshot.display_title())
+}
+
+fn show_qos_log(
+    ui: &mut Ui,
+    state: &AppState,
+    enabled: &mut bool,
+    filter: &mut QosFilter,
+) -> Option<Action> {
+    let p = &state.palette;
+    let report = &state.processes.qos;
+    let mut action = None;
+    super::widgets::card(ui, p, |ui| {
+        let toggle = if *enabled { "Auto-optimize On" } else { "Auto-optimize Off" };
+        super::widgets::checkbox(ui, p, enabled, toggle);
+        ui.label(qos::policy_summary());
+        ui.label(muted(p, qos::agent_policy_summary()));
+        if *enabled {
+            let readings = report.headroom.as_deref().unwrap_or("Waiting for host pressure readings");
+            ui.label(egui::RichText::new(readings).strong());
+        }
+        if let Some(error) = &report.error {
+            ui.horizontal_wrapped(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(ui_row(16.)), Sense::hover());
+                paint_icon(ui, Icon::CircleAlert, rect.center(), rect.width(), p.status_warning);
+                ui.label(format!("Limited · {error}"));
+            });
+        }
+        ui.separator();
+        ui.label(egui::RichText::new(format!("{} currently throttled", report.throttled.len())).strong());
+        if !report.throttled.is_empty() {
+            ui.label(muted(p, "Restore sets the agent to High priority. Change its priority from Running."));
+        }
+        for id in &report.throttled {
+            ui.push_id(id, |ui| ui.horizontal_wrapped(|ui| {
+                ui.label(qos_agent_name(state, id));
+                let can_restore = *enabled && state.agents.contains_key(id)
+                    && state.config.agent_priorities.get(id) != Some(&Priority::High);
+                if TextButton::new(ButtonKind::Secondary, "Restore")
+                    .icon(Icon::CircleArrowUp)
+                    .enabled(can_restore)
+                    .show(ui, p)
+                    .clicked()
+                {
+                    action = Some(Action::AgentPriority(id.clone(), Priority::High));
+                }
+            }));
+        }
+    });
+    ui.add_space(12.);
+    ui.label(egui::RichText::new("Decisions").strong());
+    let filters = [
+        (QosFilter::All, "All"),
+        (QosFilter::Actions, "Actions"),
+        (QosFilter::Restored, "Restored"),
+        (QosFilter::Diagnostics, "Skipped & Errors"),
+    ];
+    if let Some(selected) = segmented_control(ui, p, &filters, *filter) {
+        *filter = selected;
+    }
+    ui.add_space(6.);
+    let events: Vec<_> = report.recent.iter().filter(|event| filter.includes(event.kind)).collect();
+    if events.is_empty() || (*filter == QosFilter::All
+        && report.throttled.is_empty()
+        && report.recent.iter().all(|event| event.kind == DecisionKind::PolicyChanged))
+    {
+        let (title, detail) = if events.is_empty() && *filter != QosFilter::All {
+            ("No matching decisions", "Choose All to see the full history.")
+        } else if *enabled {
+            ("Monitoring host pressure", "CPU, RAM, disk I/O and free disk space are checked automatically. Throttling decisions and the reasons for them will appear here as they happen.")
+        } else {
+            ("Auto-optimize is off", "Turn it on to monitor host pressure and record scheduling decisions.")
+        };
+        empty_state(ui, p, Icon::Gauge, title, detail, None);
+    }
+    if events.is_empty() {
+        return action;
+    }
+
+    let zone = jiff::tz::TimeZone::system();
+    let row_height = ui_row(114.);
+    let top = ui.cursor().top();
+    let clip = ui.clip_rect();
+    let first = (((clip.top() - top) / row_height).floor().max(0.) as usize).min(events.len());
+    let end = (((clip.bottom() - top) / row_height).ceil().max(0.) as usize).min(events.len());
+    ui.add_space(first as f32 * row_height);
+    for event in &events[first..end] {
+        let (icon, label) = match event.kind {
+            DecisionKind::Throttled => (Icon::Gauge, "Throttled"),
+            DecisionKind::Restored => (Icon::CircleCheck, "Restored"),
+            DecisionKind::Skipped => (Icon::Minus, "Skipped"),
+            DecisionKind::Refused => (Icon::CircleAlert, "Refused"),
+            DecisionKind::Error => (Icon::CircleX, "Error"),
+            DecisionKind::PolicyChanged => (Icon::ListChecks, "Policy changed"),
+        };
+        let title = event.agent.as_deref().map_or("System policy", |id| qos_agent_name(state, id));
+        let timestamp = jiff::Timestamp::from_second(event.timestamp).unwrap_or_default()
+            .to_zoned_datetime(zone.clone()).strftime("%b %-d, %H:%M:%S");
+        let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), row_height));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        row.set_width(rect.width());
+        row.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(ui_row(16.)), Sense::hover());
+            paint_icon(ui, icon, rect.center(), rect.width(), p.foreground);
+            ui.add(egui::Label::new(egui::RichText::new(format!("{label} · {title}")).strong()).truncate());
+        });
+        row.add(egui::Label::new(muted(p, format!("{timestamp} · {}", event.trigger))).truncate());
+        row.add(egui::Label::new(event.action.as_str()).truncate());
+        if let Some(detail) = &event.detail {
+            row.add(egui::Label::new(muted(p, detail.as_str())).truncate());
+        }
+        if let Some(measurement) = &event.measurement {
+            row.add(egui::Label::new(muted(p, measurement.as_str())).truncate());
+        }
+        row.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1., p.border));
+        ui.add_space(row_height);
+    }
+    ui.add_space((events.len() - end) as f32 * row_height);
+    action
 }
 
 fn agent_priority(ui: &mut Ui, p: &Palette, id: &str, current: Priority, compact: bool) -> (egui::Response, Option<Action>) {
@@ -1245,7 +1391,10 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         }
         ui.add_space(10.0);
         let wide = ui.available_width() >= ui_row(if view.mode == ResourceMode::Expert { 640.0 } else { 300.0 });
-        let views = view.mode.tabs(here, remote, wide);
+        let mut views = view.mode.tabs(here, remote, wide);
+        if state.resource_qos_available() {
+            views.push((ProcessView::AutoOptimize, if wide { "Auto-optimize" } else { "Auto QoS" }));
+        }
         if !views.iter().any(|(tab, _)| *tab == view.view) {
             view.view = ProcessView::Running;
             view.filter.clear();
@@ -1350,7 +1499,8 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 }
                 ProcessView::Running
                 | ProcessView::Filesystem
-                | ProcessView::Units => None,
+                | ProcessView::Units
+                | ProcessView::AutoOptimize => None,
             };
             looking = busy.is_some();
             if let Some(busy) = busy {
@@ -1366,6 +1516,14 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         }));
         if tabs.is_some() {
             ui.add_space(10.0);
+        }
+        if view.view == ProcessView::AutoOptimize {
+            let previous_filter = view.qos_filter;
+            action = show_qos_log(ui, state, &mut auto_optimize, &mut view.qos_filter);
+            if previous_filter != view.qos_filter {
+                view.ui_rev = view.ui_rev.wrapping_add(1);
+            }
+            return;
         }
         if !sampled {
             ui.add_space(120.0);
@@ -1393,6 +1551,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             ProcessView::Scratch => "Filter files",
             ProcessView::AgentData => "Filter sessions and memories",
             ProcessView::Suggestions => "Filter suggestions",
+            ProcessView::AutoOptimize => unreachable!(),
         };
         let width = ui.available_width().min(ui_row(320.0));
         let has_qos = view.view == ProcessView::Running && state.resource_qos_available();
@@ -1401,13 +1560,21 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             let filter = search_field(ui, &p, "process_filter", &mut view.filter, hint, width);
             if has_qos && beside {
                 ui.add_space(8.0);
-                qos_header(ui, state, &mut auto_optimize);
+                if qos_header(ui, state, &mut auto_optimize) {
+                    view.set_view(ProcessView::AutoOptimize);
+                }
             }
             filter
         });
         if has_qos && !beside {
             ui.add_space(6.0);
-            ui.horizontal(|ui| qos_header(ui, state, &mut auto_optimize));
+            if ui.horizontal(|ui| qos_header(ui, state, &mut auto_optimize)).inner {
+                view.set_view(ProcessView::AutoOptimize);
+            }
+        }
+        if view.view == ProcessView::AutoOptimize {
+            ui.ctx().request_repaint();
+            return;
         }
         if filter.inner.changed() {
             view.fold_depth = None;
@@ -1428,6 +1595,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         }
         match view.view {
             ProcessView::Running => {}
+            ProcessView::AutoOptimize => unreachable!(),
             ProcessView::Folders => {
                 action = show_folders(ui, state, &p, &view.filter, &mut view.cache_dir_hints);
                 return;
@@ -5473,15 +5641,50 @@ mod tests {
         assert!(text.iter().any(|s| s == "Background"));
         assert!(spoken.iter().any(|s| s.contains("Background")));
         state.set_auto_optimize(true, &ctx);
-        assert!(header(&state).0.iter().any(|s| s == "Balanced"));
+        assert!(header(&state).0.iter().any(|s| s == "Monitoring"));
         state.processes.qos.throttled.insert("a".into());
         let (text, spoken) = header(&state);
         assert!(text.iter().any(|s| s == "1 throttled"));
-        assert!(spoken.iter().any(|s| s == "Auto-optimize · 1 throttled"));
+        assert!(spoken.iter().any(|s| s == "Auto-optimize · 1 throttled · Open decision log"));
         state.set_agent_priority("a".into(), Priority::Normal, &ctx);
         assert!(state.config.agent_priorities.is_empty());
         state.set_auto_optimize(false, &ctx);
         assert!(state.processes.qos_key.is_none());
+    }
+
+    #[test]
+    fn qos_log_shows_headroom_and_filters_decisions() {
+        let mut state = state();
+        state.processes.qos.headroom = Some("CPU 12.0% · RAM 34.0% · Disk I/O 2.0 MiB/s · Free disk 66.0%".into());
+        let ctx = egui::Context::default();
+        let render = |state: &AppState, mut filter| texts_of(&ctx, |ui| {
+            show_qos_log(ui, state, &mut true, &mut filter);
+        });
+        let (text, _) = render(&state, QosFilter::All);
+        assert!(text.iter().any(|line| line.contains("Monitoring host pressure")));
+        assert!(text.iter().any(|line| line.contains("CPU 12.0%")));
+
+        for (kind, action) in [
+            (DecisionKind::Restored, "Restored ionice"),
+            (DecisionKind::Refused, "CPU priority unchanged"),
+        ] {
+            state.processes.qos.recent.push_front(qos::QosEvent {
+                timestamp: 1,
+                agent: Some("agent-id".into()),
+                kind,
+                trigger: "Test sample".into(),
+                measurement: None,
+                action: action.into(),
+                detail: None,
+            });
+        }
+        let (text, _) = render(&state, QosFilter::Restored);
+        assert!(text.iter().any(|line| line == "Restored · agent-id"));
+        assert!(text.iter().any(|line| line == "Restored ionice"));
+        assert!(!text.iter().any(|line| line == "CPU priority unchanged"));
+        let (text, _) = render(&state, QosFilter::Diagnostics);
+        assert!(text.iter().any(|line| line == "Refused · agent-id"));
+        assert!(!text.iter().any(|line| line == "Restored ionice"));
     }
 
     fn summary(page: &ProcessPage) -> Vec<(u8, String, f32)> {
