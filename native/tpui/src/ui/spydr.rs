@@ -1261,7 +1261,7 @@ impl Page<'_> {
         let title = wrapped_galley(ui, &task.title, ui_font(Weight::SemiBold, 15.0), p.foreground, width - 36.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, title.size().y.max(24.0)), Sense::hover());
         let header = ui.interact(rect.with_max_x(rect.right() - 32.0), ui.scope_id().with("task_title"), Sense::click());
-        header.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &task.title));
+        header.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("Inspect {}", task.title)));
         if header.contains_pointer() || header.has_focus() {
             ui.painter().rect_filled(header.rect, 4.0, p.foreground.gamma_multiply(0.07));
         }
@@ -2642,7 +2642,7 @@ mod tests {
             app.click_at(find(&menu, "Inspect task").unwrap().center());
             assert_eq!(app.state.spydr.view.selected, Some(task));
 
-            let header = app.button_bounds("Install", true);
+            let header = app.button_bounds("Inspect Install", true);
             let title = app.settle().into_iter()
                 .find(|(text, rect)| text == "Install" && header.contains(rect.center()))
                 .expect("task details title").1.center();
@@ -2678,7 +2678,7 @@ mod tests {
         assert_eq!(app.state.spydr.tasks()[&task].verdict.as_ref().unwrap().notes, "Include prerequisites.");
 
         app.state.spydr.offer(task, "Updated instructions");
-        let title = app.reset_button("Install", true);
+        let title = app.reset_button("Inspect Install", true);
         let menu = app.click_with(title, PointerButton::Secondary);
         app.click_at(find(&menu, "Approve").unwrap().center());
         assert_eq!(app.state.spydr.tasks()[&task].status, Status::Closed);
