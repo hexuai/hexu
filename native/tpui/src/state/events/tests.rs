@@ -387,7 +387,7 @@ fn failed_host_settings_roll_back_and_report_the_error() {
     state.daemon_config = Some(serde_json::from_value(patch.clone()).unwrap());
     state.submit_daemon_config_patch(patch.clone());
     assert!(matches!(commands.try_recv(), Ok(UiCommand::SetDaemonConfig(sent)) if sent == patch));
-    events.send(DaemonEvent::DaemonConfigSaveFailed { error: "read only".into() }).unwrap();
+    events.send(DaemonEvent::DaemonConfigSaveFailed { profiles: false, error: "read only".into() }).unwrap();
     state.drain_daemon_events(&ctx);
     assert_eq!(state.daemon_config, Some(saved));
     assert_eq!(state.toast.unwrap().0, "Settings not saved: read only");

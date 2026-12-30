@@ -1073,6 +1073,7 @@ fn search_conversations(ctx: &egui::Context, state: &mut AppState, scope: Comman
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Item {
+    Profile { id: String, title: String, summary: String, icon: Icon },
     Account { id: String, title: String, icon: Icon, action: super::plugins::AccountAction },
     Workspace(String),
     Agent(String),
@@ -1124,7 +1125,8 @@ impl Item {
             Self::DiffFile { path, .. } => path.rsplit('/').next().unwrap_or(path),
             Self::ExplorerFile { name, .. } => name,
             Self::Command(command) => command.label_for(state),
-            Self::Account { title, .. } | Self::AotScreen { title, .. } | Self::AotCommand { title, .. } => title,
+            Self::Profile { title, .. }
+            | Self::Account { title, .. } | Self::AotScreen { title, .. } | Self::AotCommand { title, .. } => title,
             Self::Theme(kind) => kind.name(),
             Self::PluginTheme { name, .. } => name,
         }
@@ -1172,6 +1174,7 @@ impl Item {
             Self::Theme(_) | Self::PluginTheme { .. } => {
                 Some("Live preview, Esc reverts".to_owned())
             }
+            Self::Profile { summary, .. } => Some(summary.clone()),
             Self::Account { .. } => Some("Subscriptions".into()),
             Self::AotScreen { plugin_id, .. } | Self::AotCommand { plugin_id, .. } => {
                 Some(format!("Plugin: {}", state.plugin_name(plugin_id)))
@@ -1299,6 +1302,7 @@ struct ScoredItem {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PaletteStateKey {
+    profiles: Option<u64>,
     subscriptions_revision: u64,
     conversation_revision: u64,
     agents_version: u64,
@@ -1375,6 +1379,7 @@ impl PaletteStateKey {
             .as_deref()
             .is_some_and(|id| state.tab_groups.group_of(id).is_some());
         Self {
+            profiles: state.supports_profiles().then_some(state.profile_revision),
             subscriptions_revision: state.subscriptions_revision,
             conversation_revision: state.command_center.conversation_search.revision,
             agents_version: state.agents_version,
@@ -2008,6 +2013,16 @@ fn matching_sections_with_hint(
                 commands.push(ScoredItem {
                     row: RowRef::Owned(Item::Command(cmd)),
                     score,
+                });
+            }
+        }
+        for (profile, _) in state.available_profiles() {
+            let title = format!("New agent with {}", profile.name);
+            let summary = profile.summary(&state.providers);
+            if let Some(score) = matcher.candidate_words(&title, &["profile", &summary]) {
+                commands.push(ScoredItem {
+                    score,
+                    row: RowRef::Owned(Item::Profile { id: profile.id.clone(), title, summary, icon: profile.icon() }),
                 });
             }
         }
@@ -3485,6 +3500,11 @@ fn paint_item(
             right = paint_inline_pill(ui, p, right, cy, Tone::Neutral, "Screen");
             paint_highlighted_text(ui.painter(), left, cy, right - left, label, matches, p);
         }
+        Item::Profile { title, icon, .. } => {
+            paint_icon(ui, *icon, icon_at, 16.0, p.foreground_muted);
+            right = paint_inline_pill(ui, p, right, cy, Tone::Neutral, "Profile");
+            paint_highlighted_text(ui.painter(), left, cy, right - left, title, matches, p);
+        }
         Item::Account { title: label, icon, .. } | Item::AotCommand { title: label, icon, .. } => {
             paint_icon(ui, *icon, icon_at, 16.0, p.foreground_muted);
             right = paint_inline_pill(ui, p, right, cy, Tone::Neutral, "Plugin");
@@ -3639,6 +3659,15 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             return;
         }
         Item::AotScreen { plugin_id, screen_id, .. } => return state.open_aot_screen(plugin_id, screen_id),
+        Item::Profile { id, .. } => {
+            if state.select_profile(&id) {
+                if state.active_view != ActiveView::NewWorkspace {
+                    state.open_new_agent_in_workspace(state.selected_workspace_id.clone());
+                }
+                state.focus_composer = true;
+            }
+            return;
+        }
         Item::Account { id, action, .. } => return super::plugins::apply_account_action(state, id, &action),
         Item::AotCommand { plugin_id, command_id, .. } => {
             let command = crate::plugin_aot::PluginUiEvent::Command { id: command_id, args: String::new() };
@@ -4166,6 +4195,29 @@ mod tests {
         assert_eq!(sections[1].0, "Files");
         assert_eq!(sections[0].1.len(), 1);
         assert_eq!(sections[1].1.len(), 1);
+    }
+
+    #[test]
+    fn profile_command_opens_a_prefilled_chat_in_the_selected_workspace() {
+        let mut state = test_state();
+        state.selected_workspace_id = Some("w".into());
+        state.daemon_config = Some(serde_json::from_value(serde_json::json!({
+            "agentProfiles":[{"id":"review","name":"Reviewer","provider":"local","systemPrompt":"Read carefully"}]
+        })).unwrap());
+        state.providers = vec![crate::protocol::ProviderSnapshotEntry { provider: "local".into(), ..Default::default() }];
+        let find = |state: &AppState| matching_items(state, "reviewer").into_iter().flat_map(|(_, items)| items)
+            .find(|item| matches!(item, Item::Profile { .. }));
+        assert!(find(&state).is_none());
+        let mut info = crate::protocol::ServerInfo::default();
+        info.features.agent_profiles = true;
+        info.features.agent_config_apply = true;
+        state.connection = crate::state::ConnectionState::Connected(info);
+        state.new_workspace.prompt = "Keep this".into();
+        let command = find(&state).expect("profile command");
+        run(&egui::Context::default(), &mut state, command);
+        assert_eq!(state.starts_agent_in(), Some("w"));
+        assert_eq!(state.new_workspace.profile.unwrap().system_prompt.as_deref(), Some("Read carefully"));
+        assert_eq!(state.new_workspace.prompt, "Keep this");
     }
 
     #[test]

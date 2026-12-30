@@ -981,6 +981,8 @@ impl Spydr {
             self.outbox.push(UiCommand::ArenaCreate {
                 request_id: format!("{CREATE}{}", call.key),
                 params: CreateAgentParams {
+                    system_prompt: None,
+                    profile_name: None,
                     provider: choice.provider.clone(),
                     cwd: place.cwd,
                     workspace_id: Some(place.workspace),

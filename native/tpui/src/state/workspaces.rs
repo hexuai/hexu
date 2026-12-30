@@ -22,6 +22,8 @@ pub enum WorkspacePlacement {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NewWorkspaceDraft {
+    #[serde(skip)]
+    pub profile: Option<super::profiles::LaunchProfile>,
     pub provider: String,
     pub cwd: String,
     pub project_id: Option<String>,
@@ -505,6 +507,8 @@ impl AppState {
         let draft = &self.new_workspace;
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             Some("Not connected to the daemon")
+        } else if draft.profile.is_some() && !self.supports_profiles() {
+            Some("Agent profiles are unavailable on this daemon")
         } else if self.new_agent_folder().is_empty()
             && (draft.workspace_id.is_some() || draft.placement == WorkspacePlacement::Project)
         {

@@ -11,6 +11,7 @@ use crate::session::{kept_scroll, restore_focus};
 use crate::state::{AppState, WorkspacePlacement};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
+use crate::ui::composer::profiles::{self, Pick};
 use crate::ui::composer::{
     DISC, LISTENING, Pill, USAGE_PANEL_WIDTH, account_detail, attach_button,
     composer_column, composer_frame, composer_text_well, daybreak_pill, dictation_disc, fit_account_pills, fit_pills, model_usage_row_height, quota_gauge, send_disc,
@@ -873,6 +874,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         }
         _ => (Vec::new(), state.new_workspace.provider_options.clone()),
     };
+    let profile_pill = profiles::draft_pill(state, p);
     let AppState { providers, new_workspace: draft, subscriptions, .. } = state;
     let entry = providers.iter().find(|e| e.provider == draft.provider);
     let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
@@ -904,6 +906,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         gauge: None,
     };
     let mut pills = Vec::from(agent_pills(providers, &draft.provider, draft.model.as_deref()));
+    let profile_at = profile_pill.map(|pill| {
+        pills.push(pill);
+        pills.len() - 1
+    });
     let thinking_at = (!thinking_options.is_empty()).then(|| {
         let text = match draft.thinking_option_id.as_deref() {
             Some(id) => thinking_options
@@ -1115,6 +1121,8 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         draft.subscription_account_id = account;
     }
     if let Some(provider) = picked_provider {
+        draft.clear_profile();
+        draft.mode_id = None;
         draft.provider = provider;
         draft.model = None;
         draft.thinking_option_id = None;
@@ -1122,6 +1130,19 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         draft.subscription_account_id = None;
         draft.daybreak = None;
         controls_input_changed = true;
+    }
+    if let Some(i) = profile_at {
+        let mut picked = None;
+        let style = SelectStyle { inner_scroll: true, ..style(i, 380.0) };
+        select(ui, p, "new_agent_profile", text(i), style, |ui| {
+            picked = profiles::profile_menu(ui, state, p, None);
+        });
+        match picked {
+            Some(Pick::Profile(id)) => { state.select_profile(&id); }
+            Some(Pick::Clear) => state.new_workspace.clear_profile(),
+            Some(Pick::Manage) => profiles::manage(state),
+            None => {}
+        }
     }
     if controls_input_changed {
         state.reconcile_draft_options_if_cached(&option_controls);

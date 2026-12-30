@@ -15,6 +15,7 @@ mod history;
 mod index;
 mod permissions;
 mod plugins;
+mod profiles;
 mod resources;
 mod schedules;
 mod split;
@@ -294,6 +295,7 @@ pub struct AppState {
     pub pending_relay_fallback: Option<(String, Option<String>)>,
     /// `None` until the daemon has answered.
     pub daemon_config: Option<DaemonConfig>,
+    pub profile_revision: u64,
     /// Unsaved daemon settings draft.
     pub daemon_drafts: crate::ui::daemon_settings::Drafts,
     /// Local speech model catalog and polling state for Settings → Voice.
@@ -704,6 +706,7 @@ impl AppState {
             lan: LanPairingState::default(),
             pending_relay_fallback: None,
             daemon_config: None,
+            profile_revision: 0,
             daemon_drafts: Default::default(),
             voice_models: Default::default(),
             voice_drafts: Default::default(),
@@ -1400,6 +1403,16 @@ impl AppState {
     }
 
     pub fn submit_daemon_config_patch(&mut self, patch: serde_json::Value) {
+        if patch.get("agentProfiles").is_some() {
+            if !self.supports_profiles() || self.daemon_config.is_none() {
+                self.show_toast("Agent profiles are unavailable on this daemon");
+                return;
+            }
+            if self.daemon_drafts.profiles.saving {
+                return;
+            }
+            self.daemon_drafts.profiles.saving = true;
+        }
         self.pending_daemon_config_saves = self.pending_daemon_config_saves.saturating_add(1);
         self.send_cmd(UiCommand::SetDaemonConfig(patch));
     }
@@ -1514,6 +1527,8 @@ impl AppState {
         self.cua = Default::default();
         self.plugin_logs.clear();
         self.daemon_config = None;
+        self.profile_revision += 1;
+        self.new_workspace.clear_profile();
         self.daemon_drafts = Default::default();
         self.voice_models = Default::default();
         self.voice_drafts = Default::default();

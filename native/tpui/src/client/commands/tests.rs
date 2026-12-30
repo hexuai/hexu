@@ -198,7 +198,7 @@ fn permission_pin_cancel_and_config_errors_emit_dedicated_rollback_events() {
     requests.permission_responses.insert("perm-1".into(), "a1".into());
     requests.workspace_pins.insert("pin-1".into(), ("ws-1".into(), true));
     requests.cancels.insert("cancel-1".into(), "a2".into());
-    requests.daemon_config_sets.insert("dcfgset-1".into());
+    requests.daemon_config_sets.insert("dcfgset-1".into(), false);
 
     let (ev1, _) = receive(
         &mut requests,

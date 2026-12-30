@@ -8,6 +8,7 @@ mod layout;
 mod options;
 mod pills;
 mod plugins;
+pub(super) mod profiles;
 mod settings;
 mod status;
 mod usage;

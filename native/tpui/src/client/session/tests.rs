@@ -181,3 +181,26 @@ fn a_permission_answered_elsewhere_shows_no_error() {
         assert!(matches!(refuse(error).as_slice(), [DaemonEvent::ErrorBanner(_)]), "{error}");
     }
 }
+
+#[test]
+fn only_the_matching_save_acknowledges_a_profile_edit() {
+    for valid in [true, false] {
+        let mut requests = Requests::default();
+        requests.daemon_config_sets.insert("p".into(), true);
+        let broadcast = json!({"type":"status","payload":{"status":"daemon_config_changed","config":{}}});
+        let (events, _) = receive(&mut requests, &broadcast);
+        assert!(matches!(events.as_slice(), [DaemonEvent::DaemonConfigLoaded(_)]));
+        assert!(requests.daemon_config_sets.contains_key("p"));
+        let mut reply = json!({"type":"set_daemon_config_response","payload":{"requestId":"p"}});
+        if valid {
+            reply["payload"]["config"] = json!({"agentProfiles":[]});
+        }
+        let (events, _) = receive(&mut requests, &reply);
+        if valid {
+            assert!(matches!(events.as_slice(), [DaemonEvent::DaemonConfigSaved { profiles: true, .. }]));
+        } else {
+            assert!(matches!(events.as_slice(), [DaemonEvent::DaemonConfigSaveFailed { profiles: true, .. }]));
+        }
+        assert!(requests.daemon_config_sets.is_empty());
+    }
+}
