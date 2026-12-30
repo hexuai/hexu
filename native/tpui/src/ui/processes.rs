@@ -4450,10 +4450,12 @@ fn show_row(
                 ui_font(Weight::Medium, 13.0),
                 p.foreground,
             );
-            let star_x = name_at + width + 10.0;
-            let detail_x = if star_x + 12.0 <= right {
+            // Windows 2000 has no icon smaller than 16.
+            let half = if p.win2k { 8.0 } else { 6.0 };
+            let star_x = name_at + width + 6.0 + half;
+            let detail_x = if star_x + half <= right {
                 paint_icon(ui, Icon::Star, Pos2::new(star_x, cy), 12.0, p.status_warning);
-                star_x + 12.0
+                star_x + half + 6.0
             } else {
                 name_at + width + 8.0
             };

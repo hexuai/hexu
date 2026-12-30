@@ -2597,9 +2597,15 @@ fn paint_segmented_bar_section(
     let bar_y = rect.top() + ui_row(28.0);
     let bar_w = (right - x).max(1.0);
     let track = Rect::from_min_size(Pos2::new(x, bar_y), Vec2::new(bar_w, 6.0));
-    ui.painter().rect_filled(track, CornerRadius::same(3), neutral_fill(p));
+    let parts = if let &[(share, color)] = segments {
+        paint_meter(ui, p, track, share, color);
+        &[]
+    } else {
+        ui.painter().rect_filled(track, CornerRadius::same(3), neutral_fill(p));
+        segments
+    };
     let mut cx = x;
-    for &(frac, color) in segments {
+    for &(frac, color) in parts {
         let f = frac.clamp(0.0, 1.0);
         if f <= 0.0 {
             continue;
