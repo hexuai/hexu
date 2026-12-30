@@ -1599,3 +1599,101 @@ fn cli_crash_scans_are_due_without_daemon_reconnects() {
     assert!(app.reports.has_work(true, &app.state.agents, 60).is_ok());
     assert!(matches!(app.reports.has_work(false, &app.state.agents, 60), Err(None)));
 }
+
+#[test]
+fn ugit_daemon_events_start_triage_with_context_and_deduplicate_saved_cases() {
+    let mut app = App::new(Level::Triage);
+    let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    app.state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+    app.state.config.bug_reports = app.settings.clone();
+    let dir = std::env::temp_dir().join(format!("tpui-ugit-{}", crate::browser::new_uuid_v4()));
+    app.state.bug_reports.dir = Some(dir.clone());
+    app.state.bug_reports.lock = take_lock(&dir.join(FOLDER));
+    app.state.bug_reports.opened = true;
+    app.state.bug_reports.next_cli_scan = i64::MAX;
+    assert!(app.state.bug_reports.lock.is_some());
+
+    let error = "Git command failed: ugit worktree add feature\nfatal: index could not be read";
+    let failure = || DaemonEvent::DaemonGitFailure {
+        operation: "workspace.create.response".into(), git_operation: false,
+        context: "Working directory: /checkout".into(), error: error.into(),
+    };
+    for event in [failure(), failure()] {
+        events.send(event).unwrap();
+    }
+    app.state.drain_daemon_events(&app.ctx);
+    assert_eq!(app.state.bug_reports.ugit_failures.len(), 1);
+
+    tick(&mut app.state, &app.ctx);
+    let reports = &mut app.state.bug_reports;
+    let case = reports.question().expect("triage should prompt for consent");
+    assert_eq!(case.component, Component::Paseo);
+    assert!(case.is_ugit_failure());
+    assert!(!case.is_crash);
+    assert!(case.report.contains(error));
+    assert!(case.report.contains("workspace.create.response"));
+    assert!(case.report.contains("Working directory: /checkout"));
+    let id = case.id.clone();
+
+    // The fingerprint is part of the saved case and survives a restart.
+    let (sender, written) = crossbeam_channel::bounded(1);
+    reports.writer.as_ref().unwrap().send(Write::Barrier(sender)).unwrap();
+    assert_eq!(written.recv_timeout(Duration::from_secs(5)), Ok(Ok(())));
+    let saved = serde_json::from_slice(&std::fs::read(dir.join(FOLDER).join(FILE)).unwrap()).unwrap();
+    app.state.bug_reports = BugReports { saved, ..Default::default() };
+    std::fs::remove_dir_all(dir).unwrap();
+    events.send(failure()).unwrap();
+    events.send(DaemonEvent::DaemonGitFailure {
+        operation: "checkout_status_response".into(), git_operation: false, context: String::new(),
+        error: "ugit: unsupported status arguments".into(),
+    }).unwrap();
+    app.state.drain_daemon_events(&app.ctx);
+    let mut reports = std::mem::take(&mut app.state.bug_reports);
+    reports.take_ugit_failures(&app.settings, &app.state, &app.ctx);
+    assert_eq!(reports.cases().len(), 2);
+    assert_eq!(reports.cases().iter().filter(|case| case.id == id).count(), 1);
+}
+
+#[test]
+fn ugit_diff_triage_respects_the_confirmed_setting_and_reporting_consent() {
+    let mut app = App::new(Level::Triage);
+    let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    app.state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+    let diff = |error: &str| DaemonEvent::DiffFinished {
+        cwd: "/checkout".into(), compare: crate::protocol::DiffCompare::uncommitted(), epoch: 1,
+        error: Some(error.into()), omitted: Vec::new(),
+    };
+    let failure = "fatal: unable to read index";
+    events.send(diff(failure)).unwrap();
+    app.state.drain_daemon_events(&app.ctx);
+    assert!(app.state.bug_reports.ugit_failures.is_empty());
+
+    app.state.confirmed_daemon_config = Some(serde_json::from_value(json!({"git": {"useUgit": true}})).unwrap());
+    app.state.config.bug_reports.cause = Consent::Off;
+    events.send(diff(failure)).unwrap();
+    app.state.drain_daemon_events(&app.ctx);
+    assert!(app.state.bug_reports.ugit_failures.is_empty());
+
+    app.state.config.bug_reports.cause = Consent::Ask;
+    events.send(diff(crate::diff_stream::MALFORMED_DIFF)).unwrap();
+    events.send(diff(failure)).unwrap();
+    app.state.drain_daemon_events(&app.ctx);
+    let [case] = app.state.bug_reports.ugit_failures.as_slice() else { panic!("expected one failure") };
+    assert!(case.report.contains(failure));
+}
+
+#[test]
+fn ugit_triage_uses_the_existing_daily_limit() {
+    let mut app = App::new(Level::FullAuto);
+    app.settings.daily = 1;
+    app.reports.saved.starts.push(now());
+    app.state.observe_git_failure("checkout_status_response", false, "", "ugit: unsupported arguments");
+    let mut reports = std::mem::take(&mut app.state.bug_reports);
+    reports.take_ugit_failures(&app.settings, &app.state, &app.ctx);
+    reports.ask_about_found();
+    assert!(reports.question().is_some());
+    assert_eq!(reports.saved.starts.len(), 1);
+    assert!(reports.cases().iter().all(|case| !case.alone));
+}

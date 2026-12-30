@@ -191,6 +191,7 @@ pub struct Facts {
     /// The commit of the build that had the bug.
     pub revision: String,
     pub is_crash: bool,
+    pub is_ugit_failure: bool,
     pub pictures: usize,
     pub has_wishes: bool,
     /// Nobody reads the chat.
@@ -215,6 +216,7 @@ pub fn triage_prompt(facts: &Facts) -> String {
     let Facts { repository, branch, base, .. } = facts;
     let out = out_folder(facts.attempt);
     let what = match (facts.is_crash, facts.component) {
+        _ if facts.is_ugit_failure => "a ugit failure reported by the Paseo daemon",
         (true, Component::Paseo) => "a crash of the Paseo daemon (paseo-tp)",
         (true, Component::Tp) => "a crash of the tp CLI",
         (true, _) => "a crash in TPUI",
@@ -272,11 +274,17 @@ fn about_daemon(facts: &Facts) -> String {
     } else {
         "The source of the daemon could not be downloaded, so work with what you have and say so."
     };
+    let failure = if facts.is_ugit_failure {
+        "- Trace the operation through the daemon's Git runner. Determine whether the cause is in Paseo's ugit integration or in ugit itself. Use the command and stderr in the report as evidence. Reproduce only in an isolated checkout.\n\n"
+    } else {
+        ""
+    };
+    let event = if facts.is_ugit_failure { "reported the failure" } else { "crashed" };
     let version = if facts.version.is_empty() { "a version that is not known".to_owned() } else { format!("version {}", facts.version) };
     format!(
-        "- {source} The daemon that crashed is {version}, and its build can be the stock one. The stack names compiled files: \
+        "- {source} The daemon that {event} is {version}, and its build can be the stock one. The stack names compiled files: \
          `packages/server/dist/server/a/b.js` is made from `packages/server/src/a/b.ts`.\n\
-         - A fault of the daemon, of its native parts in `source/native`, or of the runtime because of how they use it counts as `bug`. \
+         {failure}- A fault of the daemon, of its native parts in `source/native`, or of the runtime because of how they use it counts as `bug`. \
          Say in the issue which of them has it, and whether stock Paseo has it too.\n\
          - TPUI can publish a fix only to {}, without `source/paseo`, which is a repository of its own. `fixable` says whether a focused \
          change there can fix the cause. If the fix belongs in `source/paseo` or another project, set it to false and say in the issue where.\n\

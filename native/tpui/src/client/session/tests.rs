@@ -244,3 +244,28 @@ fn host_presence_subscribes_only_when_advertised_and_tracks_updates() {
     assert!(matches!(events.as_slice(), [DaemonEvent::HostPresenceUpdated(hosts)]
         if hosts[0].status == HostStatus::Unknown));
 }
+
+#[test]
+fn ugit_git_failure_preserves_rpc_status_and_structured_diff_context() {
+    let mut requests = Requests::default();
+    requests.checkout_status_requests.insert("status-ugit".into(), "/checkout".into());
+    let (events, _) = receive(&mut requests, &json!({
+        "type": "rpc_error",
+        "payload": {"requestId": "status-ugit", "error": "could not read the index"},
+    }));
+    assert!(matches!(events.as_slice(), [
+        DaemonEvent::DaemonGitFailure { git_operation: true, context, error, .. },
+        DaemonEvent::CheckoutStatus(_),
+    ] if context.contains("/checkout") && error == "could not read the index"));
+
+    let (events, _) = receive(&mut requests, &json!({
+        "type": "diff.subscribe.response",
+        "payload": {"cwd": "/worktree", "error": {
+            "message": "subprocess failed", "command": "ugit diff", "stderr": "unknown argument\nusage details",
+        }},
+    }));
+    assert!(matches!(events.first(), Some(DaemonEvent::DaemonGitFailure {
+        operation, git_operation: true, context, error,
+    }) if operation == "diff.subscribe.response" && context.contains("/worktree")
+        && error.contains("ugit diff") && error.contains("unknown argument\nusage details")));
+}
