@@ -86,7 +86,7 @@ impl Feature {
     pub(super) const fn subtitle(self) -> &'static str {
         match self {
             Self::Themes => "Vista Aero, Liquid Glass, Win2k & more",
-            Self::SplitPanes => "Agents, terminals, browser & CUA side by side",
+            Self::SplitPanes => "Agents, terminals, browser & Computer Use side by side",
             Self::Orchestration => "Spydr, Agent Graph, Arena & Workspace Board",
             Self::ComputerUse => "Sandboxed desktops & cloud VMs with takeover",
             Self::VoiceVibe => "Hold-Space local STT & ambient Vibe Mode",
@@ -113,7 +113,7 @@ impl Feature {
                 "Windows 2000, Light & Paseo Dark: switch live below and keep your pick on Finish",
             ],
             Self::SplitPanes => &[
-                "Split horizontally (Ctrl+\\) or vertically (Ctrl+Shift+\\) across chats, shells, browser, and CUA",
+                "Split horizontally (Ctrl+\\) or vertically (Ctrl+Shift+\\) across chats, shells, browser, and Computer Use",
                 "Broadcast one prompt across multiple tabs or split panes with Ctrl+Shift+M",
             ],
             Self::Orchestration => &[

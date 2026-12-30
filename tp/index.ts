@@ -20,6 +20,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { checkSetting, help, note, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
 import type { Invocation } from "./cli.ts";
+import { computerUsePrerequisites, computerUseText } from "./computer-use.ts";
 import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
 import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
@@ -903,12 +904,13 @@ function doctor(home: string, flags: string[]): void {
     issues.push("workspace-sandbox is set to cgroup, but the running daemon has no delegated workspaces cgroup; run tp restart");
   }
   const tag = binary === undefined ? null : installedTag() ?? null;
-  result({ prefix: PREFIX, tag, home, endpoint, configured_endpoint: config.endpoint, daemon, executable, worker_executable, listener, issues }, [
+  const computerUse = computerUsePrerequisites();
+  result({ prefix: PREFIX, tag, home, endpoint, configured_endpoint: config.endpoint, daemon, executable, worker_executable, listener, issues, computer_use: computerUse }, [
     `prefix: ${PREFIX}`, `release: ${tag ?? currentRelease() ?? "none"}`, `home: ${home}`,
     `configured endpoint: ${config.endpoint}`, `target endpoint: ${endpoint}`,
     `listener ownership: ${listener}`, `daemon executable: ${executable ?? "unknown"}`,
     ...(worker_executable ? [`worker executable: ${worker_executable}`] : []),
-    ...(daemon ? [daemonText(daemon)] : []), ...issues,
+    ...(daemon ? [daemonText(daemon)] : []), ...issues, ...computerUseText(computerUse),
   ].join("\n"));
 }
 

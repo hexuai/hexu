@@ -1,39 +1,59 @@
 use crate::cua::{
-    CuaStatus, CuaTarget, CursorReducedMotion, EffectiveTarget, PrivateDesktopIsolation,
-    PrivateDesktopState, TargetScope, WorkspaceShareMode,
+    CuaState, CuaStatus, CuaTarget, CursorReducedMotion, EffectiveTarget, InputEvent, Poll,
+    Prerequisite, PrerequisiteState, PrivateDesktopIsolation, PrivateDesktopState, Screen, TargetScope,
+    WorkspaceShareMode, key_keysym,
 };
 use crate::icons::Icon;
-use crate::pane::Pane;
+use crate::pane::{self, Pane};
 use crate::session::kept_scroll;
-use crate::state::{AppState, ConnectionState};
+use crate::state::{ActiveView, AppState, ConnectionState};
+use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::explorer::{MARGIN, tab_scroll};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, MenuRow, TextButton, Tone, badge, card, checkbox,
-    confirm_removal, copy_button, empty_state, fold_row, hairline, menu_row, menu_row_height, middle_elided_galley, muted,
-    notice, paint_cached_text, paint_icon, paint_truncated_text, segmented_control, text_field, tooltip,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, badge, card, checkbox,
+    confirm_removal, copy_button, empty_state, fold_row, hairline, middle_elided_galley, muted,
+    notice, paint_cached_text, paint_hover, paint_icon, paint_meter, paint_truncated_text, segmented_control, text_field, centered_galley, page_column, page_header,
+    tooltip, wrapped_galley,
 };
-use egui::{Align, Align2, Layout, Pos2, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2};
+use egui::{
+    Align, Align2, CornerRadius, Event, Layout, MouseWheelUnit, PointerButton, Pos2, Rect, Response, RichText, Role,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+};
 use fastframe_fonts::Weight;
 use serde_json::json;
+use std::time::Instant;
 
-/// Short label describing the CUA state for split pane headers and drag ghosts.
+/// Short label describing the state of computer use for split pane headers and drag ghosts.
 pub(crate) fn cua_pane_title(state: &AppState) -> String {
     match state.cua.status.as_ref() {
-        Some(status) if status.takeover.paused => "CUA · Paused".to_owned(),
+        Some(status) if status.takeover.paused => "Computer Use · Paused".to_owned(),
         Some(status) => match status.resolution.effective {
-            EffectiveTarget::ThisComputer => "CUA · Local".to_owned(),
-            EffectiveTarget::PrivateDesktop => "CUA · Desktop".to_owned(),
+            EffectiveTarget::ThisComputer => "Computer Use · Local".to_owned(),
+            EffectiveTarget::PrivateDesktop => "Computer Use · Desktop".to_owned(),
             EffectiveTarget::Off | EffectiveTarget::Unavailable | EffectiveTarget::Unknown => {
-                "CUA".to_owned()
+                "Computer Use".to_owned()
             }
         },
-        None => "CUA".to_owned(),
+        None => "Computer Use".to_owned(),
     }
 }
 
 pub fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     show_in_pane(ui, state, p, None);
+}
+
+/// The page that the row in the sidebar opens.
+pub fn show_page(ui: &mut Ui, state: &mut AppState) {
+    let p = state.palette;
+    let area = ui.available_rect_before_wrap();
+    let width = page_column(area.width(), 860.0);
+    let left = area.left() + ((area.width() - width) * 0.5).floor();
+    let column = Rect::from_min_max(Pos2::new(left, area.top() + 20.0), Pos2::new(left + width, area.bottom()));
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(column).layout(Layout::top_down(Align::Min)));
+    page_header(&mut ui, &p, "Computer Use", "Where agents get a screen, a mouse and a keyboard", |_| {});
+    // No split pane has this number.
+    show_in_pane(&mut ui, state, &p, Some(u64::MAX));
 }
 
 pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Option<u64>) {
@@ -42,7 +62,7 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
             ui,
             p,
             Icon::Monitor,
-            "Computer use (CUA)",
+            "Computer Use",
             "Waiting for the daemon to reconnect.",
             None,
         );
@@ -53,7 +73,7 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
             ui,
             p,
             Icon::Monitor,
-            "CUA driver plugin unavailable",
+            "The Computer Use plugin is missing",
             "Install and enable the cua-driver plugin on the connected daemon.",
             None,
         );
@@ -65,22 +85,27 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
             ui,
             p,
             Icon::CircleAlert,
-            "CUA unavailable",
+            "Computer Use is unavailable",
             &reason,
             Some(TextButton::new(ButtonKind::Secondary, "Retry")),
         ) {
-            state.cua.refresh = true;
-            state.changes.pane(Pane::Explorer);
-            if pane_id.is_some() {
-                state.changes.pane(Pane::Conversation);
-            }
-            ui.ctx().request_repaint();
+            ask_again(ui, state, pane_id);
         }
         return;
     }
 
     let Some(status) = state.cua.status.clone() else {
-        empty_state(ui, p, Icon::Monitor, "Loading CUA status", "", None);
+        let wait = state.cua.patience(Instant::now());
+        if !wait.is_zero() {
+            ui.ctx().request_repaint_after(wait);
+            empty_state(ui, p, Icon::Monitor, "Loading", "", None);
+            return;
+        }
+        let retry = Some(TextButton::new(ButtonKind::Secondary, "Retry"));
+        let detail = "The Computer Use plugin has not answered.";
+        if empty_state(ui, p, Icon::CircleAlert, "This takes longer than usual", detail, retry) {
+            ask_again(ui, state, pane_id);
+        }
         return;
     };
 
@@ -100,6 +125,9 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
         ),
     };
 
+    let split = pane_id.is_none() && state.active_view == ActiveView::Conversation;
+    let mut open_pane = false;
+    let in_control = status.controls_desktop();
     let mut render_body = |ui: &mut Ui| {
         egui::Frame::new()
             .inner_margin(MARGIN as i8)
@@ -116,21 +144,29 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
                     notice(ui, p, Icon::Info, Tone::Info, &msg);
                 }
 
-                show_target_card(ui, state, p, &status, busy, &mut commands);
+                open_pane |= show_target_card(ui, state, p, &status, busy, split, &mut commands);
+                show_setup_card(ui, state, p, &status, busy, &mut commands);
                 show_local_card(ui, state, p, &status, busy, &mut commands);
                 show_private_desktop_card(ui, state, p, &status, busy, &mut commands);
-                show_preview_card(ui, state, p, busy, &mut commands);
                 show_diagnostics_card(ui, state, p, &status, busy, pane_id, &mut commands);
             });
     };
 
     let area = ScrollArea::vertical().auto_shrink([false, false]);
-    if pane_id.is_some() {
+    if in_control {
+        open_pane |= show_control(ui, state, p, &status, busy, split, &mut commands);
+    } else if pane_id.is_some() {
         kept_scroll(ui, &key, area, |ui, area| area.show(ui, &mut render_body));
     } else {
         tab_scroll(ui, &key, area, |ui, area| area.show(ui, &mut render_body));
     }
 
+    if open_pane {
+        // The pane gets the room of this panel.
+        state.show_right_explorer = false;
+        let content = PaneContent::cua(state.selected_workspace_id.clone());
+        state.open_content_in_split(content, SplitAxis::Horizontal);
+    }
     for cmd in commands {
         state.send_cmd(cmd);
         state.changes.pane(Pane::Explorer);
@@ -141,9 +177,35 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
     }
 }
 
+fn ask_again(ui: &Ui, state: &mut AppState, pane_id: Option<u64>) {
+    state.cua.refresh = true;
+    state.changes.pane(Pane::Explorer);
+    if pane_id.is_some() {
+        state.changes.pane(Pane::Conversation);
+    }
+    ui.ctx().request_repaint();
+}
+
 /// The title of a card, with `end` at its right.
 fn heading(ui: &mut Ui, p: &Palette, icon: Option<Icon>, title: &str, end: impl FnOnce(&mut Ui)) {
-    let size = Vec2::new(ui.available_width(), ui_row(24.0));
+    title_row(ui, p, 24.0, icon.map(|icon| (icon, p.foreground)), title, Weight::SemiBold, end);
+}
+
+/// A [`heading`] for one entry of a list, with its icon in `color`.
+fn heading_in(ui: &mut Ui, p: &Palette, icon: Icon, color: egui::Color32, title: &str, end: impl FnOnce(&mut Ui)) {
+    title_row(ui, p, 24.0, Some((icon, color)), title, Weight::Medium, end);
+}
+
+fn title_row(
+    ui: &mut Ui,
+    p: &Palette,
+    height: f32,
+    icon: Option<(Icon, egui::Color32)>,
+    title: &str,
+    weight: Weight,
+    end: impl FnOnce(&mut Ui),
+) {
+    let size = Vec2::new(ui.available_width(), ui_row(height));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let mut slot = ui.new_child(
         UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)),
@@ -151,12 +213,12 @@ fn heading(ui: &mut Ui, p: &Palette, icon: Option<Icon>, title: &str, end: impl 
     end(&mut slot);
     let cy = rect.center().y;
     let mut left = rect.left();
-    if let Some(icon) = icon {
-        paint_icon(ui, icon, Pos2::new(left + 8.0, cy), 16.0, p.foreground);
+    if let Some((icon, color)) = icon {
+        paint_icon(ui, icon, Pos2::new(left + 8.0, cy), 16.0, color);
         left += 24.0;
     }
     let room = slot.min_rect().left() - 8.0 - left;
-    paint_truncated_text(ui.painter(), left, cy, room, title, ui_font(Weight::SemiBold, 13.0), p.foreground);
+    paint_truncated_text(ui.painter(), left, cy, room, title, ui_font(weight, 13.0), p.foreground);
 }
 
 /// A row with `label` at its left and `control` at its right.
@@ -220,17 +282,22 @@ fn show_target_card(
     p: &Palette,
     status: &CuaStatus,
     busy: bool,
+    split: bool,
     commands: &mut Vec<crate::client::UiCommand>,
-) {
+) -> bool {
+    let mut open_pane = false;
     card(ui, p, |ui| {
         heading(ui, p, None, "Where this agent works", |ui| {
+            if split {
+                open_pane = pane_button(ui, p);
+            }
             let effective = status.resolution.effective;
             let tone = match effective {
                 EffectiveTarget::Off | EffectiveTarget::Unknown => Tone::Neutral,
                 EffectiveTarget::ThisComputer | EffectiveTarget::PrivateDesktop => Tone::Success,
                 EffectiveTarget::Unavailable => Tone::Danger,
             };
-            // The marked row below says the same, unless the choice is left to the driver.
+            // The marked tile below says the same, unless the choice is left to the driver.
             if effective.label() != status.resolution.requested.label() {
                 badge(ui, p, tone, effective.label());
             }
@@ -275,26 +342,25 @@ fn show_target_card(
             _ => status.resolution.global_default,
         };
 
-        // The rows reach out of the card's text by the room around their own.
-        const TARGETS: [(CuaTarget, Icon); 4] = [
-            (CuaTarget::Off, Icon::CircleStop),
-            (CuaTarget::Auto, Icon::Sparkles),
-            (CuaTarget::ThisComputer, Icon::Monitor),
-            (CuaTarget::PrivateDesktop, Icon::Server),
-        ];
-        let size = Vec2::new(ui.available_width(), TARGETS.len() as f32 * menu_row_height());
-        let (rows, _) = ui.allocate_exact_size(size, Sense::hover());
-        let mut rows = ui.new_child(UiBuilder::new().max_rect(rows.expand2(Vec2::new(8.0, 0.0))));
-        rows.spacing_mut().item_spacing.y = 0.0;
-        if busy {
-            rows.disable();
+        if let Some(target) = target_grid(ui, &mut state.cua, p, status, selected_target, busy, commands) {
+            commands.push(state.cua.set_target(scope, Some(target)));
         }
-        for (target, icon) in TARGETS {
-            let selected = selected_target == target;
-            let row = MenuRow { icon: Some(icon), label: target.label(), selected, ..Default::default() };
-            if menu_row(&mut rows, p, row).clicked() && !selected {
-                commands.push(state.cua.set_target(scope, Some(target)));
-            }
+
+        let works = !status.takeover.paused && status.resolution.requested != CuaTarget::Off;
+        let on_desktop = status.private_desktop.state == PrivateDesktopState::Running
+            && status.resolution.effective == EffectiveTarget::PrivateDesktop;
+        if works && (on_desktop || status.resolution.effective == EffectiveTarget::ThisComputer) {
+            ui.add_enabled_ui(!busy, |ui| {
+                let button = TextButton::new(ButtonKind::Primary, "Take control").icon(Icon::Pause);
+                let tip = if on_desktop {
+                    "Pause the agent, and use its desktop with your mouse and keyboard"
+                } else {
+                    "Pause the agent"
+                };
+                if tooltip(button.show(ui, p), p, tip, None).clicked() {
+                    commands.push(state.cua.control("take_control"));
+                }
+            });
         }
 
         if scope == TargetScope::Agent && status.resolution.agent_override.is_some() {
@@ -311,8 +377,460 @@ fn show_target_card(
             });
         }
 
-        if let Some(reason) = &status.resolution.reason {
+        // While the user has control, the card above gives that reason.
+        if let Some(reason) = &status.resolution.reason
+            && !status.takeover.paused
+        {
             notice(ui, p, Icon::Info, Tone::Warning, reason);
+        }
+        let desktop = &status.private_desktop;
+        if status.resolution.requested == CuaTarget::PrivateDesktop
+            && desktop.state == PrivateDesktopState::Stopped
+            && desktop.runtime_ready
+            && desktop.image_ready
+        {
+            ui.add_enabled_ui(!busy, |ui| {
+                let button = TextButton::new(ButtonKind::Primary, "Start desktop").icon(Icon::CirclePlay);
+                if button.show(ui, p).clicked() {
+                    commands.push(state.cua.control("start_private"));
+                }
+            });
+        }
+    });
+    open_pane
+}
+
+/// A button that opens this page beside the conversation, where the screens are larger.
+fn pane_button(ui: &mut Ui, p: &Palette) -> bool {
+    IconButton::new(Icon::Columns2, "Open in a larger pane").small().show(ui, p).clicked()
+}
+
+const TARGETS: [(CuaTarget, Icon, Option<Screen>); 4] = [
+    (CuaTarget::Off, Icon::CircleStop, None),
+    (CuaTarget::Auto, Icon::Sparkles, None),
+    (CuaTarget::ThisComputer, Icon::Monitor, Some(Screen::ThisComputer)),
+    (CuaTarget::PrivateDesktop, Icon::Server, Some(Screen::OwnDesktop)),
+];
+
+/// The places where an agent can work, two in a row, with the live screen of each that has one. Returns
+/// the one that was chosen.
+fn target_grid(
+    ui: &mut Ui,
+    cua: &mut CuaState,
+    p: &Palette,
+    status: &CuaStatus,
+    current: CuaTarget,
+    busy: bool,
+    commands: &mut Vec<crate::client::UiCommand>,
+) -> Option<CuaTarget> {
+    const GAP: f32 = 8.0;
+    let width = ((ui.available_width() - GAP) * 0.5).floor();
+    let label = ui_row(30.0);
+    // As wide as a usual screen, but in a wide pane both rows stay in view.
+    let view = (width * 0.625).min(280.0).round();
+    let size = Vec2::new(width, view + label);
+    let (area, _) = ui.allocate_exact_size(Vec2::new(2.0 * width + GAP, 2.0 * size.y + GAP), Sense::hover());
+    let mut chosen = None;
+    for (index, (target, icon, screen)) in TARGETS.into_iter().enumerate() {
+        let cell = Vec2::new((index % 2) as f32, (index / 2) as f32);
+        let rect = Rect::from_min_size(area.min + cell * (size + Vec2::splat(GAP)), size);
+        let selected = current == target;
+        let sense = if busy { Sense::hover() } else { Sense::click() };
+        let resp = ui.interact(rect, ui.scope_id().with(("target", index)), sense);
+        let shown = Rect::from_min_size(rect.min, Vec2::new(width, view));
+        ui.painter().rect_filled(rect, CornerRadius::same(8), p.surface2);
+        let live = screen.filter(|screen| status.has_picture(*screen));
+        let note = match (target, live) {
+            (_, Some(screen)) => paint_screen(ui, cua, screen, shown.shrink(1.0), commands).err(),
+            (CuaTarget::Off, _) => Some("No screen, mouse or keyboard".to_owned()),
+            (CuaTarget::Auto, _) => Some("Its desktop, else this computer".to_owned()),
+            (CuaTarget::ThisComputer, _) if !status.config.local_control_enabled => {
+                Some("Local control is off".to_owned())
+            }
+            (CuaTarget::ThisComputer, _) => Some("Driver stopped".to_owned()),
+            _ => Some(status.private_desktop.state.label().to_owned()),
+        };
+        if let Some(note) = &note {
+            let text = centered_galley(ui, note, ui_font(Weight::Regular, 12.0), p.foreground_muted, width - 16.0);
+            let top = shown.center().y - (24.0 + 8.0 + text.size().y) * 0.5;
+            paint_icon(ui, icon, Pos2::new(shown.center().x, top + 12.0), 24.0, p.foreground_muted);
+            let clip = ui.painter().with_clip_rect(shown);
+            clip.galley(Pos2::new(shown.center().x, top + 32.0).round(), text, p.foreground_muted);
+        }
+
+        let hot = resp.hovered() || resp.has_focus();
+        let bar = rect.with_min_y(shown.bottom());
+        let radius = CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 };
+        ui.painter().rect_filled(bar, radius, p.surface1);
+        paint_hover(ui, p, resp.id, bar, radius, hot);
+        let cy = bar.center().y;
+        let font = ui_font(Weight::Medium, 13.0);
+        let room = width - if selected { 34.0 } else { 20.0 };
+        paint_truncated_text(ui.painter(), bar.left() + 10.0, cy, room, target.label(), font, p.foreground);
+        if selected {
+            paint_icon(ui, Icon::Check, Pos2::new(bar.right() - 15.0, cy), 14.0, p.accent_bright);
+        }
+        let stroke = if resp.has_focus() {
+            Stroke::new(2.0, p.border_focus)
+        } else if selected {
+            Stroke::new(2.0, p.accent_bright)
+        } else {
+            Stroke::new(1.0, p.border)
+        };
+        ui.painter().rect_stroke(rect, CornerRadius::same(8), stroke, StrokeKind::Inside);
+
+        let name = match &note {
+            Some(note) => format!("{}: {note}", target.label()),
+            None => format!("{}: live screen", target.label()),
+        };
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, !busy, selected, &name));
+        if resp.clicked() && !selected {
+            chosen = Some(target);
+        }
+    }
+    chosen
+}
+
+/// Paints the live picture of `screen` as large as it fits in `area`, and keeps it current. Returns where
+/// it is and how large the screen is, or what to say in its place.
+fn paint_screen(
+    ui: &Ui,
+    cua: &mut CuaState,
+    screen: Screen,
+    area: Rect,
+    commands: &mut Vec<crate::client::UiCommand>,
+) -> Result<(Rect, Vec2), String> {
+    // Nobody sees it while it is scrolled away.
+    if ui.is_rect_visible(area) {
+        poll_screen(ui, cua, screen, false, commands);
+    }
+    fit_screen(ui, cua, screen, area)
+}
+
+fn poll_screen(
+    ui: &Ui,
+    cua: &mut CuaState,
+    screen: Screen,
+    control: bool,
+    commands: &mut Vec<crate::client::UiCommand>,
+) {
+    match cua.poll(screen, control, Instant::now()) {
+        Poll::Ask(command) => commands.push(command),
+        Poll::Later(wait) => ui.ctx().request_repaint_after(wait),
+        Poll::Waiting => {}
+    }
+}
+
+fn fit_screen(ui: &Ui, cua: &mut CuaState, screen: Screen, area: Rect) -> Result<(Rect, Vec2), String> {
+    let preview = cua.preview(screen);
+    if let Some(error) = &preview.error {
+        return Err(error.clone());
+    }
+    let Some(texture) = preview.texture(ui.ctx()) else {
+        return Err("Loading the screen".to_owned());
+    };
+    let full = texture.resolution_vec2();
+    if full.x < 1.0 || full.y < 1.0 {
+        return Err("The screen is empty".to_owned());
+    }
+    let scale = (area.width() / full.x).min(area.height() / full.y);
+    let rect = Rect::from_center_size(area.center(), (full * scale).floor());
+    let rect = Rect::from_min_size(rect.min.round(), rect.size());
+    egui::Image::new((texture.id(), rect.size())).corner_radius(CornerRadius::same(4)).paint_at(ui, rect);
+    Ok((rect, full))
+}
+
+/// The agent's own desktop, for the user to click and type in. Returns whether to open it in a pane.
+fn show_control(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    status: &CuaStatus,
+    busy: bool,
+    split: bool,
+    commands: &mut Vec<crate::client::UiCommand>,
+) -> bool {
+    let mut open_pane = false;
+    egui::Frame::new().inner_margin(MARGIN as i8).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+        let icon = Some((Icon::Monitor, p.foreground));
+        title_row(ui, p, CONTROL_HEIGHT, icon, "You have control", Weight::SemiBold, |ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                if TextButton::new(ButtonKind::Primary, "Hand back").icon(Icon::Play).show(ui, p).clicked() {
+                    commands.push(state.cua.control("release_control"));
+                }
+            });
+            if split {
+                open_pane = pane_button(ui, p);
+            }
+        });
+        let error = state.cua.action_error.as_ref().or(state.cua.control.error.as_ref());
+        if let Some(error) = error {
+            notice(ui, p, Icon::TriangleAlert, Tone::Danger, error);
+        }
+        let who = status.takeover.paused_by.as_deref();
+        let by = who.map(|who| format!(" by {who}")).unwrap_or_default();
+        ui.label(muted(p, format!("The agent is paused{by}. Click the screen to use its mouse and keyboard.")));
+
+        let area = Rect::from_min_size(ui.cursor().min, ui.available_size().max(Vec2::splat(80.0)).floor());
+        // It hangs from the top, close to the text above it.
+        poll_screen(ui, &mut state.cua, Screen::OwnDesktop, true, commands);
+        let height = state.cua.preview(Screen::OwnDesktop).texture(ui.ctx()).map_or(area.height(), |texture| {
+            let size = texture.resolution_vec2();
+            (area.width() * size.y / size.x.max(1.0)).min(area.height()).floor()
+        });
+        let (area, resp) = ui.allocate_exact_size(Vec2::new(area.width(), height), Sense::click_and_drag());
+        match fit_screen(ui, &mut state.cua, Screen::OwnDesktop, area) {
+            Err(note) => {
+                ui.painter().rect_filled(area, CornerRadius::same(8), p.surface2);
+                let text = wrapped_galley(ui, &note, ui_font(Weight::Regular, 13.0), p.foreground_muted, area.width() - 16.0);
+                let corner = area.center() - text.size() * 0.5;
+                ui.painter().galley(corner.round(), text, p.foreground_muted);
+            }
+            Ok((rect, full)) => {
+                forward_input(ui, &mut state.cua, &resp, rect, full);
+                let stroke = if resp.has_focus() {
+                    Stroke::new(2.0, p.border_focus)
+                } else {
+                    Stroke::new(1.0, p.border)
+                };
+                ui.painter().rect_stroke(rect, CornerRadius::same(4), stroke, StrokeKind::Outside);
+            }
+        }
+        resp.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, "Desktop of the agent"));
+        commands.extend(state.cua.send_input());
+    });
+    open_pane
+}
+
+/// Turns the input of this frame into input for the desktop, which is `full` large and shown in `rect`.
+fn forward_input(ui: &Ui, cua: &mut CuaState, resp: &Response, rect: Rect, full: Vec2) {
+    let control = &mut cua.control;
+    control.focus = Some(resp.id);
+    // The part is kept between frames, and each move of the pointer or the wheel counts.
+    pane::scrub(rect);
+    pane::wheel(rect, true);
+    if resp.clicked() || resp.drag_started() || resp.is_pointer_button_down_on() {
+        resp.request_focus();
+    }
+    let focused = resp.has_focus();
+    if focused {
+        ui.memory_mut(|memory| {
+            let all = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+            memory.set_focus_lock_filter(resp.id, all);
+        });
+    }
+    let place = |pos: Pos2| {
+        let at = (pos - rect.min) / rect.size() * full;
+        let last = full - Vec2::splat(1.0);
+        (at.x.clamp(0.0, last.x) as u16, at.y.clamp(0.0, last.y) as u16)
+    };
+    // Something that lies above the page, such as a menu, keeps its clicks.
+    let over = resp.contains_pointer();
+    let (events, hover) = ui.input(|i| (i.events.clone(), i.pointer.latest_pos()));
+    let writes = events.iter().any(|event| matches!(event, Event::Text(_)));
+    for event in events {
+        match event {
+            Event::PointerMoved(pos) if (over && rect.contains(pos)) || control.buttons != 0 => {
+                let (x, y) = place(pos);
+                control.push(InputEvent::Pointer { x, y, buttons: control.buttons, moved: true });
+            }
+            Event::PointerButton { pos, button, pressed, .. } => {
+                let bit = match button {
+                    PointerButton::Primary => 1,
+                    PointerButton::Middle => 2,
+                    PointerButton::Secondary => 4,
+                    _ => continue,
+                };
+                if pressed && over && rect.contains(pos) {
+                    control.buttons |= bit;
+                } else if !pressed && control.buttons & bit != 0 {
+                    // Also outside: a button must not stay down.
+                    control.buttons &= !bit;
+                } else {
+                    continue;
+                }
+                let (x, y) = place(pos);
+                control.push(InputEvent::Pointer { x, y, buttons: control.buttons, moved: false });
+            }
+            Event::MouseWheel { unit, delta, .. } if over => {
+                control.wheel += delta
+                    * match unit {
+                        MouseWheelUnit::Point => 1.0 / 40.0,
+                        MouseWheelUnit::Line => 1.0,
+                        MouseWheelUnit::Page => 10.0,
+                    };
+                let steps = Vec2::new(control.wheel.x.trunc(), control.wheel.y.trunc());
+                control.wheel -= steps;
+                let (x, y) = place(hover.unwrap_or(rect.center()));
+                // The wheel is buttons 4 to 7, which are clicked once for a step.
+                for (steps, forward, back) in [(steps.y, 8, 16), (steps.x, 32, 64)] {
+                    let button = if steps > 0.0 { forward } else { back };
+                    for _ in 0..steps.abs().min(20.0) as u8 {
+                        let held = control.buttons;
+                        control.push(InputEvent::Pointer { x, y, buttons: held | button, moved: false });
+                        control.push(InputEvent::Pointer { x, y, buttons: held, moved: false });
+                    }
+                }
+            }
+            Event::Text(text) | Event::Paste(text) | Event::Ime(egui::ImeEvent::Commit(text)) if focused => {
+                control.type_text(&text);
+            }
+            // egui turns these keys into commands.
+            Event::Copy if focused => control.chord(egui::Modifiers::CTRL, u32::from(b'c')),
+            Event::Cut if focused => control.chord(egui::Modifiers::CTRL, u32::from(b'x')),
+            Event::Key { key, pressed: true, modifiers, .. } if focused => {
+                if let Some(keysym) = key_keysym(key) {
+                    control.chord(modifiers, keysym);
+                } else if modifiers.ctrl || modifiers.mac_cmd || modifiers.alt {
+                    // With AltGr the character comes as text.
+                    let writes = writes && modifiers.ctrl && modifiers.alt;
+                    let name = if key == egui::Key::Space { " " } else { key.symbol_or_name() };
+                    let mut chars = name.chars();
+                    if let (Some(c), None, false) = (chars.next(), chars.next(), writes) {
+                        control.chord(modifiers, c.to_ascii_lowercase() as u32);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+const fn state_look(state: PrerequisiteState) -> (Icon, Tone, &'static str) {
+    match state {
+        PrerequisiteState::Ok => (Icon::CircleCheck, Tone::Success, "Ready"),
+        PrerequisiteState::Warning => (Icon::TriangleAlert, Tone::Warning, "Needs attention"),
+        PrerequisiteState::Missing => (Icon::CircleX, Tone::Danger, "Missing"),
+        PrerequisiteState::Blocked => (Icon::Hourglass, Tone::Neutral, "Waiting"),
+        PrerequisiteState::Unknown => (Icon::Info, Tone::Neutral, "Unknown"),
+    }
+}
+
+/// What the host of the daemon needs for each place, and how to get it.
+fn show_setup_card(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    status: &CuaStatus,
+    busy: bool,
+    commands: &mut Vec<crate::client::UiCommand>,
+) {
+    if status.prerequisites.is_empty() {
+        return;
+    }
+    // What the other place needs does not hold up this one.
+    let needed = |item: &&Prerequisite| match status.resolution.requested {
+        CuaTarget::ThisComputer => item.target == EffectiveTarget::ThisComputer,
+        CuaTarget::PrivateDesktop => item.target == EffectiveTarget::PrivateDesktop,
+        _ => true,
+    };
+    let open_items = status
+        .prerequisites
+        .iter()
+        .filter(needed)
+        .filter(|item| matches!(item.state, PrerequisiteState::Warning | PrerequisiteState::Missing))
+        .count();
+    card(ui, p, |ui| {
+        let was_open = state.cua.setup_open.unwrap_or(open_items > 0);
+        let mut open = was_open;
+        fold_row(ui, p, "Setup", &mut open, |ui| {
+            if open_items == 0 {
+                badge(ui, p, Tone::Success, "Ready");
+            } else {
+                badge(ui, p, Tone::Warning, &format!("{open_items} to do"));
+            }
+        });
+        if open != was_open {
+            state.cua.setup_open = Some(open);
+        }
+        if !open {
+            return;
+        }
+        for target in [EffectiveTarget::ThisComputer, EffectiveTarget::PrivateDesktop] {
+            hairline(ui, p);
+            ui.label(RichText::new(target.label()).font(ui_font(Weight::Medium, 12.0)).color(p.foreground_muted));
+            for item in status.prerequisites.iter().filter(|item| item.target == target) {
+                show_prerequisite(ui, state, p, status, item, busy, commands);
+            }
+        }
+        hairline(ui, p);
+        ui.add_enabled_ui(!busy, |ui| {
+            if TextButton::new(ButtonKind::Secondary, "Recheck").icon(Icon::RefreshCw).show(ui, p).clicked() {
+                commands.push(state.cua.control("refresh_diagnostics"));
+            }
+        });
+    });
+}
+
+fn show_prerequisite(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    status: &CuaStatus,
+    item: &Prerequisite,
+    busy: bool,
+    commands: &mut Vec<crate::client::UiCommand>,
+) {
+    let (icon, tone, label) = state_look(item.state);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        heading_in(ui, p, icon, tone.color(p), &item.label, |ui| {
+            badge(ui, p, tone, label);
+        });
+        // Below the name, not below the icon.
+        egui::Frame::new().inner_margin(egui::Margin { left: 24, ..Default::default() }).show(ui, |ui| {
+            show_prerequisite_detail(ui, state, p, status, item, busy, commands);
+        });
+    });
+}
+
+fn show_prerequisite_detail(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    status: &CuaStatus,
+    item: &Prerequisite,
+    busy: bool,
+    commands: &mut Vec<crate::client::UiCommand>,
+) {
+    if !item.detail.is_empty() {
+        ui.label(muted(p, &item.detail));
+    }
+    if let Some(command) = &item.command {
+        option_row(ui, p, "Command", |ui| {
+            copy_button(ui, p, "Copy command", command);
+            let room = ui.available_width();
+            let text = middle_elided_galley(ui.painter(), command, ui_mono(11.5), p.foreground, room);
+            let shown = ui.add(egui::Label::new(text).selectable(true));
+            tooltip(shown, p, command, None);
+        });
+    }
+    if item.action.as_deref() != Some("pull_image") {
+        return;
+    }
+    let pull = status.private_desktop.pull.as_ref();
+    if let Some(pull) = pull.filter(|pull| pull.active) {
+        let text = if pull.total > 0 {
+            format!("Downloading, {} of {} layers", pull.done, pull.total)
+        } else {
+            "Downloading".to_owned()
+        };
+        ui.label(muted(p, text));
+        if pull.total > 0 {
+            let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
+            paint_meter(ui, p, bar, pull.done as f32 / pull.total as f32, p.accent_bright);
+        }
+        let line = wrapped_galley(ui, &pull.line, ui_mono(11.5), p.foreground_muted, ui.available_width());
+        ui.label(line);
+        return;
+    }
+    if let Some(error) = pull.and_then(|pull| pull.error.as_deref()) {
+        notice(ui, p, Icon::TriangleAlert, Tone::Danger, error);
+    }
+    ui.add_enabled_ui(!busy, |ui| {
+        if TextButton::new(ButtonKind::Primary, "Pull desktop image").icon(Icon::ArrowDown).show(ui, p).clicked() {
+            commands.push(state.cua.control("pull_image"));
         }
     });
 }
@@ -394,19 +912,6 @@ fn show_local_card(
                     }
                 });
             }
-
-            // While it is paused, the card at the top hands the control back.
-            if !status.takeover.paused {
-                ui.add_enabled_ui(!busy, |ui| {
-                    if TextButton::new(ButtonKind::Secondary, "Take control")
-                        .icon(Icon::Pause)
-                        .show(ui, p)
-                        .clicked()
-                    {
-                        commands.push(state.cua.control("take_control"));
-                    }
-                });
-            }
         });
 
         hairline(ui, p);
@@ -478,6 +983,7 @@ fn show_private_desktop_card(
 
         if let Some(hint) = &status.private_desktop.setup_hint
             && status.private_desktop.state != PrivateDesktopState::Running
+            && status.prerequisites.is_empty()
         {
             ui.label(muted(p, hint));
         }
@@ -581,59 +1087,6 @@ fn show_private_desktop_card(
                 });
             }
         });
-    });
-}
-
-fn show_preview_card(
-    ui: &mut Ui,
-    state: &mut AppState,
-    p: &Palette,
-    busy: bool,
-    commands: &mut Vec<crate::client::UiCommand>,
-) {
-    card(ui, p, |ui| {
-        heading(ui, p, Some(Icon::Eye), "Screen preview", |ui| {
-            ui.add_enabled_ui(!busy && !state.cua.preview.loading, |ui| {
-                let button = if state.cua.preview.loading {
-                    TextButton::new(ButtonKind::Secondary, "Capturing").busy()
-                } else {
-                    TextButton::new(ButtonKind::Secondary, "Capture").icon(Icon::RefreshCw)
-                };
-                if button.show(ui, p).clicked() {
-                    commands.push(state.cua.capture_preview());
-                }
-            });
-        });
-
-        if let Some(err) = &state.cua.preview.error {
-            notice(ui, p, Icon::TriangleAlert, Tone::Warning, err);
-        }
-
-        let ctx = ui.ctx().clone();
-        if let Some(handle) = state.cua.preview.ensure_texture(&ctx) {
-            let tex_size = handle.resolution_vec2();
-            if tex_size.x > 0.0 && tex_size.y > 0.0 {
-                let avail_w = ui.available_width().max(120.0).floor();
-                let aspect = tex_size.y / tex_size.x;
-                let display_h = (avail_w * aspect).min(240.0).floor();
-                let display_w = (display_h / aspect).min(avail_w).floor();
-                ui.add(egui::Image::new((handle.id(), Vec2::new(display_w, display_h))));
-            }
-            if let (Some(w), Some(h)) = (state.cua.preview.width, state.cua.preview.height) {
-                let target = match state.cua.preview.target.as_deref() {
-                    Some("this-computer") => "This computer",
-                    Some("private-desktop") => "Its own desktop",
-                    Some(other) => other,
-                    None => "Active screen",
-                };
-                ui.label(muted(p, format!("{target}, {w} × {h}")));
-            }
-        } else {
-            ui.label(muted(
-                p,
-                "Capture takes a picture of the screen that the agent works on.",
-            ));
-        }
     });
 }
 
@@ -762,8 +1215,11 @@ mod tests {
     use super::*;
     use crate::plugins::PluginListItem;
     use crate::state::ExplorerTab;
+    use crate::client::UiCommand;
     use crate::ui::explorer::show_right_explorer;
-    use egui::Pos2;
+    use base64::Engine;
+    use egui::Modifiers;
+    use tokio::sync::mpsc::UnboundedReceiver;
 
     fn make_state(has_plugin: bool) -> AppState {
         let mut state = AppState::new(
@@ -783,7 +1239,7 @@ mod tests {
         if has_plugin {
             state.plugins.push(PluginListItem {
                 id: crate::cua::PLUGIN.into(),
-                name: Some("CUA Driver".into()),
+                name: Some("Computer Use".into()),
                 enabled: true,
                 status: "running".into(),
                 ..Default::default()
@@ -817,7 +1273,7 @@ mod tests {
         let mut no_plugin = make_state(false);
         assert!(!no_plugin.cua_available());
         let texts = render_texts(&ctx, &mut no_plugin);
-        assert!(texts.iter().any(|t| t.contains("CUA driver plugin unavailable")));
+        assert!(texts.iter().any(|t| t.contains("The Computer Use plugin is missing")));
 
         // Plugin present -> renders across off / this-computer / private-desktop / missing-driver.
         let mut state = make_state(true);
@@ -891,5 +1347,275 @@ mod tests {
         let texts_private = render_texts(&ctx, &mut state);
         assert!(texts_private.iter().any(|t| t.contains("Its own desktop")));
         assert!(texts_private.iter().any(|t| t.contains("paseo-cua-agent-abc")));
+    }
+
+    fn connected() -> (egui::Context, AppState, UnboundedReceiver<UiCommand>) {
+        let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_, event_rx) = crossbeam_channel::unbounded();
+        let mut state = make_state(true);
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+        state.sync_cua(true);
+        (egui::Context::default(), state, sent)
+    }
+
+    fn receive(state: &mut AppState, status: serde_json::Value) {
+        let mut full = json!({ "agentId": "agent-1", "workspaceId": "ws-1" });
+        full.as_object_mut().unwrap().extend(status.as_object().unwrap().clone());
+        state.cua.receive(state.cua.watch(), Ok(serde_json::from_value(full).unwrap()));
+    }
+
+    /// The texts of one frame of the panel and where they are.
+    fn pass(ctx: &egui::Context, state: &mut AppState, events: Vec<Event>) -> Vec<(String, Rect)> {
+        texts_of(ctx, Vec2::new(820.0, 1600.0), events, |ui| show_right_explorer(ui, state))
+    }
+
+    /// The same for the whole window.
+    fn window(ctx: &egui::Context, state: &mut AppState, events: Vec<Event>) -> Vec<(String, Rect)> {
+        texts_of(ctx, Vec2::new(1280.0, 900.0), events, |ui| crate::ui::render_app(ui, state))
+    }
+
+    fn texts_of(
+        ctx: &egui::Context, size: Vec2, events: Vec<Event>, show: impl FnMut(&mut Ui),
+    ) -> Vec<(String, Rect)> {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
+        let input = egui::RawInput { screen_rect, events, focused: true, ..Default::default() };
+        let mut out = ctx.run_ui(input, show);
+        out.textures_delta.clear();
+        let texts = out.shapes.into_iter().filter_map(|clipped| match clipped.shape {
+            egui::Shape::Text(text) => {
+                Some((text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size())))
+            }
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    fn at(texts: &[(String, Rect)], wanted: &str) -> Pos2 {
+        let found = texts.iter().find(|(text, _)| text == wanted);
+        found.unwrap_or_else(|| panic!("{wanted} in {texts:?}")).1.center()
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }
+    }
+
+    fn click(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
+        pass(ctx, state, vec![Event::PointerMoved(pos)]);
+        pass(ctx, state, vec![button(pos, true)]);
+        pass(ctx, state, vec![button(pos, false)]);
+    }
+
+    /// The input of each call of `wanted` since the last look.
+    fn calls(sent: &mut UnboundedReceiver<UiCommand>, wanted: &str) -> Vec<(u64, serde_json::Value)> {
+        let mut found = Vec::new();
+        while let Ok(command) = sent.try_recv() {
+            if let UiCommand::PluginCall { method, input, call, .. } = command
+                && method == wanted
+            {
+                found.push((call, input));
+            }
+        }
+        found
+    }
+
+    fn show_picture(state: &mut AppState, call: u64) {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(1000, 500).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        let picture = crate::cua::read_picture(json!({ "ok": true, "base64": png, "hash": "h" }));
+        state.receive_cua_picture(call, picture);
+    }
+
+    #[test]
+    fn the_page_and_the_tab_load_and_offer_to_ask_again() {
+        for page in [true, false] {
+            let draw = if page { window } else { pass };
+            let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+            let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (_, event_rx) = crossbeam_channel::unbounded();
+            state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+            state.connection = ConnectionState::Connected(Default::default());
+            state.plugins = make_state(true).plugins;
+            state.show_right_explorer = !page;
+            state.config.experimental_aot_plugins = true;
+            if page {
+                state.selected_aot_screen = Some((crate::cua::PLUGIN.into(), "cua".into()));
+                state.active_view = ActiveView::AotPlugin;
+            } else {
+                state.explorer.active_tab = ExplorerTab::Cua;
+            }
+            let mut watched = || {
+                let mut asked = 0;
+                while let Ok(command) = sent.try_recv() {
+                    asked += usize::from(matches!(command, UiCommand::WatchCua(Some(_))));
+                }
+                asked
+            };
+            let retry = |state: &mut AppState, reason: &str| {
+                let texts = draw(&ctx, state, Vec::new());
+                at(&texts, reason);
+                let pos = at(&texts, "Retry");
+                draw(&ctx, state, vec![Event::PointerMoved(pos)]);
+                draw(&ctx, state, vec![button(pos, true)]);
+                draw(&ctx, state, vec![button(pos, false)]);
+                at(&draw(&ctx, state, Vec::new()), "Loading");
+            };
+            draw(&ctx, &mut state, Vec::new());
+            at(&draw(&ctx, &mut state, Vec::new()), "Loading");
+            assert_eq!(watched(), 1, "page {page}");
+            // No answer at all.
+            state.cua.asked_earlier(std::time::Duration::from_secs(21));
+            state.changes.pane(Pane::Explorer);
+            retry(&mut state, "The Computer Use plugin has not answered.");
+            assert_eq!(watched(), 1, "page {page}");
+            // A refusal.
+            state.cua.receive(state.cua.watch(), Err("The plugin stopped".into()));
+            state.changes.pane(Pane::Explorer);
+            retry(&mut state, "The plugin stopped");
+            assert_eq!(watched(), 1, "page {page}");
+            receive(&mut state, json!({}));
+            state.changes.pane(Pane::Explorer);
+            at(&draw(&ctx, &mut state, Vec::new()), "Where this agent works");
+        }
+    }
+
+    #[test]
+    fn the_places_form_a_two_by_two_grid_with_the_live_screen_in_its_tile() {
+        let (ctx, mut state, mut sent) = connected();
+        receive(&mut state, json!({
+            "config": { "localControlEnabled": false },
+            "resolution": { "requested": "off", "source": "agent", "effective": "off", "agentOverride": "off" },
+            "privateDesktop": { "state": "running", "runtimeReady": true, "imageReady": true },
+        }));
+        let texts = pass(&ctx, &mut state, Vec::new());
+        // The names are first in the tiles, then in the cards below.
+        let [off, auto, local, desktop] = ["Off", "Let it choose", "This computer", "Its own desktop"]
+            .map(|name| at(&texts, name));
+        let same = |a: f32, b: f32| (a - b).abs() < 1.0;
+        assert!(same(off.y, auto.y) && same(local.y, desktop.y) && local.y > off.y + 80.0, "{texts:?}");
+        assert!(auto.x > off.x + 100.0 && desktop.x > local.x + 100.0, "{texts:?}");
+        assert!(texts.iter().any(|(text, _)| text == "Local control is off"));
+
+        // Only the screen that exists is asked for.
+        let asked = calls(&mut sent, "capture_preview");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].1["target"], "private-desktop");
+        assert!(texts.iter().any(|(text, _)| text == "Loading the screen"));
+        show_picture(&mut state, asked[0].0);
+        let texts = pass(&ctx, &mut state, Vec::new());
+        assert!(!texts.iter().any(|(text, _)| text == "Loading the screen"));
+
+        assert!(!texts.iter().any(|(text, _)| text == "Take control"), "the agent has no screen: {texts:?}");
+        // The picture is part of the choice.
+        click(&ctx, &mut state, desktop - Vec2::new(0.0, 60.0));
+        let chosen = calls(&mut sent, "set_target");
+        assert_eq!(chosen.len(), 1, "{chosen:?}");
+        assert_eq!((&chosen[0].1["scope"], &chosen[0].1["target"]), (&json!("agent"), &json!("private-desktop")));
+    }
+
+    #[test]
+    fn setup_lists_what_is_missing_and_pulls_the_desktop_image() {
+        let (ctx, mut state, mut sent) = connected();
+        let status = |pull: serde_json::Value| json!({
+            "resolution": { "requested": "private-desktop", "effective": "unavailable" },
+            "privateDesktop": { "state": "image-missing", "runtimeReady": true, "pull": pull },
+            "prerequisites": [
+                { "id": "driver", "target": "this-computer", "label": "Driver", "state": "missing", "detail": "Not here." },
+                { "id": "runtime", "target": "private-desktop", "label": "Docker", "state": "ok", "detail": "Runs" },
+                { "id": "image", "target": "private-desktop", "label": "Desktop image", "state": "missing",
+                  "detail": "Not downloaded yet.", "command": "docker pull example/desktop", "action": "pull_image" },
+                { "id": "new", "target": "private-desktop", "label": "Something new", "state": "from-the-future" },
+            ],
+        });
+        receive(&mut state, status(json!(null)));
+        let texts = pass(&ctx, &mut state, Vec::new());
+        // The missing driver does not count: the agent works on its own desktop.
+        for text in ["1 to do", "Driver", "Ready", "Desktop image", "Missing", "Not downloaded yet.", "Unknown", "Recheck"] {
+            at(&texts, text);
+        }
+        assert!(!texts.iter().any(|(text, _)| text.contains('`')), "{texts:?}");
+        click(&ctx, &mut state, at(&texts, "Pull desktop image"));
+        let asked = calls(&mut sent, "control");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].1["action"], "pull_image");
+
+        receive(&mut state, status(json!({ "active": true, "done": 3, "total": 12, "line": "layer" })));
+        let texts = pass(&ctx, &mut state, Vec::new());
+        at(&texts, "Downloading, 3 of 12 layers");
+        assert!(!texts.iter().any(|(text, _)| text == "Pull desktop image"));
+
+        receive(&mut state, status(json!({ "active": false, "error": "No space left" })));
+        let texts = pass(&ctx, &mut state, Vec::new());
+        at(&texts, "No space left");
+        at(&texts, "Pull desktop image");
+    }
+
+    #[test]
+    fn mouse_and_keyboard_reach_the_desktop_only_while_the_user_has_control() {
+        let (ctx, mut state, mut sent) = connected();
+        let status = |paused: bool| json!({
+            "resolution": { "requested": "private-desktop", "effective": "private-desktop" },
+            "privateDesktop": { "state": "running" },
+            "takeover": { "paused": paused },
+        });
+        receive(&mut state, json!({
+            "resolution": { "requested": "private-desktop", "effective": "unavailable" },
+            "privateDesktop": { "state": "stopped", "runtimeReady": true, "imageReady": true },
+        }));
+        let texts = pass(&ctx, &mut state, Vec::new());
+        // The first one is beside the choice, the second in the card of the desktop.
+        click(&ctx, &mut state, at(&texts, "Start desktop"));
+        let (call, input) = calls(&mut sent, "control").remove(0);
+        assert_eq!(input["action"], "start_private");
+        state.cua.answered("control", call, Ok(json!({ "ok": true })));
+
+        receive(&mut state, status(false));
+        let texts = pass(&ctx, &mut state, Vec::new());
+        click(&ctx, &mut state, at(&texts, "Take control"));
+        assert_eq!(calls(&mut sent, "control")[0].1["action"], "take_control");
+        assert!(calls(&mut sent, "send_input").is_empty());
+
+        receive(&mut state, status(true));
+        pass(&ctx, &mut state, Vec::new());
+        let asked = calls(&mut sent, "capture_preview");
+        assert!(asked[0].1.get("maxDimension").is_none(), "in full size: {asked:?}");
+        show_picture(&mut state, asked[0].0);
+        pass(&ctx, &mut state, Vec::new());
+        pass(&ctx, &mut state, Vec::new());
+        let id = state.cua.control.focus.expect("the desktop");
+        let rect = ctx.read_response(id).expect("is on the page").rect;
+
+        // The middle of the picture is the middle of the screen of 1000 x 500.
+        click(&ctx, &mut state, rect.center());
+        let (call, first) = calls(&mut sent, "send_input").remove(0);
+        let near = |value: &serde_json::Value, wanted: i64| (value.as_i64().unwrap() - wanted).abs() <= 3;
+        let event = &first["events"][0];
+        assert!(near(&event["x"], 500) && near(&event["y"], 250), "{first}");
+        assert!(ctx.memory(|memory| memory.has_focus(id)));
+
+        // The rest waits for the answer, and stays in order.
+        let command = Modifiers { ctrl: true, command: true, ..Default::default() };
+        let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        pass(&ctx, &mut state, vec![Event::Text("a".into()), key(egui::Key::Tab, Modifiers::NONE), key(egui::Key::L, command)]);
+        assert!(calls(&mut sent, "send_input").is_empty());
+        let next = state.cua.input_answered(call, Ok(json!({ "ok": true }))).expect("the rest");
+        let UiCommand::PluginCall { input, .. } = next else { panic!("a call") };
+        let events = input["events"].as_array().unwrap();
+        let buttons: Vec<_> = events.iter().filter_map(|event| event["buttons"].as_u64()).collect();
+        assert_eq!(buttons, [1, 0]);
+        let keys: Vec<_> = events
+            .iter()
+            .filter_map(|event| Some((event["keysym"].as_u64()?, event["down"].as_bool()?)))
+            .collect();
+        let (ctrl, tab, a, l) = (0xffe3, 0xff09, 0x61, 0x6c);
+        assert_eq!(keys, [(a, true), (a, false), (tab, true), (tab, false), (ctrl, true), (l, true), (l, false), (ctrl, false)]);
+        assert!(ctx.memory(|memory| memory.has_focus(id)), "Tab belongs to the desktop");
+        assert!(state.terminal_has_focus(&ctx), "shortcuts of the window stay out of the way");
+
+        receive(&mut state, status(false));
+        pass(&ctx, &mut state, vec![Event::Text("b".into())]);
+        pass(&ctx, &mut state, Vec::new());
+        assert!(calls(&mut sent, "send_input").is_empty());
+        assert!(!state.terminal_has_focus(&ctx));
     }
 }

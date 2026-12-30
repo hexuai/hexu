@@ -4046,6 +4046,16 @@ pub fn wrapped_galley(
     })
 }
 
+/// A [`wrapped_galley`] with each line centred on the place where it is painted.
+pub fn centered_galley(ui: &Ui, text: &str, font_id: FontId, color: Color32, width: f32) -> Arc<egui::Galley> {
+    let painter = ui.painter();
+    cached_galley(painter, 8, text, font_id, color, width, |fid| {
+        let mut job = wrapped_job(text, fid, color, width);
+        job.halign = egui::Align::Center;
+        painter.layout_job(job)
+    })
+}
+
 fn wrapped_job(text: &str, font_id: FontId, color: Color32, width: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::single_section(
         text.to_owned(),

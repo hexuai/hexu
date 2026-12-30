@@ -44,8 +44,8 @@ TPUI is a full, fresh rewrite of the Paseo desktop interface in Rust (`egui`/`wg
 
 <table>
   <tr>
-    <td width="50%" valign="top"><a href="docs/guides/tpui.md#computer-use-cua"><img src="docs/images/screenshots/tpui-cua.png" alt="CUA side panel showing local driver controls, isolated desktop status and a live screen preview beside an agent driving checkout"></a><br><strong>Computer use (CUA)</strong> lets agents drive your computer or an isolated desktop with live preview and takeover controls.</td>
-    <td width="50%" valign="top"><a href="docs/guides/tpui.md#terminals-and-browser-tabs"><img src="docs/images/screenshots/tpui-split.png" alt="Unified split panes showing an agent conversation with an inline diff beside an embedded browser and a terminal"></a><br><strong>Split panes</strong> combine agents, terminals, embedded browsers and CUA in one workspace.</td>
+    <td width="50%" valign="top"><a href="docs/guides/tpui.md#computer-use"><img src="docs/images/screenshots/tpui-cua.png" alt="Computer Use panel with four places to work in a grid, two of them showing a live screen, beside an agent"></a><br><strong>Computer Use</strong> lets agents drive your computer or a desktop of their own, shows both live, and lets you take control.</td>
+    <td width="50%" valign="top"><a href="docs/guides/tpui.md#terminals-and-browser-tabs"><img src="docs/images/screenshots/tpui-split.png" alt="Unified split panes showing an agent conversation with an inline diff beside an embedded browser and a terminal"></a><br><strong>Split panes</strong> combine agents, terminals, embedded browsers and Computer Use in one workspace.</td>
   </tr>
   <tr>
     <td width="50%" valign="top"><a href="docs/guides/tpui.md#spydr"><img src="docs/images/screenshots/tpui-spydr.png" alt="Spydr showing a task split into subtasks, each with its status"></a><br><strong>Spydr</strong> splits a large task among agents and has each result reviewed.</td>

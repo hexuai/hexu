@@ -1251,7 +1251,7 @@ fn render_empty_pane(
             ui.add_space(4.0);
             ui.label(muted(
                 p,
-                "Choose an agent, terminal, browser tab, or CUA, or start a new one.",
+                "Choose an agent, terminal, browser tab, or Computer Use, or start a new one.",
             ));
             ui.add_space(10.0);
 
@@ -1465,7 +1465,7 @@ mod tests {
         state.selected_workspace_id = Some("ws-1".into());
         state.plugins.push(PluginListItem {
             id: crate::cua::PLUGIN.into(),
-            name: Some("CUA Driver".into()),
+            name: Some("Computer Use".into()),
             enabled: true,
             status: "running".into(),
             ..Default::default()

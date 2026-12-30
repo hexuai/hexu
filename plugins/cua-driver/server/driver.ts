@@ -320,7 +320,7 @@ export function parsePermissionsOutput(
         : `Accessibility: ${accessibility}, Screen Recording: ${screenRecording}`,
       actionHint: granted
         ? null
-        : "Run `cua-driver permissions grant` or enable Accessibility and Screen Recording in System Settings.",
+        : "Enable Accessibility and Screen Recording for Cua Driver in System Settings.",
     };
   }
 
@@ -347,10 +347,10 @@ export function parsePermissionsOutput(
   let actionHint: string | null = null;
   if (isWayland && isKde) {
     actionHint =
-      "On KDE Plasma Wayland, run `cua-driver kwin-capture on` for exact window capture.";
+      "On KDE Plasma Wayland, exact window capture needs the command: cua-driver kwin-capture on";
   } else if (x11Probe && x11Probe.status !== "ok" && isWayland) {
     actionHint =
-      "Running under Wayland without full X11 access. Use Private Desktop for isolated Linux control or check `cua-driver doctor`.";
+      "Running under Wayland without full X11 access. Use its own desktop for isolated control, or see Diagnostics.";
   }
 
   return {
@@ -597,7 +597,7 @@ export class CuaDriverManager {
         permissions: parsePermissionsOutput(null, [], this.platform),
         lastCheckedAt: new Date(checkedAt).toISOString(),
         error:
-          "cua-driver binary not found. Install @trycua/cua-driver or set a custom binary path.",
+          "cua-driver binary not found. The setup list has the command that installs it.",
       };
       this.cachedDiagnostics = { key: cacheKey, checkedAt, status };
       return status;

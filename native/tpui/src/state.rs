@@ -3344,8 +3344,8 @@ pub struct AppState {
     pub aot_viewport_width: f32,
     aot_feed: AotFeed,
     sortie_running: Option<(String, usize)>,
-    /// The plugin by the number of a request that the daemon has not answered.
-    aot_calls: BTreeMap<u64, String>,
+    /// Requests of the compiled plugins that the daemon has not answered. Two plugins can use the same number.
+    aot_calls: BTreeSet<(String, u64)>,
     /// Answers for the next run of each plugin.
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
     /// What the compiled plugins listen to on this connection.
@@ -3680,7 +3680,7 @@ impl AppState {
             aot_viewport_width: 1000.0,
             aot_feed: AotFeed::default(),
             sortie_running: None,
-            aot_calls: BTreeMap::new(),
+            aot_calls: BTreeSet::new(),
             aot_answers: BTreeMap::new(),
             aot_subs: BTreeSet::new(),
             aot_subs_lost: BTreeSet::new(),
@@ -4013,7 +4013,9 @@ impl AppState {
                 !self.config.experimental_aot_plugins
                     || self.selected_aot_screen.as_ref().is_none_or(|(id, _)| {
                         self.config.disabled_plugin_uis.contains(id)
-                            || (!self.plugins.is_empty()
+                            // The app draws this page itself.
+                            || (id != crate::cua::PLUGIN
+                                && !self.plugins.is_empty()
                                 && self.aot_plugins.status(id)
                                     == &crate::plugin_aot::AotLoadStatus::Idle)
                     })
@@ -4279,7 +4281,7 @@ impl AppState {
     /// Sends a compiled plugin's request, or rejects it when disconnected.
     fn ask_for_plugin(&mut self, plugin_id: &str, call: u64, request: UiCommand) {
         if matches!(self.connection, ConnectionState::Connected(_)) {
-            self.aot_calls.insert(call, plugin_id.to_owned());
+            self.aot_calls.insert((plugin_id.to_owned(), call));
             self.send_cmd(request);
         } else {
             self.answer_plugin(plugin_id.to_owned(), call, Err("Paseo is not connected".to_owned()));
@@ -6160,7 +6162,7 @@ impl AppState {
                         let error = "The connection dropped before the daemon answered";
                         self.add_project.error = Some(error.to_owned());
                     }
-                    for (call, plugin_id) in std::mem::take(&mut self.aot_calls) {
+                    for (plugin_id, call) in std::mem::take(&mut self.aot_calls) {
                         let error = "The connection dropped before the daemon answered";
                         self.answer_plugin(plugin_id, call, Err(error.to_owned()));
                     }
@@ -6177,18 +6179,37 @@ impl AppState {
                         self.changes.pane(crate::pane::Pane::Conversation);
                     }
                 }
+                DaemonEvent::CuaPicture { call, result } => self.receive_cua_picture(call, result),
                 DaemonEvent::PluginCallAnswered {
                     plugin_id,
                     method,
                     call,
                     output,
                 } => {
-                    if plugin_id == crate::board::PLUGIN && method == "post" {
+                    // First, because a plugin with a page of the app can have a compiled one as well.
+                    if self.aot_calls.remove(&(plugin_id.clone(), call)) {
+                        if let Ok(output) = &output {
+                            self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
+                        }
+                        self.answer_plugin(plugin_id, call, output);
+                    } else if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
                     } else if plugin_id == crate::board::PLUGIN && method == "pin" {
                         self.board.pin_answered(call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if plugin_id == crate::cua::PLUGIN && method == "capture_preview" {
+                        // Only failures come this way.
+                        self.receive_cua_picture(call, output.and_then(crate::cua::read_picture));
+                    } else if plugin_id == crate::cua::PLUGIN && method == "send_input" {
+                        let error = self.cua.control.error.clone();
+                        if let Some(command) = self.cua.input_answered(call, output) {
+                            self.send_cmd(command);
+                        }
+                        if self.cua.control.error != error {
+                            self.changes.pane(crate::pane::Pane::Explorer);
+                            self.changes.pane(crate::pane::Pane::Conversation);
+                        }
                     } else if plugin_id == crate::cua::PLUGIN {
                         self.cua.answered(&method, call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
@@ -6201,11 +6222,6 @@ impl AppState {
                             self.cleanup.error =
                                 Some(format!("The subagents ended, but their agent did not reload: {reason}"));
                         }
-                    } else if self.aot_calls.remove(&call).is_some() {
-                        if let Ok(output) = &output {
-                            self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
-                        }
-                        self.answer_plugin(plugin_id, call, output);
                     }
                 }
                 DaemonEvent::PluginSubscription { plugin_id, sub, news } => {
@@ -12015,6 +12031,7 @@ impl AppState {
         crate::theme::TerminalPalette::resolve(self.config.terminal_theme, &self.palette)
     }
 
+    /// Whether keys go to a terminal, or to the desktop of an agent.
     pub fn terminal_has_focus(&self, ctx: &egui::Context) -> bool {
         let has_focus = |dock: &TerminalDock| dock.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)));
         let split_focused = self.active_view == ActiveView::Conversation
@@ -12022,6 +12039,7 @@ impl AppState {
             && self.split_terminal_docks.values().any(has_focus);
         (self.active_view == ActiveView::Terminal && has_focus(&self.terminal_dock)
             || split_focused
+            || self.cua.control.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
             || self.quick_terminal.open_id().is_some() && has_focus(&self.quick_terminal.dock))
             && !egui::Popup::is_any_open(ctx)
     }
@@ -14804,6 +14822,53 @@ mod tests {
         assert!(reply["error"].as_str().unwrap().contains("hardware-key"));
         state.apply_aot_effects("paseo-daybreak", vec![toggle(false, Some(5))], &ctx);
         assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginCall { call: 5, .. })));
+    }
+
+    #[test]
+    fn the_compiled_page_of_computer_use_gets_its_own_answers() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }), AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(Default::default());
+        let ctx = egui::Context::default();
+        let ask = |state: &mut AppState, plugin: &str, method: &str, call: u64| {
+            let effect = crate::plugin_aot::PluginEffect::Rpc { method: method.into(), input: json!({}), call: Some(call) };
+            state.apply_aot_effects(plugin, vec![effect], &ctx);
+        };
+        let answered = |plugin: &str, method: &str, call: u64, output: Result<serde_json::Value, String>| {
+            events.send(DaemonEvent::PluginCallAnswered {
+                plugin_id: plugin.into(), method: method.into(), call, output,
+            }).unwrap();
+        };
+        let cua = crate::cua::PLUGIN;
+        // The page of the app has a request out, and the compiled page has three.
+        let _ = state.cua.control("refresh_diagnostics");
+        ask(&mut state, cua, "get_status", 1_000);
+        ask(&mut state, cua, "get_status", 1_001);
+        ask(&mut state, cua, "capture_preview", 1_002);
+        // Another plugin that uses the same number keeps its own.
+        ask(&mut state, "p", "x.get", 1_000);
+        answered(cua, "get_status", 1_000, Ok(json!({ "hints": [] })));
+        answered(cua, "get_status", 1_001, Err("The plugin is not running".into()));
+        answered(cua, "capture_preview", 1_002, Ok(json!({ "ok": true })));
+        answered("p", "x.get", 1_000, Ok(json!(1)));
+        state.drain_daemon_events(&ctx);
+        let mut answers = std::mem::take(&mut state.aot_answers);
+        assert_eq!(answers.remove(cua), Some(vec![
+            json!({ "call": 1_000, "output": { "hints": [] } }),
+            json!({ "call": 1_001, "error": "The plugin is not running" }),
+            json!({ "call": 1_002, "output": { "ok": true } }),
+        ]));
+        assert_eq!(answers.remove("p"), Some(vec![json!({ "call": 1_000, "output": 1 })]));
+        // They change nothing on the page of the app, which still waits for its own.
+        assert!(state.cua.action_error.is_none());
+        assert_eq!(state.cua.pending_call, Some(1));
+        answered(cua, "control", 1, Err("No driver".into()));
+        state.drain_daemon_events(&ctx);
+        assert_eq!((state.cua.pending_call, state.cua.action_error.as_deref()), (None, Some("No driver")));
     }
 
     #[test]
