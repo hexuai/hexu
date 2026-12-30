@@ -28,7 +28,7 @@ mod tests;
 
 use crate::state::AppState;
 use crate::ui::widgets;
-use crate::{flow, motion, win2k};
+use crate::{flow, high_contrast, motion, win2k};
 use eframe::egui_wgpu;
 use egui::emath::TSTransform;
 use egui::epaint::{ClippedShape, Primitive, RectShape, TextShape};
@@ -510,6 +510,7 @@ struct Look {
     glass: Option<crate::theme::GlassMaterial>,
     winxp: bool,
     macos9: bool,
+    high_contrast: bool,
     colors: [Color32; 4],
     terminal_theme: crate::config::TerminalTheme,
     split_pane_gap: u8,
@@ -611,6 +612,7 @@ impl Panes {
                 glass: p.glass,
                 winxp: p.winxp,
                 macos9: p.macos9,
+                high_contrast: p.high_contrast,
                 colors: [p.surface0, p.surface_sidebar, p.foreground, p.accent_bright],
                 terminal_theme: state.config.terminal_theme,
                 split_pane_gap: state.config.split_pane_gap,
@@ -1613,6 +1615,7 @@ impl Recording {
         let mut painted = ctx.graphics_mut(|g| std::mem::replace(g.entry(layer), around.painted));
         let mut shapes = take_shapes(&mut painted);
         win2k::dress_part(ctx, layer, &mut shapes);
+        high_contrast::dress_part(&mut shapes);
         let (first, floating) = around.widgets;
         let (last, floats) = widget_counts(ctx, layer);
         // Frees its place on the GPU for what comes now.

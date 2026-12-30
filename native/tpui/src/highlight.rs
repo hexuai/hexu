@@ -55,6 +55,9 @@ impl Token {
         if p.macos9 && matches!(self, Self::Keyword | Self::Function) {
             return crate::macos9::ACCENT;
         }
+        if p.high_contrast {
+            return crate::high_contrast::token(self, p);
+        }
         if p.win2k {
             return self.win2k_color(p);
         }
@@ -213,7 +216,9 @@ pub fn has_syntax(lang: &str) -> bool {
 
 /// Inline word-diff highlight fill derived from `accent` for the active palette.
 pub fn diff_word_bg(p: &Palette, accent: Color32) -> Color32 {
-    accent.gamma_multiply(if p.dark { 0.28 } else { 0.22 })
+    // Bright text needs a darker fill for its contrast.
+    let share = if p.high_contrast { 0.2 } else if p.dark { 0.28 } else { 0.22 };
+    accent.gamma_multiply(share)
 }
 
 /// Contrast-checked syntax token colours for a diff row and its inline word-diff span.

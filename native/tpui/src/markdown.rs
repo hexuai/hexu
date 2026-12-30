@@ -1861,6 +1861,14 @@ fn finish_doc_selection(
 
 fn paint_doc_highlights(p: &Palette, visible: &[VisibleBlock], start: TextPos, end: TextPos) {
     let fill = p.text_selection_fill();
+    // What is painted over the content. The fill of the High Contrast themes would hide it.
+    let over = |rect: Rect| {
+        if p.high_contrast {
+            Shape::rect_stroke(rect, CornerRadius::same(2), Stroke::new(2.0, p.accent_bright), StrokeKind::Inside)
+        } else {
+            Shape::rect_filled(rect, CornerRadius::same(2), fill)
+        }
+    };
     for vb in visible {
         if vb.key < start.key || vb.key > end.key {
             continue;
@@ -1874,7 +1882,11 @@ fn paint_doc_highlights(p: &Palette, visible: &[VisibleBlock], start: TextPos, e
             VisibleContent::Image { rect } => {
                 if let Some(slot) = vb.overlay_slot {
                     let shapes = vec![
-                        Shape::rect_filled(*rect, CornerRadius::same(6), fill),
+                        if p.high_contrast {
+                            Shape::Noop
+                        } else {
+                            Shape::rect_filled(*rect, CornerRadius::same(6), fill)
+                        },
                         Shape::rect_stroke(
                             *rect,
                             CornerRadius::same(6),
@@ -1906,7 +1918,7 @@ fn paint_doc_highlights(p: &Palette, visible: &[VisibleBlock], start: TextPos, e
                         let sub_to = to.min(section.byte_range.end.0);
                         if sub_from < sub_to {
                             for r in selection_rects_for_galley(galley, *origin, sub_from..sub_to) {
-                                overlays.push(Shape::rect_filled(r, CornerRadius::same(2), fill));
+                                overlays.push(over(r));
                             }
                         }
                     }

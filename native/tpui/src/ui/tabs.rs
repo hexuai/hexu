@@ -2473,7 +2473,7 @@ fn show_group_chip(
         for (idx, status) in group_pips(statuses).enumerate() {
             let px = start_x + idx as f32 * PIP_STEP;
             let fill = if status == AgentStatus::Idle {
-                p.foreground_extra_muted.gamma_multiply(0.55)
+                p.dimmed(p.foreground_extra_muted, 0.55)
             } else {
                 dot_color(p, status)
             };

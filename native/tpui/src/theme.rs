@@ -1,4 +1,5 @@
 use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
+use crate::high_contrast;
 use crate::macos9;
 use crate::win2k;
 use crate::winxp;
@@ -97,11 +98,15 @@ pub enum ThemeKind {
         alias = "os9"
     )]
     MacOs9,
+    #[serde(alias = "high-contrast-dark", alias = "high-contrast")]
+    HighContrastDark,
+    #[serde(alias = "high-contrast-light")]
+    HighContrastLight,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -119,6 +124,8 @@ impl ThemeKind {
         Self::Windows2000,
         Self::WinXp,
         Self::MacOs9,
+        Self::HighContrastDark,
+        Self::HighContrastLight,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -140,6 +147,8 @@ impl ThemeKind {
             Self::Windows2000 => "Windows 2000",
             Self::WinXp => "Windows XP",
             Self::MacOs9 => "Mac OS 9",
+            Self::HighContrastDark => "High Contrast Dark",
+            Self::HighContrastLight => "High Contrast Light",
         }
     }
 
@@ -161,7 +170,9 @@ impl ThemeKind {
             Self::LiquidGlass => Self::Windows2000,
             Self::Windows2000 => Self::WinXp,
             Self::WinXp => Self::MacOs9,
-            Self::MacOs9 => Self::Light,
+            Self::MacOs9 => Self::HighContrastDark,
+            Self::HighContrastDark => Self::HighContrastLight,
+            Self::HighContrastLight => Self::Light,
         }
     }
 
@@ -206,6 +217,10 @@ impl ThemeKind {
             | "winxp-luna"
             | "windows-xp-luna"
             | "windows xp luna" => Some(Self::WinXp),
+            "high-contrast-dark" | "highcontrastdark" | "high contrast dark" | "high-contrast" | "high contrast" => {
+                Some(Self::HighContrastDark)
+            }
+            "high-contrast-light" | "highcontrastlight" | "high contrast light" => Some(Self::HighContrastLight),
             _ => None,
         }
     }
@@ -235,6 +250,8 @@ impl ThemeKind {
             Self::Windows2000 => win2k::DESKTOP,
             Self::WinXp => winxp::LUNA_BLUE,
             Self::MacOs9 => macos9::THUMB,
+            Self::HighContrastDark => high_contrast::DARK_SWATCH,
+            Self::HighContrastLight => high_contrast::LIGHT_SWATCH,
         }
     }
 
@@ -261,6 +278,7 @@ impl ThemeKind {
                 | Self::Windows2000
                 | Self::WinXp
                 | Self::MacOs9
+                | Self::HighContrastLight
         )
     }
 }
@@ -366,6 +384,8 @@ pub struct Palette {
     /// Draws Windows XP Luna chrome, rounded glossy buttons, orange-topped tabs and blue titlebars.
     pub winxp: bool,
     pub macos9: bool,
+    /// Keeps text at a contrast of 7 and draws lines around what is hovered or selected, see [`high_contrast`].
+    pub high_contrast: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -468,6 +488,9 @@ impl Palette {
             let c = self.surface_selected;
             return Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 88);
         }
+        if self.high_contrast {
+            return high_contrast::text_selection(self);
+        }
         // An accent as bright as the text needs a fainter tint behind it.
         let accent = self.accent_tint(1.0);
         let tint = match (self.dark, contrast(accent, self.foreground) < 2.0) {
@@ -484,6 +507,8 @@ impl Palette {
             Color32::from_rgba_unmultiplied(0xC0, 0xC0, 0xC0, 72)
         } else if self.winxp {
             Color32::from_rgba_unmultiplied(0x31, 0x6A, 0xC5, 110)
+        } else if self.high_contrast {
+            high_contrast::text_selection(self)
         } else {
             self.foreground.gamma_multiply(if self.dark { 0.2 } else { 0.15 })
         }
@@ -512,6 +537,9 @@ impl Palette {
                 Color32::from_rgb(0x61, 0xD6, 0xD6), // Bright Cyan
                 Color32::from_rgb(0xF2, 0xF2, 0xF2), // Bright White
             ];
+        }
+        if self.high_contrast {
+            return high_contrast::terminal_ansi(self);
         }
         let (black, bright_black, white, bright_white) = if self.dark {
             let white = Color32::from_rgb(0xD4, 0xD4, 0xD8);
@@ -563,6 +591,8 @@ impl Palette {
             ThemeKind::Windows2000 => Self::windows_2000(),
             ThemeKind::WinXp => Self::windows_xp(),
             ThemeKind::MacOs9 => Self::platinum(),
+            ThemeKind::HighContrastDark => high_contrast::dark(Self::dark_base()),
+            ThemeKind::HighContrastLight => high_contrast::light(Self::light()),
         }
     }
 
@@ -798,20 +828,33 @@ impl Palette {
         ink.gamma_multiply(share)
     }
 
+    /// The least contrast of text in this theme.
+    pub const fn least_contrast(&self) -> f32 {
+        if self.high_contrast { high_contrast::TEXT } else { 4.5 }
+    }
+
+    /// `ink` for less important text, `share` as strong where the theme may dim text.
+    pub fn dimmed(&self, ink: Color32, share: f32) -> Color32 {
+        if self.high_contrast { ink } else { ink.gamma_multiply(share) }
+    }
+
     /// Link/text accent (bright accent is too pale on white).
     pub fn accent_text(&self) -> Color32 {
-        if contrast(self.accent_bright, self.surface1) >= 4.5 { self.accent_bright } else { self.accent }
+        if contrast(self.accent_bright, self.surface1) >= self.least_contrast() { self.accent_bright } else { self.accent }
     }
 
     /// One of [`PROFILE_COLORS`] by its name.
     pub fn profile_color(&self, name: &str) -> Option<Color32> {
         let (_, dark, light) = PROFILE_COLORS.into_iter().find(|(known, ..)| *known == name)?;
-        Some(if self.macos9 { self.status_text(light, self.surface1) } else if self.dark { dark } else { light })
+        Some(if self.high_contrast {
+            self.status_text(if self.dark { dark } else { light }, self.surface1)
+        } else if self.macos9 { self.status_text(light, self.surface1) } else if self.dark { dark } else { light })
     }
 
     /// Keeps small text readable against its painted background.
     pub fn status_text(&self, color: Color32, background: Color32) -> Color32 {
-        if contrast(color, background) >= 4.5 {
+        let least = self.least_contrast();
+        if contrast(color, background) >= least {
             return color;
         }
         let anchor = if contrast(Color32::BLACK, background) >= contrast(Color32::WHITE, background) {
@@ -822,7 +865,7 @@ impl Palette {
         let (mut low, mut high) = (0, 32);
         while high - low > 1 {
             let mid = (low + high) / 2;
-            if contrast(color.lerp_to_gamma(anchor, mid as f32 / 32.0), background) >= 4.5 {
+            if contrast(color.lerp_to_gamma(anchor, mid as f32 / 32.0), background) >= least {
                 high = mid;
             } else {
                 low = mid;
@@ -833,7 +876,7 @@ impl Palette {
 
     /// Ink for text and icons on a solid accent fill.
     pub fn on_accent(&self, fill: Color32) -> Color32 {
-        if contrast(self.accent_foreground, fill) >= 4.5 {
+        if contrast(self.accent_foreground, fill) >= self.least_contrast() {
             self.accent_foreground
         } else if contrast(Color32::BLACK, fill) >= contrast(Color32::WHITE, fill) {
             Color32::BLACK
@@ -872,7 +915,7 @@ impl Palette {
 
     /// Whether links need an underline because their colour is close to that of the text.
     pub fn underlines_links(&self) -> bool {
-        if self.win2k {
+        if self.win2k || self.high_contrast {
             return true;
         }
         let (link, text) = (self.accent_text().to_array(), self.foreground.to_array());
@@ -885,6 +928,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            high_contrast: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1395,6 +1439,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            high_contrast: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -1637,6 +1682,8 @@ pub fn apply_palette(
             }
         } else if p.winxp {
             apply_winxp_style(style);
+        } else if p.high_contrast {
+            high_contrast::style(style, &p);
         }
     });
     apply_calm(ctx);
@@ -1992,7 +2039,13 @@ mod tests {
             .into_iter()
             .filter(|kind| Palette::for_theme(*kind).underlines_links())
             .collect();
-        assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000]);
+        assert_eq!(underlined, [
+            ThemeKind::Zinc,
+            ThemeKind::Nikus,
+            ThemeKind::Windows2000,
+            ThemeKind::HighContrastDark,
+            ThemeKind::HighContrastLight,
+        ]);
     }
 
     #[test]
@@ -2053,7 +2106,7 @@ mod tests {
     fn macos9_aliases_and_contrast() {
         let kind = ThemeKind::MacOs9;
         assert_eq!(ThemeKind::WinXp.next(), kind);
-        assert_eq!(kind.next(), ThemeKind::Light);
+        assert_eq!(kind.next(), ThemeKind::HighContrastDark);
         assert_eq!(serde_json::to_value(kind).unwrap(), "macOs9");
         for name in ["macos9", "macos-9", "mac-os-9", "platinum", "classic-mac", "os9", "macOs9"] {
             assert_eq!(ThemeKind::from_name(name), Some(kind));

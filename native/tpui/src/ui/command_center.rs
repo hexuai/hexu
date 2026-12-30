@@ -2225,6 +2225,10 @@ fn matching_sections_with_hint(
                 "light theme windows xp luna bliss classic"
             } else if kind == ThemeKind::MacOs9 {
                 "light theme macos9 macos-9 mac-os-9 platinum classic-mac os9"
+            } else if kind == ThemeKind::HighContrastDark {
+                "dark theme high contrast accessibility low vision readable"
+            } else if kind == ThemeKind::HighContrastLight {
+                "light theme high contrast accessibility low vision readable"
             } else if kind.is_dark() {
                 "dark theme"
             } else {
