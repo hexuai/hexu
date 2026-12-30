@@ -747,6 +747,9 @@ fn show_section_body(
         }
         ui.add_space(12.0);
     }
+    let offer_connection = !daemon.connected
+        && daemon.config.is_none()
+        && matches!(section, SettingsSection::Agents | SettingsSection::Voice | SettingsSection::Git);
     match section {
         SettingsSection::Appearance => {
             let mut themes = plugins_view.aot.all_themes();
@@ -808,6 +811,12 @@ fn show_section_body(
         SettingsSection::Doctor => doctor::show(ui, p),
         SettingsSection::Updates => {
             updates::show(ui, config, p, build, tp_updates, working_agents, action)
+        }
+    }
+    if offer_connection {
+        ui.add_space(10.0);
+        if TextButton::new(ButtonKind::Secondary, "Open Connection").icon(Icon::Plug).show(ui, p).clicked() {
+            *active_section = SettingsSection::Connection;
         }
     }
 }
@@ -3001,13 +3010,13 @@ fn show_git_section(
     daemon: DaemonView<'_>,
     action: &mut SettingsAction,
 ) {
+    group_heading(ui, p, Icon::GitBranch, "Git", "Choose how the daemon runs Git commands.");
     let DaemonView { connected, config, .. } = daemon;
     let Some(daemon) = config else {
         daemon_settings::show_missing(ui, p, connected);
         return;
     };
     let worktrees = daemon.worktrees.clone();
-    group_heading(ui, p, Icon::GitBranch, "Git", "Choose how the daemon runs Git commands.");
     card(ui, p, |ui| {
         let offered = daemon.git.as_mut().and_then(|git| git.use_ugit.as_mut());
         let subtitle = match &offered {

@@ -455,6 +455,7 @@ fn show_workspace_sandbox_section(
 pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::config::SettingsLevel) -> Option<Value> {
     let DaemonView { connected, config, providers, drafts } = daemon;
     let Some(config) = config else {
+        crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Manage agent startup, cleanup and providers.");
         show_missing(ui, p, connected);
         return None;
     };

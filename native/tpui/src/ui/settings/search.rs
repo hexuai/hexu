@@ -234,14 +234,15 @@ pub(super) fn highlight(ui: &mut Ui, p: &Palette, title: &str, rect: Rect) {
 pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, level: &mut SettingsLevel) -> bool {
     let id = ui.make_persistent_id("search_settings");
     let mut state = ui.data_mut(|d| d.remove_temp::<Search>(id)).unwrap_or_default();
-    let focused = ui.memory(|m| m.has_focus(id));
+    // Escape clears egui focus before the search field sees the key.
+    let (focused, was_focused) = ui.memory(|m| (m.has_focus(id), m.had_focus_last_frame(id)));
     let key = ui.input_mut(|i| {
         if i.consume_key(Modifiers::COMMAND, Key::F) {
             Some(Key::F)
+        } else if (focused || was_focused) && !state.query.is_empty() && i.consume_key(Modifiers::NONE, Key::Escape) {
+            Some(Key::Escape)
         } else if focused && !state.query.trim().is_empty() {
-            [Key::ArrowDown, Key::ArrowUp, Key::Enter, Key::Escape]
-                .into_iter()
-                .find(|&k| i.consume_key(Modifiers::NONE, k))
+            [Key::ArrowDown, Key::ArrowUp, Key::Enter].into_iter().find(|&k| i.consume_key(Modifiers::NONE, k))
         } else {
             None
         }
@@ -261,7 +262,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
         ui.available_width(),
         Some(if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl+F" }),
     );
-    if key == Some(Key::F) {
+    if matches!(key, Some(Key::F | Key::Escape)) {
         field.request_focus();
         field.scroll_to_me(Some(Align::Center));
     }
