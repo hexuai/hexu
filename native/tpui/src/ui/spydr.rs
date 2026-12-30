@@ -2088,7 +2088,12 @@ mod tests {
                 // The activity has a line with the same words. The gear is left of the button.
                 let name = if size.x < 500.0 { "New" } else { "New task" };
                 let texts = app.settle();
-                let new = texts.iter().find(|(text, rect)| text == name && rect.top() < 90.0).unwrap().1;
+                let top = crate::ui::titlebar::top_offset(&app.state);
+                let new = texts
+                    .iter()
+                    .find(|(text, rect)| text == name && rect.top() >= top && rect.top() < top + 90.0)
+                    .unwrap()
+                    .1;
                 app.click_at(new.left_center() - vec2(52.0, 0.0));
                 assert_eq!(app.state.spydr.view.screen, Screen::Settings, "{size} {selected:?}");
                 app.state.spydr.view.screen = Screen::Run;

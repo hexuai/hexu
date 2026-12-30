@@ -5,13 +5,14 @@ use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, home_relative};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::command_center::{self, Menu};
+use crate::ui::titlebar::{self, WindowLook};
 use crate::ui::widgets::{
     MenuRow, cached_no_wrap_galley, context_menu, menu_row, menu_separator, paint_truncated_text,
     paint_win2k_icon, tooltip,
 };
 use crate::win2k::{self, Edge, Glyph, Win2kIcon};
 use egui::{
-    Align2, Color32, Context, CursorIcon, Painter, Pos2, Rect, ResizeDirection, Sense, Shape,
+    Align2, Color32, CursorIcon, Painter, Pos2, Rect, ResizeDirection, Sense, Shape,
     Ui, Vec2, ViewportCommand,
 };
 use fastframe_fonts::Weight;
@@ -27,57 +28,8 @@ const STATUS_BAR: f32 = 22.0;
 /// Width of the pane of the status bar that holds the frame counter.
 const COUNTER_PANE: f32 = 168.0;
 
-/// What decides how the window is framed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Look {
-    /// The app draws the caption, and the desktop draws none.
-    bare: bool,
-    focused: bool,
-    maximized: bool,
-    fullscreen: bool,
-}
-
-impl Look {
-    const fn can_resize(self) -> bool {
-        self.bare && !self.maximized && !self.fullscreen
-    }
-}
-
 thread_local! {
-    static LOOK: Cell<Look> = const {
-        Cell::new(Look { bare: false, focused: true, maximized: false, fullscreen: false })
-    };
     static COUNTER: Cell<Option<Pos2>> = const { Cell::new(None) };
-}
-
-/// Reads the state of the window, and trades the desktop's caption for the one drawn here when the
-/// theme is picked. A preview of a theme leaves the window as it is.
-pub fn sync(ctx: &Context, state: &AppState) {
-    let before = LOOK.get();
-    let bare = match &state.command_center.preview_theme {
-        Some(_) => before.bare,
-        None => state.palette.win2k,
-    };
-    if bare != before.bare {
-        ctx.send_viewport_cmd(ViewportCommand::Decorations(!bare));
-    }
-    LOOK.set(ctx.input(|i| {
-        let viewport = i.viewport();
-        Look {
-            bare,
-            focused: viewport.focused.unwrap_or(true),
-            maximized: viewport.maximized.unwrap_or(false),
-            fullscreen: viewport.fullscreen.unwrap_or(false),
-        }
-    }));
-}
-
-/// Changes with everything about the window that its frame shows, for the key of cached frames.
-pub fn look_key() -> u64 {
-    let look = LOOK.get();
-    [look.bare, look.focused, look.maximized, look.fullscreen]
-        .into_iter()
-        .fold(0, |key, part| key << 1 | u64::from(part))
 }
 
 /// The middle of the right edge of the frame counter, while the status bar has a pane for it.
@@ -92,7 +44,7 @@ pub fn hide() {
 
 /// Draws the window around its content and returns the part of it that is left.
 pub fn show(ui: &mut Ui, state: &mut AppState) -> Ui {
-    let look = LOOK.get();
+    let look = titlebar::look();
     let p = state.palette;
     let window = ui.max_rect();
     let mut area = window;
@@ -127,7 +79,7 @@ fn title(state: &AppState) -> String {
     super::window_title(state)
 }
 
-fn show_caption(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: Look) {
+fn show_caption(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: WindowLook) {
     let ctx = ui.ctx();
     let id = ui.scope_id().with("win2k_caption");
     let (colors, text) = if look.focused {
@@ -317,7 +269,7 @@ fn status(state: &AppState) -> Cow<'_, str> {
     })
 }
 
-fn show_status_bar(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: Look) {
+fn show_status_bar(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: WindowLook) {
     const PAD: f32 = 6.0;
     let painter = ui.painter();
     let font = ui_font(Weight::Regular, 12.0);

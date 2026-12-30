@@ -886,6 +886,45 @@ pub enum SettingsLevel {
     Expert,
 }
 
+/// How the window titlebar and frame decorations are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TitlebarStyle {
+    /// Client-side titlebar styled to match the active TPUI theme.
+    #[default]
+    #[serde(alias = "themed")]
+    Custom,
+    /// Native OS titlebar with dark/light window theme synced to the active TPUI theme.
+    #[serde(alias = "native", alias = "os")]
+    System,
+}
+
+impl TitlebarStyle {
+    pub const ALL: [Self; 2] = [Self::Custom, Self::System];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Custom => "Custom",
+            Self::System => "System",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Custom => "Theme-matched titlebar drawn by TurboPaseo.",
+            Self::System => "Native OS titlebar matched to the active light or dark theme.",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "custom" | "themed" | "csd" | "on" | "true" => Some(Self::Custom),
+            "system" | "native" | "os" | "off" | "false" => Some(Self::System),
+            _ => None,
+        }
+    }
+}
+
 /// Persistent tpui configuration stored at `$XDG_CONFIG_HOME/tpui/config.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -893,6 +932,9 @@ pub struct AppConfig {
     pub settings_level: SettingsLevel,
     pub setup_pending: bool,
     pub theme: ThemeKind,
+    /// Window titlebar and frame decoration style.
+    #[serde(default)]
+    pub titlebar_style: TitlebarStyle,
     /// Optional active theme ID contributed by a loaded AOT plugin (e.g. `"windows-2000"`).
     #[serde(default)]
     pub active_plugin_theme: Option<String>,
@@ -1054,6 +1096,7 @@ impl Default for AppConfig {
         Self {
             setup_pending: false,
             theme: ThemeKind::PaseoDark,
+            titlebar_style: TitlebarStyle::Custom,
             active_plugin_theme: None,
             ui_font_size: DEFAULT_UI_FONT_SIZE,
             content_font_size: DEFAULT_CONTENT_FONT_SIZE,
@@ -2218,6 +2261,37 @@ mod tests {
                 serde_json::from_str(&format!("{{\"theme\":\"{raw}\"}}")).expect(raw);
             assert_eq!(cfg.theme, expected, "{raw}");
         }
+    }
+
+    #[test]
+    fn titlebar_style_defaults_to_custom_and_roundtrips() {
+        assert_eq!(TitlebarStyle::default(), TitlebarStyle::Custom);
+        let default_cfg = AppConfig::default();
+        assert_eq!(default_cfg.titlebar_style, TitlebarStyle::Custom);
+
+        let legacy: AppConfig = serde_json::from_str("{}").expect("legacy config");
+        assert_eq!(legacy.titlebar_style, TitlebarStyle::Custom);
+
+        for (raw, expected) in [
+            ("custom", TitlebarStyle::Custom),
+            ("themed", TitlebarStyle::Custom),
+            ("system", TitlebarStyle::System),
+            ("native", TitlebarStyle::System),
+            ("os", TitlebarStyle::System),
+        ] {
+            let cfg: AppConfig =
+                serde_json::from_str(&format!("{{\"titlebarStyle\":\"{raw}\"}}")).expect(raw);
+            assert_eq!(cfg.titlebar_style, expected, "{raw}");
+            let serialized = serde_json::to_string(&cfg).expect("serialize");
+            let reparsed: AppConfig = serde_json::from_str(&serialized).expect("reparse");
+            assert_eq!(reparsed.titlebar_style, expected, "roundtrip {raw}");
+        }
+
+        assert_eq!(TitlebarStyle::from_name("custom"), Some(TitlebarStyle::Custom));
+        assert_eq!(TitlebarStyle::from_name("themed"), Some(TitlebarStyle::Custom));
+        assert_eq!(TitlebarStyle::from_name("system"), Some(TitlebarStyle::System));
+        assert_eq!(TitlebarStyle::from_name("native"), Some(TitlebarStyle::System));
+        assert_eq!(TitlebarStyle::from_name("unknown"), None);
     }
 
     #[test]
