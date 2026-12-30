@@ -575,7 +575,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(&reply.author)
-                                                .font(ui_font(Weight::SemiBold, 12.5))
+                                                .font(ui_font(Weight::SemiBold, 14.0))
                                                 .color(p.foreground),
                                         );
                                         let day = reply.at.map(|(_, d)| day_label(d, today)).unwrap_or_default();
@@ -1269,7 +1269,7 @@ fn render_post_markdown(
     if !address.is_empty() {
         ui.label(
             RichText::new(address)
-                .font(ui_font(Weight::Medium, 12.5))
+                .font(ui_font(Weight::Medium, 14.0))
                 .color(p.accent_bright),
         );
     }
@@ -1277,8 +1277,8 @@ fn render_post_markdown(
     if !body.is_empty() {
         let doc = md_cache.get_or_insert(post.id, body);
         let style = MdStyle {
-            font_size: 13.0,
-            code_font_size: 11.5,
+            font_size: 15.0,
+            code_font_size: 13.5,
             muted: false,
         };
         ui.scope(|ui| doc.render(ui, p, style, cwd));
@@ -1301,12 +1301,12 @@ fn copy_post_link(ui: &mut Ui, p: &Palette, workspace: &str, post: &Post) {
 
 /// Fast O(1) height estimate for off-screen posts so virtualization never parses hidden Markdown.
 fn estimate_post_body_height(post: &Post, width: f32, expanded: bool) -> f32 {
-    let chars_per_line = (width / 7.2).max(16.0);
+    let chars_per_line = (width / ui_row(8.0)).max(16.0);
     let mut lines: f32 = 0.0;
     for line in post.text.lines() {
         lines += (line.chars().count() as f32 / chars_per_line).ceil().max(1.0);
     }
-    let est = (lines.max(1.0) * ui_row(18.5)).max(ui_row(20.0));
+    let est = (lines.max(1.0) * ui_row(22.0)).max(ui_row(20.0));
     if expanded {
         est
     } else {
@@ -1567,7 +1567,7 @@ fn post_list(
             let height = if is_first { head_h + ui_row(8.0) } else { 0.0 }
                 + body_h
                 + if has_replies { thread_bar_h } else { 0.0 }
-                + ui_row(10.0);
+                + ui_row(14.0);
             let row_y = push(height, Row::Post { index, is_first });
             if jump_post_id == Some(post.id) {
                 jump_target_y = Some(row_y);
@@ -1849,7 +1849,7 @@ fn post_row(
             cy,
             name_room,
             &post.author,
-            ui_font(Weight::SemiBold, 13.0),
+            ui_font(Weight::SemiBold, 14.0),
             p.foreground,
         );
         if let Some(to) = to {

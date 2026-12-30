@@ -1261,3 +1261,11 @@ See the [network and wire protocol benchmarks](performance-network.md) for the J
 - **Linux x86-64 PGO (`scripts/build-tpui-pgo.ts`, `bench-fast`, `perf stat tpui --bench`; ins / cyc / eframe / 120-agent / slide µs/f):** `BASE-1` `61,786,629,488 / 39,590,683,256 / 68.77 / 167.08 / 283.38`; `PGO-1` `55,974,070,929 / 26,484,830,987 / 81.29 / 118.43 / 128.75`; `BASE-2` `61,811,920,216 / 31,481,081,200 / 70.57 / 118.37 / 382.53`; `PGO-2` `56,071,961,335 / 27,811,744,682 / 61.38 / 94.83 / 152.94`.
 - **macOS M4 Pro PGO (7-run med, 925/925 `--bench-digest` sha256 `ad2c9e1a...`, Base → PGO µs/f):** default retained/eframe/HUD `68.15/65.95/23.34 → 59.71/58.08/19.19`; 120-agent/Kanban `98.36/136.78 → 87.00/117.44`; cache-bypassed timeline `114.62→102.57`; slide still/moving `132.94/142.41 → 114.73/124.44`; pooled theme `187.24→163.60`.
 - **`tp3_native.node` PGO+ThinLTO (`scripts/build-tp3-native.mjs`):** M4 Pro (`-mcpu=native`, 5 pairs, identical digests) `8,353.9→8,024.6 ms`; Linux Clang `-march=native` vs GCC `-O3` cyc `905.6/733.7→760.7/722.3M`, p50 `4.34/3.32→3.16/3.33 µs`. GCC PGO rejected (+1.8% ins, higher variance).
+
+## Lightbox and palette prefetch
+
+The image hover path runs for the one visible thumbnail under the pointer in chat or the board. The palette uses the highlighted result from its visible rows or keyboard selection. Each path waits for 50 ms on the same target. File reads and raster decoding use the existing image worker.
+
+The lightbox cache keeps three textures of at most 4,194,304 pixels each (48 MiB total of RGBA texture data). It allows one decode in flight and accepts up to 8 MiB of encoded data per source. The palette reuses the tab prefetch engine's 100-entry history limit, 24-row preview window, eight-image cap and 32 cached batches.
+
+The Linux work-count tests verify zero requests during sweeps shorter than 50 ms, one request for a settled highlight, zero duplicate work on a warm hit and eviction of the least recently used texture on the fourth insertion. They also check that the first frame draws the native-size texture once prefetch completes. Whole-frame timings and GPU upload cost were not measured.

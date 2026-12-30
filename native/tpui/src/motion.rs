@@ -3,6 +3,7 @@
 //! Most effects offset or tint the painted result. Zen panels also animate their layout.
 //! Motion asks for no frames at rest.
 
+use crate::config::AnimationEffects;
 use crate::flow::{self, Slack};
 use crate::protocol::AgentStatus;
 use crate::state::ActiveView;
@@ -45,6 +46,7 @@ thread_local! {
 #[derive(Default)]
 struct Motion {
     on: bool,
+    effects: AnimationEffects,
     /// Clamped animation clock so slow frames never skip ahead.
     now: f64,
     /// The time of the frame, and when that was.
@@ -150,11 +152,23 @@ fn left_after(t: f32) -> f32 {
 }
 
 impl Motion {
+    fn effect(&self, effect: Effect) -> bool {
+        let mut preferences = self.effects;
+        self.on && *effect.preference(&mut preferences)
+    }
+
+    fn ui_transitions(&self) -> bool {
+        self.effect(Effect::UiTransitions)
+    }
+
     fn since(&self, start: f64) -> f32 {
         (self.now - start + LEAD) as f32
     }
 
     fn glide(&mut self, id: Id, key: u64, target: Rect, stretch: bool) -> Rect {
+        if !self.ui_transitions() {
+            return target;
+        }
         let Some(at) = self.glides.iter().position(|g| g.id == id) else {
             self.glides.push(Glide { id, key, shown: target, from: None, target, slack: Default::default() });
             return target;
@@ -167,9 +181,7 @@ impl Motion {
             let (before, edges) = (edges(before), edges(target));
             let mut shown = edges;
             for (i, slack) in glide.slack.iter_mut().enumerate() {
-                if !self.on {
-                    *slack = Slack::default();
-                } else if changed {
+                if changed {
                     slack.push(before[i] - edges[i], now);
                 }
                 shown[i] += slack.left(now, 0.3);
@@ -179,7 +191,7 @@ impl Motion {
         }
         if glide.key != key {
             glide.key = key;
-            glide.from = self.on.then_some((glide.shown, now));
+            glide.from = Some((glide.shown, now));
         }
         let Some((from, start)) = glide.from else {
             glide.shown = target;
@@ -206,7 +218,7 @@ impl Motion {
                     let touch = &mut self.hovers[at];
                     (touch.held, touch.seen) = (true, seen);
                 }
-                None if self.on => self.hovers.push(Touch { id, held: true, seen, since: now }),
+                None if self.ui_transitions() => self.hovers.push(Touch { id, held: true, seen, since: now }),
                 None => {}
             }
             return Hover::On;
@@ -230,7 +242,7 @@ impl Motion {
     /// How strongly a hover still shows that ended at `since`.
     fn afterglow(&self, since: f64) -> f32 {
         let left = 1.0 - (self.now - since + LEAD) as f32 / AFTERGLOW;
-        if self.on { left.max(0.0) * left } else { 0.0 }
+        if self.ui_transitions() { left.max(0.0) * left } else { 0.0 }
     }
 
     /// How strongly a hover still shows: 1 under the pointer at once, then fading.
@@ -258,7 +270,7 @@ impl Motion {
                     let touch = &mut self.presses[at];
                     (touch.held, touch.seen) = (true, seen);
                 }
-                None if self.on => self.presses.push(Touch { id, held: true, seen, since: now }),
+                None if self.ui_transitions() => self.presses.push(Touch { id, held: true, seen, since: now }),
                 None => return 1.0,
             }
             return 1.0 - DEPTH;
@@ -272,7 +284,7 @@ impl Motion {
             touch.since = now;
         }
         let t = (now - touch.since + LEAD) as f32;
-        if spring_rests(t, FREQUENCY, DAMPING) || !self.on {
+        if spring_rests(t, FREQUENCY, DAMPING) || !self.ui_transitions() {
             self.presses.swap_remove(at);
             return 1.0;
         }
@@ -345,13 +357,46 @@ pub fn is_calm() -> bool {
     CALM.get()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    ThemeTransition,
+    ZenTransition,
+    UiTransitions,
+    GlassLighting,
+    AmbientMotion,
+    StatusMotion,
+    GraphAndArena,
+}
+
+impl Effect {
+    pub fn preference(self, effects: &mut AnimationEffects) -> &mut bool {
+        match self {
+            Self::ThemeTransition => &mut effects.theme_transition,
+            Self::ZenTransition => &mut effects.zen_transition,
+            Self::UiTransitions => &mut effects.ui_transitions,
+            Self::GlassLighting => &mut effects.glass_lighting,
+            Self::AmbientMotion => &mut effects.ambient_motion,
+            Self::StatusMotion => &mut effects.status_motion,
+            Self::GraphAndArena => &mut effects.graph_and_arena,
+        }
+    }
+}
+
+pub fn effect(effect: Effect) -> bool {
+    MOTION.with_borrow(|m| m.effect(effect))
+}
+
 /// Enables the panel transition and incoming text fade while other Zen effects stay still.
 pub fn set_zen_motion(enabled: bool) {
     ZEN_MOTION.set(enabled);
 }
 
+pub fn zen_transition_on() -> bool {
+    ZEN_MOTION.get()
+}
+
 pub fn zen_motion() -> bool {
-    is_calm() && ZEN_MOTION.get()
+    is_calm() && zen_transition_on()
 }
 
 #[derive(Clone, Copy)]
@@ -493,14 +538,30 @@ pub(crate) fn incoming_text_opacity(age: f64, animate: bool, zen: bool) -> f32 {
     progress * progress * (3.0 - 2.0 * progress)
 }
 
-/// Sets the clock of a frame, before anything reports to it.
+#[cfg(test)]
 pub fn tick(now: f64, on: bool) {
+    tick_effects(now, on, AnimationEffects::default());
+}
+
+/// Advances the animation clock and reports preference changes that invalidate retained paint.
+pub fn tick_effects(now: f64, on: bool, effects: AnimationEffects) -> bool {
     MOTION.with_borrow_mut(|m| {
         m.now += (now - m.clock).clamp(0.0, LONGEST_STEP);
         m.clock = now;
         m.ticked = Some(Instant::now());
+        let changed = m.on != on || m.effects != effects;
+        if changed && (!on || !effects.ui_transitions) {
+            m.glides.clear();
+            m.hovers.clear();
+            m.presses.clear();
+            m.pops.clear();
+            m.page = None;
+            m.sent.clear();
+        }
         m.on = on;
-    });
+        m.effects = effects;
+        changed
+    })
 }
 
 /// Asks for the next frame of something that moves by itself, like a spinner or a scene.
@@ -543,7 +604,7 @@ pub fn begin_pass() {
             m.presses.retain(|t| t.seen >= recent);
         }
         m.pops.retain_mut(|pop| std::mem::take(&mut pop.seen));
-        let (now, on) = (m.now, m.on);
+        let (now, on) = (m.now, m.effect(Effect::StatusMotion));
         m.moments.retain(|moment| on && now - moment.since < f64::from(moment.what.time()));
         // Request cleanup frame even if offscreen so sparks clear.
         if !m.moments.is_empty() {
@@ -580,7 +641,7 @@ pub fn settle(id: Id, key: u64, target: Rect) -> Rect {
 /// Whether `settle(id, key, ..)` will glide on this pass (either `key` changed or slack remains).
 pub fn is_settling(id: Id, key: u64) -> bool {
     MOTION.with_borrow(|m| {
-        m.on && m.glides.iter().find(|g| g.id == id).is_some_and(|g| {
+        m.ui_transitions() && m.glides.iter().find(|g| g.id == id).is_some_and(|g| {
             g.key != key || g.shown != g.target || g.from.is_some()
         })
     })
@@ -675,7 +736,7 @@ impl Pill {
         self.place.set(Some(rect));
         MOTION.with_borrow(|m| {
             let glide = m.glides.iter().find(|g| g.id == self.id);
-            m.on && glide.is_some_and(|g| {
+            m.ui_transitions() && glide.is_some_and(|g| {
                 g.key != key.value() || g.from.is_some_and(|(_, start)| !has_landed(start, m.now))
             })
         })
@@ -750,7 +811,7 @@ pub fn page_offset(
             return Vec2::ZERO;
         };
         let left = PAGE_TRAVEL * left_after(m.since(*since));
-        if !m.on || left < 0.4 {
+        if !m.ui_transitions() || left < 0.4 {
             return Vec2::ZERO;
         }
         MOVING.set(true);
@@ -762,7 +823,7 @@ pub fn page_offset(
 pub fn message_sent(agent: &str) {
     MOTION.with_borrow_mut(|m| {
         m.sent.retain(|(id, _)| id != agent);
-        if m.on {
+        if m.ui_transitions() {
             m.sent.push((agent.to_owned(), m.now));
         }
     });
@@ -775,7 +836,7 @@ pub fn sent_transform(agent: &str, corner: Pos2) -> Option<TSTransform> {
     MOTION.with_borrow_mut(|m| {
         let at = m.sent.iter().position(|(id, _)| id == agent)?;
         let t = m.since(m.sent[at].1);
-        if !m.on || spring_rests(t, FREQUENCY, DAMPING) {
+        if !m.ui_transitions() || spring_rests(t, FREQUENCY, DAMPING) {
             m.sent.swap_remove(at);
             return None;
         }
@@ -796,7 +857,7 @@ pub fn has_sent(agent: &str) -> bool {
 pub fn pop_in(ctx: &egui::Context, skip: &[LayerId]) {
     const FREQUENCY: f32 = 50.0;
     const DAMPING: f32 = 0.62;
-    if !is_on() {
+    if !effect(Effect::UiTransitions) {
         return;
     }
     let screen = ctx.viewport_rect();
@@ -862,7 +923,7 @@ fn pop_origin(rect: Rect, pointer: Option<Pos2>, order: Order) -> Pos2 {
 /// Notes that an agent was told to stop.
 pub fn agent_stopped(agent: &str) {
     MOTION.with_borrow_mut(|m| {
-        if m.on && !m.stopped.iter().any(|id| id == agent) {
+        if m.effect(Effect::StatusMotion) && !m.stopped.iter().any(|id| id == agent) {
             m.stopped.push(agent.to_owned());
         }
     });
@@ -882,7 +943,7 @@ pub fn status_changed(agent: &str, workspace: Option<&str>, before: AgentStatus,
         if let Some(at) = stopped {
             m.stopped.swap_remove(at);
         }
-        if !m.on || (what == What::Done && stopped.is_some()) {
+        if !m.effect(Effect::StatusMotion) || (what == What::Done && stopped.is_some()) {
             return;
         }
         m.moments.retain(|moment| moment.agent != agent);
@@ -963,6 +1024,25 @@ fn paint_sparks(painter: &Painter, p: &Palette, center: Pos2, part: f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn master_motion_and_each_effect_gate_independently() {
+        let effects = [
+            Effect::ThemeTransition, Effect::ZenTransition, Effect::UiTransitions,
+            Effect::GlassLighting, Effect::AmbientMotion, Effect::StatusMotion, Effect::GraphAndArena,
+        ];
+        for disabled in effects {
+            let mut prefs = AnimationEffects::default();
+            *disabled.preference(&mut prefs) = false;
+            tick_effects(0.0, true, prefs);
+            for item in effects {
+                assert_eq!(effect(item), item != disabled, "{item:?} with {disabled:?} disabled");
+            }
+            tick_effects(1.0, false, prefs);
+            assert!(!is_on());
+            assert!(effects.into_iter().all(|item| !effect(item)));
+        }
+    }
+
     use super::*;
 
     const HOME: Pos2 = Pos2::new(70.0, 790.0);

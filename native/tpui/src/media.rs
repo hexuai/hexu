@@ -34,6 +34,8 @@ const MAX_CACHE_ENTRIES: usize = 256;
 const LIGHTBOX_MIN_ZOOM: f32 = 0.25;
 const LIGHTBOX_MAX_ZOOM: f32 = 16.0;
 
+mod lightbox_prefetch;
+
 const LIGHTBOX_KEY: &str = "lightbox";
 
 fn svg_has_text(bytes: &[u8]) -> bool {
@@ -418,6 +420,7 @@ impl InlineRasterState {
 }
 
 enum InlineRasterJob {
+    Lightbox(lightbox_prefetch::Job),
     #[cfg(test)]
     TestBarrier(crossbeam_channel::Sender<()>),
     TabImages {
@@ -662,6 +665,7 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
     match job {
         #[cfg(test)]
         InlineRasterJob::TestBarrier(done) => { let _ = done.send(()); }
+        InlineRasterJob::Lightbox(job) => lightbox_prefetch::run(job),
         InlineRasterJob::TabImages { inputs, result, ctx } => {
             if result.send(collect_tab_images(inputs)).is_ok() {
                 wake_tab_prefetch(&ctx);
@@ -755,6 +759,17 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
             wake_preview_panes(&ctx);
         }
     }
+}
+
+fn inline_preview_handle(ctx: &egui::Context, id: egui::TextureId) -> Option<egui::TextureHandle> {
+    let ctx_id = preview_ctx_id(ctx);
+    let state = InlineRasterLoader::global().state.lock().unwrap_or_else(|e| e.into_inner());
+    state.entries.iter().find_map(|(key, entry)| match entry {
+        InlinePreviewEntry::Uploaded { handle, .. } if key.ctx_id == ctx_id && handle.id() == id => {
+            Some(handle.clone())
+        }
+        _ => None,
+    })
 }
 
 enum InlineRasterPoll {
@@ -1069,6 +1084,7 @@ struct LightboxState {
     index: usize,
     return_focus: Option<Id>,
     view: LightboxView,
+    opening_preview: Option<(egui::TextureHandle, Vec2)>,
 }
 
 struct LightboxImage {
@@ -1084,6 +1100,7 @@ impl LightboxState {
             index: 0,
             return_focus: None,
             view: LightboxView::default(),
+            opening_preview: None,
         }
     }
 }
@@ -1110,17 +1127,19 @@ pub fn preview_attachments(ctx: &egui::Context, images: &[crate::clipboard::Past
         index,
         return_focus: Some(field),
         view: LightboxView::default(),
+        opening_preview: None,
     };
     ctx.memory_mut(|m| m.surrender_focus(field));
     ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
 }
 
 /// Opens a sent message's attached images in the lightbox gallery starting at `index`.
-pub fn preview_user_images(
+fn preview_user_images(
     ctx: &egui::Context,
     images: &[crate::state::UserImage],
     remote: &HashMap<String, crate::state::RemoteImageState>,
     index: usize,
+    opening_preview: Option<(egui::TextureHandle, Vec2)>,
 ) {
     let mut gallery_images = Vec::with_capacity(images.len());
     let mut selected = 0usize;
@@ -1157,6 +1176,7 @@ pub fn preview_user_images(
         images: Arc::from(gallery_images),
         return_focus: None,
         view: LightboxView::default(),
+        opening_preview,
     };
     ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
 }
@@ -1248,7 +1268,7 @@ pub fn show_user_images(
     let bounds = user_image_tile_bounds(images.len(), max_width);
     let preview_bounds = user_image_tile_bounds(images.len(), f32::INFINITY);
     let radius = CornerRadius::same(8);
-    let mut open_idx: Option<usize> = None;
+    let mut open = None;
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -1366,6 +1386,9 @@ pub fn show_user_images(
                             StrokeKind::Inside,
                         );
                     }
+                    if resp.hovered() {
+                        lightbox_prefetch::observe(&resp, &uri, bytes.as_ref(), natural, texture);
+                    }
                     let tip = format!(
                         "{name} · {} · Click to view",
                         format_dimensions(natural, false)
@@ -1374,7 +1397,8 @@ pub fn show_user_images(
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &tip)
                     });
                     if resp.clicked() {
-                        open_idx = Some(idx);
+                        let preview = inline_preview_handle(ui.ctx(), texture.id).map(|handle| (handle, natural));
+                        open = Some((idx, preview));
                     }
                     image_menu(&resp, p, || copy_image(ui.ctx(), &uri, bytes.as_ref()));
                     tooltip(resp, p, &tip, None);
@@ -1442,8 +1466,8 @@ pub fn show_user_images(
         }
     });
 
-    if let Some(idx) = open_idx {
-        preview_user_images(ui.ctx(), images, remote, idx);
+    if let Some((idx, preview)) = open {
+        preview_user_images(ui.ctx(), images, remote, idx, preview);
     }
     need_remote
 }
@@ -1565,7 +1589,7 @@ fn local_file_path(uri: &str) -> Option<PathBuf> {
     if parsed.scheme() != "file" {
         return None;
     }
-    parsed.to_file_path().ok().filter(|path| path.is_file())
+    parsed.to_file_path().ok()
 }
 
 fn apply_lightbox_zoom(view: &mut LightboxView, factor: f32, anchor: Pos2, center: Pos2) {
@@ -2147,6 +2171,9 @@ fn show_image(
     }
     crate::pane::zone(rect);
     let pointer_over = ui.rect_contains_pointer(rect);
+    if pointer_over {
+        lightbox_prefetch::observe(&resp, &uri, bytes, natural_size, texture);
+    }
     // Avoid firing fade-in/out row repaints on every image swept past the pointer while scrolling.
     const OVERLAY_SCROLL_QUIET_SECS: f32 = 0.12;
     let scrolling_recently = since_scroll < OVERLAY_SCROLL_QUIET_SECS;
@@ -2156,7 +2183,7 @@ fn show_image(
         ));
     }
     let show_overlay = recently_copied || (pointer_over && !scrolling_recently);
-    let overlay = if crate::motion::is_on() {
+    let overlay = if crate::motion::effect(crate::motion::Effect::StatusMotion) {
         ui.ctx().animate_bool_with_time(
             resp.id.with("inline_overlay"),
             show_overlay,
@@ -2269,11 +2296,13 @@ fn show_image(
         if bytes.is_none() {
             remember(LIGHTBOX_KEY, (raster_source_uri(&uri), title));
         }
-        let lightbox = LightboxState::single(
+        let mut lightbox = LightboxState::single(
             raster_source_uri(&uri).to_owned(),
             title.to_owned(),
             bytes.cloned(),
         );
+        lightbox.opening_preview =
+            inline_preview_handle(ui.ctx(), texture.id).map(|handle| (handle, natural_size));
         ui.data_mut(|d| d.insert_temp(lightbox_id(), lightbox));
     }
     if !over_overlay_button {
@@ -2333,8 +2362,9 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
         let (uri, title) = recall(LIGHTBOX_KEY)?;
         Some(LightboxState::single(uri, title, None))
     };
-    let gallery = ctx.data(|d| d.get_temp::<LightboxState>(id));
-    let Some(mut gallery) = gallery.or_else(restored) else {
+    let gallery = ctx.data(|d| d.get_temp::<LightboxState>(id)).or_else(restored);
+    lightbox_prefetch::prune_hover(ctx, gallery.is_some());
+    let Some(mut gallery) = gallery else {
         return;
     };
     if gallery.images.is_empty() {
@@ -2439,11 +2469,26 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
     } else {
         1.0
     };
-    let image = image_source(uri.clone(), bytes.as_ref());
-    let loaded = image.load_for_size(ctx, area.size() * raster_scale);
+    let loaded = if let Some(texture) = lightbox_prefetch::load(ctx, &uri, bytes.as_ref()) {
+        Ok(texture)
+    } else {
+        let loaded = image_source(uri.clone(), bytes.as_ref()).load_for_size(ctx, area.size() * raster_scale);
+        if let Ok(TexturePoll::Ready { texture }) = &loaded {
+            lightbox_prefetch::remember_loaded(ctx, &uri, bytes.as_ref(), texture.size);
+        }
+        loaded
+    };
     let ready_texture = match &loaded {
-        Ok(TexturePoll::Ready { texture }) => Some(*texture),
-        _ => None,
+        Ok(TexturePoll::Ready { texture }) => {
+            gallery.opening_preview = None;
+            Some(*texture)
+        }
+        Ok(TexturePoll::Pending { .. }) => gallery.opening_preview.as_ref()
+            .map(|(handle, natural)| SizedTexture::new(handle.id(), *natural)),
+        Err(_) => {
+            gallery.opening_preview = None;
+            None
+        }
     };
     let base_size = ready_texture.map(|texture| {
         if is_vector {
@@ -2473,9 +2518,21 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
     let copy_id = id.with("copy");
     let mut copy_now = key_copy;
 
+    let layer = egui::LayerId::new(egui::Order::Foreground, id);
+    // The viewport already gives the overlay its size, so it can paint on the opening frame.
+    if egui::AreaState::load(ctx, id).is_none_or(|state| state.size.is_none()) {
+        ctx.memory_mut(|memory| {
+            memory.areas_mut().set_state(layer, egui::AreaState {
+                pivot_pos: Some(screen.min),
+                size: Some(screen.size()),
+                ..egui::AreaState::default()
+            });
+        });
+    }
     egui::Area::new(id)
-        .order(egui::Order::Foreground)
+        .order(layer.order)
         .fixed_pos(screen.min)
+        .fade_in(false)
         .show(ctx, |ui| {
             // Keep pointer hit-tests, wheel scrolling, and focus off background panels.
             ctx.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
@@ -2903,6 +2960,7 @@ pub fn show_lightbox_if_open(ctx: &egui::Context, app: &Palette) {
     } else {
         if step != 0 {
             gallery.index = (gallery.index as isize + step).rem_euclid(count as isize) as usize;
+            gallery.opening_preview = None;
             gallery.view.zoom = 1.0;
             gallery.view.pan = Vec2::ZERO;
             ctx.request_repaint();

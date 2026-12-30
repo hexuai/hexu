@@ -1010,7 +1010,19 @@ pub fn compute_frame_key(
     h = hash_u64(h, u64::from(screen.max.x.to_bits()) | (u64::from(screen.max.y.to_bits()) << 32));
     h = hash_u64(h, u64::from(ppp_bits) | (u64::from(atlas_fill_bits) << 32));
 
-    h = hash_u64(h, u64::from(state.config.zen_mode));
+    let config = &state.config;
+    let effects = config.animation_effects;
+    let motion_flags = u64::from(config.zen_mode)
+        | (u64::from(config.animate_interface) << 1)
+        | (u64::from(config.animate_home) << 2)
+        | (u64::from(effects.theme_transition) << 3)
+        | (u64::from(effects.zen_transition) << 4)
+        | (u64::from(effects.ui_transitions) << 5)
+        | (u64::from(effects.glass_lighting) << 6)
+        | (u64::from(effects.ambient_motion) << 7)
+        | (u64::from(effects.status_motion) << 8)
+        | (u64::from(effects.graph_and_arena) << 9);
+    h = hash_u64(h, motion_flags);
 
     // Active view, layout flags, sidebar width, theme, config
     let view_tag: u64 = match state.active_view {
@@ -1471,7 +1483,7 @@ pub fn check_cache_eligibility(
         || state.next_look.is_some()
         || state.vibe.is_exiting()
         || state.vibe.is_transitioning()
-        || (state.vibe.shows_dock_orb() && crate::motion::is_on())
+        || (state.vibe.shows_dock_orb() && crate::motion::effect(crate::motion::Effect::AmbientMotion))
         || state.dictation.is_active()
         || state.find.open
         || state.focus_composer
@@ -2085,7 +2097,7 @@ fn try_retained_frame_in_place(
         || state.next_look.is_some()
         || state.vibe.is_exiting()
         || state.vibe.is_transitioning()
-        || (state.vibe.shows_dock_orb() && crate::motion::is_on())
+        || (state.vibe.shows_dock_orb() && crate::motion::effect(crate::motion::Effect::AmbientMotion))
         || state.dictation.is_active()
         || state.find.open
         || state.focus_composer

@@ -49,6 +49,13 @@ impl Hover {
     }
 }
 
+struct PaletteHover {
+    target: String,
+    workspace: bool,
+    ready_at: Option<f64>,
+    agent: Option<Hover>,
+}
+
 struct Batch {
     agent_id: String,
     revision: u64,
@@ -62,6 +69,7 @@ struct Batch {
 #[derive(Default)]
 pub(super) struct TabPrefetch {
     hover: Option<Hover>,
+    palette: Option<PaletteHover>,
     batches: VecDeque<Batch>,
 }
 
@@ -73,7 +81,14 @@ impl TabPrefetch {
     }
 
     pub(super) fn awaiting_images(&self) -> bool {
-        self.hover.as_ref().is_some_and(|hover| self.images_pending(&hover.agent_id))
+        self.hover
+            .iter()
+            .chain(self.palette_agent())
+            .any(|hover| self.images_pending(&hover.agent_id))
+    }
+
+    fn palette_agent(&self) -> Option<&Hover> {
+        self.palette.as_ref().and_then(|hover| hover.agent.as_ref())
     }
 
     pub(super) fn images_pending(&self, id: &str) -> bool {
@@ -145,6 +160,10 @@ fn tail_inputs(rows: &[TimelineRow], limit: usize) -> Vec<TabImageInput> {
 
 impl AppState {
     pub(crate) fn prefetch_hovered_tab(&mut self, ctx: &egui::Context, agent: Option<&str>) {
+        if self.command_center.open {
+            self.tab_prefetch.hover = None;
+            return;
+        }
         if self.tab_prefetch.hover.is_none() && agent.is_none() {
             return;
         }
@@ -167,10 +186,64 @@ impl AppState {
         self.tab_prefetch.hover = Some(hover);
     }
 
-    pub(super) fn warm_hovered_agent(&mut self, ctx: &egui::Context, hover: &mut Hover, may_fetch: bool) {
+    pub(crate) fn prefetch_palette_highlight(
+        &mut self,
+        ctx: &egui::Context,
+        agent: Option<&str>,
+        workspace: Option<&str>,
+    ) {
+        let Some(target) = workspace.or(agent) else {
+            self.tab_prefetch.palette = None;
+            return;
+        };
+        let workspace = workspace.is_some();
+        let now = ctx.input(|input| input.time);
+        let mut hover = self
+            .tab_prefetch
+            .palette
+            .take()
+            .filter(|hover| hover.target == target && hover.workspace == workspace)
+            .unwrap_or_else(|| PaletteHover {
+                target: target.to_owned(),
+                workspace,
+                ready_at: Some(now + HOVER_DELAY),
+                agent: None,
+            });
+
+        if let Some(deadline) = hover.ready_at {
+            if deadline > now {
+                let wait = Duration::from_secs_f64(deadline - now);
+                pane::changes_in_duration(wait);
+                ctx.request_repaint_after(wait);
+                self.tab_prefetch.palette = Some(hover);
+                return;
+            }
+            hover.ready_at = None;
+            hover.agent = if workspace {
+                self.agent_for_workspace(target)
+                    .map(|id| Hover::new(&id, deadline))
+            } else {
+                Some(Hover::new(target, deadline))
+            };
+        }
+        if let Some(agent) = &mut hover.agent
+            && self.agents.contains_key(&agent.agent_id)
+        {
+            self.warm_hovered_agent(ctx, agent, true);
+        }
+        self.tab_prefetch.palette = Some(hover);
+    }
+
+    pub(super) fn warm_hovered_agent(
+        &mut self,
+        ctx: &egui::Context,
+        hover: &mut Hover,
+        may_fetch: bool,
+    ) {
         let id = hover.agent_id.as_str();
         let Some(timeline) = self.timelines.get(id).filter(|tl| tl.loaded) else {
-            if may_fetch && !hover.asked_history
+            if may_fetch
+                && !hover.asked_history
                 && matches!(self.connection, ConnectionState::Connected(_))
                 && !self.timelines.get(id).is_some_and(|tl| tl.is_fetching())
             {
@@ -270,6 +343,13 @@ impl AppState {
         }
         if self.tab_prefetch.is_hovering(agent) {
             self.changes.pane(Pane::Tabs);
+            self.changes.pane(Pane::Chrome);
+        }
+        if self
+            .tab_prefetch
+            .palette_agent()
+            .is_some_and(|hover| hover.agent_id == agent)
+        {
             self.changes.pane(Pane::Chrome);
         }
     }

@@ -2549,7 +2549,7 @@ pub fn show_dock_orb(ui: &mut Ui, state: &mut AppState, p: &Palette, center: Pos
             Arc::clone(&state.vibe.band)
         };
         let radius = 8.5;
-        if motion::is_on() {
+        if motion::effect(motion::Effect::AmbientMotion) {
             crate::render_cache::mark_unbaked();
             let started = state.vibe.orb_started;
             pane::moving(ui.painter(), rect.expand(3.0), now, move |painter, _| {

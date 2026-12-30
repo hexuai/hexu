@@ -287,7 +287,7 @@ pub fn is_folding() -> bool {
 
 /// A number that glides to `target` when that changes. `grain` is the smallest step that shows.
 pub fn toward(id: Id, target: f32, grain: f32) -> f32 {
-    let (now, on) = (motion::now(), motion::is_on());
+    let (now, on) = (motion::now(), motion::effect(motion::Effect::UiTransitions));
     FLOW.with_borrow_mut(|f| f.toward(id, target, grain, now, on))
 }
 
@@ -308,7 +308,7 @@ pub fn pin(id: Id, value: f32) {
 
 /// Like [`toward`], starting from `start` if absent last pass.
 pub fn toward_from(id: Id, start: f32, target: f32, grain: f32) -> f32 {
-    let (now, on) = (motion::now(), motion::is_on());
+    let (now, on) = (motion::now(), motion::effect(motion::Effect::UiTransitions));
     FLOW.with_borrow_mut(|f| {
         let known = f.values.get(&id).is_some_and(|v| v.seen >= f.since());
         if !known {
@@ -341,7 +341,7 @@ pub fn opens(header: &Response) {
 pub fn opens_below(header: Rect, control: &Response) {
     // Capture pre-click page snapshot on button press.
     let could = pane::is_direct() && (control.hovered() || control.has_focus()) || control.clicked();
-    if !motion::is_on() || !could {
+    if !motion::effect(motion::Effect::UiTransitions) || !could {
         return;
     }
     FLOW.with_borrow_mut(|f| {
@@ -379,7 +379,7 @@ pub fn trail(ui: &Ui, id: Id) -> Option<f32> {
 
 /// Sends a list to its end over the last bit of the way. Returns whether it goes there.
 pub fn go_to_end(id: Id) -> bool {
-    let (now, on) = (motion::now(), motion::is_on());
+    let (now, on) = (motion::now(), motion::effect(motion::Effect::UiTransitions));
     FLOW.with_borrow_mut(|f| {
         let since = f.since();
         let Some(trail) = f.trails.get_mut(&id).filter(|t| on && t.seen >= since) else {
@@ -410,7 +410,7 @@ pub fn grown_above(id: Id, grown: f32) {
 
 /// Records scroll position and returns the bottom gap attributable to the glide.
 pub fn trailed<R>(ui: &Ui, id: Id, output: &ScrollAreaOutput<R>, follows: bool) -> f32 {
-    let (now, on) = (motion::now(), motion::is_on());
+    let (now, on) = (motion::now(), motion::effect(motion::Effect::UiTransitions));
     let content = output.content_size.y;
     let end = (content - output.inner_rect.height()).max(0.0);
     let offset = output.state.clamped_offset().y;
@@ -457,7 +457,7 @@ fn scrolls_by_hand(ui: &Ui, view: Rect) -> bool {
 
 /// Shifts `output` shapes since `from` during an active fold.
 pub fn list<R>(ui: &Ui, id: Id, from: ShapeIdx, output: &ScrollAreaOutput<R>) {
-    let (now, on) = (motion::now(), motion::is_on());
+    let (now, on) = (motion::now(), motion::effect(motion::Effect::UiTransitions));
     let (view, content) = (output.inner_rect, output.content_size.y);
     let offset = output.state.clamped_offset().y;
     let by_hand = scrolls_by_hand(ui, output.inner_rect);
@@ -677,7 +677,7 @@ impl Rows {
     /// Paints a row whose top is at `place` in the content and at `top` on the screen. Returns how
     /// far it is from there.
     pub fn row(&mut self, ui: &Ui, key: Id, place: f32, top: f32, paint: impl FnOnce()) -> f32 {
-        let (now, on) = (motion::now(), motion::is_on());
+        let (now, on) = (motion::now(), motion::effect(motion::Effect::UiTransitions));
         let (known, slip) = FLOW.with_borrow_mut(|f| {
             let seen = f.values.get(&key).map(|v| v.seen);
             if seen == Some(f.pass) {
@@ -720,7 +720,7 @@ impl Rows {
 /// nothing while it is closed, when it keeps the `travel` it had. Runs after everything it covers is
 /// painted.
 pub fn drawer(ui: &Ui, id: Id, drawn: Option<Range<ShapeIdx>>, travel: Vec2, fades: bool) {
-    let (now, on) = (motion::now(), motion::is_on());
+    let (now, on) = (motion::now(), motion::effect(motion::Effect::UiTransitions));
     let (layer, clip) = (ui.layer_id(), ui.clip_rect());
     FLOW.with_borrow_mut(|f| {
         let (pass, since) = (f.pass, f.since());
@@ -807,7 +807,7 @@ pub fn end_pass(ctx: &egui::Context, skip: &[LayerId]) {
     if ctx.will_discard() {
         return;
     }
-    let (now, on) = (motion::now(), motion::is_on());
+    let (now, on) = (motion::now(), motion::effect(motion::Effect::UiTransitions));
     let screen = ctx.viewport_rect();
     let floating: Vec<(LayerId, bool)> = ctx.memory(|m| {
         let covers = |id| {
