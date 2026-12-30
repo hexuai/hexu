@@ -2550,8 +2550,12 @@ impl AppState {
                     error,
                     retryable,
                 } => {
-                    self.dictation
-                        .on_error(&dictation_id, error.clone(), retryable);
+                    if self.dictation.stream_id() == Some(&dictation_id) {
+                        self.manager.dictation.auto_send_on_final = false;
+                        if let Some(act) = self.dictation.on_error(&dictation_id, error.clone(), retryable) {
+                            self.apply_dictation_actions(ctx, vec![act]);
+                        }
+                    }
                     if !self.vibe.active {
                         self.show_toast(format!("Dictation: {error}"));
                     }

@@ -594,6 +594,12 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
     assert!(matches!(state.space_hold, Some(SpaceHold::ManagerHeld { .. })));
     assert_eq!(state.composer_text, "draft text ");
 
+    let id = state.dictation.stream_id().unwrap().to_owned();
+    let _ = state.dictation.on_ack(&id, -1);
+    let frame = crate::dictation::analyze_pcm16_frame(&[0; 1280]);
+    let actions = state.dictation.ingest_frame(frame, true);
+    state.apply_dictation_actions(&ctx, actions);
+
     // 3. Releasing after hold threshold finalizes dictation and auto-sends to Manager agent.
     run_frame(
         2.35,
@@ -607,7 +613,8 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
         &mut state,
     );
     assert!(state.manager.dictation.auto_send_on_final);
-    state.handle_manager_dictation_final(&ctx, "pin workspace api to top".into());
+    let final_text = state.dictation.on_final(&id, "pin workspace api to top".into()).unwrap();
+    state.apply_dictation_actions(&ctx, vec![final_text]);
     assert!(!state.manager.dictation.open);
     let mut cmds = Vec::new();
     while let Ok(cmd) = rx.try_recv() {
@@ -685,8 +692,27 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
         }],
         &mut state,
     );
-    assert!(!state.manager.dictation.open);
-    assert!(state.manager.ensuring);
+    assert!(state.manager.dictation.open);
+    assert!(state.dictation.is_recording());
+    assert!(!state.manager.dictation.auto_send_on_final);
+
+    run_frame(9.05, vec![], &mut state);
+    assert!(state.dictation.is_recording());
+
+    run_frame(
+        9.1,
+        vec![egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed: true,
+            repeat: false,
+            modifiers: shortcut_mod,
+        }],
+        &mut state,
+    );
+    assert!(state.manager.dictation.open);
+    assert!(!state.dictation.is_recording());
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
 }
 
 #[test]

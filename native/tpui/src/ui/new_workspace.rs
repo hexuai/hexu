@@ -270,7 +270,11 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
         }
     });
     space_below_composer(ui, state);
-    create
+    if create && state.dictation.is_recording() {
+        state.finish_dictation(ui.ctx());
+        return false;
+    }
+    create && !state.dictation.is_transcribing()
 }
 
 fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &mut AppState) {
