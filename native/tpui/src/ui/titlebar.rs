@@ -24,6 +24,7 @@ use egui::{
     Response, Role, Sense, Shape, Stroke, StrokeKind, SystemTheme, Ui, Vec2, ViewportCommand,
     WidgetInfo,
 };
+use crate::nextstep;
 use fastframe_fonts::Weight;
 use std::cell::Cell;
 
@@ -219,7 +220,7 @@ pub const fn uses_native_decorations(theme: ThemeKind, titlebar_style: TitlebarS
     if cfg!(target_os = "ios") {
         return true;
     }
-    if matches!(theme, ThemeKind::Windows2000 | ThemeKind::WinXp | ThemeKind::MacOs9) {
+    if matches!(theme, ThemeKind::Windows2000 | ThemeKind::WinXp | ThemeKind::MacOs9 | ThemeKind::NextStep) {
         return false;
     }
     matches!(titlebar_style, TitlebarStyle::System)
@@ -285,6 +286,7 @@ pub fn sync(ctx: &Context, state: &AppState) -> bool {
         state.palette.win2k
             || state.palette.winxp
             || state.palette.macos9
+            || state.palette.nextstep
             || state.config.titlebar_style == TitlebarStyle::Custom
     };
 
@@ -347,7 +349,13 @@ pub fn is_active(state: &AppState) -> bool {
 /// Vertical offset consumed by the custom titlebar at the top of the window, in logical points.
 pub fn top_offset(state: &AppState) -> f32 {
     if is_active(state) && !LOOK.get().fullscreen {
-        ui_row(if state.palette.macos9 { 24.0 } else { BAR_HEIGHT })
+        ui_row(if state.palette.macos9 {
+            24.0
+        } else if state.palette.nextstep {
+            nextstep::BAR_HEIGHT
+        } else {
+            BAR_HEIGHT
+        })
     } else {
         0.0
     }
@@ -366,6 +374,7 @@ pub fn look_key() -> u64 {
 pub enum TitlebarVisual {
     Standard,
     Platinum,
+    NextStep,
     VistaAero(GlassMaterial),
     LiquidGlass(GlassMaterial),
 }
@@ -375,6 +384,9 @@ impl TitlebarVisual {
         if p.macos9 {
             return Self::Platinum;
         }
+        if p.nextstep {
+            return Self::NextStep;
+        }
         match p.glass {
             Some(g) if matches!(g.kind, GlassKind::VistaAero) => Self::VistaAero(g),
             Some(g) if matches!(g.kind, GlassKind::LiquidGlass) => Self::LiquidGlass(g),
@@ -383,7 +395,7 @@ impl TitlebarVisual {
     }
 
     pub const fn is_macos_style(self) -> bool {
-        matches!(self, Self::LiquidGlass(_) | Self::Platinum)
+        matches!(self, Self::LiquidGlass(_) | Self::Platinum | Self::NextStep)
     }
 }
 
@@ -470,6 +482,24 @@ pub fn titlebar_layout(
             let right = (buttons[1].rect.left() - 3.0).max(left);
             let drag_rect = bar.with_min_x(left).with_max_x(right).with_min_y(drag_top);
             let title_rect = bar.shrink2(Vec2::new(50.0, 0.0));
+            TitlebarLayout { bar, client, drag_rect, title_rect, mark_center: None, buttons }
+        }
+        TitlebarVisual::NextStep => {
+            // Miniaturize on the left and close on the right, as in NeXTSTEP, whose windows have no
+            // button for the largest size. Here it is beside the first.
+            let slot = |kind, x| CaptionButtonSlot {
+                kind,
+                rect: Rect::from_center_size(Pos2::new(x, cy), Vec2::splat(16.0)),
+            };
+            let buttons = [
+                slot(WindowButton::Minimize, bar.left() + 14.0),
+                slot(WindowButton::MaximizeRestore, bar.left() + 33.0),
+                slot(WindowButton::Close, bar.right() - 14.0),
+            ];
+            let left = buttons[1].rect.right() + 3.0;
+            let right = (buttons[2].rect.left() - 3.0).max(left);
+            let drag_rect = bar.with_min_x(left).with_max_x(right).with_min_y(drag_top);
+            let title_rect = bar.shrink2(Vec2::new(46.0, 0.0));
             TitlebarLayout { bar, client, drag_rect, title_rect, mark_center: None, buttons }
         }
         TitlebarVisual::LiquidGlass(_) => {
@@ -642,6 +672,7 @@ fn titlebar_key(state: &AppState, window: Rect, bar_h: f32, look: WindowLook) ->
     bar_h.to_bits().hash(&mut h);
     super::window_title(state).hash(&mut h);
     state.palette.macos9.hash(&mut h);
+    state.palette.nextstep.hash(&mut h);
     state.palette.glass.is_some().hash(&mut h);
     state.palette.dark.hash(&mut h);
     state.palette.surface_sidebar.hash(&mut h);
@@ -716,6 +747,10 @@ fn paint_window_frame(
             crate::macos9::frame(painter, window, p.surface_sidebar, false);
             let w = 1.0 / painter.ctx().pixels_per_point();
             painter.rect_filled(bar.with_min_y(bar.bottom() - w), 0, p.foreground);
+        }
+        TitlebarVisual::NextStep => {
+            nextstep::window(painter, window, look.can_resize().then_some(RESIZE_BORDER));
+            nextstep::title_bar(painter, bar, look.focused);
         }
         TitlebarVisual::Standard => {
             // Paint the titlebar and outer frame strips in `surface_sidebar` to blend seamlessly.
@@ -930,7 +965,7 @@ fn show_caption_buttons(
                 ui.painter().line_segment([Pos2::new(x, top), Pos2::new(x, bot)], Stroke::new(1.0, g.bevel_outer));
             }
         }
-        TitlebarVisual::Standard | TitlebarVisual::Platinum => {
+        TitlebarVisual::Standard | TitlebarVisual::Platinum | TitlebarVisual::NextStep => {
             for (i, slot) in layout.buttons.iter().enumerate() {
                 let name = slot.kind.label(look.maximized);
                 let resp = ui.interact(slot.rect, base_id.with(i), Sense::click());
@@ -939,6 +974,9 @@ fn show_caption_buttons(
                 if p.macos9 {
                     crate::macos9::caption(ui.painter(), slot.rect, slot.kind, resp.hovered(),
                         resp.is_pointer_button_down_on(), resp.has_focus());
+                } else if p.nextstep {
+                    let held = resp.is_pointer_button_down_on() && resp.hovered();
+                    nextstep::caption(ui.painter(), slot.rect, slot.kind, look.maximized, resp.hovered(), held, resp.has_focus());
                 } else {
                     paint_standard_button(ui.painter(), slot.rect, slot.kind, &resp, p, look);
                 }
@@ -1233,6 +1271,7 @@ fn paint_title_and_mark(
 
     let (weight, text_color) = match visual {
         TitlebarVisual::Platinum => (Weight::Bold, if look.focused { p.foreground } else { p.foreground_muted }),
+        TitlebarVisual::NextStep => (Weight::Bold, if look.focused { nextstep::PAPER } else { nextstep::INK }),
         TitlebarVisual::LiquidGlass(_) => (
             Weight::SemiBold,
             if look.focused { p.foreground } else { p.foreground_muted },
@@ -1318,6 +1357,7 @@ mod tests {
         assert!(!uses_native_decorations(ThemeKind::Windows2000, TitlebarStyle::Custom));
         assert!(!uses_native_decorations(ThemeKind::WinXp, TitlebarStyle::System));
         assert!(!uses_native_decorations(ThemeKind::MacOs9, TitlebarStyle::System));
+        assert!(!uses_native_decorations(ThemeKind::NextStep, TitlebarStyle::System));
         assert!(!uses_native_decorations(ThemeKind::WinXp, TitlebarStyle::Custom));
     }
 
@@ -1347,6 +1387,7 @@ mod tests {
             ThemeKind::Windows2000,
             ThemeKind::WinXp,
             ThemeKind::MacOs9,
+            ThemeKind::NextStep,
         ] {
             let p = Palette::for_theme(kind);
             assert_eq!(

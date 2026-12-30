@@ -435,13 +435,14 @@ Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** 
 
 ## Appearance and motion
 
-Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings → Appearance**). 16 themes + **Auto** (follows system):
+Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings → Appearance**). 17 themes + **Auto** (follows system):
 
 | Look | Flag |
 | --- | --- |
 | Light / Paseo Dark | `tpui --theme light` / `tpui --theme dark` |
 | Afterburner (navy/amber) | `tpui --theme afterburner` |
 | [Mac OS 9 (Platinum)](../images/screenshots/tpui-macos9.webp) | `tpui --theme macos9` |
+| NeXTSTEP (four grays, black title bar) | `tpui --theme nextstep` |
 | Windows 2000 (bevels, [win2kcss](https://github.com/maci0/win2kcss) icons) | `tpui --theme win2k` |
 | Windows XP (blue/cream Luna) | `tpui --theme winxp` |
 | Windows Vista Aero (Aurora, glossy) | `tpui --theme vista-aero` |

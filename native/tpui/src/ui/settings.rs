@@ -1162,7 +1162,7 @@ fn show_appearance_section(
         card(ui, p, |ui| {
             preview::window(ui, p, config.titlebar_style);
             let detail = if p.classic_controls() {
-                "Windows 2000, Windows XP and Mac OS 9 always use their classic titlebars."
+                "Windows 2000, Windows XP, Mac OS 9 and NeXTSTEP always use their classic titlebars."
             } else {
                 config.titlebar_style.description()
             };
@@ -1656,6 +1656,9 @@ fn paint_theme_preview(painter: &egui::Painter, rect: Rect, t: &Palette) {
     if t.macos9 {
         return crate::macos9::preview(painter, rect);
     }
+    if t.nextstep {
+        return crate::nextstep::preview(painter, rect);
+    }
     if t.winxp {
         return crate::winxp::paint_preview(painter, rect);
     }
@@ -2008,6 +2011,10 @@ pub(super) fn slider(
     }
     if p.macos9 {
         crate::macos9::slider(ui.painter(), rect, x, &resp);
+        return resp;
+    }
+    if p.nextstep {
+        crate::nextstep::slider(ui.painter(), rect, x, &resp);
         return resp;
     }
     let rail = |from: f32, to: f32| {

@@ -527,6 +527,7 @@ fn titlebar_first_click_drag_works_on_focused_and_newly_focused_windows() {
         theme::ThemeKind::Windows2000,
         theme::ThemeKind::WinXp,
         theme::ThemeKind::MacOs9,
+        theme::ThemeKind::NextStep,
     ] {
         // 1. Focused window: two-frame press + drag emits StartDrag on first attempt.
         let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);
@@ -682,6 +683,7 @@ fn consecutive_titlebar_drags_without_release_start_on_first_click() {
         theme::ThemeKind::Windows2000,
         theme::ThemeKind::WinXp,
         theme::ThemeKind::MacOs9,
+        theme::ThemeKind::NextStep,
     ] {
         // Test both with `reconcile_os_drag_input` (matching `PaseoApp::raw_input_hook`) and
         // without it (direct `ctx.run_ui`, where `ctx.stop_dragging()` still clears drag state).
@@ -858,6 +860,7 @@ fn titlebar_double_click_toggles_maximize_without_breaking_subsequent_drags() {
         theme::ThemeKind::Windows2000,
         theme::ThemeKind::WinXp,
         theme::ThemeKind::MacOs9,
+        theme::ThemeKind::NextStep,
     ] {
         let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);
         let mut maximized_cmds = Vec::new();
@@ -933,6 +936,7 @@ fn clicking_or_dragging_titlebar_caption_buttons_never_starts_window_drag() {
         theme::ThemeKind::Windows2000,
         theme::ThemeKind::WinXp,
         theme::ThemeKind::MacOs9,
+        theme::ThemeKind::NextStep,
     ] {
         let (ctx, mut state, _) = setup_custom_titlebar(kind);
         ctx.enable_accesskit();

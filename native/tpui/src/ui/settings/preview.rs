@@ -184,6 +184,9 @@ pub(super) fn window(ui: &mut Ui, p: &Palette, style: TitlebarStyle) {
     if p.macos9 {
         return crate::macos9::preview_bar(ui.painter(), bar);
     }
+    if p.nextstep {
+        return crate::nextstep::preview_bar(ui.painter(), bar);
+    }
     ui.painter().rect(
         bar,
         5,

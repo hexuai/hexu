@@ -7,6 +7,7 @@ use crate::ui::widgets::{
     IconButton, hover_fill, neutral_fill, paint_icon, paint_spinner, paint_truncated_text,
     paint_win2k_icon, tooltip,
 };
+use crate::nextstep;
 use crate::win2k::{self, Edge, Win2kIcon};
 use crate::{flow, motion};
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
@@ -23,7 +24,7 @@ pub fn dictation_disc(
 ) -> bool {
     let recording = state.dictation.is_recording();
     let transcribing = state.dictation.is_transcribing();
-    if p.win2k && !transcribing {
+    if (p.win2k || p.nextstep) && !transcribing {
         let label = if recording { "Finish dictation" } else { "Dictate" };
         let keys = state.config.keybindings.display_for(ShortcutAction::ToggleDictation);
         let button = IconButton::new(Icon::MicVocal, label).shortcut(&keys).active(recording);
@@ -243,6 +244,12 @@ pub(super) fn send_action_disc(
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
         return tooltip(resp, p, label, Some(keys)).clicked() && enabled;
     }
+    if p.nextstep {
+        nextstep::button(ui.painter(), rect, &resp, false, false);
+        paint_icon(ui, icon, center, 16.0, if enabled { p.foreground } else { nextstep::DARK });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        return tooltip(resp, p, label, Some(keys)).clicked() && enabled;
+    }
     let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
     let ready = flow::presence(resp.id.with("ready"), enabled);
     let accent = p.accent.lerp_to_gamma(p.accent_hover, glow);
@@ -278,6 +285,12 @@ pub(super) fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> boo
     let resp = ui.interact(rect, id.with("stop"), Sense::click());
     if p.win2k {
         paint_push_button(ui, rect, &resp, true, Win2kIcon::Stop);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
+        return tooltip(resp, p, "Stop", Some("Esc")).clicked();
+    }
+    if p.nextstep {
+        nextstep::button(ui.painter(), rect, &resp, false, false);
+        ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(10.0)), 0, p.foreground);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
         return tooltip(resp, p, "Stop", Some("Esc")).clicked();
     }
