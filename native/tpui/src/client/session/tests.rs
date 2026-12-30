@@ -240,7 +240,7 @@ fn host_presence_subscribes_only_when_advertised_and_tracks_updates() {
     let (events, _) = receive(&mut requests, &snapshot("hosts.changed", "sub", "offline"));
     assert!(matches!(events.as_slice(), [DaemonEvent::HostPresenceUpdated(hosts)]
         if hosts[0].status == HostStatus::Offline));
-    let (events, _) = receive(&mut requests, &snapshot("hosts.changed", "sub", "future-status"));
+    let (events, _) = receive(&mut requests, &snapshot("hosts.changed", "sub", "disabled"));
     assert!(matches!(events.as_slice(), [DaemonEvent::HostPresenceUpdated(hosts)]
         if hosts[0].status == HostStatus::Unknown));
 }

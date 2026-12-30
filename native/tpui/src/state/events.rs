@@ -246,6 +246,7 @@ impl AppState {
                             if let Some(id) = host.server_id
                                 && host.status != crate::protocol::HostStatus::Unknown
                             {
+                                // Prefer any online registration, then any connection in progress.
                                 let status = self.host_presence.entry(id).or_insert(host.status);
                                 *status = (*status).max(host.status);
                             }

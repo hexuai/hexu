@@ -2881,7 +2881,6 @@ pub struct DaemonRelayStatus {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HostStatus {
-    #[serde(alias = "error", alias = "disabled")]
     Offline,
     Connecting,
     Online,
