@@ -9,7 +9,7 @@ Native Rust Paseo desktop client (`egui`/`wgpu`; no Electron or WebView), in dev
 Linux x64 and macOS [install script](daemon.md#installation) installs TPUI with the native daemon (Linux needs Vulkan/OpenGL and Wayland/X11). Standalone [releases](https://github.com/maci0/turbopaseo/releases):
 - `tpui-linux-x64` / `.AppImage`: glibc 2.28+; `chmod +x` and run.
 - `tpui-linux-x64.flatpak`: `flatpak install --user <file>`, `flatpak run io.github.maci0.tpui` ([Flatpak differences](../../native/tpui/linux/README.md#flatpak)).
-- `tpui-macos.dmg`: macOS 13+ universal; unnotarized (allow in **System Settings → Privacy & Security** after first block).
+- `tpui-macos.dmg`: macOS 13+ universal (`TurboPaseo.app`); unnotarized (allow in **System Settings → Privacy & Security** after first block).
 - `tpui-windows-x64.exe`: Windows 10+ x64 standalone binary (renameable; no installer, console, or DLLs; state in `%APPDATA%\tpui` and `%LOCALAPPDATA%\tpui`; unsigned: **More info → Run anyway**; keep in a writable folder, not `Program Files`, for in-place SHA-256 self-updates).
 
 Standalone builds check GitHub 10 s after launch and every 6 h, verify SHA-256, install, and restart on pause. **Settings → Updates** adds **Check for updates**, auto-update toggles, and updates for **TPUI** (incl. `tp`-managed) and local daemon (`paseo-tp`/`tp` via `tp update`; **Restart daemon** confirms if running). Source builds never self-update.

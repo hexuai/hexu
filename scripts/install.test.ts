@@ -44,9 +44,9 @@ function program(path: string, text: string): void {
 }
 
 /** An image of an app that prints `version`. The fake tools take a tar file for one. */
-function image(version: string, status = 0): Buffer {
+function image(version: string, status = 0, bundleName = "TurboPaseo.app"): Buffer {
   const folder = mkdtempSync(join(root, "image-"));
-  const bin = join(folder, "disk", "TPUI.app", "Contents", "MacOS");
+  const bin = join(folder, "disk", bundleName, "Contents", "MacOS");
   mkdirSync(bin, { recursive: true });
   program(join(bin, "TPUI"), `echo ${version}; exit ${status}`);
   const file = join(folder, DMG);
@@ -75,18 +75,41 @@ function reset(): void {
   broken = "";
 }
 
-/** Runs the script in a new home. An app is there already, so that a Mac keeps its own in /Applications. */
-async function install(before = true) {
+type InstallFixture = {
+  existing?: "home-turbopaseo" | "home-legacy" | "system-turbopaseo" | "system-legacy" | "none";
+  writableSystemApps?: boolean;
+};
+
+/** Runs the script in a new isolated home and system Applications directory. */
+async function install(opts: InstallFixture = {}) {
+  const existing = opts.existing ?? "home-turbopaseo";
   const home = mkdtempSync(join(root, "home "));
-  const app = join(home, "Applications", "TPUI.app");
-  if (before) {
-    mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
-    program(join(app, "Contents", "MacOS", "TPUI"), "echo old");
+  const systemApps = join(home, "system-apps");
+  if (opts.writableSystemApps || existing === "system-turbopaseo" || existing === "system-legacy") {
+    mkdirSync(systemApps, { recursive: true });
   }
+  const seed = (folder: string, bundleName: string) => {
+    const bundle = join(folder, bundleName);
+    mkdirSync(join(bundle, "Contents", "MacOS"), { recursive: true });
+    program(join(bundle, "Contents", "MacOS", "TPUI"), "echo old");
+  };
+  if (existing === "home-turbopaseo") seed(join(home, "Applications"), "TurboPaseo.app");
+  if (existing === "home-legacy") seed(join(home, "Applications"), "TPUI.app");
+  if (existing === "system-turbopaseo") seed(systemApps, "TurboPaseo.app");
+  if (existing === "system-legacy") seed(systemApps, "TPUI.app");
+
+  const targetFolder =
+    existing === "system-turbopaseo" || existing === "system-legacy" || (existing === "none" && opts.writableSystemApps)
+      ? systemApps
+      : join(home, "Applications");
+  const app = join(targetFolder, "TurboPaseo.app");
+  const legacyApp = join(targetFolder, "TPUI.app");
+
   const env = {
     ...process.env,
     HOME: home,
     TP_PREFIX: join(home, "prefix"),
+    TP_SYSTEM_APPLICATIONS: systemApps,
     TP_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     PATH: `${IS_MAC ? "" : `${join(root, "bin")}:`}${process.env.PATH}`,
   };
@@ -97,15 +120,20 @@ async function install(before = true) {
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => (output += data));
   const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
   const text = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
-  const exe = join(app, "Contents", "MacOS", "TPUI");
+  const runVersion = (bundle: string) => {
+    const exe = join(bundle, "Contents", "MacOS", "TPUI");
+    return existsSync(exe) ? execFileSync(exe, { encoding: "utf8" }).trim() : undefined;
+  };
   return {
     status,
     output,
     app,
-    version: existsSync(exe) ? execFileSync(exe, { encoding: "utf8" }).trim() : undefined,
+    legacyApp,
+    version: runVersion(app),
+    legacyVersion: runVersion(legacyApp),
     calls: text(join(home, "prefix", "calls")),
     record: text(join(home, "prefix", "opt", "turbopaseo", "tpui-macos.json")),
-    applications: existsSync(join(home, "Applications")) ? readdirSync(join(home, "Applications")) : [],
+    applications: existsSync(targetFolder) ? readdirSync(targetFolder) : [],
     commands: existsSync(join(home, "prefix", "bin")) ? readdirSync(join(home, "prefix", "bin")) : [],
   };
 }
@@ -125,25 +153,56 @@ after(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-test("installs tp, the daemon and TPUI of the latest release", async () => {
+test("installs tp, the daemon and TurboPaseo.app of the latest release", async () => {
   reset();
   release("v1-1", { [TP]: tp("v1-1"), [PASEO]: "daemon", [DMG]: image("one") });
   const done = await install();
   assert.equal(done.status, 0, done.output);
   assert.equal(done.calls, "v1-1 install \n");
   assert.equal(done.version, "one");
-  assert.deepEqual(done.applications, ["TPUI.app"], "a draft stays");
+  assert.deepEqual(done.applications, ["TurboPaseo.app"], "a draft stays");
   assert.deepEqual(done.commands, ["tp"]);
   const sum = createHash("sha256").update(files.get(`${REPO}/releases/download/v1-1/${DMG}`)!).digest("hex");
   assert.deepEqual(JSON.parse(done.record!), { tag: "v1-1", sha256: sum, path: done.app });
 });
 
-test("makes ~/Applications", { skip: existsSync("/Applications/TPUI.app") && "this Mac has TPUI" }, async () => {
+test("installs into /Applications when writable and falls back to ~/Applications", async () => {
   reset();
   release("v1-1", { [TP]: tp("v1-1"), [DMG]: image("one") });
-  const done = await install(false);
+  const systemDone = await install({ existing: "none", writableSystemApps: true });
+  assert.equal(systemDone.status, 0, systemDone.output);
+  assert.equal(systemDone.version, "one");
+  assert.deepEqual(systemDone.applications, ["TurboPaseo.app"]);
+  assert.equal(JSON.parse(systemDone.record!).path, systemDone.app);
+
+  const userDone = await install({ existing: "none", writableSystemApps: false });
+  assert.equal(userDone.status, 0, userDone.output);
+  assert.equal(userDone.version, "one");
+  assert.deepEqual(userDone.applications, ["TurboPaseo.app"]);
+  assert.equal(JSON.parse(userDone.record!).path, userDone.app);
+});
+
+test("migrates existing /Applications/TPUI.app and ~/Applications/TPUI.app to TurboPaseo.app", async () => {
+  reset();
+  release("v1-1", { [TP]: tp("v1-1"), [DMG]: image("two") });
+  for (const existing of ["system-legacy", "home-legacy"] as const) {
+    const done = await install({ existing });
+    assert.equal(done.status, 0, done.output);
+    assert.equal(done.version, "two");
+    assert.equal(done.legacyVersion, undefined, "legacy TPUI.app should be removed");
+    assert.deepEqual(done.applications, ["TurboPaseo.app"]);
+    assert.equal(JSON.parse(done.record!).path, done.app);
+  }
+});
+
+test("installs from a legacy DMG containing TPUI.app as TurboPaseo.app", async () => {
+  reset();
+  release("v1-1", { [TP]: tp("v1-1"), [DMG]: image("legacy-dmg", 0, "TPUI.app") });
+  const done = await install({ existing: "system-legacy" });
   assert.equal(done.status, 0, done.output);
-  assert.equal(done.version, "one");
+  assert.equal(done.version, "legacy-dmg");
+  assert.deepEqual(done.applications, ["TurboPaseo.app"]);
+  assert.equal(JSON.parse(done.record!).path, done.app);
 });
 
 test("takes the files of an older release while the latest has none for macOS", async () => {
@@ -176,7 +235,14 @@ test("keeps the old app if the new one is damaged or does not start", async () =
   assert.equal(done.status, 1);
   assert.match(done.output, /does not start on this Mac/);
   assert.equal(done.version, "old");
-  assert.deepEqual(done.applications, ["TPUI.app"], "a draft stays");
+  assert.deepEqual(done.applications, ["TurboPaseo.app"], "a draft stays");
+
+  // Legacy TPUI.app must also stay intact if migration fails before swap.
+  const legacyFailed = await install({ existing: "system-legacy" });
+  assert.equal(legacyFailed.status, 1);
+  assert.equal(legacyFailed.legacyVersion, "old");
+  assert.deepEqual(legacyFailed.applications, ["TPUI.app"], "legacy app stays intact on failure");
+
   files.set(`${REPO}/releases/download/v1-1/${DMG}`, Buffer.from("damaged"));
   done = await install();
   assert.equal(done.status, 1);

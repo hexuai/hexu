@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>TPUI</string>
+    <key>CFBundleDisplayName</key><string>TurboPaseo</string>
+    <key>CFBundleName</key><string>TurboPaseo</string>
     <key>CFBundleExecutable</key><string>TPUI</string>
     <key>CFBundleIdentifier</key><string>sh.paseo.tpui.macos</string>
     <key>CFBundleIconFile</key><string>TPUI.icns</string>
