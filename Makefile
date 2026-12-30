@@ -731,8 +731,7 @@ endif
 ifeq ($(UNAME_S),Linux)
   SINGLE_RUST_TARGET := $(subst -linux-,-unknown-linux-,$(MUSL_TARGET))
   SINGLE_RUST_ENV := ZIG="$(ZIG)" ZIG_TARGET="$(MUSL_TARGET)" \
-    CC_$(subst -,_,$(SINGLE_RUST_TARGET))="$(ROOT)/scripts/zig-cc.sh" \
-    CARGO_TARGET_$(shell echo $(SINGLE_RUST_TARGET) | tr a-z- A-Z_)_LINKER="$(ROOT)/scripts/zig-cc.sh"
+    CC_$(subst -,_,$(SINGLE_RUST_TARGET))="$(ROOT)/scripts/zig-cc.sh"
 else ifneq ($(EXE),)
   SINGLE_RUST_TARGET := x86_64-pc-windows-msvc
   SINGLE_RUST_ENV := env -u CC -u CXX CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
@@ -763,7 +762,7 @@ porffor-package: porffor-web-ui
 	  tar -C "$$dest" -cf - . | zstd -q -$(PACKAGE_LEVEL) --long=23 -T$(PORFFOR_JOBS) -o "$$stage/payload"; \
 	  $(SHA256SUM) < "$$stage/payload" | cut -c1-16 > "$$stage/payload-id"; \
 	  cd "$$stage"; \
-	  payload_dir=$$($(if $(EXE),cygpath -m .,pwd)); \
+	  payload_dir=$$($(if $(EXE),cygpath -am .,pwd)); \
 	  PASEO_TP_PAYLOAD="$$payload_dir/payload" PASEO_TP_PAYLOAD_ID="$$payload_dir/payload-id" \
 	    CARGO_TARGET_DIR="$(BUILD_DIR_NATIVE)/launcher-target" $(SINGLE_RUST_ENV) $(CARGO) build --release --locked \
 	    --manifest-path "$(ROOT_NATIVE)/native/single/Cargo.toml" --target "$(SINGLE_RUST_TARGET)"; \

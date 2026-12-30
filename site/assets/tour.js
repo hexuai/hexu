@@ -376,13 +376,36 @@
   };
 
   link.hidden = tour.hidden = false;
-  link.onclick = event => {
-    event.preventDefault();
+  function openTour(startChapter = 0) {
     playing = !reduced.matches;
     tour.classList.remove("paused");
-    show(0);
+    if (startChapter > 0 && startChapter < pills.length) {
+      jump(startChapter);
+    } else {
+      show(0);
+    }
     theater(true);
+  }
+  link.onclick = event => {
+    event.preventDefault();
+    openTour(0);
   };
+  function openFromHash() {
+    const raw = location.hash.replace(/^#/, "").toLowerCase();
+    if (raw !== "tour" && !raw.startsWith("tour/")) return;
+    let targetChapter = 0;
+    if (raw.startsWith("tour/")) {
+      const slug = raw.slice(5);
+      const idx = pills.findIndex(pill => {
+        const text = pill.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        return text === slug || text.includes(slug);
+      });
+      if (idx >= 0) targetChapter = idx;
+    }
+    tour.scrollIntoView({ behavior: "instant" });
+    openTour(targetChapter);
+  }
+  window.addEventListener("hashchange", openFromHash);
   reduced.addEventListener("change", () => {
     if (reduced.matches && playing) toggle();
   });
@@ -392,4 +415,5 @@
     sync();
   }).observe(tour.querySelector(".player"));
   show(0);
+  openFromHash();
 })();
