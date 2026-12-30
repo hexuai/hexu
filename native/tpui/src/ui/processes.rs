@@ -2242,12 +2242,13 @@ fn show_summary(
     } else {
         (0, 0, false)
     };
-    let net_detail = if !net.ifaces.is_empty() && snapshot.has_net_io && tracked_net.total() > 0 {
-        format!("{} tracked", format_rate(tracked_net.total()))
+    let (net_detail, net_tip) = if !net.ifaces.is_empty() && snapshot.has_net_io && tracked_net.total() > 0 {
+        let rate = format_rate(tracked_net.total());
+        (format!("{rate} TCP"), Some(format!("{rate} is TCP traffic of the processes in the list")))
     } else if use_tracked_net {
-        "tracked TCP".to_owned()
+        ("TCP only".to_owned(), Some("TCP traffic of the processes in the list".to_owned()))
     } else {
-        String::new()
+        (String::new(), None)
     };
     tiles.push(Tile {
         label: "Network",
@@ -2264,7 +2265,7 @@ fn show_summary(
             net_split(net_rx_shown, net_tx_shown)
         }),
         graph: net_graph,
-        tooltip: None,
+        tooltip: net_tip,
     });
 
     tiles.push(database_tile(p, state, window, mode, storage));
@@ -3016,7 +3017,7 @@ fn paint_tile(
     let value_top = row_galley_top(painter, y, &value);
     // The detail is left out where only a stub of it would fit.
     let regular = ui_font(Weight::Regular, 12.0);
-    let detail_x = x + value.size().x + 8.0;
+    let detail_x = x + value.size().x + TILE_DETAIL_GAP;
     let detail_max = rect.right() - TILE_PAD - detail_x;
     if !detail.is_empty() && detail_max > 0.0 {
         let full = painter.layout_no_wrap(detail.clone(), regular.clone(), muted);
@@ -3056,6 +3057,9 @@ fn paint_tile(
     }
     past.is_some()
 }
+
+/// Between the figure of a tile and its detail.
+const TILE_DETAIL_GAP: f32 = 6.0;
 
 /// Right edges of the columns in a row, and whether the CPU column has room for its bar.
 struct Columns {
@@ -4629,6 +4633,21 @@ mod tests {
             "No fill time at the current trend"
         );
         assert_eq!(disk_forecast(0, None), "Full");
+    }
+
+    #[test]
+    fn the_network_tile_has_room_for_its_detail_in_a_row_of_four() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let mut room = 0.0;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let width = |text: &str, font| ui.painter().layout_no_wrap(text.into(), font, Color32::WHITE).size().x;
+            let figure = width("888 MB/s", ui_font(Weight::SemiBold, 18.0));
+            let detail = width("888 MB/s TCP", ui_font(Weight::Regular, 12.0));
+            room = 206.0 - 2.0 * TILE_PAD - figure - TILE_DETAIL_GAP - detail;
+        });
+        output.drop_without_applying_deltas();
+        assert!(room >= 0.0, "{room}");
     }
 
     #[test]
