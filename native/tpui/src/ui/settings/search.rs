@@ -219,8 +219,8 @@ const GROUPS: &[Destination] = &[
     ),
     group(
         SettingsSection::Experimental,
-        "Automatic resource QoS",
-        "auto-optimize resources agent priority background scheduling cpu disk pressure",
+        "Auto-optimize",
+        "qos resources agent priority background scheduling cpu disk pressure",
     ),
     group(
         SettingsSection::Experimental,
@@ -497,7 +497,7 @@ mod tests {
             ("profile thinking", "Agent profiles", Standard),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),
             ("porffor aot", "Features", SettingsLevel::Experimental),
-            ("auto-optimize", "Automatic resource QoS", SettingsLevel::Experimental),
+            ("qos", "Auto-optimize", SettingsLevel::Experimental),
             ("daemon plugin catalog", "Features", SettingsLevel::Experimental),
             ("experimental", "Experimental", SettingsLevel::Experimental),
             ("switch daemon", "Daemon runtime", SettingsLevel::Simple),

@@ -1131,13 +1131,19 @@ fn qos_header(ui: &mut Ui, state: &AppState, enabled: &mut bool) {
         egui::Role::Label, ui.is_enabled(), format!("Auto-optimize · {label}"),
     ));
     if badge.hovered() {
-        let mut tip = String::from("Focused and High priority agents stay responsive. Other agents may yield CPU and disk time under pressure.");
-        for line in report.error.iter().chain(report.recent.iter()) {
-            tip.push('\n');
-            tip.push_str(line);
-        }
-        tooltip(badge, p, &tip, None);
+        tooltip(badge, p, &qos_tip(report), None);
     }
+}
+
+/// What Auto-optimize does, its error and what it did last.
+fn qos_tip(report: &crate::processes::qos::Report) -> String {
+    let mut tip = String::from("Focused and High priority agents stay responsive. Other agents may yield CPU and disk time under pressure.");
+    let older = report.recent.iter().filter(|line| Some(*line) != report.error.as_ref());
+    for line in report.error.iter().chain(older) {
+        tip.push('\n');
+        tip.push_str(line);
+    }
+    tip
 }
 
 fn agent_priority(ui: &mut Ui, p: &Palette, id: &str, current: Priority, compact: bool) -> (egui::Response, Option<Action>) {
@@ -5453,6 +5459,9 @@ mod tests {
         let (text, spoken) = header(&state);
         assert!(text.iter().any(|s| s == "1 throttled"));
         assert!(spoken.iter().any(|s| s == "Auto-optimize · 1 throttled"));
+        let mut report = crate::processes::qos::Report { error: Some("Failed".into()), ..Default::default() };
+        report.recent.extend(["Failed".to_owned(), "Restored a".to_owned()]);
+        assert_eq!(qos_tip(&report).lines().skip(1).collect::<Vec<_>>(), ["Failed", "Restored a"]);
         state.set_agent_priority("a".into(), Priority::Normal, &ctx);
         assert!(state.config.agent_priorities.is_empty());
         state.set_auto_optimize(false, &ctx);

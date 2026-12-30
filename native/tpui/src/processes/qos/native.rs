@@ -127,7 +127,7 @@ pub(super) fn plan(
                     applied: target,
                 }),
                 Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                    report.fail(format!("Cannot inspect PID {}: {err}", process.pid));
+                    report.fail(format!("Could not inspect PID {}: {}", process.pid, error_text(&err)));
                 }
                 _ => {}
             }

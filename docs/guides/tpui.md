@@ -305,7 +305,7 @@ Settings: **Limits**, **Models** (roles), **Presets** (replaces roles). Disable 
 
 **Resources**: CPU/RAM/disk/network/DB/processes by project/agent (**Simple**/**Standard**/**Expert**), disk, FS/SQLite stats, leftover systemd units, scratch, sessions/memories, cleanup. Menu beside **Refresh** sets daemon CPU limit ([limits](daemon.md#memory-and-cpu-limits)).
 
-Auto-QoS (default off; local non-Flatpak): enable **Settings → Experimental → Automatic resource QoS** + **Auto-optimize** above the process list. Priority: **High**, **Normal** (default), **Low**, **Background** (focused/High stay responsive). Sustained CPU/RAM/disk/free-space pressure lowers Low/Background and heavy Normal priority; hover badge for log.
+Auto-optimize (default off; local non-Flatpak): enable **Settings → Experimental → Auto-optimize** + the box above the process list. Priority: **High**, **Normal** (default), **Low**, **Background** (focused/High stay responsive). Sustained CPU/RAM/disk/free-space pressure lowers Low/Background and heavy Normal priority; hover badge for log.
 
 Off/disconnect/quit restores; post-crash checks private restore journal (skips reused PIDs). Linux uses writable workspace weights only for isolated agents. Without nice-restore rights, lowers I/O only. Badge flags restrictions/errors.
 

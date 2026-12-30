@@ -2,6 +2,7 @@
 mod native;
 
 use super::{Owner, ProcessSnapshot};
+use crate::display::error_text;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
@@ -144,6 +145,18 @@ enum Control {
     Class,
 }
 
+impl Control {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Nice(_) | Self::Class => "CPU priority",
+            Self::Io(_) => "I/O priority",
+            Self::Weight { cpu: true, .. } => "CPU weight",
+            Self::Weight { cpu: false, .. } => "I/O weight",
+            Self::Background => "scheduling",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Change {
     agent: String,
@@ -204,7 +217,7 @@ impl Journal {
             .write(true)
             .open(dir.join("qos.lock"))?;
         lock.try_lock()
-            .map_err(|_| io::Error::other("Another TPUI window controls QoS"))?;
+            .map_err(|_| io::Error::other("another TPUI window runs it"))?;
         #[cfg(target_os = "linux")]
         let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
         #[cfg(not(target_os = "linux"))]
@@ -268,7 +281,7 @@ impl Journal {
                     {
                         "cannot raise nice without privilege, takes effect on next process start".to_owned()
                     } else {
-                        err.to_string()
+                        error_text(&err)
                     };
                     report.fail(format!(
                         "Could not restore {} (PID {}): {detail}",
@@ -281,7 +294,7 @@ impl Journal {
         });
         if before != self.entries.len() {
             if let Err(error) = self.save() {
-                report.fail(format!("Could not update QoS journal: {error}"));
+                report.fail(format!("Auto-optimize could not update its record: {}", error_text(&error)));
             }
             for agent in restored {
                 if !self.entries.iter().any(|c| c.agent == agent) {
@@ -307,7 +320,7 @@ impl Journal {
         self.entries.extend(changes);
         if let Err(error) = self.save() {
             self.entries.truncate(old);
-            report.fail(format!("Skipped changes, could not save QoS journal: {error}"));
+            report.fail(format!("Auto-optimize changed nothing because it could not save its record: {}", error_text(&error)));
             return;
         }
         let mut applied = BTreeSet::new();
@@ -326,7 +339,12 @@ impl Journal {
                 Ok(false) => false,
                 Err(err) => {
                     if err.kind() != io::ErrorKind::NotFound {
-                        let message = format!("Skipped PID {} {:?}: {err}", entry.process.pid, entry.control);
+                        let message = format!(
+                            "Could not lower the {} of PID {}: {}",
+                            entry.control.label(),
+                            entry.process.pid,
+                            error_text(&err)
+                        );
                         self.denied.insert(
                             (entry.process, entry.control.clone()),
                             (Instant::now(), message.clone()),
@@ -340,7 +358,7 @@ impl Journal {
         if planned != self.entries.len()
             && let Err(error) = self.save()
         {
-            report.fail(format!("Could not update QoS journal: {error}"));
+            report.fail(format!("Auto-optimize could not update its record: {}", error_text(&error)));
         }
         for agent in applied {
             let h = &history[&agent];
@@ -390,7 +408,7 @@ impl Engine {
             return false;
         }
         let Some(dir) = crate::session::state_dir() else {
-            self.report.fail("QoS needs a private state directory".into());
+            self.report.fail("Auto-optimize needs a state folder".into());
             return false;
         };
         match Journal::open(dir) {
@@ -401,7 +419,7 @@ impl Engine {
                 true
             }
             Err(error) => {
-                self.report.fail(format!("QoS unavailable: {error}"));
+                self.report.fail(format!("Auto-optimize is unavailable: {}", error_text(&error)));
                 self.retry = Some(Instant::now());
                 false
             }

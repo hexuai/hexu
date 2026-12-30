@@ -225,8 +225,8 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     },
     ExperimentalFeature {
         id: "experimental_resource_qos",
-        title: "Automatic resource QoS",
-        description: "Show Auto-optimize and agent priorities in Resources. Under pressure, background agents yield CPU and disk time to focused work.",
+        title: "Auto-optimize",
+        description: "Offer Auto-optimize and agent priorities in Resources. Under pressure, background agents yield CPU and disk time to focused work.",
         get: |config| config.experimental_resource_qos,
         set: |config, enabled| {
             config.experimental_resource_qos = enabled;
@@ -4064,7 +4064,7 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Network"));
         assert!(controls.iter().any(|(name, _)| name == "Check again"));
         assert!(!config.experimental_resource_qos && !config.auto_optimize);
-        let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Automatic resource QoS");
+        let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Auto-optimize");
         assert!(action.config_changed && config.experimental_resource_qos);
         assert!(!config.auto_optimize);
         config.auto_optimize = true;
