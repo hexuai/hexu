@@ -260,15 +260,21 @@ fn paint_titlebar(painter: &Painter, p: &Palette, window: Rect) -> f32 {
         macos9::preview_bar(painter, bar);
         return bar.bottom();
     }
-    let title = |bar: Rect, right: f32| {
-        let left = bar.left() + 9.0;
-        text(painter, left, bar.center().y, (right - left - 5.0).max(20.0), "TurboPaseo", Weight::Bold, Color32::WHITE);
-        bar.bottom()
-    };
+    if !(p.win2k || p.winxp) {
+        return window.top();
+    }
+    let bar = if p.win2k { bar.translate(Vec2::new(0.0, 3.0)).shrink2(Vec2::new(3.0, 0.0)) } else { bar };
+    let left = bar.left() + 9.0;
+    let right = paint_windows_bar(painter, p, bar);
+    text(painter, left, bar.center().y, (right - left - 5.0).max(20.0), "TurboPaseo", Weight::Bold, Color32::WHITE);
+    bar.bottom()
+}
+
+/// Paints the title bar of Windows 2000 or XP without its title. Returns the left edge of its buttons.
+pub(in crate::ui) fn paint_windows_bar(painter: &Painter, p: &Palette, bar: Rect) -> f32 {
     if p.win2k {
-        let bar = bar.translate(Vec2::new(0.0, 3.0)).shrink2(Vec2::new(3.0, 0.0));
         win2k::paint_caption(painter, bar, win2k::CAPTION);
-        let size = Vec2::new(15.0, 13.0);
+        let size = Vec2::new(bar.height() - 3.0, bar.height() - 5.0);
         let mut at = Pos2::new(bar.right() - 2.0 - size.x, (bar.center().y - size.y * 0.5).round());
         for (glyph, step) in [(Glyph::Cross, size.x + 2.0), (Glyph::Maximize, size.x), (Glyph::Minimize, 0.0)] {
             let button = Rect::from_min_size(at, size);
@@ -276,23 +282,20 @@ fn paint_titlebar(painter: &Painter, p: &Palette, window: Rect) -> f32 {
             win2k::paint_glyph(painter, glyph, button.center(), Color32::BLACK);
             at.x -= step;
         }
-        return title(bar, at.x);
+        return at.x;
     }
-    if p.winxp {
-        winxp::paint_titlebar(painter, bar, true, true);
-        let size = Vec2::splat(11.0);
-        let mut at = Pos2::new(bar.right() - 5.0 - size.x, (bar.center().y - size.y * 0.5).round());
-        for (kind, step) in [
-            (winxp::CaptionKind::Close, size.x + 2.0),
-            (winxp::CaptionKind::Maximize, size.x + 2.0),
-            (winxp::CaptionKind::Minimize, 0.0),
-        ] {
-            winxp::paint_caption_button(painter, Rect::from_min_size(at, size), kind, true, false, false, false);
-            at.x -= step;
-        }
-        return title(bar, at.x);
+    winxp::paint_titlebar(painter, bar, true, true);
+    let size = Vec2::splat(bar.height() - 7.0);
+    let mut at = Pos2::new(bar.right() - 5.0 - size.x, (bar.center().y - size.y * 0.5).round());
+    for (kind, step) in [
+        (winxp::CaptionKind::Close, size.x + 2.0),
+        (winxp::CaptionKind::Maximize, size.x + 2.0),
+        (winxp::CaptionKind::Minimize, 0.0),
+    ] {
+        winxp::paint_caption_button(painter, Rect::from_min_size(at, size), kind, true, false, false, false);
+        at.x -= step;
     }
-    window.top()
+    at.x
 }
 
 fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {

@@ -1,6 +1,6 @@
 mod daemon;
 mod install;
-mod preview;
+pub(super) mod preview;
 mod speech;
 mod tools;
 
