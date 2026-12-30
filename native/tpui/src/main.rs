@@ -1462,17 +1462,17 @@ mod vsync_tests {
 
     #[test]
     fn cli_parses_positional_and_flag_deep_links() {
-        let positional = super::parse_args_from(["paseo://agent/ag-1".to_owned()]);
-        assert_eq!(positional.deep_link.as_deref(), Some("paseo://agent/ag-1"));
+        for scheme in ["TurboPaseo", "paseo", "TP"] {
+            let link = format!("{scheme}://agent/ag-1");
+            let positional = super::parse_args_from([link.clone()]);
+            assert_eq!(positional.deep_link.as_deref(), Some(link.as_str()));
 
-        let flagged = super::parse_args_from([
-            "--open-url".to_owned(),
-            "paseo://workspace/ws-2".to_owned(),
-        ]);
-        assert_eq!(flagged.deep_link.as_deref(), Some("paseo://workspace/ws-2"));
+            let flagged = super::parse_args_from(["--open-url".to_owned(), link.clone()]);
+            assert_eq!(flagged.deep_link.as_deref(), Some(link.as_str()));
+        }
 
-        let non_paseo = super::parse_args_from(["https://example.com".to_owned()]);
-        assert_eq!(non_paseo.deep_link, None);
+        let unrelated = super::parse_args_from(["https://example.com".to_owned()]);
+        assert_eq!(unrelated.deep_link, None);
     }
 
     #[test]

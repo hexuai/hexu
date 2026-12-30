@@ -1,5 +1,9 @@
 //! Install a downloaded desktop build and its CLI. Only workers touch the host.
 
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "../install/url_handlers.rs"]
+mod url_handlers;
+
 use crate::{host, releases};
 use std::env;
 use std::fs;
@@ -105,7 +109,10 @@ pub(crate) fn detect() -> Option<Plan> {
         bin,
         missing_path,
         #[cfg(target_os = "linux")]
-        share: home.join(".local/share"),
+        share: env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share")),
     })
 }
 
@@ -236,7 +243,11 @@ impl Plan {
             &icon,
             |new| fs::write(new, include_bytes!("../assets/icons/512x512/tpui.png")),
             || publish(&entry, |new| fs::write(new, desktop), || Ok(())),
-        )
+        )?;
+        if !cfg!(test) {
+            url_handlers::register(entry.parent().unwrap());
+        }
+        Ok(())
     }
 }
 
@@ -335,7 +346,8 @@ try {
 } finally { $key.Dispose() }
 "#,
                     &link,
-                )
+                )?;
+                url_handlers::register(&self.destination)
             },
         )?;
         #[link(name = "user32")]
@@ -664,7 +676,10 @@ mod tests {
                     destination: bin.join("tpui"),
                     bin,
                     missing_path: true,
-                    share: home.join(".local/share"),
+                    share: env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share")),
                 },
             )
         }
@@ -687,7 +702,7 @@ mod tests {
             let path = plan.destination.display().to_string().replace('%', "%%");
             assert!(entry.contains(&format!("Exec=\"{path}\" %u\n")));
             assert!(entry.contains("Icon=tpui\n"));
-            assert!(entry.contains("MimeType=x-scheme-handler/paseo;"));
+            assert!(entry.contains("MimeType=x-scheme-handler/turbopaseo;x-scheme-handler/paseo;x-scheme-handler/tp;"));
             assert!(plan.share.join("icons/hicolor/512x512/apps/tpui.png").is_file());
             assert_eq!(plan.bin.read_dir().unwrap().count(), 1);
         }

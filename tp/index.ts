@@ -16,6 +16,8 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import registerLinux from "../native/tpui/install/register-linux.sh" with { type: "text" };
+import registerWindows from "../native/tpui/install/register-windows.ps1" with { type: "text" };
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { checkSetting, help, note, outputFormat, pairArgs, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
@@ -409,14 +411,25 @@ function linkUi(): boolean {
   const { target, dir } = found;
   if (IS_WIN) {
     const current = windowsUiShimTarget(UI_LINK, OPT);
-    if (current === target) return false;
     if (current === "") {
       warn(`left ${UI_LINK}, not a turbopaseo link; the installed one is ${target}`);
       return false;
     }
-    mkdirSync(BIN, { recursive: true });
-    replaceFile(UI_LINK, windowsShimText(target));
-    return true;
+    if (current !== target) {
+      mkdirSync(BIN, { recursive: true });
+      replaceFile(UI_LINK, windowsShimText(target));
+    }
+    const systemRoot = process.env.SystemRoot;
+    if (systemRoot) {
+      const shell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      const result = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command", registerWindows], {
+        env: { ...process.env, TPUI_APP: target },
+        encoding: "utf8",
+        windowsHide: true,
+      });
+      if (result.status !== 0) warn("Could not register TurboPaseo URLs");
+    }
+    return current !== target;
   }
   const link = readLink(UI_LINK);
   if (link !== undefined && !link.startsWith(OPT + "/")) {
@@ -426,7 +439,7 @@ function linkUi(): boolean {
   const desktopFile = releaseDesktopFile(dir);
   const entry = desktopFile !== undefined
     ? readFileSync(desktopFile, "utf8")
-        .replace(/^Exec=.*$/m, () => `Exec="${UI_LINK.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%")}"`)
+        .replace(/^Exec=.*$/m, () => `Exec="${UI_LINK.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%".replace(/\\/g, "\\\\"))}" %u`)
         .replace(/^Icon=.*$/m, () => `Icon=${join(dir, "tpui.png")}`)
         .replace(/\n*$/, `\n${UI_MARKER}\n`)
     : undefined;
@@ -434,7 +447,6 @@ function linkUi(): boolean {
   const hasLegacyManaged = isManagedDesktopEntry(LEGACY_UI_ENTRY);
   const canWriteEntry = entry !== undefined && (old === undefined || old.includes(UI_MARKER));
   const desktopChanged = (canWriteEntry && old !== entry) || (entry !== undefined && hasLegacyManaged);
-  if (link === target && !desktopChanged) return false;
   if (link !== target) {
     mkdirSync(BIN, { recursive: true });
     replaceLink(target, UI_LINK);
@@ -446,7 +458,10 @@ function linkUi(): boolean {
   if (entry !== undefined && hasLegacyManaged) {
     rmSync(LEGACY_UI_ENTRY, { force: true });
   }
-  return true;
+  if (HOST.startsWith("linux-") && canWriteEntry && entry.includes("x-scheme-handler/turbopaseo;")) {
+    spawnSync("/bin/sh", ["-c", registerLinux, "tpui-register", dirname(UI_ENTRY)], { stdio: "ignore" });
+  }
+  return link !== target || desktopChanged;
 }
 
 /** Removes what linkUi made. Returns whether there was anything. */

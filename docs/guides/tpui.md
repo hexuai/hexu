@@ -36,6 +36,12 @@ Standalone builds check GitHub 10 s after launch and every 6 h, verify SHA-256, 
 
 Swift AppKit shell: [macOS builds](../../native/tpui/macos/).
 
+### Deep links
+
+TPUI accepts `turbopaseo://`, `paseo://`, and `tp://` with the same routes. Scheme names are case-insensitive. Run `tpui "turbopaseo://settings/connection"` to open Connection settings. If TPUI is running, the existing window handles the link.
+
+Use `turbopaseo://` for links that should open TPUI from another app. The Linux and Windows installers preserve existing handlers for `paseo://` and `tp://`. Linux packages advertise all three schemes through their desktop entries. macOS advertises all three through the app bundle.
+
 ## Setup wizard
 
 Opens first launch; reopen via **Settings → Setup wizard** or Command Center.
