@@ -72,12 +72,13 @@ export const tour: Chapter[] = [
   {
     label: "Split panes",
     title: "Unified split panes",
-    summary: "Drag any tab to a pane edge to split it. Drop a pane header on another pane’s center to swap them. Keep the agent, terminal, browser and Computer Use in view together.",
+    summary: "Drag an agent, terminal, browser or Computer Use tab to a pane edge to split it. Drop a pane header on another pane’s center to swap them. Press Ctrl+backtick (Cmd+backtick on macOS) to toggle Quick Terminal over the split.",
     guide: "tpui.md#terminals-and-browser-tabs",
     steps: [
       { label: "Split and swap panes", seconds: 7, demo: "split" },
       { label: "Drag to split", seconds: 4, shot: "tpui-split-pane", alt: "Dragging a chat tab to the edge of the current pane" },
       { label: "Swap panes", seconds: 4, shot: "tpui-reorder-pane", alt: "Two chats side by side after swapping pane positions" },
+      { label: "Quake-style Quick Terminal", seconds: 12, demo: "quick-terminal" },
       { label: "Review the checkout fix", seconds: 5, shot: "tpui-split", alt: "Reviewing a checkout diff with the browser above a White on Black libghostty-vt terminal" },
     ],
   },

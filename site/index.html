@@ -80,6 +80,9 @@
     <button type="button" data-next aria-label="Next chapter" title="Next chapter (Right)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5h2v14h-2zM5 5l11 7-11 7z"/></svg>
     </button>
+    <button type="button" data-fullscreen aria-label="View tour full screen" title="View tour full screen" hidden>
+      {{fullscreen-icon}}
+    </button>
     <div class="track" aria-hidden="true"><div></div></div>
     <span class="clock"></span>
   </div>
@@ -123,6 +126,16 @@
         {{demo split}}
         <figcaption><h3>Unified split panes</h3><p>Drag an agent, terminal, browser or Computer Use tab to any pane edge to split it. Drop a pane header in the center of another pane to swap them. <a href="doc:tpui.md#terminals-and-browser-tabs">About split panes</a></p></figcaption>
       </figure>
+    </div>
+
+    <div class="group wide-first" id="quick-terminal">
+      <div class="say">
+        <h3>Quake-style Quick Terminal</h3>
+        <p>Press <kbd>Ctrl+`</kbd> to slide a shell down over your chats. Run <code>bun test</code> and search the output with <kbd>Ctrl+F</kbd>. Press <kbd>Ctrl+`</kbd> again to hide the shell. It keeps running while you pick up your draft.</p>
+        <p>On macOS, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.</p>
+        <p><a href="doc:tpui.md#terminals-and-browser-tabs">About Quick Terminal</a></p>
+      </div>
+      {{demo quick-terminal}}
     </div>
 
     <div class="group wide-first flip" id="timeline">

@@ -39,6 +39,27 @@
     });
   }
 
+  function fullscreen(container, button, label) {
+    if (!document.fullscreenEnabled || !container.requestFullscreen) return;
+    const update = () => {
+      button.title = document.fullscreenElement === container ? "Exit full screen" : "View full screen";
+      button.ariaLabel = button.title + ". " + label;
+    };
+    button.hidden = false;
+    button.onclick = event => {
+      if (button.href && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
+      event.preventDefault();
+      if (document.fullscreenElement === container) document.exitFullscreen();
+      else container.requestFullscreen().catch(() => {
+        if (button.href) location.assign(button.href);
+        else button.hidden = true;
+      });
+    };
+    container.onfullscreenchange = update;
+    update();
+  }
+
+  fullscreen(tour, tour.querySelector("[data-fullscreen]"), "Feature Tour");
   for (const demo of document.querySelectorAll(".demo")) {
     const video = demo.querySelector("video");
     const button = demo.querySelector("button");
@@ -52,18 +73,7 @@
       button.title = video.paused ? "Play demo" : "Pause demo";
       button.ariaLabel = button.title + ". " + video.ariaLabel;
     };
-    if (document.fullscreenEnabled && demo.requestFullscreen) {
-      expand.onclick = event => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        if (document.fullscreenElement === demo) document.exitFullscreen();
-        else demo.requestFullscreen().catch(() => location.assign(expand.href));
-      };
-      demo.onfullscreenchange = () => {
-        expand.title = document.fullscreenElement === demo ? "Exit full screen" : "View full screen";
-        expand.ariaLabel = expand.title + ". " + video.ariaLabel;
-      };
-    }
+    fullscreen(demo, expand, video.ariaLabel);
     update();
     button.hidden = false;
     button.onclick = () => {
