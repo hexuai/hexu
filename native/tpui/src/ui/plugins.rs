@@ -759,7 +759,8 @@ fn subscription_availability(ui: &mut Ui, p: &Palette, accounts: &[SubscriptionA
                 }
                 let seg_w = (usable_w * count as f32 / accounts.len() as f32).max(4.0);
                 let segment = Rect::from_min_size(Pos2::new(x, track.top()), Vec2::new(seg_w, track.height()));
-                ui.painter().rect_filled(segment, track_r, tone.fill(p));
+                let color = if tone == Tone::Neutral { p.dot_idle } else { tone.fill(p) };
+                ui.painter().rect_filled(segment, track_r, color);
                 x += seg_w + gap;
             }
             ui.add_space(4.0);
