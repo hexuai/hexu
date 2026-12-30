@@ -1325,6 +1325,7 @@ impl AppState {
         self.pending_detaches.clear();
         self.pending_permission_responses.clear();
         self.pending_workspace_archives.clear();
+        self.sweep = Default::default();
         self.pending_workspace_pins.clear();
         self.pending_project_removals.clear();
         self.daybreak_in_flight.clear();
