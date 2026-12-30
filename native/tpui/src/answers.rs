@@ -1028,10 +1028,12 @@ impl AppState {
         self.manager.window_hidden = true;
         self.changed_while_hidden |= self.drain_daemon_events(ctx);
         self.manager.window_hidden = false;
+        self.deliver_space_transcript(ctx);
         self.vibe.tick_hidden();
         crate::spydr::tick(self, ctx);
         crate::bug_reports::tick(self, ctx);
         self.watch_import(ctx);
+        self.poll_benchmarks(ctx);
         self.poll_statistics(ctx, false);
         self.report_presence(false, false);
     }

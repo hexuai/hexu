@@ -1,3 +1,5 @@
+mod space_dictation;
+
 use super::{key_press, press_with, raw_input, run_pass, test_ctx_and_state, tops_until_rest};
 use crate::client::UiCommand;
 use crate::protocol::AgentSnapshot;

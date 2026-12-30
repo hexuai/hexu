@@ -172,13 +172,22 @@ fn events_stop_on_interrupt_or_closed_pipe() {
             .unwrap();
         let mut socket = daemon(l);
         subscriptions(&mut socket);
-        if interrupt {
+        let close = if interrupt {
             assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+            socket.read().unwrap()
         } else {
             drop(child.stdout.take());
-            send(&mut socket, event("a"))
-        }
-        let close = socket.read().unwrap();
+            // A process that another thread starts has the pipe for a moment too, so the first event may
+            // still find a reader.
+            let wait = Some(Duration::from_millis(100));
+            socket.get_mut().set_read_timeout(wait).unwrap();
+            let mut tries = 0..50;
+            let close = tries.find_map(|_| {
+                send(&mut socket, event("a"));
+                socket.read().ok()
+            });
+            close.expect("tp ends")
+        };
         assert!(close.is_close());
         assert!(child.wait().unwrap().success())
     }
@@ -192,7 +201,7 @@ mod releases {
         io::{BufRead, BufReader, Write},
     };
     const TAG: &str = "tp-v900.1.2-3";
-    const SCRIPT: &str = "#!/bin/sh\necho tp-v900.1.2-3\n";
+    const SCRIPT: &str = "#!/bin/sh\n[ \"$1\" = schema ] && echo '{\"version\":\"tp-v900.1.2-3\"}' || echo tp-v900.1.2-3\n";
     fn serve(l: TcpListener, count: usize, program: &str, checksum: &str) {
         for _ in 0..count {
             let (mut stream, _) = l.accept().unwrap();

@@ -1068,8 +1068,12 @@ mod tests {
             // SAFETY: ioprio_get reads the priority of the test child.
             unsafe { libc::syscall(libc::SYS_ioprio_get, 1, pid) as i32 }
         };
-        let original = ionice();
-        assert!(original >= 0);
+        // A child can inherit idle I/O priority, leaving nothing to lower.
+        let original = (2 << 13) | 4;
+        // SAFETY: ioprio_set sets best-effort priority on our live test child.
+        let result = unsafe { libc::syscall(libc::SYS_ioprio_set, 1, pid, original) };
+        assert_eq!(result, 0, "{}", io::Error::last_os_error());
+        assert_eq!(ionice(), original);
         let change = Change {
             agent: "test".into(),
             process: id,
@@ -1121,7 +1125,8 @@ mod tests {
         assert_eq!(restored.action, change.transition(false));
         assert!(!dir.join(JOURNAL).exists());
         let mut log = Journal::open(dir.clone()).unwrap();
-        log.apply(vec![change], &mut report, &history, Pressure::default());
+        log.apply(vec![change.clone()], &mut report, &history, Pressure::default());
+        assert_eq!(ionice(), change.applied);
         engine.journal = Some(log);
         engine.reset("disabled");
         assert_eq!(ionice(), original);

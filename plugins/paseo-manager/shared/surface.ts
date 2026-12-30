@@ -148,7 +148,7 @@ export const resourceAction = defineRpc({
   input: z.object({
     ...guardFields,
     action: z.enum([
-      "summary", "inspect", "refresh", "set_auto_optimize", "set_agent_priority",
+      "summary", "inspect", "refresh", "history", "set_auto_optimize", "set_agent_priority",
       "qos_log", "qos_restore",
       "set_cpu_limit", "set_disk_limit", "compact_database", "clean_scratch", "stop_process",
     ]),
@@ -165,6 +165,8 @@ export const resourceAction = defineRpc({
     workspaceId: id.optional(),
     offset: index.optional(),
     cursor: z.string().regex(/^[0-9]{1,12}$/).optional(),
+    since: z.number().int().nonnegative().optional(),
+    windowSec: z.number().int().min(1).max(900).optional(),
     outcome: z.enum(["throttled", "restored", "skipped", "refused", "error", "policy_changed"]).optional(),
     limit: z.number().int().min(1).max(50).optional(),
     enabled: z.boolean().optional(),

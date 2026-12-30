@@ -164,6 +164,11 @@ impl AppState {
                     self.changes.listed(&delta.id, None);
                     None
                 }
+                // These handlers invalidate the consumers after checking the reply.
+                DaemonEvent::FileContentLoaded { .. }
+                | DaemonEvent::ExplorerPrefetched { .. }
+                | DaemonEvent::UploadedImageLoaded { .. }
+                | DaemonEvent::SchedulesListed(_) => None,
                 // No panel shows the graph or a terminal.
                 DaemonEvent::TimelineStreamItem { .. }
                 | DaemonEvent::TurnEnded { .. }
@@ -1811,6 +1816,9 @@ impl AppState {
                         (None, None) => RemoteImageState::Failed("Could not load image".into()),
                     };
                     self.remote_images.insert(path, state);
+                    // The worker wakeup also runs here on the UI thread, outside its observer.
+                    self.changes.pane(crate::pane::Pane::Conversation);
+                    self.changes.pane(crate::pane::Pane::Explorer);
                     if self.tab_prefetch.awaiting_images() {
                         self.changes.pane(crate::pane::Pane::Tabs);
                         self.changes.pane(crate::pane::Pane::Chrome);
@@ -2496,6 +2504,7 @@ impl AppState {
                 DaemonEvent::PluginNotification(notification) => self.plugin_notification(notification),
                 DaemonEvent::SchedulesListed(list) => {
                     self.schedules.items = list;
+                    self.changes.pane(crate::pane::Pane::Sidebar);
                     self.schedules.loaded = true;
                     self.schedules.loading = false;
                     self.schedules.error = None;
@@ -2607,11 +2616,11 @@ impl AppState {
                 }
                 DaemonEvent::DictationFinal { dictation_id, text } => {
                     if self.dictation.stream_id() == Some(&dictation_id) {
-                        if let Some(act) = self.dictation.on_final(&dictation_id, text) {
-                            self.apply_dictation_actions(ctx, vec![act]);
-                        } else {
+                        let action = self.dictation.on_final(&dictation_id, text);
+                        if action.is_none() {
                             self.manager.dictation.auto_send_on_final = false;
                         }
+                        self.apply_dictation_actions(ctx, action.into_iter().collect());
                     }
                 }
                 DaemonEvent::DictationError {
@@ -2621,9 +2630,8 @@ impl AppState {
                 } => {
                     if self.dictation.stream_id() == Some(&dictation_id) {
                         self.manager.dictation.auto_send_on_final = false;
-                        if let Some(act) = self.dictation.on_error(&dictation_id, error.clone(), retryable) {
-                            self.apply_dictation_actions(ctx, vec![act]);
-                        }
+                        let action = self.dictation.on_error(&dictation_id, error.clone(), retryable);
+                        self.apply_dictation_actions(ctx, action.into_iter().collect());
                     }
                     if !self.vibe.active {
                         self.show_toast(Toast::failed("Dictation stopped").detail(error));

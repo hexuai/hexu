@@ -109,7 +109,7 @@ const GROUPS: &[Destination] = &[
     group(
         Voice,
         "Dictation",
-        "enable speech to text stt transcription review before sending manager dictation Ctrl+Space provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode",
+        "enable speech to text stt transcription review before sending manager dictation Ctrl+Space chat hold Space release to send provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode",
     ),
     group(
         Voice,
@@ -189,7 +189,7 @@ const GROUPS: &[Destination] = &[
     group(
         Connection,
         "Clipboard sync",
-        "sync clipboard across hosts copy paste remote maximum size sensitive pause",
+        "sync clipboard across hosts copy paste remote maximum size limit sensitive pause leave out credentials private keys access tokens",
     ),
     group(
         Connection,
@@ -237,9 +237,9 @@ const GROUPS: &[Destination] = &[
     group(
         Updates,
         "Updates",
-        "tpui check auto update download updates restart automatically install version release github",
+        "tpui check auto update download updates restart automatically install version release github rollback roll back earlier skipped",
     ),
-    group(Updates, "TurboPaseo daemon", "paseo tp launcher check install restart reload update"),
+    group(Updates, "TurboPaseo daemon", "paseo tp launcher check install restart reload update rollback roll back skipped"),
     advanced(group(Updates, "Diagnostics", "frame timing performance fps hud cpu graphs"), Expert),
 ];
 
@@ -489,6 +489,7 @@ mod tests {
             ("manager name", "Manager", Standard),
             ("enable dictation", "Dictation", Standard),
             ("review before sending", "Dictation", Standard),
+            ("chat release to send", "Dictation", Standard),
             ("pairing qr", "Pair another device", SettingsLevel::Simple),
             ("network scan", "On this network", SettingsLevel::Simple),
             ("fps hud", "Diagnostics", Expert),
@@ -502,6 +503,8 @@ mod tests {
             ("agent shell", "Running agents", Expert),
             ("agent profiles", "Agent profiles", Standard),
             ("profile thinking", "Agent profiles", Standard),
+            ("leave out credentials", "Clipboard sync", SettingsLevel::Simple),
+            ("clipboard access tokens", "Clipboard sync", SettingsLevel::Simple),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),
             ("porffor aot", "Features", SettingsLevel::Experimental),
             ("qos", "Auto-optimize", SettingsLevel::Experimental),

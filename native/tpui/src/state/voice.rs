@@ -1,10 +1,100 @@
-use super::{ActiveView, AppState, ConnectionState};
+use super::{ActiveView, AppState, ComposerDraft, ConnectionState};
 use crate::client::{NOT_CONNECTED, UiCommand};
 use crate::dictation::ListenMode;
 use crate::protocol::AgentStatus;
 use crate::toast::Toast;
 
+pub(crate) struct SpaceDictation {
+    agent_id: Option<String>,
+    pub(crate) released: bool,
+    transcript: Option<String>,
+}
+
+fn append_transcript(draft: &mut String, text: &str) {
+    if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
+        draft.push(' ');
+    }
+    draft.push_str(text);
+}
+
 impl AppState {
+    pub(crate) fn track_space_dictation(&mut self, agent_id: Option<String>) {
+        self.space_dictation = Some(SpaceDictation { agent_id, released: false, transcript: None });
+    }
+
+    pub(crate) fn space_dictation_hint(&self) -> Option<&'static str> {
+        let dictation = self.space_dictation.as_ref()?;
+        if !self.dictation.is_recording() {
+            return None;
+        }
+        Some(if dictation.agent_id.is_some() && !self.config.review_manager_dictation_before_send {
+            "Release Space to send"
+        } else {
+            "Release Space to insert"
+        })
+    }
+
+    pub(crate) fn has_space_transcript(&self) -> bool {
+        self.space_dictation.as_ref().is_some_and(|hold| hold.transcript.is_some())
+    }
+
+    /// Applies the transcript after this frame's composer edits and attachment drops.
+    pub(crate) fn deliver_space_transcript(&mut self, ctx: &egui::Context) {
+        let Some(SpaceDictation { agent_id, released, transcript: Some(text) }) =
+            self.space_dictation.take_if(|hold| hold.transcript.is_some())
+        else {
+            return;
+        };
+        match agent_id {
+            Some(id) if self.agents.contains_key(&id) => {
+                let selected = self.selected_agent_id.as_deref() == Some(&id);
+                let empty = if selected {
+                    self.composer_text.is_empty() && self.pasted_images.is_empty()
+                } else {
+                    self.drafts.get(&id).is_none_or(|draft| draft.text.is_empty() && draft.images.is_empty())
+                };
+                if released && empty && !self.closed_tabs.contains(&id)
+                    && !self.config.review_manager_dictation_before_send
+                {
+                    self.send_dictation_to_chat(id, ComposerDraft { text, images: Vec::new() });
+                } else if selected {
+                    append_transcript(&mut self.composer_text, &text);
+                    if self.active_view == ActiveView::Conversation {
+                        self.focus_composer = true;
+                        self.cursor_to_end = true;
+                    }
+                } else {
+                    append_transcript(&mut self.drafts.entry(id).or_default().text, &text);
+                }
+            }
+            Some(_) => {
+                if self.selected_agent_id.as_ref().is_none_or(|id| !self.agents.contains_key(id)) {
+                    self.open_new_agent_in_workspace(None);
+                }
+                self.insert_dictated_text(&text);
+                self.show_toast(Toast::warning("Original chat is gone").detail("Dictation kept as a draft"));
+            }
+            None => {
+                append_transcript(&mut self.new_workspace.prompt, &text);
+                if self.active_view == ActiveView::NewWorkspace {
+                    self.focus_composer = true;
+                    self.cursor_to_end = true;
+                }
+            }
+        }
+        self.changes.everything();
+        ctx.request_repaint();
+    }
+
+    fn stage_space_transcript(&mut self, text: String, draft: bool) {
+        if let Some(hold) = &mut self.space_dictation {
+            hold.released &= !draft;
+            if !text.trim().is_empty() {
+                hold.transcript = Some(text);
+            }
+        }
+    }
+
     /// Polls active microphone dictation outside Vibe Mode (no-op when idle).
     pub fn poll_dictation(&mut self, ctx: &egui::Context) {
         if !self.dictation.is_active() {
@@ -39,6 +129,8 @@ impl AppState {
                     if self.manager.dictation.open {
                         self.manager.dictation.auto_send_on_final = false;
                         self.handle_manager_dictation_final(ctx, text);
+                    } else if self.space_dictation.is_some() {
+                        self.stage_space_transcript(text, true);
                     } else {
                         if self.vibe.active {
                             self.minimize_vibe_mode(ctx);
@@ -52,11 +144,16 @@ impl AppState {
                         crate::ui::vibe::handle_final_transcript(ctx, self, text, now);
                     } else if self.manager.dictation.open {
                         self.handle_manager_dictation_final(ctx, text);
+                    } else if self.space_dictation.is_some() {
+                        self.stage_space_transcript(text, false);
                     } else {
                         self.insert_dictated_text(&text);
                     }
                 }
             }
+        }
+        if self.dictation.stream_id().is_none() && !self.has_space_transcript() {
+            self.space_dictation = None;
         }
     }
 
@@ -75,10 +172,7 @@ impl AppState {
                 &mut self.composer_text
             }
         };
-        if !target.is_empty() && !target.ends_with(char::is_whitespace) {
-            target.push(' ');
-        }
-        target.push_str(trimmed);
+        append_transcript(target, trimmed);
         self.focus_composer = true;
         self.cursor_to_end = true;
     }
@@ -123,6 +217,7 @@ impl AppState {
 
     /// Cancels an active dictation stream and stops microphone capture in regular mode.
     pub fn cancel_dictation(&mut self, ctx: &egui::Context) {
+        self.space_dictation = None;
         self.manager.dictation.auto_send_on_final = false;
         let acts = self.dictation.cancel_current();
         self.apply_dictation_actions(ctx, acts);

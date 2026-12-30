@@ -128,10 +128,14 @@ fn cloud(p: Vec3, octaves: u32) -> f32 {
     sum / most
 }
 
-/// How bright a surface is at `p` on the unit ball.
-fn surface(kind: usize, p: Vec3) -> f32 {
+/// All six maps sample the same grain and eddies at each point on the unit ball.
+fn surfaces(p: Vec3) -> [f32; SURFACES] {
     let grain = noise(p * 84.0) - 0.5;
     let eddies = cloud(p * 22.0, 3) - 0.5;
+    std::array::from_fn(|kind| surface(kind, p, grain, eddies))
+}
+
+fn surface(kind: usize, p: Vec3, grain: f32, eddies: f32) -> f32 {
     let base = match kind {
         // A star: grains and darker spots.
         0 => {
@@ -211,7 +215,10 @@ fn cell_value(x: f32, y: f32, which: usize) -> f32 {
     }
 }
 
-pub fn draw() -> ColorImage {
+pub fn draw(wanted: impl Fn() -> bool) -> Option<ColorImage> {
+    if !wanted() {
+        return None;
+    }
     let mut pixels = vec![Color32::TRANSPARENT; WIDTH * HEIGHT];
     let mut put = |x: usize, y: usize, color: Color32| pixels[y * WIDTH + x] = color;
     // Noise below one step of brightness hides the edges between the steps.
@@ -265,14 +272,17 @@ pub fn draw() -> ColorImage {
             }
         }
     }
-    for kind in 0..SURFACES {
-        let (left, top) = surface_origin(kind);
-        for y in 0..SURFACE_HEIGHT {
-            let up = ((y as f32 + 0.5) / SURFACE_HEIGHT as f32 - 0.5) * PI;
-            for x in 0..TURN {
-                let turn = (x as f32 + 0.5) / TURN as f32 * TAU;
-                let p = Vec3::new(up.cos() * turn.cos(), up.sin(), up.cos() * turn.sin());
-                let shade = Color32::from_gray(level(surface(kind, p), x, y));
+    for y in 0..SURFACE_HEIGHT {
+        if !wanted() {
+            return None;
+        }
+        let up = ((y as f32 + 0.5) / SURFACE_HEIGHT as f32 - 0.5) * PI;
+        for x in 0..TURN {
+            let turn = (x as f32 + 0.5) / TURN as f32 * TAU;
+            let p = Vec3::new(up.cos() * turn.cos(), up.sin(), up.cos() * turn.sin());
+            for (kind, value) in surfaces(p).into_iter().enumerate() {
+                let (left, top) = surface_origin(kind);
+                let shade = Color32::from_gray(level(value, x, y));
                 put(left + x, top + y, shade);
                 if x + 1 == TURN {
                     put(left - 1, top + y, shade);
@@ -293,9 +303,8 @@ pub fn draw() -> ColorImage {
             let shade = lit(u / 0.9, v / 0.9) * cover;
             if cover > 0.0 {
                 let p = Vec3::new(u / 0.9, v / 0.9, (1.0 - far * far).max(0.0).sqrt());
-                for kind in 0..SURFACES {
+                for (kind, albedo) in surfaces(p).into_iter().enumerate() {
                     let cell = disc(kind);
-                    let albedo = surface(kind, p);
                     let diffuse = if kind == 0 { 1.0 } else { lit(p.x, p.y) };
                     let shine = (-((p.x + 0.3).powi(2) + (p.y + 0.35).powi(2)) * 35.0).exp();
                     let value = diffuse * (0.24 + 0.82 * albedo) + 0.44 * shine;
@@ -311,7 +320,7 @@ pub fn draw() -> ColorImage {
             put(BEAM.x + x, BEAM.y + y, Color32::from_white_alpha(level(beam, x, y)));
         }
     }
-    ColorImage::new([WIDTH, HEIGHT], pixels)
+    Some(ColorImage::new([WIDTH, HEIGHT], pixels))
 }
 
 fn surface_origin(kind: usize) -> (usize, usize) {
@@ -683,8 +692,30 @@ mod tests {
     }
 
     #[test]
+    fn an_abandoned_graph_stops_before_drawing_the_atlas() {
+        let checks = std::cell::Cell::new(0);
+        let result = draw(|| {
+            checks.set(checks.get() + 1);
+            false
+        });
+        assert!(result.is_none());
+        assert_eq!(checks.get(), 1);
+    }
+
+    #[test]
+    fn shared_surface_samples_match_independent_evaluation() {
+        for i in 0..128 {
+            let p = Vec3::new(chance(i), chance(i + 1), chance(i + 2));
+            for (kind, actual) in surfaces(p).into_iter().enumerate() {
+                let expected = surface(kind, p, noise(p * 84.0) - 0.5, cloud(p * 22.0, 3) - 0.5);
+                assert_eq!(actual.to_bits(), expected.to_bits(), "point {i}, map {kind}");
+            }
+        }
+    }
+
+    #[test]
     fn every_surface_has_detail_and_every_light_fades_at_its_edge() {
-        let image = draw();
+        let image = draw(|| true).unwrap();
         let at = |x: usize, y: usize| image.pixels()[y * WIDTH + x];
         for kind in 0..SURFACES {
             let (x, y) = surface_origin(kind);

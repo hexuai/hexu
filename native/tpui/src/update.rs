@@ -1,14 +1,17 @@
-//! Notices that the executable was replaced and restarts into the new one. `releases.rs` replaces it.
+//! Notices that the executable was replaced and restarts into the new one. `releases.rs` replaces it,
+//! and `known_good.rs` goes back if the new one does not start.
 
-use crate::releases::Releases;
+use crate::known_good::{Skipped, Versions};
+use crate::releases::{Releases, release_tag};
 use crossbeam_channel::{Receiver, Sender};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-/// Set for the process that takes over: `update` for a new build, `restart` for the same one.
-const TAKEOVER_ENV: &str = "TPUI_TAKEOVER";
+/// Set for the process that takes over: `update` for a new build, `restart` for the same one, and
+/// `rollback` for the earlier one after a new build that did not start.
+pub(crate) const TAKEOVER_ENV: &str = "TPUI_TAKEOVER";
 /// The process that this one takes over from. Windows cannot replace a process by another one.
 #[cfg(windows)]
 pub(crate) const PREVIOUS_ENV: &str = "TPUI_PREVIOUS";
@@ -24,14 +27,14 @@ pub const IDLE: Duration = Duration::from_secs(3);
 
 /// Tells one build of the executable from another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stamp {
+pub(crate) struct Stamp {
     inode: u64,
     len: u64,
     modified: Option<SystemTime>,
 }
 
 impl Stamp {
-    fn of(path: &Path) -> Option<Self> {
+    pub(crate) fn of(path: &Path) -> Option<Self> {
         let meta = std::fs::metadata(path).ok()?;
         #[cfg(unix)]
         let inode = std::os::unix::fs::MetadataExt::ino(&meta);
@@ -72,9 +75,22 @@ impl Watch {
     }
 }
 
-/// Whether this process took over from another one, and whether that was for a new build.
-pub fn takeover() -> Option<bool> {
-    std::env::var_os(TAKEOVER_ENV).map(|reason| reason == "update")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takeover {
+    Update,
+    Restart,
+    /// The new build did not start, and this is the one before it.
+    Rollback,
+}
+
+/// Whether this process took over from another one, and why.
+pub fn takeover() -> Option<Takeover> {
+    let reason = std::env::var_os(TAKEOVER_ENV)?;
+    Some(match reason.to_str() {
+        Some("update") => Takeover::Update,
+        Some("rollback") => Takeover::Rollback,
+        _ => Takeover::Restart,
+    })
 }
 
 /// Waits until the process that this one takes over from has ended, because it locks files of the
@@ -87,9 +103,69 @@ pub fn wait_for_previous() {
     wait_for_end(id, PREVIOUS_TIMEOUT);
 }
 
+/// Returns whether the process `id` has ended within `timeout`. It need not be a child of this one.
+#[cfg(unix)]
+pub(crate) fn wait_for_end(id: u32, timeout: Duration) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(id) else { return true };
+    let gone = |code: Option<i32>| code == Some(libc::ESRCH);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        // SAFETY: a system call without pointers.
+        let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        if opened >= 0 {
+            // SAFETY: the call returned a new descriptor, which nothing else owns.
+            let process = unsafe { OwnedFd::from_raw_fd(opened as i32) };
+            let mut wait = libc::pollfd { fd: process.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let millis = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+            // SAFETY: `wait` is one descriptor and outlives the call.
+            return unsafe { libc::poll(&raw mut wait, 1, millis) } > 0;
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        // SAFETY: a system call without pointers.
+        let queue = unsafe { libc::kqueue() };
+        if queue >= 0 {
+            // SAFETY: the call returned a new descriptor, which nothing else owns.
+            let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+            let mut event = libc::kevent {
+                ident: id as usize,
+                filter: libc::EVFILT_PROC,
+                flags: libc::EV_ADD | libc::EV_ONESHOT,
+                fflags: libc::NOTE_EXIT,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            let limit = libc::timespec {
+                tv_sec: libc::time_t::try_from(timeout.as_secs()).unwrap_or(libc::time_t::MAX),
+                tv_nsec: timeout.subsec_nanos().into(),
+            };
+            let (change, found) = (&raw const event, &raw mut event);
+            // SAFETY: both lists are `event`, which outlives the call.
+            let count = unsafe { libc::kevent(queue.as_raw_fd(), change, 1, found, 1, &raw const limit) };
+            if count >= 0 {
+                return count > 0 && (event.flags & libc::EV_ERROR == 0 || event.data == libc::ESRCH as isize);
+            }
+            if gone(io::Error::last_os_error().raw_os_error()) {
+                return true;
+            }
+        }
+    }
+    let has_ended = || {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) != 0 && gone(io::Error::last_os_error().raw_os_error()) }
+    };
+    if !has_ended() {
+        std::thread::sleep(timeout);
+    }
+    has_ended()
+}
+
 /// Returns whether the process `id` has ended within `timeout`.
 #[cfg(windows)]
-fn wait_for_end(id: u32, timeout: Duration) -> bool {
+pub(crate) fn wait_for_end(id: u32, timeout: Duration) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
     // SAFETY: the handle is checked, used only here and closed once.
@@ -105,7 +181,7 @@ fn wait_for_end(id: u32, timeout: Duration) -> bool {
 }
 
 /// The file this process runs, even when another one took its path since.
-fn running_file() -> PathBuf {
+pub(crate) fn running_file() -> PathBuf {
     // In Wine this file exists too, and is Wine.
     let running = PathBuf::from("/proc/self/exe");
     if cfg!(target_os = "linux") && running.exists() {
@@ -226,11 +302,28 @@ fn resolve_tp_target(target: &Path) -> PathBuf {
     target.to_owned()
 }
 
+/// The program on disk that a start of `exe` runs now.
+pub(crate) fn installed_program(exe: &Path) -> PathBuf {
+    resolve_tp_target(&watch_target(exe))
+}
+
+/// What the background threads tell the window.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    /// A new build is on disk. Its release tag is known if an updater put it there.
+    Ready(Option<String>),
+    /// The release that did not start here, if there is one.
+    Skipped(Option<Skipped>),
+}
+
 /// Watches the executable of this process.
 pub struct Updater {
     exe: PathBuf,
-    ready: Receiver<()>,
+    found: Receiver<Found>,
     pub available: bool,
+    /// The release tag of the available build.
+    pub version: Option<String>,
+    pub skipped: Option<Skipped>,
     pub releases: Option<Releases>,
     last_input: Instant,
 }
@@ -246,7 +339,7 @@ impl Updater {
                 (watch_target(&current), Stamp::of(&running_file())?)
             }
         };
-        let (tx, ready) = crossbeam_channel::bounded(1);
+        let (tx, found) = crossbeam_channel::unbounded();
         let releases = Releases::watch(download, tx.clone(), ctx);
         let (path, ctx) = (exe.clone(), ctx.clone());
         let work = move || {
@@ -255,7 +348,7 @@ impl Updater {
             if crate::host::is_flatpak() {
                 match crate::flatpak_portal::wait_for_update() {
                     Ok(()) => {
-                        let _ = tx.try_send(());
+                        let _ = tx.send(Found::Ready(None));
                         ctx.request_repaint();
                     }
                     Err(err) => log::warn!("updates of the Flatpak go unnoticed: {err}"),
@@ -267,8 +360,10 @@ impl Updater {
         std::thread::Builder::new().name("tpui-update".into()).spawn(work).ok()?;
         Some(Self {
             exe,
-            ready,
+            found,
             available: false,
+            version: None,
+            skipped: None,
             releases,
             last_input: Instant::now(),
         })
@@ -276,7 +371,15 @@ impl Updater {
 
     /// Call it on every frame. Returns whether an update waits and the user has paused.
     pub fn poll(&mut self, ctx: &egui::Context) -> bool {
-        self.available |= self.ready.try_recv().is_ok();
+        while let Ok(found) = self.found.try_recv() {
+            match found {
+                Found::Ready(version) => {
+                    self.available = true;
+                    self.version = version.or(self.version.take());
+                }
+                Found::Skipped(skipped) => self.skipped = skipped,
+            }
+        }
         let busy = ctx.input(|i| {
             !i.events.is_empty() || i.pointer.any_down() || !i.raw.hovered_files.is_empty()
         });
@@ -293,7 +396,8 @@ impl Updater {
         idle >= IDLE
     }
 
-    /// Replaces this process with the executable on disk. Returns only when that failed.
+    /// Replaces this process with the executable on disk. Returns only when that failed. The running
+    /// version is then on disk again.
     pub fn restart(&mut self, url: &str, password: Option<&str>, theme: &str) -> io::Error {
         let is_update = std::mem::take(&mut self.available);
         let reason = if is_update { "update" } else { "restart" };
@@ -308,13 +412,50 @@ impl Updater {
         }
         let target = resolve_tp_target(&self.exe);
         let mut command = restart_command(&target, url, password, theme, reason);
+        let versions = Versions::of_this_process().filter(|_| is_update).zip(release_tag());
+        let guard = |pid: u32| {
+            let (versions, own) = versions.as_ref()?;
+            let secrets = |guard: &mut Command| {
+                guard.env("PASEO_DAEMON_URL", url);
+                match password {
+                    Some(password) => guard.env("PASEO_DAEMON_PASSWORD", password),
+                    None => guard.env_remove("PASEO_DAEMON_PASSWORD"),
+                };
+            };
+            let guard = versions.guard_restart(own, pid, &["--theme".into(), theme.into()], secrets);
+            guard.inspect_err(|err| log::warn!("no way back if the new build does not start: {err}")).ok().flatten()
+        };
         #[cfg(unix)]
-        return std::os::unix::process::CommandExt::exec(&mut command);
+        let err = {
+            let guard = guard(std::process::id());
+            if let Some(guard) = &guard {
+                command.env(crate::known_good::GUARD_ENV, guard.id().to_string());
+            }
+            let err = std::os::unix::process::CommandExt::exec(&mut command);
+            if let Some(mut guard) = guard {
+                let _ = guard.kill();
+                let _ = guard.wait();
+            }
+            err
+        };
         #[cfg(windows)]
-        match command.env(PREVIOUS_ENV, std::process::id().to_string()).spawn() {
-            Ok(_) => std::process::exit(0),
-            Err(err) => err,
+        let err = {
+            command.env(crate::known_good::GUARD_ENV, "1");
+            match command.env(PREVIOUS_ENV, std::process::id().to_string()).spawn() {
+                Ok(new) => {
+                    guard(new.id());
+                    std::process::exit(0);
+                }
+                Err(err) => err,
+            }
+        };
+        if let Some((versions, _)) = &versions {
+            if let Err(err) = versions.go_back(&err.to_string()) {
+                log::error!("could not go back to this version: {err}");
+            }
+            self.skipped = versions.skipped();
         }
+        err
     }
 }
 
@@ -330,7 +471,8 @@ pub(crate) fn restart_command(
     command
         .args(["--theme", theme])
         .env("PASEO_DAEMON_URL", url)
-        .env(TAKEOVER_ENV, reason);
+        .env(TAKEOVER_ENV, reason)
+        .env_remove(crate::known_good::GUARD_ENV);
     match password {
         Some(password) => command.env("PASEO_DAEMON_PASSWORD", password),
         None => command.env_remove("PASEO_DAEMON_PASSWORD"),
@@ -338,8 +480,18 @@ pub(crate) fn restart_command(
     command
 }
 
-fn watch(exe: &Path, running: Stamp, ready: &Sender<()>, ctx: &egui::Context) {
+fn watch(exe: &Path, running: Stamp, found: &Sender<Found>, ctx: &egui::Context) {
     crate::perf::make_thread_idle();
+    let tell = |news| {
+        let is_open = found.send(news).is_ok();
+        ctx.request_repaint();
+        is_open
+    };
+    if let Some(versions) = Versions::of_this_process()
+        && !tell(Found::Skipped(versions.skipped()))
+    {
+        return;
+    }
     let mut watch = Watch::new(running);
     loop {
         std::thread::sleep(POLL_INTERVAL);
@@ -347,14 +499,28 @@ fn watch(exe: &Path, running: Stamp, ready: &Sender<()>, ctx: &egui::Context) {
         if watch.observe(Stamp::of(&target)).is_none() {
             continue;
         }
-        match probe(&target) {
+        let versions = Versions::of_this_process();
+        let err = match probe(&target) {
             Ok(()) => {
-                if let Err(crossbeam_channel::TrySendError::Disconnected(())) = ready.try_send(()) {
+                if !tell(Found::Ready(versions.and_then(|versions| versions.pending_tag()))) {
                     return;
                 }
-                ctx.request_repaint();
+                continue;
             }
-            Err(err) => log::warn!("the new {} does not start: {err}", target.display()),
+            Err(err) => err,
+        };
+        log::warn!("the new {} does not start: {err}", target.display());
+        // A busy computer can also take longer than the limit.
+        let Some(versions) = versions.filter(|_| err.kind() != io::ErrorKind::TimedOut) else { continue };
+        match versions.go_back(&err.to_string()) {
+            Ok(Some(_)) => {
+                watch.settled = Stamp::of(&target).unwrap_or(watch.settled);
+                if !tell(Found::Skipped(versions.skipped())) {
+                    return;
+                }
+            }
+            Ok(None) => {}
+            Err(err) => log::error!("could not go back to this version: {err}"),
         }
     }
 }
@@ -440,11 +606,10 @@ mod tests {
         assert_eq!(Stamp::of(&running_file()), Stamp::of(&exe));
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_takeover_waits_for_the_end_of_the_previous_process() {
-        let mut command = Command::new("cmd.exe");
-        let mut previous = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("cmd.exe starts");
+        let mut command = Command::new(if cfg!(windows) { "cmd.exe" } else { "cat" });
+        let mut previous = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("it starts");
         assert!(!wait_for_end(previous.id(), Duration::from_millis(50)));
         drop(previous.stdin.take()); // ends it
         assert!(wait_for_end(previous.id(), PROBE_TIMEOUT));

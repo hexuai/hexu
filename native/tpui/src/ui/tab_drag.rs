@@ -151,7 +151,7 @@ struct DragState {
     grab_offset: Vec2,
     active: bool,
     in_tab_bar: bool,
-    snapshot: DragSnapshot,
+    snapshot: std::sync::Arc<DragSnapshot>,
     reordered_in_bar: bool,
     hovered_collapsed_group: Option<String>,
     drop_target: Option<SplitDropTarget>,
@@ -257,7 +257,7 @@ fn begin_press(
                 grab_offset,
                 active: false,
                 in_tab_bar,
-                snapshot: DragSnapshot::capture(state),
+                snapshot: std::sync::Arc::new(DragSnapshot::capture(state)),
                 reordered_in_bar: false,
                 hovered_collapsed_group: None,
                 drop_target: None,
@@ -740,4 +740,17 @@ fn paint_drag_ghost(
         font,
         p.foreground,
     );
+}
+
+#[test]
+fn drag_readers_share_the_original_order() {
+    let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+    state.open_tabs = vec!["first".into(), "second".into()];
+    begin_tab_press(&ctx, &state, "first".into(), Pos2::ZERO, Vec2::ZERO);
+    state.open_tabs.reverse();
+    let read = || ctx.data(|d| d.get_temp::<DragState>(state_id()).unwrap());
+    let first = read();
+    let second = read();
+    assert_eq!(first.snapshot.open_tabs, ["first", "second"]);
+    assert_eq!(first.snapshot.open_tabs.as_ptr(), second.snapshot.open_tabs.as_ptr());
 }

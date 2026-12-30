@@ -73,6 +73,7 @@ pub mod timeline;
 pub mod titlebar;
 pub mod turn_rail;
 pub mod units;
+pub mod update_toast;
 pub mod vibe;
 pub mod voice_settings;
 pub mod widgets;

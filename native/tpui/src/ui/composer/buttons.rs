@@ -104,6 +104,7 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette, list
     } else {
         p.border_accent
     };
+    let hold_hint = state.space_dictation_hint();
     let partial = state.dictation.partial_text.trim().to_owned();
     let bands = state.dictation.bands;
     let now = ui.input(|i| i.time);
@@ -170,7 +171,7 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette, list
             // Middle: live partial transcription or calm status text.
             let text_left = bars_left + bars_w + 6.0;
             let text_w = (right_x - text_left + 8.0).max(40.0);
-            let status = match listening {
+            let status = match listening.or(hold_hint) {
                 _ if !recording => Cow::Borrowed("Transcribing"),
                 Some(text) => Cow::Borrowed(text),
                 None => Cow::Owned(listening_text(state)),
@@ -189,6 +190,9 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette, list
                 ui_font(Weight::Regular, 12.5),
                 color,
             );
+            if !partial.is_empty() && let Some(hint) = hold_hint {
+                ui.label(egui::RichText::new(hint).font(ui_font(Weight::Regular, 12.5)).color(p.foreground_muted));
+            }
             let limit_status = if state.dictation.reached_recording_limit() {
                 Some(Cow::Borrowed("Recording limit reached. Finishing transcript."))
             } else {

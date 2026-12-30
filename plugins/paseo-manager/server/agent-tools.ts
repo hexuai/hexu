@@ -44,6 +44,7 @@ import {
   workspaceActionHandler,
 } from "./agent-ops";
 import { inboxActionHandler, listInboxAction } from "./inbox";
+import { queryModelBenchmarks, type BenchmarkLoadOptions } from "./benchmarks";
 import { listSpydrAction, spydrActionHandler } from "./spydr";
 import { queryStatistics } from "./statistics";
 import { buildContextSnapshot, redactSnapshot } from "./context";
@@ -114,7 +115,7 @@ export function buildManagerSystemPrompt(
     "",
     "Other controls",
     "manager_workspace_action, manager_inbox_list, manager_inbox_action, manager_detach_subagents, manager_bulk_agent_action, manager_schedule_action, manager_plugin_summaries.",
-    "manager_statistics, manager_system_action, manager_resource_action, manager_subscriptions_action, manager_terminal_action, manager_browser_action. Verify the terminal, workspace and command before execution. Browse HTTP(S) only.",
+    "manager_statistics, manager_model_benchmarks, manager_system_action, manager_resource_action, manager_subscriptions_action, manager_terminal_action, manager_browser_action. Verify the terminal, workspace and command before execution. Browse HTTP(S) only.",
   ];
 
   if (memoryLines.length > 0) {
@@ -138,6 +139,7 @@ export function buildManagerAgentTools(deps: {
   pluginRpcCaller?: PluginRpcCaller;
   paseoHome?: string;
   dataDir?: string;
+  benchmarkOptions?: BenchmarkLoadOptions;
 }): AgentToolDefinition[] {
   return [
     ...surfaceTools(deps.bridge),
@@ -186,6 +188,30 @@ export function buildManagerAgentTools(deps: {
         return { text: JSON.stringify(data), structuredContent: data, ...(!result.ok ? { isError: true } : {}) };
       },
     }),
+    defineAgentTool({
+      name: "manager_model_benchmarks",
+      title: "List Model Benchmarks & Quota",
+      description:
+        "List available models with benchmark scores, measured cost per task, quota, harness, effort, source and data date. Unknown fields are null. Sorting by score or cost requires a benchmark and version.",
+      input: z.object({
+        provider: z.string().max(120).optional(),
+        query: z.string().max(300).optional(),
+        benchmark: z.string().max(160).optional(),
+        version: z.string().max(40).optional(),
+        sortBy: z.enum(["name", "score", "cost", "quota"]).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      }),
+      async execute(input, context) {
+        const result = await queryModelBenchmarks(
+          context.paseo,
+          deps.bridge,
+          input,
+          { ...deps.benchmarkOptions, signal: context.signal },
+        );
+        return jsonResult(result, result.ok === false);
+      },
+    }),
+
     defineAgentTool({
       name: "manager_context_snapshot",
       title: "Manager Context Snapshot",

@@ -603,6 +603,7 @@ pub struct AppState {
     pub worktrees: crate::worktrees::Worktrees,
     pub disk_tab: crate::ui::disk::DiskTab,
     pub agent_data: AgentData,
+    pub benchmarks: crate::benchmarks::BenchmarksState,
     pub statistics: crate::statistics::Statistics,
     pub statistics_page: crate::ui::statistics::StatisticsPage,
     pub units: Units,
@@ -641,6 +642,7 @@ pub struct AppState {
     pub yolo_audit_log: VecDeque<YoloAuditEntry>,
     /// Total permission requests auto-approved by YOLO mode on the current host.
     pub yolo_total_approved: usize,
+    pub(crate) space_dictation: Option<voice::SpaceDictation>,
     pub(crate) space_hold: Option<crate::ui::SpaceHold>,
     /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
     pub dictation: crate::dictation::DictationController,
@@ -650,6 +652,15 @@ pub struct AppState {
     pub vibe: crate::ui::vibe::VibeState,
     /// An update that a restart puts to use.
     pub update_ready: bool,
+    /// The release tag of that update, if it is known.
+    pub update_version: Option<String>,
+    /// The release of tpui that did not start here.
+    pub update_skipped: Option<crate::known_good::Skipped>,
+    /// The user asked for an update, so the restart into it needs no setting.
+    pub update_wanted: bool,
+    pub update_toast: crate::ui::update_toast::UpdateToast,
+    /// Whether `tp` installed this tpui.
+    pub managed_by_tp: bool,
     /// Whether this build looks for new releases, and what came of it.
     pub updates_itself: bool,
     pub update_status: crate::releases::ReleaseStatus,
@@ -947,6 +958,7 @@ impl AppState {
             worktrees: crate::worktrees::Worktrees::default(),
             disk_tab: crate::ui::disk::DiskTab::default(),
             agent_data: AgentData::default(),
+            benchmarks: crate::benchmarks::BenchmarksState::default(),
             statistics: crate::statistics::Statistics::default(),
             statistics_page: crate::ui::statistics::StatisticsPage::default(),
             units: Units::default(),
@@ -975,9 +987,15 @@ impl AppState {
                 mute_output_while_dictating,
             ),
             pending_deep_link: None,
+            space_dictation: None,
             space_hold: None,
             vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,
+            update_version: None,
+            update_skipped: None,
+            update_wanted: false,
+            update_toast: crate::ui::update_toast::UpdateToast::default(),
+            managed_by_tp: false,
             updates_itself: false,
             update_status: crate::releases::ReleaseStatus::Idle,
             check_updates_requested: false,
@@ -1308,6 +1326,13 @@ impl AppState {
             .filter(|ahead| (frame_time + ahead - since_start).abs() < OFF)
             .unwrap_or(since_start - frame_time);
         self.anim_clock = Some((frame_time + ahead, ahead));
+    }
+
+    /// Refreshes cached model benchmarks weekly in the background without needing Statistics open.
+    pub fn poll_benchmarks(&mut self, ctx: &egui::Context) {
+        if self.benchmarks.update(ctx) {
+            self.changes.everything();
+        }
     }
 
     /// Counts what agents have used since the last look, and stops when the page is switched off.

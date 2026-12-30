@@ -295,6 +295,134 @@ fn stop_keep(c: &Cli, p: &Paths, bin: &Path) -> Result {
     )?;
     Ok(())
 }
+/// How long a release that has not run here before may take to answer.
+fn window() -> Duration {
+    Duration::from_secs(
+        var("TP_START_WINDOW")
+            .and_then(|s| s.parse().ok())
+            .filter(|n| (1..=3600).contains(n))
+            .unwrap_or(120),
+    )
+}
+/// Waits until the daemon answers, and then sees that it still does a moment later.
+fn confirm(p: &Paths, bin: &Path) -> Result<Json> {
+    const SETTLE: Duration = Duration::from_secs(2);
+    let end = Instant::now() + window();
+    let mut since: Option<(u32, Instant)> = None;
+    let mut absent = 0;
+    loop {
+        let mut issue = "no status".to_owned();
+        match invoke(p, bin, &[], &["status"]) {
+            Err(e) => issue = e.message,
+            Ok(j) => {
+                if let Some(id) = pid(&j).filter(|id| files::alive(*id)) {
+                    absent = 0;
+                    let (state, _, detail) = status::health(&j, Duration::from_secs(5));
+                    if state != "healthy" {
+                        issue = detail.unwrap_or(state.into())
+                    } else if let Some((first, at)) = since {
+                        if first != id {
+                            return Err(error("daemon", "it restarted right after its start"));
+                        }
+                        if at.elapsed() >= SETTLE {
+                            return Ok(j);
+                        }
+                    } else {
+                        since = Some((id, Instant::now()))
+                    }
+                } else {
+                    absent += 1;
+                    if absent > 1 {
+                        return Err(error("daemon", "it ended right after its start"));
+                    }
+                }
+            }
+        }
+        if Instant::now() >= end {
+            return Err(error(
+                "daemon",
+                format!("it did not answer in time ({issue})"),
+            ));
+        }
+        thread::sleep(Duration::from_millis(250))
+    }
+}
+/// Ends a daemon that does not answer. `bin` is of a release that works.
+fn end_failed(p: &Paths, bin: &Path) {
+    for args in [
+        &[
+            "stop",
+            "--keep-terminals",
+            "--keep-agents",
+            "--timeout",
+            "15",
+        ][..],
+        &["stop", "--keep-terminals", "--timeout", "15"],
+        // A daemon that does not answer keeps nothing.
+        &["stop", "--force", "--timeout", "15"],
+    ] {
+        if invoke(p, bin, &[], &["status"]).is_ok_and(|j| pid(&j).is_none()) {
+            return;
+        }
+        let _ = invoke(p, bin, &[], args);
+    }
+}
+/// Goes back to `release` after the active one failed with `cause`, and has `start` run its daemon. The active release stays if neither runs, as it is then not to blame.
+fn roll_back(
+    c: &Cli,
+    p: &Paths,
+    release: &str,
+    cause: &Error,
+    start: impl Fn(&Path) -> Result<Json>,
+) -> Error {
+    let failed = p.current().unwrap_or_default();
+    let label = |dir: &str| {
+        files::tag(p.opt.join(dir).join(".tp-tag"))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| dir.to_owned())
+    };
+    let (new, old) = (label(&failed), label(release));
+    let cause = cause.message.lines().next().unwrap_or_default().to_owned();
+    warn(format!("{new} did not start: {cause}. Going back to {old}"));
+    let again = |e: Error| {
+        error(
+            "daemon",
+            format!(
+                "{new} did not start ({cause}), and going back to {old} failed too ({})",
+                e.message
+            ),
+        )
+        .hint("see tp logs, then start it with: tp start")
+    };
+    let started = p
+        .go_back(release)
+        .and_then(|_| p.required())
+        .and_then(|bin| start(&bin).and_then(|_| confirm(p, &bin)));
+    match started {
+        Ok(j) => {
+            let noted = p
+                .mark_verified()
+                .and_then(|_| versions::skip(p, versions::DAEMON, &new, Some(&old), &cause));
+            if let Err(e) = noted.and_then(|_| plugins::auto(c, p, &old).map(|_| ())) {
+                warn(e.message)
+            }
+            error(
+                "daemon",
+                format!(
+                    "{new} did not start ({cause}). Rolled back to {old}, which runs as PID {}",
+                    j["pid"]
+                ),
+            )
+            .hint("updates leave it out; to try it again: tp update --only paseo-tp")
+        }
+        Err(e) => {
+            if let Err(e) = p.activate(&failed) {
+                warn(e.message)
+            }
+            again(e)
+        }
+    }
+}
 pub fn change(c: &Cli, p: &Paths, target: &Json, action: &str) -> Result<(Json, bool)> {
     let bin = p.required()?;
     let id = pid(target);
@@ -316,15 +444,41 @@ pub fn change(c: &Cli, p: &Paths, target: &Json, action: &str) -> Result<(Json, 
                 );
             }
             c.note("hot-reloading daemon worker without interrupting active agents or terminals");
-            let result = invoke(p, &bin, &[], &["restart", "--timeout", "120"])?;
-            let after = observe(p)?;
-            if pid(&after).is_none() || after.s("listen").is_empty() {
-                return Err(error(
-                    "daemon",
-                    "reloaded daemon worker readiness was not confirmed",
-                )
-                .hint("check: tp status"));
-            }
+            let worker = target["workerPid"].as_u64().map(|n| n as u32);
+            let before = worker.or(id).and_then(status::executable);
+            let fallback = p.fallback(before.as_deref());
+            let reload = |bin: &Path| invoke(p, bin, &[], &["restart", "--timeout", "120"]);
+            let checked = reload(&bin).and_then(|result| {
+                let after = if fallback.is_some() {
+                    confirm(p, &bin)?
+                } else {
+                    observe(p)?
+                };
+                if pid(&after).is_none() || after.s("listen").is_empty() {
+                    return Err(error(
+                        "daemon",
+                        "reloaded daemon worker readiness was not confirmed",
+                    )
+                    .hint("check: tp status"));
+                }
+                Ok((result, after))
+            });
+            let (result, after) = match (checked, fallback) {
+                (Err(e), Some(release)) => {
+                    let prefix = sandbox(p)?;
+                    return Err(roll_back(c, p, &release, &e, |bin| {
+                        // The supervisor starts the worker of the active release.
+                        reload(bin).or_else(|e| {
+                            if id.is_some_and(ancestor) {
+                                return Err(e);
+                            }
+                            end_failed(p, bin);
+                            invoke(p, bin, &prefix, &["start"])
+                        })
+                    }));
+                }
+                (checked, _) => checked?,
+            };
             let mut d = basic(&after);
             d["previous_worker_pid"] = result
                 .get("previousWorkerPid")
@@ -346,12 +500,20 @@ pub fn change(c: &Cli, p: &Paths, target: &Json, action: &str) -> Result<(Json, 
             }
             let previous = id.and_then(status::executable);
             let prefix = sandbox(p)?;
+            let fallback = p.fallback(previous.as_deref());
             if id.is_some() {
                 stop_keep(c, p, &bin)?
             }
             let launch = |exe: &Path| -> Result<Json> {
                 c.note("starting the daemon");
-                let j = invoke(p, exe, &prefix, &["start"])?;
+                let limit = window().as_secs().to_string();
+                let args: &[&str] =
+                    if fallback.is_some() && exe == bin.as_path() && !p.is_verified() {
+                        &["start", "--timeout", &limit]
+                    } else {
+                        &["start"]
+                    };
+                let j = invoke(p, exe, &prefix, args)?;
                 if action == "restart"
                     && (pid(&j).is_none() || pid(&j) == id || j.s("listen").is_empty())
                 {
@@ -368,7 +530,28 @@ pub fn change(c: &Cli, p: &Paths, target: &Json, action: &str) -> Result<(Json, 
                 }
                 Ok(j)
             };
-            let result = launch(&bin).map_err(|e| {
+            let started = launch(&bin).and_then(|j| match &fallback {
+                Some(_) => confirm(p, &bin),
+                None => Ok(j),
+            });
+            if let (Err(e), Some(release)) = (&started, &fallback) {
+                return Err(roll_back(c, p, release, e, |bin| {
+                    end_failed(p, bin);
+                    launch(bin)
+                }));
+            }
+            if started.is_ok() {
+                let done = p.mark_verified().and_then(|_| match p.tag() {
+                    Some(tag) if versions::is_skipped(p, versions::DAEMON, &tag) => {
+                        versions::unskip(p, versions::DAEMON)
+                    }
+                    _ => Ok(()),
+                });
+                if let Err(e) = done {
+                    warn(e.message)
+                }
+            }
+            let result = started.map_err(|e| {
                 let Some(old) = previous.filter(|f| f != &bin && f.exists()) else {return e};
                 warn("replacement daemon failed to start; restoring the previous daemon binary");
                 match launch(&old) {
