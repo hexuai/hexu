@@ -442,7 +442,7 @@ impl Command {
             | Self::UnsplitAll
             | Self::NextSplitPane
             | Self::PrevSplitPane
-            | Self::BroadcastSplitPanes => state.is_split(),
+            | Self::BroadcastSplitPanes => state.is_split_visible(),
             Self::ToggleBroadcastAll => !state.visual_workspace_tabs().is_empty(),
             Self::ClearBroadcast => state.broadcast.active,
             Self::AnswerRequest { .. } => state.waits_for_approval(),
@@ -3744,16 +3744,29 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
         }
         Command::SplitWithTerminal => {
-            let content = crate::tabs_layout::PaneContent::terminal(
-                state.terminal_tabs.selected.clone(),
-                state.terminal_tabs.workspace.clone(),
-            );
+            let term_id = state.terminal_tabs.selected.clone();
+            let ws = state
+                .terminal_tabs
+                .workspace
+                .clone()
+                .or_else(|| state.selected_workspace_id.clone());
+            let content = crate::tabs_layout::PaneContent::terminal(term_id.clone(), ws);
             state.open_content_in_split(content, crate::tabs_layout::SplitAxis::Horizontal);
+            if term_id.is_none()
+                && let Some(pane_id) = state.split_layout.as_ref().map(|l| l.active_pane)
+            {
+                state.create_terminal_in_pane(pane_id);
+            }
         }
         Command::SplitWithBrowser => {
-            let content =
-                crate::tabs_layout::PaneContent::browser(state.browser.selected_tab_id.clone());
+            let browser_id = state.browser.selected_tab_id.clone();
+            let content = crate::tabs_layout::PaneContent::browser(browser_id.clone());
             state.open_content_in_split(content, crate::tabs_layout::SplitAxis::Horizontal);
+            if browser_id.is_none()
+                && let Some(pane_id) = state.split_layout.as_ref().map(|l| l.active_pane)
+            {
+                state.create_browser_in_pane(pane_id);
+            }
         }
         Command::SplitWithCua => {
             let content =

@@ -676,6 +676,11 @@ impl<'a> IconButton<'a> {
         self.paint(ui, p, rect, resp)
     }
 
+    pub fn show_draggable(self, ui: &mut Ui, p: &Palette) -> Response {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(self.size), Sense::click_and_drag());
+        self.paint(ui, p, rect, resp)
+    }
+
     /// Paints and senses the button at `center` without taking layout space.
     pub fn show_at(self, ui: &Ui, p: &Palette, center: Pos2, id: Id) -> Response {
         let rect = snapped_square(ui, center, self.size);
