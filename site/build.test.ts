@@ -9,11 +9,13 @@ import {
   demo,
   docUrl,
   downloads,
+  windowsDownload,
   selectLatestReleases,
   themeNote,
   validateTour,
   type Release,
 } from "./build.ts";
+import { detectSystem, macChip } from "./assets/install.js";
 import { demos } from "./scenes.ts";
 import { tour } from "./tour.ts";
 
@@ -80,6 +82,57 @@ const releaseWithTag = (
 });
 
 const release = (...names: string[]): Release => releaseWithTag("v1.0.0", names);
+
+test("the OS selector defaults to Linux and keeps the shell installer on macOS", () => {
+  const html = readFileSync(join(import.meta.dir, "index.html"), "utf8").split('id="install"')[1].split("</section>")[0];
+  expect(html).toContain('role="radiogroup" aria-label="Operating system"');
+  expect(html.match(/name="os" id="\w+"(?: checked)?/g)).toEqual([
+    'name="os" id="linux" checked', 'name="os" id="macos"', 'name="os" id="windows"',
+  ]);
+  expect(html).toContain('class="unix"');
+  expect(html).toContain("curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh");
+  expect(html).toContain("{{windows-download}}");
+  expect(html).toContain("Double-click");
+  expect(html).not.toMatch(/rename it|powershell/i);
+  expect(html).toContain("<h3>TurboPaseo</h3>");
+  expect(html).toContain("Desktop UI");
+  expect(html).toContain("<h3><code>tp</code></h3>");
+  expect(html).toContain("tp term");
+  expect(html).toContain("tp events");
+  expect(html).toContain("<h3><code>paseo-tp</code></h3>");
+  expect(html).toContain("Porffor-compiled version of Paseo");
+});
+
+test("platform hints detect desktop systems and leave the default alone when unknown", () => {
+  expect(detectSystem({ platform: "Win32" })).toBe("windows");
+  expect(detectSystem({ platform: "MacIntel" })).toBe("macos");
+  expect(detectSystem({ userAgentData: { platform: "macOS" } })).toBe("macos");
+  expect(detectSystem({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" })).toBe("linux");
+  expect(detectSystem({ platform: "Unknown" })).toBeUndefined();
+  expect(detectSystem({})).toBeUndefined();
+  expect(macChip("arm", "MacIntel")).toBe("arm64");
+  expect(macChip("x86", "MacIntel")).toBe("x64");
+  expect(macChip(undefined, "MacARM64")).toBe("arm64");
+  expect(macChip(undefined, "MacIntel")).toBeUndefined();
+});
+
+test("Windows button and direct links prefer TurboPaseo.exe and support older releases", () => {
+  const daemon = releaseWithTag("v0.23.0-tp-12", ["paseo-tp-windows-x64.exe"]);
+  const cli = releaseWithTag("tp-v1.0.0", ["tp-windows-x64.exe"]);
+  for (const name of ["TurboPaseo.exe", "tpui-windows-x64.exe"]) {
+    const ui = releaseWithTag("tpui-v1.0.0", [...new Set(["tpui-windows-x64.exe", name, name + ".sha256"])]);
+    const html = downloads(daemon, ui, [cli]);
+    expect(windowsDownload(ui)).toContain(`tpui-v1.0.0/${name}">Download ${name}</a>`);
+    expect(html).toContain(`tpui-v1.0.0/${name}.sha256`);
+    if (name === "TurboPaseo.exe") expect(html).not.toContain("tpui-windows-x64.exe");
+    expect(html).toContain("TurboPaseo CLI (tp)");
+    expect(html).toContain("tp-v1.0.0/tp-windows-x64.exe");
+    expect(html).toContain("TurboPaseo daemon");
+    expect(html).toContain("v0.23.0-tp-12/paseo-tp-windows-x64.exe");
+    expect(html).not.toMatch(/rename it|powershell/i);
+  }
+  expect(windowsDownload(release())).not.toContain(".exe");
+});
 
 test("only files of the release get a link", () => {
   const html = downloads(release("tp-linux-x64"));

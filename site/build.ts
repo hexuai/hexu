@@ -21,7 +21,8 @@ export type Release = {
   assets: { name: string; size: number; browser_download_url: string }[];
 };
 
-const isUiAsset = (name: string) => /^tpui-(linux|macos|windows)/.test(name) && !name.endsWith(".sha256");
+const isUiAsset = (name: string) => name === "TurboPaseo.exe" ||
+  (/^tpui-(linux|macos|windows)/.test(name) && !name.endsWith(".sha256"));
 const isDaemonAsset = (name: string) => /^(paseo-tp|tp)-(linux|darwin|windows)/.test(name) && !name.endsWith(".sha256");
 
 type Releases = { daemon: Release; ui: Release; tp: Release; cliReleases: Release[] };
@@ -216,55 +217,84 @@ function renderTour(readme: string) {
 
 const DOWNLOADS = [
   {
-    system: "Linux x64",
+    system: "linux",
     files: [
-      ["tpui-linux-x64.AppImage", "TPUI AppImage"],
-      ["tpui-linux-x64.flatpak", "TPUI Flatpak"],
-      ["tpui-linux-x64", "TPUI program"],
-      ["tp-linux-x64", "tp, installs the daemon and TPUI"],
+      ["tpui-linux-x64", "TurboPaseo desktop UI"],
+      ["tpui-linux-x64.AppImage", "TurboPaseo AppImage"],
+      ["tpui-linux-x64.flatpak", "TurboPaseo Flatpak"],
+      ["tp-linux-x64", "TurboPaseo CLI (tp)"],
+      ["paseo-tp-linux-x64", "TurboPaseo daemon"],
     ],
-    note: "TPUI needs glibc 2.28 or newer, Vulkan or OpenGL, and Wayland or X11.",
+    note: "Requires glibc 2.28 or newer, Vulkan or OpenGL, and Wayland or X11.",
   },
   {
-    system: "macOS",
+    system: "macos",
     files: [
-      ["tpui-macos.dmg", "TurboPaseo.app disk image, Apple silicon and Intel"],
-      ["tp-darwin-arm64", "tp for Apple silicon"],
-      ["tp-darwin-x64", "tp for Intel"],
+      ["tpui-macos.dmg", "TurboPaseo.app disk image for Apple silicon and Intel"],
+      ["tp-darwin-arm64", "TurboPaseo CLI (tp) · Apple silicon"],
+      ["tp-darwin-x64", "TurboPaseo CLI (tp) · Intel"],
+      ["paseo-tp-darwin-arm64", "TurboPaseo daemon · Apple silicon"],
+      ["paseo-tp-darwin-x64", "TurboPaseo daemon · Intel"],
     ],
-    note: "TurboPaseo.app needs macOS 13 or newer. It is not notarized: allow it in System Settings, Privacy & Security after the first start fails.",
+    note: "Requires macOS 13 or newer. The app is not notarized. If the first launch fails, allow it in System Settings > Privacy & Security.",
   },
   {
-    system: "Windows x64",
+    system: "windows",
     files: [
-      ["tpui-windows-x64.exe", "Standalone TPUI executable (single file, no installer or DLLs)"],
-      ["tp-windows-x64.exe", "tp, rename it to tp.exe and run tp install"],
+      ["tpui-windows-x64.exe", "TurboPaseo desktop UI"],
+      ["tp-windows-x64.exe", "TurboPaseo CLI (tp)"],
+      ["paseo-tp-windows-x64.exe", "TurboPaseo daemon"],
     ],
-    note: "TPUI needs Windows 10 or newer. Place the single .exe anywhere writable (including your Desktop) and double-click to run: no console window, no stray files, and automatic SHA-256 self-updates in place. It is not signed: choose More info, then Run anyway.",
+    note: "",
   },
 ];
 
+function downloadAsset(release: Release, name: string) {
+  const asset = release.assets.find((a) => a.name === name);
+  if (!asset) return;
+  if (!asset.browser_download_url.startsWith(`${GITHUB}/releases/download/`)) throw new Error(`Unexpected address of ${name}`);
+  return { url: escapeHtml(asset.browser_download_url), size: (asset.size / 1e6).toFixed(1) };
+}
+
+function releaseLinks(release: Release) {
+  const tag = escapeHtml(release.tag_name);
+  const sums = downloadAsset(release, "SHA256SUMS")?.url;
+  return `<small><a href="${GITHUB}/releases/tag/${tag}">${tag}</a>${sums ? ` · <a href="${sums}">SHA256SUMS</a>` : ""}</small>`;
+}
+
+function windowsDesktop(ui: Release) {
+  return downloadAsset(ui, "TurboPaseo.exe") ? "TurboPaseo.exe" : "tpui-windows-x64.exe";
+}
+
+export function windowsDownload(ui: Release) {
+  const name = windowsDesktop(ui);
+  const url = downloadAsset(ui, name)?.url;
+  return url ? `<a class="button" href="${url}">Download ${name}</a>`
+    : `<a href="${GITHUB}/releases">Check releases for the Windows app</a>`;
+}
+
 /** Link each file to its own release and list missing files without a link. */
 export function downloads(daemonRelease: Release, uiRelease: Release = daemonRelease, cliReleases: Release[] = []): string {
-  const uiTag = escapeHtml(uiRelease.tag_name);
   const columns = DOWNLOADS.map(({ system, files, note }) => {
-    const items = files.map(([name, label]) => {
-      const source = name.startsWith("tpui-") ? uiRelease
-        : name.startsWith("tp-") ? cliReleases.find((rel) => rel.assets.some((a) => a.name === name)) ?? daemonRelease
+    const items = files.map(([file, label]) => {
+      const source = file.startsWith("tpui-") ? uiRelease
+        : file.startsWith("tp-") ? cliReleases.find((rel) => rel.assets.some((a) => a.name === file)) ?? daemonRelease
         : daemonRelease;
-      const sourceTag = escapeHtml(source.tag_name);
-      const asset = source.assets.find((a) => a.name === name);
-      if (!asset) return `<li class="missing"><span>${name}</span><small>${label}. Not in ${sourceTag}.</small></li>`;
-      if (!asset.browser_download_url.startsWith(`${GITHUB}/releases/download/`)) throw new Error(`Unexpected address of ${name}`);
-      return `<li><a href="${escapeHtml(asset.browser_download_url)}">${name}</a><small>${label}. ${(asset.size / 1e6).toFixed(1)} MB</small></li>`;
+      const name = file === "tpui-windows-x64.exe" ? windowsDesktop(uiRelease) : file;
+      const asset = downloadAsset(source, name);
+      if (!asset) return `<li class="missing">${label}<small>${name} unavailable in ${escapeHtml(source.tag_name)}</small></li>`;
+      const sum = downloadAsset(source, name + ".sha256")?.url;
+      const chip = name.split("-darwin-")[1];
+      const checksum = sum ? ` · <a href="${sum}" aria-label="SHA-256 for ${name}">SHA-256</a>` : "";
+      return `<li${chip ? ` data-chip="${chip}"` : ""}>
+        <strong>${label}</strong><small><a href="${asset.url}">${name}</a> · ${asset.size} MB${checksum}</small>
+      </li>`;
     });
-    return `<div><h4>${system}</h4><ul>${items.join("")}</ul><p>${escapeHtml(note)}</p></div>`;
+    return `<div class="files ${system}"><ul>${items.join("")}</ul>${note ? `<p>${escapeHtml(note)}</p>` : ""}</div>`;
   });
-  const alone = uiRelease.assets.some((a) => isUiAsset(a.name));
-  const gap = alone
-    ? ""
-    : `<p class="gap">${uiTag} has no separate TPUI files. On Linux x64 the installer includes TPUI. On macOS and Windows, <a href="${docUrl("tpui.md#install-or-build")}">build it from source</a> or watch the <a href="${GITHUB}/releases">releases</a>.</p>`;
-  return `${gap}<div class="systems">${columns.join("")}</div>`;
+  const gap = uiRelease.assets.some((a) => isUiAsset(a.name)) ? ""
+    : `<p>${escapeHtml(uiRelease.tag_name)} has no separate TPUI files. <a href="#source">Build from source</a>.</p>`;
+  return gap + columns.join("");
 }
 
 /** One of the glass themes. It says so while docs/ has no picture of it. */
@@ -363,12 +393,6 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   cpSync(join(import.meta.dir, "demos"), join(OUT, "demos"), { recursive: true });
   copyBadges(OUT);
 
-  const releaseHeading = cliReleases.length > 0
-    ? `tp ${cliReleases[0].tag_name}, TPUI ${uiRelease.tag_name} and daemon ${daemonRelease.tag_name}`
-    : uiRelease.tag_name === daemonRelease.tag_name
-      ? daemonRelease.tag_name
-      : `TPUI ${uiRelease.tag_name} and daemon ${daemonRelease.tag_name}`;
-
   let html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
   html = html.replace("{{tour}}", () => renderTour(readme));
   html = html.replace("{{gallery}}", renderGallery);
@@ -382,7 +406,10 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
     .replace("{{benchmarks}}", () => benchmarks(readme))
     .replace("{{downloads}}", () => downloads(daemonRelease, uiRelease, cliReleases))
     .replace("{{theme-note}}", () => themeNote(uiRelease))
-    .replaceAll("{{release}}", escapeHtml(releaseHeading))
+    .replace("{{windows-download}}", () => windowsDownload(uiRelease))
+    .replace("{{ui-release}}", () => releaseLinks(uiRelease))
+    .replace("{{cli-release}}", () => releaseLinks(cliReleases[0] ?? daemonRelease))
+    .replace("{{daemon-release}}", () => releaseLinks(daemonRelease))
     .replaceAll("{{measured-paseo}}", versions[1])
     .replaceAll("{{measured-tp}}", versions[2]);
   const left = html.match(/\{\{[^}]*\}\}|"doc:[^"]*"/);
