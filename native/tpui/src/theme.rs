@@ -382,6 +382,8 @@ pub struct Palette {
     /// Draws Windows XP Luna chrome, rounded glossy buttons, orange-topped tabs and blue titlebars.
     pub winxp: bool,
     pub macos9: bool,
+    /// Colors code and a matching terminal as Gruvbox does, see [`gruvbox`]. Never set for a plugin theme.
+    pub gruvbox: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -508,10 +510,8 @@ impl Palette {
     /// The terminal's 16 ANSI colours. Classic Windows themes use a readable dark Windows Console
     /// palette; other themes use the web app's hues with black and white derived from the theme.
     pub fn terminal_ansi(&self) -> [Color32; 16] {
-        match gruvbox::text_of(self) {
-            Some(gruvbox::Side::Dark) => return TerminalPalette::gruvbox_dark().ansi,
-            Some(gruvbox::Side::Light) => return gruvbox::light_terminal().ansi,
-            None => {}
+        if self.gruvbox {
+            return if self.dark { TerminalPalette::gruvbox_dark().ansi } else { gruvbox::light_terminal().ansi };
         }
         if self.win2k || self.winxp {
             let fg = self.terminal_fg();
@@ -908,6 +908,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            gruvbox: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1418,6 +1419,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            gruvbox: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),

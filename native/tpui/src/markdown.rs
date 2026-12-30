@@ -187,6 +187,7 @@ fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> La
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LayoutCacheKey {
     dark: bool,
+    gruvbox: bool,
     surface0: Color32,
     code_fill: Color32,
     foreground: Color32,
@@ -198,6 +199,7 @@ impl LayoutCacheKey {
     fn new(p: &Palette, font_size: f32) -> Self {
         Self {
             dark: p.dark,
+            gruvbox: p.gruvbox,
             surface0: p.surface0,
             code_fill: p.surface2,
             foreground: p.foreground,
@@ -4463,6 +4465,32 @@ fn push_styled_span(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_changes_its_colors_between_gruvbox_and_a_plugin_theme_with_the_same_palette() {
+        let ctx = egui::Context::default();
+        let code = "fn main() { let word = \"text\"; }";
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !is_ready("rust", code, &ctx) {
+            assert!(std::time::Instant::now() < deadline, "the grammar never loaded");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let gruvbox = Palette::for_theme(crate::theme::ThemeKind::GruvboxDark);
+        let plugin = Palette { gruvbox: false, ..gruvbox };
+        let colors = |job: &LayoutJob| job.sections.iter().map(|s| s.format.color).collect::<Vec<_>>();
+        let mut kept = CachedJob::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let fresh = [gruvbox, plugin].map(|p| colors(&highlight_code_job(code, "rust", &p, 13.0)));
+            assert_ne!(fresh[0], fresh[1]);
+            for (p, fresh) in [(gruvbox, &fresh[0]), (plugin, &fresh[1]), (gruvbox, &fresh[0])] {
+                assert_eq!(&colors(&highlighted_source(ui, &p, code, "rust", 13.0)), fresh);
+                assert_eq!(colors(&kept.code_galley(ui, &p, 13.0, "rust", code).job), colors(
+                    &CachedJob::default().code_galley(ui, &p, 13.0, "rust", code).job
+                ));
+            }
+        });
+        out.textures_delta.clear();
+    }
 
     #[test]
     fn a_cached_job_shares_text_and_rewraps_like_a_fresh_job() {

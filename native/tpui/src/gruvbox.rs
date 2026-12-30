@@ -23,6 +23,7 @@ const LIGHT0_SOFT: Color32 = Color32::from_rgb(0xF2, 0xE5, 0xBC);
 const LIGHT1: Color32 = Color32::from_rgb(0xEB, 0xDB, 0xB2);
 const LIGHT2: Color32 = Color32::from_rgb(0xD5, 0xC4, 0xA1);
 const LIGHT3: Color32 = Color32::from_rgb(0xBD, 0xAE, 0x93);
+const LIGHT4: Color32 = Color32::from_rgb(0xA8, 0x99, 0x84);
 
 const BRIGHT_RED: Color32 = Color32::from_rgb(0xFB, 0x49, 0x34);
 const BRIGHT_GREEN: Color32 = Color32::from_rgb(0xB8, 0xBB, 0x26);
@@ -55,6 +56,7 @@ const FADED_AQUA_TEXT: Color32 = Color32::from_rgb(0x39, 0x6B, 0x4D);
 /// The accent is blue, as in the VS Code port: orange and yellow would read as a failure or a warning.
 pub const fn dark(base: Palette) -> Palette {
     Palette {
+        gruvbox: true,
         swatch: ThemeKind::GruvboxDark.swatch(),
         surface0: DARK0,
         surface_sidebar: DARK0_HARD,
@@ -69,7 +71,7 @@ pub const fn dark(base: Palette) -> Palette {
         surface_sidebar_selected: DARK1,
         border: rgba_translucent(0xEB, 0xDB, 0xB2, 24),
         border_accent: rgba_translucent(0xEB, 0xDB, 0xB2, 42),
-        border_focus: GRAY,
+        border_focus: LIGHT4,
         tree_guide: rgba_translucent(0xEB, 0xDB, 0xB2, 32),
         foreground: LIGHT1,
         foreground_muted: LIGHT2,
@@ -100,6 +102,7 @@ pub const fn dark(base: Palette) -> Palette {
 /// Warm paper: cards are the lightest sheet, the sidebar and chips are darker ones.
 pub const fn light(base: Palette) -> Palette {
     Palette {
+        gruvbox: true,
         swatch: ThemeKind::GruvboxLight.swatch(),
         surface0: LIGHT0,
         surface_sidebar: LIGHT0_SOFT,
@@ -114,7 +117,7 @@ pub const fn light(base: Palette) -> Palette {
         surface_sidebar_selected: Color32::from_rgb(0xE0, 0xD0, 0xAA),
         border: rgba_translucent(0x3C, 0x38, 0x36, 32),
         border_accent: rgba_translucent(0x3C, 0x38, 0x36, 54),
-        border_focus: DARK4,
+        border_focus: DARK3,
         tree_guide: rgba_translucent(0x3C, 0x38, 0x36, 52),
         foreground: DARK1,
         foreground_muted: DARK2,
@@ -173,46 +176,22 @@ pub const fn light_terminal() -> TerminalPalette {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Side {
-    Dark,
-    Light,
-}
-
-/// The side of Gruvbox that `p` belongs to. It reads only `dark` and `foreground`, which the caches of
-/// highlighted code have in their keys. A plugin theme with the text of Gruvbox gets its code colors too.
-pub const fn text_of(p: &Palette) -> Option<Side> {
-    const fn is_same(a: Color32, b: Color32) -> bool {
-        let ([r, g, b, _], [r2, g2, b2, _]) = (a.to_array(), b.to_array());
-        r == r2 && g == g2 && b == b2
-    }
-    if p.dark && is_same(p.foreground, LIGHT1) {
-        Some(Side::Dark)
-    } else if !p.dark && is_same(p.foreground, DARK1) {
-        Some(Side::Light)
-    } else {
-        None
-    }
-}
-
-impl Side {
-    /// The color `gruvbox.vim` gives to `token`. Functions, bold green there, are aqua to differ from
-    /// strings. `None` for tokens that have the palette's own colors.
-    pub const fn syntax(self, token: Token) -> Option<Color32> {
-        let (dark, light) = match token {
-            Token::Plain | Token::Comment | Token::Added | Token::Removed => return None,
-            Token::Keyword => (BRIGHT_RED_TEXT, FADED_RED),
-            Token::Text => (BRIGHT_GREEN, FADED_GREEN_TEXT),
-            Token::Constant => (BRIGHT_PURPLE_TEXT, FADED_PURPLE),
-            Token::Function => (BRIGHT_AQUA, FADED_AQUA_TEXT),
-            Token::Class => (BRIGHT_YELLOW, FADED_YELLOW_TEXT),
-            Token::Tag => (BRIGHT_BLUE_TEXT, FADED_BLUE),
-        };
-        Some(match self {
-            Self::Dark => dark,
-            Self::Light => light,
-        })
-    }
+/// The color `gruvbox.vim` gives to `token`. Functions, bold green there, are aqua to differ from
+/// strings.
+pub const fn code(token: Token, p: &Palette) -> Color32 {
+    let (dark, light) = match token {
+        Token::Plain => return p.foreground,
+        Token::Comment => return p.foreground_extra_muted,
+        Token::Added => return p.diff_add_text,
+        Token::Removed => return p.diff_del_text,
+        Token::Keyword => (BRIGHT_RED_TEXT, FADED_RED),
+        Token::Text => (BRIGHT_GREEN, FADED_GREEN_TEXT),
+        Token::Constant => (BRIGHT_PURPLE_TEXT, FADED_PURPLE),
+        Token::Function => (BRIGHT_AQUA, FADED_AQUA_TEXT),
+        Token::Class => (BRIGHT_YELLOW, FADED_YELLOW_TEXT),
+        Token::Tag => (BRIGHT_BLUE_TEXT, FADED_BLUE),
+    };
+    if p.dark { dark } else { light }
 }
 
 #[cfg(test)]
@@ -268,6 +247,14 @@ mod tests {
                 let ring = contrast(p.border_focus, surface);
                 assert!(ring >= 3.0, "{kind:?} ring on {surface:?}: {ring}");
             }
+            // The selected part of a segmented control in the dark theme, the others in the light one.
+            let segment = if p.dark {
+                p.surface3
+            } else {
+                p.surface0.blend(p.surface3.gamma_multiply(0.7)).blend(crate::ui::widgets::hover_fill(&p))
+            };
+            let ring = contrast(p.border_focus, segment);
+            assert!(ring >= 3.0, "{kind:?} ring on a segment: {ring}");
         }
     }
 
@@ -275,7 +262,7 @@ mod tests {
     fn code_has_the_hues_of_gruvbox_and_other_themes_keep_theirs() {
         for kind in ThemeKind::ALL {
             let p = Palette::for_theme(kind);
-            assert_eq!(text_of(&p).is_some(), BOTH.contains(&kind), "{kind:?}");
+            assert_eq!(p.gruvbox, BOTH.contains(&kind), "{kind:?}");
         }
         for kind in BOTH {
             let p = Palette::for_theme(kind);
@@ -284,6 +271,31 @@ mod tests {
             assert_eq!(inks.len(), code.len(), "{kind:?}");
         }
         assert_eq!(Token::Text.color(&Palette::for_theme(ThemeKind::GruvboxDark)), BRIGHT_GREEN);
+    }
+
+    #[test]
+    fn a_plugin_theme_with_the_text_of_gruvbox_keeps_the_normal_colors() {
+        let hex = |c: Color32| format!("#{:06x}", crate::theme::packed_rgb(c));
+        for (kind, normal) in BOTH.into_iter().zip([ThemeKind::PaseoDark, ThemeKind::Light]) {
+            let own = Palette::for_theme(kind);
+            let theme = crate::plugin_aot::AotPluginTheme {
+                appearance: if own.dark { "dark" } else { "light" }.into(),
+                colors: [("background", own.surface0), ("raised", own.surface1), ("foreground", own.foreground)]
+                    .into_iter()
+                    .map(|(key, color)| (key.to_owned(), hex(color)))
+                    .collect(),
+                ..Default::default()
+            };
+            let plugin = Palette::from_plugin_theme(&theme);
+            let normal = Palette::for_theme(normal);
+            assert_eq!((plugin.foreground, plugin.surface0), (own.foreground, own.surface0));
+            for token in [Token::Keyword, Token::Text, Token::Constant, Token::Function, Token::Class, Token::Tag] {
+                assert_eq!(token.color(&plugin), token.color(&normal), "{kind:?} {token:?}");
+                assert_ne!(token.color(&plugin), token.color(&own), "{kind:?} {token:?}");
+            }
+            assert_eq!(plugin.terminal_ansi()[1..7], normal.terminal_ansi()[1..7], "{kind:?}");
+            assert_ne!(plugin.terminal_ansi()[1..7], own.terminal_ansi()[1..7], "{kind:?}");
+        }
     }
 
     #[test]
