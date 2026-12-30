@@ -2,12 +2,12 @@
 mod tests;
 
 use super::AppState;
-use crate::client::UiCommand;
+use crate::client::{ExplorerPrefetchResult, UiCommand};
 use crate::diff_cache::with_explorer_state;
 use crate::protocol::{DiffCompare, DiffScope, FileEntry, ParsedDiffFile};
 use crate::ui::explorer;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +321,18 @@ impl FileTreeStore {
     }
 }
 
+pub const MAX_PREFETCH_FILE_BYTES: usize = 64 * 1024;
+pub const MAX_PREFETCH_DIRECTORY_ENTRIES: usize = 256;
+const PREFETCH_TEXT_ENTRIES: usize = 8;
+
+#[derive(Clone, Debug)]
+pub(super) struct PendingPrefetch {
+    cwd: String,
+    id: u64,
+    revision: u64,
+    path: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ExplorerState {
     pub active_tab: ExplorerTab,
@@ -334,6 +346,10 @@ pub struct ExplorerState {
     pub file_tree: FileTreeStore,
     /// Bounded LRU of recent workspace file tree caches keyed by `cwd`.
     pub file_tree_lru: Vec<(String, FileTreeStore)>,
+    pub file_listing_revision: u64,
+    pub(super) pending_prefetch: Option<PendingPrefetch>,
+    pub(super) prefetched_text: VecDeque<(String, String, String)>,
+    pub(crate) preview_request: Option<String>,
     pub preview_path: Option<String>,
     pub preview_content: String,
     pub preview_error: Option<String>,
@@ -370,6 +386,65 @@ pub struct ExplorerState {
 }
 
 impl ExplorerState {
+    fn invalidate_prefetched_files(&mut self) {
+        self.file_listing_revision = self.file_listing_revision.wrapping_add(1);
+        self.prefetched_text.clear();
+    }
+
+    pub(super) fn drop_file_prefetch(&mut self) {
+        self.pending_prefetch = None;
+        self.invalidate_prefetched_files();
+    }
+
+    fn accept_prefetch(&mut self, id: u64, result: Option<ExplorerPrefetchResult>) {
+        if self
+            .pending_prefetch
+            .as_ref()
+            .is_none_or(|pending| pending.id != id)
+        {
+            return;
+        }
+        let pending = self.pending_prefetch.take().unwrap();
+        if pending.revision != self.file_listing_revision || pending.cwd != self.current_cwd {
+            return;
+        }
+        let path = pending.path;
+        match result {
+            Some(ExplorerPrefetchResult::Directory(entries))
+                if entries.len() <= MAX_PREFETCH_DIRECTORY_ENTRIES
+                    && self.file_tree.get_dir(&path).is_none()
+                    && !self.file_tree.is_loading(&path) =>
+            {
+                self.file_tree.apply_loaded(&path, entries, None);
+            }
+            Some(ExplorerPrefetchResult::Text(text))
+                if text.len() <= MAX_PREFETCH_FILE_BYTES && !text.contains(['\0', '\u{fffd}']) =>
+            {
+                if self.prefetched_text.len() == PREFETCH_TEXT_ENTRIES {
+                    self.prefetched_text.pop_front();
+                }
+                self.prefetched_text.push_back((pending.cwd, path, text));
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn open_prefetched_file(&mut self, path: &str) -> bool {
+        let Some((_, _, text)) = self
+            .prefetched_text
+            .iter()
+            .rev()
+            .find(|(cwd, cached, _)| cwd == &self.current_cwd && cached == path)
+        else {
+            return false;
+        };
+        self.preview_request = None;
+        self.preview_content.clone_from(text);
+        self.preview_error = None;
+        self.preview_path = Some(path.to_owned());
+        true
+    }
+
     /// Whether an answer about `cwd` belongs here. One for the workspace shown before may come late.
     pub(super) fn takes_answer_for(&self, cwd: &str) -> bool {
         self.current_cwd.is_empty() || self.current_cwd == cwd
@@ -462,6 +537,61 @@ pub struct WorkspacePanel {
 }
 
 impl AppState {
+    pub(crate) fn request_explorer_preview(&mut self, cwd: String, path: String) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let request_id = format!(
+            "fsc-open-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        self.explorer.preview_request = Some(request_id.clone());
+        self.send_cmd(UiCommand::ReadFile {
+            request_id,
+            cwd,
+            path,
+        });
+    }
+
+    pub(crate) fn can_prefetch_explorer(&self) -> bool {
+        self.client.is_some()
+            && matches!(self.connection, super::ConnectionState::Connected(_))
+            && self.explorer.pending_prefetch.is_none()
+    }
+
+    pub(crate) fn prefetch_explorer(&mut self, path: String, directory: bool) {
+        if !self.can_prefetch_explorer()
+            || (directory
+                && (self.explorer.file_tree.get_dir(&path).is_some()
+                    || self.explorer.file_tree.is_loading(&path)))
+            || (!directory
+                && self
+                    .explorer
+                    .prefetched_text
+                    .iter()
+                    .any(|(cwd, cached, _)| cwd == &self.explorer.current_cwd && cached == &path))
+        {
+            return;
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.explorer.pending_prefetch = Some(PendingPrefetch {
+            cwd: self.explorer.current_cwd.clone(),
+            id,
+            revision: self.explorer.file_listing_revision,
+            path: path.clone(),
+        });
+        self.send_cmd(UiCommand::PrefetchExplorer {
+            id,
+            cwd: self.explorer.current_cwd.clone(),
+            path,
+            directory,
+        });
+    }
+
+    pub(super) fn explorer_prefetched(&mut self, id: u64, result: Option<ExplorerPrefetchResult>) {
+        self.explorer.accept_prefetch(id, result);
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+
     /// Effective workspace ID for the active selection (workspace or its selected agent).
     pub fn explorer_workspace_id(&self) -> Option<&str> {
         self.selected_workspace_id.as_deref().or_else(|| {
@@ -647,6 +777,7 @@ impl AppState {
 
     /// Invalidates cached children of `dir` and re-fetches it from the daemon.
     pub fn refresh_explorer_tree_dir(&mut self, dir: &str) {
+        self.explorer.invalidate_prefetched_files();
         let key = normalize_explorer_dir_path(dir);
         if self.explorer.file_tree.invalidate_dir(&key) && !self.explorer.current_cwd.is_empty() {
             self.send_cmd(UiCommand::ListFiles {
@@ -663,6 +794,7 @@ impl AppState {
             .as_deref()
             .map(normalize_explorer_dir_path)
             .unwrap_or_default();
+        self.explorer.preview_request = None;
         self.explorer.preview_path = None;
         self.explorer.preview_error = None;
         self.explorer.current_path = key.clone();
@@ -700,6 +832,7 @@ impl AppState {
                 self.open_explorer_folder(target);
             }
             crate::config::FilesViewMode::Tree => {
+                self.explorer.preview_request = None;
                 self.explorer.preview_path = None;
                 self.explorer.preview_error = None;
                 let target = focus_dir.unwrap_or_else(|| {
@@ -783,6 +916,8 @@ impl AppState {
             next_file_tree.clear_loading();
             next_file_tree.version = next_file_tree.version.max(next_tree_version).wrapping_add(1);
             self.explorer = ExplorerState {
+                file_listing_revision: self.explorer.file_listing_revision.wrapping_add(1),
+                pending_prefetch: self.explorer.pending_prefetch.take(),
                 active_tab: next_tab,
                 current_cwd: cwd.clone(),
                 file_tree: next_file_tree,
@@ -820,13 +955,14 @@ impl AppState {
                     && !explorer::is_raster_image_path(&path)
                 {
                     let cwd = cwd.clone();
-                    self.send_cmd(UiCommand::ReadFile { cwd, path });
+                    self.request_explorer_preview(cwd, path);
                 }
                 let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
                 if force {
                     if let Some((_, superseded)) = self.prefetched_files_request.as_mut().filter(|(dir, _)| *dir == cwd) {
                         *superseded = true;
                     }
+                    self.explorer.invalidate_prefetched_files();
                     self.explorer.files_loaded = false;
                     self.explorer.file_error = None;
                     let mut to_fetch = self.explorer.file_tree.invalidate_all_keep_expanded();

@@ -17,8 +17,8 @@ use crate::theme::Palette;
 use crate::ui::widgets::{frame_ctx_uid, frame_render_metrics};
 use egui::{Color32, FontId, Galley, TextFormat, Ui, text::LayoutJob};
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Cap wrapped diff line shaping so minified/base64 lines never freeze text layout.
@@ -306,6 +306,77 @@ thread_local! {
     static DIFF_SYNTAX_CACHE: RefCell<DiffSyntaxStore> = RefCell::new(DiffSyntaxStore::default());
 }
 
+const PREFETCHED_DIFFS: usize = 8;
+static PREFETCHED_SYNTAX: Mutex<VecDeque<(FileDiffSyntaxKey, FileDiffSyntax)>> =
+    Mutex::new(VecDeque::new());
+static PREFETCHED_DETAILS: Mutex<VecDeque<CachedDetailDiff>> = Mutex::new(VecDeque::new());
+
+fn keep_prefetched<T>(cache: &Mutex<VecDeque<T>>, result: T) {
+    let evicted = {
+        let mut cache = cache.lock().unwrap();
+        let evicted = (cache.len() == PREFETCHED_DIFFS)
+            .then(|| cache.pop_front())
+            .flatten();
+        cache.push_back(result);
+        evicted
+    };
+    drop(evicted);
+}
+
+pub(crate) fn prefetch_file_diff(file: &ParsedDiffFile) -> bool {
+    if !crate::diff_stream::prefetchable_file(file) {
+        return true;
+    }
+    let file = ParsedDiffFile {
+        path: file.path.clone(),
+        hunks: file
+            .hunks
+            .iter()
+            .map(|hunk| crate::protocol::DiffHunk {
+                lines: hunk.lines.clone(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    crate::prefetch::submit(move || {
+        let Some(key) = file_syntax_key(&file) else {
+            return;
+        };
+        if PREFETCHED_SYNTAX
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(cached, _)| *cached == key)
+        {
+            return;
+        }
+        let Some(mut syntax) = FileDiffSyntax::new(&file, diff_language(&file.path), 0) else {
+            return;
+        };
+        syntax.advance_to(&file, 0, key.total_lines - 1, Duration::MAX);
+        keep_prefetched(&PREFETCHED_SYNTAX, (key, syntax));
+    })
+}
+
+fn take_prefetched_file(key: FileDiffSyntaxKey, store: &mut DiffSyntaxStore, tick: u64) {
+    let warmed = {
+        let mut cache = PREFETCHED_SYNTAX.lock().unwrap();
+        cache
+            .iter()
+            .position(|(cached, _)| *cached == key)
+            .and_then(|pos| cache.remove(pos))
+    };
+    if let Some((_, mut warmed)) = warmed {
+        warmed.last_used = tick;
+        if let Some(previous) = store.entries.insert(key, warmed) {
+            store.total_spans -= previous.span_count;
+        }
+        store.total_spans += store.entries[&key].span_count;
+        store.evict_if_needed(key);
+    }
+}
+
 fn sample_diff_code(file: &ParsedDiffFile) -> String {
     let mut out = String::new();
     let mut lines = 0usize;
@@ -341,6 +412,14 @@ pub fn ensure_file_diff_highlighted(
     DIFF_SYNTAX_CACHE.with(|cell| {
         let mut store = cell.borrow_mut();
         let tick = store.next_tick();
+        if store.entries.get(&key).is_none_or(|entry| {
+            entry.highlighter.is_some()
+                && entry
+                    .flat_index(max_visible_hunk, max_visible_line)
+                    .is_some_and(|visible| entry.tokens.len() <= visible)
+        }) {
+            take_prefetched_file(key, &mut store, tick);
+        }
         if let Some(entry) = store.entries.get_mut(&key) {
             entry.last_used = tick;
             let Some(base) = entry.flat_index(max_visible_hunk, max_visible_line) else {
@@ -646,8 +725,8 @@ impl PreparedDetailDiff {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DetailDiffKey {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DetailDiffKey {
     path_hash: u64,
     path_len: usize,
     mode: u8,
@@ -1084,7 +1163,7 @@ fn detail_diff_key(detail: &ToolCallDetail, max_lines: usize) -> DetailDiffKey {
         DetailDiffKey {
             path_hash,
             path_len,
-            mode: 2,
+            mode: if detail.unified_diff.is_some() { 3 } else { 2 },
             a_hash: fnv_bytes(FNV_OFFSET, old.as_bytes()),
             a_len: old.len(),
             b_hash: fnv_bytes(FNV_OFFSET, new.as_bytes()),
@@ -1092,6 +1171,57 @@ fn detail_diff_key(detail: &ToolCallDetail, max_lines: usize) -> DetailDiffKey {
             max_lines,
         }
     }
+}
+
+pub(crate) fn detail_prefetch_key(
+    detail: &ToolCallDetail,
+    max_lines: usize,
+) -> Option<DetailDiffKey> {
+    let texts = [&detail.unified_diff, &detail.old_string, &detail.new_string];
+    let bytes = texts
+        .iter()
+        .filter_map(|text| text.as_ref())
+        .map(String::len)
+        .fold(0usize, usize::saturating_add);
+    if bytes == 0
+        || bytes > crate::diff_stream::PREFETCH_DIFF_BYTES
+        || detail_path(detail).is_some_and(|path| path.len() > 4096)
+    {
+        return None;
+    }
+    Some(detail_diff_key(detail, max_lines))
+}
+
+pub(crate) fn prefetch_detail_diff(detail: &ToolCallDetail, key: DetailDiffKey) -> bool {
+    if !crate::diff_stream::prefetchable_diff_lines(
+        [&detail.unified_diff, &detail.old_string, &detail.new_string]
+            .into_iter()
+            .flatten()
+            .flat_map(|text| text.lines()),
+    ) || DETAIL_DIFF_CACHE.with_borrow(|cache| {
+        cache
+            .iter()
+            .any(|entry| entry.key == key && entry.diff.highlighted)
+    }) || PREFETCHED_DETAILS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|entry| entry.key == key)
+    {
+        return true;
+    }
+    let detail = ToolCallDetail {
+        path: detail_path(detail).map(str::to_owned),
+        unified_diff: detail.unified_diff.clone(),
+        old_string: detail.old_string.clone(),
+        new_string: detail.new_string.clone(),
+        ..Default::default()
+    };
+    crate::prefetch::submit(move || {
+        let mut diff = build_prepared_detail_diff(&detail, key.max_lines);
+        highlight_prepared_detail(&mut diff, &detail);
+        keep_prefetched(&PREFETCHED_DETAILS, CachedDetailDiff { key, diff });
+    })
 }
 
 /// Borrows the cached, word-diffed, and syntax-highlighted `PreparedDetailDiff` for `detail`.
@@ -1104,6 +1234,21 @@ pub fn with_prepared_detail_diff<R>(
     let key = detail_diff_key(detail, max_lines);
     DETAIL_DIFF_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
+        if !cache.iter().any(|entry| entry.key == key) {
+            let warmed = {
+                let mut ready = PREFETCHED_DETAILS.lock().unwrap();
+                ready
+                    .iter()
+                    .position(|entry| entry.key == key)
+                    .and_then(|pos| ready.remove(pos))
+            };
+            if let Some(warmed) = warmed {
+                if cache.len() == MAX_CACHED_DETAIL_DIFFS {
+                    cache.pop();
+                }
+                cache.insert(0, warmed);
+            }
+        }
         if let Some(pos) = cache.iter().position(|entry| entry.key == key) {
             if pos != 0 {
                 let entry = cache.remove(pos);
@@ -1176,6 +1321,56 @@ mod tests {
     use crate::protocol::{DiffHunk, DiffLine};
     use crate::theme::{ThemeKind, contrast};
     use crate::ui::widgets::expect_new_atlas;
+
+    #[test]
+    fn diff_highlight_prefetch_feeds_the_first_draw_without_tokenizing_on_the_ui_thread() {
+        clear_caches_for_test();
+        let ctx = egui::Context::default();
+        let text = "let hover_prefetch = 42;";
+        let file = ParsedDiffFile {
+            path: "src/hover-prefetch-test.rs".into(),
+            hunks: vec![DiffHunk {
+                lines: vec![DiffLine {
+                    kind: "add".into(),
+                    content: text.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let detail = ToolCallDetail {
+            file_path: Some(file.path.clone()),
+            unified_diff: Some(format!("@@ -0,0 +1 @@\n+{text}")),
+            ..Default::default()
+        };
+        assert!(prefetch_file_diff(&file));
+        assert!(prefetch_detail_diff(
+            &detail,
+            detail_prefetch_key(&detail, 400).unwrap()
+        ));
+        let (done, finished) = crossbeam_channel::bounded(0);
+        assert!(crate::prefetch::submit(move || done.send(()).unwrap()));
+        finished.recv().unwrap();
+
+        let expected = DualStreamHighlighter::new("rs")
+            .unwrap()
+            .next_line(DiffLineKind::Add, text);
+        assert!(!expected.is_empty());
+        LINES.set(0);
+        SYNTAX_HITS.set(0);
+        DETAIL_HITS.set(0);
+        let key = file_syntax_key(&file).unwrap();
+        assert!(!ensure_file_diff_highlighted(&ctx, &file, key, 0, 0));
+        with_file_diff_spans(Some(key), 0, 0, |spans| assert_eq!(spans, expected));
+        with_prepared_detail_diff(&ctx, &detail, 400, |diff| {
+            let line = diff.rows.iter().position(|row| row.text == text).unwrap();
+            assert_eq!(diff.spans_for(line), expected);
+        });
+        assert_eq!(LINES.get(), 0);
+        assert_eq!(SYNTAX_HITS.get(), 1);
+        assert_eq!(DETAIL_HITS.get(), 1);
+    }
 
     fn warm(lang: &str, sample: &str, ctx: &egui::Context) {
         let start = Instant::now();

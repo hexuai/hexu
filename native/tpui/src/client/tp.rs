@@ -503,8 +503,34 @@ pub(super) fn handle_inbound_tp_message(
                 emit_uploaded_image_result(tx, ctx, full_path, content, error);
                 return None;
             }
+            if let Some(id) = request_id
+                .as_deref()
+                .and_then(super::commands::explorer_prefetch_id)
+            {
+                use super::events::ExplorerPrefetchResult;
+                // Compact replies use an empty string when a binary file has no text payload.
+                let result = (error.is_none() && (!is_file || !content.is_empty())).then(|| {
+                    if is_file {
+                        ExplorerPrefetchResult::Text(content)
+                    } else {
+                        ExplorerPrefetchResult::Directory(entries)
+                    }
+                });
+                emit(tx, ctx, DaemonEvent::ExplorerPrefetched { id, result });
+                return None;
+            }
             if is_file {
-                emit(tx, ctx, DaemonEvent::FileContentLoaded { cwd, path, content, error });
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::FileContentLoaded {
+                        request_id,
+                        cwd,
+                        path,
+                        content,
+                        error,
+                    },
+                );
             } else if let Some((_, cwd)) = requests.files_root_prefetch
                 .take_if(|(id, _)| Some(id.as_str()) == request_id.as_deref())
             {

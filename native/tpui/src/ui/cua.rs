@@ -1,7 +1,7 @@
 use crate::cua::{
-    CuaState, CuaStatus, CuaTarget, CursorReducedMotion, EffectiveTarget, InputEvent, Poll,
-    Prerequisite, PrerequisiteState, PrivateDesktopIsolation, PrivateDesktopState, Screen, TargetScope,
-    WorkspaceShareMode, key_keysym,
+    ActiveCanvas, CuaState, CuaStatus, CuaTarget, CursorReducedMotion, EffectiveTarget, InputEvent,
+    Poll, Prerequisite, PrerequisiteState, PrivateDesktopIsolation, PrivateDesktopState, Screen,
+    TargetScope, WorkspaceShareMode, key_keysym,
 };
 use crate::icons::Icon;
 use crate::pane::{self, Pane};
@@ -349,7 +349,7 @@ fn show_target_card(
             _ => status.resolution.global_default,
         };
 
-        if let Some(target) = target_grid(ui, &mut state.cua, p, status, selected_target, busy, commands) {
+        if let Some(target) = target_grid(ui, state, p, status, selected_target, busy, commands) {
             commands.push(state.cua.set_target(scope, Some(target)));
         }
 
@@ -417,7 +417,7 @@ const TARGETS: [(CuaTarget, Icon, Option<Screen>); 4] = [
 /// the one that was chosen.
 fn target_grid(
     ui: &mut Ui,
-    cua: &mut CuaState,
+    state: &mut AppState,
     p: &Palette,
     status: &CuaStatus,
     current: CuaTarget,
@@ -431,6 +431,9 @@ fn target_grid(
     let view = (width * 0.625).min(280.0).round();
     let size = Vec2::new(width, view + label);
     let (area, _) = ui.allocate_exact_size(Vec2::new(2.0 * width + GAP, 2.0 * size.y + GAP), Sense::hover());
+    let stream_ok = state.cua_stream_supported();
+    let prefer_shm = state.cua_prefer_shm();
+    let cua = &mut state.cua;
     let mut chosen = None;
     for (index, (target, icon, screen)) in TARGETS.into_iter().enumerate() {
         let cell = Vec2::new((index % 2) as f32, (index / 2) as f32);
@@ -442,7 +445,7 @@ fn target_grid(
         ui.painter().rect_filled(rect, CornerRadius::same(8), p.surface2);
         let live = screen.filter(|screen| status.has_picture(*screen));
         let note = match (target, live) {
-            (_, Some(screen)) => paint_screen(ui, cua, screen, shown.shrink(1.0), commands).err(),
+            (_, Some(screen)) => paint_screen(ui, cua, screen, stream_ok, prefer_shm, shown.shrink(1.0), commands).err(),
             (CuaTarget::Off, _) => Some("No screen, mouse or keyboard".to_owned()),
             (CuaTarget::Auto, _) => Some("Its desktop, else this computer".to_owned()),
             (CuaTarget::ThisComputer, _) if !status.config.local_control_enabled => {
@@ -498,12 +501,14 @@ fn paint_screen(
     ui: &Ui,
     cua: &mut CuaState,
     screen: Screen,
+    stream_ok: bool,
+    prefer_shm: bool,
     area: Rect,
     commands: &mut Vec<crate::client::UiCommand>,
 ) -> Result<(Rect, Vec2), String> {
     // Nobody sees it while it is scrolled away.
     if ui.is_rect_visible(area) {
-        poll_screen(ui, cua, screen, false, commands);
+        poll_screen(ui, cua, screen, false, stream_ok, prefer_shm, commands);
     }
     fit_screen(ui, cua, screen, area)
 }
@@ -513,8 +518,16 @@ fn poll_screen(
     cua: &mut CuaState,
     screen: Screen,
     control: bool,
+    stream_ok: bool,
+    prefer_shm: bool,
     commands: &mut Vec<crate::client::UiCommand>,
 ) {
+    if screen == Screen::OwnDesktop && stream_ok {
+        if let Some(cmd) = cua.ensure_stream(control, prefer_shm) {
+            commands.push(cmd);
+        }
+        return;
+    }
     match cua.poll(screen, control, Instant::now()) {
         Poll::Ask(command) => commands.push(command),
         Poll::Later(wait) => ui.ctx().request_repaint_after(wait),
@@ -527,17 +540,16 @@ fn fit_screen(ui: &Ui, cua: &mut CuaState, screen: Screen, area: Rect) -> Result
     if let Some(error) = &preview.error {
         return Err(error.clone());
     }
-    let Some(texture) = preview.texture(ui.ctx()) else {
+    let Some((tex_id, full)) = preview.display_texture(ui.ctx()) else {
         return Err("Loading the screen".to_owned());
     };
-    let full = texture.resolution_vec2();
     if full.x < 1.0 || full.y < 1.0 {
         return Err("The screen is empty".to_owned());
     }
     let scale = (area.width() / full.x).min(area.height() / full.y);
     let rect = Rect::from_center_size(area.center(), (full * scale).floor());
     let rect = Rect::from_min_size(rect.min.round(), rect.size());
-    egui::Image::new((texture.id(), rect.size())).corner_radius(CornerRadius::same(4)).paint_at(ui, rect);
+    egui::Image::new((tex_id, rect.size())).corner_radius(CornerRadius::same(4)).paint_at(ui, rect);
     Ok((rect, full))
 }
 
@@ -569,21 +581,28 @@ fn show_control(
         ui.label(muted(p, format!("The agent is paused{by}. Click the screen to use its mouse and keyboard.")));
 
         let area = Rect::from_min_size(ui.cursor().min, ui.available_size().max(Vec2::splat(80.0)).floor());
+        let stream_ok = state.cua_stream_supported();
+        let prefer_shm = state.cua_prefer_shm();
         // It hangs from the top, close to the text above it.
-        poll_screen(ui, &mut state.cua, Screen::OwnDesktop, true, commands);
-        let height = state.cua.preview(Screen::OwnDesktop).texture(ui.ctx()).map_or(area.height(), |texture| {
-            let size = texture.resolution_vec2();
-            (area.width() * size.y / size.x.max(1.0)).min(area.height()).floor()
-        });
+        poll_screen(ui, &mut state.cua, Screen::OwnDesktop, true, stream_ok, prefer_shm, commands);
+        let height = state
+            .cua
+            .preview(Screen::OwnDesktop)
+            .display_texture(ui.ctx())
+            .map_or(area.height(), |(_, size)| {
+                (area.width() * size.y / size.x.max(1.0)).min(area.height()).floor()
+            });
         let (area, resp) = ui.allocate_exact_size(Vec2::new(area.width(), height), Sense::click_and_drag());
         match fit_screen(ui, &mut state.cua, Screen::OwnDesktop, area) {
             Err(note) => {
+                state.cua.control.canvas = None;
                 ui.painter().rect_filled(area, CornerRadius::same(8), p.surface2);
                 let text = wrapped_galley(ui, &note, ui_font(Weight::Regular, 13.0), p.foreground_muted, area.width() - 16.0);
                 let corner = area.center() - text.size() * 0.5;
                 ui.painter().galley(corner.round(), text, p.foreground_muted);
             }
             Ok((rect, full)) => {
+                state.cua.control.canvas = Some(ActiveCanvas { rect, full });
                 forward_input(ui, &mut state.cua, &resp, rect, full);
                 let stroke = if resp.has_focus() {
                     Stroke::new(2.0, p.border_focus)
@@ -598,12 +617,158 @@ fn show_control(
     });
 }
 
+/// Foreground layer ID for the zero-lag remote cursor sprite.
+pub fn cursor_layer_id() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("cua_remote_cursor"))
+}
+
+/// Earliest possible OS-input forwarding hook (`eframe::App::raw_input_hook`), running BEFORE
+/// `egui` layout/tessellation on Linux, macOS, and Windows. Writes hover pointer moves straight
+/// into the lock-free SHM SPSC ring (~50 ns, zero syscalls) or pipelined binary VNC wire without
+/// waiting for the frame to finish.
+pub fn forward_raw_input_early(ctx: &egui::Context, state: &mut AppState, raw: &egui::RawInput) {
+    if !state.cua.status.as_ref().is_some_and(CuaStatus::controls_desktop) {
+        return;
+    }
+    let Some(canvas) = state.cua.control.canvas else {
+        return;
+    };
+    if state.cua.control.buttons != 0
+        || egui::Popup::is_any_open(ctx)
+        || state.command_center.open
+        || state.find.open
+        || crate::media::is_lightbox_open(ctx)
+        || crate::mermaid::is_fullscreen_open(ctx)
+    {
+        return;
+    }
+    let mut moved = None;
+    for ev in &raw.events {
+        match *ev {
+            Event::PointerMoved(pos) => moved = Some(pos),
+            Event::PointerButton { .. } => return,
+            _ => {}
+        }
+    }
+    let Some(pos) = moved else {
+        return;
+    };
+    if !canvas.rect.contains(pos) {
+        return;
+    }
+    if ctx
+        .layer_id_at(pos)
+        .is_some_and(|layer| layer.order != egui::Order::Background && layer.order != egui::Order::Middle)
+    {
+        return;
+    }
+    let current_pass = ctx.cumulative_pass_nr();
+    if state.cua.control.hover_handled_pass == Some(current_pass) {
+        return;
+    }
+    let at = (pos - canvas.rect.min) / canvas.rect.size() * canvas.full;
+    let last = canvas.full - Vec2::splat(1.0);
+    let (x, y) = (at.x.clamp(0.0, last.x) as u16, at.y.clamp(0.0, last.y) as u16);
+    state.cua.control.push(InputEvent::Pointer { x, y, buttons: 0, moved: true });
+    state.cua.control.hover_handled_pass = Some(current_pass);
+    if let Some(cmd) = state.cua.send_input() {
+        state.send_cmd(cmd);
+    }
+}
+
+/// Forwards hover `PointerMoved` events and paints the zero-lag VNC remote cursor sprite without
+/// invalidating retained panels (`Pane::Explorer` or `Pane::Conversation`).
+pub fn handle_live_hover_and_cursor(ctx: &egui::Context, state: &mut AppState) {
+    let controls_desktop = state.cua.status.as_ref().is_some_and(CuaStatus::controls_desktop);
+    if !controls_desktop {
+        state.cua.control.canvas = None;
+        return;
+    }
+    let Some(canvas) = state.cua.control.canvas else {
+        return;
+    };
+    if egui::Popup::is_any_open(ctx)
+        || state.command_center.open
+        || state.find.open
+        || crate::media::is_lightbox_open(ctx)
+        || crate::mermaid::is_fullscreen_open(ctx)
+    {
+        return;
+    }
+    let current_pass = ctx.cumulative_pass_nr();
+    let place = |pos: Pos2| {
+        let at = (pos - canvas.rect.min) / canvas.rect.size() * canvas.full;
+        let last = canvas.full - Vec2::splat(1.0);
+        (at.x.clamp(0.0, last.x) as u16, at.y.clamp(0.0, last.y) as u16)
+    };
+    let (hover_pos, moved_pos, any_down) = ctx.input(|i| {
+        let mut moved = None;
+        for ev in &i.events {
+            if let Event::PointerMoved(pos) = *ev {
+                moved = Some(pos);
+            }
+        }
+        (i.pointer.latest_pos(), moved, i.pointer.any_down())
+    });
+
+    // Ensure no floating overlay/menu lies above the desktop at the pointer.
+    let over_canvas = hover_pos.is_some_and(|pos| {
+        canvas.rect.contains(pos)
+            && ctx
+                .layer_id_at(pos)
+                .is_none_or(|layer| layer.order == egui::Order::Background || layer.order == egui::Order::Middle)
+    });
+
+    // Forward coalesced hover PointerMoved immediately without repainting any panel.
+    if let Some(pos) = moved_pos
+        && !any_down
+        && state.cua.control.hover_handled_pass != Some(current_pass)
+        && over_canvas
+        && canvas.rect.contains(pos)
+    {
+        let (x, y) = place(pos);
+        let buttons = state.cua.control.buttons;
+        state.cua.control.push(InputEvent::Pointer { x, y, buttons, moved: true });
+        state.cua.control.hover_handled_pass = Some(current_pass);
+        if let Some(cmd) = state.cua.send_input() {
+            state.send_cmd(cmd);
+        }
+    }
+
+    // Paint the exact VNC Cursor (-239) sprite at native pointer refresh rate (0ms lag).
+    if let Some(pos) = hover_pos
+        && over_canvas
+    {
+        let preview = state.cua.preview(Screen::OwnDesktop);
+        if preview.has_remote_cursor {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+            if !preview.cursor_hidden
+                && let Some(tex) = &preview.cursor_texture
+            {
+                let scale = canvas.rect.width() / canvas.full.x.max(1.0);
+                let size = tex.resolution_vec2() * scale;
+                let hot = Vec2::new(
+                    f32::from(preview.cursor_hotspot[0]),
+                    f32::from(preview.cursor_hotspot[1]),
+                ) * scale;
+                let cursor_rect = Rect::from_min_size(pos - hot, size);
+                let painter = ctx.layer_painter(cursor_layer_id()).with_clip_rect(canvas.rect);
+                painter.image(
+                    tex.id(),
+                    cursor_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            }
+        }
+    }
+}
+
 /// Turns the input of this frame into input for the desktop, which is `full` large and shown in `rect`.
 fn forward_input(ui: &Ui, cua: &mut CuaState, resp: &Response, rect: Rect, full: Vec2) {
     let control = &mut cua.control;
     control.focus = Some(resp.id);
-    // The part is kept between frames, and each move of the pointer or the wheel counts.
-    pane::scrub(rect);
+    // Wheel input scrolls the desktop; hover moves are handled zero-repaint in `handle_live_hover_and_cursor`.
     pane::wheel(rect, true);
     if resp.clicked() || resp.drag_started() || resp.is_pointer_button_down_on() {
         resp.request_focus();
@@ -622,13 +787,19 @@ fn forward_input(ui: &Ui, cua: &mut CuaState, resp: &Response, rect: Rect, full:
     };
     // Something that lies above the page, such as a menu, keeps its clicks.
     let over = resp.contains_pointer();
+    let current_pass = ui.ctx().cumulative_pass_nr();
+    let skip_hover_move =
+        control.hover_handled_pass == Some(current_pass) && control.buttons == 0;
     let (events, hover) = ui.input(|i| (i.events.clone(), i.pointer.latest_pos()));
     let writes = events.iter().any(|event| matches!(event, Event::Text(_)));
     for event in events {
         match event {
-            Event::PointerMoved(pos) if (over && rect.contains(pos)) || control.buttons != 0 => {
+            Event::PointerMoved(pos)
+                if !skip_hover_move && ((over && rect.contains(pos)) || control.buttons != 0) =>
+            {
                 let (x, y) = place(pos);
                 control.push(InputEvent::Pointer { x, y, buttons: control.buttons, moved: true });
+                control.hover_handled_pass = Some(current_pass);
             }
             Event::PointerButton { pos, button, pressed, .. } => {
                 let bit = match button {
@@ -1644,5 +1815,157 @@ mod tests {
         pass(&ctx, &mut state, Vec::new());
         assert!(calls(&mut sent, "send_input").is_empty());
         assert!(!state.terminal_has_focus(&ctx));
+    }
+
+    #[test]
+    fn vnc_control_stream_uses_binary_wire_and_paints_zero_lag_cursor_without_dirtying_panes() {
+        let (ctx, mut state, mut sent) = connected();
+        let mut info = crate::protocol::ServerInfo::default();
+        info.features.plugin_subscriptions = true;
+        state.connection = ConnectionState::Connected(info);
+        receive(&mut state, json!({
+            "resolution": { "requested": "private-desktop", "effective": "private-desktop" },
+            "privateDesktop": { "state": "running" },
+            "takeover": { "paused": true },
+        }));
+
+        // Opening control mode opens a binary VNC stream (no capture_preview polling!).
+        pass(&ctx, &mut state, Vec::new());
+        let mut stream_spec = None;
+        while let Ok(cmd) = sent.try_recv() {
+            match cmd {
+                UiCommand::StreamCuaDesktop(Some((generation, spec))) => {
+                    stream_spec = Some((generation, spec));
+                }
+                UiCommand::PluginCall { method, .. } if method == "capture_preview" => {
+                    panic!("must not poll capture_preview when VNC stream is supported");
+                }
+                _ => {}
+            }
+        }
+        let (generation, spec) = stream_spec.expect("StreamCuaDesktop");
+        assert_eq!(spec.mode, crate::cua::vnc::RfbMode::Control);
+        state.receive_cua_stream_status(&ctx, generation, true, None, None, false);
+
+        // Publish initial full frame + remote cursor sprite into the mailbox.
+        spec.mailbox
+            .publish_full(egui::ColorImage::new([1000, 500], vec![egui::Color32::BLACK; 500_000]));
+        spec.mailbox.publish_cursor(crate::cua::vnc::RemoteCursor {
+            hotspot: [3, 4],
+            image: Some(egui::ColorImage::new([16, 16], vec![egui::Color32::WHITE; 256])),
+        });
+        state.receive_cua_stream_frame(&ctx, generation);
+        pass(&ctx, &mut state, Vec::new());
+        let canvas = state.cua.control.canvas.expect("active canvas");
+
+        // Subsequent dirty-rect patch must NOT dirty Explorer or Conversation panes.
+        let _ = std::mem::take(&mut state.changes);
+        spec.mailbox.publish_patches(
+            [1000, 500],
+            vec![crate::cua::vnc::FramePatch {
+                pos: [10, 10],
+                image: egui::ColorImage::new([32, 32], vec![egui::Color32::BLUE; 1024]),
+            }],
+            || unreachable!("should stay partial"),
+        );
+        state.receive_cua_stream_frame(&ctx, generation);
+        assert_eq!(state.changes, crate::pane::Changes::default());
+
+        // Hover pointer move over canvas forwards pipelined 6-byte RFB PointerEvent & hides OS cursor
+        // with ZERO pane invalidation.
+        let center = canvas.rect.center();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 1600.0))),
+            events: vec![Event::PointerMoved(center)],
+            focused: true,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |_| {
+            crate::flow::begin_pass(false);
+            handle_live_hover_and_cursor(&ctx, &mut state);
+        });
+        out.textures_delta.clear();
+        assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::None);
+        assert_eq!(state.changes, crate::pane::Changes::default());
+        let mut wire_packets = Vec::new();
+        while let Ok(cmd) = sent.try_recv() {
+            if let UiCommand::CuaDesktopWire { payload, .. } = cmd {
+                wire_packets.push(payload);
+            }
+        }
+        assert_eq!(wire_packets.len(), 1);
+        let id_len = wire_packets[0][0] as usize;
+        let rfb = &wire_packets[0][1 + id_len..];
+        assert_eq!(rfb.len(), 6);
+        assert_eq!(rfb[0], 5); // RFB PointerEvent
+        let rx = u16::from_be_bytes([rfb[2], rfb[3]]);
+        let ry = u16::from_be_bytes([rfb[4], rfb[5]]);
+        assert!((i32::from(rx) - 500).abs() <= 3 && (i32::from(ry) - 250).abs() <= 3);
+    }
+
+    #[test]
+    fn raw_input_hook_forwards_hover_before_layout_without_duplicating_in_frame() {
+        let (ctx, mut state, mut sent) = connected();
+        let mut info = crate::protocol::ServerInfo::default();
+        info.features.plugin_subscriptions = true;
+        state.connection = ConnectionState::Connected(info);
+        receive(&mut state, json!({
+            "resolution": { "requested": "private-desktop", "effective": "private-desktop" },
+            "privateDesktop": { "state": "running" },
+            "takeover": { "paused": true },
+        }));
+
+        pass(&ctx, &mut state, Vec::new());
+        let mut stream_spec = None;
+        while let Ok(cmd) = sent.try_recv() {
+            if let UiCommand::StreamCuaDesktop(Some((generation, spec))) = cmd {
+                stream_spec = Some((generation, spec));
+            }
+        }
+        let (generation, spec) = stream_spec.expect("StreamCuaDesktop");
+        state.receive_cua_stream_status(&ctx, generation, true, None, None, false);
+        spec.mailbox
+            .publish_full(egui::ColorImage::new([1000, 500], vec![egui::Color32::BLACK; 500_000]));
+        spec.mailbox.publish_cursor(crate::cua::vnc::RemoteCursor {
+            hotspot: [0, 0],
+            image: Some(egui::ColorImage::new([8, 8], vec![egui::Color32::WHITE; 64])),
+        });
+        state.receive_cua_stream_frame(&ctx, generation);
+        pass(&ctx, &mut state, Vec::new());
+        let canvas = state.cua.control.canvas.expect("active canvas");
+        while sent.try_recv().is_ok() {}
+
+        let center = canvas.rect.center();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 1600.0))),
+            events: vec![Event::PointerMoved(center)],
+            focused: true,
+            ..Default::default()
+        };
+
+        // 1. Pre-layout hook dispatches the pointer move immediately before egui runs.
+        forward_raw_input_early(&ctx, &mut state, &raw);
+        let mut early_packets = Vec::new();
+        while let Ok(cmd) = sent.try_recv() {
+            if let UiCommand::CuaDesktopWire { payload, .. } = cmd {
+                early_packets.push(payload);
+            }
+        }
+        assert_eq!(early_packets.len(), 1, "raw_input_hook must dispatch before layout");
+
+        // 2. Running the same frame's UI pass must hide the OS cursor without re-sending the move.
+        let mut out = ctx.run_ui(raw, |_| {
+            crate::flow::begin_pass(false);
+            handle_live_hover_and_cursor(&ctx, &mut state);
+        });
+        out.textures_delta.clear();
+        assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::None);
+        let mut dup_packets = Vec::new();
+        while let Ok(cmd) = sent.try_recv() {
+            if let UiCommand::CuaDesktopWire { payload, .. } = cmd {
+                dup_packets.push(payload);
+            }
+        }
+        assert!(dup_packets.is_empty(), "must not duplicate hover move already sent in raw_input_hook: {dup_packets:?}");
     }
 }

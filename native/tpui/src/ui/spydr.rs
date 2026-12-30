@@ -26,7 +26,7 @@ use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
     ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, fold_row, growing_field, hairline, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
-    segmented_control, select, stepper, stepper_size, text_field, toggle_switch, truncated_galley, wrapped_galley,
+    segmented_control, select, stepper, stepper_size, text_field, text_tooltip, toggle_switch, truncated_galley, wrapped_galley,
 };
 use egui::{
     Align, Color32, CornerRadius, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Ui,
@@ -1761,7 +1761,13 @@ impl Page<'_> {
             notice(ui, &p, Icon::CircleAlert, Tone::Danger, error);
         }
         ui.add_space(8.0);
-        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model, &label);
+        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model, &|ui, text| {
+            if text == "Model" {
+                limit_label(ui, &p, text, "Default model for all runs unless a role has its own model.");
+            } else {
+                label(ui, text);
+            }
+        });
         let overrides = settings.role_models.iter().flatten().count();
         if overrides > 0 {
             ui.add_space(4.0);
@@ -1784,7 +1790,8 @@ impl Page<'_> {
         });
         if self.view.options {
             ui.add_space(4.0);
-            label(ui, "Split depth for this run");
+            limit_label(ui, &p, "Split depth for this run",
+                "One level splits only the original task. Each extra level lets Spydr split its subtasks again.");
             let default = format!("Default · {}", depth_label(settings.max_depth));
             let depth = draft.depth.map(levels_of);
             let text = depth.map(depth_label);
@@ -1845,15 +1852,16 @@ impl Page<'_> {
 
     /// How many agents a run gets.
     fn show_numbers(&self, ui: &mut Ui, width: f32, settings: &mut Settings, defaults: &Settings) {
-        fn number(ui: &mut Ui, p: &Palette, narrow: bool, name: &str, control: impl FnOnce(&mut Ui)) {
+        fn number(ui: &mut Ui, p: &Palette, narrow: bool, name: &str, help: &str, control: impl FnOnce(&mut Ui)) {
             if narrow {
                 ui.horizontal(|ui| {
-                    ui.label(muted(p, name));
+                    let label = ui.label(muted(p, name));
+                    text_tooltip(label, p, help, ui_font(Weight::Regular, 12.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), control);
                 });
             } else {
                 ui.vertical(|ui| {
-                    super::settings::field_label(ui, p, name);
+                    limit_label(ui, p, name, help);
                     let size = stepper_size(40.0) + Vec2::new(4.0 + 24.0, 0.0);
                     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1865,17 +1873,30 @@ impl Page<'_> {
         let p = self.p;
         let narrow = width < 460.0;
         let mut controls = |ui: &mut Ui| {
-            for (name, value, default, range) in [
-                ("Agents at once", &mut settings.concurrency, defaults.concurrency, AGENTS),
-                ("Workers on a task", &mut settings.workers, defaults.workers, WORKERS),
+            for (name, help, value, default, range) in [
+                (
+                    "Agents at once",
+                    "Maximum number of agents running at the same time across all Spydr runs.",
+                    &mut settings.concurrency,
+                    defaults.concurrency,
+                    AGENTS,
+                ),
+                (
+                    "Workers on a task",
+                    "Number of agents assigned to each unsplit task. Multiple workers are asked to answer independently without editing files.",
+                    &mut settings.workers,
+                    defaults.workers,
+                    WORKERS,
+                ),
             ] {
-                number(ui, &p, narrow, name, |ui| {
+                number(ui, &p, narrow, name, help, |ui| {
                     reset_number(ui, &p, name, value, default);
                     stepper(ui, &p, name, value, range, 1);
                 });
             }
             let name = "Tasks at most";
-            number(ui, &p, narrow, name, |ui| {
+            let help = "Maximum number of tasks in one run, including the original task and all subtasks.";
+            number(ui, &p, narrow, name, help, |ui| {
                 reset_tasks(ui, &p, name, settings, defaults);
                 if let Some(limit) = &mut settings.max_tasks {
                     stepper(ui, &p, name, limit, TASKS, 5);
@@ -2529,6 +2550,12 @@ fn choose_provider(choice: &mut ModelChoice, providers: &[ProviderSnapshotEntry]
     {
         choice.provider.clone_from(&provider.provider);
     }
+}
+
+fn limit_label(ui: &mut Ui, p: &Palette, name: &str, help: &str) {
+    let label = ui.label(egui::RichText::new(name).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
+    text_tooltip(label, p, help, ui_font(Weight::Regular, 12.0));
+    ui.add_space(6.0);
 }
 
 /// Provider and model pickers (side-by-side, stacking when narrow). `label` writes the name above each.

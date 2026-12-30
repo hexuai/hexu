@@ -16,6 +16,90 @@ HTML files are interactive local reports; JSON files hold raw data.
 
 `bun scripts/perf-charts.ts` redraws SVGs from JSON: [frame time](../images/charts/perf-tpui-frametime.svg), [scaling](../images/charts/perf-tpui-scaling.svg), [speedups](../images/charts/perf-tpui-speedups.svg), [runtime](../images/charts/perf-runtime-comparison.svg), [TPUI flamegraphs](../images/charts/perf-flamegraph-tpui.svg), [Porffor flamegraph](../images/charts/perf-flamegraph-porffor.svg), [speech & storage](../images/charts/perf-speech-and-storage.svg); README charts ([light](../images/charts/perf-readme-light.svg), [dark](../images/charts/perf-readme-dark.svg)) use [performance-tpui.md](performance-tpui.md) medians.
 
+## UI interaction benchmark
+
+The [interaction suite](../../native/tpui/src/bench/interactions.rs) replays pointer and keyboard input at 1280 × 820 against a synthetic daemon. It asserts each destination in the sidebar, Explorer, lightbox, command palette and view-switching tour. The fixtures contain multiple workspaces and tabs, conversation history with two PNG previews, a file tree, diffs, Board posts, schedules, Spydr runs, a process snapshot and agent relationships.
+
+Build and run from the repository root. Give each run a fresh state directory and keep the adapter, CPU affinity and round count fixed across builds.
+
+```sh
+cargo build --manifest-path native/tpui/Cargo.toml --locked --release --features bench
+bench_home=$(mktemp -d)
+XDG_CONFIG_HOME="$bench_home/config" XDG_STATE_HOME="$bench_home/state" \
+  XDG_CACHE_HOME="$bench_home/cache" PASEO_HOME="$bench_home/paseo" TPUI_FRAMES=120 \
+  native/tpui/target/release/tpui --bench-interactions --bench-json > interactions.json
+```
+
+The human-readable table goes to stderr. Add `--bench-json` for the JSON summary and individual samples on stdout. `TPUI_FRAMES` sets the number of rounds and defaults to 120. A rehearsal discovers the controls via accessibility bounds before sampling. Each round starts each route with a fresh app and reverses the cold and hover order every other round.
+
+- CPU frame time spans input processing, layout, tessellation, upload and queue submission. JSON also includes calling-thread CPU time. Linux perf events count instructions and cycles on the calling thread. The allocation counter covers the process and can include concurrent worker activity.
+- GPU time covers the render pass. Timestamp readback and device waits happen outside the CPU interval. Unsupported timestamp or performance counters appear as `n/a` in the table and `null` in JSON.
+- Tour transitions include the pointer-down, pointer-up and next frame. `tour.overall` pools the frames of the tour. Report p50/p95/p99 and the maximum per-frame CPU time. Instructions, cycles and allocations in the table are per-frame medians.
+- Each tab sample starts with the destination timeline and attachment bytes loaded. The inline Markdown image arrives through the synthetic daemon. The hover path advances the input clock to the 50 ms prefetch deadline, replays the response and waits for both previews before clicking. The cold path replays that response after first paint. The benchmark counts raster jobs queued and mock image requests through first paint. It reports ready dimensions for both sources and sums the absolute height change of their two rows between first paint and settled paint. Worker waits are outside the measured intervals.
+- For comparison, run two release builds in alternating ABABAB order with matching settings. Keep each run's raw JSON. Compare the distributions and within-build spread before attributing a difference to a change.
+
+### Linux release baseline
+
+Three release runs on Linux with Rust 1.101.0, an AMD Ryzen 9 9950X and AMD Radeon RX 7900 XTX (RADV NAVI31) (Mesa 26.3.3-arch3.1). Each run uses 120 rounds pinned to logical CPUs 2,5,10,8. The time triples are p50/p95/p99. The measured implementation is `776edd74`, based on main at `0280e784`. Each cell is the median of the three runs except CPU max, which is the largest frame observed across the runs. GPU times measure the render pass. Windows and macOS are unchecked.
+
+| Transition | Frames | CPU µs | CPU max µs | GPU µs | Instructions | Cycles | Allocations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `explorer.board` | 360 | 1153/3335/4099 | 48381 | 18/20/21 | 3802223 | 5775590 | 1955 |
+| `explorer.changes` | 360 | 1043/2787/5427 | 38041 | 18/33/33 | 4693904 | 5118256 | 1843 |
+| `explorer.diff` | 360 | 1299/3389/6095 | 44141 | 18/33/34 | 7043949 | 6444298 | 2353 |
+| `explorer.diff_close` | 240 | 893/2258/3376 | 38586 | 16/46/46 | 4242960 | 4428878 | 1854 |
+| `explorer.expand` | 360 | 1106/2901/4637 | 31339 | 18/18/19 | 2830129 | 5466766 | 1491 |
+| `explorer.file` | 360 | 941/2246/5319 | 102294 | 18/18/19 | 3411034 | 4636189 | 1764 |
+| `explorer.file_content` | 120 | 2138/4450/7772 | 33899 | 15/17/17 | 12533671 | 10537352 | 5478 |
+| `explorer.files` | 360 | 864/2286/5596 | 22995 | 19/33/33 | 3530793 | 4267267 | 1994 |
+| `explorer.post` | 360 | 1067/3230/5239 | 32065 | 21/21/22 | 4213018 | 5306389 | 2038 |
+| `lightbox.close` | 120 | 750/2118/3226 | 10803 | 25/26/26 | 2695123 | 3585556 | 1442 |
+| `lightbox.open` | 360 | 1188/3259/6938 | 31879 | 20/21/22 | 3741905 | 5758387 | 1875 |
+| `palette.clear` | 120 | 1035/2832/7389 | 15423 | 28/28/29 | 3569368 | 5119946 | 1867 |
+| `palette.destination` | 120 | 1443/3353/8359 | 23346 | 18/19/19 | 6831075 | 7370812 | 4313 |
+| `palette.filter` | 120 | 1298/3276/5552 | 19173 | 26/26/26 | 5037705 | 6711804 | 3129 |
+| `palette.filter_target` | 120 | 960/2462/4779 | 46430 | 26/27/27 | 3319279 | 4918717 | 2010 |
+| `palette.highlight` | 120 | 1967/4183/9129 | 37167 | 28/28/28 | 9778385 | 10022815 | 5501 |
+| `palette.jump` | 120 | 2455/5643/11901 | 34597 | 18/18/19 | 10557546 | 11712337 | 6681 |
+| `palette.open` | 120 | 1882/4352/6103 | 28563 | 20/20/20 | 8796674 | 9513664 | 4847 |
+| `sidebar.agent` | 360 | 770/2554/3680 | 48754 | 17/20/21 | 2815969 | 3830084 | 1400 |
+| `sidebar.inbox` | 360 | 925/3477/4800 | 62639 | 17/20/20 | 2933915 | 4509727 | 1460 |
+| `sidebar.workspace` | 360 | 1227/4435/6239 | 33200 | 17/20/20 | 3063954 | 6159936 | 1512 |
+| `tab.cold.first_paint` | 120 | 2857/5447/9247 | 43671 | 17/17/17 | 6988182 | 12269137 | 4542 |
+| `tab.cold.follow_up` | 600 | 363/1820/2835 | 60547 | 19/19/20 | 1232004 | 1765173 | 356 |
+| `tab.cold.press` | 120 | 2857/5447/9247 | 43671 | 17/17/17 | 6988182 | 12269137 | 4542 |
+| `tab.cold.release` | 120 | 1389/3926/6457 | 34717 | 20/20/20 | 3068151 | 5799479 | 1778 |
+| `tab.hover.deadline` | 120 | 587/2022/3832 | 9965 | 16/17/17 | 2089917 | 2739158 | 569 |
+| `tab.hover.enter` | 120 | 400/864/3637 | 58631 | 18/18/19 | 916254 | 1906931 | 485 |
+| `tab.hover.first_paint` | 120 | 2696/5396/11049 | 95740 | 20/20/21 | 7714118 | 13225733 | 4979 |
+| `tab.hover.follow_up` | 600 | 306/1460/2668 | 19000 | 18/19/19 | 543365 | 1405802 | 213 |
+| `tab.hover.prepare` | 120 | 1282/3353/4542 | 94496 | 16/18/19 | 2823935 | 5652306 | 2006 |
+| `tab.hover.press` | 120 | 2696/5396/11049 | 95740 | 20/20/21 | 7714118 | 13225733 | 4979 |
+| `tab.hover.release` | 120 | 871/2128/4428 | 51433 | 20/21/21 | 2577541 | 4372042 | 1377 |
+| `tab.hover.request` | 120 | 391/1157/1820 | 42152 | 16/17/17 | 634350 | 1776883 | 400 |
+| `tools.expand` | 360 | 909/2598/4816 | 29578 | 19/20/20 | 3071012 | 4418811 | 2549 |
+| `tools.schedules` | 360 | 663/2344/3652 | 87659 | 14/20/20 | 2604385 | 3196042 | 1395 |
+| `tools.schedules_content` | 120 | 1933/4039/7104 | 63188 | 15/15/16 | 9578475 | 9268718 | 5125 |
+| `tour.conversation_to_split` | 360 | 1038/7222/11030 | 111566 | 19/20/21 | 2661031 | 4707569 | 1422 |
+| `tour.conversation_to_spydr` | 360 | 905/5087/12473 | 71856 | 17/20/20 | 2669786 | 4294964 | 1404 |
+| `tour.graph_to_settings` | 360 | 889/14452/30258 | 103903 | 21/21/22 | 1823963 | 4198200 | 989 |
+| `tour.overall` | 2520 | 1031/8114/15645 | 530741 | 18/21/21 | 2671473 | 4781114 | 1430 |
+| `tour.resources_to_graph` | 360 | 1016/5035/10082 | 530741 | 17/18/18 | 3657260 | 4712456 | 1667 |
+| `tour.settings_to_conversation` | 360 | 1409/4321/9399 | 52776 | 20/20/21 | 3790256 | 6631186 | 2475 |
+| `tour.split_to_conversation` | 360 | 1056/3571/5658 | 164142 | 17/18/18 | 3001117 | 5066088 | 1641 |
+| `tour.spydr_to_resources` | 360 | 732/10645/16760 | 110151 | 15/18/18 | 1938392 | 3568780 | 1074 |
+
+Image work counts and layout deltas pool the three runs.
+
+| First paint | Dimensions ready, min | Image requests, max | Decodes queued, max | Row height delta, p50/p95/p99/max pt |
+| --- | ---: | ---: | ---: | ---: |
+| `tab.cold.first_paint` | 0/2 | 1 | 1 | 80.0/80.0/108.0/108.0 |
+| `tab.hover.first_paint` | 2/2 | 0 | 0 | 0.0/0.0/0.0/0.0 |
+
+The shared host produced tour CPU p50 values of 2,484, 1,031 and 981 µs across the three runs. The median calling-thread CPU p50/p95/p99 is 960/5,190/8,973 µs. The image work counts and zero prefetched layout delta hold in all 360 pairs.
+
+From `native/tpui`, run `cargo test --locked -j 16 --features bench -- bench tab_prefetch`. The Linux test run reports 16 passed, 0 failed, 2 ignored and 2,605 filtered out. Bypassing hover prefetch in the test process trips the first-frame image readiness assertion.
+
 ## Measurement log
 
 Use the links in each row to compare changes to the same part of the system.
@@ -23,15 +107,54 @@ Use the links in each row to compare changes to the same part of the system.
 | Area | Measurements |
 | --- | --- |
 | Desktop scaling | [Tab groups, agent trees and Find](#tab-groups-agent-trees-and-find) · [Tab drawing and agent lists](#tab-drawing-and-agent-lists) · [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
-| Frame costs | [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
+| Frame costs | [UI interactions](#ui-interaction-benchmark) · [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
 | Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
+| Computer Use | [CUA desktop streaming and input](#cua-desktop-streaming-and-input) |
 | Ambient views | [Graph labels](#agent-graph-label-placement) · [Graph drawing](#agent-graph-drawing) · [Vibe sky](#sky-of-vibe-mode) · [Spoken words](#spoken-words-in-vibe-mode) |
 | Terminal | [Painting](#painting-a-full-terminal) · [Readiness](#native-terminal-readiness) · [Wire codec](#porffor-patches-2426-and-the-terminal-codec) |
 | Runtime and builds | [Large heaps](#daemon-latency-with-a-large-heap) · [Static Linux binaries](#static-linux-programs) · [Profile-guided build](#profile-guided-build) · [TP3 and PGO](#turbopaseo-binary-wire-v3-tp3--2-stage-pgo-tpui--tp3_nativenode) · [Repository-wide changes](#full-repository-optimization-pass-8dd4e99--b4a6358) |
 | Earlier comparisons | [v0.22.4-8](#paseo-v0224-8) · [Alpha 28](#paseo-v0224-on-porffor-alpha-28) · [v0.20.0](#paseo-v0200) · [Paseo Bun](#paseo-bun-performance-port) |
 
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.
+
+## CUA desktop streaming and input
+
+The CUA private-desktop panel uses a three-tier zero-network transport (falling back to `capture_preview` and JSON `send_input` on older daemons):
+
+0. **Local Linux zero-copy GPU DMA-BUF (`plugins/cua-driver/server/container.ts`, `native/tpui/src/main.rs`, `native/tpui/src/cua/shm.rs`):** On Linux hosts with `/dev/dri`, containers receive `--device /dev/dri` and `tpui` enables `wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF` when supported (Windows also opts into `VULKAN_EXTERNAL_MEMORY_WIN32` when available). `ShmConnection` listens on optional `dmabufSockPath` and hot-swaps `ShmGpuSurface::from_dmabuf_fd` / `import_dmabuf_texture` when single-plane GPU VRAM DMA-BUFs arrive over `SCM_RIGHTS` via `wgpu-hal` `texture_from_dmabuf_fd` (`VK_KHR_external_memory_fd` + `VK_EXT_external_memory_dma_buf` + `VK_EXT_image_drm_format_modifier`), eliminating CPU `memcpy`, DDR5 traffic, and PCIe transfers for 120-1,880+ FPS full-screen 8K (`7680x4320`) frames.
+1. **Local Unix zero-copy POSIX SHM (`plugins/cua-driver/server/shm-bridge.ts`, `native/tpui/src/cua/shm.rs`):** On Linux (and Unix hosts including macOS via `#[cfg(unix)]` `mmap` -> Metal `Bgra8Unorm`), a host-owned `0700` directory (`$XDG_RUNTIME_DIR/paseo-cua-shm` or `/dev/shm/paseo-cua-shm-$UID`) is bind-mounted into Linux desktop containers at `/run/paseo-cua-shm:rw`. When `musl-gcc` is available on Linux, `ShmBridgeManager` compiles a ~105 KB static zero-dependency raw-X11 C bridge once (`-static -O3 -pthread`, cached in the SHM directory; falls back to the v2 Python `ctypes` bridge otherwise) that speaks MIT-SHM 1.2 (`AttachFd` + 32-deep pipelined `ShmGetImage`), `DAMAGE`, `XFIXES`, `XRandR` (`RRScreenChangeNotify` live resize), and `XTEST` directly over `/tmp/.X11-unix/X1`, disables software `xfwm4` compositing when `/dev/dri` is absent, writes damaged `Bgra8Unorm` rectangles into a 64-slot seqlock ring backed by a 32 MB L3-cache-resident circular pixel arena, and runs a dedicated `pthread` input thread on its own X11 socket consuming the lock-free SHM SPSC ring (`in_head`/`in_tail`, gated by daemon-owned `control_allowed`) with a zero-syscall 500 us adaptive `pause` spin window before sleeping in cross-process Linux `FUTEX_WAIT` (`bridge_sleeping = 2`). On the host, `ShmConnection` uploads dirty slices directly from `mmap` into a persistent `wgpu::TextureFormat::Bgra8Unorm` texture via `wgpu::Queue::write_texture` (zero swizzle, zero `BindGroup` churn), tracks `live_dimensions()` across `XRandR` resizes, skips wake syscalls while active (`consumer_sleeping`), wakes sleeping Linux bridges via `SYS_futex(FUTEX_WAKE)` (`in.sock` fallback on Python/non-Linux), and touches a 1x1 sentinel `set_partial` before `render_cache::try_replay` so frames present without invalidating retained panes or replay.
+2. **Zero-network binary VNC fallback & cross-platform low-latency input (`plugins/cua-driver/server/vnc-stream.ts`, `native/tpui/src/cua/vnc.rs`, `native/tpui/src/ui/cua.rs`, `native/tpui/src/main.rs`):** Remote daemons, Windows, macOS without SHM, and pre-existing containers without `/run/paseo-cua-shm` stream raw RFB 3.8 frames over Paseo binary plugin subscriptions (`0x20`) and pipelined `desktop_wire` RPCs (`0x22`) via the container runtime's local exec channel (no host/bridge TCP networking; `tp3_shm` carries frames locally). A persistent Rust decoder decodes `CopyRect`, `Tight` (`libjpeg-turbo` SIMD -> `zune-jpeg` SIMD + lossless fill/palette/zlib), `ZRLE` (`zlib-rs`), `Raw`, `ContinuousUpdates` (`-313`), `Fence` (`-312`), `DesktopSize` (`-223`), and `Cursor` (`-239`) into a coalescing dirty-rect mailbox uploaded via `TextureHandle::set_partial`. Across all platforms (Linux, macOS, Windows, and remote VNC), `eframe::App::raw_input_hook` (`ui::cua::forward_raw_input_early`) forwards hover `PointerMoved` events before `egui` layout/tessellation, `sync_surface_config` sets `desired_maximum_frame_latency = Some(1)` while CUA controls the desktop, and the remote cursor sprite paints on a foreground layer (including on `try_replay` frames) without repainting `Pane::Explorer` or `Pane::Conversation`.
+
+2026-12-30, isolated `docker.io/trycua/xfce-cua:latest` (`1280x900` & `7680x4320`, `Xtigervnc 1.12.0` / `libgbm.so.1` on `/dev/dri/renderD128`), default host (Ryzen 9 9950X, Radeon RX 7900 XTX), `tpui` builds (`live_8k_120fps_dmabuf_wgpu_end_to_end`, `live_shm_1000fps_wgpu_end_to_end`, and `live_tigervnc_end_to_end`, `--locked -- --ignored`):
+
+- **Baseline (`docker exec` `ffmpeg -f x11grab -frames:v 1` + `base64` + SHA-256, 5 s):** `10.09` FPS (`99.0` ms p50, `102.3` ms p99), `80.2%` container CPU even on a static desktop, `0.42 MB/s`; control input serialized one JSON `send_input` RPC per RTT with a `250 ms` open settle and `pane::scrub` repainting on every pointer move.
+- **Zero-copy GPU DMA-BUF full-screen 8K (`7680x4320`, `132.7 MB/f`, `libgbm` on `/dev/dri/renderD128` -> `SCM_RIGHTS` -> `wgpu` `texture_from_dmabuf_fd` -> full 8K-to-8K WGSL textured-quad render pass + GPU wait, 3 s):** `1,887.7` FPS (`5,664` GPU frames, `250.5 GB/s` effective VRAM throughput, `499.1 us` p50 / `686.9 us` p95 full-frame GPU completion, `0` CPU bytes copied).
+- **Zero-copy MIT-SHM 1.2 static C bridge -> `wgpu` `Bgra8Unorm` (unthrottled, 3 s, 32 MB L3 arena):**
+  - `32x32` dirty rect (`1,024 px/f`): `211,814.6`-`279,390.2` FPS (`635k`-`838k` GPU frames, bridge `245k`-`360k` FPS), `write_texture` `2.5`-`2.8 us` p50 / `3.5`-`3.9 us` p95.
+  - `64x64` dirty rect (`4,116 px/f`): `96,592.6` FPS (`289,782` GPU frames, `397.6 Mpix/s` = `1.59 GB/s`, bridge `97,015.5` FPS), `write_texture` `3.7 us` p50 / `7.5 us` p95.
+  - `200x400` / `640x480` / `1280x900` (Python v1 bridge baseline on `xfce-cua`): `16,728.3` FPS median (`1,438 Mpix/s` = `5.75 GB/s`, `31.0 us` p50) / `4,214.5` FPS (`8.53 GB/s`, `189.2 us` p50) / `1,865.5` FPS (`8.11 GB/s`, `398.3 us` p50).
+- **Zero-copy MIT-SHM 1.2 static C bridge at 8K (`7680x4320`, `132.7 MB/f`, software `Xtigervnc :2`, 2 s):** `32x32` dirty `400,324.0` FPS (`1.8 us` p50), `64x64` dirty `255,187.2` FPS (`3.0 us` p50, `4.18 GB/s`), `200x400` dirty `24,168.7` FPS (`31.2 us` p50, `7.73 GB/s`), `1920x1080` region `418.0` FPS (`954.8 us` p50), full `7680x4320` 8K software frame `36.9` FPS (`22.48 ms` p50, `4.90 GB/s`, bounded by DDR5 1-thread copy ceiling of `100.7` FPS / `13.36 GB/s` and `Xtigervnc` `ShmGetImage` at `28.9` FPS).
+- **Zero-copy MIT-SHM 1.2 idle & 60 FPS CPU:** static C bridge v3 (dedicated input thread + `FUTEX_WAIT`, zero idle spin on timeout) idle `0.33%` container CPU (`-99.6%`; v2 single-threaded `1.08%`); 60 FPS UI anim `59.4` FPS at `3.74%` container CPU incl. generator (`-95.3%`).
+- **Zero-syscall SHM SPSC input ring -> static C `XTEST` RTT (`n=500` hot / `n=30` cold, 500 us adaptive spin + `FUTEX_WAKE`):**
+  - Single-threaded v2 baseline (idle display): `10.36 us` p50 (`0.010 ms`), `15.65 us` p95, `38.29 us` p99, `8.52 us` min (`3.41 us` net delta above raw `QueryPointer` at `6.95 us`).
+  - Dedicated `pthread` input thread v3 (`30/30` cross-process `FUTEX_WAKE` wakes): idle display hot `41.61 us` p50 (`16.63 us` delta over `24.98 us` `QueryPointer`, `24.62 us` min), cold `FUTEX_WAKE` `159.90 us` p50; under saturated 64x64 dirty-rect display load (`anim` concurrent) hot `175.92 us` p50 (`5.50 us` delta over `170.42 us` `QueryPointer`, zero head-of-line blocking behind `ShmGetImage`), cold `FUTEX_WAKE` `234.02 us` p50. Live `XRandR` resize (`1280x900 -> 1024x768 -> 1280x900`) updates header dimensions in place without restarting the bridge.
+  - Local cursor renders at native pointer refresh (0 ms local lag). Fallback Unix-socket `SOCK_DGRAM` -> Python `XTest` RTT: `52.5 us` p50 / `89.3 us` p95.
+  - Platform coverage: live benchmarks and unit tests verified on Linux x86-64 (`tpui` + `tpui_mobile` + Bun plugin suites); macOS (`#[cfg(unix)]` Metal SHM) and Windows (`VULKAN_EXTERNAL_MEMORY_WIN32` / `raw_input_hook`) untested in this Linux environment.
+- **VNC fallback idle desktop (`Tight`/`ZRLE` + `CU` + `Cursor`):** `0.6%` container CPU (`-99.3%`), `0.005 MB/s`.
+- **VNC fallback 60 Hz mouse motion (`Cursor -239`):** `2.3%` container CPU (`-97.1%`), `0.006 MB/s`, zero pane repaints.
+- **VNC fallback 60 FPS UI animation (`800x600`, 4 s):** `65.16` FPS, `6.5%` container CPU incl. generator (`-91.9%`), `0.08 MB/s`, Rust decode `261.4 us` p50 / `289.1 us` p95.
+- **VNC fallback 60 FPS photographic (`960x600`, 4 s, `Tight` + `libjpeg-turbo` -> `zune-jpeg` SIMD):** `68.06` FPS, `22.4%` container CPU incl. generator (`-72.1%`), `15.54 MB/s`, Rust decode `129.4 us` p50 / `615.8 us` p95.
+- **`Explorer.Cua` render frame (`--bench-render`, Radeon RX 7900 XTX, 120 f):** CPU `137.9 / 226.8 / 238.1 us` (p50/p95/p99), GPU pass `16.6 / 17.4 / 17.9 us`, `938,704` ins, `657,474` cycles.
+
+**Rejected:**
+- **Polling `recv(in_sock, MSG_DONTWAIT)` on every spin iteration + spinning after idle `poll`/`FUTEX_WAIT` timeouts:** inflated v3 bridge idle CPU to `2.33%` and hot RTT to `461.03 us` p50; moving legacy `in_sock` checks off the fast spin path and only entering the 500 us spin window after real work dropped idle CPU to `0.33%` and hot RTT by 11x.
+- **SHM bridge with `xfwm4` software compositing enabled (`use_compositing=true`) + `XDamageReportBoundingBox` on shared `Xlib`/`XCB`:** capped at `902-918` FPS (`poll=1,005-1,172 us`) because `xfwm4` redirected windows through a software copy and 1 ms GLib repaint timer; disabling software compositing when `/dev/dri` is absent raised `XDamageReportNonEmpty` delivery from `897/s` to `40,616/s` and end-to-end GPU throughput to `16,728.3` FPS median (`1,865.5` FPS full-screen).
+- **Raising `Xtigervnc` `FrameRate` (`vncconfig -set FrameRate=1000`):** rejected by `Xtigervnc 1.12.0` (`setting param FrameRate=1000 failed`), capping VNC at ~60-68 FPS.
+- **Hardware H.264/HEVC WebRTC (e.g. `tailremote`):** `trycua/xfce-cua` has no `/dev/dri` GPU device, and software video encoding adds latency and CPU overhead vs zero-copy SHM.
+- **ZRLE-only (`16`, compression level 1) without `Tight`:** hit `59.7` FPS / `4.3%` CPU on flat UI, but dropped to `24.2` FPS at `74.5%` container CPU (`37.1 MB/s`) on the `960x600` photographic workload.
+- **Raw-only (`0`) + `CopyRect`:** hit `58.9` FPS / `20.0%` container CPU on `960x600` photographic, but saturated `129.4 MB/s` and `11.0%` host JS CPU (unsuitable for remote daemons).
+- **Direct container bridge TCP (`172.17.0.x:5901`):** `63.1` FPS / `19.9%` container / `2.5%` host JS on `Tight+TurboJPEG` vs `63.0` FPS / `19.2%` / `1.9%` over `docker exec` stdio; required bridge networking and an extra `inspect` call for no CPU win.
 
 ## Tab groups, agent trees and Find
 
@@ -930,6 +1053,12 @@ Linux X11, Mesa 26.3.3, RX 7900 XTX or software, VSync off, disconnected window,
 ## Drawing without VSync
 
 2026-12-29, `release`, 2322×1528 @ 120 Hz headless KWin, 320 agents (24 working), ABBA (on/off/off/on), 6 s/part, load 3-23 (on → off): FPS spinners `120, 120 → 7,277, 5,241`, chat hover `120, 120 → 5,676, 3,858`, scroll `120, 120 → 3,373, 4,155`, sidebar `120, 120 → 2,522, 3,119`, typing `120, 120 → 2,629, 2,671`; CPU `7, 6% → 143, 147%` core; GPU `drm-engine-gfx` `2, 2% → 41, 40%`. Display stays 120 Hz; draw threads non-RT (avoids core starvation); unfocused Wayland keeps refresh pace; live toggle works both ways; power/input latency unmeasured.
+
+## Explorer row and tool diff hover prefetch
+
+The Linux work-count fixtures simulate a sweep across 128 targets at 20 ms per row. The sweep starts zero prefetches. A 51 ms dwell starts one job per target revision. Revisiting a retained key starts zero jobs.
+
+An Explorer cache hit opens the directory listing or text preview with zero further daemon requests. The board fixture selects at most four attachments from the root and first eight replies. The diff fixture checks the first draw against the expected syntax spans and counts UI-thread tokenization separately.
 
 ## Drawing only what changed
 

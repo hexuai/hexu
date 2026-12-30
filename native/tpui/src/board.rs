@@ -319,6 +319,7 @@ pub struct Board {
     prefetched: VecDeque<(String, Feed)>,
     pub workspace: Option<String>,
     pub feed: Option<Feed>,
+    pub feed_revision: u64,
     pub error: Option<String>,
     pub refresh: bool,
     pub drafts: HashMap<String, Draft>,
@@ -380,6 +381,7 @@ impl Default for Board {
             prefetched: VecDeque::new(),
             workspace: None,
             feed: None,
+            feed_revision: 0,
             error: None,
             refresh: false,
             drafts: HashMap::new(),
@@ -483,11 +485,15 @@ impl Board {
     }
 
     pub fn thread_replies(&self, post_id: u64) -> Vec<&Post> {
-        let Some(feed) = &self.feed else { return Vec::new() };
-        let Some(indices) = self.replies_by_parent.get(&post_id) else {
-            return Vec::new();
-        };
-        indices.iter().filter_map(|&idx| feed.posts.get(idx)).collect()
+        self.replies(post_id).collect()
+    }
+
+    pub(crate) fn replies(&self, post_id: u64) -> impl Iterator<Item = &Post> {
+        self.replies_by_parent
+            .get(&post_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|&idx| self.feed.as_ref()?.posts.get(idx))
     }
 
     /// Unique participant `(agent_id, author)` pairs in a thread (up to `max` entries).
@@ -603,6 +609,9 @@ impl Board {
                     update.posts.iter_mut().for_each(Post::read_time);
                 }
                 let replaces = std::mem::take(&mut self.replaces) || update.replace;
+                if replaces || !update.posts.is_empty() {
+                    self.feed_revision = self.feed_revision.wrapping_add(1);
+                }
                 if let Some(pins) = update.pinned_ids.clone() {
                     self.pinned_ids = pins;
                     self.server_pins_known = true;

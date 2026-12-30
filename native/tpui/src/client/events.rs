@@ -21,6 +21,12 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[derive(Clone, Debug)]
+pub(crate) enum ExplorerPrefetchResult {
+    Directory(Vec<FileEntry>),
+    Text(String),
+}
+
 /// A stretch of an agent's history.
 #[derive(Clone, Debug, Default)]
 pub struct TimelinePage {
@@ -272,10 +278,15 @@ pub enum DaemonEvent {
         error: Option<String>,
     },
     FileContentLoaded {
+        request_id: Option<String>,
         cwd: String,
         path: String,
         content: String,
         error: Option<String>,
+    },
+    ExplorerPrefetched {
+        id: u64,
+        result: Option<ExplorerPrefetchResult>,
     },
     UploadedImageLoaded {
         path: String,
@@ -383,6 +394,22 @@ pub enum DaemonEvent {
     CuaPicture {
         call: u64,
         result: Result<crate::cua::Picture, String>,
+    },
+    /// New dirty-rect patches or cursor sprite decoded into the active VNC mailbox.
+    CuaStreamFrame {
+        generation: u64,
+    },
+    /// Lifecycle update for the active VNC/SHM stream (`ready`, error, or fallback).
+    CuaStreamStatus {
+        generation: u64,
+        ready: bool,
+        shm: Option<crate::cua::shm::ShmEndpoint>,
+        error: Option<String>,
+        fallback: bool,
+    },
+    /// Acknowledgement/error for a pipelined binary `desktop_wire` RPC.
+    CuaWireAnswered {
+        error: Option<String>,
     },
     PluginCallAnswered {
         plugin_id: String,
