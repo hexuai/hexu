@@ -154,7 +154,8 @@ fn the_daemon_is_updated_with_a_click_and_reloaded_after_a_question() {
     let (ctx, mut state) = state();
     state.tp_updates = found("v0.23.0-tp-8", "v0.23.0-tp-9", SkippedReleases::default());
     let text = settle(&ctx, &mut state).expect("a notice");
-    assert!(text.contains("daemon 0.23.0-tp-9") && !text.contains("TPUI"), "tpui updates itself: {text}");
+    assert!(text.contains("Daemon 0.23.0-tp-9") && !text.contains("TPUI"), "tpui updates itself: {text}");
+    assert!(!text.contains("restart"), "tpui goes on: {text}");
     click(&ctx, &mut state, CARD);
     assert!(state.tp_updates.progress.is_some());
 
@@ -177,7 +178,7 @@ fn an_update_that_fails_after_a_click_is_told() {
     click(&ctx, &mut state, CARD);
     finish_update(&ctx, &mut state.tp_updates, Err("no space left".into()));
     let text = settle(&ctx, &mut state).expect("a notice");
-    assert!(text.contains("Update failed") && text.contains("no space left"), "{text}");
+    assert!(text.contains("Update failed") && text.contains("no space left. Click"), "{text}");
     assert!(!state.update_wanted);
 
     // The same in the background says nothing.

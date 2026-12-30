@@ -170,7 +170,7 @@ pub(super) fn handle_inbound_session_value(
     if let Some(mutation) = answered.and_then(|id| requests.mutations.remove(id)) {
         let rejected = payload.get("accepted") == Some(&Value::Bool(false));
         if msg_type == "rpc_error" || msg_type == "agent.metadata.update.response" && rejected {
-            let reason = ask::reply_error(payload).unwrap_or("Daemon refused the change");
+            let reason = ask::reply_error(payload).unwrap_or("The daemon refused the change");
             if let Some(event) = super::commands::command_error(mutation, reason) {
                 emit(tx, ctx, event);
             }
@@ -517,7 +517,7 @@ pub(super) fn handle_inbound_session_value(
                         ctx,
                         DaemonEvent::CancelAgentFailed {
                             agent_id,
-                            error: err.unwrap_or("Daemon refused to cancel agent").to_owned(),
+                            error: err.unwrap_or("The daemon refused to stop the agent").to_owned(),
                         },
                     );
                 }
@@ -537,7 +537,7 @@ pub(super) fn handle_inbound_session_value(
                         workspace_id,
                         pinned,
                         error: err
-                            .unwrap_or("Daemon refused workspace pin change")
+                            .unwrap_or("The daemon refused to change the pin")
                             .to_owned(),
                     }
                 } else {

@@ -82,7 +82,7 @@ fn tools_available(updates: &TpUpdatesState, with_ui: bool) -> Vec<String> {
         names.push(format!("TPUI {}", number(ui)));
     }
     if check.paseo_update_available && is_new(&check.tag, &check.current_tag) {
-        names.push(format!("daemon {}", number(&check.tag)));
+        names.push(format!("Daemon {}", number(&check.tag)));
     }
     if check.tp_update_available {
         names.push(format!("tp {}", number(tp)));
@@ -156,13 +156,15 @@ fn notices(state: &AppState, failure: Option<&str>) -> Vec<Notice> {
     let tools = tools_available(updates, with_ui);
     if (own.is_some() || !tools.is_empty()) && !updates.is_updating() {
         let act = Act::Update { own: own.is_some(), tools: !tools.is_empty() };
+        let restarts = own.is_some() || with_ui && tools[0].starts_with("TPUI");
+        let end = if restarts { "Click to update and restart." } else { "Click to update." };
         let names: Vec<String> = own.map(|tag| version(tag)).into_iter().chain(tools).collect();
         let names = names.join(", ");
         all.push(Notice {
             id: format!("available:{names}"),
             kind: Kind::Note,
             title: "Update available".into(),
-            detail: format!("{names}. Click to update and restart."),
+            detail: format!("{names}. {end}"),
             act,
         });
     }
