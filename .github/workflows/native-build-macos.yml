@@ -14,7 +14,8 @@ on:
       - 'patches/**'
       - 'plugins/**'
       - 'scripts/**'
-      - 'tp/**'
+      - 'tp/VERSION'
+      - 'src/tp/**'
       - 'paseo'
 
 permissions:

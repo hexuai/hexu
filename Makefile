@@ -125,7 +125,7 @@ help:
 	@echo "make                  Porffor CLI ($(BUILD_DIR)/porffor/paseo-tp)"
 	@echo "make host             link the Porffor CLI"
 	@echo "make daemon           link the Porffor supervisor, daemon and terminal worker"
-	@echo "make tp               Porffor install manager ($(BUILD_DIR)/tp-$(HOST_NAME))"
+	@echo "make tp               Rust install manager ($(BUILD_DIR)/tp-$(HOST_NAME))"
 	@echo "make tpui             desktop client (Rust 1.98 or newer), TPUI_PGO=1 for a faster one in two builds"
 	@echo "make tpui-check       its tests"
 	@echo "make tpui-appimage    it as an AppImage in $(DIST_DIR) (needs mksquashfs)"
@@ -185,19 +185,16 @@ FORCE:
 
 .PHONY: porffor-deps porffor-patches porffor-build porffor-cli porffor-cli-c porffor-supervisor porffor-worker porffor-worker-c
 
-# tp is compiled directly by Porffor from its TypeScript entry point.
+TP_RUST_TARGET ?=
+TP_RUST_ENV := $(if $(EXE),env -u CC -u CXX)
 tp: $(BUILD_DIR)/tp-$(HOST_NAME)$(EXE)
 
-tp/version.ts: tp/VERSION FORCE
-	version=$$(tr -d '\r\n' < "$<"); \
+$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE): tp/VERSION src/tp/Cargo.lock FORCE
+	mkdir -p "$(BUILD_DIR)"
 	tag=$$(git -C "$(ROOT)" describe --tags --exact-match --match 'tp-v*' 2>/dev/null || true); \
 	if [ "$$GITHUB_REF_TYPE" = tag ]; then tag=$$GITHUB_REF_NAME; fi; \
-	if printf '%s\n' "$$tag" | grep -Eq '^tp-v[0-9]+\.[0-9]+\.[0-9]+(-[1-9][0-9]*)?$$'; then version=$$tag; fi; \
-	printf 'export const VERSION = "%s";\n' "$$version" > "$@"
-
-$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE): $(ROOT)/tp/index.ts tp/version.ts porffor-compiler FORCE
-	mkdir -p "$(BUILD_DIR)"
-	$(PORF) native $(PORFFOR_OPT) "$<" -o "$@"
+	cd src/tp && $(TP_RUST_ENV) TP_RELEASE_TAG="$$tag" cargo build --release --locked --target-dir target $(if $(TP_RUST_TARGET),--target $(TP_RUST_TARGET))
+	cp "src/tp/target/$(if $(TP_RUST_TARGET),$(TP_RUST_TARGET)/)release/tp$(EXE)" "$@"
 
 tp-check: tp
 	$(PYTHON) scripts/tp-check.py "$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE)"

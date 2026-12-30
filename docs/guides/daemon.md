@@ -285,4 +285,6 @@ Keep mounted while active; Git reflinks need same XFS mount (benchmark stock Git
 
 Defaults: text in TTY, JSON elsewhere (`-o`/`--output auto|text|json`, `--json`, `-q`/`--quiet`). `tp --version`, `tp --help`/`-h`. Results→stdout; progress/hints/errors→stderr. Non-interactive/JSON never prompts ([migration options](#migration-options)).
 
-Distinct exit codes; `tp schema` follows [clispec](https://clispec.dev) 0.2, text errors 0.3 draft. `make tp-check` tests redirects, checksums, install/update/remove, output via mock server. Blender/SolidCraft on Linux: [on-demand MCP proxy](../../scripts/mcp-on-demand/README.md).
+Build the [Rust CLI](../../src/tp) with `make tp`. Run `make tp-check` to test redirects, checksums, installation, updates, removal and output against a mock release server. The CLI uses distinct exit codes. `tp schema` follows [clispec](https://clispec.dev) 0.2 and text errors follow the 0.3 draft.
+
+For Blender and SolidCraft on Linux, see the [on-demand MCP proxy](../../scripts/mcp-on-demand/README.md).

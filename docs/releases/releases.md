@@ -8,16 +8,16 @@
 
 | Track | Tag | Version source | Workflow | Assets | `/releases/latest` |
 | --- | --- | --- | --- | --- | --- |
-| CLI (`tp-v*`) | `tp-v<major>.<minor>.<patch>[-N]` | [`tp/VERSION`](../../tp/VERSION) (`1.0.0`+) | [TP](../../.github/workflows/tp-release.yml) | Porffor `tp` (Linux x64, Windows x64, opt. macOS arm64/x64), `.sha256` + `SHA256SUMS` | `--latest=false` |
+| CLI (`tp-v*`) | `tp-v<major>.<minor>.<patch>[-N]` | [`tp/VERSION`](../../tp/VERSION) (`1.0.0`+) | [TP](../../.github/workflows/tp-release.yml) | [Rust `tp`](../../src/tp) (Linux x64, Windows x64, opt. macOS arm64/x64), `.sha256` + `SHA256SUMS` | `--latest=false` |
 | TPUI (`tpui-v*`) | `tpui-v<major>.<minor>.<patch>[-N]` | `native/tpui/Cargo.toml` (`1.0.0`+) | [TPUI](../../.github/workflows/tpui-release.yml) | `tpui-linux-x64`, `tpui-linux-x64.AppImage`, `tpui-linux-x64.flatpak`, `tpui-windows-x64.exe`, opt. `tpui-macos.dmg` (universal), `.sha256` + `SHA256SUMS` | `--latest=false` |
-| Full / daemon | `v<paseo-version>[-tp][-N]` | `paseo/packages/server/package.json` | [Porffor](../../.github/workflows/porffor-release.yml) | Patched Porffor `tp`, `paseo-tp`, bundled plugins, `tpui`; installed-daemon/parity checks | `--latest` |
+| Full / daemon | `v<paseo-version>[-tp][-N]` | `paseo/packages/server/package.json` | [Porffor](../../.github/workflows/porffor-release.yml) | Rust `tp`, patched Porffor `paseo-tp`, bundled plugins and `tpui` with installed-daemon and parity checks | `--latest` |
 
 Linux x64 and Windows x64 gate publish. macOS jobs set `continue-on-error: true`; `publish-macos` attaches macOS files afterward.
 
 ## How clients resolve updates
 
 - **TPUI updater** (`native/tpui/src/releases.rs`): queries `/repos/maci0/turbopaseo/releases?per_page=20` for newest non-draft, non-prerelease with platform TPUI asset (`tpui-v*` or legacy `v*-tp-*`); falls back to `/releases/latest` if API fails. `tpui-v*` sorts ahead (`v0.23.0-tp-12 -> tpui-v1.0.0 -> tpui-v1.0.1`).
-- **[Launcher updates](../guides/daemon.md#updates-and-rollback)** ([selector](../../tp/updates.ts)): skips drafts/prereleases; CLI from standalone, daemon from full, TPUI from dedicated/full. Missing CLI never downgrades to bundled.
+- **[Launcher updates](../guides/daemon.md#updates-and-rollback)** use the [release selector](../../src/tp/src/updates.rs) to skip drafts and prereleases. The CLI uses standalone releases, the daemon uses full releases and TPUI uses dedicated or full releases. Missing standalone CLI assets never trigger a downgrade to the bundled CLI.
 - **`install.sh`:** prefers standalone CLI/UI for host; falls back to bundled if API fails or asset missing.
 - **Website** (`site/build.ts`): updates links post-release; CLI links use newest release with that host’s binary.
 

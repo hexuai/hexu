@@ -13,7 +13,8 @@ on:
       - 'patches/**'
       - 'plugins/**'
       - 'scripts/**'
-      - 'tp/**'
+      - 'tp/VERSION'
+      - 'src/tp/**'
       - 'paseo'
   # Runs on main fill the caches that pull requests and releases read.
   push:
