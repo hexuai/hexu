@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: tpui-check-macos-${{ github.ref_type == 'tag' && github.run_id || github.ref }}
+  group: tpui-check-macos-${{ github.ref_type == 'tag' && github.run_id || github.ref }}-${{ inputs.sdk_free_product || 'native' }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
