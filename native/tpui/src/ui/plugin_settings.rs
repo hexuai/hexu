@@ -1926,7 +1926,7 @@ mod tests {
             let named = |(_, node): &(_, egui::accesskit::Node)| {
                 let at = node.bounds()?;
                 let center = Pos2::new((at.x0 + at.x1) as f32, (at.y0 + at.y1) as f32) * 0.5;
-                Some((node.label()?.to_owned(), center))
+                Some((node.label().or(node.value())?.to_owned(), center))
             };
             self.controls = update.nodes.iter().filter_map(named).collect();
             self.actions.extend(action.plugin_action);
