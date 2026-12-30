@@ -96,6 +96,20 @@ Separate [runtime tests](docs/performance/performance-runtime.md): warm median `
 
 [Frames/scaling](docs/performance/performance-tpui.md) · [Pickers](docs/research/picker-performance.md) · [Speech/storage](docs/performance/performance-runtime.md#4-subsystem-lab-studies-speech-recognition-and-embedded-storage) · [All reports](docs/performance/performance.md#performance-document-set)
 
+### Wire protocol: Standard Paseo JSON vs TP3
+
+[Benchmark details](docs/performance/performance.md#turbopaseo-binary-wire-v3-tp3--2-stage-pgo-tpui--tp3_nativenode)
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/charts/perf-wire-tp3-dark.svg"><img src="docs/images/charts/perf-wire-tp3-light.svg" alt="Bar charts comparing Standard Paseo JSON and TP3 wire benchmarks and Dict-Zstd encode latency. Exact values are in the table below." width="640"></picture><br><sub>Lower is better</sub></p>
+
+| Benchmark | Standard Paseo JSON / baseline | TP3 / native | Improvement |
+| --- | ---: | ---: | ---: |
+| Full session wire payload | 377,452 B | 7,842 B | 48.1× smaller (-97.9%) |
+| Full session packet count | 769 pkts | 30 pkts | 25.6× fewer |
+| Cold 180-entry timeline | 57,676 B | 2,228 B (Zstd) | 25.9× smaller |
+| 3,638 B WAN frame | 3,638 B | 230 B (Dict-Zstd) | 15.8× smaller |
+| Dict-Zstd encode latency (4,125 B) | 42.97 µs (`node:zlib`) | 1.12 µs (`tp3_native.node`) | 38.4× faster |
+
 ## Porffor port
 
 [Build daemon/CLI](docs/guides/porffor-port.md#build-from-source) · [Build TPUI](docs/guides/tpui.md#install-or-build) · [Patches](docs/guides/porffor-patches.md) · [Releases](docs/releases/releases.md)

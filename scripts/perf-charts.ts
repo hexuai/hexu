@@ -699,6 +699,11 @@ function generateSpeechAndStorageChart(): void {
   fs.writeFileSync(path.join(IMAGES, "perf-speech-and-storage.svg"), svgWrap(W, H, "Speech and Storage Benchmarks", out));
 }
 
+const README_THEMES = {
+  light: { text: "#1f2328", muted: "#59636e", bar: "#8c959f", native: "#bd5200", axis: "#d1d9e0" },
+  dark: { text: "#f0f6fc", muted: "#9198a1", bar: "#6e7681", native: "#e87a0c", axis: "#3d444d" },
+};
+
 // The README chart: transparent, large type for phones, one file for each GitHub theme.
 function generateReadmeCharts() {
   const names = ["Node + Electron", "Node + TPUI", "Native + TPUI"];
@@ -708,14 +713,10 @@ function generateReadmeCharts() {
     { title: "Cold start including daemon", unit: "ms", vals: [3717.6, 2244.3, 765.1] },
     { title: "Combined memory (PSS)", unit: "MB", vals: [721.2, 468.3, 299.5] },
   ];
-  const themes = {
-    light: { text: "#1f2328", muted: "#59636e", bar: "#8c959f", native: "#bd5200", axis: "#d1d9e0" },
-    dark: { text: "#f0f6fc", muted: "#9198a1", bar: "#6e7681", native: "#e87a0c", axis: "#3d444d" },
-  };
   const fmt = (v: number, unit: string) => `${v.toLocaleString("en-US", { minimumFractionDigits: 1 })} ${unit}`;
   const label = panels.map((p) => `${p.title}: ${p.vals.map((v, i) => `${names[i]} ${fmt(v, p.unit)}`).join(", ")}`).join(". ");
   const W = 560, H = 352, x = 136, barW = 330;
-  for (const [theme, c] of Object.entries(themes)) {
+  for (const [theme, c] of Object.entries(README_THEMES)) {
     let out = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(label)}">
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 15px; fill: ${c.muted}; }
@@ -737,6 +738,46 @@ function generateReadmeCharts() {
   }
 }
 
+function generateWireCharts(): void {
+  // Measurements from the TP3 wire benchmark in docs/performance/performance.md.
+  const panels = [
+    { title: "Full session wire payload", unit: "B", values: [377452, 7842], baseline: "Standard Paseo JSON", variant: "TP3", gain: "48.1× smaller (-97.9%)" },
+    { title: "Full session packet count", unit: "pkts", values: [769, 30], baseline: "Standard Paseo JSON", variant: "TP3", gain: "25.6× fewer" },
+    { title: "Cold 180-entry timeline", unit: "B", values: [57676, 2228], baseline: "Standard Paseo JSON", variant: "TP3 Zstd", gain: "25.9× smaller" },
+    { title: "3,638 B WAN frame", unit: "B", values: [3638, 230], baseline: "Standard Paseo JSON", variant: "TP3 Dict-Zstd", gain: "15.8× smaller" },
+    { title: "Dict-Zstd encode latency (4,125 B)", unit: "µs", values: [42.97, 1.12], baseline: "node:zlib", variant: "tp3_native.node", gain: "38.4× faster" },
+  ];
+  const fmt = (value: number, unit: string) => `${value.toLocaleString("en-US")} ${unit}`;
+  const label = panels.map(({ title, unit, values, baseline, variant, gain }) =>
+    `${title}: ${baseline} ${fmt(values[0], unit)}, ${variant} ${fmt(values[1], unit)}, ${gain}`).join(". ");
+  const W = 560, rowH = 94, H = panels.length * rowH - 8;
+  const x = 164, barW = 296;
+
+  for (const [theme, c] of Object.entries(README_THEMES)) {
+    let out = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(label)}">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 15px; fill: ${c.muted}; }
+    .title { font-size: 16px; font-weight: 600; fill: ${c.text}; }
+    .native { font-weight: 600; fill: ${c.text}; }
+  </style>\n`;
+    panels.forEach(({ title, unit, values, baseline, variant, gain }, row) => {
+      const top = row * rowH;
+      out += `  <text x="0" y="${top + 17}" class="title">${esc(title)}</text>\n`;
+      out += `  <text x="${W - 1}" y="${top + 17}" text-anchor="end" class="native">${esc(gain)}</text>\n`;
+      values.forEach((value, i) => {
+        const y = top + 30 + i * 25;
+        const width = (value / values[0]) * barW;
+        const cls = i === 1 ? ' class="native"' : "";
+        out += `  <text x="0" y="${y + 13}"${cls}>${esc(i === 1 ? variant : baseline)}</text>\n`;
+        out += `  <path d="M${x} ${y}h${(width - 4).toFixed(1)}a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H${x}z" fill="${i === 1 ? c.native : c.bar}"/>\n`;
+        out += `  <text x="${(x + width + 8).toFixed(1)}" y="${y + 13}"${cls}>${fmt(value, unit)}</text>\n`;
+      });
+      out += `  <path d="M${x - 0.5} ${top + 26}v49" stroke="${c.axis}"/>\n`;
+    });
+    fs.writeFileSync(path.join(IMAGES, `perf-wire-tp3-${theme}.svg`), `${out}</svg>\n`);
+  }
+}
+
 generateFrametimeChart();
 generateScalingChart();
 generateTpuiSpeedupsChart();
@@ -744,4 +785,5 @@ generateRuntimeComparisonChart();
 generateFlamegraphs();
 generateSpeechAndStorageChart();
 generateReadmeCharts();
-console.log("Generated 8 SVG performance charts and flamegraphs in docs/images/charts/");
+generateWireCharts();
+console.log("Generated 10 SVG performance charts and flamegraphs in docs/images/charts/");

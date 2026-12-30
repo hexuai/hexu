@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 462" width="560" height="462" role="img" aria-label="Full session wire payload: Standard Paseo JSON 377,452 B, TP3 7,842 B, 48.1× smaller (-97.9%). Full session packet count: Standard Paseo JSON 769 pkts, TP3 30 pkts, 25.6× fewer. Cold 180-entry timeline: Standard Paseo JSON 57,676 B, TP3 Zstd 2,228 B, 25.9× smaller. 3,638 B WAN frame: Standard Paseo JSON 3,638 B, TP3 Dict-Zstd 230 B, 15.8× smaller. Dict-Zstd encode latency (4,125 B): node:zlib 42.97 µs, tp3_native.node 1.12 µs, 38.4× faster">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 15px; fill: #59636e; }
+    .title { font-size: 16px; font-weight: 600; fill: #1f2328; }
+    .native { font-weight: 600; fill: #1f2328; }
+  </style>
+  <text x="0" y="17" class="title">Full session wire payload</text>
+  <text x="559" y="17" text-anchor="end" class="native">48.1× smaller (-97.9%)</text>
+  <text x="0" y="43">Standard Paseo JSON</text>
+  <path d="M164 30h292.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H164z" fill="#8c959f"/>
+  <text x="468.0" y="43">377,452 B</text>
+  <text x="0" y="68" class="native">TP3</text>
+  <path d="M164 55h2.1a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H164z" fill="#bd5200"/>
+  <text x="178.1" y="68" class="native">7,842 B</text>
+  <path d="M163.5 26v49" stroke="#d1d9e0"/>
+  <text x="0" y="111" class="title">Full session packet count</text>
+  <text x="559" y="111" text-anchor="end" class="native">25.6× fewer</text>
+  <text x="0" y="137">Standard Paseo JSON</text>
+  <path d="M164 124h292.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H164z" fill="#8c959f"/>
+  <text x="468.0" y="137">769 pkts</text>
+  <text x="0" y="162" class="native">TP3</text>
+  <path d="M164 149h7.5a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H164z" fill="#bd5200"/>
+  <text x="183.5" y="162" class="native">30 pkts</text>
+  <path d="M163.5 120v49" stroke="#d1d9e0"/>
+  <text x="0" y="205" class="title">Cold 180-entry timeline</text>
+  <text x="559" y="205" text-anchor="end" class="native">25.9× smaller</text>
+  <text x="0" y="231">Standard Paseo JSON</text>
+  <path d="M164 218h292.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H164z" fill="#8c959f"/>
+  <text x="468.0" y="231">57,676 B</text>
+  <text x="0" y="256" class="native">TP3 Zstd</text>
+  <path d="M164 243h7.4a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H164z" fill="#bd5200"/>
+  <text x="183.4" y="256" class="native">2,228 B</text>
+  <path d="M163.5 214v49" stroke="#d1d9e0"/>
+  <text x="0" y="299" class="title">3,638 B WAN frame</text>
+  <text x="559" y="299" text-anchor="end" class="native">15.8× smaller</text>
+  <text x="0" y="325">Standard Paseo JSON</text>
+  <path d="M164 312h292.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H164z" fill="#8c959f"/>
+  <text x="468.0" y="325">3,638 B</text>
+  <text x="0" y="350" class="native">TP3 Dict-Zstd</text>
+  <path d="M164 337h14.7a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H164z" fill="#bd5200"/>
+  <text x="190.7" y="350" class="native">230 B</text>
+  <path d="M163.5 308v49" stroke="#d1d9e0"/>
+  <text x="0" y="393" class="title">Dict-Zstd encode latency (4,125 B)</text>
+  <text x="559" y="393" text-anchor="end" class="native">38.4× faster</text>
+  <text x="0" y="419">node:zlib</text>
+  <path d="M164 406h292.0a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H164z" fill="#8c959f"/>
+  <text x="468.0" y="419">42.97 µs</text>
+  <text x="0" y="444" class="native">tp3_native.node</text>
+  <path d="M164 431h3.7a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H164z" fill="#bd5200"/>
+  <text x="179.7" y="444" class="native">1.12 µs</text>
+  <path d="M163.5 402v49" stroke="#d1d9e0"/>
+</svg>
