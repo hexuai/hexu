@@ -190,6 +190,9 @@ export function parseWsEndpoint(raw: string): ParsedWsEndpoint {
     };
   }
 
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !/^(wss?|https?|tcp):\/\//.test(trimmed)) {
+    fail("usage", "unsupported daemon URL scheme", "use ws://, wss://, host:port or a socket path");
+  }
   let normalized = trimmed;
   if (/^\d+$/.test(normalized)) {
     normalized = `ws://127.0.0.1:${normalized}/ws`;
@@ -207,8 +210,9 @@ export function parseWsEndpoint(raw: string): ParsedWsEndpoint {
   try {
     parsed = new URL(normalized);
   } catch {
-    fail("usage", `invalid daemon endpoint: ${raw}`);
+    fail("usage", "invalid daemon endpoint");
   }
+  if (parsed.hash) fail("usage", "daemon endpoints cannot contain a URL fragment");
   const isTls = parsed.protocol === "wss:";
   let host = parsed.hostname;
   if (host === "0.0.0.0") host = "127.0.0.1";
@@ -216,11 +220,16 @@ export function parseWsEndpoint(raw: string): ParsedWsEndpoint {
   const cleanHost = host.replace(/^\[|\]$/g, "");
   const port = parsed.port ? Number(parsed.port) : isTls ? 443 : 80;
   if (!Number.isSafeInteger(port) || port <= 0 || port > 65535) {
-    fail("usage", `invalid port in daemon endpoint: ${raw}`);
+    fail("usage", "daemon port must be between 1 and 65535");
   }
   const basePath = !parsed.pathname || parsed.pathname === "/" ? "/ws" : parsed.pathname;
   const fullPath = `${basePath}${parsed.search}`;
-  const password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
+  let password: string | undefined;
+  try {
+    password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
+  } catch {
+    fail("usage", "invalid password encoding in daemon endpoint");
+  }
   const formattedHost = cleanHost.includes(":") ? `[${cleanHost}]` : cleanHost;
   return {
     kind: isTls ? "tls" : "tcp",
@@ -272,6 +281,7 @@ export function resolveDaemonTarget(home: string, explicitHost?: string): Resolv
   }
 
   const cfg = daemonConfig(home);
+  if (cfg.configError) fail("parse", cfg.configError);
   const endpoint = parseWsEndpoint(cfg.endpoint);
   const password = endpoint.password ?? envPassword;
   return {

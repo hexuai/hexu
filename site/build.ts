@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { basename, join, relative } from "node:path";
 import { compareReleaseTags, isDaemonTag, isTpTag, isTpuiTag } from "../tp/updates.ts";
 import { tour, type Chapter } from "./tour.ts";
-import { demos, vibe, type Demo } from "./scenes.ts";
+import { demos, looks, vibe, type Demo } from "./scenes.ts";
 
 const REPO = "maci0/turbopaseo";
 const GITHUB = `https://github.com/${REPO}`;
@@ -21,7 +21,8 @@ export type Release = {
   assets: { name: string; size: number; browser_download_url: string }[];
 };
 
-const isUiAsset = (name: string) => /^tpui-(linux|macos|windows)/.test(name) && !name.endsWith(".sha256");
+const isUiAsset = (name: string) => name === "TurboPaseo.exe" ||
+  (/^tpui-(linux|macos|windows)/.test(name) && !name.endsWith(".sha256"));
 const isDaemonAsset = (name: string) => /^(paseo-tp|tp)-(linux|darwin|windows)/.test(name) && !name.endsWith(".sha256");
 
 type Releases = { daemon: Release; ui: Release; tp: Release; cliReleases: Release[] };
@@ -126,13 +127,25 @@ export function demo(name: string, inTour = false) {
   return `<div class="demo">${video}
     <div class="controls">
       <button type="button" aria-label="Play demo" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg></button>
-      <progress value="0" max="1" aria-hidden="true"></progress>
+      <input type="range" min="0" max="1" step="any" value="0" aria-label="Seek. ${label}" disabled hidden>
       <a href="${path}.webm" aria-label="Open video. ${label}" title="Open full-size video">${fullscreenIcon}</a>
     </div>
   </div>`;
 }
 
 const STACKS = ["Node + Electron", "Node + TPUI", "Native + TPUI"];
+
+/** One row of the medians table of README.md: a value for each of STACKS, and their unit. */
+export function medians(readme: string, row: string, part = 0) {
+  const line = readme.split("\n").find((text) => text.startsWith(`| ${row} |`));
+  if (!line) throw new Error(`README.md has no medians for ${row}`);
+  const cells = line.split("|").slice(2, 5).map((cell) => cell.trim());
+  const unit = cells[0].split(" ").at(-1) ?? "";
+  const values = cells.map((cell) => cell.replace(` ${unit}`, "").split(" / ")[part]);
+  const numbers = values.map((value) => Number(value.replaceAll(",", "")));
+  if (numbers.length !== 3 || numbers.some((n) => !(n > 0))) throw new Error(`Cannot read the medians for ${row}: ${line}`);
+  return { values, numbers, unit };
+}
 
 /** The medians table of README.md as bar charts. */
 export function benchmarks(readme: string, startupOnly = false): string {
@@ -145,18 +158,15 @@ export function benchmarks(readme: string, startupOnly = false): string {
   return metrics
     .filter(({ row }) => !startupOnly || row !== "Combined memory (RSS / PSS)")
     .map(({ row, title, part }) => {
-      const line = readme.split("\n").find((text) => text.startsWith(`| ${row} |`));
-      if (!line) throw new Error(`README.md has no medians for ${row}`);
-      const cells = line.split("|").slice(2, 5).map((cell) => cell.trim());
-      const unit = cells[0].split(" ").at(-1);
-      const values = cells.map((cell) => cell.replace(` ${unit}`, "").split(" / ")[part]);
-      const numbers = values.map((value) => Number(value.replaceAll(",", "")));
-      if (numbers.length !== 3 || numbers.some((n) => !(n > 0))) throw new Error(`Cannot read the medians for ${row}: ${line}`);
+      const { values, numbers, unit } = medians(readme, row, part);
       const rows = numbers.map((n, i) => {
         const width = ((100 * n) / Math.max(...numbers)).toFixed(1);
-        return `<tr><th scope="row">${STACKS[i]}</th><td><svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="${width}" height="1"/></svg></td><td class="value">${values[i]} ${unit}</td></tr>`;
+        const time = unit === "ms" ? ` data-ms="${n}"` : "";
+        return `<tr${time}><th scope="row">${STACKS[i]}</th><td><svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="${width}" height="1"/></svg></td><td class="value">${values[i]} ${unit}</td></tr>`;
       });
-      return `<table class="bars"><caption>${title}</caption><tbody>${rows.join("")}</tbody></table>`;
+      const [before, , after] = numbers;
+      const gain = unit === "ms" ? `${(before / after).toFixed(1)} times faster` : `${Math.round(100 - (100 * after) / before)}% less`;
+      return `<table class="bars"><caption>${title} <span>${gain}</span></caption><tbody>${rows.join("")}</tbody></table>`;
     })
     .join("\n");
 }
@@ -182,99 +192,130 @@ function renderGallery() {
   })).join("");
 }
 
-function renderTour(readme: string) {
+export function renderTour(readme: string) {
   validateTour(tour);
-  const pills = tour.map(({ label }) => `<button type="button">${escapeHtml(label)}</button>`);
-  const chapters = tour.map(({ title, summary, guide, steps }) => {
+  const total = tour.reduce((sum, { steps }) => sum + steps.length, 0);
+  const chapters = tour.map(({ label }) => `<button type="button">${escapeHtml(label)}</button>`);
+  const stories = tour.map(({ title, summary, guide, steps }) => {
     const buttons = steps.map(step => {
       const theme = step.theme ? ` data-theme="${escapeHtml(step.theme)}"` : "";
       const clip = "demo" in step ? " data-demo" : "";
       const mode = "vibe" in step ? ` data-mode="${step.vibe}"` : "";
       return `<button type="button" data-seconds="${step.seconds}"${theme}${mode}${clip}>${escapeHtml(step.label)}</button>`;
     });
-    const views = steps.map((step, index) => {
-      if ("vibe" in step) return "";
-      let content: string;
-      if ("shot" in step) content = `{{shot ${step.shot} | ${step.alt} | (min-width: 1200px) 800px, (min-width: 860px) 60vw, 94vw}}`;
-      else if ("demo" in step) content = demo(step.demo, true);
-      else content = `<div class="numbers">${benchmarks(readme, true)}
+    return `<article class="chapter"><h3>${escapeHtml(title)}</h3><p>${escapeHtml(summary)}</p>
+      <div class="steps">${buttons.join("")}</div><a href="${docUrl(guide)}">Read the guide</a></article>`;
+  });
+  const views = tour.flatMap(({ steps }) => steps).flatMap((step, index) => {
+    if ("vibe" in step) return [];
+    let content: string;
+    if ("shot" in step) content = `{{shot ${step.shot} | ${step.alt} | (min-width: 1200px) 800px, (min-width: 860px) 60vw, 94vw}}`;
+    else if ("demo" in step) content = demo(step.demo, true);
+    else content = `<div class="numbers">${benchmarks(readme, true)}
         <p>Linux VM medians. Shorter is better. <a href="#benchmarks">Test setup</a></p>
         <p>In a separate <a href="doc:performance-tpui.md#1-whole-frame-latency-retained-gpu-panels-paners">Linux frame test</a>, median UI CPU time was under 1 ms at load 9 to 13.</p></div>`;
-      const flag = step.theme ? `<code>tpui --theme ${escapeHtml(step.theme)}</code>` : "";
-      const kind = "shot" in step || "demo" in step ? "capture" : "chart";
-      return `<div class="view" data-scene="${kind}"${step.theme ? ` data-look="${escapeHtml(step.theme)}"` : ""} data-view="${index}" hidden>${content}${flag}</div>`;
-    });
-    return `<article class="chapter" hidden>
-      <div class="story"><h3>${escapeHtml(title)}</h3><p>${escapeHtml(summary)}</p>
-      <div class="steps">${buttons.join("")}</div><a href="${docUrl(guide)}">Read the guide</a></div>
-      <div class="stage">${views.join("")}${steps.some(step => "vibe" in step) ? vibe : ""}</div>
-    </article>`;
+    const flag = step.theme ? `<code>tpui --theme ${escapeHtml(step.theme)}</code>` : "";
+    const kind = "shot" in step || "demo" in step ? "capture" : "chart";
+    return [`<div class="view" data-scene="${kind}"${step.theme ? ` data-look="${escapeHtml(step.theme)}"` : ""} data-view="${index}" hidden>${content}${flag}</div>`];
   });
-  return `<div class="chapters" role="group" aria-label="Chapters">${pills.join("")}</div>
-    <div class="player">${chapters.join("")}</div>`;
+  return `<p class="count"><span>Stop <b>1</b> of ${total}</span> <span class="clock"></span></p>
+    <div class="chapters" role="group" aria-label="Chapters">${chapters.join("")}</div>
+    <div class="player"><div class="stories">${stories.join("")}</div><div class="stage">${views.join("")}${vibe}</div></div>`;
 }
 
 const DOWNLOADS = [
   {
-    system: "Linux x64",
+    system: "linux",
     files: [
-      ["tpui-linux-x64.AppImage", "TPUI AppImage"],
-      ["tpui-linux-x64.flatpak", "TPUI Flatpak"],
-      ["tpui-linux-x64", "TPUI program"],
-      ["tp-linux-x64", "tp, installs the daemon and TPUI"],
+      ["tpui-linux-x64", "TurboPaseo desktop UI"],
+      ["tpui-linux-x64.AppImage", "TurboPaseo AppImage"],
+      ["tpui-linux-x64.flatpak", "TurboPaseo Flatpak"],
+      ["tp-linux-x64", "TurboPaseo CLI (tp)"],
+      ["paseo-tp-linux-x64", "TurboPaseo daemon"],
     ],
-    note: "TPUI needs glibc 2.28 or newer, Vulkan or OpenGL, and Wayland or X11.",
+    note: "Requires glibc 2.28 or newer, Vulkan or OpenGL, and Wayland or X11.",
   },
   {
-    system: "macOS",
+    system: "macos",
     files: [
-      ["tpui-macos.dmg", "TurboPaseo.app disk image, Apple silicon and Intel"],
-      ["tp-darwin-arm64", "tp for Apple silicon"],
-      ["tp-darwin-x64", "tp for Intel"],
+      ["tpui-macos.dmg", "TurboPaseo.app disk image for Apple silicon and Intel"],
+      ["tp-darwin-arm64", "TurboPaseo CLI (tp) · Apple silicon"],
+      ["tp-darwin-x64", "TurboPaseo CLI (tp) · Intel"],
+      ["paseo-tp-darwin-arm64", "TurboPaseo daemon · Apple silicon"],
+      ["paseo-tp-darwin-x64", "TurboPaseo daemon · Intel"],
     ],
-    note: "TurboPaseo.app needs macOS 13 or newer. It is not notarized: allow it in System Settings, Privacy & Security after the first start fails.",
+    note: "Requires macOS 13 or newer. The app is not notarized. If the first launch fails, allow it in System Settings > Privacy & Security.",
   },
   {
-    system: "Windows x64",
+    system: "windows",
     files: [
-      ["tpui-windows-x64.exe", "Standalone TPUI executable (single file, no installer or DLLs)"],
-      ["tp-windows-x64.exe", "tp, rename it to tp.exe and run tp install"],
+      ["tpui-windows-x64.exe", "TurboPaseo desktop UI"],
+      ["tp-windows-x64.exe", "TurboPaseo CLI (tp)"],
+      ["paseo-tp-windows-x64.exe", "TurboPaseo daemon"],
     ],
-    note: "TPUI needs Windows 10 or newer. Place the single .exe anywhere writable (including your Desktop) and double-click to run: no console window, no stray files, and automatic SHA-256 self-updates in place. It is not signed: choose More info, then Run anyway.",
+    note: "",
   },
 ];
 
-/** Link each file to its own release and list missing files without a link. */
-export function downloads(daemonRelease: Release, uiRelease: Release = daemonRelease, cliReleases: Release[] = []): string {
-  const uiTag = escapeHtml(uiRelease.tag_name);
-  const columns = DOWNLOADS.map(({ system, files, note }) => {
-    const items = files.map(([name, label]) => {
-      const source = name.startsWith("tpui-") ? uiRelease
-        : name.startsWith("tp-") ? cliReleases.find((rel) => rel.assets.some((a) => a.name === name)) ?? daemonRelease
-        : daemonRelease;
-      const sourceTag = escapeHtml(source.tag_name);
-      const asset = source.assets.find((a) => a.name === name);
-      if (!asset) return `<li class="missing"><span>${name}</span><small>${label}. Not in ${sourceTag}.</small></li>`;
-      if (!asset.browser_download_url.startsWith(`${GITHUB}/releases/download/`)) throw new Error(`Unexpected address of ${name}`);
-      return `<li><a href="${escapeHtml(asset.browser_download_url)}">${name}</a><small>${label}. ${(asset.size / 1e6).toFixed(1)} MB</small></li>`;
-    });
-    return `<div><h4>${system}</h4><ul>${items.join("")}</ul><p>${escapeHtml(note)}</p></div>`;
-  });
-  const alone = uiRelease.assets.some((a) => isUiAsset(a.name));
-  const gap = alone
-    ? ""
-    : `<p class="gap">${uiTag} has no separate TPUI files. On Linux x64 the installer includes TPUI. On macOS and Windows, <a href="${docUrl("tpui.md#install-or-build")}">build it from source</a> or watch the <a href="${GITHUB}/releases">releases</a>.</p>`;
-  return `${gap}<div class="systems">${columns.join("")}</div>`;
+function downloadAsset(release: Release, name: string) {
+  const asset = release.assets.find((a) => a.name === name);
+  if (!asset) return;
+  if (!asset.browser_download_url.startsWith(`${GITHUB}/releases/download/`)) throw new Error(`Unexpected address of ${name}`);
+  return { url: escapeHtml(asset.browser_download_url), size: (asset.size / 1e6).toFixed(1) };
 }
 
-/** One of the glass themes. It says so while docs/ has no picture of it. */
-async function glass(name: string, title: string, text: string): Promise<string> {
-  const file = findPicture(`tpui-${name}`);
-  const about = file
-    ? `<p>${text}</p><p>Start it with <code>tpui --theme ${name}</code>.</p>`
-    : `<p>This theme is in development. Its screenshot appears here when the theme is part of TPUI.</p>`;
-  const image = file ? await shot(`tpui-${name}`, `TPUI in the ${title} theme`, "(min-width: 1000px) 780px, 94vw") : "";
-  return `<article class="look ${name}${file ? "" : " pending"}"><div class="wrap"><div class="dialog"><h3>${title}</h3><div class="body">${about}</div></div>${image}</div></article>`;
+function releaseLinks(release: Release) {
+  const tag = escapeHtml(release.tag_name);
+  const sums = downloadAsset(release, "SHA256SUMS")?.url;
+  return `<small><a href="${GITHUB}/releases/tag/${tag}">${tag}</a>${sums ? ` · <a href="${sums}">SHA256SUMS</a>` : ""}</small>`;
+}
+
+function windowsDesktop(ui: Release) {
+  return downloadAsset(ui, "TurboPaseo.exe") ? "TurboPaseo.exe" : "tpui-windows-x64.exe";
+}
+
+export function windowsDownload(ui: Release) {
+  const name = windowsDesktop(ui);
+  const url = downloadAsset(ui, name)?.url;
+  return url ? `<a class="button" href="${url}">Download ${name}</a>`
+    : `<a href="${GITHUB}/releases">Check releases for the Windows app</a>`;
+}
+
+/** Link each file to its own release and list missing files without a link. */
+export function downloads(daemonRelease: Release, uiRelease: Release = daemonRelease, cliReleases: Release[] = []): string {
+  const columns = DOWNLOADS.map(({ system, files, note }) => {
+    const items = files.map(([file, label]) => {
+      const source = file.startsWith("tpui-") ? uiRelease
+        : file.startsWith("tp-") ? cliReleases.find((rel) => rel.assets.some((a) => a.name === file)) ?? daemonRelease
+        : daemonRelease;
+      const name = file === "tpui-windows-x64.exe" ? windowsDesktop(uiRelease) : file;
+      const asset = downloadAsset(source, name);
+      if (!asset) return `<li class="missing">${label}<small>${name} unavailable in ${escapeHtml(source.tag_name)}</small></li>`;
+      const sum = downloadAsset(source, name + ".sha256")?.url;
+      const chip = name.split("-darwin-")[1];
+      const checksum = sum ? ` · <a href="${sum}" aria-label="SHA-256 for ${name}">SHA-256</a>` : "";
+      return `<li${chip ? ` data-chip="${chip}"` : ""}>
+        <strong>${label}</strong><small><a href="${asset.url}">${name}</a> · ${asset.size} MB${checksum}</small>
+      </li>`;
+    });
+    return `<div class="files ${system}"><ul>${items.join("")}</ul>${note ? `<p>${escapeHtml(note)}</p>` : ""}</div>`;
+  });
+  const gap = uiRelease.assets.some((a) => isUiAsset(a.name)) ? ""
+    : `<p>${escapeHtml(uiRelease.tag_name)} has no separate TPUI files. <a href="#source">Build from source</a>.</p>`;
+  return gap + columns.join("");
+}
+
+/** Each theme as a desktop of its own system, with the picker as its taskbar. */
+export function renderLooks(): string {
+  const desks = looks.map(({ id, name, shot, alt, text }) => `<article class="look ${id}"><div class="wrap">
+      <div class="dialog"><h3>${name}</h3><div class="body"><p>${text}</p>
+        <div class="command"><pre><code>tpui --theme ${id}</code></pre></div></div></div>
+      {{shot ${shot} | ${alt} | (min-width: 1000px) 800px, 92vw}}
+    </div></article>`);
+  const choices = looks.map(({ id, name }, i) =>
+    `<label data-theme="${id}"><input type="radio" name="theme" value="${id}"${i ? "" : " checked"}>${name}</label>`);
+  return `${desks.join("\n")}
+    <fieldset class="taskbar"><legend>Theme</legend>${choices.join("")}</fieldset>`;
 }
 
 /** Tags from before the Windows Vista Aero, macOS Liquid Glass and Windows 2000 themes. */
@@ -291,6 +332,7 @@ const QUOTED: [string, string][] = [
   ["README.md", "43.25–43.31 ms on native versus 436.7–438.8 ms on Node"],
   ["README.md", "Node handled more concurrent `fetchAgents` requests and had lower median `checkoutStatus` latency"],
   ["README.md", "Medians from three alternating rounds with a 1200×800 window and software rendering under Xvfb"],
+  ["tpui.md", "The picker includes 15 themes plus **Auto**"],
   ["performance-tpui.md", "PGO @ load 9-13: UI CPU median p50 `0.37-0.63 ms`"],
   ["performance-tpui.md", "503.7 MB / 1,132.3 MB"],
   ["performance-tpui.md", "98.2 MB / 379.7 MB"],
@@ -363,26 +405,28 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   cpSync(join(import.meta.dir, "demos"), join(OUT, "demos"), { recursive: true });
   copyBadges(OUT);
 
-  const releaseHeading = cliReleases.length > 0
-    ? `tp ${cliReleases[0].tag_name}, TPUI ${uiRelease.tag_name} and daemon ${daemonRelease.tag_name}`
-    : uiRelease.tag_name === daemonRelease.tag_name
-      ? daemonRelease.tag_name
-      : `TPUI ${uiRelease.tag_name} and daemon ${daemonRelease.tag_name}`;
+  const ready = medians(readme, "UI ready and connected");
+  const wholeMs = (stack: number) => `${Math.round(ready.numbers[stack]).toLocaleString("en-US")} ${ready.unit}`;
 
   let html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
   html = html.replace("{{tour}}", () => renderTour(readme));
   html = html.replace("{{gallery}}", renderGallery);
+  html = html.replace("{{looks}}", renderLooks);
   html = await replaceAsync(html, /\{\{(shot|frame) ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g,
     (kind, name, alt, sizes) => shot(name, alt, sizes, kind === "shot"));
-  html = await replaceAsync(html, /\{\{glass ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g, glass);
   html = await replaceAsync(html, /\{\{demo ([^}]+)\}\}/g, name => demo(name));
   html = await replaceAsync(html, /"doc:([^"]+)"/g, (target) => `"${docUrl(target)}"`);
   html = html
     .replace("{{fullscreen-icon}}", fullscreenIcon)
     .replace("{{benchmarks}}", () => benchmarks(readme))
+    .replaceAll("{{ready-electron}}", () => wholeMs(0))
+    .replaceAll("{{ready-tpui}}", () => wholeMs(2))
     .replace("{{downloads}}", () => downloads(daemonRelease, uiRelease, cliReleases))
     .replace("{{theme-note}}", () => themeNote(uiRelease))
-    .replaceAll("{{release}}", escapeHtml(releaseHeading))
+    .replace("{{windows-download}}", () => windowsDownload(uiRelease))
+    .replace("{{ui-release}}", () => releaseLinks(uiRelease))
+    .replace("{{cli-release}}", () => releaseLinks(cliReleases[0] ?? daemonRelease))
+    .replace("{{daemon-release}}", () => releaseLinks(daemonRelease))
     .replaceAll("{{measured-paseo}}", versions[1])
     .replaceAll("{{measured-tp}}", versions[2]);
   const left = html.match(/\{\{[^}]*\}\}|"doc:[^"]*"/);

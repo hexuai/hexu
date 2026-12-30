@@ -1575,7 +1575,7 @@ fn show_compiler(
     card(ui, p, |ui| {
         let title = "Run compiled plugins";
         let folder = home_relative(&AppConfig::aot_cache_dir());
-        setting_row(ui, p, title, &format!("Load the libraries in {folder}."), |ui| {
+        setting_row(ui, p, title, &format!("Load bundled libraries or local builds in {folder}."), |ui| {
             action.config_changed |=
                 toggle_switch(ui, p, &mut config.experimental_aot_plugins, title);
         });

@@ -17,6 +17,7 @@ use crate::port_forward::{PortForwardDirection, PortForwardStatus, PortForwardSu
 use crate::io_throttle::{IoThrottleMode, IoThrottler, ThrottleLevel};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::processes::ProcessPriority;
+use crate::processes::qos::Priority;
 use crate::processes::{
     DiskSpace, DiskUse, NetUse, Owner, PERF_HISTORY_LEN, PerfSample, ProcessInfo,
     ROW_SPARKLINE_LEN,
@@ -203,6 +204,14 @@ pub struct ProcessPage {
 }
 
 impl ProcessPage {
+    pub(crate) fn manager_database(state: &mut AppState, ctx: &egui::Context, refresh: bool) -> serde_json::Value {
+        let mut storage = std::mem::take(&mut state.process_page.storage);
+        storage.poll(ctx, state, refresh, state.process_page.is_database_open());
+        let data = storage.manager_summary();
+        state.process_page.storage = storage;
+        data
+    }
+
     pub const fn view(&self) -> ProcessView {
         self.view
     }
@@ -792,6 +801,7 @@ pub fn paint_cpu_use(ui: &Ui, p: &Palette, right: f32, cy: f32, cpu: f32, cores:
 }
 
 pub enum Action {
+    AgentPriority(String, Priority),
     Toggle(String),
     Inspect(String),
     /// Shows an agent.
@@ -1100,11 +1110,66 @@ fn io_throttle_menu(ui: &mut Ui, p: &Palette, limit: &CpuLimit, control: &IoThro
     picked
 }
 
+fn qos_header(ui: &mut Ui, state: &AppState, enabled: &mut bool) {
+    if !state.resource_qos_available() { return; }
+    let p = &state.palette;
+    super::widgets::checkbox(ui, p, enabled, "Auto-optimize");
+    let report = &state.processes.qos;
+    let count = report.throttled.len();
+    let (tone, label) = if count > 0 {
+        (Tone::Warning, format!("{count} throttled"))
+    } else if !*enabled {
+        (Tone::Neutral, "Off".to_owned())
+    } else if report.error.is_some() {
+        (Tone::Warning, "Limited".to_owned())
+    } else {
+        (Tone::Success, "Balanced".to_owned())
+    };
+    let badge = super::widgets::badge(ui, p, tone, &label);
+    badge.widget_info(|| egui::WidgetInfo::labeled(
+        egui::Role::Label, ui.is_enabled(), format!("Auto-optimize · {label}"),
+    ));
+    if badge.hovered() {
+        let mut tip = String::from("Focused and High priority agents stay responsive. Other agents may yield CPU and disk time under pressure.");
+        for line in report.error.iter().chain(report.recent.iter()) {
+            tip.push('\n');
+            tip.push_str(line);
+        }
+        tooltip(badge, p, &tip, None);
+    }
+}
+
+fn agent_priority(ui: &mut Ui, p: &Palette, id: &str, current: Priority, compact: bool) -> (egui::Response, Option<Action>) {
+    let mut action = None;
+    let style = SelectStyle {
+        icon: compact.then_some(Icon::Gauge),
+        tooltip: "Agent priority for Auto-optimize",
+        max_text_width: 94.0,
+        menu_width: 180.0,
+        ..Default::default()
+    };
+    let response = select(ui, p, ("qos", id), if compact { "" } else { current.label() }, style, |ui| {
+        menu_caption(ui, p, "Agent priority");
+        for priority in [Priority::High, Priority::Normal, Priority::Low, Priority::Background] {
+            let row = MenuRow { label: priority.label(), selected: priority == current, ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                action = Some(Action::AgentPriority(id.to_owned(), priority));
+                ui.close();
+            }
+        }
+    });
+    response.widget_info(|| egui::WidgetInfo::labeled(
+        egui::Role::ComboBox, ui.is_enabled(), format!("Agent priority, {}", current.label()),
+    ));
+    (response, action)
+}
+
 pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut view = std::mem::take(&mut state.process_page);
     let mut action = None;
     let mut new_limit = None;
+    let mut auto_optimize = state.config.auto_optimize;
     #[cfg(target_os = "linux")]
     let mut new_io_mode = None;
     let mut daemon_compact = None;
@@ -1131,12 +1196,16 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         } else {
             "Inspect agent processes and their CPU, memory and disk use.".to_owned()
         };
+        let separate_qos = state.resource_qos_available() && ui.available_width() < ui_row(560.0);
         page_header(ui, &p, "Resources", &subtitle, |ui| {
             if available || view.is_database_open() {
                 refresh = TextButton::new(ButtonKind::Secondary, "Refresh")
                     .icon(Icon::RefreshCw)
                     .show(ui, &p)
                     .clicked();
+            }
+            if !separate_qos {
+                qos_header(ui, state, &mut auto_optimize);
             }
             // The smallest windows have no room beside the title.
             let fits = ui.available_width() >= ui_row(32.0);
@@ -1149,6 +1218,10 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 }
             }
         });
+        if separate_qos {
+            ui.horizontal(|ui| qos_header(ui, state, &mut auto_optimize));
+            ui.add_space(6.0);
+        }
         let modes = [
             (ResourceMode::Simple, "Simple"),
             (ResourceMode::Standard, "Standard"),
@@ -1408,6 +1481,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             sort_column: view.column,
             mode: view.mode,
             can_end: here,
+            show_qos: state.resource_qos_available(),
         };
         let mut still_asking = false;
         list_card(ui, &p, |ui| {
@@ -1440,6 +1514,9 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         }
     });
 
+    if auto_optimize != state.config.auto_optimize {
+        state.set_auto_optimize(auto_optimize, ui.ctx());
+    }
     if let Some(mode) = daemon_compact {
         state.request_daemon_db_compact(mode);
         view.ui_rev = view.ui_rev.wrapping_add(1);
@@ -1480,6 +1557,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             }
             view.ui_rev = view.ui_rev.wrapping_add(1);
         }
+        Some(Action::AgentPriority(id, priority)) => state.set_agent_priority(id, priority, ui.ctx()),
         Some(Action::Open(id)) => state.select_agent(id),
         Some(Action::OpenWorkspace(id)) => state.select_workspace(id),
         Some(Action::SwitchView(target, filter)) => {
@@ -3935,6 +4013,7 @@ struct ListContext<'a> {
     sort_column: SortColumn,
     mode: ResourceMode,
     can_end: bool,
+    show_qos: bool,
 }
 
 /// Sets `still_asking` when the pointer is on the row whose end button waits for a second click.
@@ -4005,6 +4084,19 @@ fn show_row(
         action = Some(picked);
     }
     let mut right = columns.name;
+    if let RowKind::Agent { id } = &row.kind && list.show_qos {
+        let compact = right - left < ui_row(210.0);
+        let size = Vec2::new(if compact { 32.0 } else { 132.0 }, ui_row(CONTROL_HEIGHT));
+        let area = Rect::from_center_size(Pos2::new(right - size.x * 0.5, cy), size);
+        let mut field = ui.new_child(egui::UiBuilder::new().id_salt(resp.id.with("qos"))
+            .max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let current = state.config.agent_priorities.get(id).copied().unwrap_or_default();
+        let (response, chosen) = agent_priority(&mut field, p, id, current, compact);
+        right = response.rect.left() - 4.0;
+        if response.contains_pointer() || chosen.is_some() {
+            action = chosen;
+        }
+    }
     let mut port_hit = false;
     if right - left >= 150.0 {
         let mut port_action = None;
@@ -5317,6 +5409,43 @@ mod tests {
             process(30, 1, "gone", "vite", 1.0),
         ];
         state
+    }
+
+    #[test]
+    fn qos_controls_are_experimental_accessible_and_persist_agent_choices() {
+        let mut state = state();
+        let ctx = egui::Context::default();
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo {
+            hostname: state.processes.hostname().to_owned(), ..Default::default()
+        });
+        let header = |state: &AppState| texts_of(&ctx, |ui| {
+            let mut enabled = state.config.auto_optimize;
+            ui.horizontal(|ui| qos_header(ui, state, &mut enabled));
+        });
+        assert!(!state.config.experimental_resource_qos && !state.config.auto_optimize);
+        assert!(!header(&state).1.iter().any(|s| s == "Auto-optimize"));
+        state.config.experimental_resource_qos = true;
+        let (text, spoken) = header(&state);
+        assert!(spoken.iter().any(|s| s == "Auto-optimize"));
+        assert!(text.iter().any(|s| s == "Off"));
+        state.set_agent_priority("a".into(), Priority::Background, &ctx);
+        let saved: crate::config::AppConfig = serde_json::from_value(serde_json::to_value(&state.config).unwrap()).unwrap();
+        assert_eq!(saved.agent_priorities["a"], Priority::Background);
+        let (text, spoken) = texts_of(&ctx, |ui| {
+            agent_priority(ui, &state.palette, "a", saved.agent_priorities["a"], false);
+        });
+        assert!(text.iter().any(|s| s == "Background"));
+        assert!(spoken.iter().any(|s| s.contains("Background")));
+        state.set_auto_optimize(true, &ctx);
+        assert!(header(&state).0.iter().any(|s| s == "Balanced"));
+        state.processes.qos.throttled.insert("a".into());
+        let (text, spoken) = header(&state);
+        assert!(text.iter().any(|s| s == "1 throttled"));
+        assert!(spoken.iter().any(|s| s == "Auto-optimize · 1 throttled"));
+        state.set_agent_priority("a".into(), Priority::Normal, &ctx);
+        assert!(state.config.agent_priorities.is_empty());
+        state.set_auto_optimize(false, &ctx);
+        assert!(state.processes.qos_key.is_none());
     }
 
     fn summary(page: &ProcessPage) -> Vec<(u8, String, f32)> {

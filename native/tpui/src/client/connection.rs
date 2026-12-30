@@ -1351,7 +1351,8 @@ pub(super) async fn run_client_loop(
                     }
                     if matches!(
                         ask,
-                        Ask::PluginRegistry
+                        Ask::PairingOffer(_)
+                            | Ask::PluginRegistry
                             | Ask::CheckPluginUpdates
                             | Ask::UpdatePlugin { .. }
                             | Ask::InstallPlugin(_)

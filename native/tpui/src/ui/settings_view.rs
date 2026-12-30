@@ -133,6 +133,8 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         },
         settings::LanConnectionView {
             supported: features.lan_pairing,
+            pairing: &mut state.pairing,
+            pairing_supported: features.daemon_status_rpc,
             standard_paseo: matches!(&state.connection, ConnectionState::Connected(info) if !info.is_turbopaseo_daemon()),
             current_daemon_url: &state.daemon_url,
             relay_status: state
@@ -275,6 +277,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         if previous_vsync != state.config.vsync {
             state.on_vsync_changed(ui.ctx());
         }
+        state.sync_resource_qos(ui.ctx());
         state.sync_compiled_plugin_uis();
         state.enforce_active_view_enabled();
         state.sync_theme(ui.ctx());
@@ -310,6 +313,9 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         let name = host.label.clone();
         state.connect_to_saved_host(&host);
         state.show_toast(format!("Switching to {name}"));
+    }
+    if let Some(pairing) = action.pairing {
+        state.apply_pairing_action(ui.ctx(), pairing);
     }
     if let Some(lan_action) = action.lan_action {
         match lan_action {

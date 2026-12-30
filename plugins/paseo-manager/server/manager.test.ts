@@ -805,7 +805,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(names).toContain("manager_memory_recall");
     expect(names).toContain("manager_plugins_set_enabled");
     expect(names).toContain("manager_ui_action");
-    for (const domain of ["terminal", "layout", "browser", "system", "subscriptions", "views", "schedule"]) {
+    for (const domain of ["terminal", "layout", "browser", "resource", "system", "subscriptions", "views", "schedule"]) {
       const tool = "manager_" + domain + "_action";
       expect(names).toContain(tool);
       expect(prompt).toContain(tool);
@@ -861,7 +861,9 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     for (const domain of ["terminals", "browser", "layout", "views", "system", "subscriptions"]) {
       expect(handlers.has(`manager.${domain}.action`)).toBe(true);
     }
+    expect(handlers.has("manager.resources.action")).toBe(true);
     expect(handlers.has("manager.ui.reply")).toBe(true);
+    expect(handlers.has("manager.microvm.action")).toBe(true);
     expect(handlers.has("manager.inbox.list")).toBe(true);
     expect(handlers.has("manager.inbox.action")).toBe(true);
     expect(handlers.has("manager.plugins.set_enabled")).toBe(true);

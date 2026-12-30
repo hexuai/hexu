@@ -292,11 +292,11 @@ pub(super) fn show_missing(ui: &mut Ui, p: &Palette, connected: bool) {
 
 const WORKSPACE_SANDBOX_MODES: [(&str, &str, &str); 6] = [
     ("none", "Off", "Workspaces share the limits of the daemon"),
-    ("auto", "Auto", "The best way this system has"),
+    ("auto", "Auto", "Choose a backend on the daemon host"),
     ("cgroup", "Control group", "Linux, inside the group of the daemon"),
     ("systemd", "systemd slice", "Linux, a user slice for each workspace"),
     ("job", "Job object", "Windows"),
-    ("process-group", "Process group", "Any system, but without limits"),
+    ("process-group", "Process group", "Linux or macOS, without resource caps"),
 ];
 
 fn workspace_sandbox_mode_label(mode: &str) -> &str {
@@ -309,8 +309,9 @@ fn workspace_sandbox_mode_label(mode: &str) -> &str {
 fn show_workspace_sandbox_section(
     ui: &mut Ui,
     p: &Palette,
-    ws: &mut WorkspaceSandboxSettings,
+    ws: &WorkspaceSandboxSettings,
     draft: &mut Option<WorkspaceSandboxLimitsDraft>,
+    saving: bool,
 ) -> Option<Value> {
     section_gap(ui);
     let about = "Archiving a workspace stops its grouped agents, terminals and scripts.";
@@ -321,12 +322,12 @@ fn show_workspace_sandbox_section(
         let active_hint = match ws.active_backend.as_deref() {
             _ if ws.mode == "none" => "Agents, terminals and scripts of a workspace have no limits of their own.".to_owned(),
             Some(backend) if has_limits => format!("Uses: {}.", workspace_sandbox_mode_label(backend)),
-            Some(backend) => format!("Uses: {}. It cannot limit anything.", workspace_sandbox_mode_label(backend)),
+            Some(backend) => format!("{} groups processes but does not enforce resource caps.", workspace_sandbox_mode_label(backend)),
             None => "Applies when the next workspace starts something.".to_owned(),
         };
         let current_label = workspace_sandbox_mode_label(&ws.mode).to_owned();
         let mut selected_mode: Option<String> = None;
-        setting_row(rows.ui, rows.p, "Keep together with", &active_hint, |ui| {
+        setting_row(rows.ui, rows.p, "Workspace sandbox", &active_hint, |ui| {
             let style = SelectStyle { width: Some(210.0), ..Default::default() };
             select(ui, rows.p, "workspace_sandbox_mode", &current_label, style, |ui| {
                 for (id, label, detail) in WORKSPACE_SANDBOX_MODES {
@@ -351,12 +352,10 @@ fn show_workspace_sandbox_section(
         if let Some(next_mode) = selected_mode
             && next_mode != ws.mode
         {
-            ws.mode.clone_from(&next_mode);
             rows.patch = Some(json!({ "workspaceSandbox": { "mode": next_mode } }));
         }
 
         if ws.mode == "none" {
-            *draft = None;
             return;
         }
 
@@ -368,6 +367,9 @@ fn show_workspace_sandbox_section(
             tasks: ws.tasks.map(|n| n.to_string()).unwrap_or_default(),
             error: None,
         };
+        if draft.as_ref() == Some(&saved) {
+            *draft = None;
+        }
         let mut current = draft.clone().unwrap_or_else(|| saved.clone());
         let mut edited = false;
         let width = ((rows.ui.available_width() - 12.0) / 2.0).max(120.0);
@@ -385,13 +387,13 @@ fn show_workspace_sandbox_section(
             });
         };
         pair(rows.ui, [
-            ("ws_sandbox_memory", "Memory", "4G, 25%", &mut current.memory),
-            ("ws_sandbox_cpu", "CPU", "2, 50%", &mut current.cpu),
+            ("ws_sandbox_memory", "Memory (at least 16M)", "4G, 25%", &mut current.memory),
+            ("ws_sandbox_cpu", "CPU (cores or percent)", "2, 50%", &mut current.cpu),
         ]);
         rows.ui.add_space(14.0);
         pair(rows.ui, [
-            ("ws_sandbox_swap", "Swap", "0, 2G", &mut current.swap),
-            ("ws_sandbox_tasks", "Processes and threads", "512", &mut current.tasks),
+            ("ws_sandbox_swap", "Swap (0 disables swap)", "0, 2G", &mut current.swap),
+            ("ws_sandbox_tasks", "Processes and threads (at least 16)", "512", &mut current.tasks),
         ]);
 
         if edited {
@@ -414,7 +416,7 @@ fn show_workspace_sandbox_section(
                 .ui
                 .horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let save = TextButton::new(ButtonKind::Primary, "Save").show(ui, rows.p).clicked();
+                    let save = TextButton::new(ButtonKind::Primary, "Save").enabled(!saving).show(ui, rows.p).clicked();
                     let discard = TextButton::new(ButtonKind::Secondary, "Discard").show(ui, rows.p).clicked();
                     (save, discard)
                 })
@@ -423,43 +425,62 @@ fn show_workspace_sandbox_section(
                 *draft = None;
             } else if save {
                 let d = draft.as_mut().unwrap();
-                let tasks_trimmed = d.tasks.trim();
-                let parsed_tasks = if tasks_trimmed.is_empty() {
-                    Ok(None)
-                } else {
-                    match tasks_trimmed.parse::<u32>() {
-                        Ok(n) if n >= 16 => Ok(Some(n)),
-                        _ => Err("The limit of processes and threads is a number from 16. Leave it empty for no limit."),
-                    }
-                };
-                match parsed_tasks {
+                match d.patch() {
+                    Ok(patch) => rows.patch = Some(patch),
                     Err(msg) => d.error = Some(msg.to_owned()),
-                    Ok(tasks_val) => {
-                        let norm = |s: &str| {
-                            let t = s.trim();
-                            (!t.is_empty()).then(|| t.to_owned())
-                        };
-                        let mem = norm(&d.memory);
-                        let cpu = norm(&d.cpu);
-                        let swap = norm(&d.swap);
-                        ws.memory.clone_from(&mem);
-                        ws.cpu.clone_from(&cpu);
-                        ws.swap.clone_from(&swap);
-                        ws.tasks = tasks_val;
-                        rows.patch = Some(json!({
-                            "workspaceSandbox": {
-                                "memory": mem,
-                                "cpu": cpu,
-                                "swap": swap,
-                                "tasks": tasks_val,
-                            }
-                        }));
-                        *draft = None;
-                    }
                 }
             }
         }
     })
+}
+
+impl WorkspaceSandboxLimitsDraft {
+    fn patch(&mut self) -> Result<Value, &'static str> {
+        let percent = |s: &str| s.strip_suffix('%').is_some_and(|n| {
+            !n.starts_with(['0', '+']) && n.parse::<u8>().is_ok_and(|n| (1..=100).contains(&n))
+        });
+        let decimal = |s: &str| {
+            let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            let valid = s.split_once('.').map_or_else(|| digits(s), |(a, b)| digits(a) && digits(b));
+            valid.then(|| s.parse::<f64>().ok()).flatten().filter(|n| n.is_finite())
+        };
+        let size = |s: &str, minimum: f64| {
+            if s.is_empty() || percent(s) {
+                return true;
+            }
+            let Some(unit) = s.chars().last().and_then(|c| "KMGT".find(c)) else { return false };
+            decimal(&s[..s.len() - 1]).is_some_and(|n| {
+                let bytes = n * 1024_f64.powi(unit as i32 + 1);
+                (minimum..=9_007_199_254_740_991.0).contains(&bytes)
+            })
+        };
+        let memory = self.memory.trim().to_ascii_uppercase();
+        let swap = self.swap.trim().to_ascii_uppercase();
+        let cpu = self.cpu.trim();
+        if !size(&memory, 16.0 * 1024.0 * 1024.0) {
+            return Err("Enter memory of at least 16M, a percentage from 1% to 100%, or leave it blank.");
+        }
+        if !cpu.is_empty() && !percent(cpu) && !decimal(cpu).is_some_and(|n| n >= 0.1 && n * 100_000.0 <= 9_007_199_254_740_991.0) {
+            return Err("Enter at least 0.1 CPU cores, a percentage from 1% to 100%, or leave it blank.");
+        }
+        if swap != "0" && !size(&swap, 0.0) {
+            return Err("Enter a swap size such as 2G, 1% to 100%, 0, or leave it blank.");
+        }
+        let tasks = match self.tasks.trim() {
+            "" => None,
+            text => Some(text.parse::<u32>().ok().filter(|&n| n >= 16 && !text.starts_with('+'))
+                .ok_or("Enter a whole number from 16 to 4294967295 for processes and threads, or leave it blank.")?),
+        };
+        self.memory = memory;
+        self.swap = swap;
+        self.cpu = cpu.to_owned();
+        self.tasks = tasks.map(|n| n.to_string()).unwrap_or_default();
+        self.error = None;
+        let value = |text: &String| (!text.is_empty()).then_some(text.clone());
+        Ok(json!({ "workspaceSandbox": {
+            "memory": value(&self.memory), "cpu": value(&self.cpu), "swap": value(&self.swap), "tasks": tasks,
+        }}))
+    }
 }
 
 /// Keep the draft until the daemon echoes the saved value, so a failed write can be retried.
@@ -587,7 +608,8 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         notice(ui, p, Icon::Info, Tone::Neutral, "No standard agent settings are available on this daemon.");
         return None;
     }
-    let empty = !supports_profiles && !has_agents && !has_prompt && config.tools.is_none() && metadata.is_none();
+    let empty = !supports_profiles && !has_agents && !has_prompt && config.tools.is_none()
+        && config.workspace_sandbox.is_none() && metadata.is_none();
     if empty {
         let why = "This daemon has no settings for running agents. Update the daemon to set them up here.";
         notice(ui, p, Icon::Info, Tone::Info, why);
@@ -755,12 +777,13 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         patch = patch.or(changed);
     }
 
-    if let Some(ws) = &mut config.workspace_sandbox {
+    if let Some(ws) = &config.workspace_sandbox {
         let changed = show_workspace_sandbox_section(
             ui,
             p,
             ws,
             &mut drafts.workspace_sandbox_limits,
+            saving,
         );
         patch = patch.or(changed);
     }
@@ -1244,6 +1267,25 @@ mod tests {
     }
 
     #[test]
+    fn workspace_limits_validate_sizes_percentages_and_counts() {
+        let mut draft = WorkspaceSandboxLimitsDraft::default();
+        for (memory, cpu, swap, tasks) in [
+            ("15M", "", "", ""), ("101%", "", "", ""), ("", "0.09", "", ""),
+            ("", "NaN", "", ""), ("", "", "4GB", ""), ("", "", "", "15"),
+        ] {
+            draft.memory = memory.into();
+            draft.cpu = cpu.into();
+            draft.swap = swap.into();
+            draft.tasks = tasks.into();
+            assert!(draft.patch().is_err());
+        }
+        draft.tasks.clear();
+        draft.memory = "16m".into();
+        assert_eq!(draft.patch().unwrap()["workspaceSandbox"],
+            json!({"memory": "16M", "cpu": null, "swap": null, "tasks": null}));
+    }
+
+    #[test]
     fn workspace_sandbox_limits_draft_saves_patch() {
         let mut cfg = full();
         cfg.workspace_sandbox = Some(WorkspaceSandboxSettings {
@@ -1262,6 +1304,16 @@ mod tests {
         });
         page.pass(Vec::new());
         page.click("Save");
+        page.pass(Vec::new());
+        assert!(page.drafts.workspace_sandbox_limits.is_some());
+        let ws = page.config.as_mut().unwrap().workspace_sandbox.as_mut().unwrap();
+        assert!(ws.memory.is_none());
+        ws.memory = Some("2G".into());
+        ws.cpu = Some("50%".into());
+        ws.swap = Some("0".into());
+        ws.tasks = Some(128);
+        page.pass(Vec::new());
+        assert!(page.drafts.workspace_sandbox_limits.is_none());
         assert_eq!(
             page.patches,
             [json!({

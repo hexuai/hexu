@@ -114,6 +114,7 @@ pub(super) fn show_tab_rail(
                 .active(state.vibe.is_running())
                 .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"));
             state.vibe.set_dock_rect(vibe_resp.rect);
+            vibe::icon_menu(&vibe_resp, state);
             if vibe_resp.clicked() {
                 let ctx = ui.ctx().clone();
                 state.toggle_vibe_mode(&ctx);

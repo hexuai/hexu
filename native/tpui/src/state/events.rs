@@ -235,6 +235,10 @@ impl AppState {
                     }
                 }
                 DaemonEvent::Connected(info) => {
+                    self.pairing.hide();
+                    if self.last_connected_hostname.is_some() {
+                        self.processes.recover_qos(ctx);
+                    }
                     self.command_center.conversation_search.reset_connection();
                     let host_changed = self.last_connected_hostname.as_deref() != Some(info.hostname.as_str());
                     if host_changed {
@@ -336,6 +340,8 @@ impl AppState {
                 }
                 DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
+                    self.pairing.hide();
+                    self.daemon_status = None;
                     let was_connecting = matches!(self.connection, ConnectionState::Connecting(_));
                     if was_connecting
                         && let Some((relay_url, relay_pw)) = self.pending_relay_fallback.take()
@@ -385,6 +391,7 @@ impl AppState {
                     self.board.disconnect();
                     self.cua.disconnect();
                     self.manager.disconnect();
+                    self.stop_resource_qos(ctx);
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -498,7 +505,11 @@ impl AppState {
                     }
                 }
                 DaemonEvent::DaemonStatus(st) => {
+                    if st.relay.as_ref().is_some_and(|relay| !relay.enabled) {
+                        self.pairing.hide();
+                    }
                     self.daemon_status = Some(st);
+                    self.changes.pane(crate::pane::Pane::Conversation);
                 }
                 DaemonEvent::LanDiscoveryUpdated {
                     peers,
@@ -2164,6 +2175,7 @@ impl AppState {
                     plugins_dirty = true;
                     let had_accounts = self.has_plugin(crate::accounts::PLUGIN);
                     let had_aliases = self.has_plugin("paseo-alias");
+                    self.aot_plugins.invalidate_changed(&self.plugins, &list);
                     self.plugins = list;
                     self.plugins_revision = self.plugins_revision.wrapping_add(1);
                     if had_accounts && !self.has_plugin(crate::accounts::PLUGIN) {

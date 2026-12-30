@@ -1,8 +1,9 @@
-//! Local, one-shot agent jobs. No daemon request can express a required VM boundary.
+//! Local agent jobs. No daemon request can express a required VM boundary.
 
 mod firecracker;
 mod probe;
 mod run;
+pub mod smol;
 #[cfg(test)]
 mod tests;
 
@@ -33,10 +34,10 @@ use MicroVmBackend::*;
 impl MicroVmBackend {
     pub const ALL: [Self; 10] = [
         Auto,
+        SmolVm,
         Firecracker,
         Tart,
         DockerSandbox,
-        SmolVm,
         AppleContainer,
         Libkrun,
         Edera,
@@ -79,6 +80,8 @@ impl MicroVmBackend {
 pub struct Settings {
     pub enabled: bool,
     pub backend: MicroVmBackend,
+    pub persistent: bool,
+    pub limits: smol::Limits,
     pub writable: bool,
     pub offline: bool,
     pub harness: String,
@@ -93,6 +96,8 @@ impl Default for Settings {
         Self {
             enabled: false,
             backend: Auto,
+            persistent: false,
+            limits: smol::Limits::default(),
             writable: false,
             offline: false,
             harness: r#"["opencode","run","--"]"#.into(),
@@ -108,6 +113,7 @@ impl Default for Settings {
 pub struct Runtime {
     pub backend: MicroVmBackend,
     program: PathBuf,
+    pub smol: smol::Support,
     // Guest bundle for Firecracker, OCI runtime for Podman.
     resource: Option<PathBuf>,
 }
@@ -115,6 +121,10 @@ pub struct Runtime {
 impl Runtime {
     pub fn policy(&self, settings: &Settings) -> Result<(), &'static str> {
         match self.backend {
+            SmolVm if !settings.limits.valid() => Err("Invalid smolvm resource limits."),
+            SmolVm if !settings.offline && !self.smol.allow => {
+                Err("Update smolvm for --block-private or choose Offline.")
+            }
             Firecracker if settings.writable => Err("Firecracker needs an isolated copy. Choose Protect host."),
             Tart | DockerSandbox if settings.offline => {
                 Err("Offline is unavailable here. Choose a backend with network isolation.")
@@ -168,7 +178,8 @@ fn worker<T: Send + Sync + 'static>(
             .map_err(|e| e.to_string())
             .and_then(task);
         let _ = result.set(answer);
-        ctx.request_repaint();
+        // New agent and Experimental settings draw outside the retained panes.
+        crate::pane::wake_for_events(&ctx);
     }) {
         let _ = job.set(Err(error.to_string()));
     }
@@ -196,4 +207,14 @@ pub struct Panel {
     pub target: Option<(String, String, String)>,
     pub prompt: String,
     pub result: Option<(MicroVmBackend, Job<String>)>,
+    pub persistent: bool,
+    pub session: Option<Job<smol::Session>>,
+    pub confirm_destroy: Option<String>,
+}
+
+impl Panel {
+    pub fn busy(&self) -> bool {
+        self.result.as_ref().is_some_and(|(_, job)| job.get().is_none())
+            || self.session.as_ref().is_some_and(|job| job.get().is_none())
+    }
 }

@@ -4,17 +4,20 @@ import { z } from "zod";
 import {
   browserAction,
   layoutAction,
+  resourceAction,
   scheduleAction,
   subscriptionsAction,
   systemAction,
+  microvmAction,
   terminalAction,
   viewsAction,
 } from "../shared/contracts";
 import { UiBridge } from "./actions";
 import { dispatchUi } from "./guards";
+import { resources } from "./resources";
 import { scheduleActionHandler } from "./schedules";
 import { surfaceTools } from "./surface";
-import { subscriptions, system } from "./system";
+import { microvm, subscriptions, system } from "./system";
 import { terminals } from "./terminals";
 import { browser, layout, views } from "./views";
 import { runSortieAction } from "./sortie-bridge";
@@ -182,17 +185,52 @@ describe("Manager live requests", () => {
     const tools = surfaceTools(new UiBridge());
     for (const contract of [
       terminalAction,
+      resourceAction,
       layoutAction,
       browserAction,
       systemAction,
+      microvmAction,
       subscriptionsAction,
       viewsAction,
     ]) {
-      const name = contract.name.replaceAll(".", "_").replace("terminals", "terminal");
+      const name = contract.name.replaceAll(".", "_").replace("terminals", "terminal").replace("resources", "resource");
       const tool = tools.find((t) => t.name === name)!;
       expect(tool.input).toBe(contract.input);
       expect(z.toJSONSchema(tool.input, { target: "draft-7", io: "input" }).type).toBe("object");
     }
+  });
+});
+
+describe("MicroVM settings and lifecycle", () => {
+  test("uses the live bridge for validated settings and exact local workspace targets", async () => {
+    const { bridge, api, events } = setup();
+    const settings = {
+      enabled: true, backend: "smolVm", image: "guest:1", network: "offline", mount: "read-only",
+      persistent: true, cpus: 4, memoryMiB: 3072, diskGiB: 16,
+    } as const;
+    expect((await microvm(api, bridge, { action: "configure", settings })).ok).toBe(true);
+    expect(events[0]).toEqual({ domain: "microvm", action: "configure", settings });
+    for (const action of ["inspect", "suspend", "resume"] as const) {
+      expect((await microvm(api, bridge, { action, workspace: "library" })).ok).toBe(true);
+      expect(events.at(-1)).toMatchObject({ domain: "microvm", action, workspaceId: "w" });
+    }
+    expect(bridge.pollActions()).toEqual([]);
+  });
+
+  test("rejects invalid settings and never dispatches previews or unconfirmed removal", async () => {
+    const { bridge, api, events } = setup();
+    for (const settings of [{ cpus: 0 }, { memoryMiB: 511 }, { diskGiB: 129 }, { image: "--net" }, {}]) {
+      expect((await microvm(api, bridge, { action: "configure", settings })).ok).toBe(false);
+    }
+    expect(microvmAction.input.safeParse({ action: "configure", settings: { custom: "/bin/sh" } }).success).toBe(false);
+    expect((await microvm(api, bridge, { action: "resume" })).ok).toBe(false);
+    expect((await microvm(api, bridge, { action: "configure", settings: { cpus: 2 }, dryRun: true })).dryRun).toBe(true);
+    const request = { action: "destroy", workspaceId: "w" } as const;
+    expect((await microvm(api, bridge, request)).requiresConfirmation).toBe(true);
+    expect((await microvm(api, bridge, { ...request, dryRun: true, confirm: true })).dryRun).toBe(true);
+    expect(events).toHaveLength(0);
+    expect((await microvm(api, bridge, { ...request, confirm: true })).ok).toBe(true);
+    expect(events).toEqual([{ domain: "microvm", action: "destroy", workspaceId: "w", confirm: true }]);
   });
 });
 
@@ -440,5 +478,47 @@ describe("views, diagnostics and subscriptions", () => {
       },
     );
     expect(result.ok).toBe(true);
+  });
+});
+
+describe("Resources", () => {
+  test("validates controls and forwards the same live request and reply", async () => {
+    const { api, bridge, events } = setup();
+    const tool = surfaceTools(bridge).find((t) => t.name === "manager_resource_action")!;
+    for (const args of [
+      { action: "summary" }, { action: "inspect", offset: 50 }, { action: "refresh" },
+      { action: "set_auto_optimize", enabled: false },
+      { action: "set_agent_priority", priority: "background", agentId: "a" },
+      { action: "set_cpu_limit", percent: null }, { action: "set_cpu_limit", percent: 80 },
+      { action: "set_disk_limit", diskMode: "auto" },
+    ]) {
+      const input = resourceAction.input.parse(args);
+      expect((await resources(api, bridge, input)).data).toEqual({ ...args, domain: "resources" });
+    }
+    expect(events.length).toBe(8);
+    expect(tool.input).toBe(resourceAction.input);
+    for (const bad of [
+      { action: "set_cpu_limit", percent: 0 }, { action: "stop_process", pid: 1 },
+      { action: "set_agent_priority", priority: "super" }, { action: "clean_scratch", confirm: "true" },
+      { action: "stop_process", dryRun: "false" }, { action: "stop_process", started: 123 },
+    ]) expect(resourceAction.input.safeParse(bad).success).toBe(false);
+  });
+
+  test("dry runs and unconfirmed actions never reach TPUI", async () => {
+    const { api, bridge, events } = setup();
+    for (const args of [
+      { action: "compact_database", mode: "checkpoint" },
+      { action: "clean_scratch", path: "/tmp/file", born: 123 },
+      { action: "stop_process", pid: 42, started: "134567890123456789" },
+    ] as const) {
+      expect((await resources(api, bridge, { action: args.action, confirm: true })).ok).toBe(false);
+      expect((await resources(api, bridge, args)).requiresConfirmation).toBe(true);
+      const count = events.length;
+      expect((await resources(api, bridge, { ...args, confirm: true, dryRun: true })).dryRun).toBe(true);
+      expect(events.length).toBe(count);
+      expect((await resources(api, bridge, { ...args, confirm: true })).ok).toBe(true);
+      expect(events.length).toBe(count + 1);
+    }
+    expect(bridge.pendingCount()).toBe(0);
   });
 });

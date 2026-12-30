@@ -237,7 +237,7 @@ fn start_seconds(started: u64) -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn terminate(pid: u32, started: u64) -> io::Result<()> {
+pub(crate) fn terminate(pid: u32, started: u64) -> io::Result<()> {
     check_start(process_start(pid)?, started)?;
     // SAFETY: process_start verified a positive pid, and kill takes only scalar arguments.
     if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } == 0 {
@@ -446,7 +446,7 @@ fn start_seconds(started: u64) -> u64 {
 }
 
 #[cfg(windows)]
-pub(super) fn terminate(pid: u32, started: u64) -> io::Result<()> {
+pub(crate) fn terminate(pid: u32, started: u64) -> io::Result<()> {
     let process = ProcessHandle::open(pid, PROCESS_TERMINATE)?;
     check_start(process.started()?, started)?;
     // SAFETY: The handle is open with PROCESS_TERMINATE and was checked above.
@@ -922,4 +922,32 @@ unsafe fn tcp_table_rows<Row: Copy>(
         break;
     }
     Vec::new()
+}
+
+#[cfg(windows)]
+pub(super) fn qos_priority(pid: u32, started: u64, class: bool) -> io::Result<i32> {
+    if !class { return Err(io::ErrorKind::Unsupported.into()); }
+    let process = ProcessHandle::open(pid, 0).map_err(|err| {
+        if err.raw_os_error() == Some(87) { io::Error::from(io::ErrorKind::NotFound) } else { err }
+    })?;
+    check_start(process.started()?, started)?;
+    // SAFETY: process owns a live handle with query access.
+    let value = unsafe { windows_sys::Win32::System::Threading::GetPriorityClass(process.0) };
+    if value == 0 { Err(io::Error::last_os_error()) } else { Ok(value as i32) }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn qos_priority(pid: u32, started: u64, class: bool) -> io::Result<i32> {
+    if class { return Err(io::ErrorKind::Unsupported.into()); }
+    let actual = process_start(pid).map_err(|err| {
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            io::Error::from(io::ErrorKind::NotFound)
+        } else {
+            err
+        }
+    })?;
+    check_start(actual, started)?;
+    // SAFETY: taskpolicy's Darwin background selector takes a positive process ID.
+    let value = unsafe { libc::getpriority(libc::PRIO_DARWIN_PROCESS, pid) };
+    if value < 0 { Err(io::Error::last_os_error()) } else { Ok(i32::from(value != 0)) }
 }

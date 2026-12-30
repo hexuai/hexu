@@ -73,6 +73,7 @@ mod port_forward;
 mod processes;
 mod protocol;
 mod prompt_image;
+mod qr;
 mod queue;
 mod redact;
 #[path = "../mobile/src/relay.rs"]
@@ -81,6 +82,7 @@ mod releases;
 mod render_cache;
 mod scratch;
 mod search;
+mod self_install;
 mod session;
 mod session_import;
 mod sidebar_tree;
@@ -401,6 +403,7 @@ impl PaseoApp {
             }
             if !self.updater_started {
                 self.updater_started = true;
+                self.state.processes.recover_qos(&self.ctx);
                 icon_atlas::clear_preloaded_icons();
                 self.updater = Updater::spawn(self.state.config.download_updates, &self.ctx);
                 perf::keep_in_memory();
@@ -419,6 +422,22 @@ impl PaseoApp {
     /// Restarts into a new build when the user asked for it or has paused.
     fn poll_update(&mut self) {
         self.state.tp_updates.poll(&self.ctx);
+        let state = &mut self.state;
+        let updates = &mut state.tp_updates;
+        if std::mem::take(&mut updates.installer.relaunch) {
+            updates.installer.launch(
+                &self.ctx, state.daemon_url.clone(), state.daemon_password.clone(), state.theme.name().replace(' ', "-"),
+            );
+        }
+        let (changed, refresh) = updates.installer.poll(&self.ctx);
+        if changed {
+            state.changes.everything();
+            self.ctx.request_repaint();
+        }
+        if refresh {
+            updates.cli_installed();
+            state.daemon_control.cli_installed();
+        }
         let check_now = std::mem::take(&mut self.state.check_updates_requested);
         let install_now = std::mem::take(&mut self.state.install_update_requested);
         let Some(updater) = &mut self.updater else {
@@ -438,7 +457,7 @@ impl PaseoApp {
                 self.state.update_status.clone_from(&releases.status);
             }
         }
-        if !self.state.takes_restart(paused) {
+        if self.state.tp_updates.installer.progress.is_some() || !self.state.takes_restart(paused) {
             return;
         }
         self.save_session();
@@ -602,6 +621,7 @@ impl eframe::App for PaseoApp {
 
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.state.processes.shutdown();
         let _ = self.state.dictation.stop_all();
         dictation::flush_output_mute();
         self.state.shutdown_browser();

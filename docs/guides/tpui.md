@@ -20,10 +20,14 @@ For TPUI alone, choose your platform under [Downloads](https://maci0.github.io/t
 
 | Platform | Install and open |
 | --- | --- |
-| Linux x64 | Use `tpui-linux-x64` or `tpui-linux-x64.AppImage`. Make the file executable with `chmod +x` and run it. You need glibc 2.28+, Vulkan or OpenGL, and Wayland or X11. |
+| Linux x64 | Use `tpui-linux-x64` or `tpui-linux-x64.AppImage`. Allow execution in the file’s properties or use `chmod +x`, then open it. You need glibc 2.28+, Vulkan or OpenGL, and Wayland or X11. |
 | Linux Flatpak | Run `flatpak install --user ./tpui-linux-x64.flatpak`, then `flatpak run io.github.maci0.tpui`. See [Flatpak differences](../../native/tpui/linux/README.md#flatpak). |
-| macOS 13+ | Open the universal `tpui-macos.dmg` and copy `TurboPaseo.app` to Applications. If macOS blocks the unnotarized app, review it in **System Settings → Privacy & Security**. |
+| macOS 13+ | Open the universal `tpui-macos.dmg` and open `TurboPaseo.app` or drag it to Applications. If macOS blocks the unnotarized app, review it in **System Settings → Privacy & Security**. |
 | Windows 10+ x64 | Run `tpui-windows-x64.exe` from a writable folder for in-place updates. The standalone file is unsigned. After verification, use **More info → Run anyway** if prompted. State lives in `%APPDATA%\tpui` and `%LOCALAPPDATA%\tpui`. |
+
+When you open a download, choose **Install TurboPaseo** in the [setup wizard](#setup-wizard) or **Settings → Updates**. Check the destination shown on the card. TPUI adds a Start Menu shortcut on Windows or an application menu entry on Linux. On macOS it copies the app to `/Applications` when writable or `~/Applications` for a personal install. You can also use the [shell installer](../../install.sh) on Linux and macOS.
+
+The installer keeps an existing `tp` in `~/.local/bin` (or `$TP_PREFIX/bin`) and verifies new downloads with SHA-256. If the download fails, the desktop app stays installed. Select **Retry tp CLI** when you’re online. You can continue setup without changing your shell’s `PATH`. **Not now** hides the offer for this session. **Don't ask again** saves your choice.
 
 Standalone builds check GitHub 10 seconds after launch and every six hours. They verify SHA-256 and restart during a pause. Source builds never self-update. In **Settings → Updates**, select **Check for updates** or adjust automatic updates. You can update a [`tp` installation](daemon.md#updates-and-rollback) here too. **Reload daemon** asks for confirmation if the daemon is running.
 
@@ -77,6 +81,7 @@ These settings affect everyone on the connected daemon. TPUI shows each control 
 - **Agents → Check provider usage** allows the daemon to check account usage.
 - **Agents → Terminal agent hooks** reports activity from agents started in terminals. Confirming installation or removal edits agent configuration files on the daemon host.
 - At Expert level, **Agents → Metadata generation** sets instructions for workspace titles, branch names, commit messages and pull request drafts. Save an empty field to restore the default.
+- At Expert level, **Agents → Workspace limits** sets [per-workspace containment](daemon.md#per-workspace-containment). Leave a cap blank for no limit.
 - At Expert level, **Git** limits how many Git processes start per second and how many run at once. Save each limit separately.
 
 ## Connect to a daemon
@@ -86,6 +91,8 @@ Leave an existing daemon running. If you need to start one, use `tp start` for [
 Open TPUI or run `tpui` if it is on your `PATH`. The default endpoint is `ws://127.0.0.1:6767/ws`. For another endpoint, pass `tpui --url ws://<host>:<port>/ws`. On Linux and macOS, TPUI automatically switches to a TP3 Unix socket and shared-memory ring (SHM) when the local TurboPaseo daemon supports them.
 
 TPUI restores tabs, groups and splits for each daemon. Open **?** in the sidebar to check the connection and see the UI build and available daemon version. If the local daemon does not respond, check its [status and logs](daemon.md#diagnostics).
+
+To [pair another device](daemon.md#pair-another-device), open **Settings → Connection** and select **Show pairing QR code**. Scan the code or choose **Copy pairing link**. TPUI hides the code when you leave Connection and excludes pairing links from outbound clipboard sync.
 
 ### Daemon compatibility
 
@@ -104,15 +111,15 @@ TPUI connects to upstream Standard Paseo over JSON WebSocket. Check **Settings �
 
 ### Local daemon control
 
-Open **Settings → Local daemon** from Settings, the sidebar host switcher or Command Center (`Ctrl+K`, `Cmd+K` on macOS). Check the PID, listen address, release and active Linux limits before making changes.
+Open **Settings → Local daemon** from Settings, the sidebar host switcher or Command Center (`Ctrl+K`, `Cmd+K` on macOS). Check the daemon home, PID, listen address, release and active Linux limits before making changes.
 
 1. Under **Daemon runtime**, compare the path and version for **TurboPaseo (native)** and **Standard Paseo**. The active badge shows which is running.
 2. **Switching interrupts work.** Review the [compatibility warning](#daemon-compatibility) and confirm to stop the running daemon and start the selected one on port 6767.
 3. Check the active badge again. If startup fails, retry or restore the previous runtime. Manage Standard Paseo from a shell with `paseo daemon`.
 
-For TurboPaseo, **Start**, **Restart** and **Stop** use the [launcher](daemon.md#commands). Restart and Stop ask for confirmation and warn about active agents. Changes to [limits](daemon.md#memory-and-cpu-limits) apply at the next start or restart. [Mount changes](daemon.md#temporary-filesystem) require a full stop and start.
+For TurboPaseo, **Start**, **Reload**, **Restart** and **Stop** use the [launcher](daemon.md#commands). Reload, Restart and Stop ask for confirmation. Reload replaces only the worker. If your launcher lacks Reload, update it or choose Restart separately. Changes to [limits](daemon.md#memory-and-cpu-limits) apply at the next start or restart. [Mount changes](daemon.md#temporary-filesystem) require a full stop and start.
 
-Use **Diagnostics** to copy logs, run `tp doctor` or preview migration. Confirmed migration fixes here exclude daemon switches. **Installed releases** lists retained versions and asks before rollback.
+Use **Logs and diagnostics** to copy logs, run [`tp doctor`](daemon.md#diagnostics) or preview migration. Confirmed migration fixes here exclude daemon switches. **Installed releases** lists retained versions and asks before rollback.
 
 ## Terminals and browser tabs
 
@@ -312,6 +319,17 @@ Use the reset icon beside a control to restore its default. **Reset to defaults*
 
 **Resources** shows CPU, RAM, disk, network, DB activity, and processes (agents/terminals/scripts) by project/agent (**Simple**/**Standard**/**Expert**), plus per-project disk, FS/SQLite stats, leftover systemd units, scratch files, sessions/memories, and cleanup. Menu beside **Refresh** sets daemon CPU limit ([limits](daemon.md#memory-and-cpu-limits)).
 
+To let background work yield CPU and disk time, enable **Settings → Experimental → Automatic resource QoS**. Then
+turn on **Auto-optimize** in Resources on a local host outside Flatpak. Both switches default to off.
+Select **High**, **Normal** (default), **Low** or **Background** on an agent row. Focused and High agents
+stay responsive. Under sustained CPU, memory, disk activity or free space pressure, TPUI lowers priority
+for Low and Background agents and heavy Normal consumers. Hover the status badge to see recent changes.
+
+Turning off either switch, disconnecting or quitting restores the original settings. After a crash,
+TPUI checks its private restore journal on startup and skips reused process IDs. Linux uses writable
+workspace weights only for an isolated agent. Without permission to restore nice, TPUI leaves nice
+unchanged and can still lower I/O priority. The badge reports restrictions and failed restores.
+
 ![Processes of each agent with their CPU, memory and disk use](../images/screenshots/tpui-resources.png)
 
 **Cleanup** (`paseo-cleanup`) lists silent subagents and >1 h agent-spawned host processes (excl. MCP servers; click opens chat), plus >=7 d idle agents/workspaces and empty projects for single/bulk archive/remove (skips pinned/open/busy). Dirty or unmerged worktrees list separately with reasons and cannot archive there. Ending an idle agent's subagents reloads; failures stay listed with errors.
@@ -408,7 +426,9 @@ Use Stroll to see agent status, Vibe mode to hear activity or the graph to trace
 
 Open **Vibe mode** with `Ctrl+Shift+J` or the sidebar footer disc. Each agent has a groove on the record. A repeating phrase signals a question (`J` jumps to it), a resolving chord signals completion and silence means idle.
 
-Press `-` or select **Minimize Vibe mode** to keep the music playing from the dock orb while you work. Click the orb to restore the full view. Right-click to end Vibe mode.
+Press `-` or select **Minimize Vibe mode** to keep the music playing from the dock orb while you work. Click the orb to restore the full view.
+
+Right-click the disc, the orb or the fullscreen minimize button to change voice, agent and appearance options or exit Vibe mode. With the control focused, press `Shift+F10` to open the same menu. While minimized, dictation fills the message box. If you select hands-free mode while minimized, automatic sending starts when you restore Vibe mode.
 
 Hold Space to dictate to the selected agent and release to send. Tap Space to keep recording until Enter. Vibe lowers its music by half during dictation. Check [system audio muting](#budgets-and-voice) if you want to hear it while recording. Entry and exit leave YOLO mode unchanged. The lightning button turns it on.
 

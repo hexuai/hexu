@@ -272,7 +272,7 @@ fn replace(target: &Path, stage: &Path) -> io::Result<()> {
     }
 }
 
-fn digest(root: &Path) -> io::Result<String> {
+pub(crate) fn digest(root: &Path) -> io::Result<String> {
     fn visit(dir: &Path, prefix: &str, hash: &mut Sha256) -> io::Result<()> {
         let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
         entries.sort_by_key(|e| e.file_name());

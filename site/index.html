@@ -7,8 +7,7 @@
 <title>TurboPaseo: a native Rust desktop for your coding agents</title>
 <meta name="description" content="TPUI is a full native Rust rewrite of the Paseo desktop app, without Electron or a WebView. TurboPaseo pairs it with an experimental daemon that runs without Node.js.">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f7fc">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c1325">
+<meta name="theme-color" content="#0a1122">
 <link rel="canonical" href="https://maci0.github.io/turbopaseo/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://maci0.github.io/turbopaseo/">
@@ -18,18 +17,21 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" href="images/logo.png">
 <link rel="preload" href="assets/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="demos/manager.webp" as="image" type="image/webp">
 <link rel="stylesheet" href="assets/style.css">
 <link rel="stylesheet" href="assets/tour.css">
+<script type="module" src="assets/install.js"></script>
 <script src="assets/copy.js" defer></script>
 <script src="assets/tour.js" defer></script>
+<script src="assets/showcase.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-<header class="top">
+<header class="top night">
   <div class="wrap">
     <a class="brand" href="#main"><img src="images/logo.png" alt="" width="32" height="32">TurboPaseo</a>
     <nav aria-label="Main">
-      <a href="#manager">Manager</a>
+      <a href="#tour" data-needs-script hidden>Tour</a>
       <a href="#features">Features</a>
       <a href="#themes">Themes</a>
       <a href="#benchmarks">Benchmarks</a>
@@ -41,57 +43,73 @@
 </header>
 
 <main id="main">
-<section class="hero wrap">
-  <h1>A native Rust desktop for your coding agents</h1>
-  <div class="lead">
-    <div><p>Run Claude Code, Codex, OpenCode and other agents side by side. <strong>TPUI is a Rust rewrite of the <a href="https://github.com/getpaseo/paseo">Paseo</a> desktop.</strong> It uses egui and wgpu to draw directly on the GPU, without Electron or a WebView.</p>
-      <a class="tour-link" href="#tour" hidden><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M9 6.8v10.4l8-5.2z"/></svg>Take the interactive tour</a>
+<section class="hero night">
+  <canvas class="lanes" aria-hidden="true"></canvas>
+  <div class="wrap">
+    <h1><span>Run your coding agents</span> <span>in one native window</span></h1>
+    <p class="lead">Claude Code, Codex, OpenCode and other agents work side by side. TPUI rewrites the <a href="https://github.com/getpaseo/paseo">Paseo</a> desktop in Rust with egui and wgpu. It draws straight to the GPU, without Electron or a WebView.</p>
+    <div class="actions">
+      <a class="button" href="#install">Install TurboPaseo</a>
+      <a class="button second tour-link" href="#tour" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>Launch Interactive Tour</a>
     </div>
     <div class="get">
       <div class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh</code></pre></div>
-      <p>Installs TPUI and the native daemon on Linux x64 and macOS 13 or newer. <a href="#install">Windows and other downloads</a></p>
+      <p>For Linux x64 and macOS 13 or newer. <a href="#install">Windows and other downloads</a></p>
     </div>
+    <ul class="proof">
+      <li><a href="doc:performance-tpui.md#1-whole-frame-latency-retained-gpu-panels-paners"><strong>Under 1 ms</strong> of UI CPU time in the median frame</a></li>
+      <li><a href="#benchmarks"><strong>{{ready-tpui}}</strong> to a connected window. Electron takes {{ready-electron}}</a></li>
+      <li><a href="#parts"><strong>No Node.js</strong> Porffor compiles the native daemon ahead of time</a></li>
+      <li><a href="#themes"><strong>15 themes</strong> including Liquid Glass, Vista Aero and XP Luna</a></li>
+    </ul>
+    <section id="manager" class="spotlight" aria-labelledby="manager-title">
+      {{demo manager}}
+      <div class="say">
+        <h2 id="manager-title">Pinned Manager</h2>
+        <p class="ask">“Where can I change the terminal font size?”</p>
+        <p>Hold <kbd>Cmd+Space</kbd> on macOS or <kbd>Alt+Space</kbd> on Linux and Windows to dictate a request from anywhere in TPUI. Manager scrolls to the setting and marks it with an RTS-style radar ping.</p>
+        <p><a href="doc:tpui.md#manager">Manager guide</a></p>
+      </div>
+      <div class="details">
+        <div><h3>Always in reach</h3><p>Manager is on by default. Give the chat a name of your own. It stays pinned at the top of the sidebar and the <a href="#vertical-tabs">vertical tab rail</a> in every view.</p></div>
+        <div><h3>Control the workspace</h3><p>Ask Manager to change the layout, pin a workspace, coordinate subagents, enable a plugin or launch a Sortie VM. A smaller ping marks actions on controls already in view.</p></div>
+        <div><h3>Edit what it remembers</h3><p>Open the chat to see the Memory Viewer on the right. Edit a fact in place or click <strong>Compress</strong> to shorten saved preferences while keeping their meaning.</p></div>
+      </div>
+    </section>
   </div>
-  <section id="manager" class="spotlight" aria-labelledby="manager-title">
-    <div class="say">
-      <h2 id="manager-title">Pinned Manager</h2>
-      <p>“Where can I change the terminal font size?”</p>
-      <p>Hold <kbd>Cmd+Space</kbd> on macOS or <kbd>Alt+Space</kbd> on Linux and Windows to dictate a request from anywhere in TPUI. Manager scrolls to the setting and marks it with an RTS-style radar ping.</p>
-      <p><a href="doc:tpui.md#manager">Manager guide</a></p>
-    </div>
-    {{demo manager}}
-    <div class="details">
-      <div><h3>Always in reach</h3><p>Manager is on by default. Give the chat a name of your own. It stays pinned at the top of the sidebar and the <a href="#vertical-tabs">vertical tab rail</a> in every view.</p></div>
-      <div><h3>Control the workspace</h3><p>Ask Manager to change the layout, pin a workspace, coordinate subagents, enable a plugin or launch a Sortie VM. A smaller ping marks actions on controls already in view.</p></div>
-      <div><h3>Edit what it remembers</h3><p>Open the chat to see the Memory Viewer on the right. Edit a fact in place or click <strong>Compress</strong> to shorten saved preferences while keeping their meaning.</p></div>
-    </div>
-  </section>
 </section>
 
 <section id="tour" class="wrap" aria-labelledby="tour-title" tabindex="0" hidden>
+  <h2 id="tour-title">Feature Tour</h2>
   <div class="transport">
-    <h2 id="tour-title">Feature Tour</h2>
-    <button type="button" data-prev aria-label="Previous chapter" title="Previous chapter (Left)">
+    <button type="button" data-prev aria-label="Previous stop" title="Previous stop (Left)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h2v14H5zm14 0L8 12l11 7z"/></svg>
     </button>
     <button type="button" data-play aria-label="Play tour" title="Play or pause (Space)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg>
     </button>
-    <button type="button" data-next aria-label="Next chapter" title="Next chapter (Right)">
+    <button type="button" data-next aria-label="Next stop" title="Next stop (Right)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5h2v14h-2zM5 5l11 7-11 7z"/></svg>
     </button>
+  </div>
+  <div class="window">
     <button type="button" data-fullscreen aria-label="View tour full screen" title="View tour full screen" hidden>
       {{fullscreen-icon}}
     </button>
-    <div class="track" aria-hidden="true"><div></div></div>
-    <span class="clock"></span>
+    <button type="button" data-close aria-label="Close tour" title="Close tour (Esc)" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5.6 4.2 6.4 6.4 6.4-6.4 1.4 1.4-6.4 6.4 6.4 6.4-1.4 1.4-6.4-6.4-6.4 6.4-1.4-1.4 6.4-6.4-6.4-6.4z"/></svg>
+    </button>
   </div>
   {{tour}}
-  <p class="demo-note">These TPUI recordings use scripted interactions and sample data.</p>
+  <div class="notes">
+    <p class="keys"><kbd>←</kbd> <kbd>→</kbd> stops, <kbd>Shift</kbd> with an arrow for chapters, <kbd>Space</kbd> to play or pause, <kbd>Esc</kbd> to close</p>
+    <p>These TPUI recordings use scripted interactions and sample data.</p>
+  </div>
+  <p class="announce" role="status"></p>
 </section>
 
-<section class="parts wrap" aria-labelledby="parts">
-  <h2 id="parts">Two programs that also work apart</h2>
+<section class="parts wrap" id="parts" aria-labelledby="parts-title">
+  <h2 id="parts-title">Two programs that also work apart</h2>
   <div>
     <h3>TPUI, the desktop app</h3>
     <p>Written from scratch in Rust for Linux, macOS and Windows. It connects to the Paseo daemon you already run, so you can try it without moving anything.</p>
@@ -107,28 +125,59 @@
 <section class="features" id="features" aria-labelledby="features-title">
   <div class="wrap">
     <h2 id="features-title">TurboPaseo in action</h2>
+    <fieldset class="filter" aria-label="Show features about" data-needs-script hidden>
+      <button type="button" data-topic="" aria-pressed="true">Everything</button>
+      <button type="button" data-topic="play" aria-pressed="false">Sound and play</button>
+      <button type="button" data-topic="agents" aria-pressed="false">Agents</button>
+      <button type="button" data-topic="terminals" aria-pressed="false">Terminals and panes</button>
+      <button type="button" data-topic="review" aria-pressed="false">Review</button>
+      <button type="button" data-topic="system" aria-pressed="false">System</button>
+    </fieldset>
+    <div class="tiles">
 
-    <div class="group wide-first">
+    <article class="tile wide" data-topic="play">
       <div class="say">
         <h3>Vibe Mode</h3>
         <p>Each groove on the record follows one agent. Its actions become notes in one of nine styles. A repeating phrase means an agent has a question. Minimize the record to the glowing orb and keep listening while you work.</p>
         <p><a href="doc:tpui.md#vibe-mode">About Vibe Mode</a></p>
       </div>
       {{demo vibe}}
-    </div>
+    </article>
+    <article class="tile" data-topic="play">
+      {{demo arena}}
+      <div class="say"><h3>Agent Arena</h3><p>Two agents answer, a third judges, and the round plays out as a pixel art duel. <a href="doc:tpui.md#agent-arena">About Agent Arena</a></p></div>
+    </article>
+    <article class="tile" data-topic="play">
+      {{shot tpui-stroll | Pixel art agents walking and resting on a promenade by the sea at night | (min-width: 1000px) 530px, 92vw}}
+      <div class="say"><h3>Stroll</h3><p>Running agents walk the promenade, idle ones doze, and one that finished waits with a balloon. <a href="doc:tpui.md#stroll">About Stroll</a></p></div>
+    </article>
 
-    <div class="group pair">
-      <figure>
-        {{demo cua}}
-        <figcaption><h3>Computer Use</h3><p>Watch live previews of your computer and an isolated Linux desktop in a 2×2 grid. Choose <strong>Take control</strong> to pause the agent and use its desktop, then <strong>Hand back</strong> to resume. <a href="doc:tpui.md#computer-use">About Computer Use</a></p></figcaption>
-      </figure>
-      <figure>
-        {{demo split}}
-        <figcaption><h3>Unified split panes</h3><p>Drag an agent, terminal, browser or Computer Use tab to any pane edge to split it. Drop a pane header in the center of another pane to swap them. <a href="doc:tpui.md#terminals-and-browser-tabs">About split panes</a></p></figcaption>
-      </figure>
-    </div>
+    <article class="tile wide flip" data-topic="agents">
+      <div class="say">
+        <h3>Spydr splits large tasks</h3>
+        <p>Workers take the parts, another agent reviews each result, and you approve the last one.</p>
+        <p><a href="doc:tpui.md#spydr">About Spydr</a></p>
+      </div>
+      {{demo spydr}}
+    </article>
+    <article class="tile" data-topic="agents">
+      {{demo cua}}
+      <div class="say"><h3>Computer Use</h3><p>Watch live previews of your computer and an isolated Linux desktop in a 2×2 grid. Choose <strong>Take control</strong> to pause the agent and use its desktop, then <strong>Hand back</strong> to resume. <a href="doc:tpui.md#computer-use">About Computer Use</a></p></div>
+    </article>
+    <article class="tile" data-topic="agents">
+      {{demo graph}}
+      <div class="say"><h3>Agent Graph</h3><p>All agents as a galaxy, with a comet for every message between them. <a href="doc:tpui.md#agent-graph">About the graph</a></p></div>
+    </article>
+    <article class="tile" data-topic="agents">
+      {{shot tpui-board | The workspace board beside a conversation, with posts by author and a line above the new ones | (min-width: 1000px) 530px, 92vw}}
+      <div class="say"><h3>Let agents talk to each other</h3><p>Every workspace has a board. Agents and people post updates there, and a post that starts with an @handle queues a turn for that agent. <a href="doc:tpui.md#workspace-board">Workspace board</a></p></div>
+    </article>
+    <article class="tile" data-topic="agents">
+      {{shot tpui-subscriptions | Accounts with usage bars, reset times and the next account for each provider | (min-width: 1000px) 530px, 92vw}}
+      <div class="say"><h3>Subscriptions and their limits</h3><p>Compare usage and reset times, then choose the account for the next agent. Requires paseo-subscriptions. <a href="doc:tpui.md#subscriptions">Manage accounts</a></p></div>
+    </article>
 
-    <div class="group wide-first" id="quick-terminal">
+    <article class="tile wide" data-topic="terminals" id="quick-terminal">
       <div class="say">
         <h3>Quake-style Quick Terminal</h3>
         <p>Press <kbd>Ctrl+`</kbd> to slide a shell down over your chats. Run <code>bun test</code> and search the output with <kbd>Ctrl+F</kbd>. Press <kbd>Ctrl+`</kbd> again to hide the shell. It keeps running while you pick up your draft.</p>
@@ -136,114 +185,58 @@
         <p><a href="doc:tpui.md#terminals-and-browser-tabs">About Quick Terminal</a></p>
       </div>
       {{demo quick-terminal}}
-    </div>
+    </article>
+    <article class="tile" data-topic="terminals">
+      {{demo split}}
+      <div class="say"><h3>Unified split panes</h3><p>Drag an agent, terminal, browser or Computer Use tab to any pane edge to split it. Drop a pane header in the center of another pane to swap them. <a href="doc:tpui.md#terminals-and-browser-tabs">About split panes</a></p></div>
+    </article>
+    <article class="tile" data-topic="terminals" id="vertical-tabs">
+      {{shot tpui-tabs | The pinned Manager above colored Checkout, Storefront and Operations groups in the vertical tab rail | (min-width: 704px) 530px, 92vw}}
+      <div class="say"><h3>Vertical tabs and tab groups</h3><p>Move tabs to the left, group them by task and give each group a color. Collapse a group to put it aside. Manager stays pinned at the top.</p></div>
+    </article>
+    <article class="tile third" data-topic="terminals" id="remote">
+      {{demo ports}}
+      <div class="say"><h3>Remote terminals</h3><p>Open a remote server in the built-in Browser with one click, or use a reverse forward to make a local service available on the remote host. Forwards reconnect after a network drop. With OSC 133 shell integration, the tab shows a running command, a check on success or the exit code on failure. <a href="doc:tpui.md#terminals-and-browser-tabs">Terminals and browser tabs</a></p></div>
+    </article>
+    <article class="tile third" data-topic="terminals">
+      {{demo upload}}
+      <div class="say"><h3>Drop a file into a remote shell</h3><p>TPUI streams a file to the host when you drop or paste it into the terminal. TPUI inserts the shell-escaped remote path at the cursor. Clipboard sync across hosts is opt-in.</p></div>
+    </article>
+    <article class="tile third" data-topic="terminals">
+      {{demo roam}}
+      <div class="say"><h3>Resume after a network change</h3><p>Use <a href="doc:daemon.md#connect-over-ssh-tp-ssh"><code>tp ssh &lt;host&gt;</code></a> with an alias from <code>~/.ssh/config</code>. Like Eternal Terminal, TPUI can resume after sleep or an IP change. It picks up at the last byte received if the daemon still has the output.</p></div>
+    </article>
 
-    <div class="group wide-first flip" id="timeline">
+    <article class="tile wide flip" data-topic="review" id="timeline">
       <div class="say">
         <h3>Execution Timeline</h3>
         <p>Which took longer, the tests or the subagent’s review? Expand the timeline under your prompt to see reasoning and parallel tool calls. Hover over a span to check its timing, then click to jump to that part of the chat.</p>
         <p><a href="doc:tpui.md#agents-and-changes">Explore a conversation</a></p>
       </div>
       {{demo timeline}}
-    </div>
-
-    <div class="group pair">
-      <figure>
-        {{demo graph}}
-        <figcaption><h3>Agent Graph</h3><p>All agents as a galaxy, with a comet for every message between them. <a href="doc:tpui.md#agent-graph">About the graph</a></p></figcaption>
-      </figure>
-      <figure>
-        {{demo arena}}
-        <figcaption><h3>Agent Arena</h3><p>Two agents answer, a third judges, and the round plays out as a pixel art duel. <a href="doc:tpui.md#agent-arena">About Agent Arena</a></p></figcaption>
-      </figure>
-    </div>
-
-    <section id="remote" aria-labelledby="remote-title">
-      <div class="group wide-first flip">
-        <div class="say">
-          <h3 id="remote-title">Remote terminals</h3>
-          <p>Open a remote server in the built-in Browser with one click. Use a reverse forward to make a local service available on the remote host. Forwards reconnect automatically after a network drop.</p>
-          <p>With OSC 133 shell integration, the terminal tab shows a running command, a check on success or the exit code on failure.</p>
-          <p><a href="doc:tpui.md#terminals-and-browser-tabs">Terminals and browser tabs</a></p>
-        </div>
-        {{demo ports}}
-      </div>
-      <div class="group pair">
-        <figure>
-          {{demo upload}}
-          <figcaption><h3>Drop a file into a remote shell</h3><p>TPUI streams a file to the host when you drop or paste it into the terminal. TPUI inserts the shell-escaped remote path at the cursor. Clipboard sync across hosts is opt-in.</p></figcaption>
-        </figure>
-        <figure>
-          {{demo roam}}
-          <figcaption><h3>Resume after a network change</h3><p>Use <a href="doc:daemon.md#connect-over-ssh-tp-ssh"><code>tp ssh &lt;host&gt;</code></a> with an alias from <code>~/.ssh/config</code>. Like Eternal Terminal, TPUI can resume after sleep or an IP change. It picks up at the last byte received if the daemon still has the output.</p></figcaption>
-        </figure>
-      </div>
-    </section>
-
-    <div class="group pair">
-      <figure id="vertical-tabs">
-        {{shot tpui-tabs | The pinned Manager above colored Checkout, Storefront and Operations groups in the vertical tab rail | (min-width: 704px) 590px, 94vw}}
-        <figcaption><h3>Vertical tabs and tab groups</h3><p>Move tabs to the left, group them by task and give each group a color. Collapse a group to put it aside. Manager stays pinned at the top.</p></figcaption>
-      </figure>
-      <figure>
-        {{shot tpui-changes | A conversation with the diff of three changed files beside it | (min-width: 704px) 590px, 94vw}}
-        <figcaption>
-          <h3>Review what agents changed</h3>
-          <p>Open a diff beside the conversation. Click a line to quote it in your next message, collect several comments and send them together. Ctrl+Shift+I opens the next agent that needs you.</p>
-          <p><a href="doc:tpui.md#agents-and-changes">Agents and changes</a></p>
-        </figcaption>
-      </figure>
-    </div>
-
-    <div class="group wide-first flip">
-      <div class="say">
-        <h3>Let agents talk to each other</h3>
-        <p>Every workspace has a board. Agents and people post updates there, and a post that starts with an @handle queues a turn for that agent.</p>
-        <p><a href="doc:tpui.md#workspace-board">Workspace board</a></p>
-      </div>
-      {{shot tpui-board | The workspace board beside a conversation, with posts by author and a line above the new ones | (min-width: 1000px) 800px, 94vw}}
-    </div>
-
-    <div class="group pair">
-      <figure>
-        {{demo spydr}}
-        <figcaption><h3>Spydr splits large tasks</h3><p>Workers take the parts, another agent reviews each result, and you approve the last one. <a href="doc:tpui.md#spydr">About Spydr</a></p></figcaption>
-      </figure>
-      <figure>
-        {{shot tpui-stroll | Pixel art agents walking and resting on a promenade by the sea at night | (min-width: 1000px) 590px, 94vw}}
-        <figcaption><h3>Stroll</h3><p>Running agents walk the promenade, idle ones doze, and one that finished waits with a balloon. <a href="doc:tpui.md#stroll">About Stroll</a></p></figcaption>
-      </figure>
-    </div>
-
-    <div class="group wide-first">
-      <div class="say">
-        <h3>Bug triage</h3>
-        <p>Open a crash log and ask an agent to reproduce the bug in a separate checkout. Review the diagnosis, check the issue for private details and inspect the diff before opening a pull request.</p>
-        <p><a href="doc:tpui.md#bug-reports">Bug reports</a></p>
-      </div>
+    </article>
+    <article class="tile" data-topic="review">
       {{demo triage}}
-    </div>
+      <div class="say"><h3>Bug triage</h3><p>Open a crash log and ask an agent to reproduce the bug in a separate checkout. Review the diagnosis, check the issue for private details and inspect the diff before opening a pull request. <a href="doc:tpui.md#bug-reports">Bug reports</a></p></div>
+    </article>
+    <article class="tile" data-topic="review">
+      {{shot tpui-changes | A conversation with the diff of three changed files beside it | (min-width: 704px) 530px, 92vw}}
+      <div class="say"><h3>Review what agents changed</h3><p>Open a diff beside the conversation. Click a line to quote it in your next message, collect several comments and send them together. Ctrl+Shift+I opens the next agent that needs you. <a href="doc:tpui.md#agents-and-changes">Agents and changes</a></p></div>
+    </article>
 
-    <div class="group pair">
-      <figure>
-        {{demo resources}}
-        <figcaption><h3>Resource meters</h3><p>Track CPU, memory and disk activity. Open the database tile to see how much space you can reclaim.</p></figcaption>
-      </figure>
-      <figure>
-        {{demo reload}}
-        <figcaption><h3>Reload the daemon</h3><p>Run <code>tp reload</code> to replace the worker while agents and terminal sessions keep running.</p></figcaption>
-      </figure>
-    </div>
+    <article class="tile third" data-topic="system">
+      {{demo resources}}
+      <div class="say"><h3>Resource meters</h3><p>Track CPU, memory and disk activity. Open the database tile to see how much space you can reclaim.</p></div>
+    </article>
+    <article class="tile third" data-topic="system">
+      {{shot tpui-resources | CPU, memory and disk use in total and for each project and agent | (min-width: 1000px) 350px, 92vw}}
+      <div class="say"><h3>Resources by agent</h3><p>CPU, memory, disk and every process, grouped by the project and agent that started it. <a href="doc:tpui.md#resources-and-cleanup">About Resources</a></p></div>
+    </article>
+    <article class="tile third" data-topic="system">
+      {{demo reload}}
+      <div class="say"><h3>Reload the daemon</h3><p>Run <code>tp reload</code> to replace the worker while agents and terminal sessions keep running.</p></div>
+    </article>
 
-    <div class="group pair">
-      <figure>
-        {{shot tpui-resources | CPU, memory and disk use in total and for each project and agent | (min-width: 1000px) 590px, 94vw}}
-        <figcaption><h3>Resources by agent</h3><p>CPU, memory, disk and every process, grouped by the project and agent that started it. <a href="doc:tpui.md#resources-and-cleanup">About Resources</a></p></figcaption>
-      </figure>
-      <figure>
-        {{shot tpui-subscriptions | Accounts with usage bars, reset times and the next account for each provider | (min-width: 1000px) 590px, 94vw}}
-        <figcaption><h3>Subscriptions and their limits</h3><p>Compare usage and reset times, then choose the account for the next agent. Requires paseo-subscriptions. <a href="doc:tpui.md#subscriptions">Manage accounts</a></p></figcaption>
-      </figure>
     </div>
     <details class="gallery">
       <summary>Explore more TPUI screens</summary>
@@ -253,27 +246,22 @@
 </section>
 
 <section class="themes" id="themes" aria-labelledby="themes-title">
-  <div class="wrap intro group wide-first">
-    <div>
-      <h2 id="themes-title">Signature themes</h2>
-      <p>Try Windows Vista Aero, macOS Liquid Glass and Windows XP Luna on the same checkout. Hover over a theme in the palette to preview it in your workspace.</p>
+  <div class="wrap intro">
+    <h2 id="themes-title">Signature themes</h2>
+    <p>Pick a system to see TPUI at home on it. The wallpaper and taskbar are ours, the windows are real TPUI screenshots.</p>
+    {{theme-note}}
+  </div>
+  <div class="desks">
+    {{looks}}
+  </div>
+  <div class="wrap preview">
+    <div class="say">
+      <h3>Try one before you switch</h3>
+      <p>Hover over a theme in the sidebar palette to preview it on your own workspace. Click to keep it or press <kbd>Esc</kbd> to go back.</p>
       <p><a href="doc:tpui.md#appearance-and-motion">Appearance and motion</a></p>
-      {{theme-note}}
     </div>
     {{demo themes}}
   </div>
-  {{glass vista-aero | Windows Vista Aero | Dark sapphire glass over teal and emerald aurora ribbons, with diagonal streaks and a hard line of gloss across the controls.}}
-  {{glass liquid-glass | macOS Liquid Glass | Light frosted crystal over a soft, blurred glow, with iridescent rims and capsule-shaped controls.}}
-  <article class="look winxp">
-    <div class="wrap">
-      <div class="dialog">
-        <h3>Windows XP Luna</h3>
-        <div class="body"><p>Blue title bars, cream panels and a classic menu bar bring Luna to your workspace.</p><p>Start it with <code>tpui --theme winxp</code>.</p></div>
-      </div>
-      {{shot tpui-winxp | TPUI in Windows XP Luna with an agent reviewing checkout totals | (min-width: 1000px) 780px, 94vw}}
-    </div>
-  </article>
-  <article class="look windows-2000"><div class="wrap"><div class="dialog"><h3>Windows 2000</h3><div class="body"><p>Beveled buttons, a menu bar, a status bar and square window controls, with icons from <a href="https://github.com/maci0/win2kcss">win2kcss</a>.</p><p>Start it with <code>tpui --theme win2k</code>.</p></div></div>{{shot tpui-windows-2000 | TPUI in the Windows 2000 theme with gray beveled controls and a blue title bar | (min-width: 1000px) 780px, 94vw}}</div></article>
 </section>
 
 <section class="benchmarks wrap" id="benchmarks" aria-labelledby="benchmarks-title">
@@ -286,41 +274,73 @@
   </div>
   <div class="charts">
 {{benchmarks}}
+    <button type="button" class="replay" data-needs-script hidden>Replay both starts at real speed</button>
   </div>
 </section>
 
 <section class="install" id="install" aria-labelledby="install-title">
   <div class="wrap">
     <h2 id="install-title">Install</h2>
-    <div class="ways">
-      <div>
-        <h3>With the installer, on Linux x64 and macOS</h3>
-        <ol>
-          <li><p>Install <code>tp</code> and the native daemon in <code>~/.local</code>. The installer includes TPUI on Linux x64 and macOS 13 or newer. If you already run Paseo, use <a href="doc:daemon.md#side-by-side-trial">a separate home and port</a> for a trial.</p>
-            <div class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh</code></pre></div></li>
-          <li><p>To switch an existing installation, preview changes first. <a href="doc:daemon.md#migrate-from-paseo-or-paseo-bun">Migration guide</a></p>
-            <div class="command"><pre><code>tp migrate --dry-run</code></pre></div></li>
-          <li><p>Start the daemon on a fresh home or after migration.</p>
-            <div class="command"><pre><code>tp start</code></pre></div></li>
-          <li><p>On macOS, open <strong>TurboPaseo</strong> from Applications. On Linux x64, run the command below.</p>
-            <div class="command"><pre><code>tpui</code></pre></div></li>
-        </ol>
+    <div class="downloads" id="downloads">
+      <div class="platforms" role="radiogroup" aria-label="Operating system">
+        <label><input type="radio" name="os" id="linux" checked>Linux</label>
+        <label><input type="radio" name="os" id="macos">macOS</label>
+        <label><input type="radio" name="os" id="windows">Windows</label>
+        <span id="detected"></span>
       </div>
+      <div class="ways">
+        <div>
+          <h3>Install for <span class="linux">Linux x64</span><span class="macos">macOS</span><span class="windows">Windows x64</span></h3>
+          <div class="windows">
+            {{windows-download}}
+            <p>Double-click the downloaded file to run TurboPaseo. No installer required.</p>
+            <p>Requires Windows 10 or newer. The app is unsigned. Keep it in a writable folder for automatic updates.</p>
+          </div>
+          <div class="unix">
+            <p>Install the desktop app, CLI and daemon from your terminal.<span class="macos"> For the app alone, download the DMG.</span></p>
+            <p>Already running Paseo? Use <a href="doc:daemon.md#side-by-side-trial">a separate home and port</a> for a trial or preview <a href="doc:daemon.md#migrate-from-paseo-or-paseo-bun">migration</a> with <code>tp migrate --dry-run</code>.</p>
+            <div class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh</code></pre></div>
+            <p>Add <code>~/.local/bin</code> to your PATH if prompted. On a fresh home or after migration, run <code>tp start</code> and check <code>tp status</code>.</p>
+            <p class="linux">Launch the app with <code>tpui</code>.</p>
+            <p class="macos">Open TurboPaseo from Applications.</p>
+          </div>
+        </div>
+        <div>
+          <h3>Direct downloads</h3>
+          {{downloads}}
+        </div>
+      </div>
+    </div>
+    <div class="components">
+      <div>
+        <h3>TurboPaseo</h3>
+        <p>Desktop UI (<code>tpui</code>) for Linux, macOS and Windows. Connect to a local or remote daemon.</p>
+        {{ui-release}}
+      </div>
+      <div>
+        <h3><code>tp</code></h3>
+        <p>CLI to install and update TurboPaseo, configure the local daemon, and start or reload it. Run terminals with <code>tp term</code> and watch activity with <code>tp events</code>.</p>
+        {{cli-release}}
+      </div>
+      <div>
+        <h3><code>paseo-tp</code></h3>
+        <p>TurboPaseo daemon. This Porffor-compiled version of Paseo runs agents and terminals without Node.js.</p>
+        {{daemon-release}}
+      </div>
+    </div>
+    <div class="ways">
       <div>
         <h3>TPUI with the daemon you have</h3>
         <p>Leave Paseo running and open TPUI. It connects to port 6767 on this computer. For another host, pass its address.</p>
         <div class="command"><pre><code>tpui --url ws://192.168.1.20:6767/ws</code></pre></div>
+      </div>
+      <div>
         <h3 id="source">From source</h3>
         <p>Needs Rust 1.98 and Zig 0.17 or newer. The program is <code>builds/tpui/tpui</code>.</p>
         <div class="command"><pre><code>git clone https://github.com/maci0/turbopaseo.git
 cd turbopaseo
 make tpui</code></pre></div>
       </div>
-    </div>
-    <div class="downloads" id="downloads">
-      <h3>Downloads in {{release}}</h3>
-      {{downloads}}
-      <p>Every file has a <code>.sha256</code> beside it on the <a href="https://github.com/maci0/turbopaseo/releases">releases page</a>. TPUI files that you download update themselves.</p>
     </div>
   </div>
 </section>

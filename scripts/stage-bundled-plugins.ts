@@ -12,6 +12,8 @@ const TOP_LEVEL_FILES = new Set([
   "paseo-plugin.json",
   "index.client.ts",
   "index.client.tsx",
+  "index.client.js",
+  "index.client.jsx",
   "index.server.ts",
   "index.server.tsx",
   "package.json",

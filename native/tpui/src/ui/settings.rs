@@ -1,6 +1,7 @@
 pub mod daemon_control;
 mod doctor;
 mod keybindings;
+pub(crate) mod pairing;
 mod preview;
 mod search;
 pub(super) use search::wants_escape as search_wants_escape;
@@ -221,9 +222,22 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         },
     },
     ExperimentalFeature {
+        id: "experimental_resource_qos",
+        title: "Automatic resource QoS",
+        description: "Show Auto-optimize and agent priorities in Resources. Under pressure, background agents yield CPU and disk time to focused work.",
+        get: |config| config.experimental_resource_qos,
+        set: |config, enabled| {
+            config.experimental_resource_qos = enabled;
+            if !enabled {
+                config.auto_optimize = false;
+            }
+        },
+        on_toggle: |_, _| {},
+    },
+    ExperimentalFeature {
         id: "microvm",
         title: "Run agents in microVMs",
-        description: "Offer one-shot VM jobs in New agent for local workspaces. Normal chats stay on the daemon.",
+        description: "Offer disposable jobs and persistent smolvm sessions in local workspaces. Normal chats stay on the daemon.",
         get: |config| config.microvm.enabled,
         set: |config, enabled| config.microvm.enabled = enabled,
         on_toggle: |_, _| {},
@@ -308,6 +322,7 @@ pub struct SettingsAction {
     pub plugin_theme_changed: Option<AotPluginTheme>,
     pub reconnect: Option<(String, Option<String>)>,
     pub connect_host: Option<SavedHost>,
+    pub pairing: Option<pairing::Action>,
     pub lan_action: Option<LanSettingsAction>,
     pub config_changed: bool,
     pub manager_name_changed: bool,
@@ -391,6 +406,8 @@ pub struct LanConnectionView<'a> {
     pub supported: bool,
     pub current_daemon_url: &'a str,
     pub relay_status: Option<&'a DaemonRelayStatus>,
+    pub pairing: &'a mut pairing::Pairing,
+    pub pairing_supported: bool,
     pub state: &'a mut LanPairingState,
     pub clipboard_sync_supported: bool,
     pub clipboard_sync_paused: bool,
@@ -503,6 +520,7 @@ pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool 
             "settings.doctor" => SettingsSection::Doctor,
             "settings.experimental"
             | "settings.experimental_aot_plugins"
+            | "settings.experimental_resource_qos"
             | "settings.microvm"
             | "settings.experimental_plugin_catalog" => SettingsSection::Experimental,
             "settings.updates" => SettingsSection::Updates,
@@ -759,6 +777,9 @@ pub fn show_settings_screen(
         *keybinding_recorder = None;
     }
 
+    if section != SettingsSection::Connection {
+        action.pairing = Some(pairing::Action::Hide);
+    }
     remember(SECTION_KEY, section);
 
     if action.config_changed {
@@ -984,6 +1005,7 @@ fn show_section_body(
             );
         }
         SettingsSection::LocalDaemon => {
+            updates::show_install(ui, config, p, tp_updates);
             daemon_control::show(ui, p, daemon_control_state, local_agents);
         }
         SettingsSection::Doctor => doctor::show(ui, p),
@@ -1058,11 +1080,9 @@ fn show_experimental_section(
                             action.config_changed = true;
                         }
                     });
-                    if feature.id == "microvm" {
-                        search::highlight(ui, p, feature.title, rect);
-                        if is_on {
-                            super::microvm::settings(ui, p, &mut config.microvm, action);
-                        }
+                    search::highlight(ui, p, feature.title, rect);
+                    if feature.id == "microvm" && is_on {
+                        super::microvm::settings(ui, p, &mut config.microvm, action);
                     }
                 });
             });
@@ -1873,7 +1893,7 @@ fn font_size_row(
 }
 
 /// A setting with a slider, buttons for one step and a reset.
-fn slider_row(
+pub(super) fn slider_row(
     ui: &mut Ui,
     p: &Palette,
     (title, subtitle): (&str, &str),
@@ -2848,6 +2868,32 @@ fn show_sidebar_section(
     action.config_changed |= changed;
 }
 
+fn connection_target(draft: &str) -> Result<&str, &'static str> {
+    let url = match draft.trim() {
+        "" => DEFAULT_DAEMON_URL,
+        url => url,
+    };
+    parse_connection(url)?;
+    Ok(url)
+}
+
+fn parse_connection(url: &str) -> Result<crate::connection::Connection, &'static str> {
+    let parsed = crate::connection::Connection::parse(url)?;
+    if parsed.url.port() == Some(0) {
+        return Err("Use a port from 1 to 65535.");
+    }
+    Ok(parsed)
+}
+
+#[test]
+fn connection_target_checks_the_address_before_switching_hosts() {
+    assert_eq!(connection_target("  "), Ok(DEFAULT_DAEMON_URL));
+    assert_eq!(connection_target(" ws://[::1]:1234/ws "), Ok("ws://[::1]:1234/ws"));
+    for invalid in ["localhost", "ws://localhost:0", "ws://localhost:65536", "https://host/#offer=bad"] {
+        assert!(connection_target(invalid).is_err());
+    }
+}
+
 fn show_connection_section(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -2903,7 +2949,14 @@ fn show_connection_section(
             mono: true,
             ..Default::default()
         };
-        text_field(ui, p, "daemon_url", url_draft, DEFAULT_DAEMON_URL, width, mono);
+        let error_id = ui.make_persistent_id("daemon_url_error");
+        if text_field(ui, p, "daemon_url", url_draft, DEFAULT_DAEMON_URL, width, mono).changed() {
+            ui.data_mut(|d| d.remove::<String>(error_id));
+        }
+        if let Some(message) = ui.data(|d| d.get_temp::<String>(error_id)) {
+            ui.add_space(8.0);
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, &message);
+        }
         ui.add_space(14.0);
         field_label(ui, p, "Password");
         let masked = FieldStyle {
@@ -2917,19 +2970,16 @@ fn show_connection_section(
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
             let connect = TextButton::new(ButtonKind::Primary, "Save and reconnect").icon(Icon::Plug);
             if connect.show(ui, p).clicked() {
-                let trimmed = url_draft.trim();
-                let url = if trimmed.is_empty() {
-                    DEFAULT_DAEMON_URL.to_owned()
-                } else {
-                    trimmed.to_owned()
-                };
-                url_draft.clone_from(&url);
-                if crate::connection::Connection::parse(&url).is_ok_and(|c| c.rememberable()) {
-                    config.daemon_url.clone_from(&url);
+                match connection_target(url_draft) {
+                    Ok(url) => {
+                        let password = (!password_draft.is_empty()).then(|| password_draft.clone());
+                        action.reconnect = Some((url.to_owned(), password));
+                    }
+                    Err(message) => {
+                        ui.data_mut(|d| d.insert_temp(error_id, message.to_owned()));
+                        ui.ctx().request_repaint();
+                    }
                 }
-                let password = (!password_draft.is_empty()).then(|| password_draft.clone());
-                action.reconnect = Some((url, password));
-                action.config_changed = true;
             }
             if url_draft.trim() != DEFAULT_DAEMON_URL
                 && TextButton::new(ButtonKind::Secondary, "Use the default URL")
@@ -2937,10 +2987,14 @@ fn show_connection_section(
                     .clicked()
             {
                 *url_draft = DEFAULT_DAEMON_URL.to_owned();
+                ui.data_mut(|d| d.remove::<String>(error_id));
             }
         });
         ui.add_space(2.0);
     });
+
+    section_gap(ui);
+    action.pairing = lan_view.pairing.show(ui, p, tone, lan_view.pairing_supported, lan_view.relay_status);
 
     // Cross-host clipboard sync (opt-in, off by default for privacy)
     section_gap(ui);
@@ -3357,7 +3411,7 @@ fn show_connection_section(
             .clicked()
         {
             let url = lan_view.state.manual_url.trim().to_owned();
-            match crate::connection::Connection::parse(&url) {
+            match parse_connection(&url) {
                 Ok(parsed) => {
                     let is_relay = parsed.relay.is_some()
                         && !(url.starts_with("relay://") && url.contains("ssl=false"));
@@ -3430,7 +3484,7 @@ fn show_git_section(
         let mut unavailable = false;
         let (offered, use_ugit) = (offered.is_some(), offered.unwrap_or(&mut unavailable));
         setting_row(ui, p, "Use ugit", subtitle, |ui| {
-            ui.add_enabled_ui(offered, |ui| {
+            ui.add_enabled_ui(offered && !saving, |ui| {
                 if toggle_switch(ui, p, use_ugit, "Use ugit") {
                     action.daemon_patch = Some(json!({ "git": { "useUgit": *use_ugit } }));
                 }
@@ -3443,7 +3497,7 @@ fn show_git_section(
         }
     });
     section_gap(ui);
-    show_worktree_settings(ui, p, daemon_url, worktrees.as_ref(), action);
+    show_worktree_settings(ui, p, daemon_url, worktrees.as_ref(), saving, action);
 }
 
 fn show_worktree_settings(
@@ -3451,6 +3505,7 @@ fn show_worktree_settings(
     p: &Palette,
     daemon_url: &str,
     worktrees: Option<&WorktreeSettings>,
+    saving: bool,
     action: &mut SettingsAction,
 ) {
     group_heading(ui, p, Icon::FolderGit2, "Worktrees", "Where the daemon creates managed worktrees.");
@@ -3472,7 +3527,7 @@ fn show_worktree_settings(
             ui.available_width(), FieldStyle { mono: true, ..Default::default() },
         );
         ui.add_space(6.0);
-        ui.label(muted(p, "Leave blank to use the default. Changing this directory requires a daemon restart."));
+        ui.label(muted(p, "Relative paths start at the daemon home. Leave blank for its worktrees folder. Restart the daemon to apply changes."));
         if worktrees.restart_required {
             ui.add_space(6.0);
             badge(ui, p, Tone::Warning, "Restart required");
@@ -3482,7 +3537,7 @@ fn show_worktree_settings(
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
             let value = draft.trim();
             let root = if value.is_empty() { None } else { Some(value) };
-            ui.add_enabled_ui(root != worktrees.root.as_deref(), |ui| {
+            ui.add_enabled_ui(!saving && root != worktrees.root.as_deref(), |ui| {
                 if TextButton::new(ButtonKind::Primary, "Save").show(ui, p).clicked() {
                     action.daemon_patch = Some(json!({ "worktrees": { "root": root } }));
                 }
@@ -3979,13 +4034,19 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Workspace"));
         assert!(texts.iter().any(|t| t == "Network"));
         assert!(controls.iter().any(|(name, _)| name == "Check again"));
-        assert_eq!(enabled_experimental_count(&config), 3);
+        assert!(!config.experimental_resource_qos && !config.auto_optimize);
+        let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Automatic resource QoS");
+        assert!(action.config_changed && config.experimental_resource_qos);
+        assert!(!config.auto_optimize);
+        config.auto_optimize = true;
+        assert_eq!(enabled_experimental_count(&config), 4);
 
         let round_trip: AppConfig =
             serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
         assert!(round_trip.experimental_aot_plugins);
         assert!(round_trip.experimental_plugin_catalog);
         assert!(round_trip.microvm.enabled);
+        assert!(round_trip.experimental_resource_qos && round_trip.auto_optimize);
 
         // Clicking Reset all experimental features disables all experimental flags.
         let (action, controls, texts) = click(
@@ -3999,6 +4060,7 @@ mod tests {
         assert!(!config.experimental_aot_plugins);
         assert!(!config.experimental_plugin_catalog);
         assert!(!config.microvm.enabled);
+        assert!(!config.experimental_resource_qos && !config.auto_optimize);
         assert_eq!(enabled_experimental_count(&config), 0);
         assert_eq!(experimental_state_fingerprint(&config), 0);
         assert!(!controls

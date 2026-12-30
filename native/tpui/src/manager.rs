@@ -1,5 +1,8 @@
 mod bundle;
+pub(crate) use bundle::digest as plugin_digest;
+mod resources;
 mod surface;
+mod microvm;
 
 use crate::arena::ModelChoice;
 use crate::ask::RenameTarget;
@@ -474,6 +477,8 @@ pub struct ManagerState {
     last_ui_push: Option<Instant>,
     pub pending_actions: VecDeque<ManagerUiAction>,
     pending_surface: HashMap<u64, String>,
+    pending_microvm: Option<microvm::Pending>,
+    pub(crate) resources: resources::Resources,
     pending_board: Option<(String, String)>,
     pub dictation: ManagerDictationState,
     pub rename_open: bool,
@@ -495,6 +500,8 @@ impl ManagerState {
         self.last_ui_push = None;
         self.pending_actions.clear();
         self.pending_surface.clear();
+        self.pending_microvm = None;
+        self.resources = Default::default();
         self.pending_board = None;
         self.memory.loading = false;
         self.memory.list_call = None;
@@ -519,9 +526,11 @@ impl ManagerState {
     }
 
     pub fn reset_watch(&mut self) {
+        self.pending_microvm = None;
         self.watched = false;
         self.last_ui_digest = None;
         self.last_ui_push = None;
+        self.resources = Default::default();
     }
 
     fn next_watch(&mut self) -> u64 {
@@ -1665,6 +1674,8 @@ impl AppState {
             }
         }
 
+        self.finish_manager_microvm();
+        self.poll_manager_resources(ctx);
         while let Some(action) = self.manager.pending_actions.pop_front() {
             if self.apply_manager_action(ctx, &action) {
                 ctx.request_repaint();
@@ -5472,6 +5483,10 @@ mod tests {
         let (mut state, mut rx) = connected_state_with_manager();
         let ctx = egui::Context::default();
         for (domain, action) in [
+            ("microvm", "destroy"),
+            ("resources", "clean_scratch"),
+            ("resources", "stop_process"),
+            ("resources", "compact_database"),
             ("ports", "forward"),
             ("ports", "reverse"),
             ("ports", "stop_forward"),
@@ -5497,6 +5512,147 @@ mod tests {
             assert!(!state.apply_manager_action(&ctx, &raw));
         }
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn manager_microvm_config_is_atomic_and_inspection_omits_launcher_secrets() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.config.microvm.custom = "private launcher".into();
+        let configure = |patch| request(json!({"domain":"microvm","action":"configure","settings":patch}));
+        let patch = json!({"enabled":true, "backend":"smolVm", "persistent":true, "image":"guest",
+            "network":"offline", "mount":"read-only", "cpus":4, "memoryMiB":4096, "diskGiB":12});
+        assert!(state.apply_manager_action(&ctx, &configure(patch.clone())));
+        assert_eq!(response(&mut rx)["data"]["settings"], patch);
+        let saved = state.config.microvm.clone();
+        for bad in [
+            json!({"enabled":false,"cpus":0}), json!({"memoryMiB":-1}), json!({"diskGiB":129}),
+            json!({"mount":"rw"}), json!({"network":"public"}), json!({"image":"--net"}),
+            json!({"backend":"custom"}), json!({"backend":"other"}), json!({"harness":"host"}),
+            json!({"persistent":42}), json!({"backend":"tart"}), json!({}),
+        ] {
+            assert!(!state.apply_manager_action(&ctx, &configure(bad)));
+            assert_eq!(response(&mut rx)["ok"], false);
+            assert_eq!(state.config.microvm, saved);
+        }
+        let inspect = request(json!({"domain":"microvm","action":"inspect"}));
+        assert!(state.apply_manager_action(&ctx, &inspect));
+        let pending = state.manager.pending_microvm.as_ref().unwrap();
+        pending.wait_for_test();
+        state.finish_manager_microvm();
+        let reply = response(&mut rx);
+        assert_eq!(reply["data"]["settings"], patch);
+        assert!(reply["data"]["runtimes"].is_array());
+        assert!(!reply.to_string().contains("private launcher"));
+        state.daemon_url = "wss://remote.test/ws".into();
+        assert!(!state.apply_manager_action(&ctx, &configure(json!({"enabled":false}))));
+        assert_eq!(response(&mut rx)["ok"], false);
+        assert_eq!(state.config.microvm, saved);
+    }
+
+    #[test]
+    fn manager_resources_watch_replies_with_live_values_and_gates_only_qos() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo {
+            hostname: state.processes.hostname().into(), ..Default::default()
+        });
+        state.agents.insert("a".into(), crate::state::AgentEntry::from_snapshot(
+            AgentSnapshot { id: "a".into(), ..Default::default() }, None));
+        state.processes.snapshot.cores = 4;
+        state.processes.snapshot.space = Some(crate::processes::DiskSpace { total: 100, free: 30 });
+        state.manager.watched = true;
+        let send = |state: &mut AppState, rx: &mut _, mut p: Value| {
+            p["domain"] = json!("resources");
+            state.handle_manager_event(state.manager.watch, Ok(json!({"type":"action","action":request(p)})));
+            state.sync_manager(&ctx);
+            response(rx)
+        };
+        let summary = send(&mut state, &mut rx, json!({"action":"summary"}));
+        assert_eq!(summary["data"]["cores"], 4);
+        assert_eq!(summary["data"]["disk"]["used"], 70);
+        assert_eq!(summary["data"]["experimentalResourceQos"], false);
+        assert_eq!(summary["data"]["agents"][0]["priority"], "normal");
+        let change = json!({"action":"set_agent_priority","agentId":"a","priority":"low"});
+        for input in [change.clone(), json!({"action":"set_auto_optimize","enabled":true})] {
+            let reply = send(&mut state, &mut rx, input);
+            assert_eq!(reply["ok"], false);
+            assert!(reply["message"].as_str().unwrap().contains("Experimental"));
+        }
+        assert!(state.config.agent_priorities.is_empty());
+        assert_eq!(send(&mut state, &mut rx, json!({"action":"refresh"}))["ok"], true);
+        state.config.experimental_resource_qos = true;
+        assert_eq!(send(&mut state, &mut rx, change)["ok"], true);
+        assert_eq!(send(&mut state, &mut rx, json!({"action":"inspect"}))["data"]["agents"][0]["priority"], "low");
+        assert_eq!(send(&mut state, &mut rx, json!({"action":"set_auto_optimize","enabled":true}))["ok"], true);
+        assert!(state.processes.qos_key.is_some());
+        assert!(!state.processes.qos_restore_requested());
+        state.config.experimental_resource_qos = false;
+        state.sync_resource_qos(&ctx);
+        assert!(!state.config.auto_optimize);
+        assert!(state.processes.qos_key.is_none());
+        assert!(state.processes.qos_restore_requested());
+        for input in [
+            json!({"action":"set_cpu_limit","percent":0}),
+            json!({"action":"set_cpu_limit","percent":null}),
+            json!({"action":"set_disk_limit","diskMode":"bad"}),
+            json!({"action":"compact_database","mode":"vacuum","confirm":true}),
+        ] { assert_eq!(send(&mut state, &mut rx, input)["ok"], false); }
+    }
+
+    #[test]
+    fn manager_resources_protects_daemon_manager_parents_and_reused_pids() {
+        use crate::processes::{Owner, ProcessInfo};
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo {
+            hostname: state.processes.hostname().to_owned(), ..Default::default()
+        });
+        state.manager.agent_id = Some("mgr".into());
+        let owner = |id: &str| Owner::Agent { id: id.into(), cwd: None, workspace: None };
+        let process = |pid, parent, owner| ProcessInfo {
+            pid, parent, owner, started: 99, started_at: 0, name: "test".into(), args: String::new(),
+            live_cwd: None, cpu: 0., memory: 0, disk: Default::default(), net: Default::default(),
+            gpu: 0., vram: 0, listening_ports: vec![], active_connections: vec![], open_scratch_paths: vec![],
+            threads: 1, open_fds: 0,
+        };
+        state.processes.snapshot.processes = vec![
+            process(11, 1, Owner::Paseo), process(12, 11, owner("a")),
+            process(13, 12, owner("mgr")), process(14, 11, owner("a")),
+        ];
+        for (pid, started) in [(11, "99"), (12, "99"), (13, "99"), (14, "98"), (15, "99")] {
+            assert!(!state.apply_manager_action(&ctx, &request(json!({
+                "domain":"resources","action":"stop_process","pid":pid,"started":started,"confirm":true
+            }))));
+            assert_eq!(response(&mut rx)["ok"], false);
+            assert!(!state.manager.resources.confirming());
+        }
+        assert!(state.apply_manager_action(&ctx, &request(json!({
+            "domain":"resources","action":"stop_process","pid":14,"started":"99","confirm":true
+        }))));
+        assert_eq!(response(&mut rx)["data"]["awaitingWindowConfirmation"], true);
+        state.manager.disconnect();
+        assert!(!state.manager.resources.confirming());
+    }
+
+    #[test]
+    fn manager_resources_cleanup_only_offers_a_matching_scratch_file() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo {
+            hostname: state.processes.hostname().to_owned(), ..Default::default()
+        });
+        let path = "/repo/.scratch/test.log";
+        let mut entry = crate::scratch::unlinked(path, 40, None);
+        entry.born = 10;
+        state.scratch.set(crate::scratch::Listing { entries: vec![entry], ..Default::default() }, &[]);
+        for (target, born, ok) in [("/tmp/other", 10, false), (path, 9, false), (path, 10, true)] {
+            let input = request(json!({"domain":"resources","action":"clean_scratch",
+                "path":target,"born":born,"confirm":true}));
+            assert_eq!(state.apply_manager_action(&ctx, &input), ok);
+            assert_eq!(response(&mut rx)["ok"], ok);
+            assert_eq!(state.manager.resources.confirming(), ok);
+        }
     }
 
     #[test]

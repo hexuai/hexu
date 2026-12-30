@@ -19,6 +19,52 @@ export const demos = {
 
 export type Demo = keyof typeof demos;
 
+/** The themes that visitors can try on, first the one shown at the start. The id is the `tpui --theme` value. */
+export const looks = [
+  {
+    id: "vista-aero",
+    name: "Windows Vista Aero",
+    shot: "tpui-vista-aero",
+    alt: "TPUI in the Windows Vista Aero theme",
+    text: "Dark sapphire glass over teal and emerald aurora ribbons, with diagonal streaks and a hard line of gloss across the controls.",
+  },
+  {
+    id: "liquid-glass",
+    name: "macOS Liquid Glass",
+    shot: "tpui-liquid-glass",
+    alt: "TPUI in the macOS Liquid Glass theme",
+    text: "Light frosted crystal over a soft, blurred glow, with iridescent rims and capsule-shaped controls.",
+  },
+  {
+    id: "winxp",
+    name: "Windows XP Luna",
+    shot: "tpui-winxp",
+    alt: "TPUI in Windows XP Luna with an agent reviewing checkout totals",
+    text: "Blue title bars, cream panels and a classic menu bar bring Luna to your workspace.",
+  },
+  {
+    id: "win2k",
+    name: "Windows 2000",
+    shot: "tpui-windows-2000",
+    alt: "TPUI in the Windows 2000 theme with gray beveled controls and a blue title bar",
+    text: `Beveled buttons, a menu bar, a status bar and square window controls, with icons from <a href="https://github.com/maci0/win2kcss">win2kcss</a>.`,
+  },
+  {
+    id: "light",
+    name: "Light",
+    shot: "tpui-hero-light",
+    alt: "TPUI in the light theme with a conversation beside its diff",
+    text: "White panels, light gray chrome and tinted diffs. Choose Auto to switch between Light and Dark with your system.",
+  },
+  {
+    id: "dark",
+    name: "Dark",
+    shot: "tpui-hero-dark",
+    alt: "TPUI in the dark theme with a conversation beside its diff",
+    text: "Near-black panels with the same layout and diff colors as Light.",
+  },
+];
+
 export const vibe = `<div class="vibe" data-mode="full" hidden>
   <div class="vibe-frame">
     <div class="disc">

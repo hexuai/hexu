@@ -1,10 +1,11 @@
-use super::settings::{SettingsAction, field_label, row_rule, setting_row};
+use super::settings::{SettingsAction, field_label, row_rule, setting_row, slider_row};
 use super::widgets::{
-    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, growing_field, menu_row, muted,
-    notice, segmented_control, select, text_field,
+    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, confirm_dialog,
+    growing_field, menu_row, muted, notice, paint_icon, segmented_control, select, text_field,
 };
 use crate::icons::Icon;
-use crate::microvm::{self, Job, MicroVmBackend as Backend, Report, Runtime, Settings};
+use crate::microvm::smol::{self, Action, Status};
+use crate::microvm::{self, Job, MicroVmBackend as Backend, Panel, Report, Runtime, Settings};
 use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_row};
 use egui::{Id, Ui};
@@ -29,6 +30,57 @@ fn resolve<'a>(job: &'a Job<Report>, cfg: &Settings, backend: Backend) -> Result
         .resolve(backend, cfg)
 }
 
+fn limits(ui: &mut Ui, p: &Palette, limits: &mut smol::Limits) -> bool {
+    use smol::Limits;
+    let default = Limits::default();
+    let mut changed = false;
+    for (title, description, field, range, reset, step, unit) in [
+        (
+            "CPUs",
+            "Maximum virtual CPUs.",
+            &mut limits.cpus,
+            Limits::CPUS,
+            default.cpus,
+            1.0,
+            "",
+        ),
+        (
+            "Memory",
+            "Maximum guest RAM.",
+            &mut limits.memory_mib,
+            Limits::MEMORY,
+            default.memory_mib,
+            512.0,
+            " MiB",
+        ),
+        (
+            "Disk",
+            "Storage for image layers and guest data.",
+            &mut limits.disk_gib,
+            Limits::DISK,
+            default.disk_gib,
+            1.0,
+            " GiB",
+        ),
+    ] {
+        row_rule(ui, p);
+        let mut value = *field as f32;
+        if slider_row(
+            ui,
+            p,
+            (title, description),
+            &mut value,
+            *range.start() as f32..=*range.end() as f32,
+            reset as f32,
+            (step, unit),
+        ) {
+            *field = value as u32;
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, action: &mut SettingsAction) {
     ui.add_space(12.0);
     let job = inventory(ui, cfg, false);
@@ -41,7 +93,7 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, action: &mu
         ui,
         p,
         "Backend",
-        "Auto prefers Firecracker on Linux and Tart on Mac.",
+        "Auto prefers smolvm when it supports the selected policy.",
         |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let refresh = |ui: &mut Ui| IconButton::new(Icon::RefreshCw, "Check again").show(ui, p);
@@ -65,6 +117,9 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, action: &mu
                     };
                     if menu_row(ui, p, row).clicked() {
                         cfg.backend = backend;
+                        if !matches!(backend, Backend::Auto | Backend::SmolVm) {
+                            cfg.persistent = false;
+                        }
                         action.config_changed = true;
                     }
                 }
@@ -72,8 +127,17 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, action: &mu
         },
     );
     ui.add_space(8.0);
-    let resolved = resolve(&job, cfg, cfg.backend);
-    let backend = resolved.map_or(cfg.backend, |rt| rt.backend);
+    if matches!(cfg.backend, Backend::Auto | Backend::SmolVm) {
+        setting_row(ui, p, "Default session", "Persistent sessions use smolvm only.", |ui| {
+            if let Some(mode) = segmented_control(ui, p, &[(false, "One-shot"), (true, "Persistent")], cfg.persistent) {
+                cfg.persistent = mode;
+                action.config_changed = true;
+            }
+        });
+    }
+    let choice = if cfg.persistent { Backend::SmolVm } else { cfg.backend };
+    let resolved = resolve(&job, cfg, choice);
+    let backend = resolved.map_or(choice, |rt| rt.backend);
     match resolved {
         Ok(_) if backend == Backend::Custom => notice(
             ui,
@@ -91,9 +155,16 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, action: &mu
         ),
         Err(hint) => notice(ui, p, Icon::Info, Tone::Info, hint),
     }
-    if resolved.is_ok() {
+    if cfg.persistent || resolved.is_ok() {
         ui.add_space(6.0);
-        ui.label(muted(p, format!("{}. One-shot jobs do not save VM state.", backend.suspend())));
+        ui.label(muted(
+            p,
+            if cfg.persistent {
+                "Persistent sessions keep the guest between prompts. RAM suspend requires a branchable machine.".to_owned()
+            } else {
+                format!("{}. One-shot jobs do not save VM state.", backend.suspend())
+            },
+        ));
     }
     row_rule(ui, p);
     setting_row(
@@ -123,6 +194,10 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, action: &mu
             }
         },
     );
+    if backend == Backend::SmolVm {
+        ui.label(muted(p, "smolvm limits apply to new machines only."));
+        action.config_changed |= limits(ui, p, &mut cfg.limits);
+    }
     row_rule(ui, p);
     let mut field = |label: &str, value: &mut String, hint: &str| {
         field_label(ui, p, label);
@@ -178,7 +253,7 @@ pub(super) fn entrance(ui: &mut Ui, state: &mut AppState) {
     }
     if let Some((_, _, folder)) = &state.microvm.target {
         ui.label(muted(&state.palette, format!("MicroVM job open in {folder}")));
-        if state.microvm.result.as_ref().is_none_or(|(_, job)| job.get().is_some())
+        if !state.microvm.busy()
             && TextButton::new(ButtonKind::Secondary, "Dismiss previous job")
                 .show(ui, &state.palette)
                 .clicked()
@@ -198,9 +273,180 @@ pub(super) fn entrance(ui: &mut Ui, state: &mut AppState) {
                 state.new_workspace.workspace_id.clone().unwrap(),
                 state.new_agent_folder().to_owned(),
             ));
+            state.microvm.persistent = state.config.microvm.persistent;
             state.microvm.prompt.clone_from(&state.new_workspace.prompt);
         }
     });
+}
+
+fn confirm_destroy(ctx: &egui::Context, p: &Palette, pending: &mut Option<String>, name: &str) -> bool {
+    if pending.as_deref() != Some(name) {
+        *pending = None;
+        return false;
+    }
+    let answer = confirm_dialog(
+        ctx,
+        p,
+        "microvm/destroy",
+        ui_row(440.0),
+        "Destroy workspace machine?",
+        |ui| {
+            ui.label(format!(
+                "This stops {name} and deletes its disks and saved RAM. Changes to shared host files remain."
+            ));
+        },
+        TextButton::new(ButtonKind::Danger, "Destroy machine"),
+    );
+    if answer.is_some() {
+        *pending = None;
+    }
+    answer == Some(true)
+}
+
+fn session_controls(ui: &mut Ui, p: &Palette, panel: &mut Panel, rt: &Runtime, cfg: &Settings, folder: &str) {
+    let mut action = None;
+    let mut expected = None;
+    let session = match &panel.session {
+        None => {
+            action = Some(Action::Refresh);
+            None
+        }
+        Some(job) => match job.get() {
+            None => {
+                ui.label(muted(p, "Waiting for smolvm…"));
+                return;
+            }
+            Some(Err(reason)) => {
+                notice(ui, p, Icon::TriangleAlert, Tone::Danger, reason);
+                None
+            }
+            Some(Ok(session)) => Some(session),
+        },
+    };
+    if let Some(session) = session {
+        if let Some(machine) = &session.machine {
+            let name = machine.name();
+            let (icon, status) = match machine.status {
+                Status::Running => (Icon::CirclePlay, "Running"),
+                Status::Suspended => (Icon::CirclePause, "Suspended"),
+                Status::Stopped => (Icon::CircleStop, "Stopped"),
+            };
+            ui.horizontal_wrapped(|ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                paint_icon(ui, icon, rect.center(), 16.0, p.foreground);
+                let label = format!("{status} · {name}");
+                ui.label(&label)
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label.as_str()));
+            });
+            ui.label(muted(p, format!("Active · {}", machine.limits)));
+            let matches = machine.matches(cfg);
+            if !matches {
+                notice(
+                    ui,
+                    p,
+                    Icon::TriangleAlert,
+                    Tone::Warning,
+                    &format!(
+                        "Current machine · {}. Restore these settings or destroy the machine.",
+                        machine.configuration()
+                    ),
+                );
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(matches, |ui| {
+                    if machine.status == Status::Running
+                        && ui
+                            .add_enabled_ui(!panel.prompt.trim().is_empty(), |ui| {
+                                TextButton::new(ButtonKind::Primary, "Run in microVM").show(ui, p)
+                            })
+                            .inner
+                            .clicked()
+                    {
+                        action = Some(Action::Run(panel.prompt.clone()));
+                    }
+                    let (label, icon, enabled, next) = match machine.status {
+                        Status::Running => (
+                            "Suspend",
+                            Icon::Pause,
+                            rt.smol.ram && machine.branchable,
+                            Action::Suspend,
+                        ),
+                        Status::Suspended => ("Resume", Icon::Play, rt.smol.ram, Action::Resume),
+                        Status::Stopped => ("Start", Icon::Play, true, Action::Start),
+                    };
+                    if ui
+                        .add_enabled_ui(enabled, |ui| {
+                            TextButton::new(ButtonKind::Secondary, label).icon(icon).show(ui, p)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        action = Some(next);
+                    }
+                });
+                if TextButton::new(ButtonKind::Danger, "Destroy")
+                    .icon(Icon::Trash)
+                    .show(ui, p)
+                    .clicked()
+                {
+                    panel.confirm_destroy = Some(name.to_owned());
+                }
+            });
+            if confirm_destroy(ui.ctx(), p, &mut panel.confirm_destroy, name) {
+                action = Some(Action::Destroy);
+            }
+            if action.is_some() {
+                expected = Some(name.to_owned());
+            }
+            if !rt.smol.ram || machine.status == Status::Running && !machine.branchable {
+                ui.label(muted(
+                    p,
+                    "RAM suspend and resume require a compatible smolvm and a branchable start.",
+                ));
+            }
+        } else {
+            ui.label(muted(p, "No machine for this workspace."));
+            if !rt.smol.ram {
+                ui.label(muted(
+                    p,
+                    "This version of smolvm supports disk persistence only. Update for RAM suspend and resume.",
+                ));
+            }
+            if TextButton::new(ButtonKind::Primary, "Create and start")
+                .show(ui, p)
+                .clicked()
+            {
+                action = Some(Action::Create);
+            }
+        }
+    }
+    if TextButton::new(ButtonKind::Ghost, "Refresh status")
+        .icon(Icon::RefreshCw)
+        .show(ui, p)
+        .clicked()
+    {
+        action = Some(Action::Refresh);
+    }
+    if let Some(text) = session.and_then(|s| s.output.as_ref()) {
+        badge(ui, p, Tone::Success, "Completed");
+        ui.add(
+            egui::Label::new(egui::RichText::new(text).monospace().color(p.foreground))
+                .wrap()
+                .selectable(true),
+        );
+    }
+    if let Some(action) = action {
+        panel.confirm_destroy = None;
+        panel.session = Some(smol::submit(
+            ui.ctx().clone(),
+            rt.clone(),
+            cfg.clone(),
+            folder.to_owned(),
+            expected,
+            action,
+        ));
+        ui.ctx().request_repaint();
+    }
 }
 
 // A separate editor keeps send shortcuts and plugin commands out of the daemon composer.
@@ -211,15 +457,16 @@ pub(super) fn show_panel(ui: &mut Ui, state: &mut AppState) -> Option<f32> {
     }
     let folder = folder.clone();
     let p = &state.palette;
-    let cfg = &state.config.microvm;
     let available = local_workspace(state) && folder == state.new_agent_folder();
+    let cfg = &mut state.config.microvm;
+    let mut changed = false;
     let panel = &mut state.microvm;
     let mut back = false;
     let response = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(p.surface0).inner_margin(16))
         .show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                let running = panel.result.as_ref().is_some_and(|(_, job)| job.get().is_none());
+                let running = panel.busy();
                 ui.horizontal_wrapped(|ui| {
                     badge(ui, p, Tone::Accent, "MicroVM");
                     ui.label(muted(p, &folder));
@@ -232,11 +479,36 @@ pub(super) fn show_panel(ui: &mut Ui, state: &mut AppState) -> Option<f32> {
                 });
                 ui.add_space(12.0);
                 card(ui, p, |ui| {
+                    let supports_sessions = matches!(cfg.backend, Backend::Auto | Backend::SmolVm);
+                    if (supports_sessions || panel.persistent)
+                        && let Some(persistent) = ui
+                            .add_enabled_ui(!running, |ui| {
+                                segmented_control(
+                                    ui,
+                                    p,
+                                    &[(false, "One-shot"), (true, "Persistent smolvm")],
+                                    panel.persistent,
+                                )
+                            })
+                            .inner
+                    {
+                        panel.persistent = persistent;
+                        panel.session = None;
+                        panel.confirm_destroy = None;
+                    }
                     let check = available.then(|| inventory(ui, cfg, false));
                     let runtime = check
                         .as_ref()
                         .ok_or("MicroVMs are disabled or the local workspace has changed.")
-                        .and_then(|job| resolve(job, cfg, cfg.backend));
+                        .and_then(|job| {
+                            if !panel.persistent {
+                                resolve(job, cfg, cfg.backend)
+                            } else if supports_sessions {
+                                resolve(job, cfg, Backend::SmolVm)
+                            } else {
+                                Err("Select smolvm or Auto in Settings to use a persistent session.")
+                            }
+                        });
                     match runtime {
                         Err(reason) => notice(ui, p, Icon::Info, Tone::Warning, reason),
                         Ok(rt) => {
@@ -251,12 +523,22 @@ pub(super) fn show_panel(ui: &mut Ui, state: &mut AppState) -> Option<f32> {
                             };
                             let network = if cfg.offline || rt.backend == Backend::Firecracker && cfg.tap.is_empty() {
                                 "Offline"
+                            } else if rt.backend == Backend::SmolVm {
+                                "Allow · private addresses blocked"
                             } else {
                                 "Runtime network defaults"
                             };
                             ui.label(muted(p, format!("{} · {access} · {network}", rt.backend.label())));
                             if matches!(rt.backend, Backend::SmolVm | Backend::AppleContainer | Backend::Libkrun) {
                                 ui.label(muted(p, format!("Image · {}", cfg.image)));
+                            }
+                            if rt.backend == Backend::SmolVm {
+                                let summary = format!("New machines · {}", cfg.limits);
+                                ui.add_enabled_ui(!running, |ui| {
+                                    egui::CollapsingHeader::new(summary)
+                                        .id_salt("smolvm-limits")
+                                        .show(ui, |ui| changed |= limits(ui, p, &mut cfg.limits));
+                                });
                             }
                             if rt.backend == Backend::Firecracker && !cfg.offline && !cfg.tap.is_empty() {
                                 ui.label(muted(p, format!("Network device · {}", cfg.tap)));
@@ -272,12 +554,15 @@ pub(super) fn show_panel(ui: &mut Ui, state: &mut AppState) -> Option<f32> {
                             }
                         }
                     }
+                    if panel.persistent {
+                        ui.label(muted(
+                            p,
+                            "Each prompt runs a new command. The machine stays in its current state when you leave.",
+                        ));
+                    }
                     ui.label(muted(
                         p,
-                        format!(
-                            "One text prompt · {} · output appears on exit · 30 minute limit",
-                            cfg.harness
-                        ),
+                        format!("{} · output appears on exit · 30 minute limit", cfg.harness),
                     ));
                     ui.add_space(8.0);
                     ui.add_enabled_ui(!running, |ui| {
@@ -291,7 +576,11 @@ pub(super) fn show_panel(ui: &mut Ui, state: &mut AppState) -> Option<f32> {
                         );
                     });
                     ui.add_space(8.0);
-                    if let Ok(rt) = runtime
+                    if panel.persistent {
+                        if let Ok(rt) = runtime {
+                            session_controls(ui, p, panel, rt, cfg, &folder);
+                        }
+                    } else if let Ok(rt) = runtime
                         && ui
                             .add_enabled_ui(!running && !panel.prompt.trim().is_empty(), |ui| {
                                 TextButton::new(ButtonKind::Primary, "Run in microVM").show(ui, p)
@@ -309,7 +598,9 @@ pub(super) fn show_panel(ui: &mut Ui, state: &mut AppState) -> Option<f32> {
                         panel.result = Some((rt.backend, job));
                     }
                 });
-                if let Some((backend, job)) = &panel.result {
+                if !panel.persistent
+                    && let Some((backend, job)) = &panel.result
+                {
                     ui.add_space(12.0);
                     let (tone, status) = match job.get() {
                         None => (Tone::Info, "Running"),
@@ -330,12 +621,70 @@ pub(super) fn show_panel(ui: &mut Ui, state: &mut AppState) -> Option<f32> {
     if back {
         *panel = Default::default();
     }
+    if changed {
+        state.config.save();
+    }
     Some(response.response.rect.bottom())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn destroy_needs_a_separate_click_for_the_same_machine() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let mut pending = Some("tp-old".to_owned());
+        let mut accepted = false;
+        let mut frame = |time, events, pending: &mut Option<String>| {
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 500.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |_| {
+                accepted |= confirm_destroy(&ctx, &state.palette, pending, "tp-current");
+            });
+            output.textures_delta.clear();
+            let position = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Destroy machine" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+            (accepted, position)
+        };
+        assert!(!frame(0.0, vec![], &mut pending).0);
+        assert!(pending.is_none());
+        pending = Some("tp-current".into());
+        frame(0.1, vec![], &mut pending);
+        let at = frame(0.2, vec![], &mut pending).1.unwrap();
+        let cancel = crate::ui::tests::key_press(egui::Key::Escape);
+        assert!(!frame(0.3, cancel, &mut pending).0);
+        assert!(pending.is_none());
+        let click = |pressed| {
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        frame(1.0, click(true), &mut pending);
+        frame(1.03, click(false), &mut pending);
+        pending = Some("tp-current".into());
+        frame(1.06, vec![], &mut pending);
+        frame(1.09, click(true), &mut pending);
+        assert!(!frame(1.12, click(false), &mut pending).0);
+        assert!(pending.is_some());
+        frame(2.0, click(true), &mut pending);
+        assert!(frame(2.03, click(false), &mut pending).0);
+        assert!(pending.is_none());
+    }
 
     #[test]
     fn one_shot_panel_is_local_and_separate_from_normal_send() {

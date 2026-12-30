@@ -220,7 +220,12 @@ fn manager_updates_only_intact_older_bundles_and_reloads_once() {
     let file = target.join("index.server.ts");
     let mut old = read_json(&marker).unwrap();
     fs::write(&file, "old").unwrap();
-    old["tag"] = json!("tpui-v0.0.1");
+    let older_tag = if old["tag"].as_str().is_some_and(|t| t.starts_with("tpui-v")) {
+        "tpui-v0.0.1"
+    } else {
+        "v0.0.1-tp-1"
+    };
+    old["tag"] = json!(older_tag);
     old["digest"] = json!(digest(&target).unwrap());
     fs::write(&marker, old.to_string()).unwrap();
     fs::write(&file, "user changes").unwrap();

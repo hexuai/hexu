@@ -670,11 +670,13 @@ impl AppState {
         for (plugin_id, res) in self.aot_plugins.poll_compiles(self.config.experimental_aot_plugins) {
             self.compile_changed(&plugin_id);
             match res {
-                Ok(()) => {
+                Ok(built) => {
                     if self.config.experimental_aot_plugins && !self.lists_compiled(&plugin_id) {
                         self.aot_plugins.unload(&plugin_id);
                     }
-                    self.show_toast(format!("Compiled {}", self.plugin_name(&plugin_id)));
+                    if built {
+                        self.show_toast(format!("Compiled {}", self.plugin_name(&plugin_id)));
+                    }
                 }
                 Err(err) => self.show_compile_error(&plugin_id, &err),
             }
@@ -693,11 +695,9 @@ impl AppState {
             .map(|p| (p.id.clone(), std::path::PathBuf::from(&p.path)))
             .collect();
         for (id, dir) in enabled {
-            if self.aot_plugins.try_load_cached(&id)
-                && crate::plugin_aot::find_client_entry(&dir).is_some()
-            {
+            if self.aot_plugins.needs_load(&id) {
                 self.compile_changed(&id);
-                let _ = self.aot_plugins.start_compile(id, dir, ctx.clone());
+                let _ = self.aot_plugins.start_load(id, dir, ctx.clone(), true);
             }
         }
         let sortie_visible = self.sortie_explorer_workspace().is_some();

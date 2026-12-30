@@ -755,6 +755,17 @@ impl StoragePage {
         self.rev
     }
 
+    pub(super) fn manager_summary(&self) -> serde_json::Value {
+        let groups = self.snapshot.iter().flat_map(|s| &s.groups).map(|g| serde_json::json!({
+            "name": g.title, "databaseBytes": g.db_bytes, "walBytes": g.wal_bytes,
+            "sharedMemoryBytes": g.shm_bytes, "freeBytes": g.free_bytes(),
+        })).collect::<Vec<_>>();
+        serde_json::json!({
+            "groups": groups, "totalBytes": self.total_bytes(), "freeBytes": self.total_free_bytes(),
+            "loading": self.is_busy(), "sampledAt": self.sampled_at_secs,
+        })
+    }
+
     pub(super) fn is_busy(&self) -> bool {
         self.job.is_some()
             || self.compacting

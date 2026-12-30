@@ -9,12 +9,17 @@ import {
   demo,
   docUrl,
   downloads,
+  windowsDownload,
+  medians,
+  renderLooks,
+  renderTour,
   selectLatestReleases,
   themeNote,
   validateTour,
   type Release,
 } from "./build.ts";
-import { demos } from "./scenes.ts";
+import { detectSystem, macChip } from "./assets/install.js";
+import { demos, looks } from "./scenes.ts";
 import { tour } from "./tour.ts";
 
 test("every tour stop has a valid duration and every screenshot and guide heading exists", () => {
@@ -55,6 +60,46 @@ test("the showcase and tour share lightweight video and poster pairs", async () 
   }
 });
 
+test("the tour has 50 stops on one stage and no recording loads by itself", () => {
+  const html = renderTour(readFileSync(join(import.meta.dir, "../README.md"), "utf8"));
+  const steps = tour.flatMap(chapter => chapter.steps);
+  expect(steps.length).toBe(50);
+  expect(html).toContain("Stop <b>1</b> of 50");
+  expect(html.match(/data-seconds="/g)?.length).toBe(50);
+  expect(html.match(/class="stage"/g)?.length).toBe(1);
+  // Vibe Mode shares one scene. Every other stop has a view with its number.
+  const views = [...html.matchAll(/data-view="(\d+)" hidden>/g)].map(match => Number(match[1]));
+  expect(views).toEqual(steps.flatMap((step, i) => "vibe" in step ? [] : [i]));
+  expect(html).not.toMatch(/<video[^>]* src=/);
+  expect(html).not.toContain("autoplay");
+});
+
+test("each theme has a real screenshot, its documented launch option and a place on the page", () => {
+  const html = renderLooks();
+  const css = readFileSync(join(import.meta.dir, "assets/style.css"), "utf8");
+  const guide = readFileSync(join(import.meta.dir, "../docs/guides/tpui.md"), "utf8");
+  expect(looks.map(look => look.name)).toEqual([
+    "Windows Vista Aero", "macOS Liquid Glass", "Windows XP Luna", "Windows 2000", "Light", "Dark",
+  ]);
+  expect(html.match(/ checked>/g)?.length).toBe(1);
+  for (const { id, shot } of looks) {
+    expect(guide).toContain(`tpui --theme ${id}`);
+    expect(html).toContain(`{{shot ${shot} | `);
+    expect(html).toContain(`value="${id}"`);
+    expect(css).toContain(`.desks:has([value="${id}"]:checked) .${id}`);
+  }
+});
+
+test("the filter covers every feature, and controls that need a script start hidden", () => {
+  const html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
+  const topics = [...html.matchAll(/<button type="button" data-topic="(\w*)"/g)].map(match => match[1]);
+  const tiles = [...html.matchAll(/<article class="tile[^"]*" data-topic="(\w+)"/g)].map(match => match[1]);
+  expect(tiles.length).toBe(html.match(/<article class="tile/g)?.length ?? 0);
+  expect(new Set(tiles)).toEqual(new Set(topics.filter(Boolean)));
+  for (const [tag] of html.matchAll(/<[^>]*data-needs-script[^>]*>/g)) expect(tag).toEndWith(" hidden>");
+  expect(demo("manager")).toMatch(/<input type="range"[^>]* disabled hidden>/);
+});
+
 test("bad tour references and empty stops fail before publishing", () => {
   const chapter = tour[0];
   expect(() => validateTour([{ ...chapter, guide: "tpui.md#missing-tour-section" }])).toThrow("no heading");
@@ -80,6 +125,57 @@ const releaseWithTag = (
 });
 
 const release = (...names: string[]): Release => releaseWithTag("v1.0.0", names);
+
+test("the OS selector defaults to Linux and keeps the shell installer on macOS", () => {
+  const html = readFileSync(join(import.meta.dir, "index.html"), "utf8").split('id="install"')[1].split("</section>")[0];
+  expect(html).toContain('role="radiogroup" aria-label="Operating system"');
+  expect(html.match(/name="os" id="\w+"(?: checked)?/g)).toEqual([
+    'name="os" id="linux" checked', 'name="os" id="macos"', 'name="os" id="windows"',
+  ]);
+  expect(html).toContain('class="unix"');
+  expect(html).toContain("curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh");
+  expect(html).toContain("{{windows-download}}");
+  expect(html).toContain("Double-click");
+  expect(html).not.toMatch(/rename it|powershell/i);
+  expect(html).toContain("<h3>TurboPaseo</h3>");
+  expect(html).toContain("Desktop UI");
+  expect(html).toContain("<h3><code>tp</code></h3>");
+  expect(html).toContain("tp term");
+  expect(html).toContain("tp events");
+  expect(html).toContain("<h3><code>paseo-tp</code></h3>");
+  expect(html).toContain("Porffor-compiled version of Paseo");
+});
+
+test("platform hints detect desktop systems and leave the default alone when unknown", () => {
+  expect(detectSystem({ platform: "Win32" })).toBe("windows");
+  expect(detectSystem({ platform: "MacIntel" })).toBe("macos");
+  expect(detectSystem({ userAgentData: { platform: "macOS" } })).toBe("macos");
+  expect(detectSystem({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)" })).toBe("linux");
+  expect(detectSystem({ platform: "Unknown" })).toBeUndefined();
+  expect(detectSystem({})).toBeUndefined();
+  expect(macChip("arm", "MacIntel")).toBe("arm64");
+  expect(macChip("x86", "MacIntel")).toBe("x64");
+  expect(macChip(undefined, "MacARM64")).toBe("arm64");
+  expect(macChip(undefined, "MacIntel")).toBeUndefined();
+});
+
+test("Windows button and direct links prefer TurboPaseo.exe and support older releases", () => {
+  const daemon = releaseWithTag("v0.23.0-tp-12", ["paseo-tp-windows-x64.exe"]);
+  const cli = releaseWithTag("tp-v1.0.0", ["tp-windows-x64.exe"]);
+  for (const name of ["TurboPaseo.exe", "tpui-windows-x64.exe"]) {
+    const ui = releaseWithTag("tpui-v1.0.0", [...new Set(["tpui-windows-x64.exe", name, name + ".sha256"])]);
+    const html = downloads(daemon, ui, [cli]);
+    expect(windowsDownload(ui)).toContain(`tpui-v1.0.0/${name}">Download ${name}</a>`);
+    expect(html).toContain(`tpui-v1.0.0/${name}.sha256`);
+    if (name === "TurboPaseo.exe") expect(html).not.toContain("tpui-windows-x64.exe");
+    expect(html).toContain("TurboPaseo CLI (tp)");
+    expect(html).toContain("tp-v1.0.0/tp-windows-x64.exe");
+    expect(html).toContain("TurboPaseo daemon");
+    expect(html).toContain("v0.23.0-tp-12/paseo-tp-windows-x64.exe");
+    expect(html).not.toMatch(/rename it|powershell/i);
+  }
+  expect(windowsDownload(release())).not.toContain(".exe");
+});
 
 test("only files of the release get a link", () => {
   const html = downloads(release("tp-linux-x64"));
@@ -203,6 +299,10 @@ test("bars show the medians of the table", () => {
   const html = benchmarks(table);
   expect(html).toContain("1,000.0 ms");
   expect(html).toContain('width="50.0"');
+  expect(html).toContain('<tr data-ms="1000">');
+  expect(html).toContain("10.0 times faster");
+  expect(html).toContain("75% less");
+  expect(medians(table, "UI ready and connected")).toEqual({ values: ["1,000.0", "500.0", "100.0"], numbers: [1000, 500, 100], unit: "ms" });
   expect(html).toContain("800.0 MB");
   expect(html).not.toContain("900.0");
   expect(() => benchmarks(table.replace("1,000.0 ms", "fast"))).toThrow("Cannot read");

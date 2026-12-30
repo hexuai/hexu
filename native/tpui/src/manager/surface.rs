@@ -39,7 +39,7 @@ pub(super) fn open_web(ctx: &egui::Context, url: &str) -> Reply {
 }
 
 impl AppState {
-    fn surface_reply(&self, id: &str, result: Reply) {
+    pub(super) fn surface_reply(&self, id: &str, result: Result<Value, &str>) {
         let result = match result {
             Ok(data) => json!({"ok":true,"message":"TPUI accepted the request.","data":data}),
             Err(message) => json!({"ok":false,"message":message}),
@@ -57,13 +57,17 @@ impl AppState {
         let action = p["action"].as_str().unwrap_or_default();
         let guarded = matches!(
             (domain, action),
-            ("layout", "close_tab")
+            ("microvm", "destroy")
+                | ("resources", "stop_process" | "clean_scratch" | "compact_database")
+                | ("layout", "close_tab")
                 | ("browser", "close")
                 | ("ports", "forward" | "reverse" | "stop_forward")
                 | ("views", "archive" | "arena_launch" | "board_post")
                 | ("subscriptions", "switch")
         );
-        let result = if p["dryRun"] == true || (guarded && p["confirm"] != true) {
+        let result = if p["dryRun"] == true || (guarded && p["confirm"] != true)
+            || (domain == "resources" && p.get("dryRun").is_some_and(|v| v != false))
+        {
             Err("Execution requires confirmation and dryRun off.")
         } else if p["workspaceId"]
             .as_str()
@@ -72,12 +76,14 @@ impl AppState {
             Err("Workspace unavailable in this window.")
         } else {
             match domain {
+                "resources" => self.manager_resources(ctx, action, p),
                 "layout" => self.manager_layout(ctx, action, p),
                 "browser" => self.manager_browser(ctx, action, p),
                 "terminal" => self.manager_terminal(ctx, action, p),
                 "ports" => self.manager_ports(ctx, action, p),
                 "views" => self.manager_views(ctx, action, p, &request.id),
                 "system" => self.manager_system(ctx, action, p),
+                "microvm" => self.manager_microvm(ctx, action, p, &request.id),
                 "subscriptions" => self.manager_accounts(action, p, &request.id),
                 _ => Err("Unknown Manager domain."),
             }
@@ -87,7 +93,9 @@ impl AppState {
             && !matches!(
                 action,
                 "list"
+                    | "summary"
                     | "list_ports"
+                    | "inspect"
                     | "skills"
                     | "plugins"
                     | "diagnostics"

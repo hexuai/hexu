@@ -1087,6 +1087,7 @@ impl TitlebarStyle {
 pub struct AppConfig {
     pub settings_level: SettingsLevel,
     pub setup_pending: bool,
+    pub dismiss_self_install: bool,
     pub theme: ThemeKind,
     /// Window titlebar and frame decoration style.
     #[serde(default)]
@@ -1151,6 +1152,12 @@ pub struct AppConfig {
     /// Marks workspaces and projects whose processes keep the processor busy.
     #[serde(default = "default_true")]
     pub show_cpu_use: bool,
+    #[serde(default)]
+    pub experimental_resource_qos: bool,
+    #[serde(default)]
+    pub auto_optimize: bool,
+    #[serde(default)]
+    pub agent_priorities: std::collections::BTreeMap<String, crate::processes::qos::Priority>,
     /// Lists sessions to import that ran in a folder for temporary files.
     #[serde(default)]
     pub import_temporary: bool,
@@ -1313,6 +1320,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             setup_pending: false,
+            dismiss_self_install: false,
             theme: ThemeKind::PaseoDark,
             titlebar_style: TitlebarStyle::Custom,
             active_plugin_theme: None,
@@ -1341,6 +1349,9 @@ impl Default for AppConfig {
             tabs_on_left: false,
             list_subagents: false,
             show_cpu_use: true,
+            experimental_resource_qos: false,
+            auto_optimize: false,
+            agent_priorities: Default::default(),
             import_temporary: false,
             new_workspace_isolation: WorkspaceIsolation::default(),
             project_location: String::new(),
@@ -1608,6 +1619,7 @@ impl AppConfig {
             self.better_paseo.details_zoom_percent.clamp(60, 190);
         self.bug_reports.clamp();
         self.clipboard_sync.clamp();
+        self.microvm.limits.clamp();
         if self.daemon_url.trim().is_empty() {
             self.daemon_url = DEFAULT_DAEMON_URL.to_owned();
         }

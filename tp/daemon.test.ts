@@ -107,6 +107,19 @@ esac
     expect(calls.some((line) => line.includes("stop --keep-terminals --timeout 120"))).toBe(true);
   });
 
+  test("restart rejects malformed configuration before stopping the daemon", () => {
+    if (process.platform === "win32") return;
+    const dir = makeTempDir();
+    const fakeBin = join(dir, "paseo-tp");
+    writeFileSync(fakeBin, `#!/bin/sh
+echo "$2" >> "$0.log"
+echo '{"pid":101,"listen":"127.0.0.1:6770"}'
+`, { mode: 0o755 });
+    writeFileSync(join(dir, "config.json"), "{");
+    expect(() => restart(fakeBin, ["--home", dir], () => {})).toThrow(/not valid JSON/);
+    expect(readFileSync(fakeBin + ".log", "utf8")).toBe("status\n");
+  });
+
   test("restart restores previous binary when replacement fails to start", () => {
     if (process.platform === "win32") return;
     const dir = makeTempDir();
@@ -147,7 +160,7 @@ esac
     chmodSync(oldBin, 0o755);
 
     expect(() => restart(newBin, ["--home", dir], () => {}, { previousBinary: oldBin })).toThrow(
-      /restored previous daemon PID 505/,
+      /^replacement daemon failed \(.*\); restored previous daemon PID 505$/,
     );
     const calls = readFileSync(logPath, "utf8").trim().split("\n");
     expect(calls.some((line) => line.startsWith("old:daemon start "))).toBe(true);

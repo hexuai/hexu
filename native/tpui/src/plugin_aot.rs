@@ -3459,6 +3459,7 @@ impl AotPluginEntry {
         {
             self.plugin = None;
         }
+        self.so_path = None;
         self.epoch += 1;
         self.last_input_hash = 0;
         self.running = 0;
@@ -3515,8 +3516,9 @@ struct RunResult {
 }
 
 struct CompileResult {
+    epoch: u64,
     plugin_id: String,
-    result: Result<PathBuf, String>,
+    result: Result<Option<LoadedPlugin>, String>,
 }
 
 /// Manages background Porffor `.tsx` -> `.so` compilation and loaded `dlopen` plugin instances.
@@ -3525,7 +3527,6 @@ pub struct AotPluginHost {
     compile_tx: Sender<CompileResult>,
     compile_rx: Receiver<CompileResult>,
     compiling: usize,
-    build_seq: u64,
     /// To the plugin thread, which starts with the first run.
     #[cfg(target_os = "linux")]
     job_tx: Option<Sender<RunJob>>,
@@ -3558,7 +3559,6 @@ impl Default for AotPluginHost {
             compile_tx,
             compile_rx,
             compiling: 0,
-            build_seq: 0,
             #[cfg(target_os = "linux")]
             job_tx: None,
             #[cfg(target_os = "linux")]
@@ -3630,30 +3630,61 @@ fn hash_str(s: &str) -> u64 {
     hasher.finish()
 }
 
-fn newest_cached_so(cache_dir: &Path, plugin_id: &str) -> Option<PathBuf> {
-    let safe = sanitize_id(plugin_id);
-    let prefix = format!("{safe}-");
-    let exact = format!("{safe}.so");
-    let entries = std::fs::read_dir(cache_dir).ok()?;
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !name.ends_with(".so") || !(name == exact || name.starts_with(&prefix)) {
-            continue;
-        }
-        let mtime = entry
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .unwrap_or(std::time::UNIX_EPOCH);
-        if best.as_ref().is_none_or(|(best_t, _)| mtime > *best_t) {
-            best = Some((mtime, path));
-        }
+struct LoadedPlugin {
+    path: PathBuf,
+    #[cfg(target_os = "linux")]
+    plugin: AotPlugin,
+    built: bool,
+}
+
+fn load_library(path: PathBuf, built: bool) -> Result<LoadedPlugin, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let plugin = AotPlugin::load(&path)?;
+        Ok(LoadedPlugin { path, plugin, built })
     }
-    best.map(|(_, p)| p)
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, built);
+        Err("compiled plugins only load on Linux".into())
+    }
+}
+
+// Bump with the client ABI in scripts/precompile-bundled-plugins.ts.
+fn library_name(id: &str, digest: &str) -> String {
+    format!("{}.v1-{}-{}-{digest}.so", sanitize_id(id), std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn library_hash(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = [0; 16384];
+    loop {
+        let n = std::io::Read::read(&mut file, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn verified_library(root: &Path, name: &str) -> Option<LoadedPlugin> {
+    let path = root.join(name);
+    let expected = std::fs::read_to_string(root.join(format!("{name}.sha256"))).ok()?;
+    if expected.trim() != library_hash(&path).ok()? {
+        return None;
+    }
+    load_library(path, false).ok()
+}
+
+// Only load release code beside the installed executable, never from a plugin directory.
+fn release_libraries() -> Option<PathBuf> {
+    let exe = crate::host::appimage().or_else(|| std::env::current_exe().ok())?;
+    let exe = exe.canonicalize().ok()?;
+    let root = exe.parent()?;
+    root.join(".tp-tag").is_file().then(|| root.join("aot-plugins"))
 }
 
 /// Serializes plugin JSON input with `versions` for unchanged-section checks.
@@ -3691,25 +3722,90 @@ fn is_so_older_than_compiler(so_path: &Path) -> bool {
     so_t < script_t
 }
 
-fn cleanup_old_so_files(cache_dir: &Path, plugin_id: &str, keep: &Path) {
-    let safe = sanitize_id(plugin_id);
-    let prefix = format!("{safe}-");
-    let exact = format!("{safe}.so");
-    let Ok(entries) = std::fs::read_dir(cache_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path == keep {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if name.ends_with(".so") && (name == exact || name.starts_with(&prefix)) {
-            let _ = std::fs::remove_file(path);
+fn prune_local_libraries(root: &Path, id: &str, keep: &str) {
+    let prefix = format!("{}.v1-", sanitize_id(id));
+    let Ok(files) = std::fs::read_dir(root) else { return };
+    for file in files.flatten() {
+        let Ok(name) = file.file_name().into_string() else { continue };
+        if name != keep && name.starts_with(&prefix) && name.ends_with(".so") {
+            let _ = std::fs::remove_file(file.path());
+            let _ = std::fs::remove_file(root.join(format!("{name}.sha256")));
         }
     }
+}
+
+fn resolve_plugin(
+    id: &str,
+    dir: &Path,
+    release: Option<&Path>,
+    cache: Option<&Path>,
+    automatic: bool,
+    build: impl FnOnce(&Path, &Path) -> Result<(), String>,
+) -> Result<Option<LoadedPlugin>, String> {
+    let Some(entry) = find_client_entry(dir) else {
+        return if automatic { Ok(None) } else { Err(format!("{} has no client entry", dir.display())) };
+    };
+    // Symlinks or unreadable inputs prevent reuse, but need not prevent a local build.
+    let digest = crate::manager::plugin_digest(dir).ok();
+    let name = library_name(id, digest.as_deref().unwrap_or("uncached"));
+    if automatic && digest.is_some() {
+        if let Some(found) = release.and_then(|root| verified_library(root, &name)) {
+            return Ok(Some(found));
+        }
+        if let Some(root) = cache
+            && !is_so_older_than_compiler(&root.join(&name))
+            && let Some(found) = verified_library(root, &name)
+        {
+            return Ok(Some(found));
+        }
+    }
+
+    let root = cache.ok_or("could not resolve an absolute plugin cache directory")?;
+    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let path = root.join(&name);
+    let tmp = crate::session::write_beside(&path, &[], 0o600).map_err(|e| e.to_string())?;
+    let result = (|| {
+        build(&entry, &tmp)?;
+        if digest.is_some() && crate::manager::plugin_digest(dir).ok() != digest {
+            return Err("plugin changed during compilation".into());
+        }
+        let checksum = library_hash(&tmp).map_err(|e| e.to_string())?;
+        let mut loaded = load_library(tmp.clone(), true)?;
+        std::fs::File::open(&tmp)
+            .and_then(|file| file.sync_all())
+            .and_then(|()| std::fs::rename(&tmp, &path))
+            .map_err(|e| format!("could not publish compiled plugin: {e}"))?;
+        loaded.path = path;
+        crate::session::write_private(root, &format!("{name}.sha256"), checksum.as_bytes())
+            .map_err(|e| e.to_string())?;
+        prune_local_libraries(root, id, &name);
+        Ok(Some(loaded))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
+fn compile_client(entry: &Path, tmp: &Path) -> Result<(), String> {
+    let script = find_compiler_script().ok_or("scripts/build-porffor-plugin-so.mjs was not found")?;
+    let out = Command::new("node")
+        .arg(script)
+        .arg(entry)
+        .arg(tmp)
+        .output()
+        .map_err(|e| format!("node did not start: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines = || stderr.lines().chain(stdout.lines()).map(str::trim);
+    Err(lines()
+        .find(|line| line.contains("[ERROR]") || line.contains("error:") || line.contains("Error:"))
+        .or_else(|| lines().find(|line| line.starts_with("Plugin build failed:")))
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("compiler finished with {}", out.status)))
 }
 
 impl AotPluginHost {
@@ -3803,52 +3899,30 @@ impl AotPluginHost {
             .collect()
     }
 
-    /// Attempts to load a previously compiled `.so` from the cache directory once per plugin.
-    /// Returns `true` on the first check when the plugin has no current library.
-    pub fn try_load_cached(&mut self, plugin_id: &str) -> bool {
-        let entry = self.entries.entry(plugin_id.to_owned()).or_default();
-        if entry.cached_checked || entry.status == AotLoadStatus::Compiling || entry.status == AotLoadStatus::Loaded {
-            return false;
+    pub fn invalidate_changed(
+        &mut self,
+        old: &[crate::plugins::PluginListItem],
+        new: &[crate::plugins::PluginListItem],
+    ) {
+        if self.entries.is_empty() {
+            return;
         }
-        entry.cached_checked = true;
-        let cache_dir = AppConfig::aot_cache_dir();
-        let Some(so_path) = newest_cached_so(&cache_dir, plugin_id) else {
-            return true;
-        };
-        if is_so_older_than_compiler(&so_path) {
-            return true;
-        }
-        let _ = self.load_so(plugin_id, so_path);
-        false
-    }
-
-    fn load_so(&mut self, plugin_id: &str, so_path: PathBuf) -> Result<(), String> {
-        let entry = self.entries.entry(plugin_id.to_owned()).or_default();
-        #[cfg(target_os = "linux")]
-        {
-            entry.drop_library();
-            match AotPlugin::load(&so_path) {
-                Ok(plugin) => {
-                    entry.plugin = Some(Arc::new(plugin));
-                    entry.so_path = Some(so_path);
-                    entry.status = AotLoadStatus::Loaded;
-                    entry.output = None;
-                    Ok(())
-                }
-                Err(err) => {
-                    entry.status = AotLoadStatus::Failed(err.clone());
-                    entry.output = None;
-                    Err(err)
-                }
+        let current: HashMap<_, _> = new.iter().filter(|p| p.enabled).map(|p| (&p.id, p)).collect();
+        for p in old {
+            if current.get(&p.id).is_none_or(|next| {
+                p.path != next.path || p.commit != next.commit || p.metadata.version != next.metadata.version
+                    || p.installation.as_ref().map(|i| &i.current_revision)
+                        != next.installation.as_ref().map(|i| &i.current_revision)
+            }) {
+                self.unload(&p.id);
             }
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = so_path;
-            let err = "compiled plugins only load on Linux".to_owned();
-            entry.status = AotLoadStatus::Failed(err.clone());
-            Err(err)
-        }
+    }
+
+    pub fn needs_load(&self, plugin_id: &str) -> bool {
+        self.entries.get(plugin_id).is_none_or(|entry| {
+            !entry.cached_checked && !matches!(entry.status, AotLoadStatus::Compiling | AotLoadStatus::Loaded)
+        })
     }
 
     pub fn compiling(&self) -> usize {
@@ -3862,7 +3936,16 @@ impl AotPluginHost {
         plugin_dir: PathBuf,
         ctx: egui::Context,
     ) -> Result<(), String> {
-        // Drop old handle before building so we never overwrite or reuse a stale dlopen mapping.
+        self.start_load(plugin_id, plugin_dir, ctx, false)
+    }
+
+    pub fn start_load(
+        &mut self,
+        plugin_id: String,
+        plugin_dir: PathBuf,
+        ctx: egui::Context,
+        automatic: bool,
+    ) -> Result<(), String> {
         let entry = self.entries.entry(plugin_id.clone()).or_default();
         if entry.status == AotLoadStatus::Compiling {
             return Err("Already compiling".into());
@@ -3871,10 +3954,7 @@ impl AotPluginHost {
         entry.status = AotLoadStatus::Compiling;
         entry.cached_checked = true;
 
-        self.build_seq = self.build_seq.wrapping_add(1);
-        let stamp = jiff::Timestamp::now().as_millisecond();
-        let out_name = format!("{}-{}-{}.so", sanitize_id(&plugin_id), stamp, self.build_seq);
-        let tmp_name = format!(".{out_name}.tmp");
+        let epoch = entry.epoch;
         let tx = self.compile_tx.clone();
         let id = plugin_id.clone();
 
@@ -3882,58 +3962,16 @@ impl AotPluginHost {
             .name(format!("aot-build-{plugin_id}"))
             .spawn(move || {
                 crate::perf::lower_worker_thread_priority();
-                let result = (|| {
-                    let entry_path = find_client_entry(&plugin_dir)
-                        .ok_or_else(|| format!("{} has no client entry", plugin_dir.display()))?;
-                    let script = find_compiler_script()
-                        .ok_or("scripts/build-porffor-plugin-so.mjs was not found")?;
-                    let cache_dir = AppConfig::aot_cache_dir_opt()
-                        .ok_or("could not resolve an absolute plugin cache directory")?;
-                    std::fs::create_dir_all(&cache_dir)
-                        .map_err(|e| format!("{} could not be created: {e}", cache_dir.display()))?;
-                    let out_path = cache_dir.join(out_name);
-                    let tmp_path = cache_dir.join(tmp_name);
-                    let output = Command::new("node")
-                        .arg(&script)
-                        .arg(&entry_path)
-                        .arg(&tmp_path)
-                        .output();
-                    match output {
-                        Ok(out) if out.status.success() && tmp_path.is_file() => {
-                            if let Ok(file) = std::fs::File::open(&tmp_path) {
-                                let _ = file.sync_all();
-                            }
-                            match std::fs::rename(&tmp_path, &out_path) {
-                                Ok(()) => Ok(out_path),
-                                Err(err) => {
-                                    let _ = std::fs::remove_file(&tmp_path);
-                                    Err(format!("could not publish compiled plugin: {err}"))
-                                }
-                            }
-                        }
-                        Ok(out) => {
-                            let stderr = String::from_utf8_lossy(&out.stderr);
-                            let stdout = String::from_utf8_lossy(&out.stdout);
-                            let lines = || stderr.lines().chain(stdout.lines()).map(str::trim);
-                            let detail = lines()
-                                .find(|line| {
-                                    line.contains("[ERROR]")
-                                        || line.contains("error:")
-                                        || line.contains("Error:")
-                                })
-                                .or_else(|| lines().find(|line| line.starts_with("Plugin build failed:")))
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| format!("compiler finished with {}", out.status));
-                            let _ = std::fs::remove_file(&tmp_path);
-                            Err(detail)
-                        }
-                        Err(e) => {
-                            let _ = std::fs::remove_file(&tmp_path);
-                            Err(format!("node did not start: {e}"))
-                        }
-                    }
-                })();
+                let result = resolve_plugin(
+                    &id,
+                    &plugin_dir,
+                    release_libraries().as_deref(),
+                    AppConfig::aot_cache_dir_opt().as_deref(),
+                    automatic,
+                    compile_client,
+                );
                 let _ = tx.send(CompileResult {
+                    epoch,
                     plugin_id: id,
                     result,
                 });
@@ -3952,27 +3990,40 @@ impl AotPluginHost {
         }
     }
 
-    /// Drains finished builds. Loads their libraries only if compiled plugins are still enabled.
-    pub fn poll_compiles(&mut self, load: bool) -> Vec<(String, Result<(), String>)> {
+    /// Reports whether a finished load ran the compiler so cache hits stay silent.
+    pub fn poll_compiles(&mut self, load: bool) -> Vec<(String, Result<bool, String>)> {
         let mut results = Vec::new();
         while let Ok(done) = self.compile_rx.try_recv() {
             self.compiling -= 1;
-            match done.result {
+            let entry = self.entries.entry(done.plugin_id.clone()).or_default();
+            if entry.epoch != done.epoch {
+                continue;
+            }
+            let result = match done.result {
                 Ok(_) if !load => {
                     self.unload(&done.plugin_id);
-                    results.push((done.plugin_id, Ok(())));
+                    Ok(false)
                 }
-                Ok(so_path) => {
-                    cleanup_old_so_files(&AppConfig::aot_cache_dir(), &done.plugin_id, &so_path);
-                    let res = self.load_so(&done.plugin_id, so_path);
-                    results.push((done.plugin_id, res));
+                Ok(None) => {
+                    entry.status = AotLoadStatus::Idle;
+                    Ok(false)
+                }
+                Ok(Some(loaded)) => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        entry.plugin = Some(Arc::new(loaded.plugin));
+                    }
+                    entry.so_path = Some(loaded.path);
+                    entry.status = AotLoadStatus::Loaded;
+                    entry.output = None;
+                    Ok(loaded.built)
                 }
                 Err(err) => {
-                    let entry = self.entries.entry(done.plugin_id.clone()).or_default();
                     entry.status = AotLoadStatus::Failed(err.clone());
-                    results.push((done.plugin_id, Err(err)));
+                    Err(err)
                 }
-            }
+            };
+            results.push((done.plugin_id, result));
         }
         results
     }
@@ -4187,6 +4238,117 @@ impl AotPluginHost {
 mod tests {
     use super::*;
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn bundled_library_matches_the_staged_tree_or_falls_back_to_a_local_build() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("tpui-aot-{}", std::process::id()));
+        let dir = root.join("demo");
+        let release = root.join("release");
+        let cache = root.join("cache");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(dir.join("shared")).unwrap();
+        fs::create_dir(&release).unwrap();
+        fs::write(dir.join("index.client.ts"), "client").unwrap();
+        let helper = dir.join("shared/util.ts");
+        fs::write(&helper, "helper").unwrap();
+        fs::write(dir.join(".turbopaseo-bundled"), "installer marker").unwrap();
+        let digest = crate::manager::plugin_digest(&dir).unwrap();
+        assert_eq!(digest, "1009675ab3108ce8cb260baa7eb06ee242caf2ed7e9e9d70abccbef9f83d342d");
+        let name = library_name("demo", &digest);
+        assert_eq!(name, format!("demo.v1-linux-x86_64-{digest}.so"));
+        let library = release.join(&name);
+        let checksum = release.join(format!("{name}.sha256"));
+        let c = root.join("plugin.c");
+        fs::write(&c, "void paseo_plugin_eval(void) {} void paseo_plugin_free(void) {}").unwrap();
+        let build = |out: &Path| {
+            assert!(Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(out).arg(&c)
+                .status().expect("cc is required for the plugin fixture").success());
+        };
+        build(&library);
+        fs::write(&checksum, library_hash(&library).unwrap()).unwrap();
+        let load = || resolve_plugin("demo", &dir, Some(&release), Some(&cache), true, |_, _| {
+            Err("compile".into())
+        });
+        assert_eq!(load().unwrap().unwrap().path, library);
+        assert!(!cache.exists());
+        fs::write(&helper, "modified").unwrap();
+        assert_eq!(load().err().as_deref(), Some("compile"));
+        fs::write(&helper, "helper").unwrap();
+        for wrong in ["v2-linux-x86_64", "v1-linux-aarch64", "v1-windows-x86_64"] {
+            let other = name.replace("v1-linux-x86_64", wrong);
+            let sum = release.join(format!("{other}.sha256"));
+            fs::rename(&library, release.join(&other)).unwrap();
+            fs::rename(&checksum, &sum).unwrap();
+            assert_eq!(load().err().as_deref(), Some("compile"));
+            fs::rename(release.join(other), &library).unwrap();
+            fs::rename(sum, &checksum).unwrap();
+        }
+        fs::write(&checksum, "bad").unwrap();
+        assert_eq!(load().err().as_deref(), Some("compile"));
+        fs::write(&library, "invalid ELF").unwrap();
+        fs::write(&checksum, library_hash(&library).unwrap()).unwrap();
+        assert_eq!(load().err().as_deref(), Some("compile"));
+        fs::remove_file(&library).unwrap();
+        assert_eq!(load().err().as_deref(), Some("compile"));
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+        let local = resolve_plugin("demo", &dir, Some(&release), Some(&cache), true, |_, tmp| {
+            assert_eq!(tmp.parent(), Some(cache.as_path()));
+            assert!(!cache.join(&name).exists());
+            build(tmp);
+            Ok(())
+        }).unwrap().unwrap();
+        assert!(local.built);
+        assert_eq!(load().unwrap().unwrap().path, cache.join(name));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires TPUI_TEST_RELEASE pointing to the precompiled release"]
+    fn load_staged_plugins_without_porffor() {
+        let root = PathBuf::from(std::env::var_os("TPUI_TEST_RELEASE").unwrap());
+        let mut plugins = Vec::new();
+        for dir in std::fs::read_dir(root.join("plugins")).unwrap() {
+            let dir = dir.unwrap().path();
+            if find_client_entry(&dir).is_none() {
+                continue;
+            }
+            let id = dir.file_name().unwrap().to_str().unwrap();
+            let loaded = resolve_plugin(id, &dir, Some(&root.join("aot-plugins")), None, true,
+                |_, _| panic!("unexpected compilation of {id}")).unwrap().unwrap();
+            assert!(!loaded.built);
+            plugins.push((id.to_owned(), loaded.plugin));
+        }
+        assert!(!plugins.is_empty());
+        std::thread::Builder::new().stack_size(PLUGIN_STACK).spawn(move || {
+            for (id, plugin) in plugins {
+                plugin.eval("{}").unwrap_or_else(|err| panic!("{id}: {err}"));
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn a_replacement_discards_pending_build_results() {
+        let mut host = AotPluginHost::default();
+        let old: crate::plugins::PluginListItem = serde_json::from_value(serde_json::json!({
+            "id": "demo", "enabled": true, "version": "1"
+        })).unwrap();
+        let mut new = old.clone();
+        new.metadata.version = Some("2".into());
+        host.entries.entry(old.id.clone()).or_default().status = AotLoadStatus::Compiling;
+        host.compiling = 1;
+        host.invalidate_changed(&[old], &[new]);
+        host.compile_tx.send(CompileResult {
+            epoch: 0,
+            plugin_id: "demo".into(),
+            result: Err("stale build".into()),
+        }).unwrap();
+        assert!(host.poll_compiles(true).is_empty());
+        assert!(host.needs_load("demo"));
+        assert_eq!(host.compiling(), 0);
+    }
+
     #[test]
     fn a_build_that_finishes_after_plugins_are_disabled_clears_progress_without_loading() {
         use crate::pane::{Changes, Pane};
@@ -4199,8 +4361,9 @@ mod tests {
         host.entries.entry("demo".into()).or_default().status = AotLoadStatus::Compiling;
         host.compiling = 1;
         host.compile_tx.send(CompileResult {
+            epoch: 0,
             plugin_id: "demo".into(),
-            result: Ok("should-not-load.so".into()),
+            result: Ok(None),
         }).unwrap();
         let ctx = egui::Context::default();
         state.changes = Changes::default();

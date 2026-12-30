@@ -237,7 +237,8 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             ui.max_rect().max,
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
-            pane::area(ui, Part { place: footer, ..part("footer") }, |ui| {
+            let key = u64::from(super::vibe::orb_listening(state));
+            pane::area(ui, Part { place: footer, key, ..part("footer") }, |ui| {
                 show_footer(ui, state, &p, separate_status);
             });
         });
@@ -3357,6 +3358,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
             .active(state.vibe.is_running())
             .show_at(ui, p, Pos2::new(x, cy), id.with("vibe"));
         state.vibe.set_dock_rect(vibe_resp.rect);
+        super::vibe::icon_menu(&vibe_resp, state);
         if vibe_resp.clicked() {
             let ctx = ui.ctx().clone();
             state.toggle_vibe_mode(&ctx);

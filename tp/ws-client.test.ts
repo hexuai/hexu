@@ -155,6 +155,19 @@ async function startMockWsServer(
 }
 
 describe("endpoint parsing and local daemon discovery", () => {
+  test("rejects invalid endpoints without echoing credentials or falling back to a different daemon", () => {
+    for (const bad of ["ftp://host", "ws://host#offer=secret", "ws://:secret@host:65536", "ws://:%xx@host"]) {
+      expect(() => parseWsEndpoint(bad)).toThrow();
+      expect(() => parseWsEndpoint(bad)).not.toThrow(/secret/);
+    }
+    const home = makeTempDir();
+    writeFileSync(join(home, "config.json"), "[]");
+    expect(() => resolveDaemonTarget(home)).toThrow(/expected a JSON object/);
+    writeFileSync(join(home, "config.json"), JSON.stringify({ daemon: { listen: "  " } }));
+    expect(() => resolveDaemonTarget(home)).toThrow(/daemon.listen/);
+    expect(resolveDaemonTarget(home, "localhost:6770").endpoint.port).toBe(6770);
+  });
+
   test("parseWsEndpoint normalizes TCP, TLS, IPv6, Unix sockets, pipes, and credentials", () => {
     expect(parseWsEndpoint("127.0.0.1:6767")).toMatchObject({
       kind: "tcp",

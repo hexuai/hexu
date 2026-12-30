@@ -212,8 +212,8 @@ function resourceSandbox(config: Config, workspaceSandboxMode?: string): Sandbox
   }
 
   if (wanted === "none") {
-    if (requireDelegated && !existsSync(join(CGROUPS, "cgroup.controllers"))) {
-      fail("unsupported", "workspace-sandbox=cgroup requires Linux cgroup v2", "set sandbox to auto, systemd, or cgroup");
+    if (requireDelegated && !process.env.PASEO_WORKSPACE_CGROUP_ROOT) {
+      fail("unsupported", "sandbox=none does not delegate a workspace cgroup", "set sandbox to auto, systemd, or cgroup");
     }
     return unlimited;
   }
@@ -278,7 +278,7 @@ function ownMounts(config: Config, home: string): string[] {
   const isShort = Buffer.byteLength(join(runtime, "paseo", "owner-0000000000000000.sock")) <= 103;
   for (const { name, folder, target } of mounts) {
     const isHidden = (path: string) => isIn(folder, path) || isIn(target, path);
-    if (isHidden(home)) fail("unsupported", `${name} needs a Paseo home outside ${folder}`);
+    if (isHidden(home) || (existsSync(home) && isHidden(realpathSync(home)))) fail("unsupported", `${name} needs a Paseo home outside ${folder}`);
     if (!runtimePath || !isShort || isHidden(runtime) || isHidden(runtimePath)) {
       fail("unsupported", `${name} needs a short XDG_RUNTIME_DIR outside ${folder} for Paseo IPC`);
     }
@@ -310,9 +310,10 @@ function ownMounts(config: Config, home: string): string[] {
 }
 
 function sandboxFor(config: Config, home: string[]): Sandbox {
+  const { configError, workspaceSandbox } = daemonConfig(home[1]);
+  if (configError) fail("parse", configError);
   const mounts = ownMounts(config, home[1]);
-  const workspaceSandboxMode = daemonConfig(home[1]).workspaceSandbox?.mode;
-  const sandbox = resourceSandbox(config, workspaceSandboxMode);
+  const sandbox = resourceSandbox(config, workspaceSandbox?.mode);
   return { name: sandbox.name, delegated: sandbox.delegated, command: [...sandbox.command, ...mounts] };
 }
 
@@ -586,18 +587,14 @@ export function restart(
     } catch (launchError) {
       if (stoppedOld && previousBinary !== undefined && previousBinary !== binary) {
         warn("replacement daemon failed to start; restoring the previous daemon binary");
+        const launchDetail = launchError instanceof Error ? launchError.message : String(launchError);
+        let recovered: Reply;
         try {
-          const recovered = launch(previousBinary, home, sandbox);
-          if (recovered.pid !== null && recovered.listen) {
-            const detail = launchError instanceof Error ? launchError.message : String(launchError);
-            fail(
-              "daemon",
-              `replacement daemon failed (${detail}); restored previous daemon PID ${recovered.pid}`,
-              "check: tp status and tp logs",
-            );
+          recovered = launch(previousBinary, home, sandbox);
+          if (recovered.pid === null || !recovered.listen) {
+            fail("daemon", "previous daemon readiness was not confirmed");
           }
         } catch (recoveryError) {
-          const launchDetail = launchError instanceof Error ? launchError.message : String(launchError);
           const recoveryDetail = recoveryError instanceof Error ? recoveryError.message : String(recoveryError);
           fail(
             "daemon",
@@ -605,6 +602,11 @@ export function restart(
             "start manually with: tp start",
           );
         }
+        fail(
+          "daemon",
+          `replacement daemon failed (${launchDetail}); restored previous daemon PID ${recovered.pid}`,
+          "check: tp status and tp logs",
+        );
       }
       throw launchError;
     }

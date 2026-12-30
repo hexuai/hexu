@@ -17,7 +17,12 @@ const MIN_WORKSPACE_TASKS = 16;
 type Setting = { default: string; help: string; check: (value: string) => boolean };
 
 const isPercent = (value: string) => /^([1-9]\d?|100)%$/.test(value);
-const isSize = (value: string) => /^\d+(\.\d+)?[KMGT]$/.test(value) || isPercent(value);
+const isSize = (value: string) =>
+  isPercent(value) || (/^\d+(\.\d+)?[KMGT]$/.test(value) && Number.isSafeInteger(bytes(value)));
+const isCpu = (value: string) =>
+  isPercent(value) || (/^\d+(\.\d+)?$/.test(value) && Number(value) >= 0.1 && Number.isSafeInteger(Math.round(Number(value) * 100_000)));
+const isTasks = (value: string, minimum: number) =>
+  /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) >= minimum;
 
 export const WORKSPACE_SANDBOX_MODES = ["none", "auto", "cgroup", "systemd", "job", "process-group"] as const;
 
@@ -55,13 +60,13 @@ export const DAEMON_SETTINGS = {
   "workspace-cpu": {
     name: "workspace-cpu",
     default: "none",
-    description: "CPU cap per workspace: 50% of all processor cores, 2 or 0.5 cores, or none",
+    description: "CPU cap per workspace: 1% to 100% of all cores, at least 0.1 cores, or none",
     path: "daemon.workspaceSandbox.cpu",
   },
   "workspace-tasks": {
     name: "workspace-tasks",
     default: "none",
-    description: "processes and threads per workspace: 512, or none; at least 16",
+    description: "processes and threads per workspace: 16 to 4294967295 or none",
     path: "daemon.workspaceSandbox.tasks",
   },
 };
@@ -100,16 +105,16 @@ export function normalizeDaemonSetting(name: DaemonSettingName, raw: string): st
     return clean;
   }
   if (name === "workspace-cpu") {
-    if (trimmed !== "none" && !isPercent(trimmed) && !(/^\d+(\.\d+)?$/.test(trimmed) && Number(trimmed) >= 0.1)) {
+    if (trimmed !== "none" && !isCpu(trimmed)) {
       fail("usage", `bad value "${raw}"`, `workspace-cpu is ${DAEMON_SETTINGS[name].description}`);
     }
     return trimmed;
   }
   // workspace-tasks
-  if (trimmed !== "none" && !(/^\d+$/.test(trimmed) && Number(trimmed) >= MIN_WORKSPACE_TASKS)) {
+  if (trimmed !== "none" && (!isTasks(trimmed, MIN_WORKSPACE_TASKS) || Number(trimmed) > 0xffff_ffff)) {
     fail("usage", `bad value "${raw}"`, `workspace-tasks is ${DAEMON_SETTINGS[name].description}`);
   }
-  return trimmed;
+  return trimmed === "none" ? trimmed : String(Number(trimmed));
 }
 
 /** The folders that the daemon can have a filesystem of its own for, by setting. */
@@ -124,7 +129,7 @@ export const MOUNTS: Record<string, string> = {
 const mount = (folder: string): Setting => ({
   default: "none",
   help: `the daemon's ${folder} on Linux: tmpfs, an absolute path to a writable directory, or none`,
-  check: (value) => value === "none" || value === "tmpfs" || value.startsWith("/"),
+  check: (value) => value === "none" || value === "tmpfs" || (value.startsWith("/") && !value.includes("\0")),
 });
 
 export const SETTINGS: Record<string, Setting> = {
@@ -140,13 +145,13 @@ export const SETTINGS: Record<string, Setting> = {
   },
   cpu: {
     default: "95%",
-    help: "the total for the daemon and all it starts: 95% of all processor cores, 8 or 2.5 cores, or none",
-    check: (value) => value === "none" || isPercent(value) || (/^\d+(\.\d+)?$/.test(value) && Number(value) >= 0.1),
+    help: "CPU cap for the daemon and its children: 1% to 100% of all cores, at least 0.1 cores, or none",
+    check: (value) => value === "none" || isCpu(value),
   },
   tasks: {
     default: "none",
-    help: "processes and threads: 4096, or none",
-    check: (value) => value === "none" || (/^\d+$/.test(value) && Number(value) >= 100),
+    help: "processes and threads: an integer of at least 100 or none",
+    check: (value) => value === "none" || isTasks(value, 100),
   },
   sandbox: {
     default: "auto",
@@ -174,7 +179,7 @@ export function savedConfig(): Config {
   if (typeof saved !== "object" || saved === null || Array.isArray(saved)) bad("not an object");
   const config: Config = {};
   for (const [name, value] of Object.entries(saved as object)) {
-    if (SETTINGS[name] === undefined) bad(`unknown setting ${name}`);
+    if (!Object.hasOwn(SETTINGS, name)) bad(`unknown setting ${name}`);
     if (typeof value !== "string" || !SETTINGS[name].check(value)) bad(`bad ${name}. ${name} is ${SETTINGS[name].help}`);
     config[name] = value;
   }
@@ -194,7 +199,8 @@ export function saveSetting(name: string, value: string | undefined): boolean {
   const before = config[name];
   if (value === undefined) delete config[name];
   else {
-    const clean = /^[\d.]+[kmgt]$/.test(value) ? value.toUpperCase() : value;
+    const trimmed = Object.hasOwn(MOUNTS, name) ? value : value.trim();
+    const clean = /^[\d.]+[kmgt]$/.test(trimmed) ? trimmed.toUpperCase() : trimmed;
     if (!SETTINGS[name].check(clean)) fail("usage", `bad value "${value}"`, `${name} is ${SETTINGS[name].help}`);
     config[name] = clean;
   }
