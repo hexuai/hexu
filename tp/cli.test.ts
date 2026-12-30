@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkSetting, parse, schema } from "./cli.ts";
 import { DAEMON_SETTINGS, MOUNTS, normalizeDaemonSetting, SETTINGS } from "./settings.ts";
-import { uiAssetSpec } from "./updates.ts";
+import { sha256Bytes, uiAssetSpec } from "./updates.ts";
 
 const root = mkdtempSync(join(tmpdir(), "tp-cli-"));
 const cli = join(root, "index.js");
@@ -166,3 +166,44 @@ test("a stalled checksum body returns a timeout instead of reporting up to date"
   expect(result.code).toBe(6);
   expect(JSON.parse(result.stderr).error.kind).toBe("timeout");
 }, 10000);
+
+test.skipIf(process.platform === "win32")("doctor reports only drifted installed skills through issues and never edits them", () => {
+  const home = mkdtempSync(join(root, "skills-"));
+  const opt = join(home, "opt", "turbopaseo");
+  const release = join(opt, "fixture");
+  const daemon = join(home, "daemon");
+  const write = (dir: string, name: string, text: string) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, name), text);
+  };
+  write(daemon, "config.json", JSON.stringify({ daemon: { listen: "127.0.0.1:47891" } }));
+  write(release, "paseo-tp", "");
+  symlinkSync("fixture", join(opt, "current"));
+  const issues = () => {
+    const run = Bun.spawnSync([process.execPath, cli, "doctor", "--json"], {
+      env: { ...env, HOME: home, TP_PREFIX: home, PASEO_HOME: daemon, CODEX_HOME: join(home, ".codex") },
+    });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    return JSON.parse(run.stdout.toString()).issues.filter((issue: string) => issue.startsWith("Outdated local skill: "));
+  };
+  const current = "current";
+  const hash = sha256Bytes(Buffer.from(current));
+  write(release, "tpui-skills.sha256", `${hash}  tpui-plugin/SKILL.md\n${hash}  tpui-plugin/scripts/preview.ts\n`);
+  for (const name of ["paseo", "turbopaseo", "paseo-help"]) write(join(release, "skills", name), "SKILL.md", current);
+  const paseo = join(home, ".agents/skills/paseo");
+  const turbo = join(home, ".gemini/config/skills/turbopaseo");
+  const plugin = join(home, ".cursor/skills/tpui-plugin");
+  for (const dir of [paseo, turbo, plugin]) write(dir, "SKILL.md", current);
+  write(join(plugin, "scripts"), "preview.ts", current);
+  expect(issues()).toEqual([]);
+  symlinkSync(join(home, ".agents"), join(home, ".claude"));
+  for (const dir of [paseo, turbo]) write(dir, "SKILL.md", "old");
+  write(join(plugin, "scripts"), "preview.ts", "old");
+  const found = issues();
+  expect(found).toHaveLength(3);
+  for (const dir of [paseo, turbo, plugin]) expect(found.join("\n")).toContain(dir);
+  expect(readFileSync(join(paseo, "SKILL.md"), "utf8")).toBe("old");
+  write(release, ".tp-tag", "release-a");
+  write(release, ".tp-tpui-tag", "release-b");
+  expect(issues().join("\n")).not.toContain(plugin);
+});

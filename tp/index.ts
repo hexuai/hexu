@@ -23,7 +23,7 @@ import type { Invocation } from "./cli.ts";
 import { computerUsePrerequisites, computerUseText } from "./computer-use.ts";
 import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
 import type { Reply } from "./daemon.ts";
-import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
+import { daemonConfig, daemonHome, listenOwnership, logs, outdatedSkills, processExecutable } from "./diagnostics.ts";
 import { fail, TpError } from "./errors.ts";
 import { streamEvents } from "./events.ts";
 import { acquireLockFile, flushDir, flushTree, replaceFile, replaceLink } from "./files.ts";
@@ -1051,6 +1051,7 @@ function doctor(home: string, flags: string[]): void {
     issues.push("workspace-sandbox is set to cgroup, but the running daemon has no delegated workspaces cgroup; run tp restart");
   }
   const tag = binary === undefined ? null : installedTag() ?? null;
+  if (binary) issues.push(...outdatedSkills(dirname(binary), homedir(), process.env.CODEX_HOME, process.env.XDG_CONFIG_HOME));
   const computerUse = computerUsePrerequisites();
   result({ prefix: PREFIX, tag, home, endpoint, configured_endpoint: config.endpoint, daemon, executable, worker_executable, listener, issues, computer_use: computerUse }, [
     `prefix: ${PREFIX}`, `release: ${tag ?? currentRelease() ?? "none"}`, `home: ${home}`,

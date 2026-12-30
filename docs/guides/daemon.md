@@ -141,7 +141,7 @@ Start with `tp status`. If the daemon is unhealthy, check the installation and f
 - `tp status [--json]` reports the release, executable, home, user service, uptime, start time, RSS, swap, CPU, providers and relay. Linux adds threads, file descriptors and cgroup v2 usage and limits. The read-only `/api/health` probe times out after 250 ms. A running daemon can be healthy, unresponsive or not ready.
 - If the executable identifies **Standard Paseo**, text output warns about [unavailable features](tpui.md#daemon-compatibility). Use `tp status -o text` to see the warning in a pipeline.
 - `tp doctor` checks the installation, launchers and daemon target. If another installation owns the daemon, compare its running executable with the release directory under the reported prefix. **Switching installations can interrupt work.** Stop the old daemon through its own launcher or service when convenient. Run `tp start` from the intended installation with the same home. Run `tp doctor` again to verify the executable.
-- Doctor also lists missing [Computer Use prerequisites](../../plugins/cua-driver/README.md#set-up-the-daemon-host) without failing the check.
+- Doctor reports [outdated local skills](tpui.md#skills) in `issues` when the release provides matching files or checksums. It also lists missing [Computer Use prerequisites](../../plugins/cua-driver/README.md#set-up-the-daemon-host) without failing the check.
 - `tp logs` shows 100 lines by default. Use `tp logs -n 50 -f` to follow from the last 50 lines. The long forms are `--lines` and `--follow`.
 
 ### Scriptable terminals and events

@@ -156,14 +156,16 @@ Agents can use `capture_terminal` and `send_terminal_keys`. Enable `browser_*` t
 
 ## Skills
 
-In **Settings → Skills**, choose **Install TPUI skills** for the local machine or **Install Paseo skills** for the daemon.
+In **Settings → Skills**, choose **Install TPUI skills** for the local machine on Linux or macOS. Choose **Install built-in skills** for the connected daemon.
 
 - [tpui-tabbar](../../native/tpui/skills/tpui-tabbar/SKILL.md): groups tabs (Linux/macOS CLI: `tpui tabbar install-skill "$HOME/.agents/skills"`).
 - [tpui-plugin](../../native/tpui/skills/tpui-plugin/SKILL.md): adapts Paseo plugin UIs (needs Bun, Node.js, repo checkout).
 - [paseo-tidy](../../native/tpui/skills/paseo-tidy/SKILL.md): names projects/workspaces/agents on online hosts and adds missing icons (needs Bun).
 - [tpui-bug-triage](../../native/tpui/skills/tpui-bug-triage/SKILL.md) & [tpui-bug-fix](../../native/tpui/skills/tpui-bug-fix/SKILL.md): diagnose/fix TPUI bugs (given to **Bug reports** agents).
 
-Reload agent skills after install.
+**Settings → Doctor** and **Settings → Skills** flag installed local copies that differ from TPUI or the active Paseo release. Choose **Open Skills** in Doctor to review the paths.
+
+**Update outdated skills** replaces bundled files, including local edits, and rechecks the copies. Each previous directory stays beside the skill in `.tpui-backup-<name>-<timestamp>/original`. Reload agent skills after installation or update.
 
 ## Workspaces and agents
 
@@ -200,7 +202,7 @@ In an existing chat, open the model menu and choose **Agent profiles** to apply 
 
 ### Workspace board
 
-**Board** (right pane) posts workspace updates (<=4,000 chars, Shift+Enter newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install Paseo skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.2-tp/skills/paseo-board/SKILL.md).
+**Board** (right pane) posts workspace updates (<=4,000 chars, Shift+Enter newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install built-in skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.2-tp/skills/paseo-board/SKILL.md).
 
 ![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](../images/screenshots/tpui-board.png)
 

@@ -1,10 +1,79 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, readlinkSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { result } from "./cli.ts";
 import { fail } from "./errors.ts";
+import { sha256File } from "./updates.ts";
+
+const SKILL_ROOTS = [
+  ".agents/skills", ".agent/skills", ".codex/skills", ".claude/skills", ".gemini/skills",
+  ".gemini/config/skills", ".gemini/antigravity/skills", ".gemini/antigravity-cli/skills",
+  ".config/opencode/skills", ".config/opencode/skill", ".opencode/skills", ".opencode/skill",
+  ".cursor/skills", ".github/skills", ".windsurf/skills", ".kiro/skills", ".copilot/skills", ".microagent/skills",
+];
+
+export function outdatedSkills(release: string, home: string, codex?: string, config?: string): string[] {
+  const candidates = SKILL_ROOTS.map((dir) => join(home, dir));
+  if (codex) candidates.push(join(codex, "skills"));
+  if (config) candidates.push(join(config, "opencode/skills"), join(config, "opencode/skill"));
+  const roots = candidates.filter((dir) => existsSync(dir));
+  if (!roots.length) return [];
+  const issues: string[] = [];
+  const seen = new Set<string>();
+  function check(name: string, file: string, expected: string): void {
+    for (const root of roots) {
+      const dir = join(root, name);
+      try {
+        const instructions = join(dir, "SKILL.md");
+        if (!existsSync(instructions) || !lstatSync(instructions).isFile()) continue;
+        const key = realpathSync(dir);
+        if (seen.has(key)) continue;
+        const path = join(dir, file);
+        if (existsSync(path)) {
+          const stat = lstatSync(path);
+          if (!stat.isFile() || stat.size > 8 * 1024 * 1024) continue;
+          const actual = sha256File(path);
+          if (!actual || actual === expected) continue;
+        }
+        seen.add(key);
+        issues.push(`Outdated local skill: ${dir}. Open Settings > Skills to update.`);
+      } catch {
+        // Missing or inaccessible installations have no comparable version.
+      }
+    }
+  }
+  const bundle = join(release, "skills");
+  if (existsSync(bundle)) {
+    try {
+      for (const name of readdirSync(bundle)) {
+        if (name !== "paseo" && name !== "turbopaseo" && !name.startsWith("paseo-")) continue;
+        const source = join(bundle, name, "SKILL.md");
+        if (!existsSync(source) || !lstatSync(source).isFile()) continue;
+        const expected = sha256File(source);
+        if (expected) check(name, "SKILL.md", expected);
+      }
+    } catch {
+      // A release may disappear during cleanup.
+    }
+  }
+  // TPUI embeds its files. A separately updated desktop may have different contents.
+  const hashes = join(release, "tpui-skills.sha256");
+  if (existsSync(hashes)) {
+    try {
+      const tag = join(release, ".tp-tpui-tag");
+      if (existsSync(tag) && readFileSync(tag, "utf8").trim() !== readFileSync(join(release, ".tp-tag"), "utf8").trim()) return issues;
+      for (const line of readFileSync(hashes, "utf8").split("\n")) {
+        const match = /^([a-f0-9]{64})\s+\*?([a-z0-9-]+)\/(SKILL\.md|scripts\/[a-z0-9-]+\.ts)$/.exec(line.trim());
+        if (match) check(match[2], match[3], match[1]);
+      }
+    } catch {
+      // The desktop bundle is optional.
+    }
+  }
+  return issues;
+}
 
 export function daemonHome(value = process.env.PASEO_HOME || "~/.paseo"): string {
   if (value === "~") return homedir();

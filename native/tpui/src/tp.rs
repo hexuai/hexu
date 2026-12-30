@@ -152,6 +152,23 @@ fn program() -> (PathBuf, Option<PathBuf>) {
     in_folder(&apart).map_or_else(|| (name.into(), None), |path| (path, Some(apart)))
 }
 
+#[cfg(not(test))]
+pub(crate) fn bundled_skills(home: &Path) -> PathBuf {
+    let prefix = std::env::var_os("TP_PREFIX").map(PathBuf::from)
+        .or_else(|| program().1)
+        .unwrap_or_else(|| home.join(".local"));
+    let opt = prefix.join("opt/turbopaseo");
+    let current = opt.join("current");
+    #[cfg(windows)]
+    if let Ok(name) = std::fs::read_to_string(&current) {
+        let name = name.trim();
+        if Path::new(name).file_name().is_some_and(|file| file == name) {
+            return opt.join(name).join("skills");
+        }
+    }
+    current.join("skills")
+}
+
 /// `tp` with `words` as the user types it.
 pub fn typed(report: &Report, words: &str) -> String {
     typed_in(Path::new(&report.prefix), &std::env::home_dir().unwrap_or_default(), words)

@@ -3,6 +3,7 @@ mod doctor;
 pub(crate) mod pairing;
 mod preview;
 mod search;
+mod skills;
 pub(super) use search::wants_escape as search_wants_escape;
 pub mod updates;
 
@@ -1020,7 +1021,7 @@ fn show_section_body(
         SettingsSection::LocalDaemon => {
             daemon_control::show(ui, p, daemon_control_state, local_agents);
         }
-        SettingsSection::Doctor => doctor::show(ui, p),
+        SettingsSection::Doctor => doctor::show(ui, p, active_section),
         SettingsSection::Experimental => show_experimental_section(ui, config, p, action),
         SettingsSection::Updates => {
             updates::show(ui, config, p, build, tp_updates, local_agents, action)
@@ -2335,6 +2336,7 @@ fn show_skills_section(
     action: &mut SettingsAction,
 ) {
     group_heading(ui, p, Icon::Blocks, "Skills", "Choose where to install agent instructions.");
+    skills::banner(ui, p, None);
 
     let (destination, status_color) = match connection {
         ConnectionTone::Offline => ("Daemon offline", p.foreground_muted),
