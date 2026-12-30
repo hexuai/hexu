@@ -2694,6 +2694,8 @@ pub fn select(
     } else if p.winxp && framed {
         let center = drop_button(ui, rect).center();
         paint_icon(ui, Icon::ChevronDown, center, 11.0, winxp::BORDER_DARK);
+    } else if p.macos9 && !icon_only {
+        win2k::paint_glyph(ui.painter(), Glyph::Down, Pos2::new(rect.right() - pad - 5.0, cy), color);
     } else if !icon_only {
         paint_icon(
             ui,
