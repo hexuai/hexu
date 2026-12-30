@@ -89,7 +89,7 @@ pub(super) fn show(
     });
     let query = filter.trim().to_lowercase();
     ui.data_mut(|d| d.insert_temp(filter_id, filter));
-    ui.add_space(12.0);
+    ui.add_space(18.0);
 
     let conflicts = keys.conflicts();
     if !conflicts.is_empty() {

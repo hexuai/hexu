@@ -2429,15 +2429,6 @@ fn show_budgets_section(
     action: &mut SettingsAction,
 ) {
     group_heading(ui, p, Icon::Gauge, "Budgets", "Limits apply per agent session on this daemon. Blank or zero means unlimited.");
-    let (tone, label) = if !config.budgets.enabled() {
-        (Tone::Neutral, "Unlimited")
-    } else if config.budgets.stop_running {
-        (Tone::Warning, "Request stop at limit")
-    } else {
-        (Tone::Info, "Warn at limit")
-    };
-    badge(ui, p, tone, label);
-    ui.add_space(10.0);
     let id = ui.make_persistent_id("budget_draft");
     let mut draft = ui.data(|data| data.get_temp::<BudgetDraft>(id))
         .filter(|draft| draft.saved == config.budgets)
@@ -2525,7 +2516,7 @@ fn show_notifications_section(
                     changed |= toggle_switch(ui, p, &mut config.alerts.hide_previews, title);
                 });
                 row_rule(ui, p);
-                setting_row(ui, p, "Preview", "Try your current notification settings.", |ui| {
+                setting_row(ui, p, "Test", "Try your current notification settings.", |ui| {
                     let send = TextButton::new(ButtonKind::Secondary, "Send test notification").icon(Icon::Bell);
                     action.test_alert |= send.show(ui, p).clicked();
                 });
@@ -2928,8 +2919,8 @@ fn show_connection_section(
         row_rule(ui, p);
 
         if lan_view.standard_paseo {
-            notice(ui, p, Icon::TriangleAlert, Tone::Warning, crate::tp::standard_paseo_notice());
-            ui.add_space(10.0);
+            notice(ui, p, Icon::Info, Tone::Info, crate::tp::standard_paseo_notice());
+            ui.add_space(14.0);
         }
 
         let width = ui.available_width();

@@ -1071,8 +1071,8 @@ fn show_runtime_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
     card(ui, p, |ui| {
         let active = state.effective_active_runtime();
         if active == Some(DaemonRuntime::StandardPaseo) && state.pending_confirm.is_none() {
-            notice(ui, p, Icon::TriangleAlert, Tone::Warning, tp::standard_paseo_notice());
-            ui.add_space(10.0);
+            notice(ui, p, Icon::Info, Tone::Info, tp::standard_paseo_notice());
+            ui.add_space(12.0);
         }
         if state.loading_runtimes && state.runtimes.is_none() {
             loading_row(ui, p, "Checking installed daemon runtimes");
