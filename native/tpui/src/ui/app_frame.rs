@@ -329,6 +329,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
     flow::begin_pass(ctx.input(|i| i.smooth_scroll_delta().y != 0.0));
     motion::begin_pass();
+    if chrome_moving {
+        motion::keep_moving();
+    }
     widgets::take_animated();
     let _frame_guard = widgets::begin_frame_guard(&ctx);
     let (ppp_bits, atlas_bits) = widgets::frame_render_metrics(&ctx);
@@ -710,9 +713,6 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     vibe::paint_overlay(&ctx, state, input_snap.now_time);
     if motion::is_moving() {
         ctx.request_repaint();
-    }
-    if chrome_moving {
-        motion::keep_moving();
     }
 
     // 6. Record CPU frame time (VSync caps presentation to desktop refresh rate)

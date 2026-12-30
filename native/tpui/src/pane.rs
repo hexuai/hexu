@@ -1032,7 +1032,7 @@ impl Kept {
             true
         } else if self.allow_narrow_x {
             !seen.is_positive() || (seen.left() >= cut.left() && seen.right() <= cut.right())
-        } else if self.drawn_x.min <= self.drawn_x.max {
+        } else if motion::is_moving() && self.drawn_x.min <= self.drawn_x.max {
             let min_x = self.drawn_x.min + by.x;
             let max_x = self.drawn_x.max + by.x;
             min_x >= cut.left() && max_x <= cut.right() && min_x >= clip.left() && max_x <= clip.right()

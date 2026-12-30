@@ -1880,7 +1880,11 @@ fn row_with_contained_shapes_retains_when_horizontal_clip_widens() {
     let mut window = Window::new();
     let paints = Cell::new(0);
     let clip_right = Cell::new(300.0_f32);
+    let moving = Cell::new(false);
     let body = |ui: &mut Ui| {
+        if moving.get() {
+            motion::keep_moving();
+        }
         let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(clip_right.get(), 300.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(40.0, 20.0), vec2(120.0, 60.0))));
         child.set_clip_rect(clip);
@@ -1888,9 +1892,13 @@ fn row_with_contained_shapes_retains_when_horizontal_clip_widens() {
     };
     window.settle(body);
     let settled = paints.get();
+    moving.set(true);
     for right in [320.0, 360.0, 400.0] {
         clip_right.set(right);
         window.frame(Vec::new(), body);
     }
-    assert_eq!(paints.get(), settled, "row strictly inside both clips must stay retained");
+    assert_eq!(paints.get(), settled, "row strictly inside both clips must stay retained while moving");
+    moving.set(false);
+    window.frame(Vec::new(), body);
+    assert_eq!(paints.get(), settled + 1, "row must repaint once at rest with exact clip");
 }
