@@ -12,8 +12,12 @@ use crate::ui::widgets::{
 use egui::{Align, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
 use fastframe_fonts::Weight;
 
-/// Longest list before it scrolls.
-const MAX_HEIGHT: f32 = 240.0;
+/// The longest list before it scrolls, in a window `window` high. A low one keeps room for the
+/// conversation above the message box.
+fn list_height(window: f32) -> f32 {
+    ((window - 290.0) * 0.4).clamp(96.0, 240.0)
+}
+
 const PAD_X: f32 = 12.0;
 const PAD_Y: f32 = 8.0;
 /// Three small buttons and the gap before them.
@@ -141,7 +145,7 @@ pub fn show_queue(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             if queue_header(ui, state, p) {
                 return;
             }
-            egui::ScrollArea::vertical().max_height(MAX_HEIGHT.min(ui.ctx().content_rect().height() * 0.3)).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(list_height(ui.ctx().content_rect().height())).show(ui, |ui| {
                 for (index, item) in state.queue.items.iter().enumerate() {
                     let act = show_message(ui, state, p, item, index);
                     action = action.take().or(act);
@@ -290,6 +294,14 @@ mod tests {
         assert!(render("first", true));
         assert!(!render("second", false));
         assert!(render("first", false));
+    }
+
+    #[test]
+    fn a_long_queue_leaves_room_for_the_conversation_in_a_low_window() {
+        assert_eq!(list_height(1036.0), 240.0);
+        // 1080p at 150%.
+        assert!((150.0..170.0).contains(&list_height(691.0)));
+        assert_eq!(list_height(400.0), 96.0);
     }
 
     #[test]
