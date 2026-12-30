@@ -107,7 +107,7 @@ fn shelves(blocks: &[Block], width: f32, cell: f32) -> (Vec<Rect>, f32) {
 
 /// The size of a cell: larger than [`CELL`] while all projects still fit into `room`.
 fn cell_size(blocks: &[Block], room: Vec2) -> f32 {
-    let larger = [2.0 * CELL, 1.5 * CELL];
+    let larger = [3.0 * CELL, 2.0 * CELL, 1.5 * CELL];
     larger.into_iter().find(|&cell| shelves(blocks, room.x, cell).1 <= room.y).unwrap_or(CELL)
 }
 
@@ -155,6 +155,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         let (origin, width) = (ui.cursor().min, ui.available_width());
         let label_height = ui_row(LABEL_HEIGHT);
         let cell_size = cell_size(&map.blocks, ui.available_size());
+        // The largest tiles begin where the name of their project does.
+        let inset = (cell_size - cell_size / CELL * tile_size(Some(0))) * 0.5;
         let (places, height) = shelves(&map.blocks, width, cell_size);
         for (block, place) in map.blocks.iter().zip(places) {
             let place = place.translate(origin.to_vec2());
@@ -179,7 +181,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 }
                 if is_visible {
                     let cell = Vec2::new((n % COLUMNS) as f32, (n / COLUMNS) as f32) * cell_size;
-                    let cell = Rect::from_min_size(place.min + Vec2::new(0.0, label_height) + cell, Vec2::splat(cell_size));
+                    let cell = Rect::from_min_size(place.min + Vec2::new(-inset, label_height) + cell, Vec2::splat(cell_size));
                     let is_first = !query.is_empty() && first.as_deref() == Some(tile.id.as_str());
                     if show_tile(ui, state, tile, color, cell, found, is_first) {
                         open = Some(tile.id.clone());
@@ -194,9 +196,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 if !any {
                     ui.multiply_opacity(0.4);
                 }
-                let at = Pos2::new(place.left() + 2.0 + ICON * 0.5, y);
+                let at = Pos2::new(place.left() + ICON * 0.5, y);
                 paint_project_icon(&ui, at, ICON, image, (own, identity_initial(&block.label)));
-                let left = place.left() + ICON + 8.0;
+                let left = place.left() + ICON + 6.0;
                 paint_truncated_text(ui.painter(), left, y, place.right() - 2.0 - left, &block.label, font, p.foreground_muted);
             }
         }
@@ -239,7 +241,7 @@ impl Marker {
         }
         ui.painter().rect_filled(square, radius, fill);
         if let Some(edge) = edge {
-            ui.painter().rect_stroke(square.expand(2.0), radius, Stroke::new(2.0, edge), StrokeKind::Outside);
+            ui.painter().rect_stroke(square.expand(2.0), radius + 2, Stroke::new(2.0, edge), StrokeKind::Outside);
         }
         if found {
             paint_mark(ui, p, square.right_top() + Vec2::new(-1.0, 1.0), status);
@@ -382,7 +384,8 @@ mod tests {
             cell
         };
         let full_hd = Vec2::new(1400.0, 780.0);
-        assert_eq!(cell(4, 3, full_hd), 2.0 * CELL);
+        assert_eq!(cell(4, 3, full_hd), 3.0 * CELL);
+        assert_eq!(cell(20, 6, full_hd), 2.0 * CELL);
         assert_eq!(cell(24, 12, full_hd), 1.5 * CELL);
         assert_eq!(cell(100, 12, full_hd), CELL);
         assert_eq!(cell(4, 3, Vec2::new(500.0, 100.0)), CELL);
