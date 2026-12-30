@@ -379,7 +379,7 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "doctor",
-    description: "Check the installation, launchers, selected daemon and what Computer Use needs",
+    description: "Check the installation, launchers, bundled skills, selected daemon and what Computer Use needs",
     examples: ["tp doctor --home ~/.paseo-test"],
     effects: "read_only",
     args: [HOME],

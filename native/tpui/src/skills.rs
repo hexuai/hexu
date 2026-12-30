@@ -12,6 +12,40 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 use url::Url;
 
+pub mod bundled;
+
+/// The files of the bundled skills, by their path in a skills directory.
+pub(crate) const SKILL_FILES: [(&str, &[u8]); 7] = [
+    (
+        "tpui-tabbar/SKILL.md",
+        include_bytes!("../skills/tpui-tabbar/SKILL.md"),
+    ),
+    (
+        "tpui-plugin/SKILL.md",
+        include_bytes!("../skills/tpui-plugin/SKILL.md"),
+    ),
+    (
+        "tpui-plugin/scripts/preview.ts",
+        include_bytes!("../skills/tpui-plugin/scripts/preview.ts"),
+    ),
+    (
+        "paseo-tidy/SKILL.md",
+        include_bytes!("../skills/paseo-tidy/SKILL.md"),
+    ),
+    (
+        "paseo-tidy/scripts/tidy.ts",
+        include_bytes!("../skills/paseo-tidy/scripts/tidy.ts"),
+    ),
+    ("tpui-bug-triage/SKILL.md", crate::bug_reports::TRIAGE_SKILL.as_bytes()),
+    ("tpui-bug-fix/SKILL.md", crate::bug_reports::FIX_SKILL.as_bytes()),
+];
+
+const HOME_ROOTS: &[&str] = &[
+    ".gemini/config/skills",
+    ".gemini/antigravity/skills",
+    ".gemini/antigravity-cli/skills",
+];
+
 const ROOTS: &[&str] = &[
     ".agents/skills",
     ".agent/skills",
@@ -1835,7 +1869,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
             fs::copy(&path, &target)?;
         }
     }
-    Ok(())
+    fs::set_permissions(dst, fs::metadata(src)?.permissions())
 }
 
 fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> io::Result<std::process::Output> {
@@ -2615,11 +2649,7 @@ fn scan_inner(workspace: Option<&Path>, need_consolidations: bool) -> Inventory 
         }
     }
     if let Some(home) = &home {
-        for root in [
-            ".gemini/config/skills",
-            ".gemini/antigravity/skills",
-            ".gemini/antigravity-cli/skills",
-        ] {
+        for root in HOME_ROOTS {
             roots.insert(home.join(root), false);
         }
     }
@@ -3711,6 +3741,84 @@ fn compare(latest: Option<&str>, installed: &str) -> Status {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn bundled_skills_compare_contents_and_update_whole_directories() {
+        let home = std::env::temp_dir().join(format!("tpui-bundled-{}", std::process::id()));
+        let bundle = home.join("release/skills");
+        let source = bundle.join("paseo");
+        let paseo = home.join(".gemini/config/skills/paseo");
+        let plugin = home.join(".claude/skills/tpui-plugin");
+        for dir in [&source, &paseo, &plugin] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(source.join("SKILL.md"), "current").unwrap();
+        fs::write(paseo.join("SKILL.md"), "current").unwrap();
+        fs::write(plugin.join("SKILL.md"), include_bytes!("../skills/tpui-plugin/SKILL.md")).unwrap();
+        let check = bundled::Check::scan(&home, &bundle);
+        assert_eq!(check.warning, Some(format!("Outdated local skills\n{}", plugin.display())));
+        fs::write(paseo.join("SKILL.md"), "old").unwrap();
+        fs::write(paseo.join("notes"), "mine").unwrap();
+        fs::write(paseo.join(".paseo-managed-files.json"), r#"{"version":1,"files":{"SKILL.md":"old"}}"#).unwrap();
+        let before = check.recheck();
+        assert_eq!(before.warning.as_ref().unwrap().lines().count(), 3);
+        let old = home.join("previous");
+        fs::hard_link(paseo.join("SKILL.md"), &old).unwrap();
+        let after = before.update();
+        assert!(after.errors.is_empty(), "{:?}", after.errors);
+        assert_eq!(after.updated, 2);
+        assert!(after.warning.is_none() && !after.can_update());
+        assert_eq!(fs::read(old).unwrap(), b"old");
+        let backup = fs::read_dir(paseo.parent().unwrap()).unwrap().flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with(".tpui-backup-paseo-")).unwrap();
+        assert_eq!(fs::read(backup.path().join("original/SKILL.md")).unwrap(), b"old");
+        let manifest: Value = serde_json::from_slice(&fs::read(paseo.join(".paseo-managed-files.json")).unwrap()).unwrap();
+        assert_eq!(manifest["files"]["SKILL.md"].as_str().unwrap().len(), 64);
+        assert_eq!(fs::read(paseo.join("notes")).unwrap(), b"mine");
+        assert_eq!(fs::read(paseo.join("SKILL.md")).unwrap(), b"current");
+        assert_eq!(fs::read(plugin.join("scripts/preview.ts")).unwrap(), include_bytes!("../skills/tpui-plugin/scripts/preview.ts"));
+        assert!(!home.join(".codex").exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn bundled_skills_preserve_edits_after_scan_and_restore_failed_swap() {
+        let home = std::env::temp_dir().join(format!("tpui-skill-swap-{}", std::process::id()));
+        let skill = home.join(".codex/skills/tpui-tabbar");
+        fs::create_dir_all(&skill).unwrap();
+        let file = skill.join("SKILL.md");
+        fs::write(&file, "old").unwrap();
+        let check = bundled::Check::scan(&home, &home.join("no-release"));
+        fs::write(&file, "edited").unwrap();
+        let result = check.update();
+        assert!(result.can_update() && !result.errors.is_empty());
+        let backup = home.join("backup");
+        assert!(bundled::replace_with_backup(&skill, &home.join("missing"), &backup).is_err());
+        assert!(!backup.exists());
+        assert_eq!(fs::read(file).unwrap(), b"edited");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundled_skills_deduplicate_aliases_and_refuse_external_links() {
+        let home = std::env::temp_dir().join(format!("tpui-skill-links-{}", std::process::id()));
+        let skill = home.join(".agents/skills/tpui-tabbar");
+        let alias = home.join(".codex/skills/tpui-tabbar");
+        let external = home.join("other");
+        fs::create_dir_all(&skill).unwrap();
+        fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        fs::write(skill.join("SKILL.md"), "old").unwrap();
+        link_directory(&skill, &alias).unwrap();
+        let check = bundled::Check::scan(&home, &home.join("no-release"));
+        assert_eq!(check.warning.as_ref().unwrap().lines().count(), 2);
+        fs::rename(&skill, &external).unwrap();
+        link_directory(&external, &skill).unwrap();
+        let result = check.update();
+        assert!(!result.can_update() && !result.errors.is_empty());
+        assert_eq!(fs::read(external.join("SKILL.md")).unwrap(), b"old");
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[cfg(unix)]
     #[test]

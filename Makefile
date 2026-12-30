@@ -752,6 +752,7 @@ porffor-package: porffor-web-ui
 	  trap 'rm -rf "$$stage"' EXIT; \
 	  dest="$$stage/files"; \
 	  $(call copy_porffor_assets,$$dest) \
+	  (cd "$(ROOT)/native/tpui/skills" && $(SHA256SUM) */SKILL.md */scripts/*.ts) > "$$dest/tpui-skills.sha256"; \
 	  cp -R "$(PORFFOR_WEB_UI_DIR)" "$$dest/web-ui"; \
 	  cp -R "$(BUILD_DIR)/porffor/plugin-runtime" "$$dest/"; \
 	  $(NODE) "$(ROOT)/scripts/stage-bundled-plugins.ts" "$(ROOT)/plugins" "$$dest/plugins"; \
