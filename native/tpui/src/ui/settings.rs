@@ -1285,33 +1285,36 @@ fn vsync_cap_hint(vsync: bool, max_fps: Option<u32>, refresh_hz: Option<u32>) ->
     }
 }
 
+pub(super) const FPS_PRESETS: &[(Option<u32>, &str)] = &[
+    (None, "Uncapped"),
+    (Some(60), "60"),
+    (Some(120), "120"),
+    (Some(144), "144"),
+    (Some(240), "240"),
+    (Some(360), "360"),
+];
+
 /// How many frames a second are drawn at most: one of the usual rates, or any other by the slider.
 fn show_max_fps_rows(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
-    const CHOICES: &[(Option<u32>, &str)] = &[
-        (None, "Uncapped"),
-        (Some(60), "60"),
-        (Some(120), "120"),
-        (Some(144), "144"),
-        (Some(240), "240"),
-        (Some(360), "360"),
-    ];
     let before = config.effective_max_fps();
     let mut cap = before;
     setting_row(ui, p, "Max FPS", "Limit the frame rate of animations.", |ui| {
-        cap = segmented_control(ui, p, CHOICES, cap).unwrap_or(cap);
+        cap = segmented_control(ui, p, FPS_PRESETS, cap).unwrap_or(cap);
     });
     if let Some(fps) = cap {
         row_rule(ui, p);
-        let mut value = fps as f32;
-        let range = *crate::config::MAX_FPS_RANGE.start() as f32..=*crate::config::MAX_FPS_RANGE.end() as f32;
-        let step = if ui.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
-        let texts = ("Custom limit", "From 15 to 1000. Shift-click a button for steps of 10.");
-        if slider_row(ui, p, texts, &mut value, range, 60.0, (step, " FPS")) {
-            cap = Some(value.round() as u32);
-        }
+        cap = Some(custom_fps_row(ui, p, fps, "From 15 to 1000. Shift-click a button for steps of 10."));
     }
     config.max_fps = if cap == before { config.max_fps } else { cap };
     cap != before
+}
+
+pub(super) fn custom_fps_row(ui: &mut Ui, p: &Palette, fps: u32, subtitle: &str) -> u32 {
+    let mut value = fps as f32;
+    let range = *crate::config::MAX_FPS_RANGE.start() as f32..=*crate::config::MAX_FPS_RANGE.end() as f32;
+    let step = if ui.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
+    slider_row(ui, p, ("Custom limit", subtitle), &mut value, range, 60.0, (step, " FPS"));
+    value.round() as u32
 }
 
 const THEME_GAP: f32 = 12.0;
