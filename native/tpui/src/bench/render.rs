@@ -11,6 +11,15 @@ use std::time::Instant;
 const SIZE: [u32; 2] = [1280, 820];
 
 fn scene(name: &str) -> App {
+    if matches!(name, "GroupedTabs" | "OpenTabs") {
+        let mut app = App::with_tabs(if name == "GroupedTabs" { 2_000 } else { 500 });
+        if name == "OpenTabs" {
+            app.state.tab_groups.groups.clear();
+        }
+        app.state.config.show_cpu_use = false;
+        app.state.config.show_fps_hud = false;
+        return app;
+    }
     let mut app = App::new();
     app.add_workspaces(if name == "LargeBoard" { 10_000 } else { 40 });
     let state = &mut app.state;
@@ -113,6 +122,8 @@ pub fn run() {
         "Conversation",
         "LongChat",
         "LongFind",
+        "GroupedTabs",
+        "OpenTabs",
         "StreamTable",
         "ToolOutput",
         "DenseFind",
@@ -252,6 +263,9 @@ pub fn run() {
                     c.start();
                 }
                 let start = Instant::now();
+                if matches!(name, "GroupedTabs" | "OpenTabs") {
+                    app.state.changes.pane(crate::pane::Pane::Tabs);
+                }
                 if name == "StreamTable" {
                     let timeline = app.state().timelines.get_mut("ag-0").unwrap();
                     timeline.push_item(super::item(json!({

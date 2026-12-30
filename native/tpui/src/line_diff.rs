@@ -33,14 +33,47 @@ fn can_search(old: &[&str], new: &[&str]) -> bool {
     !old.is_empty() && !new.is_empty() && old.len().abs_diff(new.len()) <= 2 * MAX_MYERS_HALF_D
 }
 
+const INSERTED: usize = usize::MAX;
+const REMOVED: usize = usize::MAX - 1;
+
+/// If the shared lines form the same sequence on each side, every shortest
+/// edit script must match all of them, including every repeated occurrence.
+/// Tagging old-only lines leaves cross-side equality unchanged on fallback.
+fn aligned_pairs(a: &mut [usize], b: &[usize], distinct: usize) -> Option<usize> {
+    let mut present = vec![false; distinct];
+    for &id in b {
+        if id != INSERTED {
+            present[id] = true;
+        }
+    }
+    let mut common = b.iter().copied().filter(|&id| id != INSERTED);
+    let mut pairs = 0;
+    for id in a {
+        if !present[*id] {
+            *id = REMOVED;
+        } else if common.next() == Some(*id) {
+            pairs += 1;
+        } else {
+            return None;
+        }
+    }
+    common.next().is_none().then_some(pairs)
+}
+
+struct SearchInput {
+    old: Vec<usize>,
+    new: Vec<usize>,
+    aligned: Option<usize>,
+}
+
 /// Return None when all lines can be emitted as removals followed by additions.
-/// Only equality across the two sides matters, so new-only lines share a sentinel.
-fn search_input(old: &[&str], new: &[&str]) -> Option<(Vec<usize>, Vec<usize>)> {
+/// The edit limit applies even when matching every shared line is possible.
+fn search_input(old: &[&str], new: &[&str]) -> Option<SearchInput> {
     if !can_search(old, new) {
         return None;
     }
     let mut ids = HashMap::with_capacity(old.len());
-    let a = old
+    let mut a: Vec<_> = old
         .iter()
         .map(|&line| {
             let next = ids.len();
@@ -48,14 +81,14 @@ fn search_input(old: &[&str], new: &[&str]) -> Option<(Vec<usize>, Vec<usize>)> 
         })
         .collect();
     let mut shared = 0;
-    let b = new
+    let b: Vec<_> = new
         .iter()
         .map(|&line| match ids.get(line) {
             Some(&id) => {
                 shared += 1;
                 id
             }
-            None => usize::MAX,
+            None => INSERTED,
         })
         .collect();
     // At most this many pairs can align, even if we ignore their order.
@@ -63,7 +96,20 @@ fn search_input(old: &[&str], new: &[&str]) -> Option<(Vec<usize>, Vec<usize>)> 
     if pairs == 0 || old.len() + new.len() - 2 * pairs > 2 * MAX_MYERS_HALF_D {
         return None;
     }
-    Some((a, b))
+    let aligned = if shared >= a.len() {
+        // An alignment would consume all old lines, so no tags are needed.
+        a.iter()
+            .copied()
+            .eq(b.iter().copied().filter(|&id| id != INSERTED))
+            .then_some(shared)
+    } else {
+        aligned_pairs(&mut a, &b, ids.len())
+    };
+    Some(SearchInput {
+        old: a,
+        new: b,
+        aligned,
+    })
 }
 
 fn matching_ends(old: &[&str], new: &[&str]) -> (usize, usize) {
@@ -86,25 +132,33 @@ pub(crate) fn diff_line_ops(old: &[&str], new: &[&str]) -> Vec<LineOp> {
     let (prefix, suffix) = matching_ends(old, new);
     let old_mid = &old[prefix..old.len() - suffix];
     let new_mid = &new[prefix..new.len() - suffix];
-    let mut ops = Vec::with_capacity(old.len() + new_mid.len());
+    let input = search_input(old_mid, new_mid);
+    let paired = input.as_ref().and_then(|input| input.aligned).unwrap_or(0);
+    let mut ops = Vec::with_capacity(old.len() + new_mid.len() - paired);
     for i in 0..prefix {
         ops.push(LineOp::Equal(i, i));
     }
 
-    if let Some((a, b)) = search_input(old_mid, new_mid) {
-        myers_rec(
-            &a,
-            &b,
-            prefix,
-            prefix,
-            &mut Vec::new(),
-            &mut Vec::new(),
-            &mut ops,
-        );
-        normalize_line_ops(&mut ops[prefix..]);
-    } else {
-        ops.extend((prefix..old.len() - suffix).map(LineOp::Delete));
-        ops.extend((prefix..new.len() - suffix).map(LineOp::Insert));
+    match input {
+        None => {
+            ops.extend((prefix..old.len() - suffix).map(LineOp::Delete));
+            ops.extend((prefix..new.len() - suffix).map(LineOp::Insert));
+        }
+        Some(input) if input.aligned.is_some() => {
+            push_aligned(&mut ops, &input.old, &input.new, prefix);
+        }
+        Some(input) => {
+            myers_rec(
+                &input.old,
+                &input.new,
+                prefix,
+                prefix,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut ops,
+            );
+            normalize_line_ops(&mut ops[prefix..]);
+        }
     }
 
     let old_suf = old.len() - suffix;
@@ -113,6 +167,24 @@ pub(crate) fn diff_line_ops(old: &[&str], new: &[&str]) -> Vec<LineOp> {
         ops.push(LineOp::Equal(old_suf + k, new_suf + k));
     }
     ops
+}
+
+/// Emit removals before additions within each changed block, as in normalize_line_ops.
+fn push_aligned(ops: &mut Vec<LineOp>, a: &[usize], b: &[usize], prefix: usize) {
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        if a.get(i) == Some(&REMOVED) {
+            ops.push(LineOp::Delete(prefix + i));
+            i += 1;
+        } else if b.get(j) == Some(&INSERTED) {
+            ops.push(LineOp::Insert(prefix + j));
+            j += 1;
+        } else {
+            ops.push(LineOp::Equal(prefix + i, prefix + j));
+            i += 1;
+            j += 1;
+        }
+    }
 }
 
 fn myers_rec(
@@ -459,16 +531,19 @@ pub(crate) fn unified_diff_stats(old: &str, new: &str) -> (usize, usize) {
         return fallback;
     }
     let (mut vf, mut vb) = (Vec::new(), Vec::new());
+    // An aligned pair uses two lines and contributes zero edits.
+    let count = |(edits, _)| (old.len() + new.len() - edits) / 2;
     // Avoid interning sparse edits of up to eight lines.
-    let found = find_middle_snake(old, new, 4, &mut vf, &mut vb).or_else(|| {
-        let (a, b) = search_input(old, new)?;
-        find_middle_snake(&a, &b, MAX_MYERS_HALF_D, &mut vf, &mut vb)
-    });
-    let Some((edits, _)) = found else {
-        return fallback;
-    };
-    // Each aligned pair uses two lines and contributes zero edits.
-    let pairs = (old.len() + new.len() - edits) / 2;
+    let pairs = find_middle_snake(old, new, 4, &mut vf, &mut vb)
+        .map(count)
+        .or_else(|| {
+            let input = search_input(old, new)?;
+            input.aligned.or_else(|| {
+                find_middle_snake(&input.old, &input.new, MAX_MYERS_HALF_D, &mut vf, &mut vb)
+                    .map(count)
+            })
+        })
+        .unwrap_or(0);
     (new.len() - pairs, old.len() - pairs)
 }
 
@@ -497,6 +572,53 @@ mod tests {
             assert_eq!(unified_diff_stats(&old.join("\n"), &new.join("\n")), (n, n));
             assert!(SEARCH_DEPTHS.get() <= 4);
         }
+    }
+
+    #[test]
+    fn aligned_repeated_lines_need_no_full_search() {
+        use LineOp::{Delete, Equal, Insert};
+        let old = ["old", "}"].repeat(500);
+        let new = ["new", "}"].repeat(500);
+        SEARCH_DEPTHS.set(0);
+        let ops = diff_line_ops(&old, &new);
+        assert_eq!(SEARCH_DEPTHS.get(), 0);
+        let expected = (0..old.len())
+            .step_by(2)
+            .flat_map(|i| [Delete(i), Insert(i), Equal(i + 1, i + 1)]);
+        assert!(ops.into_iter().eq(expected));
+        assert_eq!(
+            unified_diff_stats(&old.join("\n"), &new.join("\n")),
+            (500, 500)
+        );
+        assert!(SEARCH_DEPTHS.get() <= 4);
+    }
+
+    #[test]
+    fn ambiguous_matches_keep_myers_order() {
+        use LineOp::{Delete, Equal, Insert};
+        assert_eq!(
+            diff_line_ops(&["old", "same", "same", "old"], &["new", "same", "new"]),
+            [
+                Delete(0),
+                Insert(0),
+                Equal(1, 1),
+                Delete(2),
+                Delete(3),
+                Insert(2)
+            ]
+        );
+        assert_eq!(
+            diff_line_ops(&["old", "one", "two", "old"], &["new", "two", "one", "new"]),
+            [
+                Delete(0),
+                Insert(0),
+                Insert(1),
+                Equal(1, 2),
+                Delete(2),
+                Delete(3),
+                Insert(3)
+            ]
+        );
     }
 
     #[test]

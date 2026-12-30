@@ -1255,6 +1255,11 @@ impl WorkerState {
                     req.limit,
                 )
             };
+            // The worker can sleep indefinitely before the next read.
+            if self.daemon_scratch.row_buf.capacity() > DAEMON_SCRATCH_MAX_BYTES {
+                self.daemon_scratch.row_buf.clear();
+                self.daemon_scratch.row_buf.shrink_to(DAEMON_SCRATCH_SHRINK_BYTES);
+            }
             match res {
                 Ok(Some(page)) if !page.entries.is_empty() => {
                     self.stats.daemon.hits += 1;
@@ -1802,9 +1807,6 @@ impl DaemonReadScratch {
         self.raw_rows.clear();
         self.row_buf.clear();
         self.text_seqs.clear();
-        if self.row_buf.capacity() > DAEMON_SCRATCH_MAX_BYTES {
-            self.row_buf.shrink_to(DAEMON_SCRATCH_SHRINK_BYTES);
-        }
         if self.raw_rows.capacity() < cap {
             self.raw_rows.reserve(cap - self.raw_rows.len());
         }
@@ -1832,6 +1834,11 @@ const DAEMON_TIMELINE_ROWS_SQL: &str =
          LIMIT ?2
      )
      ORDER BY rowid ASC";
+
+const DAEMON_TIMELINE_TEXT_SQL: &str =
+    "SELECT seq_start, text_json FROM timeline_text
+     WHERE scope_id = ?1 AND seq_start >= ?2 AND seq_start <= ?3
+     ORDER BY seq_start, seq";
 
 /// Reads the newest `limit` active rows of an agent (or provider subagent) directly from `paseo.db`.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1971,39 +1978,37 @@ fn read_daemon_timeline_with_scratch(
     );
 
     let mut hydrated_texts: HashMap<i64, String> = HashMap::with_capacity(scratch.text_seqs.len());
-    if let (Some(&first_seq), Some(&last_seq)) =
-        (scratch.text_seqs.first(), scratch.text_seqs.last())
-    {
-        let mut text_stmt = tx.prepare_cached(
-            "SELECT seq_start, text_json FROM timeline_text
-             WHERE scope_id = ?1 AND seq_start >= ?2 AND seq_start <= ?3
-             ORDER BY seq_start, seq",
-        )?;
-        let mut chunks = text_stmt.query(params![scope_id, first_seq, last_seq])?;
-        let mut seq_idx = 0usize;
-        let mut cur_seq: Option<i64> = None;
-        let mut cur_text = String::new();
-        let mut pending_raw = String::new();
-        while let Some(chunk) = chunks.next()? {
-            let seq_start: i64 = chunk.get(0)?;
-            while seq_idx < scratch.text_seqs.len() && scratch.text_seqs[seq_idx] < seq_start {
-                seq_idx += 1;
-            }
-            if seq_idx >= scratch.text_seqs.len() || scratch.text_seqs[seq_idx] != seq_start {
-                continue;
-            }
-            let text_json = chunk.get_ref(1)?.as_str()?;
-            if cur_seq != Some(seq_start) {
-                if let Some(prev) = cur_seq.replace(seq_start) {
-                    finish_text_chunks(&mut cur_text, &mut pending_raw);
-                    hydrated_texts.insert(prev, std::mem::take(&mut cur_text));
+    if !scratch.text_seqs.is_empty() {
+        // Batch nearby messages, but seek past long runs of retired text after compaction.
+        const MAX_SEQ_GAP: u64 = 64;
+        let mut text_stmt = tx.prepare_cached(DAEMON_TIMELINE_TEXT_SQL)?;
+        for seqs in scratch.text_seqs.chunk_by(|a, b| a.abs_diff(*b) <= MAX_SEQ_GAP) {
+            let mut chunks = text_stmt.query(params![scope_id, seqs[0], seqs[seqs.len() - 1]])?;
+            let mut seq_idx = 0usize;
+            let mut cur_seq: Option<i64> = None;
+            let mut cur_text = String::new();
+            let mut pending_raw = String::new();
+            while let Some(chunk) = chunks.next()? {
+                let seq_start: i64 = chunk.get(0)?;
+                while seq_idx < seqs.len() && seqs[seq_idx] < seq_start {
+                    seq_idx += 1;
                 }
+                if seqs.get(seq_idx) != Some(&seq_start) {
+                    continue;
+                }
+                let text_json = chunk.get_ref(1)?.as_str()?;
+                if cur_seq != Some(seq_start) {
+                    if let Some(prev) = cur_seq.replace(seq_start) {
+                        finish_text_chunks(&mut cur_text, &mut pending_raw);
+                        hydrated_texts.insert(prev, std::mem::take(&mut cur_text));
+                    }
+                }
+                decode_text_chunk(&mut cur_text, &mut pending_raw, text_json);
             }
-            decode_text_chunk(&mut cur_text, &mut pending_raw, text_json);
-        }
-        if let Some(prev) = cur_seq {
-            finish_text_chunks(&mut cur_text, &mut pending_raw);
-            hydrated_texts.insert(prev, cur_text);
+            if let Some(prev) = cur_seq {
+                finish_text_chunks(&mut cur_text, &mut pending_raw);
+                hydrated_texts.insert(prev, cur_text);
+            }
         }
     }
     tx.commit()?;
@@ -3800,6 +3805,50 @@ mod tests {
             TimelineItem::AssistantMessage { text, .. } => assert_eq!(text, "Hello from SQLite!"),
             other => panic!("expected assistant message, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn daemon_read_seeks_past_retired_text_and_releases_large_row_buffers() {
+        let dir = TempDir::new("daemon-gap");
+        let path = dir.0.join("paseo.db");
+        create_mock_daemon_db(&path);
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                r#"INSERT INTO timeline_rows VALUES
+                     (1, 6, 5000, 5001, 'assistant_message', '{}'),
+                     (1, 5001, 5001, NULL, 'reasoning',
+                      '{"item":{"type":"reasoning","text":""},"seqStart":5001,"seqEnd":5001}');
+                   WITH RECURSIVE retired(n) AS (
+                     SELECT 6 UNION ALL SELECT n + 1 FROM retired WHERE n < 5000
+                   )
+                   INSERT INTO timeline_text SELECT 1, 6, n, '"old"' FROM retired;
+                   INSERT INTO timeline_text VALUES (1, 5001, 5001, '"new"');"#,
+            ).unwrap();
+            db.execute(
+                "UPDATE timeline_rows SET row = printf('%*s', ?1, '') || row WHERE seq_start = 1",
+                [DAEMON_SCRATCH_MAX_BYTES as i64],
+            ).unwrap();
+        }
+        let mut worker = WorkerState::new(
+            CachePaths {
+                cache_db: None,
+                daemon_db_override: Some(path),
+                daemon_server_id_override: None,
+            },
+            Arc::new(Mutex::new(QueryStats::new())),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let req = LoadRequest { server_key: "local".into(), agent_id: "agent-a".into(), limit: 100 };
+        let page = worker.load_page(&req, None, true).expect("local page");
+        assert_eq!(page.entries.len(), 3);
+        assert!(matches!(&page.entries[1].item, TimelineItem::AssistantMessage { text, .. } if text == "Hello from SQLite!"));
+        assert!(matches!(&page.entries[2].item, TimelineItem::Reasoning { text } if text == "new"));
+        let conn = &worker.daemon_db.as_ref().unwrap().1;
+        let stmt = conn.prepare_cached(DAEMON_TIMELINE_TEXT_SQL).unwrap();
+        let steps = stmt.get_status(rusqlite::StatementStatus::VmStep);
+        assert!((1..1000).contains(&steps), "{steps} SQLite VM steps for four active chunks");
+        assert!(worker.daemon_scratch.row_buf.capacity() <= DAEMON_SCRATCH_SHRINK_BYTES);
     }
 
     #[test]
