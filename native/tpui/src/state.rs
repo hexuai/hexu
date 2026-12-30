@@ -29,7 +29,10 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use agents::QUIET_WORKING_THRESHOLD_SECS;
+pub(crate) use agents::{
+    FOREGROUND_WAIT_WARNING_SECS, ForegroundWaitInfo, ForegroundWaitTarget,
+    QUIET_WORKING_THRESHOLD_SECS,
+};
 pub(crate) use appearance::{CommandCenterState, CommandScope, PreviewTheme};
 pub(crate) use attachments::{RemoteImageState, UserImage};
 pub(crate) use browser::BrowserUiState;
@@ -48,8 +51,8 @@ pub(crate) use schedules::ScheduleLogsState;
 pub(crate) use schedules::{ScheduleDerivedState, ScheduleDraft, SchedulesState};
 pub(crate) use terminal::{TerminalDock, TerminalTabs};
 pub(crate) use timeline::{
-    AgentTimeline, Reading, TaskStatus, TimelineRow, TimelineRowKind, open_key, reading_key,
-    tool_label,
+    AgentTimeline, Reading, TaskStatus, TimelineRow, TimelineRowKind, is_shell_tool_call,
+    is_tool_running_status, open_key, reading_key, tool_label,
 };
 #[cfg(test)]
 pub(crate) use timeline::{Restoring, ToolTiming};
@@ -375,6 +378,8 @@ pub struct AppState {
     pub tools_open: bool,
 
     pub timelines: HashMap<String, AgentTimeline>,
+    /// Pending `(agent_id, row_id)` jump requested from outside the timeline (e.g. composer pill).
+    pub pending_timeline_jump: Option<(String, u64)>,
     /// Agents whose history is loaded before anyone opens it.
     timelines_to_load: VecDeque<String>,
     /// Lazily spawned background worker for local SQLite + persistent disk conversation caching.
@@ -739,6 +744,7 @@ impl AppState {
             working_open: false,
             tools_open: false,
             timelines: HashMap::new(),
+            pending_timeline_jump: None,
             timelines_to_load: VecDeque::new(),
             timeline_cache: None,
             hovered_agent: None,
