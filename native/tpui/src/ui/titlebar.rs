@@ -4,6 +4,7 @@
 //! titlebar hints (`ViewportCommand::SetTheme`) across every TPUI theme:
 //! - Windows 2000 delegates rendering to [`super::win2k_window`].
 //! - Windows XP Luna delegates rendering to [`super::winxp_window`].
+//! - Mac OS 9 centers the title between Platinum ridges and inset window controls.
 //! - Windows Vista Aero renders a translucent Aero glass titlebar with glossy glowing caption buttons.
 //! - macOS Liquid Glass renders a translucent crystal titlebar with left-aligned traffic-light orbs
 //!   and a centered title.
@@ -218,7 +219,7 @@ pub const fn uses_native_decorations(theme: ThemeKind, titlebar_style: TitlebarS
     if cfg!(target_os = "ios") {
         return true;
     }
-    if matches!(theme, ThemeKind::Windows2000 | ThemeKind::WinXp) {
+    if matches!(theme, ThemeKind::Windows2000 | ThemeKind::WinXp | ThemeKind::MacOs9) {
         return false;
     }
     matches!(titlebar_style, TitlebarStyle::System)
@@ -283,6 +284,7 @@ pub fn sync(ctx: &Context, state: &AppState) -> bool {
     } else {
         state.palette.win2k
             || state.palette.winxp
+            || state.palette.macos9
             || state.config.titlebar_style == TitlebarStyle::Custom
     };
 
@@ -337,7 +339,7 @@ pub fn look() -> WindowLook {
     LOOK.get()
 }
 
-/// Whether the modern/glass custom titlebar should wrap this frame (Win2k and WinXP draw their own).
+/// Whether the shared custom titlebar should wrap this frame (Win2k and WinXP draw their own).
 pub fn is_active(state: &AppState) -> bool {
     !cfg!(target_os = "ios") && !state.palette.win2k && !state.palette.winxp && LOOK.get().bare
 }
@@ -345,7 +347,7 @@ pub fn is_active(state: &AppState) -> bool {
 /// Vertical offset consumed by the custom titlebar at the top of the window, in logical points.
 pub fn top_offset(state: &AppState) -> f32 {
     if is_active(state) && !LOOK.get().fullscreen {
-        ui_row(BAR_HEIGHT)
+        ui_row(if state.palette.macos9 { 24.0 } else { BAR_HEIGHT })
     } else {
         0.0
     }
@@ -363,12 +365,16 @@ pub fn look_key() -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TitlebarVisual {
     Standard,
+    Platinum,
     VistaAero(GlassMaterial),
     LiquidGlass(GlassMaterial),
 }
 
 impl TitlebarVisual {
     pub const fn from_palette(p: &Palette) -> Self {
+        if p.macos9 {
+            return Self::Platinum;
+        }
         match p.glass {
             Some(g) if matches!(g.kind, GlassKind::VistaAero) => Self::VistaAero(g),
             Some(g) if matches!(g.kind, GlassKind::LiquidGlass) => Self::LiquidGlass(g),
@@ -377,7 +383,7 @@ impl TitlebarVisual {
     }
 
     pub const fn is_macos_style(self) -> bool {
-        matches!(self, Self::LiquidGlass(_))
+        matches!(self, Self::LiquidGlass(_) | Self::Platinum)
     }
 }
 
@@ -450,6 +456,22 @@ pub fn titlebar_layout(
     let cy = bar.center().y.round();
 
     match visual {
+        TitlebarVisual::Platinum => {
+            let slot = |kind, x| CaptionButtonSlot {
+                kind,
+                rect: Rect::from_center_size(Pos2::new(x, cy), Vec2::splat(16.0)),
+            };
+            let buttons = [
+                slot(WindowButton::Close, bar.left() + 14.0),
+                slot(WindowButton::MaximizeRestore, bar.right() - 34.0),
+                slot(WindowButton::Minimize, bar.right() - 14.0),
+            ];
+            let left = buttons[0].rect.right() + 3.0;
+            let right = (buttons[1].rect.left() - 3.0).max(left);
+            let drag_rect = bar.with_min_x(left).with_max_x(right).with_min_y(drag_top);
+            let title_rect = bar.shrink2(Vec2::new(50.0, 0.0));
+            TitlebarLayout { bar, client, drag_rect, title_rect, mark_center: None, buttons }
+        }
         TitlebarVisual::LiquidGlass(_) => {
             // macOS traffic-light controls on the left: Close, Minimize, Maximize/Restore.
             const HIT: f32 = 18.0;
@@ -619,6 +641,7 @@ fn titlebar_key(state: &AppState, window: Rect, bar_h: f32, look: WindowLook) ->
     window.max.y.to_bits().hash(&mut h);
     bar_h.to_bits().hash(&mut h);
     super::window_title(state).hash(&mut h);
+    state.palette.macos9.hash(&mut h);
     state.palette.glass.is_some().hash(&mut h);
     state.palette.dark.hash(&mut h);
     state.palette.surface_sidebar.hash(&mut h);
@@ -636,7 +659,7 @@ pub fn show(ui: &mut Ui, state: &AppState) -> Ui {
 
     let p = state.palette;
     let visual = TitlebarVisual::from_palette(&p);
-    let bar_h = ui_row(BAR_HEIGHT);
+    let bar_h = top_offset(state);
     let can_resize = look.can_resize();
     let layout = titlebar_layout(window, visual, bar_h, can_resize);
 
@@ -689,6 +712,11 @@ fn paint_window_frame(
 ) {
     let focus_alpha = if look.focused { 1.0 } else { 0.55 };
     match visual {
+        TitlebarVisual::Platinum => {
+            crate::macos9::frame(painter, window, p.surface_sidebar, false);
+            let w = 1.0 / painter.ctx().pixels_per_point();
+            painter.rect_filled(bar.with_min_y(bar.bottom() - w), 0, p.foreground);
+        }
         TitlebarVisual::Standard => {
             // Paint the titlebar and outer frame strips in `surface_sidebar` to blend seamlessly.
             painter.rect_filled(bar, 0.0, p.surface_sidebar);
@@ -902,13 +930,18 @@ fn show_caption_buttons(
                 ui.painter().line_segment([Pos2::new(x, top), Pos2::new(x, bot)], Stroke::new(1.0, g.bevel_outer));
             }
         }
-        TitlebarVisual::Standard => {
+        TitlebarVisual::Standard | TitlebarVisual::Platinum => {
             for (i, slot) in layout.buttons.iter().enumerate() {
                 let name = slot.kind.label(look.maximized);
                 let resp = ui.interact(slot.rect, base_id.with(i), Sense::click());
                 crate::render_cache::record_widget(&resp);
                 resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-                paint_standard_button(ui.painter(), slot.rect, slot.kind, &resp, p, look);
+                if p.macos9 {
+                    crate::macos9::caption(ui.painter(), slot.rect, slot.kind, resp.hovered(),
+                        resp.is_pointer_button_down_on(), resp.has_focus());
+                } else {
+                    paint_standard_button(ui.painter(), slot.rect, slot.kind, &resp, p, look);
+                }
                 if tooltip(resp, p, name, None).clicked() {
                     ctx.send_viewport_cmd(slot.kind.command(look.maximized));
                 }
@@ -1199,6 +1232,7 @@ fn paint_title_and_mark(
     }
 
     let (weight, text_color) = match visual {
+        TitlebarVisual::Platinum => (Weight::Bold, if look.focused { p.foreground } else { p.foreground_muted }),
         TitlebarVisual::LiquidGlass(_) => (
             Weight::SemiBold,
             if look.focused { p.foreground } else { p.foreground_muted },
@@ -1217,6 +1251,11 @@ fn paint_title_and_mark(
     if visual.is_macos_style() {
         // Center the title inside the available clip when it fits; otherwise truncate from left.
         let galley = cached_no_wrap_galley(painter, &title, font.clone(), text_color);
+        if p.macos9 {
+            let span = layout.bar.with_min_x(layout.drag_rect.left()).with_max_x(layout.drag_rect.right());
+            let gap = galley.size().x.min(max_width) * 0.5 + 7.0;
+            crate::macos9::ridges(painter, span, layout.bar.center().x, gap);
+        }
         if galley.size().x <= max_width {
             let x = (layout.bar.center().x - galley.size().x * 0.5)
                 .clamp(layout.title_rect.left(), layout.title_rect.right() - galley.size().x);
@@ -1278,6 +1317,7 @@ mod tests {
         assert!(!uses_native_decorations(ThemeKind::Windows2000, TitlebarStyle::System));
         assert!(!uses_native_decorations(ThemeKind::Windows2000, TitlebarStyle::Custom));
         assert!(!uses_native_decorations(ThemeKind::WinXp, TitlebarStyle::System));
+        assert!(!uses_native_decorations(ThemeKind::MacOs9, TitlebarStyle::System));
         assert!(!uses_native_decorations(ThemeKind::WinXp, TitlebarStyle::Custom));
     }
 
@@ -1306,6 +1346,7 @@ mod tests {
             ThemeKind::LiquidGlass,
             ThemeKind::Windows2000,
             ThemeKind::WinXp,
+            ThemeKind::MacOs9,
         ] {
             let p = Palette::for_theme(kind);
             assert_eq!(
@@ -1368,6 +1409,7 @@ mod tests {
         let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0));
         for visual in [
             TitlebarVisual::Standard,
+            TitlebarVisual::Platinum,
             TitlebarVisual::VistaAero(GlassMaterial::vista_aero()),
             TitlebarVisual::LiquidGlass(GlassMaterial::liquid_glass()),
         ] {
@@ -1401,6 +1443,16 @@ mod tests {
             assert_eq!(maximized.client.right(), window.right());
             assert_eq!(maximized.client.bottom(), window.bottom());
         }
+
+        let platinum = titlebar_layout(window, TitlebarVisual::Platinum, 24.0, true);
+        let [close, zoom, shade] = platinum.buttons;
+        assert_eq!(close.kind, WindowButton::Close);
+        assert_eq!(zoom.kind, WindowButton::MaximizeRestore);
+        assert_eq!(shade.kind, WindowButton::Minimize);
+        assert!(close.rect.right() < platinum.title_rect.left());
+        assert!(platinum.title_rect.right() < zoom.rect.left());
+        assert!(zoom.rect.right() < shade.rect.left());
+        assert_eq!(platinum.title_rect.center(), platinum.bar.center());
 
         // Liquid Glass places traffic lights on the left (Close leftmost) and centers the title.
         let mac = titlebar_layout(window, TitlebarVisual::LiquidGlass(GlassMaterial::liquid_glass()), BAR_HEIGHT, true);

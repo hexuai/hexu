@@ -37,6 +37,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     theme::set_ui_font_size(state.config.ui_font_size);
     let win2k = state.palette.win2k;
     let winxp = state.palette.winxp;
+    let macos9 = state.palette.macos9;
+    if !macos9 && crate::macos9::is_active() {
+        win2k::undress(&ctx);
+    }
+    crate::macos9::set_active(macos9);
     if !win2k && win2k::is_active() {
         win2k::undress(&ctx);
         win2k_window::hide();
@@ -156,7 +161,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         manager_dictation::show_rename_dialog(&ctx, state);
         show_toast(&ctx, state, toast_anchor);
         ping::paint_overlay(&ctx, &state.palette);
-        if win2k || winxp {
+        if win2k || winxp || macos9 {
             win2k::dress(&ctx);
         }
         vibe::paint_overlay(&ctx, state, input_snap.now_time);
@@ -203,7 +208,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             accounts::show_account_dialog(&ctx, state);
         }
         show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0));
-        if win2k || winxp {
+        if win2k || winxp || macos9 {
             win2k::dress(&ctx);
         }
         if !ctx.will_discard() {
@@ -404,7 +409,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let center = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }))
         .show(ui, |ui| {
-            if (win2k || winxp) && !phone {
+            if (win2k || winxp || macos9) && !phone {
                 return show_sheet(ui, state, &p, tabs_on_left, shell_right);
             }
             let spacing = ui.spacing().item_spacing;
@@ -601,10 +606,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     state.panes.end(&ctx);
 
-    if win2k || winxp {
+    if win2k || winxp || macos9 {
         win2k::dress(&ctx);
     }
-    if state.palette.win2k != win2k || state.palette.winxp != winxp {
+    if state.palette.win2k != win2k || state.palette.winxp != winxp || state.palette.macos9 != macos9 {
         ctx.request_discard("the theme draws its controls differently");
     }
     if !ctx.will_discard() {

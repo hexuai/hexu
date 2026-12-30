@@ -128,7 +128,7 @@ pub(super) fn daybreak_mode_row(ui: &mut Ui, p: &Palette, db: DaybreakState<'_>)
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, menu_row_height()), Sense::click());
     let hot = resp.hovered() || resp.has_focus();
-    let row_p = if (p.win2k || p.winxp) && hot {
+    let row_p = if p.classic_controls() && hot {
         p.on_selection()
     } else {
         p.in_row_on(hot, ui.stack().bg_color().blend(hover_fill(p)))
@@ -141,7 +141,7 @@ pub(super) fn daybreak_mode_row(ui: &mut Ui, p: &Palette, db: DaybreakState<'_>)
     } else {
         CornerRadius::same(5)
     };
-    if (p.win2k || p.winxp) && hot {
+    if p.classic_controls() && hot {
         ui.painter().rect_filled(rect, radius, p.surface_selected);
     } else {
         let fill = if hot { colors.hover_bg } else { colors.row_bg };
@@ -158,7 +158,7 @@ pub(super) fn daybreak_mode_row(ui: &mut Ui, p: &Palette, db: DaybreakState<'_>)
     let cy = rect.center().y;
     let left = rect.left() + 8.0;
     let right = rect.right() - 8.0;
-    let dot_color = if (p.win2k || p.winxp) && hot { colors.text } else { colors.dot };
+    let dot_color = if p.classic_controls() && hot { colors.text } else { colors.dot };
     ui.painter().circle_filled(Pos2::new(left + 3.5, cy), 3.5, dot_color);
     paint_icon(ui, Icon::Sunrise, Pos2::new(left + 19.0, cy), 14.0, colors.text);
     let track = Rect::from_center_size(Pos2::new(right - 14.0, cy), Vec2::new(28.0, 16.0));

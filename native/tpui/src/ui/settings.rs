@@ -1161,8 +1161,8 @@ fn show_appearance_section(
         section_heading(ui, p, "Window", "How the window titlebar and frame are drawn.");
         card(ui, p, |ui| {
             preview::window(ui, p, config.titlebar_style);
-            let detail = if p.win2k || p.winxp {
-                "Windows 2000 and Windows XP always use their classic titlebars. This applies to other themes."
+            let detail = if p.classic_controls() {
+                "Windows 2000, Windows XP and Mac OS 9 always use their classic titlebars."
             } else {
                 config.titlebar_style.description()
             };
@@ -1657,6 +1657,9 @@ fn paint_win2k_preview(painter: &egui::Painter, rect: Rect) {
 fn paint_theme_preview(painter: &egui::Painter, rect: Rect, t: &Palette) {
     if t.win2k {
         return paint_win2k_preview(painter, rect);
+    }
+    if t.macos9 {
+        return crate::macos9::preview(painter, rect);
     }
     if t.winxp {
         return crate::winxp::paint_preview(painter, rect);
