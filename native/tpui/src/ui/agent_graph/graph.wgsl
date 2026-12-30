@@ -141,7 +141,7 @@ fn vs_mark(
         case SPRITE: {
             let d = corner.xy * a.zw;
             let at = a.xy + vec2(d.x * b.x - d.y * b.y, d.x * b.y + d.y * b.x);
-            let cell = vec3(f32(what.y & 1023u), f32((what.y >> 10u) & 1023u), f32(what.y >> 20u));
+            let cell = vec3(f32(what.y & 2047u), f32((what.y >> 11u) & 2047u), f32(what.y >> 22u));
             return vertex(at, in_cell(cell, corner.xy * 0.5 + 0.5), color);
         }
         case PIECE: {
@@ -187,8 +187,8 @@ fn vs_mark(
             let t = vec2(n.x * b.x + n.y * b.y, n.y * b.x - n.x * b.y);
             let around = select(atan2(t.x, ball.x), 0.0, t.x == 0.0 && ball.x == 0.0);
             let down = 0.5 + asin(clamp(t.y, -1.0, 1.0)) / PI;
-            let left = f32(what.y % 2u) * 2.0 * TURN;
-            let top = f32(256u + what.y / 2u * SURFACE_HEIGHT);
+            let left = 1.0 + f32(what.y % 2u) * STRIDE;
+            let top = f32(TOP + what.y / 2u * SURFACE_HEIGHT);
             let texel = vec2(
                 left + (0.25 + around / (2.0 * PI) + a.w) * TURN,
                 top + 1.0 + down * (f32(SURFACE_HEIGHT) - 2.0),
@@ -235,12 +235,13 @@ fn sky(column: u32, row: u32) -> VertexOutput {
 /// One field of the grid that carries the sky.
 @vertex
 fn vs_sky(@builtin(vertex_index) index: u32, @builtin(instance_index) field: u32) -> VertexOutput {
-    var corners = array(0u, 1u, 2u, 1u, 3u, 2u);
-    let corner = corners[index];
+    let corner = index;
     let column = field % SKY_STEPS;
     let row = field / SKY_STEPS;
     var out = sky(column + (corner & 1u), row + (corner >> 1u));
     // Keeps the corners of a field together where the map starts again.
-    out.tex_coord.x -= round(out.tex_coord.x - sky(column, row).tex_coord.x);
+    if corner != 0u {
+        out.tex_coord.x -= round(out.tex_coord.x - sky(column, row).tex_coord.x);
+    }
     return out;
 }

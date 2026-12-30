@@ -132,6 +132,7 @@ help:
 	@echo "make tpui-flatpak     it as a Flatpak bundle in $(DIST_DIR) (needs flatpak-builder)"
 	@echo "make tpui-dmg         it as a macOS disk image in $(DIST_DIR) (on a Mac)"
 	@echo "make tpui-exe         it as one program in $(DIST_DIR) (on Windows, with Visual Studio)"
+	@echo "make tpui-cross-windows  MSVC x64 release on Linux (with the CI cross toolchain)"
 	@echo "make tpui-wire-check  its wire format against the paseo submodule"
 	@echo "make tp-check         build tp and check its options, output and errors"
 	@echo "make porffor-compiler fetch, patch and prepare the pinned Porffor compiler"
@@ -708,6 +709,16 @@ tpui-exe: tpui
 	cp "$(BUILD_DIR)/tpui/tpui-licenses.txt" "$(TPUI_PACKAGE)-licenses.txt"
 	$(call sha256_beside,$(TPUI_PACKAGE).exe)
 
+.PHONY: tpui-cross-windows
+# Zig cannot supply the Windows C and C++ headers to the pinned Ghostty build on Linux.
+tpui-cross-windows:
+	cd "$(ROOT)/native/tpui" && CARGO_TARGET_DIR="$(TPUI_TARGET)" \
+	  $(CARGO) xwin build --release --locked --target x86_64-pc-windows-msvc --bin tpui
+	mkdir -p "$(DIST_DIR)"
+	cp "$(TPUI_TARGET)/x86_64-pc-windows-msvc/release/tpui.exe" "$(DIST_DIR)/tpui-windows-x64.exe"
+	bash scripts/ci-verify-cross.sh x86_64-pc-windows-msvc "$(DIST_DIR)/tpui-windows-x64.exe" gui
+	$(call sha256_beside,$(DIST_DIR)/tpui-windows-x64.exe)
+
 # A release has one file for each program: tp, paseo-tp and, on Linux, tpui.
 dist: porffor-dist
 porffor-dist: porffor-cli porffor-supervisor porffor-worker tp $(UI)
@@ -757,7 +768,19 @@ porffor-package: porffor-web-ui
 	  $(NODE) "$(ROOT)/scripts/stage-bundled-plugins.ts" "$(ROOT)/plugins" "$$dest/plugins"; \
 	  $(if $(filter linux-x64,$(HOST_NAME)),PORF_ENTRY="$(PORFFOR_DIR)/runtime/index.js" $(NODE) "$(ROOT)/scripts/precompile-bundled-plugins.ts" "$$dest";) \
 	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",paseo-tp$(EXE) paseo$(EXE) paseo-daemon$(EXE) paseo-worker$(EXE) paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
-	  if [ -n "$(EXE)" ] && [ -f "$(BUILD_DIR)/porffor/libsqlite3-0.dll" ]; then cp "$(BUILD_DIR)/porffor/libsqlite3-0.dll" "$$dest/"; fi; \
+	  if [ -n "$(EXE)" ]; then \
+	    clang_bin=$$(dirname "$$(command -v clang)"); \
+	    cp "$$clang_bin/libc++.dll" "$$clang_bin/libunwind.dll" "$$clang_bin/libz-1.dll" "$$dest/"; \
+	    cp "$$dest/libc++.dll" "$$dest/libunwind.dll" "$$dest/plugin-runtime/"; \
+	    licenses="$$clang_bin/../share/licenses"; \
+	    libcxx_license="$$licenses/libc++-runtime/LICENSE"; \
+	    if [ ! -f "$$libcxx_license" ]; then libcxx_license="$$licenses/libc++/LICENSE"; fi; \
+	    mkdir -p "$$dest/licenses"; \
+	    cp "$$libcxx_license" "$$dest/licenses/libc++-LICENSE"; \
+	    cp "$$licenses/libunwind/LICENSE" "$$dest/licenses/libunwind-LICENSE"; \
+	    cp "$$licenses/zlib/LICENSE" "$$dest/licenses/zlib-LICENSE"; \
+	    if [ -f "$(BUILD_DIR)/porffor/libsqlite3-0.dll" ]; then cp "$(BUILD_DIR)/porffor/libsqlite3-0.dll" "$$dest/"; fi; \
+	  fi; \
 	  $(if $(MUSL_LIBS),cp -R "$(MUSL_LIBS)/licenses" "$$dest/"; cp "$(GLIBC_LIBS)/licenses"/* "$$dest/licenses/"; cp "$(PORFFOR_DIR)/LICENSE" "$$dest/licenses/porffor-LICENSE";) \
 	  tar -C "$$dest" -cf - . | zstd -q -$(PACKAGE_LEVEL) --long=23 -T$(PORFFOR_JOBS) -o "$$stage/payload"; \
 	  $(SHA256SUM) < "$$stage/payload" | cut -c1-16 > "$$stage/payload-id"; \

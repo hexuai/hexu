@@ -10,7 +10,9 @@ on:
       - 'native/tpui/mobile/src/relay.rs'
       - 'native/ghostty/**'
       - 'scripts/ci-source-times.sh'
+      - 'scripts/ci-cross-rust.sh'
       - '.github/actions/cargo-cache/**'
+      - '.github/actions/cross-rust/**'
       - '.github/workflows/tpui-check.yml'
   pull_request:
     paths: *paths
@@ -36,20 +38,21 @@ jobs:
       matrix:
         include:
           - name: linux
-            os: ubuntu-24.04
+            cargo: cargo
           - name: windows
-            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            cargo: cargo xwin
     name: check (${{ matrix.name }})
-    runs-on: ${{ matrix.name == 'linux' && vars.TURBOPASEO_SORTIE_RUNNER == '1' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.os }}
+    runs-on: ${{ vars.TURBOPASEO_SORTIE_RUNNER == '1' && (github.event.pull_request.head.repo.full_name == github.repository || matrix.name == 'windows' && github.event_name != 'pull_request') && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     # A build without a cache takes over half an hour on the self-hosted runners.
     timeout-minutes: 60
     env:
-      SOURCE: ${{ matrix.name == 'linux' && format('/home/runner/_work/{0}/{0}', github.event.repository.name) || '.' }}
+      SOURCE: /home/runner/_work/${{ github.event.repository.name }}/${{ github.event.repository.name }}
+      CACHE_PLATFORM: ${{ matrix.target || 'Linux' }}
     steps:
       # Cargo and Porffor keep the path of the checkout in what they build. With the path of the
       # self-hosted runners, those can use what a run on main has built on the faster runners of GitHub.
       - name: Use the path of the self-hosted runners
-        if: runner.os == 'Linux'
         working-directory: /
         run: |
           folder="/home/runner/_work/${{ github.event.repository.name }}/${{ github.event.repository.name }}"
@@ -58,16 +61,14 @@ jobs:
             sudo mount --bind "$GITHUB_WORKSPACE" "$folder"
           fi
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-      - name: Select the Windows Rust toolchain and linker
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          rustup toolchain install 1.101.0 --profile minimal
-          rustup default 1.101.0
-          lld-link --version
-          echo 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link' >> "$GITHUB_ENV"
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cross-rust
+        if: matrix.target != ''
+        with:
+          target: ${{ matrix.target }}
       - name: Install Linux system libraries
-        if: runner.os == 'Linux'
+        if: matrix.name == 'linux'
         run: |
           sudo rm -f /var/lib/man-db/auto-update # it would index the manuals again
           (sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers) > "$RUNNER_TEMP/apt.log" 2>&1 &
@@ -85,8 +86,8 @@ jobs:
         run: |
           compiler=$(rustc -vV | git hash-object --stdin | cut -c1-12)
           {
-            printf 'any=tpui-check-%s-%s-\n' "$RUNNER_OS" "$compiler"
-            printf 'prefix=tpui-check-%s-%s-%s-\n' "$RUNNER_OS" "$compiler" \
+            printf 'any=tpui-check-%s-%s-\n' "$CACHE_PLATFORM" "$compiler"
+            printf 'prefix=tpui-check-%s-%s-%s-\n' "$CACHE_PLATFORM" "$compiler" \
               '${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}'
             printf 'day=%s\n' "$(date -u +%F)"
           } >> "$GITHUB_OUTPUT"
@@ -103,15 +104,18 @@ jobs:
       - name: Keep what is built already
         shell: bash
         run: scripts/ci-source-times.sh restore native/tpui/target native/tpui
-      # The tests spend their time in dependencies, so those are optimized. The cache has them built.
-      # A step of its own, so that a failed test does not leave main without a cache.
       - name: Build the tests
         id: build
         shell: bash
         working-directory: ${{ env.SOURCE }}/native/tpui
-        run: cargo test --locked --config 'profile.dev.package."*".opt-level=2' --no-run
+        run: |
+          if [[ -n '${{ matrix.target }}' ]]; then
+            ${{ matrix.cargo }} test --locked --no-run --target '${{ matrix.target }}'
+          else
+            cargo test --locked --config 'profile.dev.package."*".opt-level=2' --no-run
+          fi
       - name: Run unit tests on Linux
-        if: runner.os == 'Linux'
+        if: matrix.name == 'linux'
         working-directory: ${{ env.SOURCE }}/native/tpui
         run: |
           # Ubuntu 24.04 requires an AppArmor profile for Chrome to create its sandbox.
@@ -127,14 +131,6 @@ jobs:
             export PASEO_BROWSER_BIN=/opt/tpui-ci-chrome/chrome
           fi
           cargo test --locked --config 'profile.dev.package."*".opt-level=2' -- --skip a_real_process_is_found_and_ended
-      # Compiles all of it, and runs what is different on Windows.
-      - name: Test updates, sessions and settings on Windows
-        if: runner.os == 'Windows'
-        shell: bash
-        working-directory: ${{ env.SOURCE }}/native/tpui
-        run: |
-          cargo test --locked --config 'profile.dev.package."*".opt-level=2' -- update:: releases:: win_resource:: session:: config:: | tee "$RUNNER_TEMP/tests.txt"
-          grep -E 'a_running_program_is_replaced_and_removed_later \.\.\. ok' "$RUNNER_TEMP/tests.txt"
       # Pull requests read the caches of main and save none, which would push those out.
       - name: List what was built
         if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' }}

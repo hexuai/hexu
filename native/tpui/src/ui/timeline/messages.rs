@@ -302,11 +302,14 @@ pub(super) fn show_user_message(
             } else {
                 md.render_with_images(ui, &text_palette, style, ctx.cwd, None, Some(ctx.images()));
             }
+            md.active_selection_text(ui, ctx.agent_id);
             has_above = true;
         } else if let Some(galley) = galley {
             let slot = find::slot(ui);
             let label = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
             find::mark(ui, slot, label.rect.min, &galley);
+            let row = AssistantQuote::row_id(ui, ctx.agent_id, row_id);
+            AssistantQuote::observe_row(ui, row, label.rect, ctx.agent_id);
             has_above = true;
         }
         if !images.is_empty() {
@@ -389,10 +392,18 @@ pub(super) fn show_user_message(
         );
         child.spacing_mut().item_spacing.x = 4.0;
         copy_button(&mut child, p, "Copy message", text);
+        copy_message_link(&mut child, p, ctx.agent_id, row_id);
         if !text.is_empty() {
             quote_button(&mut child, ctx, text);
         }
         child.label(time_text(p, time));
+    }
+}
+
+fn copy_message_link(ui: &mut Ui, p: &Palette, agent: &str, row: u64) {
+    if IconButton::new(Icon::Link, "Copy message link").small().show(ui, p).clicked() {
+        let link = crate::board::Reference::Conversation { agent: agent.to_owned(), row: Some(row) };
+        crate::clipboard::write_clipboard_text(ui.ctx(), &link.markdown("Conversation message"));
     }
 }
 
@@ -436,6 +447,7 @@ pub(super) fn show_message_footer(
     );
     child.spacing_mut().item_spacing.x = 2.0;
     copy_button(&mut child, p, "Copy message", source);
+    copy_message_link(&mut child, p, ctx.agent_id, row_id);
     let quote_row = AssistantQuote::row_id(ui, ctx.agent_id, row_id);
     if ctx.opts.quote_actions
         && let (_, Some(text)) = AssistantQuote::show_button(&mut child, p, quote_row, source)

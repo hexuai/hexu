@@ -514,6 +514,10 @@ pub fn open_link(
     cwd: Option<&str>,
     external: bool,
 ) -> Result<(), String> {
+    if let Some(target) = crate::board::Reference::parse(link) {
+        crate::board::request_reference(ctx, target);
+        return Ok(());
+    }
     match linked_file(link, cwd) {
         Some(path) if external => {
             let url = path_to_file_url(&path);

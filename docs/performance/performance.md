@@ -734,6 +734,35 @@ Ins +1-2%, frame >1 ms & noisy. Rotation test: immediate hide 40 blinks → last
 
 2026-12-29 (`b3b9a09`): UI writes 64 B/primitive; [`graph.wgsl`](../../native/tpui/src/ui/agent_graph/graph.wgsl) emits triangles. Times in [second pass](#second-pass-b3b9a09) (320 agents, 3840×2160); draw thread p50 `0.74→0.30 ms` (GPU unmeasured); OpenGL/fading stay CPU. Software 6-view test: mean diff `0.0003-0.0012`/255, <=93/4.2M >3; fails on +7% link width or ±4% glow; notes missing Vulkan.
 
+### Classic graph surfaces and rings
+
+Each rotating map has 680×512 texels per turn, up from 256×128 (10.625×). The existing graph worker bakes the atlas once before warmup. Its RGBA storage grows from 3 to 16 MiB. No new worker runs per frame. Small planets use lit discs and split ring sprites. The work test gives 100 distant ringed planets 400 marks in one draw and zero marks outside the view.
+
+On 2026-12-30 both releases used `c9cd55f` with the same benchmark fixture, before integrating the live graph controls. Build in `native/tpui` with `cargo build --locked --release --features bench -j 16` on Linux (16 cores, 32 threads, Mesa 26.3.3) without `ghostty-vt`. Run `TPUI_SCENES=GraphOrbit,GraphNear TPUI_FRAMES=600 target/release/tpui --bench-render`. The Vulkan target is 1280×820 with 320 agents, one per workspace, and 160 talks. After texture loading, the pointer sweeps in 16 ms steps of simulated time for 360 warm and 600 measured frames. Near zooms 1.9× during warmup.
+
+Whole-frame CPU prep covers layout through tessellation, upload, encoding and submission. Counters cover user space on the calling thread. GPU timestamps bracket the full render pass. Readback follows the timed work. Before editing, the per-frame layout dominated at 487/591 µs p50 (Orbit/Near), followed by rendering and submission, then tessellation at 71/104 µs. The initial release sample and each series below show p50/p95/p99. For each ABABAB series take the median of three runs at each percentile.
+
+| Series | View | Build | CPU µs | GPU µs | Instructions M | Cycles M |
+| --- | --- | --- | --- | --- | --- | --- |
+| Initial | Orbit | Before | 938/2676/5115 | 44.2/45.1/45.4 | 2.711/2.762/2.776 | 4.269/8.354/10.348 |
+| Initial | Near | Before | 1096/2960/4844 | 51.9/52.9/53.3 | 3.870/3.955/3.967 | 4.931/9.934/11.093 |
+| Unpinned | Orbit | Before | 495.2/1266.3/1643.9 | 44.4/45.3/45.7 | 2.711/2.759/2.776 | 2.371/5.935/7.435 |
+| Unpinned | Orbit | After | 436.3/1053.3/1314.1 | 32.3/33.2/33.4 | 1.737/1.750/1.753 | 1.951/4.494/5.528 |
+| Unpinned | Near | Before | 613.7/1516.5/2172.3 | 52.0/53.1/53.6 | 3.869/3.953/3.968 | 3.061/6.984/8.558 |
+| Unpinned | Near | After | 455.5/1015.0/1286.7 | 41.2/42.0/42.4 | 2.622/2.682/2.699 | 2.244/4.794/6.262 |
+| Pinned | Orbit | Before | 301.2/414.6/449.6 | 44.3/45.0/45.3 | 2.710/2.758/2.774 | 1.456/2.001/2.156 |
+| Pinned | Orbit | After | 228.6/357.0/399.0 | 32.3/32.7/33.2 | 1.737/1.750/1.753 | 1.089/1.688/1.840 |
+| Pinned | Near | Before | 377.9/614.4/664.8 | 51.9/52.8/53.1 | 3.868/3.952/3.967 | 1.865/3.010/3.218 |
+| Pinned | Near | After | 256.5/337.3/482.1 | 41.1/41.7/42.1 | 2.620/2.682/2.702 | 1.255/1.648/2.119 |
+
+The unpinned series ran under high load (one-minute average 96 to 86). Peak RSS in run order was 196.8, 207.9, 198.0, 199.1, 198.7 and 196.9 MiB. The repeat used `taskset -c 8-11` (load 37 to 34). Peak RSS was 199.9, 200.2, 201.2, 200.8, 201.4 and 200.7 MiB.
+
+Neither series reached 2×. Pinned p50 improved 1.32×/1.47× on CPU and 1.37×/1.26× on GPU (Orbit/Near). Only the pinned series met 1 ms at both p50 and p95. Unpinned CPU p95 still reached 1.053/1.015 ms. Load and affinity both changed between series.
+
+Orbit and Near reduce median allocations from 337 to 309 and 343 to 322. Median egui mesh bytes fall from 192,940 to 138,300 and 303,044 to 179,892. These counts exclude the graph callback's instance bytes. The first variant kept the unindexed sky grid, repeated extent calculation and grainier textures. Its single 600-frame run measured 798/1440 µs CPU, 32.3/41.2 µs GPU and 1.786/2.655 M instructions at p50 (Orbit/Near). Rejected for grain and extra work. The unpaired timings do not isolate those changes.
+
+All 943 non-graph frames in `--bench-digest` matched. All 420 graph frames changed with the artwork and labels. Inspect `TPUI_SHOTS` with motion off and `TPUI_SCRIPT=warm=0.6,graph.16=4,shot=18`. Insert `click.0.393.0.450=2,` before `shot` for selection. The overview, selection and Zen captures showed no visible seams. The six-view GPU comparison differed by more than 3 in at most 93 of 4,198,400 channel values. Deliberately skipping uniform refresh after the first upload failed the cache test on field 0 and broke pixel parity.
+
 ### Live graph views
 
 Guild Hall, Platinum, Sortie and Spydr keep the visible page in `Pane::Page`. The family index changes on a graph rebuild, workspace or agent revision, or filter change. Labels are built on first display. The cache test fails with the history invalidation skipped. A floating tooltip kept the page live for 1,143 of 1,150 Guild Hall frames under a stationary pointer (20 agents, Xvfb). The footer shows the same details on hover.

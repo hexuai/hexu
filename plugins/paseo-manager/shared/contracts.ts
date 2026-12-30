@@ -31,6 +31,8 @@ export type MemoryEntry = z.infer<typeof memoryEntrySchema>;
 export const memoryMatchSchema = z.object({
   entry: memoryEntrySchema,
   score: z.number(),
+  selected: z.boolean(),
+  openInTab: z.boolean(),
 });
 export type MemoryMatch = z.infer<typeof memoryMatchSchema>;
 
@@ -532,6 +534,11 @@ export const setPluginEnabled = defineRpc({
   }),
 });
 
+export const agentSelectionSchema = z.object({
+  selectedAgentId: z.string().nullable(),
+  openTabs: z.array(z.string()),
+});
+
 export const agentSearchMatchSchema = z.object({
   agentId: z.string(),
   title: z.string().nullable(),
@@ -562,6 +569,7 @@ export const agentsSearch = defineRpc({
   output: z.object({
     matches: z.array(agentSearchMatchSchema),
     totalScanned: z.number().int().min(0),
+    uiSelection: z.enum(["live", "cached", "unavailable"]),
     openedAgentId: z.string().nullable(),
   }),
 });

@@ -772,7 +772,7 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
     };
     let target = p.target("paseo-tp").filter(|p| !p.as_os_str().is_empty());
     let ui = updates::installed_ui(p);
-    let service = service::status();
+    let service = service::status(|| d.as_ref().and_then(|daemon| daemon["running"].as_bool()));
     let link = p.link("paseo-tp");
     let mut lines = vec![format!("tp: {VERSION}")];
     if let Some(path) = &path {

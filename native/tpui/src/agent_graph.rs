@@ -732,7 +732,7 @@ pub struct Body {
     pub tasks: usize,
     pub seed: u32,
     /// Generations from the root agent.
-    depth: u8,
+    pub depth: u8,
     /// Layout offset from the system center.
     place: Vec3,
     /// Where it is drawn. Follows `place`.

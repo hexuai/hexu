@@ -183,7 +183,7 @@ Sidebar switches workspaces and shows attention state; header shows workspace/wo
 
 ### Manager
 
-With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Tap `Ctrl+Space` to start dictating to Manager, then tap it again to stop and review. Hold the shortcut and release it to send after transcription. See [recording limits](#budgets-and-voice).
+With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Tap `Ctrl+Space` to start dictating to Manager, then tap it again to stop and review. Holding the shortcut records until release. Review or remove the captured UI attachments before sending. If you removed every attachment during a hold, release sends after transcription. See [recording limits](#budgets-and-voice).
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 

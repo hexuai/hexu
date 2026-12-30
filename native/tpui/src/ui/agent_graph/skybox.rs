@@ -70,9 +70,13 @@ impl OnGpu {
         {
             let mut mapped = buffer.get_mapped_range_mut(..).ok()?;
             let bytes: &[u8] = bytemuck::cast_slice(image.pixels());
-            for (at, line) in bytes.chunks_exact(row as usize).enumerate() {
-                let start = at * stride as usize;
-                mapped.slice(start..start + line.len()).copy_from_slice(line);
+            if row == stride {
+                mapped.slice(..).copy_from_slice(bytes);
+            } else {
+                for (at, line) in bytes.chunks_exact(row as usize).enumerate() {
+                    let start = at * stride as usize;
+                    mapped.slice(start..start + line.len()).copy_from_slice(line);
+                }
             }
         }
         buffer.unmap();
