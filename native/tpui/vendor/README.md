@@ -1,6 +1,7 @@
 # Vendored egui and wgpu-core
 
-`egui`, `epaint`, `egui-wgpu` and `egui_glow` 0.38.1 and `wgpu-core` 30.0.2 from crates.io, with [`local.patch`](local.patch):
+`eframe`, `egui`, `epaint`, `egui-wgpu` and `egui_glow` 0.38.1 and `wgpu-core` 30.0.2 from crates.io, with [`local.patch`](local.patch):
+- `eframe` checks the app’s redraw deadline before taking queued input for a native redraw. A deferred redraw is retried by the event loop.
 
 - `egui` gets `Ui::interact_many`, which registers the widgets of a kept panel together instead of one by
   one (`pane.rs` does it in every frame), and `Context::map_request_repaint_callback` plus
