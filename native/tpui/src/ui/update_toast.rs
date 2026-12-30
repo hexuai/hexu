@@ -4,20 +4,21 @@
 use crate::icons::Icon;
 use crate::releases::{ReleaseStatus, is_newer};
 use crate::state::{ActiveView, AppState};
-use crate::theme::{Palette, ui_px};
-use crate::ui::glass;
-use crate::ui::notifications::toast_rect;
+use crate::theme::{Palette, ui_font};
+use crate::toast::Kind;
+use crate::ui::notifications::{
+    MARK, TOAST_LEFT, TOAST_PAD, card_frame, paint_card_glass, paint_mark, problem_tone, toast_radius, toast_rect,
+};
 use crate::ui::settings::updates::TpUpdatesState;
-use crate::ui::widgets::{IconButton, paint_focus_ring, paint_hover, paint_icon};
-use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo};
+use crate::ui::widgets::{IconButton, lines_galley, paint_focus_ring, paint_hover};
+use egui::{Align2, CursorIcon, Id, Pos2, Rect, Role, Sense, Ui, Vec2, WidgetInfo};
+use fastframe_fonts::Weight;
 use std::hash::{Hash as _, Hasher as _};
 
 /// How many dismissed notices stay remembered.
 const REMEMBERED: usize = 12;
 const WIDTH: f32 = 320.0;
-const PAD: f32 = 10.0;
-const ICON: f32 = 16.0;
-const CLOSE: f32 = 18.0;
+const CLOSE: f32 = 24.0;
 const FADE: f64 = 0.15;
 pub(super) const CARD: &str = "paseo_update_toast_card";
 pub(super) const CLOSE_BUTTON: &str = "paseo_update_toast_close";
@@ -38,7 +39,7 @@ enum Act {
 struct Notice {
     /// Names this notice once it is dismissed. Empty for one that goes by itself.
     id: String,
-    is_problem: bool,
+    kind: Kind,
     title: String,
     detail: String,
     act: Act,
@@ -101,15 +102,15 @@ fn notices(state: &AppState, failure: Option<&str>) -> Vec<Notice> {
             _ => updates.progress.clone(),
         };
         if let Some(detail) = detail {
-            all.push(Notice { id: String::new(), is_problem: false, title: "Updating".into(), detail, act: Act::Nothing });
+            all.push(Notice { id: String::new(), kind: Kind::Working, title: "Updating".into(), detail, act: Act::Nothing });
         }
     }
     if let Some(error) = failure {
         all.push(Notice {
             id: "failure".into(),
-            is_problem: true,
+            kind: Kind::Failed,
             title: "Update failed".into(),
-            detail: format!("{error} Click for details."),
+            detail: format!("{}. Click for details.", error.trim_end_matches('.')),
             act: Act::Settings,
         });
     }
@@ -124,7 +125,7 @@ fn notices(state: &AppState, failure: Option<&str>) -> Vec<Notice> {
         let back = skipped.restored.as_deref().map_or("The earlier version", number);
         all.push(Notice {
             id: format!("skipped:{name}:{}", skipped.tag),
-            is_problem: true,
+            kind: Kind::Warning,
             title: format!("{name} {} did not start", number(&skipped.tag)),
             detail: format!("{back} is back. Click for details."),
             act: Act::Settings,
@@ -139,7 +140,7 @@ fn notices(state: &AppState, failure: Option<&str>) -> Vec<Notice> {
         };
         all.push(Notice {
             id: format!("ready:{tag}"),
-            is_problem: false,
+            kind: Kind::Note,
             title: format!("{} is ready", version(tag)),
             detail: detail.into(),
             act: Act::Restart,
@@ -159,7 +160,7 @@ fn notices(state: &AppState, failure: Option<&str>) -> Vec<Notice> {
         let names = names.join(", ");
         all.push(Notice {
             id: format!("available:{names}"),
-            is_problem: false,
+            kind: Kind::Note,
             title: "Update available".into(),
             detail: format!("{names}. Click to update and restart."),
             act,
@@ -169,7 +170,7 @@ fn notices(state: &AppState, failure: Option<&str>) -> Vec<Notice> {
         let tag = updates.installed_tag().unwrap_or_default();
         all.push(Notice {
             id: format!("daemon:{tag}"),
-            is_problem: false,
+            kind: Kind::Note,
             title: format!("Daemon {} is ready", number(tag)),
             detail: "Click to reload the daemon.".into(),
             act: Act::ReloadDaemon,
@@ -290,6 +291,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut AppState, sidebar: Option<Re
             ctx.request_repaint();
         }
     }
+    let anim_time = state.anim_time();
     let (mut is_clicked, mut is_closed) = (false, false);
     egui::Area::new(Id::unique("paseo_update_toast"))
         .order(egui::Order::Middle)
@@ -298,7 +300,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut AppState, sidebar: Option<Re
         .fixed_pos(corner)
         .show(ctx, |ui| {
             ui.set_opacity(opacity);
-            (is_clicked, is_closed) = paint(ui, &p, &notice, width);
+            (is_clicked, is_closed) = paint(ui, &p, &notice, width, anim_time);
         });
     if is_closed {
         state.dismiss_update(notice.id);
@@ -307,54 +309,44 @@ pub(super) fn show(ctx: &egui::Context, state: &mut AppState, sidebar: Option<Re
     }
 }
 
-/// Returns whether the notice and its close button were clicked.
-fn paint(ui: &mut Ui, p: &Palette, notice: &Notice, width: f32) -> (bool, bool) {
-    let text_left = PAD + ICON + 10.0;
+/// Paints the notice in the card of a toast. Returns whether it and its close button were clicked.
+fn paint(ui: &mut Ui, p: &Palette, notice: &Notice, width: f32, anim_time: f64) -> (bool, bool) {
+    let pad = f32::from(TOAST_PAD);
+    let text_left = f32::from(TOAST_LEFT) + MARK;
     let can_close = !notice.id.is_empty();
-    let text_width = width - text_left - if can_close { CLOSE + 10.0 } else { PAD };
-    let lines = |text: &str, size: f32, color: Color32, rows: usize| {
-        let mut job = egui::text::LayoutJob::simple(text.to_owned(), FontId::proportional(ui_px(size)), color, text_width);
-        job.wrap.max_rows = rows;
-        ui.painter().layout_job(job)
-    };
-    let title = lines(&notice.title, 13.0, p.foreground, 2);
-    let detail = lines(&notice.detail, 12.0, p.foreground_muted, 3);
-    let height = (PAD + title.size().y + 2.0 + detail.size().y + PAD).ceil();
+    let text_width = width - text_left - if can_close { CLOSE + 11.0 } else { 14.0 };
+    let title = lines_galley(ui, &notice.title, ui_font(Weight::Medium, 13.0), p.foreground, text_width, 2);
+    let detail = lines_galley(ui, &notice.detail, ui_font(Weight::Regular, 12.5), p.foreground_muted, text_width, 4);
+    let height = (pad + title.size().y + 1.0 + detail.size().y + pad).ceil();
     let can_click = notice.act != Act::Nothing;
     let sense = if can_click { Sense::click() } else { Sense::hover() };
     let (_, rect) = ui.allocate_space(Vec2::new(width.floor(), height));
     let resp = ui.interact(rect, Id::unique(CARD), sense);
-    let radius = CornerRadius::same(8);
-    let frame = egui::Frame::new()
-        .fill(p.surface2)
-        .stroke(Stroke::new(1.0, p.surface2.blend(p.border_accent)))
-        .corner_radius(radius)
-        .shadow(ui.visuals().popup_shadow);
-    ui.painter().add(frame.paint(rect));
-    if let Some(g) = p.glass {
-        glass::paint_glass_overlay_chrome(ui.painter(), rect, 8.0, g, 0.9);
-    }
+    // A frame paints its edge around the rect it is given.
+    ui.painter().add(card_frame(ui, p, problem_tone(notice.kind)).paint(rect.shrink(1.0)));
+    paint_card_glass(ui, p, rect);
     if can_click {
-        paint_hover(ui, p, resp.id, rect, radius, resp.hovered() || resp.has_focus());
-        paint_focus_ring(ui, p, rect, &resp);
+        paint_hover(ui, p, resp.id, rect.shrink(1.0), toast_radius(p), resp.contains_pointer());
+        paint_focus_ring(ui, p, rect.shrink(3.0), &resp);
     }
-    let (icon, tint) = match notice.act {
-        _ if notice.is_problem => (Icon::TriangleAlert, p.status_warning),
-        Act::ReloadDaemon => (Icon::RefreshCw, p.accent_bright),
-        _ => (Icon::CircleArrowUp, p.accent_bright),
+    let icon = match (notice.kind, notice.act) {
+        (Kind::Failed, _) => Icon::CircleAlert,
+        (Kind::Warning, _) => Icon::TriangleAlert,
+        (_, Act::ReloadDaemon) => Icon::RefreshCw,
+        _ => Icon::CircleArrowUp,
     };
-    let first_line = title.rows.first().map_or(ICON, |row| row.height());
-    paint_icon(ui, icon, rect.min + Vec2::new(PAD + ICON / 2.0, PAD + first_line / 2.0), ICON, tint);
-    let below = rect.min + Vec2::new(text_left, PAD + title.size().y + 2.0);
-    ui.painter().galley(rect.min + Vec2::new(text_left, PAD), title, p.foreground);
+    let first = rect.top() + pad + title.rows.first().map_or(18.0, |row| row.height()) / 2.0;
+    paint_mark(ui, p, Pos2::new(rect.left() + f32::from(TOAST_LEFT) + 11.0, first), notice.kind, icon, anim_time);
+    let below = rect.min + Vec2::new(text_left, pad + title.size().y + 1.0);
+    ui.painter().galley(rect.min + Vec2::new(text_left, pad), title, p.foreground);
     ui.painter().galley(below, detail, p.foreground_muted);
     let text = format!("{}. {}", notice.title, notice.detail);
     let role = if can_click { Role::Button } else { Role::Label };
     resp.widget_info(|| WidgetInfo::labeled(role, ui.is_enabled(), &text));
     let resp = if can_click { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     let is_closed = can_close && {
-        let center = Pos2::new(rect.right() - 6.0 - CLOSE / 2.0, rect.top() + 6.0 + CLOSE / 2.0);
-        IconButton::new(Icon::X, "Dismiss").tiny().show_at(ui, p, center, Id::unique(CLOSE_BUTTON)).clicked()
+        let center = Pos2::new(rect.right() - 7.0 - CLOSE / 2.0, first);
+        IconButton::new(Icon::X, "Dismiss").small().show_at(ui, p, center, Id::unique(CLOSE_BUTTON)).clicked()
     };
     (resp.clicked(), is_closed)
 }
