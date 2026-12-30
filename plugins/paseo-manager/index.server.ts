@@ -23,6 +23,8 @@ import {
   sortieAction,
   sortieProfiles,
   sortieSessions,
+  spydrAction,
+  spydrList,
   updateUiState,
   watchUiActions,
   workspaceAction,
@@ -43,6 +45,7 @@ import {
   workspaceActionHandler,
 } from "./server/agent-ops";
 import { inboxActionHandler, listInboxAction } from "./server/inbox";
+import { listSpydrAction, spydrActionHandler } from "./server/spydr";
 import {
   buildManagerAgentTools,
   buildManagerSystemPrompt,
@@ -188,6 +191,14 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(inboxAction, async (input, { paseo }) => {
     return inboxActionHandler(paseo, store, bridge, input);
+  });
+
+  server.handle(spydrList, async (input, { paseo }) => {
+    return listSpydrAction(paseo, bridge, input);
+  });
+
+  server.handle(spydrAction, async (input, { paseo }) => {
+    return spydrActionHandler(paseo, bridge, input);
   });
 
   server.handle(sortieSessions, async (input, { paseo }) => {

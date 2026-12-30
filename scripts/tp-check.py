@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Checks that a built tp keeps to clig.dev and clispec.dev, with a home and prefix of its own."""
 
+import base64
 import functools
 import hashlib
 import http.server
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import tarfile
@@ -474,6 +476,268 @@ def check_status(folder: Path, tp: str, base_env: dict[str, str]) -> None:
     assert run("remove").returncode == 0
 
 
+def check_term_and_events(folder: Path, tp: str, base_env: dict[str, str]) -> None:
+    """Exercises native tp term and tp events against a minimal RFC 6455 mock daemon."""
+    folder.mkdir(parents=True, exist_ok=True)
+    paseo_home = folder / "home"
+    paseo_home.mkdir(parents=True, exist_ok=True)
+    env = {**base_env, "PASEO_HOME": str(paseo_home)}
+    ws_guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+    terminals: list[dict] = []
+    sent_inputs: list[tuple[str, str]] = []
+    lock = threading.Lock()
+    stop_flag = threading.Event()
+
+    def recv_exact(conn: socket.socket, n: int) -> bytes:
+        chunks = bytearray()
+        while len(chunks) < n:
+            part = conn.recv(n - len(chunks))
+            if not part:
+                raise EOFError
+            chunks.extend(part)
+        return bytes(chunks)
+
+    def send_frame(conn: socket.socket, opcode: int, payload: bytes) -> None:
+        header = bytearray([0x80 | (opcode & 0x0F)])
+        length = len(payload)
+        if length < 126:
+            header.append(length)
+        elif length < 65536:
+            header.append(126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(127)
+            header.extend(struct.pack("!Q", length))
+        conn.sendall(bytes(header) + payload)
+
+    def send_session(conn: socket.socket, message: dict) -> None:
+        send_frame(conn, 0x1, json.dumps({"type": "session", "message": message}).encode("utf-8"))
+
+    def read_frame(conn: socket.socket) -> tuple[int, bytes]:
+        b0, b1 = recv_exact(conn, 2)
+        opcode = b0 & 0x0F
+        masked = (b1 & 0x80) != 0
+        length = b1 & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", recv_exact(conn, 2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", recv_exact(conn, 8))[0]
+        mask = recv_exact(conn, 4) if masked else b""
+        data = bytearray(recv_exact(conn, length))
+        if masked:
+            for i in range(length):
+                data[i] ^= mask[i & 3]
+        return opcode, bytes(data)
+
+    def handle_client(conn: socket.socket) -> None:
+        try:
+            conn.settimeout(5.0)
+            req = b""
+            while b"\r\n\r\n" not in req:
+                part = conn.recv(4096)
+                if not part:
+                    return
+                req += part
+            header_text = req.split(b"\r\n\r\n", 1)[0].decode("utf-8", "replace")
+            key = ""
+            for line in header_text.split("\r\n")[1:]:
+                if line.lower().startswith("sec-websocket-key:"):
+                    key = line.split(":", 1)[1].strip()
+            accept = base64.b64encode(hashlib.sha1((key + ws_guid).encode("ascii")).digest()).decode("ascii")
+            conn.sendall(
+                (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                ).encode("ascii")
+            )
+
+            while not stop_flag.is_set():
+                opcode, payload = read_frame(conn)
+                if opcode == 0x8:
+                    send_frame(conn, 0x8, b"")
+                    return
+                if opcode == 0x9:
+                    send_frame(conn, 0xA, payload)
+                    continue
+                if opcode != 0x1:
+                    continue
+                msg = json.loads(payload.decode("utf-8"))
+                if msg.get("type") == "hello":
+                    send_session(conn, {"type": "status", "payload": {"status": "server_info", "serverId": "srv_py"}})
+                    continue
+                if msg.get("type") != "session":
+                    continue
+                inner = msg["message"]
+                mtype = inner.get("type")
+                req_id = inner.get("requestId", "")
+                if mtype == "open_project_request":
+                    send_session(
+                        conn,
+                        {
+                            "type": "open_project_response",
+                            "payload": {"requestId": req_id, "workspace": {"id": "ws_py"}, "error": None},
+                        },
+                    )
+                elif mtype == "create_terminal_request":
+                    with lock:
+                        term = {
+                            "id": f"trm_py_{len(terminals) + 1}",
+                            "name": inner.get("name", "term"),
+                            "cwd": inner.get("cwd", str(folder)),
+                            "workspaceId": inner.get("workspaceId", "ws_py"),
+                            "activity": {"state": "working", "changedAt": 1},
+                        }
+                        terminals.append(term)
+                    send_session(
+                        conn,
+                        {
+                            "type": "create_terminal_response",
+                            "payload": {"requestId": req_id, "terminal": term, "error": None},
+                        },
+                    )
+                elif mtype == "list_terminals_request":
+                    with lock:
+                        snapshot = list(terminals)
+                    send_session(
+                        conn,
+                        {"type": "list_terminals_response", "payload": {"requestId": req_id, "terminals": snapshot}},
+                    )
+                elif mtype == "capture_terminal_request":
+                    lines = ["\x1b[32mok\x1b[0m", "done"] if inner.get("stripAnsi") is False else ["ok", "done"]
+                    send_session(
+                        conn,
+                        {
+                            "type": "capture_terminal_response",
+                            "payload": {
+                                "requestId": req_id,
+                                "terminalId": inner.get("terminalId"),
+                                "lines": lines,
+                                "totalLines": 2,
+                            },
+                        },
+                    )
+                elif mtype == "terminal_input":
+                    sent_inputs.append((inner.get("terminalId", ""), inner.get("message", {}).get("data", "")))
+                elif mtype == "subscribe_terminal_request":
+                    tid = inner.get("terminalId")
+                    send_session(
+                        conn,
+                        {
+                            "type": "subscribe_terminal_response",
+                            "payload": {"requestId": req_id, "terminalId": tid, "slot": 1, "error": None},
+                        },
+                    )
+                    send_session(
+                        conn,
+                        {"type": "terminal_stream_exit", "payload": {"terminalId": tid, "exitCode": 7}},
+                    )
+                elif mtype == "kill_terminal_request":
+                    tid = inner.get("terminalId")
+                    with lock:
+                        terminals[:] = [t for t in terminals if t["id"] != tid]
+                    send_session(
+                        conn,
+                        {"type": "kill_terminal_response", "payload": {"requestId": req_id, "terminalId": tid, "success": True}},
+                    )
+                elif mtype == "session.events.set_subscription.request":
+                    send_session(
+                        conn,
+                        {"type": "session.events.set_subscription.response", "payload": {"requestId": req_id}},
+                    )
+                    send_session(
+                        conn,
+                        {
+                            "type": "terminal_attention_required",
+                            "payload": {
+                                "terminalId": "trm_py_1",
+                                "workspaceId": "ws_py",
+                                "reason": "finished",
+                                "title": "Build",
+                                "body": "done",
+                                "shouldNotify": False,
+                            },
+                        },
+                    )
+                    time.sleep(0.05)
+                    send_frame(conn, 0x8, b"")
+                    return
+        except (EOFError, OSError):
+            pass
+        finally:
+            conn.close()
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    listener.settimeout(0.2)
+    port = listener.getsockname()[1]
+
+    def accept_loop() -> None:
+        while not stop_flag.is_set():
+            try:
+                client, _ = listener.accept()
+                threading.Thread(target=handle_client, args=(client,), daemon=True).start()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    thread = threading.Thread(target=accept_loop, daemon=True)
+    thread.start()
+
+    host_url = f"ws://127.0.0.1:{port}/ws"
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [tp, *args],
+            check=False,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    try:
+        ran = run("term", "run", "--host", host_url, "--label", "smoke", "--", "echo", "hi")
+        assert ran.returncode == 0, ran
+        ran_data = json.loads(ran.stdout)
+        assert ran_data["id"] == "trm_py_1" and ran_data["label"] == "smoke", ran_data
+
+        listed = run("term", "list", "--host", host_url)
+        assert listed.returncode == 0, listed
+        listed_data = json.loads(listed.stdout)
+        assert len(listed_data["items"]) == 1 and listed_data["items"][0]["label"] == "smoke", listed_data
+
+        cap = run("term", "capture", "smoke", "--host", host_url, "--lines", "2")
+        assert cap.returncode == 0 and json.loads(cap.stdout)["lines"] == ["ok", "done"], cap
+
+        cap_raw = run("term", "capture", "smoke", "--host", host_url, "--raw")
+        assert cap_raw.returncode == 0 and json.loads(cap_raw.stdout)["lines"][0] == "\x1b[32mok\x1b[0m", cap_raw
+
+        sent = run("term", "send", "smoke", "ls", "Enter", "--host", host_url)
+        assert sent.returncode == 0 and sent_inputs[-1] == ("trm_py_1", "ls\r"), (sent, sent_inputs)
+
+        waited = run("term", "wait", "smoke", "--host", host_url)
+        assert waited.returncode == 7 and json.loads(waited.stdout)["exit_code"] == 7, waited
+
+        killed = run("term", "kill", "smoke", "--host", host_url)
+        assert killed.returncode == 0 and json.loads(killed.stdout)["killed"] is True, killed
+
+        ev = run("events", "--host", host_url, "--type", "terminal", "--json")
+        assert ev.returncode == 0, ev
+        ev_lines = [json.loads(line) for line in ev.stdout.strip().splitlines() if line.strip()]
+        assert len(ev_lines) == 1 and ev_lines[0]["type"] == "terminal_attention_required", ev_lines
+    finally:
+        stop_flag.set()
+        listener.close()
+        thread.join(timeout=2)
+
+
 def main() -> None:
     tp = str(Path(sys.argv[1]).resolve())
     if not tp.endswith(".exe"):
@@ -720,6 +984,7 @@ def main() -> None:
             check_transcribe(Path(root) / "transcribe", run)
             check_bundled_plugins(Path(root) / "bundled-plugins", Path(root) / "plugins-home", tp, env)
             check_status(Path(root) / "status-check", tp, env)
+            check_term_and_events(Path(root) / "term-events-check", tp, env)
     print("tp-check: passed")
 
 

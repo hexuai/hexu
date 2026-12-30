@@ -1,10 +1,8 @@
-use super::{ActiveView, AppState, ConnectionState};
+use super::{ActiveView, AppState, ConnectionState, ExplorerTab};
 use crate::client::{TerminalSlot, UiCommand};
 use crate::protocol::TerminalInfo;
 use crate::tabs_layout::PaneContent;
-#[cfg(tpui_ghostty)]
-use std::collections::HashMap;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// Maximum bytes buffered per terminal while temporarily disconnected (4 KiB).
@@ -94,6 +92,103 @@ pub struct TerminalTabs {
     pub error: Option<String>,
 }
 
+/// Per-terminal inline find bar state (independent across main, quick, and split panes).
+#[derive(Clone, Debug, Default)]
+pub struct TerminalFindState {
+    pub open: bool,
+    pub query: String,
+    /// Query last applied to Ghostty's search engine.
+    pub applied_query: String,
+    /// Focuses and selects the find input text on the next frame.
+    pub focus_input: bool,
+    /// Automatically selects the newest match once a new query has results.
+    pub needs_initial_select: bool,
+    /// Pending navigation step (`true` = next/newer, `false` = previous/older).
+    pub pending_step: Option<bool>,
+    /// Places the find bar at bottom-right when top-right would cover the active match.
+    pub placement_bottom: bool,
+    pub total: usize,
+    /// Zero-based index from oldest match (`0..total`).
+    pub current: Option<usize>,
+    pub searching: bool,
+    pub input_id: Option<egui::Id>,
+    pub bar_rect: Option<egui::Rect>,
+}
+
+impl TerminalFindState {
+    pub fn open(&mut self) {
+        self.open = true;
+        self.focus_input = true;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.focus_input = false;
+        self.needs_initial_select = false;
+        self.pending_step = None;
+        self.placement_bottom = false;
+        self.total = 0;
+        self.current = None;
+        self.searching = false;
+        self.bar_rect = None;
+    }
+
+    pub fn reset_results(&mut self) {
+        self.applied_query.clear();
+        self.needs_initial_select = !self.query.is_empty();
+        self.total = 0;
+        self.current = None;
+        self.searching = false;
+    }
+}
+
+/// Active inline IME preedit composition state for a terminal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TerminalImePreedit {
+    pub text: String,
+    pub active_range_chars: Option<std::ops::Range<usize>>,
+    /// Screen-erase epoch when this composition began or updated.
+    pub erase_epoch: u64,
+}
+
+/// Bounded hover state and non-blocking local file existence cache for terminal links.
+#[derive(Default)]
+pub struct TerminalLinkHover {
+    pub hovered_cell: Option<(u16, u16)>,
+    pub line_revision: u64,
+    #[cfg(tpui_ghostty)]
+    pub logical_line: Option<crate::terminal::LogicalLine>,
+    pub links: Vec<crate::terminal_osc::DetectedLink>,
+    pub active_index: Option<usize>,
+    /// Viewport `(row, start_col, end_col_excl)` spans of the currently hovered link.
+    pub active_cells: Vec<(u16, u16, u16)>,
+    pub pending_candidates: Vec<crate::terminal_osc::LocalFileCandidate>,
+    pub probe_cache: HashMap<std::path::PathBuf, (bool, Instant)>,
+    pub probe_in_flight: HashSet<std::path::PathBuf>,
+    pub probe_rx: Option<crossbeam_channel::Receiver<(std::path::PathBuf, bool)>>,
+    pub probe_tx: Option<crossbeam_channel::Sender<(std::path::PathBuf, bool)>>,
+    /// Link that was hovered when the user opened the terminal context menu.
+    pub menu_link: Option<crate::terminal_osc::DetectedLink>,
+}
+
+impl TerminalLinkHover {
+    pub fn clear_hover(&mut self) {
+        self.hovered_cell = None;
+        #[cfg(tpui_ghostty)]
+        {
+            self.logical_line = None;
+        }
+        self.links.clear();
+        self.active_index = None;
+        self.active_cells.clear();
+        self.pending_candidates.clear();
+    }
+
+    pub fn active_link(&self) -> Option<&crate::terminal_osc::DetectedLink> {
+        self.active_index.and_then(|idx| self.links.get(idx))
+    }
+}
+
 #[derive(Default)]
 pub struct TerminalDock {
     pub generation: u64,
@@ -128,6 +223,18 @@ pub struct TerminalDock {
     pub stream_cursor: Option<TerminalStreamCursor>,
     /// The terminal that `grid` shows. It stays there until the daemon has sent it again.
     pub shown: Option<String>,
+    /// Monotonic counter bumped when terminal output, scroll, or resize changes visible cells.
+    pub content_revision: u64,
+    /// Monotonic counter bumped on screen clear / reset / alt-screen switch to drop stale IME preedit.
+    pub screen_erase_epoch: u64,
+    /// Active inline IME preedit text at the terminal cursor.
+    pub ime_preedit: Option<TerminalImePreedit>,
+    /// Signals the platform IME to interrupt composition on the next frame.
+    pub interrupt_ime_once: bool,
+    /// In-pane find bar state.
+    pub find: TerminalFindState,
+    /// Hovered link detection and underline state.
+    pub link_hover: TerminalLinkHover,
     #[cfg(tpui_ghostty)]
     pub grid: Option<crate::terminal::Terminal>,
     /// What the daemon has sent so far of a screen that takes the place of `grid`.
@@ -286,21 +393,173 @@ impl AppState {
         crate::theme::TerminalPalette::resolve(self.config.terminal_theme, &self.palette)
     }
 
+    /// Returns the terminal slot whose canvas currently owns keyboard focus, if any.
+    pub fn focused_terminal_slot(&self, ctx: &egui::Context) -> Option<TerminalSlot> {
+        if egui::Popup::is_any_open(ctx) {
+            return None;
+        }
+        let has_focus = |dock: &TerminalDock| {
+            dock.focus
+                .is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
+        };
+        if self.quick_terminal.open_id().is_some() && has_focus(&self.quick_terminal.dock) {
+            return Some(TerminalSlot::Quick);
+        }
+        if self.is_split_visible()
+            && let Some(layout) = &self.split_layout
+            && layout.active_content().is_some_and(PaneContent::is_terminal)
+            && self
+                .split_terminal_docks
+                .get(&layout.active_pane)
+                .is_some_and(has_focus)
+        {
+            return Some(TerminalSlot::SplitPane(layout.active_pane));
+        }
+        if self.active_view == ActiveView::Terminal && has_focus(&self.terminal_dock) {
+            return Some(TerminalSlot::Main);
+        }
+        None
+    }
+
+    /// Returns the terminal slot whose inline find bar input currently owns keyboard focus, if any.
+    pub fn terminal_find_focused_slot(&self, ctx: &egui::Context) -> Option<TerminalSlot> {
+        let find_focused = |dock: &TerminalDock| {
+            dock.find.open
+                && dock
+                    .find
+                    .input_id
+                    .is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
+        };
+        if self.quick_terminal.open_id().is_some() && find_focused(&self.quick_terminal.dock) {
+            return Some(TerminalSlot::Quick);
+        }
+        if self.is_split_visible() {
+            for (&pane_id, dock) in &self.split_terminal_docks {
+                if find_focused(dock) {
+                    return Some(TerminalSlot::SplitPane(pane_id));
+                }
+            }
+        }
+        if self.active_view == ActiveView::Terminal && find_focused(&self.terminal_dock) {
+            return Some(TerminalSlot::Main);
+        }
+        None
+    }
+
+    /// Opens or focuses the inline find bar for the currently focused terminal (canvas or find bar).
+    pub fn open_terminal_find_for_focused(&mut self, ctx: &egui::Context) -> bool {
+        let Some(slot) = self
+            .terminal_find_focused_slot(ctx)
+            .or_else(|| self.focused_terminal_slot(ctx))
+        else {
+            return false;
+        };
+        self.dock_for_slot_mut(slot).find.open();
+        ctx.request_repaint();
+        true
+    }
+
+    /// Steps the open find bar for the focused terminal (`forward` = next/newer, `false` = prev/older).
+    pub fn step_terminal_find_for_focused(&mut self, ctx: &egui::Context, forward: bool) -> bool {
+        let Some(slot) = self
+            .terminal_find_focused_slot(ctx)
+            .or_else(|| self.focused_terminal_slot(ctx))
+        else {
+            return false;
+        };
+        let dock = self.dock_for_slot_mut(slot);
+        if !dock.find.open {
+            return false;
+        }
+        dock.find.pending_step = Some(forward);
+        ctx.request_repaint();
+        true
+    }
+
+    /// Closes the focused terminal's find bar and returns focus to its terminal canvas.
+    pub fn close_terminal_find_if_focused(&mut self, ctx: &egui::Context) -> bool {
+        let Some(slot) = self.terminal_find_focused_slot(ctx) else {
+            return false;
+        };
+        let dock = self.dock_for_slot_mut(slot);
+        dock.find.close();
+        #[cfg(tpui_ghostty)]
+        if let Some(grid) = &mut dock.grid {
+            grid.search_set("");
+        }
+        if let Some(focus_id) = dock.focus {
+            ctx.memory_mut(|m| m.request_focus(focus_id));
+        }
+        ctx.request_repaint();
+        true
+    }
+
     /// Whether keys go to a terminal, or to the desktop of an agent.
     pub fn terminal_has_focus(&self, ctx: &egui::Context) -> bool {
-        let has_focus = |dock: &TerminalDock| dock.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)));
-        let split_focused = self.is_split_visible()
-            && self
-                .split_layout
-                .as_ref()
-                .filter(|layout| layout.active_content().is_some_and(PaneContent::is_terminal))
-                .and_then(|layout| self.split_terminal_docks.get(&layout.active_pane))
-                .is_some_and(has_focus);
-        (self.active_view == ActiveView::Terminal && has_focus(&self.terminal_dock)
-            || split_focused
-            || self.cua.control.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
-            || self.quick_terminal.open_id().is_some() && has_focus(&self.quick_terminal.dock))
+        (self.focused_terminal_slot(ctx).is_some()
+            || self.cua.control.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id))))
             && !egui::Popup::is_any_open(ctx)
+    }
+
+    /// Opens a workspace-local file in the right Explorer Files viewer, optionally scrolling to a
+    /// 1-based line number. Returns `true` when the file is inside the active workspace directory.
+    pub fn open_workspace_file_in_explorer(
+        &mut self,
+        full_path: &std::path::Path,
+        line: Option<u32>,
+    ) -> bool {
+        let cwd = self
+            .terminal_tabs
+            .cwd
+            .clone()
+            .or_else(|| self.selected_directory().map(str::to_owned));
+        let Some(cwd) = cwd else {
+            return false;
+        };
+        let base = std::path::Path::new(&cwd);
+        let rel = full_path
+            .strip_prefix(base)
+            .ok()
+            .or_else(|| {
+                let canon_base = std::fs::canonicalize(base).ok()?;
+                let canon_file = std::fs::canonicalize(full_path).ok()?;
+                canon_file.strip_prefix(canon_base).ok().map(|_| full_path)
+            });
+        let rel_path = if let Ok(r) = full_path.strip_prefix(base) {
+            r.to_string_lossy().replace('\\', "/")
+        } else if rel.is_some() {
+            let canon_base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+            let canon_file =
+                std::fs::canonicalize(full_path).unwrap_or_else(|_| full_path.to_path_buf());
+            match canon_file.strip_prefix(&canon_base) {
+                Ok(r) => r.to_string_lossy().replace('\\', "/"),
+                Err(_) => return false,
+            }
+        } else {
+            return false;
+        };
+        if rel_path.is_empty() {
+            return false;
+        }
+        self.focus_mode = false;
+        self.show_right_explorer = true;
+        self.explorer.active_tab = ExplorerTab::Files;
+        self.explorer.current_cwd = cwd.clone();
+        self.explorer.preview_error = None;
+        self.explorer.preview_scroll_line = line.map(|l| (rel_path.clone(), l));
+        self.explorer.preview_highlight_line = line.map(|l| (rel_path.clone(), l));
+        if crate::ui::explorer::is_raster_image_path(&rel_path) {
+            self.explorer.preview_path = Some(rel_path);
+            self.explorer.preview_content.clear();
+        } else {
+            self.explorer.preview_path = Some(rel_path.clone());
+            self.send_cmd(UiCommand::ReadFile {
+                cwd,
+                path: rel_path,
+            });
+        }
+        self.changes.pane(crate::pane::Pane::Explorer);
+        true
     }
 
     /// Returns the terminal ID currently targeted by the user (quick terminal, main terminal tab,
@@ -577,6 +836,11 @@ impl AppState {
                 } => {
                     dock.ready = false;
                     dock.error = None;
+                    dock.ime_preedit = None;
+                    dock.interrupt_ime_once = true;
+                    dock.screen_erase_epoch = dock.screen_erase_epoch.wrapping_add(1);
+                    dock.content_revision = dock.content_revision.wrapping_add(1);
+                    dock.link_hover.clear_hover();
                     dock.stream_cursor =
                         stream_epoch
                             .zip(stream_offset)
@@ -595,6 +859,12 @@ impl AppState {
                     let (rows, cols) = dock.size.unwrap_or((24, 80));
                     dock.anchor = None;
                     dock.held_keys.clear();
+                    dock.ime_preedit = None;
+                    dock.interrupt_ime_once = true;
+                    dock.screen_erase_epoch = dock.screen_erase_epoch.wrapping_add(1);
+                    dock.content_revision = dock.content_revision.wrapping_add(1);
+                    dock.link_hover.clear_hover();
+                    dock.find.reset_results();
                     dock.kitty_textures.clear();
                     dock.kitty_storage_gen = 0;
                     dock.stream_cursor = None;
@@ -614,6 +884,13 @@ impl AppState {
                     }
                 }
                 Output(data) => {
+                    if crate::terminal_osc::contains_screen_clear(&data) {
+                        dock.screen_erase_epoch = dock.screen_erase_epoch.wrapping_add(1);
+                        if dock.ime_preedit.take().is_some() {
+                            dock.interrupt_ime_once = true;
+                        }
+                    }
+                    dock.content_revision = dock.content_revision.wrapping_add(1);
                     if let Some(cursor) = &mut dock.stream_cursor {
                         cursor.advance(data.len());
                     }
@@ -640,6 +917,11 @@ impl AppState {
                     if let Some(grid) = dock.incoming.take() {
                         dock.anchor = None;
                         dock.held_keys.clear();
+                        dock.ime_preedit = None;
+                        dock.screen_erase_epoch = dock.screen_erase_epoch.wrapping_add(1);
+                        dock.content_revision = dock.content_revision.wrapping_add(1);
+                        dock.link_hover.clear_hover();
+                        dock.find.reset_results();
                         dock.kitty_textures.clear();
                         dock.kitty_storage_gen = 0;
                         dock.grid = Some(grid);

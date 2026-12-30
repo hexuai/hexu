@@ -1482,6 +1482,9 @@ impl<'a> NavRow<'a> {
             if lower == "finished" {
                 super::ping::mark(ui, "sidebar.fold.inbox", fold_rect);
             }
+        } else if label == "Spydr" {
+            let row_rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
+            super::ping::mark_viewport(ui, "sidebar.tool.spydr", row_rect);
         }
         let tint = if active || hot { p.foreground } else { p.foreground_muted };
         let cy = slot.center().y;

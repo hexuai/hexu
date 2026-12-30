@@ -8,10 +8,15 @@ typedef struct {
   GhosttyRenderStateRowIterator rows;
   GhosttyRenderStateRowCells cells;
   GhosttyRenderStateImageIterator images;
+  GhosttySearch search;
 } TpuiTerminal;
 
 typedef void (*TpuiCellFn)(void *, uint16_t, uint16_t, uint32_t, uint32_t,
                            uint8_t, const uint8_t *, size_t);
+typedef void (*TpuiSearchSpanFn)(void *, uint16_t, uint16_t, uint16_t, bool);
+typedef void (*TpuiLogicalCellFn)(void *, int64_t, uint16_t, bool,
+                                  const uint8_t *, size_t,
+                                  const uint8_t *, size_t);
 
 typedef void (*TpuiImagePlacementFn)(void *, uint32_t, uint64_t, uint8_t, int32_t,
                                      int32_t, int32_t, uint32_t, uint32_t,
@@ -57,6 +62,7 @@ void tpui_vt_set_png_decoder(TpuiPngDecodeFn decoder) {
 
 void tpui_vt_free(TpuiTerminal *terminal) {
   if (!terminal) return;
+  if (terminal->search) ghostty_search_free(terminal->search);
   if (terminal->images) ghostty_render_state_image_iterator_free(terminal->images);
   if (terminal->cells) ghostty_render_state_row_cells_free(terminal->cells);
   if (terminal->rows) ghostty_render_state_row_iterator_free(terminal->rows);
@@ -72,7 +78,8 @@ TpuiTerminal *tpui_vt_new(uint16_t cols, uint16_t rows) {
       ghostty_render_state_new(NULL, &terminal->render) != GHOSTTY_SUCCESS ||
       ghostty_render_state_row_iterator_new(NULL, &terminal->rows) != GHOSTTY_SUCCESS ||
       ghostty_render_state_row_cells_new(NULL, &terminal->cells) != GHOSTTY_SUCCESS ||
-      ghostty_render_state_image_iterator_new(NULL, &terminal->images) != GHOSTTY_SUCCESS) {
+      ghostty_render_state_image_iterator_new(NULL, &terminal->images) != GHOSTTY_SUCCESS ||
+      ghostty_search_new(NULL, &terminal->search, terminal->terminal) != GHOSTTY_SUCCESS) {
     tpui_vt_free(terminal);
     return NULL;
   }
@@ -137,6 +144,13 @@ void tpui_vt_scroll(TpuiTerminal *terminal, int32_t delta) {
   GhosttyTerminalScrollViewport scroll = {
     .tag = GHOSTTY_SCROLL_VIEWPORT_DELTA,
     .value.delta = delta,
+  };
+  ghostty_terminal_scroll_viewport(terminal->terminal, scroll);
+}
+
+void tpui_vt_scroll_to_bottom(TpuiTerminal *terminal) {
+  GhosttyTerminalScrollViewport scroll = {
+    .tag = GHOSTTY_SCROLL_VIEWPORT_BOTTOM,
   };
   ghostty_terminal_scroll_viewport(terminal->terminal, scroll);
 }
@@ -323,6 +337,315 @@ bool tpui_vt_select(TpuiTerminal *terminal, uint16_t x1, uint16_t y1, uint16_t x
 
 void tpui_vt_clear_selection(TpuiTerminal *terminal) {
   ghostty_terminal_set(terminal->terminal, GHOSTTY_TERMINAL_OPT_SELECTION, NULL);
+}
+
+bool tpui_vt_select_all(TpuiTerminal *terminal) {
+  GhosttySelection selection = GHOSTTY_INIT_SIZED(GhosttySelection);
+  if (ghostty_terminal_select_all(terminal->terminal, &selection) != GHOSTTY_SUCCESS) {
+    return false;
+  }
+  return ghostty_terminal_set(terminal->terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection) ==
+         GHOSTTY_SUCCESS;
+}
+
+typedef struct {
+  uint32_t start_y;
+  uint16_t start_x;
+  uint32_t end_y;
+  uint16_t end_x;
+} TpuiScreenRange;
+
+static bool selection_to_screen_range(GhosttyTerminal terminal, const GhosttySelection *sel,
+                                      TpuiScreenRange *out) {
+  GhosttyPointCoordinate s = {0}, e = {0};
+  if (ghostty_terminal_point_from_grid_ref(terminal, &sel->start, GHOSTTY_POINT_TAG_SCREEN, &s) !=
+          GHOSTTY_SUCCESS ||
+      ghostty_terminal_point_from_grid_ref(terminal, &sel->end, GHOSTTY_POINT_TAG_SCREEN, &e) !=
+          GHOSTTY_SUCCESS) {
+    return false;
+  }
+  if (s.y > e.y || (s.y == e.y && s.x > e.x)) {
+    GhosttyPointCoordinate tmp = s;
+    s = e;
+    e = tmp;
+  }
+  out->start_y = s.y;
+  out->start_x = s.x;
+  out->end_y = e.y;
+  out->end_x = e.x;
+  return true;
+}
+
+static bool screen_range_eq(const TpuiScreenRange *a, const TpuiScreenRange *b) {
+  return a->start_y == b->start_y && a->start_x == b->start_x &&
+         a->end_y == b->end_y && a->end_x == b->end_x;
+}
+
+bool tpui_vt_search_set(TpuiTerminal *terminal, const uint8_t *needle, size_t len) {
+  if (!terminal || !terminal->search) return false;
+  if (!needle || len == 0) {
+    return ghostty_search_set(terminal->search, GHOSTTY_SEARCH_OPT_NEEDLE, NULL) == GHOSTTY_SUCCESS;
+  }
+  GhosttyString str = {.ptr = needle, .len = len};
+  return ghostty_search_set(terminal->search, GHOSTTY_SEARCH_OPT_NEEDLE, &str) == GHOSTTY_SUCCESS;
+}
+
+uint8_t tpui_vt_search_advance(TpuiTerminal *terminal, uint32_t max_steps) {
+  if (!terminal || !terminal->search) return (uint8_t)GHOSTTY_SEARCH_STATUS_COMPLETE;
+  GhosttySearchStatus status = GHOSTTY_SEARCH_STATUS_COMPLETE;
+  if (ghostty_search_get(terminal->search, GHOSTTY_SEARCH_DATA_STATUS, &status) != GHOSTTY_SUCCESS) {
+    return (uint8_t)GHOSTTY_SEARCH_STATUS_COMPLETE;
+  }
+  for (uint32_t i = 0; i < max_steps; i++) {
+    if (status == GHOSTTY_SEARCH_STATUS_FEED_REQUIRED) {
+      if (ghostty_search_feed(terminal->search) != GHOSTTY_SUCCESS) break;
+      if (ghostty_search_get(terminal->search, GHOSTTY_SEARCH_DATA_STATUS, &status) !=
+          GHOSTTY_SUCCESS) {
+        break;
+      }
+    } else if (status == GHOSTTY_SEARCH_STATUS_RUNNING) {
+      if (ghostty_search_tick(terminal->search, &status) != GHOSTTY_SUCCESS) break;
+    } else {
+      break;
+    }
+  }
+  return (uint8_t)status;
+}
+
+bool tpui_vt_search_select(TpuiTerminal *terminal, bool newer) {
+  if (!terminal || !terminal->search) return false;
+  // Ghostty orders matches newest-to-oldest: SELECT_NEXT moves older (up), SELECT_PREV moves newer (down).
+  GhosttySearchOption opt = newer ? GHOSTTY_SEARCH_OPT_SELECT_PREV : GHOSTTY_SEARCH_OPT_SELECT_NEXT;
+  return ghostty_search_set(terminal->search, opt, NULL) == GHOSTTY_SUCCESS;
+}
+
+bool tpui_vt_search_results(TpuiTerminal *terminal, uint16_t cols,
+                            TpuiSearchSpanFn visit, void *ctx,
+                            size_t *total_out, int64_t *selected_out) {
+  if (!terminal || !terminal->search) return false;
+  ghostty_search_feed(terminal->search);
+
+  size_t total = 0;
+  ghostty_search_get(terminal->search, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total);
+  if (total_out) *total_out = total;
+
+  size_t selected_idx = 0;
+  bool has_selected_idx =
+      ghostty_search_get(terminal->search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &selected_idx) ==
+      GHOSTTY_SUCCESS;
+  if (selected_out) *selected_out = has_selected_idx ? (int64_t)selected_idx : -1;
+
+  if (!visit || cols == 0) return true;
+
+  TpuiScreenRange selected_range = {0};
+  bool has_selected_range = false;
+  GhosttySelection sel_match = GHOSTTY_INIT_SIZED(GhosttySelection);
+  if (ghostty_search_get(terminal->search, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &sel_match) ==
+      GHOSTTY_SUCCESS) {
+    has_selected_range = selection_to_screen_range(terminal->terminal, &sel_match, &selected_range);
+  }
+
+  GhosttyTerminalScrollbar sb = {0};
+  if (ghostty_terminal_get(terminal->terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &sb) !=
+      GHOSTTY_SUCCESS) {
+    return true;
+  }
+
+  GhosttySelection stack_buf[64];
+  for (size_t i = 0; i < 64; i++) {
+    stack_buf[i] = (GhosttySelection)GHOSTTY_INIT_SIZED(GhosttySelection);
+  }
+  GhosttySelection *matches = stack_buf;
+  GhosttySelection *heap_buf = NULL;
+  GhosttySelectionBuffer buf = {.ptr = stack_buf, .cap = 64, .len = 0};
+  GhosttyResult res =
+      ghostty_search_get(terminal->search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &buf);
+  if (res == GHOSTTY_OUT_OF_SPACE && buf.len > 0) {
+    heap_buf = calloc(buf.len, sizeof(GhosttySelection));
+    if (!heap_buf) return false;
+    for (size_t i = 0; i < buf.len; i++) {
+      heap_buf[i] = (GhosttySelection)GHOSTTY_INIT_SIZED(GhosttySelection);
+    }
+    matches = heap_buf;
+    buf.ptr = heap_buf;
+    buf.cap = buf.len;
+    res = ghostty_search_get(terminal->search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &buf);
+  }
+  if (res == GHOSTTY_SUCCESS) {
+    uint64_t top = sb.offset;
+    uint64_t bottom = sb.offset + sb.len;
+    uint16_t last_col = cols - 1;
+    for (size_t i = 0; i < buf.len; i++) {
+      TpuiScreenRange range = {0};
+      if (!selection_to_screen_range(terminal->terminal, &matches[i], &range)) continue;
+      bool is_sel = has_selected_range && screen_range_eq(&range, &selected_range);
+      uint64_t sy = range.start_y;
+      uint64_t ey = range.end_y;
+      uint64_t row_start = sy > top ? sy : top;
+      uint64_t row_end = (ey + 1) < bottom ? (ey + 1) : bottom;
+      for (uint64_t r = row_start; r < row_end; r++) {
+        uint16_t start_c = (r == sy) ? range.start_x : 0;
+        uint16_t end_c = (r == ey) ? range.end_x : last_col;
+        if (start_c > last_col) start_c = last_col;
+        if (end_c > last_col) end_c = last_col;
+        visit(ctx, (uint16_t)(r - top), start_c, end_c, is_sel);
+      }
+    }
+  }
+  free(heap_buf);
+  return true;
+}
+
+static size_t encode_utf8_codepoint(uint32_t cp, uint8_t out[4]) {
+  if (cp <= 0x7F) {
+    out[0] = (uint8_t)cp;
+    return 1;
+  } else if (cp <= 0x7FF) {
+    out[0] = (uint8_t)(0xC0 | (cp >> 6));
+    out[1] = (uint8_t)(0x80 | (cp & 0x3F));
+    return 2;
+  } else if (cp <= 0xFFFF) {
+    if (cp >= 0xD800 && cp <= 0xDFFF) return 0;
+    out[0] = (uint8_t)(0xE0 | (cp >> 12));
+    out[1] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+    out[2] = (uint8_t)(0x80 | (cp & 0x3F));
+    return 3;
+  } else if (cp <= 0x10FFFF) {
+    out[0] = (uint8_t)(0xF0 | (cp >> 18));
+    out[1] = (uint8_t)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = (uint8_t)(0x80 | (cp & 0x3F));
+    return 4;
+  }
+  return 0;
+}
+
+static bool screen_row_flag(GhosttyTerminal terminal, uint64_t screen_row, GhosttyRowData flag) {
+  GhosttyPoint pt = {
+    .tag = GHOSTTY_POINT_TAG_SCREEN,
+    .value.coordinate = {.x = 0, .y = (uint32_t)screen_row},
+  };
+  GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+  if (ghostty_terminal_grid_ref(terminal, pt, &ref) != GHOSTTY_SUCCESS) return false;
+  GhosttyRow row = 0;
+  if (ghostty_grid_ref_row(&ref, &row) != GHOSTTY_SUCCESS) return false;
+  bool val = false;
+  if (ghostty_row_get(row, flag, &val) != GHOSTTY_SUCCESS) return false;
+  return val;
+}
+
+bool tpui_vt_logical_line(TpuiTerminal *terminal, uint16_t cols, uint16_t rows,
+                          uint16_t col, uint16_t row,
+                          TpuiLogicalCellFn visit, void *ctx) {
+  if (!terminal || !visit || cols == 0 || rows == 0 || col >= cols || row >= rows) {
+    return false;
+  }
+  GhosttyTerminalScrollbar sb = {0};
+  if (ghostty_terminal_get(terminal->terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &sb) !=
+      GHOSTTY_SUCCESS || sb.total == 0) {
+    return false;
+  }
+  uint64_t asked = sb.offset + (uint64_t)row;
+  if (asked >= sb.total) return false;
+  uint64_t reach = (2048 + (uint64_t)cols - 1) / (uint64_t)cols;
+
+  uint64_t first = asked;
+  while (first > 0 && (asked - first) < reach &&
+         screen_row_flag(terminal->terminal, first, GHOSTTY_ROW_DATA_WRAP_CONTINUATION)) {
+    first--;
+  }
+  uint64_t last = asked;
+  while (last + 1 < sb.total && (last - asked) < reach &&
+         screen_row_flag(terminal->terminal, last, GHOSTTY_ROW_DATA_WRAP)) {
+    last++;
+  }
+
+  for (uint64_t sr = first; sr <= last; sr++) {
+    int64_t rel_row = (int64_t)sr - (int64_t)sb.offset;
+    for (uint16_t c = 0; c < cols; c++) {
+      GhosttyPoint pt = {
+        .tag = GHOSTTY_POINT_TAG_SCREEN,
+        .value.coordinate = {.x = c, .y = (uint32_t)sr},
+      };
+      GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+      if (ghostty_terminal_grid_ref(terminal->terminal, pt, &ref) != GHOSTTY_SUCCESS) continue;
+      GhosttyCell cell = 0;
+      if (ghostty_grid_ref_cell(&ref, &cell) != GHOSTTY_SUCCESS) continue;
+      GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+      ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide);
+      if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) {
+        continue;
+      }
+
+      uint32_t cp_stack[16];
+      uint32_t *cps = cp_stack;
+      uint32_t *cp_heap = NULL;
+      size_t cp_len = 0;
+      GhosttyResult gres = ghostty_grid_ref_graphemes(&ref, cp_stack, 16, &cp_len);
+      if (gres == GHOSTTY_OUT_OF_SPACE && cp_len > 0) {
+        cp_heap = malloc(cp_len * sizeof(uint32_t));
+        if (cp_heap) {
+          cps = cp_heap;
+          gres = ghostty_grid_ref_graphemes(&ref, cp_heap, cp_len, &cp_len);
+        } else {
+          cp_len = 0;
+        }
+      }
+      if (gres != GHOSTTY_SUCCESS) cp_len = 0;
+
+      uint8_t utf8_stack[64];
+      uint8_t *utf8_buf = utf8_stack;
+      uint8_t *utf8_heap = NULL;
+      size_t utf8_cap = sizeof(utf8_stack);
+      if (cp_len * 4 > utf8_cap) {
+        utf8_heap = malloc(cp_len * 4);
+        if (utf8_heap) {
+          utf8_buf = utf8_heap;
+          utf8_cap = cp_len * 4;
+        }
+      }
+      size_t utf8_len = 0;
+      for (size_t k = 0; k < cp_len; k++) {
+        if (cp_len == 1 && cps[0] == 0x10EEEE) break;
+        if (utf8_len + 4 <= utf8_cap) {
+          utf8_len += encode_utf8_codepoint(cps[k], utf8_buf + utf8_len);
+        }
+      }
+
+      bool has_link = false;
+      ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_HYPERLINK, &has_link);
+      uint8_t uri_stack[512];
+      uint8_t *uri_buf = NULL;
+      uint8_t *uri_heap = NULL;
+      size_t uri_len = 0;
+      if (has_link) {
+        GhosttyResult ures = ghostty_grid_ref_hyperlink_uri(&ref, uri_stack, sizeof(uri_stack), &uri_len);
+        if (ures == GHOSTTY_SUCCESS && uri_len > 0) {
+          uri_buf = uri_stack;
+        } else if (ures == GHOSTTY_OUT_OF_SPACE && uri_len > 0) {
+          uri_heap = malloc(uri_len);
+          if (uri_heap) {
+            if (ghostty_grid_ref_hyperlink_uri(&ref, uri_heap, uri_len, &uri_len) == GHOSTTY_SUCCESS) {
+              uri_buf = uri_heap;
+            } else {
+              uri_len = 0;
+            }
+          } else {
+            uri_len = 0;
+          }
+        } else {
+          uri_len = 0;
+        }
+      }
+
+      visit(ctx, rel_row, c, wide == GHOSTTY_CELL_WIDE_WIDE, utf8_buf, utf8_len, uri_buf, uri_len);
+
+      free(uri_heap);
+      free(utf8_heap);
+      free(cp_heap);
+    }
+  }
+  return true;
 }
 
 bool tpui_vt_copy(TpuiTerminal *terminal, GhosttyWriter writer) {

@@ -5,6 +5,7 @@ import type { UiBridge } from "./actions";
 import { extractParentAgentId } from "./agent-ops";
 import { buildInboxStateFromRaw } from "./inbox";
 import { listSortieSessions, type CommandRunner } from "./sortie-bridge";
+import { buildSpydrContextSection, extractFallbackSpydrAgents } from "./spydr";
 import type { ManagerStore } from "./store";
 
 export interface ContextSnapshotOptions {
@@ -12,6 +13,7 @@ export interface ContextSnapshotOptions {
   includeSchedules?: boolean;
   includeTerminals?: boolean;
   includeProcesses?: boolean;
+  includeSpydr?: boolean;
   memoryLimit?: number;
   sortieRunner?: CommandRunner;
   signal?: AbortSignal;
@@ -37,6 +39,7 @@ export async function buildContextSnapshot(
   const includeSchedules = options.includeSchedules !== false;
   const includeTerminals = options.includeTerminals !== false;
   const includeProcesses = options.includeProcesses !== false;
+  const includeSpydr = options.includeSpydr !== false;
   const memoryLimit = Math.max(0, Math.min(30, options.memoryLimit ?? 12));
 
   const [
@@ -148,6 +151,14 @@ export async function buildContextSnapshot(
   }
   const managerState = state.status === "fulfilled" ? state.value : null;
   const inboxState = buildInboxStateFromRaw(rawAgentEntries, workspaceNames, managerState?.agentId ?? null);
+  const uiState = deps.bridge.getUiState();
+  const spydrSection = includeSpydr
+    ? buildSpydrContextSection(
+        uiState?.spydr ?? null,
+        workspaceNames,
+        extractFallbackSpydrAgents(rawAgentEntries, workspaceNames),
+      )
+    : null;
 
   const cfgData = settled(configRes, null as never);
   if (cfgData.error) errors.config = cfgData.error;
@@ -271,6 +282,10 @@ export async function buildContextSnapshot(
       pluginCount: plugins.length,
       enabledPluginCount: plugins.filter((p) => p.enabled).length,
       sortieSessionCount: sortieData.value?.sessions.length ?? 0,
+      spydrRunCount: spydrSection?.summary.totalRuns ?? 0,
+      spydrActiveRunCount: spydrSection?.summary.activeRuns ?? 0,
+      spydrAwaitingApprovalCount: spydrSection?.summary.awaitingApprovalCount ?? 0,
+      spydrActiveCallCount: spydrSection?.summary.activeCallCount ?? 0,
     },
     inbox: {
       summary: inboxState.summary,
@@ -278,7 +293,8 @@ export async function buildContextSnapshot(
       working: inboxState.working,
       waiting: inboxState.waiting,
     },
-    uiState: deps.bridge.getUiState(),
+    ...(spydrSection ? { spydr: spydrSection } : {}),
+    uiState,
     projects,
     workspaces,
     agents,

@@ -96,6 +96,10 @@ impl QuickTerminal {
         self.open = None;
         self.error = None;
         self.previous_focus = None;
+        if self.dock.ime_preedit.take().is_some() {
+            self.dock.interrupt_ime_once = true;
+        }
+        self.dock.find.close();
     }
 
     /// Hides it at once, since the page that it was over is gone.
@@ -108,6 +112,8 @@ impl QuickTerminal {
         self.leave();
         self.dock.observing = None;
         self.dock.ready = false;
+        self.dock.ime_preedit = None;
+        self.dock.link_hover.clear_hover();
         self.dock.reconnecting = false;
         self.dock.pending_input.clear();
         self.pending.clear();
@@ -201,6 +207,10 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
         .keybindings
         .is_overridden(crate::keybindings::ShortcutAction::QuickTerminal);
     let is_open = state.quick_terminal.open.is_some();
+    // Do not hijack backtick while an IME composition is active in the Quick Terminal.
+    if is_open && state.quick_terminal.dock.ime_preedit.is_some() {
+        return;
+    }
     // A text field and the shell of a terminal tab keep plain backtick/tilde.
     let typing = ctx.text_edit_focused()
         || (!is_open && state.terminal_has_focus(ctx));
@@ -407,7 +417,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, page: egui::Rect, shown: 
                     let galley = ui.painter().layout(text.to_owned(), font, color, area.width());
                     ui.painter().galley(area.min, galley, color);
                 }
-                None => terminal::show_leaving(&ui, state, pane, look),
+                None => {
+                    if state.quick_terminal.dock.ime_preedit.take().is_some() {
+                        state.quick_terminal.dock.interrupt_ime_once = true;
+                    }
+                    terminal::show_leaving(&ui, state, pane, look);
+                }
             }
             if win2k {
                 crate::win2k::paint_bevel(ui.painter(), view, egui::Color32::TRANSPARENT, crate::win2k::Edge::Window);
@@ -854,5 +869,53 @@ mod tests {
         window.state.palette = Palette::for_theme(ThemeKind::Light);
         let (_, matched_light) = window.frame(Vec::new()).expect("quick terminal visible");
         assert!(matched_light.r() > 200, "{matched_light:?}");
+    }
+
+    #[test]
+    fn quick_terminal_handles_ime_preedit_and_clears_on_screen_clear_and_hide() {
+        let mut window = Window::new();
+        window.state.config.animate_interface = false;
+        window.toggle();
+        window.receive([
+            TerminalFrame::ReplayBegin {
+                rows: 5,
+                cols: 20,
+                stream_epoch: None,
+                stream_offset: None,
+                preamble_bytes: 0,
+            },
+            TerminalFrame::ReplayData(b"$ ".to_vec()),
+            TerminalFrame::ReplayEnd,
+        ]);
+        window.frame(Vec::new());
+
+        // Start IME preedit composition while Quick Terminal has focus.
+        window.frame(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "かな".into(),
+            active_range_chars: Some(0..2),
+        })]);
+        assert_eq!(
+            window
+                .state
+                .quick_terminal
+                .dock
+                .ime_preedit
+                .as_ref()
+                .map(|p| p.text.as_str()),
+            Some("かな")
+        );
+
+        // Screen clear from PTY clears stale preedit.
+        window.receive([TerminalFrame::Output(b"\x1b[2J".to_vec())]);
+        assert!(window.state.quick_terminal.dock.ime_preedit.is_none());
+
+        // Start preedit again, then hide Quick Terminal -> preedit clears cleanly.
+        window.frame(vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "漢字".into(),
+            active_range_chars: Some(0..2),
+        })]);
+        assert!(window.state.quick_terminal.dock.ime_preedit.is_some());
+        window.state.quick_terminal.hide();
+        assert!(window.state.quick_terminal.dock.ime_preedit.is_none());
     }
 }
