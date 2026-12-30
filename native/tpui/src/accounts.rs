@@ -2,6 +2,7 @@
 //! that is open for it.
 
 mod forms;
+pub(crate) mod discovery;
 pub use forms::{Editor, Form};
 
 use crate::client::UiCommand;
@@ -53,12 +54,14 @@ pub struct AccountDialog {
     pub busy: bool,
     pub error: Option<String>,
     pub login: Option<LoginView>,
+    pub(crate) opening: Option<std::sync::mpsc::Receiver<bool>>,
     polled: Option<Instant>,
 }
 
 /// Changes that the page showed before the plugin made them.
 #[derive(Default)]
 pub struct AccountChanges {
+    pub(crate) completed_sign_ins: u64,
     pub dashboard: crate::ui::plugins::Dashboard,
     pub order: Value,
     command: Option<(String, String)>,
@@ -77,6 +80,19 @@ pub struct AccountChanges {
 impl AppState {
     pub(crate) fn ask_accounts(&self, method: &str, input: Value) {
         self.send_cmd(UiCommand::PluginRpc { plugin_id: PLUGIN.into(), method: method.into(), input });
+    }
+
+    pub(crate) fn import_sign_in(&self, ticket: &str) -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
+        let call = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.send_cmd(UiCommand::PluginCall {
+            plugin_id: PLUGIN.into(),
+            method: "subscriptions.accounts.import".into(),
+            input: json!({ "path": ticket }),
+            call,
+        });
+        call
     }
 
     pub fn switch_account(&mut self, agent_id: &str, account: Option<String>, allow_limited: bool, command: bool) {
@@ -184,6 +200,7 @@ impl AppState {
         if login.step == "done" {
             let name = provider_label(&dialog.family);
             let is_new = dialog.account_id.is_none();
+            self.account_changes.completed_sign_ins = self.account_changes.completed_sign_ins.wrapping_add(1);
             self.account_dialog = None;
             self.show_toast(if is_new { format!("{name} account added") } else { "Signed in".to_owned() });
         }
@@ -232,6 +249,7 @@ impl AppState {
             busy: false,
             error: None,
             login: None,
+            opening: None,
             polled: None,
         });
         if let Some((method, input)) = self.account_dialog.as_ref().and_then(AccountDialog::preload) {
@@ -387,6 +405,11 @@ impl AppState {
             self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
         }
         let is_start = method == "subscriptions.login.start";
+        let result = if method.starts_with("subscriptions.login.") {
+            result.map_err(|_| "We couldn’t finish signing in. Try again or cancel to skip.")
+        } else {
+            result
+        };
         if is_start && self.account_changes.abandoned > 0 {
             self.account_changes.abandoned -= 1;
             if let Some(id) = result.ok().and_then(|login| login.get("id")?.as_str()) {
@@ -420,7 +443,7 @@ impl AppState {
         let Some(dialog) = dialog else {
             if let Err(reason) = result {
                 if method == "subscriptions.login.cancel" {
-                    log::warn!("could not cancel a sign-in: {reason}");
+                    log::warn!("could not cancel a sign-in");
                     return;
                 }
                 if optimistic && let Some(before) = self.account_changes.before.take() {
@@ -464,6 +487,7 @@ impl AppState {
                     } else {
                         "Signed in".to_owned()
                     };
+                    self.account_changes.completed_sign_ins = self.account_changes.completed_sign_ins.wrapping_add(1);
                     self.account_dialog = None;
                     self.show_toast(message);
                 }
@@ -472,8 +496,8 @@ impl AppState {
                     dialog.text.clear();
                     dialog.polled = None;
                 }
-                Err(error) => {
-                    dialog.error = Some(format!("The plugin sent an answer that this app does not know: {error}"))
+                Err(_) => {
+                    dialog.error = Some("We couldn’t read the sign-in response. Try again.".into())
                 }
             }
             return;

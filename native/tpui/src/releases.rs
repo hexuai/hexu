@@ -674,7 +674,7 @@ pub fn is_newer(tag: &str, than: &str) -> bool {
 
 /// Writes a file of the release `tag` to the new file `to`, compares it with its published sum,
 /// and returns the verified SHA-256 hex digest.
-fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<String> {
+pub(crate) fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<String> {
     let _ = std::fs::remove_file(to);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);

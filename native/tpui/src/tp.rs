@@ -1274,7 +1274,7 @@ impl TpCli {
         }
     }
 
-    fn run_standard_paseo(
+    pub(crate) fn run_standard_paseo(
         &self,
         bin: &Path,
         subargs: &[&str],
@@ -2619,4 +2619,44 @@ exit 0
 
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+/// Install a verified launcher without replacing another installation, then let it install the runtime.
+pub(crate) fn install_for_setup(cli: &TpCli) -> Result<(), Trouble> {
+    if cfg!(test) {
+        return Err(Trouble::Missing);
+    }
+    if matches!(cli.status(), Err(Trouble::Missing)) {
+        let asset = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => "tp-linux-x64",
+            ("macos", "aarch64") => "tp-darwin-arm64",
+            ("macos", "x86_64") => "tp-darwin-x64",
+            ("windows", "x86_64") => "tp-windows-x64.exe",
+            _ => return Err(Trouble::Missing),
+        };
+        let prefix = std::env::var_os("TP_PREFIX").map(PathBuf::from)
+            .or_else(|| Some(std::env::home_dir()?.join(".local")))
+            .filter(|p| p.is_absolute()).ok_or(Trouble::Missing)?;
+        let bin = prefix.join("bin");
+        let target = bin.join(if cfg!(windows) { "tp.exe" } else { "tp" });
+        let stage = bin.join(format!(".tp-setup-{}", std::process::id()));
+        let failed = |_: std::io::Error| Trouble::Failed("Cannot install in this folder".into());
+        std::fs::create_dir_all(&bin).map_err(failed)?;
+        std::fs::create_dir(&stage).map_err(failed)?;
+        let file = stage.join(asset);
+        let result = (|| {
+            let base = "https://github.com";
+            let tag = crate::releases::latest_tag_for_asset(base, asset).map_err(Trouble::Failed)?;
+            crate::releases::download(base, &tag, asset, &file).map_err(Trouble::Failed)?;
+            #[cfg(unix)]
+            std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(failed)?;
+            std::fs::hard_link(&file, target).map_err(failed)
+        })();
+        let _ = std::fs::remove_file(file);
+        let _ = std::fs::remove_dir(stage);
+        result?;
+    }
+    let mut args = vec!["install".to_owned(), "--json".to_owned()];
+    cli.push_home_arg(&mut args);
+    cli.run_raw(&args, UPDATE, false).map(|_| ())
 }
