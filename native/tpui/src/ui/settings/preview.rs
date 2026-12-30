@@ -181,6 +181,9 @@ pub(super) fn window(ui: &mut Ui, p: &Palette, style: TitlebarStyle) {
     let glass = custom && p.glass.is_some_and(|g| g.kind == crate::theme::GlassKind::LiquidGlass);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(36.0)), Sense::hover());
     let bar = rect.shrink2(Vec2::new(0.0, 3.0));
+    if p.macos9 {
+        return crate::macos9::preview_bar(ui.painter(), bar);
+    }
     ui.painter().rect(
         bar,
         5,

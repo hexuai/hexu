@@ -7,6 +7,7 @@ use crate::protocol::{AgentModelDefinition, AgentStatus, ThinkingOption};
 use crate::session::{kept_scroll, restore_focus};
 use crate::sidebar_tree::identity_initial;
 use crate::theme::{Palette, icon_px, identity_color, ui_font, ui_mono, ui_px, ui_row};
+use crate::macos9;
 use crate::win2k::{self, Drawing, Edge, Glyph, Win2kIcon};
 use crate::winxp::{self, XpButtonKind};
 use egui::emath::GuiRounding as _;
@@ -724,6 +725,15 @@ impl<'a> IconButton<'a> {
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip));
             return tooltip(resp, p, self.tooltip, self.shortcut);
         }
+        if p.macos9 {
+            let latched = self.active || self.accent || self.warning;
+            let tint = if hot || latched {
+                macos9::button(ui.painter(), rect, &resp, false, latched)
+            } else { p.foreground };
+            paint_icon(ui, self.icon, rect.center(), self.icon_size, tint);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip));
+            return tooltip(resp, self.tooltip_palette.unwrap_or(p), self.tooltip, self.shortcut);
+        }
         if p.winxp {
             let held = resp.is_pointer_button_down_on();
             let latched = self.active || self.accent || self.warning;
@@ -863,6 +873,10 @@ pub fn tool_chip(ui: &mut Ui, p: &Palette, icon: Option<Icon>, label: &str, on: 
         if resp.has_focus() {
             win2k::paint_focus(ui.painter(), rect.shrink(2.0), Color32::BLACK);
         }
+    } else if p.macos9 {
+        if hot || on {
+            color = macos9::button(ui.painter(), rect, &resp, false, on);
+        }
     } else if p.winxp {
         let held = resp.is_pointer_button_down_on();
         winxp::paint_button(
@@ -915,6 +929,9 @@ pub fn confirm_removal(ui: &mut Ui, p: &Palette, remove: &str) -> Option<bool> {
 /// The fill of an active button or a selected row on any surface. What is on such a row takes
 /// its colours from [`Palette::on_selection`].
 pub fn selected_fill(p: &Palette) -> Color32 {
+    if p.macos9 {
+        return p.surface_selected;
+    }
     if p.win2k {
         return win2k::SELECTION;
     }
@@ -930,7 +947,7 @@ pub fn selected_fill(p: &Palette) -> Color32 {
 /// Paints `fill` behind a selected row, in the glass themes as the pill that the sidebar has.
 pub fn paint_selection(painter: &egui::Painter, p: &Palette, rect: Rect, radius: u8, fill: Color32) {
     let Some(g) = p.glass else {
-        painter.rect_filled(rect, radius, fill);
+        painter.rect_filled(rect, if p.macos9 { 0 } else { radius }, fill);
         return;
     };
     // Light glass takes the color of the fill, and the channels of a translucent one are dark.
@@ -1287,8 +1304,8 @@ impl<'a> TextButton<'a> {
         let pad = self.kind.padding();
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         crate::render_cache::record_widget(&resp);
-        if p.win2k {
-            self.paint_win2k(ui, p, rect, &resp, galley, pad);
+        if p.win2k || p.macos9 {
+            self.paint_classic(ui, p, rect, &resp, galley, pad);
             return resp;
         }
         if p.winxp {
@@ -1371,7 +1388,7 @@ impl<'a> TextButton<'a> {
     }
 
     /// The main action is the default button, with a black frame around it.
-    fn paint_win2k(
+    fn paint_classic(
         &self,
         ui: &Ui,
         p: &Palette,
@@ -1384,7 +1401,12 @@ impl<'a> TextButton<'a> {
         let held = resp.is_pointer_button_down_on() && resp.hovered();
         let is_flat = self.kind == ButtonKind::Ghost && !(held || resp.hovered() || resp.has_focus());
         let p = &if is_flat { *p } else { p.on_own_surface() };
-        if self.kind == ButtonKind::Ghost {
+        if p.macos9 {
+            let ghost = matches!(self.kind, ButtonKind::Ghost | ButtonKind::GhostDanger);
+            if !ghost || held || resp.hovered() || resp.has_focus() {
+                macos9::button(ui.painter(), rect, resp, self.kind == ButtonKind::Primary, false);
+            }
+        } else if self.kind == ButtonKind::Ghost {
             paint_tool_button(ui, rect, resp.hovered() || resp.has_focus(), held, false);
         } else {
             let mut inside = rect;
@@ -1395,10 +1417,14 @@ impl<'a> TextButton<'a> {
             let edge = if held { Edge::Pressed } else { Edge::Raised };
             win2k::paint_bevel(ui.painter(), inside, win2k::FACE, edge);
         }
-        if resp.has_focus() {
+        if p.win2k && resp.has_focus() {
             win2k::paint_focus(ui.painter(), rect.shrink(4.0 * w), Color32::BLACK);
         }
-        let text = if self.kind == ButtonKind::Danger { p.status_danger } else { p.foreground };
+        let text = if p.macos9 && held {
+            macos9::PAPER
+        } else if self.kind == ButtonKind::Danger || (p.macos9 && self.kind == ButtonKind::GhostDanger) {
+            p.status_danger
+        } else { p.foreground };
         let shift = if held { w } else { 0.0 };
         let (mut x, cy) = (rect.left() + pad + shift, rect.center().y + shift);
         let mark = Pos2::new(x + 7.0, cy);
@@ -1519,6 +1545,11 @@ impl Tone {
 
 /// The box of a checkbox, 14 px wide.
 pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
+    if p.macos9 {
+        let rect = Rect::from_center_size(center, Vec2::splat(14.0));
+        pane::zone(rect);
+        return macos9::choice(ui.painter(), center, checked, false, ui.rect_contains_pointer(rect), false);
+    }
     if p.win2k {
         paint_classic_box(ui, center, win2k::WINDOW, checked);
         return;
@@ -1554,6 +1585,11 @@ pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
 
 /// The round button of one of several choices, 14 px wide.
 pub fn paint_radio(ui: &Ui, p: &Palette, center: Pos2, picked: bool) {
+    if p.macos9 {
+        let rect = Rect::from_center_size(center, Vec2::splat(14.0));
+        pane::zone(rect);
+        return macos9::choice(ui.painter(), center, picked, true, ui.rect_contains_pointer(rect), false);
+    }
     if p.win2k {
         win2k::paint_radio(ui.painter(), center, picked);
         return;
@@ -1714,6 +1750,9 @@ pub fn paint_hover(ui: &Ui, p: &Palette, id: Id, rect: Rect, radius: CornerRadiu
 pub fn paint_meter(ui: &Ui, p: &Palette, rect: Rect, fraction: f32, color: Color32) {
     if p.win2k {
         return paint_blocks(ui, rect, fraction, color);
+    }
+    if p.macos9 {
+        return macos9::meter(ui.painter(), rect, fraction, color);
     }
     if p.winxp {
         winxp::paint_meter(ui.painter(), rect, fraction, color);
@@ -1967,10 +2006,13 @@ fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
         win2k::paint_bevel(ui.painter(), rect, field_fill(p), Edge::Sunken);
         return;
     }
-    if p.winxp {
+    if p.winxp || p.macos9 {
         pane::zone(rect);
         let focused = ui.memory(|m| m.has_focus(id));
         let hovered = ui.rect_contains_pointer(rect);
+        if p.macos9 {
+            return macos9::field(ui.painter(), rect, focused, hovered);
+        }
         winxp::paint_field_frame(ui.painter(), rect, focused, hovered);
         return;
     }
@@ -2015,7 +2057,9 @@ fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {
 
 /// Fields sit below the surface they are on: darker in dark themes, white in light ones.
 pub fn field_fill(p: &Palette) -> Color32 {
-    if p.win2k {
+    if p.macos9 {
+        macos9::PAPER
+    } else if p.win2k {
         win2k::WINDOW
     } else if p.winxp {
         winxp::WINDOW
@@ -2553,7 +2597,9 @@ pub fn select(
     let popup_id = ui.make_persistent_id(id_salt);
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let hot = resp.hovered() || resp.has_focus() || open;
-    if framed {
+    if p.macos9 {
+        macos9::button(ui.painter(), rect, &resp, false, open);
+    } else if framed {
         if let Some(g) = p.glass {
             let r = super::glass::effective_radius(
                 rect,
@@ -2615,7 +2661,9 @@ pub fn select(
         let radius = CornerRadius::same((rect.height() * 0.5) as u8);
         paint_hover(ui, p, resp.id, rect, radius, hot);
     }
-    let color = if hot || framed || p.win2k {
+    let color = if p.macos9 && resp.is_pointer_button_down_on() && resp.hovered() {
+        macos9::PAPER
+    } else if hot || framed || p.win2k {
         style.tint.unwrap_or(p.foreground)
     } else {
         style.tint.unwrap_or(p.foreground_muted)
@@ -2640,9 +2688,9 @@ pub fn select(
     let pos = Pos2::new(x, row_galley_top(ui.painter(), cy, &galley));
     ui.painter()
         .galley_with_override_text_color(pos, galley, color);
-    if p.win2k && framed {
+    if (p.win2k || p.macos9) && framed {
         let center = drop_button(ui, rect).center();
-        win2k::paint_glyph(ui.painter(), Glyph::Down, center, Color32::BLACK);
+        win2k::paint_glyph(ui.painter(), Glyph::Down, center, if p.macos9 { color } else { Color32::BLACK });
     } else if p.winxp && framed {
         let center = drop_button(ui, rect).center();
         paint_icon(ui, Icon::ChevronDown, center, 11.0, winxp::BORDER_DARK);
@@ -2707,7 +2755,7 @@ pub fn select(
 fn menu_scroll_bar(ui: &mut Ui, p: &Palette) {
     let scroll = &mut ui.spacing_mut().scroll;
     scroll.floating = false;
-    if p.win2k || p.winxp {
+    if p.classic_controls() {
         return;
     }
     scroll.foreground_color = false;
@@ -2935,7 +2983,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
             state.open_item == Some(egui::containers::menu::SubMenu::id_from_widget_id(resp.id))
         });
     let hot = resp.hovered() || resp.has_focus() || submenu_open;
-    if (p.win2k || p.winxp) && hot {
+    if p.classic_controls() && hot {
         let radius = if p.winxp { CornerRadius::same(2) } else { CornerRadius::ZERO };
         ui.painter().rect_filled(rect, radius, p.surface_selected);
     } else {
@@ -2945,7 +2993,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     let first = rect.left() + 8.0;
     let mut left = first;
     let mut right = rect.right() - 8.0;
-    let p = &if (p.win2k || p.winxp) && hot { p.on_selection() } else { p.in_row_on(hot, ui.stack().bg_color().blend(hover_fill(p))) };
+    let p = &if p.classic_controls() && hot { p.on_selection() } else { p.in_row_on(hot, ui.stack().bg_color().blend(hover_fill(p))) };
     let icon_tint = if row.danger && hot {
         p.status_danger
     } else {
@@ -2986,7 +3034,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     if let Some(dot) = row.dot {
         // Alone it stands in the place of an icon.
         let (center, radius, width) = if left <= first { (7.0, 4.0, 22.0) } else { (2.0, 3.0, 10.0) };
-        let dot = if (p.win2k || p.winxp) && hot { p.status_text(dot, p.surface1) } else { dot };
+        let dot = if p.classic_controls() && hot { p.status_text(dot, p.surface1) } else { dot };
         ui.painter().circle_filled(Pos2::new(left + center, cy), radius, dot);
         left += width;
     }
@@ -3511,11 +3559,11 @@ fn segmented_control_inner<T: Copy + PartialEq>(
 ) -> Option<T> {
     const PAD_X: f32 = 10.0;
     const TIGHT_PAD_X: f32 = 5.0;
-    // The buttons of the classic Windows themes have no track around them.
-    let inset = if p.win2k || p.winxp { 0.0 } else { 2.0 };
+    // Classic segmented controls have no track around them.
+    let inset = if p.classic_controls() { 0.0 } else { 2.0 };
     let galleys = |font: &FontId| -> Vec<_> {
         let galley = |(value, label): &(T, &str)| {
-            let strong = *value == current || p.win2k || p.winxp;
+            let strong = *value == current || p.classic_controls();
             let color = if strong { p.foreground } else { p.foreground_muted };
             ui.painter().layout_no_wrap((*label).to_owned(), font.clone(), color)
         };
@@ -3546,7 +3594,7 @@ fn segmented_control_inner<T: Copy + PartialEq>(
         ui_row(CONTROL_HEIGHT),
     );
     let (rect, slot) = ui.allocate_exact_size(size, Sense::hover());
-    if !p.win2k && !p.winxp {
+    if !p.classic_controls() {
         ui.painter().rect(
             rect,
             CONTROL_RADIUS,
@@ -3574,7 +3622,9 @@ fn segmented_control_inner<T: Copy + PartialEq>(
             resp.request_focus();
             ui.scroll_to_rect(rect.expand(12.0), Some(Align::Center));
         }
-        if p.win2k {
+        if p.macos9 {
+            macos9::button(ui.painter(), cell, &resp, false, selected);
+        } else if p.win2k {
             // Toggle buttons side by side, of which one is latched.
             let held = resp.is_pointer_button_down_on();
             let edge = if selected || held { Edge::Pressed } else { Edge::Raised };
@@ -3618,7 +3668,11 @@ fn segmented_control_inner<T: Copy + PartialEq>(
             }
         }
         let pos = cell.center() - galley.size() * 0.5;
-        ui.painter().galley(pos, galley, p.foreground);
+        if p.macos9 && resp.is_pointer_button_down_on() && resp.hovered() {
+            ui.painter().galley_with_override_text_color(pos, galley, macos9::PAPER);
+        } else {
+            ui.painter().galley(pos, galley, p.foreground);
+        }
         resp.widget_info(|| {
             WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), selected, *label)
         });
@@ -3641,6 +3695,12 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
     }
     if p.win2k {
         paint_check_box(ui, rect, &resp, *value);
+        resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *value, label));
+        return resp.changed();
+    }
+    if p.macos9 {
+        let center = Pos2::new(rect.right() - 8.0, rect.center().y);
+        macos9::choice(ui.painter(), center, *value, false, resp.hovered() || resp.has_focus(), resp.is_pointer_button_down_on());
         resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *value, label));
         return resp.changed();
     }
@@ -3738,12 +3798,15 @@ pub fn card<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui) -> R) -> 
     let shown = egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(if p.macos9 { CornerRadius::ZERO } else { CornerRadius::same(8) })
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             content(ui)
         });
+    if p.macos9 {
+        macos9::group(ui.painter(), shown.response.rect);
+    }
     if let Some(g) = p.glass {
         super::glass::paint_glass_overlay_chrome(ui.painter(), shown.response.rect, 8.0, g, 0.78);
     }
@@ -4549,7 +4612,7 @@ pub fn dialog_with_actions(
             let shown = egui::Frame::new()
                 .fill(p.surface1)
                 .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(if p.macos9 { CornerRadius::ZERO } else { CornerRadius::same(12) })
                 .shadow(ui.visuals().window_shadow)
                 .inner_margin(egui::Margin::same(PAD as i8))
                 .show(ui, dialog);
@@ -5373,7 +5436,7 @@ mod tests {
     fn the_dot_of_a_menu_row_is_visible_under_the_pointer() {
         for kind in ThemeKind::ALL {
             let p = Palette::for_theme(kind);
-            let row_fill = if p.win2k || p.winxp { p.on_selection().surface1 } else { p.surface1.blend(hover_fill(&p)) };
+            let row_fill = if p.classic_controls() { p.on_selection().surface1 } else { p.surface1.blend(hover_fill(&p)) };
             for (name, ..) in crate::theme::PROFILE_COLORS {
                 let ctx = egui::Context::default();
                 let mut dots = Vec::new();

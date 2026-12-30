@@ -115,6 +115,7 @@ mod update;
 #[path = "../windows/resource.rs"]
 mod win_resource;
 mod wayland_dnd;
+mod macos9;
 mod win2k;
 mod winxp;
 mod worktrees;
@@ -518,7 +519,7 @@ impl eframe::App for PaseoApp {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         ui::titlebar::reconcile_os_drag_input(ctx, input);
-        if self.state.palette.win2k || self.state.palette.winxp {
+        if self.state.palette.classic_controls() {
             win2k::steer_scroll_bars(ctx, input);
         }
         #[cfg(target_os = "macos")]

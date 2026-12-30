@@ -52,6 +52,9 @@ impl Token {
     ];
 
     pub const fn color(self, p: &Palette) -> Color32 {
+        if p.macos9 && matches!(self, Self::Keyword | Self::Function) {
+            return crate::macos9::ACCENT;
+        }
         if p.win2k {
             return self.win2k_color(p);
         }

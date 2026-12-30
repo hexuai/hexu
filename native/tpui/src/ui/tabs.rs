@@ -1194,11 +1194,12 @@ fn paint_floating_tab(
     }
 }
 
-/// The ground of a tab of the workspace in classic Windows themes (Win2k beveled, WinXP orange-topped).
-/// Paints a tab of a header in a classic Windows theme. It reaches down to the sheet, whose color
-/// at the top is `sheet`.
+/// Paints a classic tab down to the top edge of its sheet.
 pub(super) fn paint_classic_tab(ui: &Ui, p: &Palette, rect: Rect, active: bool, lit: bool, sheet: Color32) {
     let shape = rect.with_max_y(bar_bottom(ui, rect.center().y));
+    if p.macos9 {
+        return crate::macos9::tab(ui.painter(), shape, active, lit);
+    }
     if p.winxp {
         let shape = shape.with_min_y(rect.top() + 1.0);
         crate::winxp::paint_tab(ui.painter(), shape, active, lit && !active, sheet);
@@ -2796,7 +2797,7 @@ pub(super) const fn title_tail(cut: bool, trailing: f32) -> f32 {
 
 /// Fades out the end of a cut title where the close button shows.
 pub(super) fn cover_title_end(ui: &Ui, tab: Rect, fill: Color32) {
-    let is_classic = crate::win2k::is_active() || crate::winxp::is_active();
+    let is_classic = crate::win2k::is_active() || crate::winxp::is_active() || crate::macos9::is_active();
     // The edges of a classic tab stay clear.
     let tab = if is_classic { tab.shrink2(Vec2::new(2.0, 5.0)) } else { tab };
     let solid = tab.with_min_x(tab.right() - CLOSE_W + 3.0);
@@ -2907,7 +2908,7 @@ fn show_tab(
     let lit = resp.has_focus() || has_open_menu(ui, &resp) || pointer_in(ui, rect);
     let hot = active || lit;
     // Until the pill is there, the tab under the pointer stays lit.
-    let classic = (p.win2k || p.winxp) && !tab.vertical;
+    let classic = p.classic_controls() && !tab.vertical;
     let bare = !active || (!classic && pill.select(ui, Id::unique(("tab", id)), rect));
     let marked = if tab.in_broadcast {
         p.accent_tint(0.14)
@@ -2922,7 +2923,9 @@ fn show_tab(
     }
     let fill = if classic {
         paint_classic_tab(ui, p, rect, active, lit, crate::winxp::WINDOW);
-        if p.winxp {
+        if p.macos9 {
+            if lit { p.surface_hover } else if active { p.surface1 } else { p.surface3 }
+        } else if p.winxp {
             if active { crate::winxp::WINDOW } else { crate::winxp::FACE }
         } else {
             crate::win2k::FACE

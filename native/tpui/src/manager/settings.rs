@@ -876,6 +876,14 @@ mod tests {
     }
 
     #[test]
+    fn manager_lists_and_sets_macos9_theme() {
+        let value = json!("macOs9");
+        assert!(choices("theme", &[]).as_array().unwrap().contains(&value));
+        let config = change_config(&AppConfig::default(), "theme", &value, &[]).unwrap();
+        assert_eq!(config.theme, ThemeKind::MacOs9);
+    }
+
+    #[test]
     fn manager_lists_and_filters_live_settings() {
         let config = AppConfig {
             space_hold_dictation_delay_ms: 400,

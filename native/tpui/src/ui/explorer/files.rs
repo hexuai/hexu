@@ -925,7 +925,7 @@ fn paint_tree_row_chrome(
         // The lines of the tree stay outside.
         rect.min.x = icon_x - 11.0;
     }
-    if selected && p.win2k {
+    if selected && (p.win2k || p.macos9) {
         ui.painter().rect_filled(rect, 0.0, selected_fill(p));
     } else if selected {
         paint_selection(ui.painter(), p, rect, if p.winxp { 2 } else { RADIUS }, selected_fill(p));

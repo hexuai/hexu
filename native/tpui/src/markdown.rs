@@ -2906,6 +2906,8 @@ fn paint_interactive_task_checkbox(
         if focused {
             win2k::paint_focus(painter, box_rect.expand(2.0), Color32::BLACK);
         }
+    } else if p.macos9 {
+        crate::macos9::choice(painter, rect.center(), visual_done, false, hovered || focused, down);
     } else if p.winxp {
         winxp::paint_checkbox(painter, rect.center(), visual_done, hovered || focused, down);
     } else {
