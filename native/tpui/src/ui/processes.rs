@@ -3350,7 +3350,7 @@ fn tile_fill(p: &Palette, selected: bool, hovered: bool) -> Color32 {
     if selected && !p.win2k {
         p.surface_selected
     } else if hovered {
-        p.surface_hover
+        p.surface1.blend(hover_fill(p))
     } else {
         p.surface1
     }
@@ -6028,6 +6028,15 @@ mod tests {
                 && with_net.pid.is_some()
         );
         assert!(with_net.name > 200.0);
+    }
+
+    #[test]
+    fn a_tile_under_the_pointer_stands_out_in_every_theme() {
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            let apart = crate::theme::contrast(tile_fill(&p, false, false), tile_fill(&p, false, true));
+            assert!(apart >= 1.07, "{kind:?}: {apart}");
+        }
     }
 
     #[test]
