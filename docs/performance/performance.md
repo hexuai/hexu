@@ -16,6 +16,90 @@ HTML files are interactive local reports; JSON files hold raw data.
 
 `bun scripts/perf-charts.ts` redraws SVGs from JSON: [frame time](../images/charts/perf-tpui-frametime.svg), [scaling](../images/charts/perf-tpui-scaling.svg), [speedups](../images/charts/perf-tpui-speedups.svg), [runtime](../images/charts/perf-runtime-comparison.svg), [TPUI flamegraphs](../images/charts/perf-flamegraph-tpui.svg), [Porffor flamegraph](../images/charts/perf-flamegraph-porffor.svg), [speech & storage](../images/charts/perf-speech-and-storage.svg); README charts ([light](../images/charts/perf-readme-light.svg), [dark](../images/charts/perf-readme-dark.svg)) use [performance-tpui.md](performance-tpui.md) medians.
 
+## UI interaction benchmark
+
+The [interaction suite](../../native/tpui/src/bench/interactions.rs) replays pointer and keyboard input at 1280 × 820 against a synthetic daemon. It asserts each destination in the sidebar, Explorer, lightbox, command palette and view-switching tour. The fixtures contain multiple workspaces and tabs, conversation history with two PNG previews, a file tree, diffs, Board posts, schedules, Spydr runs, a process snapshot and agent relationships.
+
+Build and run from the repository root. Give each run a fresh state directory and keep the adapter, CPU affinity and round count fixed across builds.
+
+```sh
+cargo build --manifest-path native/tpui/Cargo.toml --locked --release --features bench
+bench_home=$(mktemp -d)
+XDG_CONFIG_HOME="$bench_home/config" XDG_STATE_HOME="$bench_home/state" \
+  XDG_CACHE_HOME="$bench_home/cache" PASEO_HOME="$bench_home/paseo" TPUI_FRAMES=120 \
+  native/tpui/target/release/tpui --bench-interactions --bench-json > interactions.json
+```
+
+The human-readable table goes to stderr. Add `--bench-json` for the JSON summary and individual samples on stdout. `TPUI_FRAMES` sets the number of rounds and defaults to 120. A rehearsal discovers the controls via accessibility bounds before sampling. Each round starts each route with a fresh app and reverses the cold and hover order every other round.
+
+- CPU frame time spans input processing, layout, tessellation, upload and queue submission. JSON also includes calling-thread CPU time. Linux perf events count instructions and cycles on the calling thread. The allocation counter covers the process and can include concurrent worker activity.
+- GPU time covers the render pass. Timestamp readback and device waits happen outside the CPU interval. Unsupported timestamp or performance counters appear as `n/a` in the table and `null` in JSON.
+- Tour transitions include the pointer-down, pointer-up and next frame. `tour.overall` pools the frames of the tour. Report p50/p95/p99 and the maximum per-frame CPU time. Instructions, cycles and allocations in the table are per-frame medians.
+- Each tab sample starts with the destination timeline and attachment bytes loaded. The inline Markdown image arrives through the synthetic daemon. The hover path advances the input clock to the 50 ms prefetch deadline, replays the response and waits for both previews before clicking. The cold path replays that response after first paint. The benchmark counts raster jobs queued and mock image requests through first paint. It reports ready dimensions for both sources and sums the absolute height change of their two rows between first paint and settled paint. Worker waits are outside the measured intervals.
+- For comparison, run two release builds in alternating ABABAB order with matching settings. Keep each run's raw JSON. Compare the distributions and within-build spread before attributing a difference to a change.
+
+### Linux release baseline
+
+Three release runs on Linux with Rust 1.101.0, an AMD Ryzen 9 9950X and AMD Radeon RX 7900 XTX (RADV NAVI31) (Mesa 26.3.3-arch3.1). Each run uses 120 rounds pinned to logical CPUs 2,5,10,8. The time triples are p50/p95/p99. The measured implementation is `776edd74`, based on main at `0280e784`. Each cell is the median of the three runs except CPU max, which is the largest frame observed across the runs. GPU times measure the render pass. Windows and macOS are unchecked.
+
+| Transition | Frames | CPU µs | CPU max µs | GPU µs | Instructions | Cycles | Allocations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `explorer.board` | 360 | 1153/3335/4099 | 48381 | 18/20/21 | 3802223 | 5775590 | 1955 |
+| `explorer.changes` | 360 | 1043/2787/5427 | 38041 | 18/33/33 | 4693904 | 5118256 | 1843 |
+| `explorer.diff` | 360 | 1299/3389/6095 | 44141 | 18/33/34 | 7043949 | 6444298 | 2353 |
+| `explorer.diff_close` | 240 | 893/2258/3376 | 38586 | 16/46/46 | 4242960 | 4428878 | 1854 |
+| `explorer.expand` | 360 | 1106/2901/4637 | 31339 | 18/18/19 | 2830129 | 5466766 | 1491 |
+| `explorer.file` | 360 | 941/2246/5319 | 102294 | 18/18/19 | 3411034 | 4636189 | 1764 |
+| `explorer.file_content` | 120 | 2138/4450/7772 | 33899 | 15/17/17 | 12533671 | 10537352 | 5478 |
+| `explorer.files` | 360 | 864/2286/5596 | 22995 | 19/33/33 | 3530793 | 4267267 | 1994 |
+| `explorer.post` | 360 | 1067/3230/5239 | 32065 | 21/21/22 | 4213018 | 5306389 | 2038 |
+| `lightbox.close` | 120 | 750/2118/3226 | 10803 | 25/26/26 | 2695123 | 3585556 | 1442 |
+| `lightbox.open` | 360 | 1188/3259/6938 | 31879 | 20/21/22 | 3741905 | 5758387 | 1875 |
+| `palette.clear` | 120 | 1035/2832/7389 | 15423 | 28/28/29 | 3569368 | 5119946 | 1867 |
+| `palette.destination` | 120 | 1443/3353/8359 | 23346 | 18/19/19 | 6831075 | 7370812 | 4313 |
+| `palette.filter` | 120 | 1298/3276/5552 | 19173 | 26/26/26 | 5037705 | 6711804 | 3129 |
+| `palette.filter_target` | 120 | 960/2462/4779 | 46430 | 26/27/27 | 3319279 | 4918717 | 2010 |
+| `palette.highlight` | 120 | 1967/4183/9129 | 37167 | 28/28/28 | 9778385 | 10022815 | 5501 |
+| `palette.jump` | 120 | 2455/5643/11901 | 34597 | 18/18/19 | 10557546 | 11712337 | 6681 |
+| `palette.open` | 120 | 1882/4352/6103 | 28563 | 20/20/20 | 8796674 | 9513664 | 4847 |
+| `sidebar.agent` | 360 | 770/2554/3680 | 48754 | 17/20/21 | 2815969 | 3830084 | 1400 |
+| `sidebar.inbox` | 360 | 925/3477/4800 | 62639 | 17/20/20 | 2933915 | 4509727 | 1460 |
+| `sidebar.workspace` | 360 | 1227/4435/6239 | 33200 | 17/20/20 | 3063954 | 6159936 | 1512 |
+| `tab.cold.first_paint` | 120 | 2857/5447/9247 | 43671 | 17/17/17 | 6988182 | 12269137 | 4542 |
+| `tab.cold.follow_up` | 600 | 363/1820/2835 | 60547 | 19/19/20 | 1232004 | 1765173 | 356 |
+| `tab.cold.press` | 120 | 2857/5447/9247 | 43671 | 17/17/17 | 6988182 | 12269137 | 4542 |
+| `tab.cold.release` | 120 | 1389/3926/6457 | 34717 | 20/20/20 | 3068151 | 5799479 | 1778 |
+| `tab.hover.deadline` | 120 | 587/2022/3832 | 9965 | 16/17/17 | 2089917 | 2739158 | 569 |
+| `tab.hover.enter` | 120 | 400/864/3637 | 58631 | 18/18/19 | 916254 | 1906931 | 485 |
+| `tab.hover.first_paint` | 120 | 2696/5396/11049 | 95740 | 20/20/21 | 7714118 | 13225733 | 4979 |
+| `tab.hover.follow_up` | 600 | 306/1460/2668 | 19000 | 18/19/19 | 543365 | 1405802 | 213 |
+| `tab.hover.prepare` | 120 | 1282/3353/4542 | 94496 | 16/18/19 | 2823935 | 5652306 | 2006 |
+| `tab.hover.press` | 120 | 2696/5396/11049 | 95740 | 20/20/21 | 7714118 | 13225733 | 4979 |
+| `tab.hover.release` | 120 | 871/2128/4428 | 51433 | 20/21/21 | 2577541 | 4372042 | 1377 |
+| `tab.hover.request` | 120 | 391/1157/1820 | 42152 | 16/17/17 | 634350 | 1776883 | 400 |
+| `tools.expand` | 360 | 909/2598/4816 | 29578 | 19/20/20 | 3071012 | 4418811 | 2549 |
+| `tools.schedules` | 360 | 663/2344/3652 | 87659 | 14/20/20 | 2604385 | 3196042 | 1395 |
+| `tools.schedules_content` | 120 | 1933/4039/7104 | 63188 | 15/15/16 | 9578475 | 9268718 | 5125 |
+| `tour.conversation_to_split` | 360 | 1038/7222/11030 | 111566 | 19/20/21 | 2661031 | 4707569 | 1422 |
+| `tour.conversation_to_spydr` | 360 | 905/5087/12473 | 71856 | 17/20/20 | 2669786 | 4294964 | 1404 |
+| `tour.graph_to_settings` | 360 | 889/14452/30258 | 103903 | 21/21/22 | 1823963 | 4198200 | 989 |
+| `tour.overall` | 2520 | 1031/8114/15645 | 530741 | 18/21/21 | 2671473 | 4781114 | 1430 |
+| `tour.resources_to_graph` | 360 | 1016/5035/10082 | 530741 | 17/18/18 | 3657260 | 4712456 | 1667 |
+| `tour.settings_to_conversation` | 360 | 1409/4321/9399 | 52776 | 20/20/21 | 3790256 | 6631186 | 2475 |
+| `tour.split_to_conversation` | 360 | 1056/3571/5658 | 164142 | 17/18/18 | 3001117 | 5066088 | 1641 |
+| `tour.spydr_to_resources` | 360 | 732/10645/16760 | 110151 | 15/18/18 | 1938392 | 3568780 | 1074 |
+
+Image work counts and layout deltas pool the three runs.
+
+| First paint | Dimensions ready, min | Image requests, max | Decodes queued, max | Row height delta, p50/p95/p99/max pt |
+| --- | ---: | ---: | ---: | ---: |
+| `tab.cold.first_paint` | 0/2 | 1 | 1 | 80.0/80.0/108.0/108.0 |
+| `tab.hover.first_paint` | 2/2 | 0 | 0 | 0.0/0.0/0.0/0.0 |
+
+The shared host produced tour CPU p50 values of 2,484, 1,031 and 981 µs across the three runs. The median calling-thread CPU p50/p95/p99 is 960/5,190/8,973 µs. The image work counts and zero prefetched layout delta hold in all 360 pairs.
+
+From `native/tpui`, run `cargo test --locked -j 16 --features bench -- bench tab_prefetch`. The Linux test run reports 16 passed, 0 failed, 2 ignored and 2,605 filtered out. Bypassing hover prefetch in the test process trips the first-frame image readiness assertion.
+
 ## Measurement log
 
 Use the links in each row to compare changes to the same part of the system.
@@ -23,7 +107,7 @@ Use the links in each row to compare changes to the same part of the system.
 | Area | Measurements |
 | --- | --- |
 | Desktop scaling | [Tab groups, agent trees and Find](#tab-groups-agent-trees-and-find) · [Tab drawing and agent lists](#tab-drawing-and-agent-lists) · [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
-| Frame costs | [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
+| Frame costs | [UI interactions](#ui-interaction-benchmark) · [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
 | Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
 | Ambient views | [Graph labels](#agent-graph-label-placement) · [Graph drawing](#agent-graph-drawing) · [Vibe sky](#sky-of-vibe-mode) · [Spoken words](#spoken-words-in-vibe-mode) |

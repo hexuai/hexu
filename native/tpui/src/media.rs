@@ -440,6 +440,8 @@ enum InlineRasterJob {
         scale: f32,
         ctx: egui::Context,
     },
+    #[cfg(all(feature = "bench", not(test)))]
+    BenchBarrier(crossbeam_channel::Sender<()>),
 }
 
 struct InlineRasterLoader {
@@ -702,6 +704,8 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
             drop(guard);
             wake_preview_panes(&ctx);
         }
+        #[cfg(all(feature = "bench", not(test)))]
+        InlineRasterJob::BenchBarrier(done) => { let _ = done.send(()); }
     }
 }
 
@@ -733,6 +737,16 @@ fn preview_target_dims(bounds: Vec2, scale: f32) -> (u32, u32) {
         (bounds.x * scale).ceil().max(1.0) as u32,
         (bounds.y * scale).ceil().max(1.0) as u32,
     )
+}
+
+#[cfg(feature = "bench")]
+thread_local! {
+    static PREVIEW_DECODES_QUEUED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "bench")]
+pub(crate) fn preview_decodes_queued() -> u64 {
+    PREVIEW_DECODES_QUEUED.get()
 }
 
 /// Probes dimensions (and optionally prefetches downscaled preview) for an offscreen raster image.
@@ -771,6 +785,8 @@ fn prefetch_inline_raster(
                 .is_ok()
         {
             guard.pending_decodes.insert(key);
+            #[cfg(feature = "bench")]
+            PREVIEW_DECODES_QUEUED.update(|n| n + 1);
         }
     } else if natural.is_none()
         && bytes.is_none()
@@ -858,6 +874,8 @@ fn poll_inline_raster(
                     .is_ok()
             {
                 guard.pending_decodes.insert(key.clone());
+                #[cfg(feature = "bench")]
+                PREVIEW_DECODES_QUEUED.update(|n| n + 1);
             }
             // While resizing/rescaling, reuse any already-uploaded size for this URI to avoid flicker.
             if let Some(InlinePreviewEntry::Uploaded { natural, handle, .. }) =
@@ -1742,14 +1760,18 @@ fn collect_tab_images(inputs: Vec<TabImageInput>) -> TabImages {
     TabImages { images, user_docs }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "bench"))]
 pub(crate) fn wait_for_tab_image_worker() {
     let (done, wait) = crossbeam_channel::bounded(0);
-    InlineRasterLoader::global().worker().unwrap().send(InlineRasterJob::TestBarrier(done)).unwrap();
+    #[cfg(test)]
+    let job = InlineRasterJob::TestBarrier(done);
+    #[cfg(not(test))]
+    let job = InlineRasterJob::BenchBarrier(done);
+    InlineRasterLoader::global().worker().unwrap().send(job).unwrap();
     wait.recv().unwrap();
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "bench"))]
 pub(crate) fn tab_preview_natural(ctx: &egui::Context, uri: &str, attachment_count: Option<usize>) -> Option<Vec2> {
     let bounds = attachment_count.map_or_else(
         || chat_preview_bounds(ctx),

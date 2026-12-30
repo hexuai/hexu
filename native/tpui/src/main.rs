@@ -739,6 +739,11 @@ fn parse_args_from(iter: impl IntoIterator<Item = String>) -> CliArgs {
                 bench_scale = Some(args.next_if(|v| !v.starts_with("--")).unwrap_or_default());
             }
             #[cfg(feature = "bench")]
+            "--bench-interactions" => {
+                bench::interactions::run();
+                std::process::exit(0);
+            }
+            #[cfg(feature = "bench")]
             "--bench-render" => {
                 bench::render::run();
                 std::process::exit(0);
