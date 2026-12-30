@@ -9,7 +9,7 @@
 #endif
 
 uniform sampler2D u_sampler;
-// 1.0 to draw in shades of grey, 0.0 otherwise.
+// The share of the colour that is gone: 1.0 draws in shades of grey.
 uniform float u_greyscale;
 #if FAST_WHITE_ZERO
 // 1.0 when the bound texture has an opaque white pixel at (0, 0) (font atlas).
@@ -55,8 +55,8 @@ void main() {
     if (u_white_zero < 0.5 || v_tc.x != 0.0 || v_tc.y != 0.0) {
         frag_color_gamma *= texture2D(u_sampler, v_tc);
     }
-    if (u_greyscale > 0.5) {
-        frag_color_gamma.rgb = vec3(dot(frag_color_gamma.rgb, vec3(0.299, 0.587, 0.114)));
+    if (u_greyscale > 0.0) {
+        frag_color_gamma.rgb = mix(frag_color_gamma.rgb, vec3(dot(frag_color_gamma.rgb, vec3(0.299, 0.587, 0.114))), u_greyscale);
     }
 #else
     vec4 texture_in_gamma = texture2D(u_sampler, v_tc);

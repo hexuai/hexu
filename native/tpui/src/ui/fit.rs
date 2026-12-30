@@ -279,8 +279,8 @@ mod tests {
         let mut panels = ZenPanels::default();
         let mut left_before = 241.0;
         let mut right_before = screen.right() - 281.0;
-        for frame in 0..=60 {
-            panels.update(f64::from(frame) / 60.0, frame > 0, true);
+        for frame in 0..=120 {
+            panels.update(f64::from(frame) / 100.0, frame > 0, true);
             let visibility = panels.visibility();
             let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
             ctx.run_ui(input, |ui| {
@@ -314,7 +314,7 @@ mod tests {
                 assert_eq!(page.left(), (240.0 * visibility).round());
                 assert_eq!(page.right(), screen.right() - (280.0 * visibility).round());
                 assert!(page.left() <= left_before && page.right() >= right_before);
-                if frame == 30 {
+                if frame == 54 {
                     assert_eq!(page.x_range(), Rangef::new(120.0, 380.0));
                 }
                 left_before = page.left();

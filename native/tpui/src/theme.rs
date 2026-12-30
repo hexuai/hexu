@@ -302,30 +302,6 @@ pub struct GlassMaterial {
 }
 
 impl GlassMaterial {
-    pub fn desaturated(self) -> Self {
-        fn gray(color: Color32) -> Color32 {
-            let luma = (0.299 * f32::from(color.r())
-                + 0.587 * f32::from(color.g())
-                + 0.114 * f32::from(color.b())).round() as u8;
-            Color32::from_rgba_premultiplied(luma, luma, luma, color.a())
-        }
-        Self {
-            aurora_base: gray(self.aurora_base),
-            aurora_teal: gray(self.aurora_teal),
-            aurora_cyan: gray(self.aurora_cyan),
-            aurora_emerald: gray(self.aurora_emerald),
-            sheen_top: gray(self.sheen_top),
-            sheen_mid: gray(self.sheen_mid),
-            rim_top: gray(self.rim_top),
-            rim_bottom: gray(self.rim_bottom),
-            bevel_outer: gray(self.bevel_outer),
-            tint_top: gray(self.tint_top),
-            tint_bottom: gray(self.tint_bottom),
-            glow_accent: gray(self.glow_accent),
-            ..self
-        }
-    }
-
     pub const fn vista_aero() -> Self {
         Self {
             kind: GlassKind::VistaAero,
