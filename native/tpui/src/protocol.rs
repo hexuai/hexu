@@ -90,6 +90,12 @@ pub struct ServerFeatures {
     /// Daemon supports reverse loopback listeners (`ReverseListen`) over network tunnels.
     #[serde(default)]
     pub reverse_network_tunnel: bool,
+    /// Daemon supports `file.upload.request` + binary file transfer frames.
+    #[serde(default)]
+    pub uploaded_image_attachments: bool,
+    /// Daemon supports opt-in cross-host clipboard sync (`clipboard.sync.publish` / `clipboard.sync.update`).
+    #[serde(default)]
+    pub clipboard_sync: bool,
     #[serde(default)]
     pub turbopaseo: u8,
 }
@@ -3200,26 +3206,150 @@ pub fn wrap_session(message: Value) -> String {
 /// `alerts` says whether this window can tell the user what an agent wants. The daemon tells their
 /// phone otherwise.
 pub fn build_set_event_subscriptions(request_id: &str, alerts: bool) -> String {
+    build_set_event_subscriptions_with_clipboard(request_id, alerts, false)
+}
+
+/// Builds a `session.events.set_subscription.request`, opting into `"clipboard.sync.update"` only
+/// when the daemon advertises `features.clipboardSync` and the user enabled clipboard sync.
+pub fn build_set_event_subscriptions_with_clipboard(
+    request_id: &str,
+    alerts: bool,
+    clipboard_sync: bool,
+) -> String {
+    let mut events = vec![
+        "project.update",
+        "providers_snapshot_update",
+        "agent_attention_required",
+        "agent_permission_request",
+        "agent_permission_resolved",
+        "checkout_status_update",
+        "agent.provider_subagents.update",
+        "agent.background_work.update",
+        "status.server_info",
+        "status.daemon_config_changed",
+        "status.plugin_catalog_changed",
+        "status.plugin_settings_changed",
+        "plugin.notification",
+    ];
+    if clipboard_sync {
+        events.push("clipboard.sync.update");
+    }
     wrap_session(json!({
         "type": "session.events.set_subscription.request",
         "requestId": request_id,
         "notifications": alerts,
-        "events": [
-            "project.update",
-            "providers_snapshot_update",
-            "agent_attention_required",
-            "agent_permission_request",
-            "agent_permission_resolved",
-            "checkout_status_update",
-            "agent.provider_subagents.update",
-            "agent.background_work.update",
-            "status.server_info",
-            "status.daemon_config_changed",
-            "status.plugin_catalog_changed",
-            "status.plugin_settings_changed",
-            "plugin.notification"
-        ]
+        "events": events,
     }))
+}
+
+/// A file uploaded to the daemon's staging directory via `file.upload.request`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UploadedFileAttachment {
+    pub id: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size: u64,
+    pub path: String,
+}
+
+/// Binary opcodes matching `@getpaseo/protocol/binary-frames/file-transfer-wire.ts`.
+pub const FILE_TRANSFER_OPCODE_BEGIN: u8 = 0x10;
+pub const FILE_TRANSFER_OPCODE_CHUNK: u8 = 0x11;
+pub const FILE_TRANSFER_OPCODE_END: u8 = 0x12;
+
+pub fn build_file_upload_request(
+    request_id: &str,
+    file_name: &str,
+    mime_type: &str,
+    size: u64,
+    modified_at: &str,
+) -> String {
+    wrap_session(json!({
+        "type": "file.upload.request",
+        "fileName": file_name,
+        "mimeType": mime_type,
+        "size": size,
+        "modifiedAt": modified_at,
+        "requestId": request_id,
+    }))
+}
+
+pub fn encode_file_transfer_begin(
+    request_id: &str,
+    file_name: &str,
+    mime_type: &str,
+    size: u64,
+    modified_at: &str,
+) -> Result<Vec<u8>, String> {
+    let req_bytes = request_id.as_bytes();
+    if req_bytes.is_empty() || req_bytes.len() > u8::MAX as usize {
+        return Err("File transfer requestId length out of bounds".into());
+    }
+    let metadata = serde_json::to_vec(&json!({
+        "mime": mime_type,
+        "size": size,
+        "encoding": "binary",
+        "modifiedAt": modified_at,
+        "fileName": file_name,
+    }))
+    .map_err(|e| e.to_string())?;
+    if metadata.len() > u16::MAX as usize {
+        return Err("File transfer metadata is too long".into());
+    }
+    let mut out = Vec::with_capacity(2 + req_bytes.len() + 2 + metadata.len());
+    out.push(FILE_TRANSFER_OPCODE_BEGIN);
+    out.push(req_bytes.len() as u8);
+    out.extend_from_slice(req_bytes);
+    out.extend_from_slice(&(metadata.len() as u16).to_be_bytes());
+    out.extend_from_slice(&metadata);
+    Ok(out)
+}
+
+pub fn encode_file_transfer_chunk(request_id: &str, chunk: &[u8]) -> Result<Vec<u8>, String> {
+    let req_bytes = request_id.as_bytes();
+    if req_bytes.is_empty() || req_bytes.len() > u8::MAX as usize {
+        return Err("File transfer requestId length out of bounds".into());
+    }
+    let mut out = Vec::with_capacity(2 + req_bytes.len() + chunk.len());
+    out.push(FILE_TRANSFER_OPCODE_CHUNK);
+    out.push(req_bytes.len() as u8);
+    out.extend_from_slice(req_bytes);
+    out.extend_from_slice(chunk);
+    Ok(out)
+}
+
+pub fn encode_file_transfer_end(request_id: &str) -> Result<Vec<u8>, String> {
+    let req_bytes = request_id.as_bytes();
+    if req_bytes.is_empty() || req_bytes.len() > u8::MAX as usize {
+        return Err("File transfer requestId length out of bounds".into());
+    }
+    let mut out = Vec::with_capacity(2 + req_bytes.len());
+    out.push(FILE_TRANSFER_OPCODE_END);
+    out.push(req_bytes.len() as u8);
+    out.extend_from_slice(req_bytes);
+    Ok(out)
+}
+
+pub fn build_clipboard_sync_publish(
+    origin_id: &str,
+    origin_label: Option<&str>,
+    content_hash: &str,
+    text: &str,
+    sent_at_ms: u64,
+) -> String {
+    let mut msg = json!({
+        "type": "clipboard.sync.publish",
+        "originId": origin_id,
+        "contentHash": content_hash,
+        "text": text,
+        "byteLength": text.len(),
+        "sentAtMs": sent_at_ms,
+    });
+    if let Some(label) = origin_label.filter(|s| !s.is_empty()) {
+        msg["originLabel"] = json!(label);
+    }
+    wrap_session(msg)
 }
 
 /// Tells the daemon what the user looks at and when they were last there, from which it works out
@@ -5318,6 +5448,65 @@ mod tests {
         let subs: Value = serde_json::from_str(&build_set_event_subscriptions("sub-1", true)).unwrap();
         let events = subs["message"]["events"].as_array().unwrap();
         assert!(events.iter().any(|v| v.as_str() == Some("project.update")));
+        assert!(!events.iter().any(|v| v.as_str() == Some("clipboard.sync.update")));
+
+        let subs_cb: Value = serde_json::from_str(
+            &build_set_event_subscriptions_with_clipboard("sub-2", true, true),
+        )
+        .unwrap();
+        let cb_events = subs_cb["message"]["events"].as_array().unwrap();
+        assert!(cb_events.iter().any(|v| v.as_str() == Some("clipboard.sync.update")));
+    }
+
+    #[test]
+    fn encodes_file_transfer_frames_and_clipboard_publish_wire_format() {
+        let req: Value = serde_json::from_str(&build_file_upload_request(
+            "up-1",
+            "photo.png",
+            "image/png",
+            42,
+            "2026-12-30T00:00:00Z",
+        ))
+        .unwrap();
+        assert_eq!(req["message"]["type"], "file.upload.request");
+        assert_eq!(req["message"]["fileName"], "photo.png");
+        assert_eq!(req["message"]["size"], 42);
+
+        let begin = encode_file_transfer_begin(
+            "up-1",
+            "photo.png",
+            "image/png",
+            42,
+            "2026-12-30T00:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(begin[0], FILE_TRANSFER_OPCODE_BEGIN);
+        assert_eq!(begin[1], 4);
+        assert_eq!(&begin[2..6], b"up-1");
+        let meta_len = u16::from_be_bytes([begin[6], begin[7]]) as usize;
+        let meta: Value = serde_json::from_slice(&begin[8..8 + meta_len]).unwrap();
+        assert_eq!(meta["mime"], "image/png");
+        assert_eq!(meta["encoding"], "binary");
+        assert_eq!(meta["fileName"], "photo.png");
+
+        let chunk = encode_file_transfer_chunk("up-1", b"abc").unwrap();
+        assert_eq!(chunk, [FILE_TRANSFER_OPCODE_CHUNK, 4, b'u', b'p', b'-', b'1', b'a', b'b', b'c']);
+
+        let end = encode_file_transfer_end("up-1").unwrap();
+        assert_eq!(end, [FILE_TRANSFER_OPCODE_END, 4, b'u', b'p', b'-', b'1']);
+
+        let pub_msg: Value = serde_json::from_str(&build_clipboard_sync_publish(
+            "orig-1",
+            Some("studio"),
+            "deadbeef",
+            "hello",
+            1234,
+        ))
+        .unwrap();
+        assert_eq!(pub_msg["message"]["type"], "clipboard.sync.publish");
+        assert_eq!(pub_msg["message"]["originId"], "orig-1");
+        assert_eq!(pub_msg["message"]["originLabel"], "studio");
+        assert_eq!(pub_msg["message"]["byteLength"], 5);
     }
 
     #[test]

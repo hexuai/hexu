@@ -3,7 +3,9 @@ import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerHost } from "@getpaseo/plugin/server";
 import type { UiBridge } from "./actions";
 import { extractParentAgentId } from "./agent-ops";
+import { buildInboxStateFromRaw } from "./inbox";
 import { listSortieSessions, type CommandRunner } from "./sortie-bridge";
+import { buildSpydrContextSection, extractFallbackSpydrAgents } from "./spydr";
 import type { ManagerStore } from "./store";
 
 export interface ContextSnapshotOptions {
@@ -11,6 +13,7 @@ export interface ContextSnapshotOptions {
   includeSchedules?: boolean;
   includeTerminals?: boolean;
   includeProcesses?: boolean;
+  includeSpydr?: boolean;
   memoryLimit?: number;
   sortieRunner?: CommandRunner;
   signal?: AbortSignal;
@@ -36,6 +39,7 @@ export async function buildContextSnapshot(
   const includeSchedules = options.includeSchedules !== false;
   const includeTerminals = options.includeTerminals !== false;
   const includeProcesses = options.includeProcesses !== false;
+  const includeSpydr = options.includeSpydr !== false;
   const memoryLimit = Math.max(0, Math.min(30, options.memoryLimit ?? 12));
 
   const [
@@ -110,8 +114,10 @@ export async function buildContextSnapshot(
 
   const agentsData = settled(agentsRes, { entries: [] } as never);
   if (agentsData.error) errors.agents = agentsData.error;
-  const agents = ((agentsData.value as { entries?: unknown[] })?.entries ?? []).map((raw) => {
-    const a = raw as Record<string, unknown>;
+  const rawAgentEntries = ((agentsData.value as { entries?: unknown[] })?.entries ?? []) as Array<
+    Record<string, unknown>
+  >;
+  const agents = rawAgentEntries.map((a) => {
     const pendingPermissions = Array.isArray(a.pendingPermissions) ? a.pendingPermissions.length : 0;
     const bgWork = a.backgroundWork as { count?: number } | undefined;
     const parentAgentId = extractParentAgentId(a);
@@ -135,6 +141,24 @@ export async function buildContextSnapshot(
     };
   });
   const subagents = agents.filter((a) => a.isSubagent);
+  const workspaceNames = new Map<string, string>();
+  for (const ws of workspaces) {
+    const id = typeof ws.id === "string" ? ws.id : "";
+    if (!id) continue;
+    const name = typeof ws.name === "string" && ws.name ? ws.name : id;
+    const proj = typeof ws.projectDisplayName === "string" && ws.projectDisplayName ? ws.projectDisplayName : null;
+    workspaceNames.set(id, proj && proj.toLowerCase() !== name.toLowerCase() ? `${proj} / ${name}` : name);
+  }
+  const managerState = state.status === "fulfilled" ? state.value : null;
+  const inboxState = buildInboxStateFromRaw(rawAgentEntries, workspaceNames, managerState?.agentId ?? null);
+  const uiState = deps.bridge.getUiState();
+  const spydrSection = includeSpydr
+    ? buildSpydrContextSection(
+        uiState?.spydr ?? null,
+        workspaceNames,
+        extractFallbackSpydrAgents(rawAgentEntries, workspaceNames),
+      )
+    : null;
 
   const cfgData = settled(configRes, null as never);
   if (cfgData.error) errors.config = cfgData.error;
@@ -202,7 +226,6 @@ export async function buildContextSnapshot(
   }
 
   const sortieData = includeSortie ? settled(sortieRes, null) : { value: null };
-  const managerState = state.status === "fulfilled" ? state.value : null;
   const memData = memoriesRes.status === "fulfilled" ? memoriesRes.value : { entries: [], totalCount: 0 };
 
   const memUsage = includeProcesses ? process.memoryUsage() : null;
@@ -248,13 +271,30 @@ export async function buildContextSnapshot(
       subagentCount: subagents.length,
       runningAgentCount: agents.filter((a) => a.status === "running").length,
       attentionAgentCount: agents.filter((a) => a.requiresAttention).length,
+      inboxCount: inboxState.summary.total,
+      unreadCount: inboxState.summary.unreadCount,
+      workingCount: inboxState.summary.workingCount,
+      waitingCount: inboxState.summary.waitingCount,
+      pendingPermissionCount: inboxState.summary.pendingPermissionCount,
+      pendingQuestionCount: inboxState.summary.pendingQuestionCount,
       terminalCount: terminals.length,
       scheduleCount: schedules.length,
       pluginCount: plugins.length,
       enabledPluginCount: plugins.filter((p) => p.enabled).length,
       sortieSessionCount: sortieData.value?.sessions.length ?? 0,
+      spydrRunCount: spydrSection?.summary.totalRuns ?? 0,
+      spydrActiveRunCount: spydrSection?.summary.activeRuns ?? 0,
+      spydrAwaitingApprovalCount: spydrSection?.summary.awaitingApprovalCount ?? 0,
+      spydrActiveCallCount: spydrSection?.summary.activeCallCount ?? 0,
     },
-    uiState: deps.bridge.getUiState(),
+    inbox: {
+      summary: inboxState.summary,
+      items: inboxState.items,
+      working: inboxState.working,
+      waiting: inboxState.waiting,
+    },
+    ...(spydrSection ? { spydr: spydrSection } : {}),
+    uiState,
     projects,
     workspaces,
     agents,

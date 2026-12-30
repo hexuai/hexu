@@ -313,6 +313,9 @@ pub struct SettingsAction {
     pub install_paseo_skills: bool,
     pub plugin_action: Option<PluginAction>,
     pub bug_report: Option<crate::bug_reports::Action>,
+    pub clipboard_sync_changed: bool,
+    pub clipboard_sync_toggle_pause: bool,
+    pub clipboard_sync_push_now: bool,
     pub(super) open_experimental: bool,
 }
 
@@ -378,6 +381,9 @@ pub struct LanConnectionView<'a> {
     pub current_daemon_url: &'a str,
     pub relay_status: Option<&'a DaemonRelayStatus>,
     pub state: &'a mut LanPairingState,
+    pub clipboard_sync_supported: bool,
+    pub clipboard_sync_paused: bool,
+    pub clipboard_sync_summary: String,
 }
 
 /// The connection state shown in the Connection section.
@@ -1186,8 +1192,7 @@ fn show_appearance_section(
             ui.horizontal(|ui| {
                 for (&card_w, &preset) in widths.iter().zip(row) {
                     let selected = config.terminal_theme == preset;
-                    let preview = TerminalPalette::resolve(preset, p);
-                    if terminal_theme_card(ui, preset, &preview, selected, card_w, p).clicked()
+                    if terminal_theme_card(ui, preset, selected, card_w, p).clicked()
                         && !selected
                     {
                         config.terminal_theme = preset;
@@ -1335,15 +1340,30 @@ pub(super) fn theme_grid(
         ui.horizontal(|ui| {
             for (&width, &kind) in widths.iter().zip(row) {
                 let selected = current == Some(kind);
-                let preview: &[Palette] = if kind == ThemeKind::Auto {
-                    &[
-                        Palette::for_theme(ThemeKind::Light),
-                        Palette::for_theme(ThemeKind::PaseoDark),
-                    ]
-                } else {
-                    &[Palette::for_theme(kind)]
+                let preview = |ui: &Ui, rect: Rect| {
+                    let paint = || {
+                        let colors: &[Palette] = if kind == ThemeKind::Auto {
+                            &[Palette::for_theme(ThemeKind::Light), Palette::for_theme(ThemeKind::PaseoDark)]
+                        } else {
+                            &[Palette::for_theme(kind)]
+                        };
+                        paint_previews(ui, rect, colors);
+                    };
+                    // A moving clip can expose geometry culled at tessellation time.
+                    let pixels = rect.size() * ui.ctx().pixels_per_point();
+                    if !ui.clip_rect().contains_rect(rect) || pixels.x.fract() != 0.0 || pixels.y.fract() != 0.0 {
+                        return paint();
+                    }
+                    let id = ui.scope_id().with(("theme preview", kind));
+                    let part = crate::pane::Part {
+                        place: rect,
+                        key: u64::from(rect.left().to_bits()) << 32 | u64::from(rect.top().to_bits()),
+                        live: !ui.is_enabled() || ui.painter().opacity() != 1.0,
+                        ..crate::pane::Part::new(crate::pane::Pane::Appearance, id)
+                    };
+                    crate::pane::slot(ui, part, paint);
                 };
-                if theme_card(ui, kind.name(), preview, selected, width, p).clicked() && !selected {
+                if theme_choice(ui, kind.name(), selected, width, p, preview).clicked() && !selected {
                     picked = Some(kind);
                 }
             }
@@ -1362,6 +1382,28 @@ pub(super) fn theme_card(
     width: f32,
     p: &Palette,
 ) -> egui::Response {
+    theme_choice(ui, name, selected, width, p, |ui, rect| paint_previews(ui, rect, colors))
+}
+
+fn paint_previews(ui: &Ui, preview: Rect, colors: &[Palette]) {
+    let share = preview.width() / colors.len() as f32;
+    for (index, colors) in colors.iter().enumerate() {
+        let part = Rect::from_min_size(
+            preview.min + Vec2::new(share * index as f32, 0.0),
+            Vec2::new(share, preview.height()),
+        );
+        paint_theme_preview(&ui.painter_at(part), preview, colors);
+    }
+}
+
+fn theme_choice(
+    ui: &mut Ui,
+    name: &str,
+    selected: bool,
+    width: f32,
+    p: &Palette,
+    paint: impl FnOnce(&Ui, Rect),
+) -> egui::Response {
     const PREVIEW_H: f32 = 68.0;
     let label_h = ui_row(34.0);
     let (rect, resp) =
@@ -1372,13 +1414,8 @@ pub(super) fn theme_card(
 
     paint_focus_ring(ui, p, rect.expand(2.0), &resp);
     let preview = Rect::from_min_size(rect.min, Vec2::new(width, PREVIEW_H));
-    let share = width / colors.len() as f32;
-    for (index, colors) in colors.iter().enumerate() {
-        let part = Rect::from_min_size(
-            preview.min + Vec2::new(share * index as f32, 0.0),
-            Vec2::new(share, PREVIEW_H),
-        );
-        paint_theme_preview(&ui.painter_at(part), preview, colors);
+    if ui.is_rect_visible(preview) {
+        paint(ui, preview);
     }
     ui.painter().hline(
         rect.x_range().shrink(1.0),
@@ -1429,7 +1466,6 @@ pub(super) fn theme_card(
 fn terminal_theme_card(
     ui: &mut Ui,
     preset: TerminalTheme,
-    term: &TerminalPalette,
     selected: bool,
     width: f32,
     p: &Palette,
@@ -1448,7 +1484,9 @@ fn terminal_theme_card(
     paint_hover(ui, p, resp.id, rect, radius, resp.hovered());
 
     let preview = Rect::from_min_size(rect.min, Vec2::new(width, PREVIEW_H));
-    paint_terminal_theme_preview(&ui.painter_at(preview), preview, term);
+    if ui.is_rect_visible(preview) {
+        paint_terminal_theme_preview(&ui.painter_at(preview), preview, &TerminalPalette::resolve(preset, p));
+    }
     ui.painter().hline(
         rect.x_range().shrink(1.0),
         preview.bottom() - 0.5,
@@ -2921,6 +2959,137 @@ fn show_connection_section(
             }
         });
         ui.add_space(2.0);
+    });
+
+    // Cross-host clipboard sync (opt-in, off by default for privacy)
+    section_gap(ui);
+    section_heading(
+        ui,
+        p,
+        "Clipboard sync",
+        "Opt-in text clipboard sharing across connected clients on the active Paseo daemon. Off by default for privacy.",
+    );
+    card(ui, p, |ui| {
+        let was_enabled = config.clipboard_sync.enabled;
+        setting_row(
+            ui,
+            p,
+            "Sync clipboard across hosts",
+            "When enabled, text copied on this machine syncs in memory to other opted-in clients on the same daemon. Origin and hash checks prevent copy loops.",
+            |ui| {
+                toggle_switch(
+                    ui,
+                    p,
+                    &mut config.clipboard_sync.enabled,
+                    "Sync clipboard across hosts",
+                );
+            },
+        );
+        if config.clipboard_sync.enabled != was_enabled {
+            action.config_changed = true;
+            action.clipboard_sync_changed = true;
+        }
+
+        if config.clipboard_sync.enabled {
+            if tone == ConnectionTone::Connected && !lan_view.clipboard_sync_supported {
+                ui.add_space(8.0);
+                crate::ui::widgets::notice(
+                    ui,
+                    p,
+                    Icon::TriangleAlert,
+                    Tone::Warning,
+                    "The connected daemon does not advertise clipboard sync yet. Upgrade the daemon to sync across hosts.",
+                );
+            }
+            row_rule(ui, p);
+            let status_color = if !lan_view.clipboard_sync_supported && tone == ConnectionTone::Connected {
+                p.dot_warning
+            } else if lan_view.clipboard_sync_paused {
+                p.dot_warning
+            } else {
+                p.dot_success
+            };
+            let status_title = if lan_view.clipboard_sync_paused {
+                "Paused"
+            } else {
+                "Status"
+            };
+            status_row(
+                ui,
+                p,
+                (status_title, &lan_view.clipboard_sync_summary, status_color),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let pause_label = if lan_view.clipboard_sync_paused {
+                        "Resume"
+                    } else {
+                        "Pause"
+                    };
+                    if TextButton::new(ButtonKind::Secondary, pause_label)
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        action.clipboard_sync_toggle_pause = true;
+                    }
+                    if !lan_view.clipboard_sync_paused
+                        && lan_view.clipboard_sync_supported
+                        && TextButton::new(ButtonKind::Secondary, "Sync now")
+                            .show(ui, p)
+                            .clicked()
+                    {
+                        action.clipboard_sync_push_now = true;
+                    }
+                },
+            );
+
+            row_rule(ui, p);
+            setting_row(
+                ui,
+                p,
+                "Maximum payload size",
+                "Oversized copies are skipped instead of truncated.",
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for kib in crate::config::CLIPBOARD_SYNC_SIZE_PRESETS_KIB.into_iter().rev() {
+                        let label = if kib >= 1024 {
+                            format!("{} MiB", kib / 1024)
+                        } else {
+                            format!("{kib} KiB")
+                        };
+                        let selected = config.clipboard_sync.max_kib == kib;
+                        let kind = if selected {
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Secondary
+                        };
+                        if TextButton::new(kind, &label).show(ui, p).clicked() && !selected {
+                            config.clipboard_sync.max_kib = kib;
+                            action.config_changed = true;
+                        }
+                    }
+                },
+            );
+
+            row_rule(ui, p);
+            let was_exclude = config.clipboard_sync.exclude_sensitive;
+            setting_row(
+                ui,
+                p,
+                "Exclude sensitive payloads",
+                "Skips private keys, bearer tokens, and common API credentials.",
+                |ui| {
+                    toggle_switch(
+                        ui,
+                        p,
+                        &mut config.clipboard_sync.exclude_sensitive,
+                        "Exclude sensitive payloads",
+                    );
+                },
+            );
+            if config.clipboard_sync.exclude_sensitive != was_exclude {
+                action.config_changed = true;
+            }
+        }
     });
 
     // 2. Local network discovery & encrypted PIN pairing

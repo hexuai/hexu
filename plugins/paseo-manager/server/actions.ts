@@ -30,7 +30,13 @@ export class UiBridge {
   private readonly subscribers = new Set<UiSubscriber>();
 
   getUiState(): UiStateSnapshot | null {
-    return this.uiState ? { ...this.uiState, openTabs: [...this.uiState.openTabs] } : null;
+    return this.uiState
+      ? {
+          ...this.uiState,
+          openTabs: [...this.uiState.openTabs],
+          spydr: this.uiState.spydr ? structuredClone(this.uiState.spydr) : null,
+        }
+      : null;
   }
 
   getUiStateUpdatedAt(): string | null {

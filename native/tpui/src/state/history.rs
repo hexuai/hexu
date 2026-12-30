@@ -290,6 +290,12 @@ impl AppState {
         }
     }
 
+    pub fn load_preview(&mut self, id: &str) {
+        if !self.timelines.get(id).is_some_and(|tl| tl.loaded || tl.is_actively_fetching()) {
+            self.fetch_timeline(id);
+        }
+    }
+
     /// Loads the conversation the pointer rests on, which is often opened next.
     pub fn load_hovered(&mut self, ctx: &egui::Context, hovered: Option<String>) {
         const REST: Duration = Duration::from_millis(40);
@@ -302,8 +308,8 @@ impl AppState {
                 let rested = since.elapsed();
                 if rested < REST {
                     ctx.request_repaint_after(REST - rested);
-                } else if !self.timelines.get(&id).is_some_and(|tl| tl.loaded || tl.is_actively_fetching()) {
-                    self.fetch_timeline(&id);
+                } else {
+                    self.load_preview(&id);
                 }
             }
             _ => {

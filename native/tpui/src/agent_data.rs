@@ -355,7 +355,7 @@ impl Known {
         if server.is_some() {
             known.history_issue = History::open(server)
                 .and_then(|history| {
-                    known.read(&history).map_err(|_| "Paseo's history could not be read.")
+                    known.read(&history).map_err(|_| "Paseo’s history could not be read.")
                 })
                 .err();
         }

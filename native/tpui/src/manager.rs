@@ -1,11 +1,17 @@
+use crate::arena::ModelChoice;
 use crate::ask::RenameTarget;
 use crate::client::UiCommand;
 use crate::config::{
     ContentWidthPreset, DensityPreset, LinkOpenTarget, SendBehavior, SendShortcut, SettingsLevel,
     SidebarSort, SidebarTrailing, TerminalTheme, TitlebarStyle, WorkspaceNames, clamp_max_fps,
 };
+use crate::display::single_line_summary;
 use crate::pane::Pane;
 use crate::protocol::AgentStatus;
+use crate::spydr::{
+    Depth as SpydrDepth, Draft as SpydrDraft, Merge as SpydrMerge, Place as SpydrPlace,
+    Role as SpydrRole, Settings as SpydrSettings, Status as SpydrStatus, TaskId as SpydrTaskId,
+};
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, ExplorerTab};
 use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::theme::ThemeKind;
@@ -31,6 +37,8 @@ pub const MEMORY_CATEGORIES: [&str; 6] = [
 const UI_STATE_DEBOUNCE: Duration = Duration::from_millis(250);
 const MAX_PENDING_ACTIONS: usize = 32;
 const MAX_REPORTED_TABS: usize = 32;
+const MAX_REPORTED_SPYDR_RUNS: usize = 24;
+const MAX_REPORTED_SPYDR_TASKS_PER_RUN: usize = 60;
 
 /// Normalizes a custom Manager name: collapses whitespace, trims, caps at 40 chars,
 /// and falls back to `"Manager"` when blank.
@@ -281,6 +289,135 @@ pub struct ManagerUiAction {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ManagerSpydrModelChoice {
+    pub provider: String,
+    pub model: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerSpydrRoleModels {
+    pub decomposer: Option<ManagerSpydrModelChoice>,
+    pub worker: Option<ManagerSpydrModelChoice>,
+    pub synthesizer: Option<ManagerSpydrModelChoice>,
+    pub reviewer: Option<ManagerSpydrModelChoice>,
+    pub aggregator: Option<ManagerSpydrModelChoice>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerSpydrSettingsSnapshot {
+    pub min_subtasks: usize,
+    pub max_subtasks: usize,
+    pub max_depth: Option<u32>,
+    pub workers: usize,
+    pub merge: &'static str,
+    pub review_retries: u32,
+    pub approve_root: bool,
+    pub concurrency: usize,
+    pub timeout_minutes: u32,
+    pub agent_retries: u32,
+    pub max_tasks: Option<usize>,
+    pub keep_chats: bool,
+    pub model: ManagerSpydrModelChoice,
+    pub role_models: ManagerSpydrRoleModels,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerSpydrCallSnapshot {
+    pub task_id: SpydrTaskId,
+    pub role: &'static str,
+    pub seat: usize,
+    pub agent_id: String,
+    pub progress: &'static str,
+    pub queued: bool,
+    pub asks_user: bool,
+    pub since: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerSpydrTaskSnapshot {
+    pub id: SpydrTaskId,
+    pub parent_id: Option<SpydrTaskId>,
+    pub title: String,
+    pub status: &'static str,
+    pub paused: bool,
+    pub child_ids: Vec<SpydrTaskId>,
+    pub error: Option<String>,
+    pub failed_chat: Option<String>,
+    pub has_result: bool,
+    pub result_preview: Option<String>,
+    pub rejects: u32,
+    pub began: Option<i64>,
+    pub ended: Option<i64>,
+    pub active_calls: Vec<ManagerSpydrCallSnapshot>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerSpydrRunCounts {
+    pub needs_you: usize,
+    pub at_work: usize,
+    pub failed: usize,
+    pub waiting: usize,
+    pub done: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerSpydrRunSnapshot {
+    pub id: SpydrTaskId,
+    pub title: String,
+    pub description: String,
+    pub workspace_id: Option<String>,
+    pub cwd: Option<String>,
+    pub status: &'static str,
+    pub paused: bool,
+    pub task_count: usize,
+    pub counts: ManagerSpydrRunCounts,
+    pub error: Option<String>,
+    pub failed_chat: Option<String>,
+    pub has_result: bool,
+    pub result_preview: Option<String>,
+    pub began: Option<i64>,
+    pub ended: Option<i64>,
+    pub active_call_count: usize,
+    pub queued_call_count: usize,
+    pub tasks: Vec<ManagerSpydrTaskSnapshot>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerSpydrDraftSnapshot {
+    pub title: String,
+    pub description: String,
+    pub workspace_id: Option<String>,
+    pub depth: Value,
+    pub force_split: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerSpydrSnapshot {
+    pub enabled: bool,
+    pub elsewhere: bool,
+    pub screen: &'static str,
+    pub active_run_id: Option<SpydrTaskId>,
+    pub selected_task_id: Option<SpydrTaskId>,
+    pub awaiting_approval_count: usize,
+    pub active_call_count: usize,
+    pub queued_call_count: usize,
+    pub total_run_count: usize,
+    pub total_task_count: usize,
+    pub draft: Option<ManagerSpydrDraftSnapshot>,
+    pub settings: ManagerSpydrSettingsSnapshot,
+    pub runs: Vec<ManagerSpydrRunSnapshot>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ManagerUiStateSnapshot {
     pub active_view: &'static str,
     pub selected_workspace_id: Option<String>,
@@ -300,6 +437,7 @@ pub struct ManagerUiStateSnapshot {
     pub manager_pinned: bool,
     pub manager_name: String,
     pub daemon_url: String,
+    pub spydr: ManagerSpydrSnapshot,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -353,7 +491,7 @@ impl ManagerState {
             let drained: Vec<PendingMemoryOp> = self.memory.pending_ops.drain().map(|(_, op)| op).collect();
             for op in drained {
                 self.memory
-                    .rollback_op(op, "Connection dropped before memory change could be saved.".into());
+                    .rollback_op(op, "Connection dropped before memory change could be saved".into());
             }
         }
         if self.ensuring {
@@ -365,7 +503,7 @@ impl ManagerState {
                 self.dictation.text = prompt;
                 self.dictation.open = true;
             }
-            self.error = Some("Connection dropped before Manager chat could open.".into());
+            self.error = Some("Connection dropped before Manager chat could open".into());
         }
     }
 
@@ -583,6 +721,93 @@ fn parse_link_open_target(raw: &str) -> Option<LinkOpenTarget> {
     }
 }
 
+const fn spydr_status_key(status: SpydrStatus) -> &'static str {
+    match status {
+        SpydrStatus::Open => "open",
+        SpydrStatus::Decomposing => "decomposing",
+        SpydrStatus::Blocked => "blocked",
+        SpydrStatus::Ready => "ready",
+        SpydrStatus::Working => "working",
+        SpydrStatus::Reviewing => "reviewing",
+        SpydrStatus::AwaitingApproval => "awaiting_approval",
+        SpydrStatus::Closed => "closed",
+        SpydrStatus::Failed => "failed",
+    }
+}
+
+const fn spydr_role_key(role: SpydrRole) -> &'static str {
+    match role {
+        SpydrRole::Decomposer => "decomposer",
+        SpydrRole::Worker => "worker",
+        SpydrRole::Synthesizer => "synthesizer",
+        SpydrRole::Reviewer => "reviewer",
+        SpydrRole::Aggregator => "aggregator",
+    }
+}
+
+fn parse_spydr_role(raw: &str) -> Option<SpydrRole> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "decomposer" => Some(SpydrRole::Decomposer),
+        "worker" => Some(SpydrRole::Worker),
+        "synthesizer" => Some(SpydrRole::Synthesizer),
+        "reviewer" => Some(SpydrRole::Reviewer),
+        "aggregator" => Some(SpydrRole::Aggregator),
+        _ => None,
+    }
+}
+
+const fn spydr_merge_key(merge: SpydrMerge) -> &'static str {
+    match merge {
+        SpydrMerge::Best => "best",
+        SpydrMerge::Reconcile => "reconcile",
+    }
+}
+
+fn parse_spydr_merge(raw: &str) -> Option<SpydrMerge> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "best" => Some(SpydrMerge::Best),
+        "reconcile" | "merge" => Some(SpydrMerge::Reconcile),
+        _ => None,
+    }
+}
+
+fn parse_spydr_depth(val: &Value) -> Option<SpydrDepth> {
+    if let Some(s) = val.as_str() {
+        if s.trim().eq_ignore_ascii_case("unlimited") {
+            return Some(SpydrDepth::Unlimited);
+        }
+        return None;
+    }
+    val.as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .map(|n| SpydrDepth::Levels(n.min(20)))
+}
+
+fn spydr_model_choice_snapshot(choice: &ModelChoice) -> ManagerSpydrModelChoice {
+    ManagerSpydrModelChoice {
+        provider: choice.provider.clone(),
+        model: choice.model.clone(),
+    }
+}
+
+fn parse_spydr_model_choice(val: &Value) -> Option<ModelChoice> {
+    let obj = val.as_object()?;
+    let provider = obj.get("provider")?.as_str()?.trim();
+    if provider.is_empty() {
+        return None;
+    }
+    let model = obj
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    Some(ModelChoice {
+        provider: provider.to_owned(),
+        model,
+    })
+}
+
 /// Fast zero-allocation digest of the UI fields published to `paseo-manager`.
 pub fn ui_state_digest(state: &AppState) -> u64 {
     let mut h = FxHasher::default();
@@ -612,7 +837,267 @@ pub fn ui_state_digest(state: &AppState) -> u64 {
     state.config.manager_pinned.hash(&mut h);
     state.config.manager_name.as_str().hash(&mut h);
     state.daemon_url.as_str().hash(&mut h);
+
+    // Zero-allocation hash of live Spydr state.
+    let spydr = &state.spydr;
+    state.config.builtin_plugin_uis.use_spydr().hash(&mut h);
+    spydr.is_elsewhere().hash(&mut h);
+    spydr.view.screen_key().hash(&mut h);
+    spydr.view.run_id().hash(&mut h);
+    spydr.view.selected_id().hash(&mut h);
+    if let Some(draft) = spydr.view.draft() {
+        draft.title.as_str().hash(&mut h);
+        draft.description.as_str().hash(&mut h);
+        draft.workspace.as_deref().hash(&mut h);
+        match draft.depth {
+            None => 0u8.hash(&mut h),
+            Some(SpydrDepth::Unlimited) => 1u8.hash(&mut h),
+            Some(SpydrDepth::Levels(n)) => {
+                2u8.hash(&mut h);
+                n.hash(&mut h);
+            }
+        }
+        draft.force_split.hash(&mut h);
+    }
+    let set = spydr.settings();
+    set.min_subtasks.hash(&mut h);
+    set.max_subtasks.hash(&mut h);
+    set.max_depth.hash(&mut h);
+    set.workers.hash(&mut h);
+    (set.merge as u8).hash(&mut h);
+    set.review_retries.hash(&mut h);
+    set.approve_root.hash(&mut h);
+    set.concurrency.hash(&mut h);
+    set.timeout_minutes.hash(&mut h);
+    set.agent_retries.hash(&mut h);
+    set.max_tasks.hash(&mut h);
+    set.keep_chats.hash(&mut h);
+    set.model.provider.as_str().hash(&mut h);
+    set.model.model.as_deref().hash(&mut h);
+    for choice in &set.role_models {
+        if let Some(c) = choice {
+            1u8.hash(&mut h);
+            c.provider.as_str().hash(&mut h);
+            c.model.as_deref().hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+    }
+    spydr.tasks().len().hash(&mut h);
+    for (id, task) in spydr.tasks() {
+        id.hash(&mut h);
+        task.parent.hash(&mut h);
+        task.children.len().hash(&mut h);
+        (task.status as u8).hash(&mut h);
+        task.paused.hash(&mut h);
+        task.title.as_str().hash(&mut h);
+        task.error.as_str().hash(&mut h);
+        task.rejects.hash(&mut h);
+        task.result.as_deref().map(str::len).hash(&mut h);
+        task.failed_chat.as_deref().hash(&mut h);
+        task.began.hash(&mut h);
+        task.ended.hash(&mut h);
+        if let Some(place) = task.place() {
+            place.workspace.as_str().hash(&mut h);
+            place.cwd.as_str().hash(&mut h);
+        }
+    }
+    let calls = spydr.all_calls();
+    calls.len().hash(&mut h);
+    for call in calls {
+        call.task.hash(&mut h);
+        let (role, seat) = call.seat();
+        (role as u8).hash(&mut h);
+        seat.hash(&mut h);
+        call.agent_id().hash(&mut h);
+        call.progress().hash(&mut h);
+        call.is_queued().hash(&mut h);
+        let asks = state
+            .agents
+            .get(call.agent_id())
+            .is_some_and(|a| a.snapshot.agent_status() == AgentStatus::NeedsInput);
+        asks.hash(&mut h);
+    }
+
     h.finish()
+}
+
+pub fn build_spydr_snapshot(state: &AppState) -> ManagerSpydrSnapshot {
+    let spydr = &state.spydr;
+    let tasks = spydr.tasks();
+    let set = spydr.settings();
+    let settings = ManagerSpydrSettingsSnapshot {
+        min_subtasks: set.min_subtasks,
+        max_subtasks: set.max_subtasks,
+        max_depth: set.max_depth,
+        workers: set.workers,
+        merge: spydr_merge_key(set.merge),
+        review_retries: set.review_retries,
+        approve_root: set.approve_root,
+        concurrency: set.concurrency,
+        timeout_minutes: set.timeout_minutes,
+        agent_retries: set.agent_retries,
+        max_tasks: set.max_tasks,
+        keep_chats: set.keep_chats,
+        model: spydr_model_choice_snapshot(&set.model),
+        role_models: ManagerSpydrRoleModels {
+            decomposer: set.role_models[SpydrRole::Decomposer as usize]
+                .as_ref()
+                .map(spydr_model_choice_snapshot),
+            worker: set.role_models[SpydrRole::Worker as usize]
+                .as_ref()
+                .map(spydr_model_choice_snapshot),
+            synthesizer: set.role_models[SpydrRole::Synthesizer as usize]
+                .as_ref()
+                .map(spydr_model_choice_snapshot),
+            reviewer: set.role_models[SpydrRole::Reviewer as usize]
+                .as_ref()
+                .map(spydr_model_choice_snapshot),
+            aggregator: set.role_models[SpydrRole::Aggregator as usize]
+                .as_ref()
+                .map(spydr_model_choice_snapshot),
+        },
+    };
+
+    let draft = spydr.view.draft().map(|d| ManagerSpydrDraftSnapshot {
+        title: single_line_summary(&d.title, 200),
+        description: single_line_summary(&d.description, 240),
+        workspace_id: d.workspace.clone(),
+        depth: match d.depth {
+            None => Value::Null,
+            Some(SpydrDepth::Levels(n)) => Value::Number(n.into()),
+            Some(SpydrDepth::Unlimited) => Value::String("unlimited".into()),
+        },
+        force_split: d.force_split,
+    });
+
+    let all_roots: Vec<SpydrTaskId> = spydr.roots().collect();
+    let total_run_count = all_roots.len();
+    let active_run_id = spydr
+        .view
+        .run_id()
+        .filter(|id| tasks.contains_key(id))
+        .or_else(|| all_roots.last().copied());
+    let selected_task_id = spydr.view.selected_id().filter(|id| tasks.contains_key(id));
+
+    let call_asks = |agent_id: &str| {
+        state
+            .agents
+            .get(agent_id)
+            .is_some_and(|a| a.snapshot.agent_status() == AgentStatus::NeedsInput)
+    };
+
+    let mut runs = Vec::with_capacity(all_roots.len().min(MAX_REPORTED_SPYDR_RUNS));
+    for root_id in all_roots.into_iter().rev().take(MAX_REPORTED_SPYDR_RUNS) {
+        let Some(root) = tasks.get(&root_id) else {
+            continue;
+        };
+        let subtree_ids = spydr.subtree(root_id);
+        let mut counts = ManagerSpydrRunCounts::default();
+        let mut run_active_calls = 0usize;
+        let mut run_queued_calls = 0usize;
+        let mut task_snaps = Vec::with_capacity(subtree_ids.len().min(MAX_REPORTED_SPYDR_TASKS_PER_RUN));
+
+        for &tid in &subtree_ids {
+            let Some(task) = tasks.get(&tid) else {
+                continue;
+            };
+            let mut active_calls = Vec::new();
+            let mut any_asks = false;
+            let mut any_at_work = false;
+            for call in spydr.calls(tid) {
+                let asks_user = call_asks(call.agent_id());
+                any_asks |= asks_user;
+                if call.is_queued() {
+                    run_queued_calls += 1;
+                } else {
+                    run_active_calls += 1;
+                    any_at_work = true;
+                }
+                let (role, seat) = call.seat();
+                active_calls.push(ManagerSpydrCallSnapshot {
+                    task_id: call.task,
+                    role: spydr_role_key(role),
+                    seat,
+                    agent_id: call.agent_id().to_owned(),
+                    progress: call.progress(),
+                    queued: call.is_queued(),
+                    asks_user,
+                    since: call.since(),
+                });
+            }
+            if any_asks || task.status == SpydrStatus::AwaitingApproval {
+                counts.needs_you += 1;
+            } else if task.status == SpydrStatus::Closed {
+                counts.done += 1;
+            } else if task.status == SpydrStatus::Failed {
+                counts.failed += 1;
+            } else if any_at_work {
+                counts.at_work += 1;
+            } else {
+                counts.waiting += 1;
+            }
+
+            if task_snaps.len() < MAX_REPORTED_SPYDR_TASKS_PER_RUN {
+                task_snaps.push(ManagerSpydrTaskSnapshot {
+                    id: tid,
+                    parent_id: task.parent,
+                    title: task.title.clone(),
+                    status: spydr_status_key(task.status),
+                    paused: spydr.is_held(tid),
+                    child_ids: task.children.clone(),
+                    error: (!task.error.is_empty()).then(|| single_line_summary(&task.error, 240)),
+                    failed_chat: task.failed_chat.clone(),
+                    has_result: task.result.is_some(),
+                    result_preview: task.result.as_deref().map(|r| single_line_summary(r, 320)),
+                    rejects: task.rejects,
+                    began: task.began,
+                    ended: task.ended,
+                    active_calls,
+                });
+            }
+        }
+
+        runs.push(ManagerSpydrRunSnapshot {
+            id: root_id,
+            title: root.title.clone(),
+            description: single_line_summary(&root.description, 240),
+            workspace_id: root.place().map(|p| p.workspace.clone()),
+            cwd: root.place().map(|p| p.cwd.clone()),
+            status: spydr_status_key(root.status),
+            paused: root.paused,
+            task_count: subtree_ids.len(),
+            counts,
+            error: (!root.error.is_empty()).then(|| single_line_summary(&root.error, 240)),
+            failed_chat: root.failed_chat.clone(),
+            has_result: root.result.is_some(),
+            result_preview: root.result.as_deref().map(|r| single_line_summary(r, 400)),
+            began: root.began,
+            ended: root.ended,
+            active_call_count: run_active_calls,
+            queued_call_count: run_queued_calls,
+            tasks: task_snaps,
+        });
+    }
+
+    let active_call_count = spydr.all_calls().iter().filter(|c| !c.is_queued()).count();
+    let queued_call_count = spydr.all_calls().len().saturating_sub(active_call_count);
+
+    ManagerSpydrSnapshot {
+        enabled: state.config.builtin_plugin_uis.use_spydr(),
+        elsewhere: spydr.is_elsewhere(),
+        screen: spydr.view.screen_key(),
+        active_run_id,
+        selected_task_id,
+        awaiting_approval_count: spydr.awaiting(),
+        active_call_count,
+        queued_call_count,
+        total_run_count,
+        total_task_count: tasks.len(),
+        draft,
+        settings,
+        runs,
+    }
 }
 
 pub fn build_ui_state_snapshot(state: &AppState) -> ManagerUiStateSnapshot {
@@ -654,6 +1139,7 @@ pub fn build_ui_state_snapshot(state: &AppState) -> ManagerUiStateSnapshot {
         manager_pinned: state.config.manager_pinned,
         manager_name: state.manager_display_name().to_owned(),
         daemon_url: state.daemon_url.clone(),
+        spydr: build_spydr_snapshot(state),
     }
 }
 
@@ -761,17 +1247,23 @@ impl AppState {
         let key = normalize_memory_key(&draft.key);
         let value = draft.value.trim().to_owned();
         if key.is_empty() {
-            self.manager.memory.error = Some("Key must include at least one letter or digit.".into());
+            self.manager.memory.error = Some("Key must include at least one letter or digit".into());
             self.changes.pane(Pane::Explorer);
             return;
         }
         if value.is_empty() {
-            self.manager.memory.error = Some("Fact value cannot be empty.".into());
+            self.manager.memory.error = Some("Fact value cannot be empty".into());
+            self.changes.pane(Pane::Explorer);
+            return;
+        }
+        let is_taken = |e: &ManagerMemoryEntry| e.key == key && original_key.as_deref() != Some(e.key.as_str());
+        if self.manager.memory.entries.iter().any(is_taken) {
+            self.manager.memory.error = Some(format!("There already is a fact named {key}"));
             self.changes.pane(Pane::Explorer);
             return;
         }
         if !self.manager_available() {
-            self.manager.memory.error = Some("Manager plugin is not connected.".into());
+            self.manager.memory.error = Some("Manager plugin is not connected".into());
             self.changes.pane(Pane::Explorer);
             return;
         }
@@ -854,7 +1346,7 @@ impl AppState {
     /// Optimistically deletes a memory fact via `manager.memory.forget`, rolling back on failure.
     pub(crate) fn delete_manager_memory(&mut self, key: String) {
         if !self.manager_available() {
-            self.manager.memory.error = Some("Manager plugin is not connected.".into());
+            self.manager.memory.error = Some("Manager plugin is not connected".into());
             self.changes.pane(Pane::Explorer);
             return;
         }
@@ -932,7 +1424,7 @@ impl AppState {
     /// Opens the centered Manager Dictation overlay and starts voice dictation if connected.
     pub(crate) fn open_manager_dictation(&mut self, ctx: &egui::Context) {
         if !self.manager_available() {
-            self.show_toast("Manager plugin is not enabled or connected.");
+            self.show_toast("Manager plugin is not enabled or connected");
             return;
         }
         self.manager.dictation.open = true;
@@ -1018,7 +1510,7 @@ impl AppState {
         if !self.manager_available() {
             self.manager.dictation.text = prompt;
             self.manager.dictation.open = true;
-            self.show_toast("Could not send to Manager: plugin is not connected.");
+            self.show_toast("Could not send to Manager: plugin is not connected");
             return;
         }
         if let Some(agent_id) = self.manager.agent_id.clone() {
@@ -1091,7 +1583,7 @@ impl AppState {
             return;
         }
         if !self.manager_available() {
-            let msg = "Manager plugin is not connected.";
+            let msg = "Manager plugin is not connected";
             self.manager.error = Some(msg.to_owned());
             self.show_toast(msg);
             return;
@@ -1247,7 +1739,7 @@ impl AppState {
                             }
                         }
                         Ok(_) => {
-                            let msg = "Manager plugin returned an empty agent ID.";
+                            let msg = "Manager plugin returned an empty agent ID";
                             self.manager.error = Some(msg.to_owned());
                             if let Some(prompt) = pending_prompt {
                                 self.manager.dictation.text = prompt;
@@ -2439,6 +2931,264 @@ impl AppState {
                     _ => false,
                 }
             }
+            "inbox_action" => {
+                let Some(action) = payload.get("action").and_then(Value::as_str) else {
+                    return false;
+                };
+                let already_executed = payload
+                    .get("alreadyExecuted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match action.trim().to_ascii_lowercase().as_str() {
+                    "open_inbox" | "expand_inbox" => {
+                        self.show_left_sidebar = true;
+                        self.inbox_open = true;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                        true
+                    }
+                    "collapse_inbox" => {
+                        self.inbox_open = false;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                        true
+                    }
+                    "expand_working" => {
+                        self.show_left_sidebar = true;
+                        self.working_open = true;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.working", None);
+                        true
+                    }
+                    "collapse_working" => {
+                        self.working_open = false;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.working", None);
+                        true
+                    }
+                    "next_attention" => {
+                        if payload.get("expandInbox").and_then(Value::as_bool) != Some(false) {
+                            self.show_left_sidebar = true;
+                            self.inbox_open = true;
+                        }
+                        let before = self.selected_agent_id.clone();
+                        crate::ui::sidebar::next_attention(self);
+                        self.changes.pane(Pane::Sidebar);
+                        if self.selected_agent_id != before
+                            && let Some(id) = self.selected_agent_id.as_deref()
+                        {
+                            crate::ui::ping::trigger_subtle(ctx, format!("agent.{id}"), None);
+                        } else {
+                            crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                        }
+                        true
+                    }
+                    "open_item" => {
+                        let Some(agent_id) = payload.get("agentId").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        if !self.agents.contains_key(agent_id) {
+                            return false;
+                        }
+                        if payload.get("expandInbox").and_then(Value::as_bool) == Some(true) {
+                            self.show_left_sidebar = true;
+                            self.inbox_open = true;
+                        }
+                        if payload.get("openBeside").and_then(Value::as_bool) == Some(true)
+                            && self.selected_agent_id.is_some()
+                        {
+                            self.active_view = ActiveView::Conversation;
+                            self.split_active(SplitAxis::Horizontal, Some(agent_id.to_owned()));
+                        } else {
+                            self.active_view = ActiveView::Conversation;
+                            self.select_agent(agent_id.to_owned());
+                        }
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{agent_id}"), None);
+                        true
+                    }
+                    "mark_read" => {
+                        let ids: Vec<String> = payload
+                            .get("agentIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if already_executed {
+                            if let Some(summary) = payload
+                                .get("summary")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                self.show_toast(summary.to_owned());
+                            }
+                            let target = if ids.len() == 1 {
+                                format!("agent.{}", ids[0])
+                            } else {
+                                "sidebar.fold.inbox".to_owned()
+                            };
+                            crate::ui::ping::trigger_subtle(ctx, target, None);
+                            return true;
+                        }
+                        let mut cleared = 0usize;
+                        for id in &ids {
+                            if self.is_manager_agent_id(id) || !self.agents.contains_key(id) {
+                                continue;
+                            }
+                            if let Some(entry) = self.agents.get_mut(id) {
+                                entry.snapshot.requires_attention = Some(false);
+                                entry.snapshot.attention_reason = None;
+                            }
+                            self.send_cmd(UiCommand::ClearAttention {
+                                agent_id: id.clone(),
+                            });
+                            cleared += 1;
+                        }
+                        if cleared > 0 {
+                            self.rebuild_sorted_agents();
+                            self.rebuild_sorted_workspaces();
+                            self.sidebar_tree.mark_dirty();
+                            self.changes.pane(Pane::Sidebar);
+                            let noun = if cleared == 1 { "item" } else { "items" };
+                            self.show_toast(format!("Marked {cleared} inbox {noun} as read"));
+                            let target = if cleared == 1 && ids.len() == 1 {
+                                format!("agent.{}", ids[0])
+                            } else {
+                                "sidebar.fold.inbox".to_owned()
+                            };
+                            crate::ui::ping::trigger_subtle(ctx, target, None);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "archive_finished" => {
+                        let ws_id = payload
+                            .get("workspaceId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty());
+                        let ids: Vec<String> = payload
+                            .get("agentIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if already_executed {
+                            if let Some(summary) = payload
+                                .get("summary")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                self.show_toast(summary.to_owned());
+                            }
+                            crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                            return true;
+                        }
+                        let candidates: Vec<String> = if !ids.is_empty() {
+                            ids
+                        } else {
+                            self.agents
+                                .iter()
+                                .filter(|(id, entry)| {
+                                    !self.is_manager_agent_id(id)
+                                        && self.agent_status(id) == AgentStatus::Unread
+                                        && ws_id.is_none_or(|ws| {
+                                            entry.snapshot.workspace_id.as_deref() == Some(ws)
+                                        })
+                                })
+                                .map(|(id, _)| id.clone())
+                                .collect()
+                        };
+                        let mut archived = 0usize;
+                        for id in candidates {
+                            if self.is_manager_agent_id(&id)
+                                || !self.agents.contains_key(&id)
+                                || self.agent_is_actively_working(&id)
+                            {
+                                continue;
+                            }
+                            self.archive_agent(id);
+                            archived += 1;
+                        }
+                        if archived > 0 {
+                            crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "respond_permission" | "answer_question" => {
+                        let agent_id = payload.get("agentId").and_then(Value::as_str);
+                        if already_executed {
+                            if let Some(summary) = payload
+                                .get("summary")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                self.show_toast(summary.to_owned());
+                            }
+                            let target = agent_id.map_or_else(
+                                || "sidebar.fold.inbox".to_owned(),
+                                |id| format!("agent.{id}"),
+                            );
+                            crate::ui::ping::trigger_subtle(ctx, target, None);
+                            return true;
+                        }
+                        let Some(agent_id) = agent_id else {
+                            return false;
+                        };
+                        let Some(request_id) = payload.get("requestId").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        let Some(behavior) = payload.get("behavior").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        if !self.agents.contains_key(agent_id) {
+                            return false;
+                        }
+                        let action_id = payload
+                            .get("selectedActionId")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        let answer = if behavior == "allow" {
+                            crate::protocol::PermissionAnswer::Allow {
+                                action_id,
+                                updated_input: payload.get("updatedInput").cloned(),
+                            }
+                        } else if behavior == "deny" {
+                            crate::protocol::PermissionAnswer::Deny {
+                                action_id,
+                                message: payload
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .map(ToOwned::to_owned),
+                            }
+                        } else {
+                            return false;
+                        };
+                        self.respond_permission(agent_id, request_id, answer);
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{agent_id}"), None);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            "spydr_action" => self.apply_spydr_action(ctx, payload),
             "open_feature_tour" => {
                 crate::ui::setup::open_tour(self);
                 true
@@ -2493,6 +3243,496 @@ impl AppState {
                     return true;
                 }
                 false
+            }
+            _ => false,
+        }
+    }
+
+    fn apply_spydr_action(&mut self, ctx: &egui::Context, payload: &Value) -> bool {
+        let Some(raw_action) = payload.get("action").and_then(Value::as_str) else {
+            return false;
+        };
+        let action = raw_action.trim().to_ascii_lowercase();
+
+        if !self.config.builtin_plugin_uis.use_spydr() && action != "open_settings" {
+            self.show_toast("Spydr is disabled in Settings -> Plugins.");
+            return false;
+        }
+
+        let requires_lock = matches!(
+            action.as_str(),
+            "start_run"
+                | "launch_run"
+                | "pause_run"
+                | "pause_task"
+                | "resume_run"
+                | "resume_task"
+                | "stop_run"
+                | "cancel_run"
+                | "stop_task"
+                | "retry_run"
+                | "retry_task"
+                | "approve_run"
+                | "approve_task"
+                | "reject_run"
+                | "reject_task"
+                | "delete_run"
+                | "delete_task"
+                | "clear_completed"
+                | "update_settings"
+                | "apply_preset"
+        );
+        if requires_lock && self.spydr.is_elsewhere() {
+            self.show_toast("Another window is currently running Spydr for this daemon.");
+            return false;
+        }
+
+        let resolve_task_id = |state: &AppState, payload: &Value| -> Option<SpydrTaskId> {
+            payload
+                .get("taskId")
+                .or_else(|| payload.get("runId"))
+                .and_then(Value::as_u64)
+                .and_then(|id| SpydrTaskId::try_from(id).ok())
+                .filter(|id| state.spydr.tasks().contains_key(id))
+        };
+
+        match action.as_str() {
+            "open_spydr" => {
+                let ws_id = self.resolve_workspace_id_from_payload(payload);
+                if let Some(ws) = ws_id.as_ref() {
+                    self.selected_workspace_id = Some(ws.clone());
+                    self.spydr.view.pending_workspace = Some(ws.clone());
+                }
+                self.open_view(ActiveView::Spydr);
+                if let Some(ws) = ws_id {
+                    crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
+                } else {
+                    crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                }
+                self.changes.everything();
+                true
+            }
+            "open_settings" => {
+                if !self.config.builtin_plugin_uis.use_spydr() {
+                    self.show_toast("Spydr is disabled in Settings -> Plugins.");
+                    return false;
+                }
+                self.open_view(ActiveView::Spydr);
+                self.spydr.view.open_settings_screen();
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "new_run" => {
+                let ws_id = self.resolve_workspace_id_from_payload(payload);
+                if let Some(ws) = ws_id.as_ref() {
+                    self.selected_workspace_id = Some(ws.clone());
+                }
+                let mut draft = self.spydr.view.draft().cloned().unwrap_or_default();
+                if let Some(ws) = ws_id {
+                    draft.workspace = Some(ws);
+                } else if draft.workspace.is_none() {
+                    draft.workspace.clone_from(&self.selected_workspace_id);
+                }
+                if let Some(title) = payload.get("title").and_then(Value::as_str) {
+                    draft.title = title.trim().to_owned();
+                }
+                if let Some(desc) = payload
+                    .get("description")
+                    .or_else(|| payload.get("prompt"))
+                    .and_then(Value::as_str)
+                {
+                    draft.description = desc.trim().to_owned();
+                }
+                if let Some(depth_val) = payload.get("depth")
+                    && let Some(depth) = parse_spydr_depth(depth_val)
+                {
+                    draft.depth = Some(depth);
+                }
+                if let Some(force) = payload.get("forceSplit").and_then(Value::as_bool) {
+                    draft.force_split = force;
+                }
+                self.spydr.view.set_draft(draft);
+                self.open_view(ActiveView::Spydr);
+                self.spydr.view.open_new_screen();
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "start_run" | "launch_run" => {
+                if !matches!(self.connection, ConnectionState::Connected(_)) {
+                    self.show_toast("Connect to a daemon before starting a Spydr run.");
+                    return false;
+                }
+                let prompt = payload
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let raw_title = payload
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let title = if !raw_title.is_empty() {
+                    raw_title.to_owned()
+                } else if !prompt.is_empty() {
+                    let first_line = prompt
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .unwrap_or(prompt);
+                    single_line_summary(first_line.trim_start_matches('#').trim(), 120)
+                } else {
+                    self.show_toast("Provide a title or prompt to start a Spydr run.");
+                    return false;
+                };
+                let description = payload
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(prompt)
+                    .to_owned();
+
+                let ws_id = self
+                    .resolve_workspace_id_from_payload(payload)
+                    .or_else(|| self.selected_workspace_id.clone())
+                    .or_else(|| self.spydr.view.draft().and_then(|d| d.workspace.clone()));
+                let Some(ws_id) = ws_id else {
+                    self.show_toast("Choose a workspace before starting a Spydr run.");
+                    return false;
+                };
+                let cwd = self
+                    .workspaces
+                    .get(&ws_id)
+                    .map(|ws| ws.directory().to_owned())
+                    .filter(|dir| !dir.is_empty())
+                    .or_else(|| {
+                        payload
+                            .get("cwd")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                    });
+                let Some(cwd) = cwd else {
+                    self.show_toast("Selected workspace has no working directory for Spydr.");
+                    return false;
+                };
+
+                let mut next_settings = self.spydr.settings().clone();
+                if let Some(preset) = payload.get("preset").and_then(Value::as_str)
+                    && let Err(err) = crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset)
+                {
+                    self.show_toast(format!("Could not apply Spydr preset: {err}"));
+                    return false;
+                }
+                if let Some(settings_obj) = payload.get("settings").and_then(Value::as_object) {
+                    apply_spydr_settings_patch(&mut next_settings, settings_obj);
+                }
+                crate::ui::spydr::ensure_default_provider(&mut next_settings.model, &self.providers);
+                next_settings.clamp();
+                if !SpydrRole::ALL
+                    .iter()
+                    .all(|role| next_settings.model_for(*role).is_available(&self.providers))
+                {
+                    self.show_toast(
+                        "Could not start Spydr run: choose an available provider and model.",
+                    );
+                    return false;
+                }
+                if next_settings != *self.spydr.settings() {
+                    self.spydr.set_settings(next_settings);
+                }
+
+                let depth = payload.get("depth").and_then(parse_spydr_depth);
+                let force_split = payload
+                    .get("forceSplit")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let draft = SpydrDraft {
+                    title: title.clone(),
+                    description,
+                    workspace: Some(ws_id.clone()),
+                    depth,
+                    force_split,
+                };
+                let run_id = self.spydr.submit(&draft, SpydrPlace { workspace: ws_id.clone(), cwd });
+                self.selected_workspace_id = Some(ws_id);
+                self.open_view(ActiveView::Spydr);
+                self.spydr.view.open_run_view(Some(run_id));
+                self.show_toast(format!("Started Spydr run \"{}\"", single_line_summary(&title, 60)));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "focus_run" | "select_run" => {
+                let Some(id) = resolve_task_id(self, payload) else {
+                    return false;
+                };
+                let root = self.spydr.root_of(id);
+                self.open_view(ActiveView::Spydr);
+                self.spydr.view.open_run_view(Some(root));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "focus_task" | "select_task" | "inspect_task" => {
+                let Some(task_id) = resolve_task_id(self, payload) else {
+                    return false;
+                };
+                let root = self.spydr.root_of(task_id);
+                self.open_view(ActiveView::Spydr);
+                let tasks = self.spydr.tasks().clone();
+                self.spydr.view.focus_task(task_id, root, &tasks);
+                crate::ui::ping::trigger_subtle(ctx, format!("spydr.task.{task_id}"), None);
+                self.changes.everything();
+                true
+            }
+            "pause_run" | "pause_task" => {
+                let Some(id) = resolve_task_id(self, payload) else {
+                    return false;
+                };
+                self.spydr.set_paused(id, true);
+                self.show_toast(format!("Paused Spydr task #{id}"));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "resume_run" | "resume_task" => {
+                let Some(id) = resolve_task_id(self, payload) else {
+                    return false;
+                };
+                self.spydr.set_paused(id, false);
+                self.show_toast(format!("Resumed Spydr task #{id}"));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "stop_run" | "cancel_run" | "stop_task" => {
+                let Some(id) = resolve_task_id(self, payload) else {
+                    return false;
+                };
+                let stopped = self.spydr.stop(id);
+                let msg = if stopped > 0 {
+                    let noun = if stopped == 1 { "agent" } else { "agents" };
+                    format!("Stopped {stopped} Spydr {noun} and paused task #{id}")
+                } else {
+                    format!("Paused Spydr task #{id}")
+                };
+                self.show_toast(msg);
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "retry_run" | "retry_task" => {
+                let Some(id) = resolve_task_id(self, payload) else {
+                    return false;
+                };
+                self.spydr.retry(id);
+                self.show_toast(format!("Retrying failed tasks in Spydr run #{}", self.spydr.root_of(id)));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "approve_run" | "approve_task" => {
+                let Some(id) = resolve_task_id(self, payload) else {
+                    return false;
+                };
+                if self.spydr.tasks().get(&id).is_none_or(|t| t.status != SpydrStatus::AwaitingApproval) {
+                    return false;
+                }
+                self.spydr.approve(id);
+                self.show_toast(format!("Approved Spydr run #{id}"));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "reject_run" | "reject_task" => {
+                let Some(id) = resolve_task_id(self, payload) else {
+                    return false;
+                };
+                if self.spydr.tasks().get(&id).is_none_or(|t| t.status != SpydrStatus::AwaitingApproval) {
+                    return false;
+                }
+                let notes = payload
+                    .get("notes")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                self.spydr.reject(id, notes);
+                self.show_toast(format!("Sent Spydr run #{id} back for rework"));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "delete_run" | "delete_task" => {
+                if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
+                    self.show_toast("Deleting a Spydr run requires confirmation.");
+                    return false;
+                }
+                let Some(id) = resolve_task_id(self, payload) else {
+                    return false;
+                };
+                self.spydr.delete(id);
+                self.show_toast(format!("Deleted Spydr task #{id}"));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "clear_completed" => {
+                if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
+                    self.show_toast("Clearing completed Spydr runs requires confirmation.");
+                    return false;
+                }
+                let closed_roots: Vec<SpydrTaskId> = self
+                    .spydr
+                    .roots()
+                    .filter(|id| {
+                        self.spydr
+                            .tasks()
+                            .get(id)
+                            .is_some_and(|t| t.status == SpydrStatus::Closed)
+                    })
+                    .collect();
+                if closed_roots.is_empty() {
+                    return false;
+                }
+                let count = closed_roots.len();
+                for root_id in closed_roots {
+                    self.spydr.delete(root_id);
+                }
+                let noun = if count == 1 { "run" } else { "runs" };
+                self.show_toast(format!("Cleared {count} completed Spydr {noun}"));
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "open_agent" => {
+                let role_filter = payload
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .and_then(parse_spydr_role);
+                let agent_id = payload
+                    .get("agentId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| {
+                        let target = resolve_task_id(self, payload)
+                            .or_else(|| self.spydr.view.selected_id())
+                            .or_else(|| self.spydr.view.run_id())
+                            .or_else(|| self.spydr.roots().last())?;
+                        let ids = if payload.get("taskId").is_some() {
+                            vec![target]
+                        } else {
+                            self.spydr.subtree(self.spydr.root_of(target))
+                        };
+                        for tid in &ids {
+                            if let Some(call) = self.spydr.calls(*tid).find(|c| {
+                                role_filter.is_none_or(|r| c.role == r)
+                                    && self.agents.contains_key(c.agent_id())
+                            }) {
+                                return Some(call.agent_id().to_owned());
+                            }
+                        }
+                        for tid in &ids {
+                            if let Some(chat) = self
+                                .spydr
+                                .tasks()
+                                .get(tid)
+                                .and_then(|t| t.failed_chat.as_ref())
+                                .filter(|id| self.agents.contains_key(*id))
+                            {
+                                return Some(chat.clone());
+                            }
+                        }
+                        None
+                    });
+                let Some(agent_id) = agent_id.filter(|id| self.agents.contains_key(id)) else {
+                    self.show_toast("No active or saved Spydr agent chat was found.");
+                    return false;
+                };
+                self.active_view = ActiveView::Conversation;
+                if payload.get("openBeside").and_then(Value::as_bool) == Some(true)
+                    && self.selected_agent_id.is_some()
+                {
+                    self.split_active(SplitAxis::Horizontal, Some(agent_id.clone()));
+                } else {
+                    self.select_agent(agent_id.clone());
+                }
+                crate::ui::ping::trigger_subtle(ctx, format!("agent.{agent_id}"), None);
+                self.changes.everything();
+                true
+            }
+            "apply_preset" => {
+                let Some(preset) = payload.get("preset").and_then(Value::as_str) else {
+                    return false;
+                };
+                let mut next_settings = self.spydr.settings().clone();
+                match crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset) {
+                    Ok(label) => {
+                        self.spydr.set_settings(next_settings);
+                        self.show_toast(format!("Applied Spydr preset: {label}"));
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                        self.changes.everything();
+                        true
+                    }
+                    Err(err) => {
+                        self.show_toast(format!("Could not apply Spydr preset: {err}"));
+                        false
+                    }
+                }
+            }
+            "update_settings" => {
+                let mut next_settings = self.spydr.settings().clone();
+                let mut touched = false;
+                if let Some(preset) = payload.get("preset").and_then(Value::as_str) {
+                    match crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset) {
+                        Ok(_) => touched = true,
+                        Err(err) => {
+                            self.show_toast(format!("Could not apply Spydr preset: {err}"));
+                            return false;
+                        }
+                    }
+                }
+                if let Some(settings_obj) = payload.get("settings").and_then(Value::as_object) {
+                    touched |= apply_spydr_settings_patch(&mut next_settings, settings_obj);
+                } else if let Some(obj) = payload.as_object() {
+                    touched |= apply_spydr_settings_patch(&mut next_settings, obj);
+                }
+                if !touched {
+                    return false;
+                }
+                self.spydr.set_settings(next_settings);
+                self.show_toast("Updated Spydr settings");
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                self.changes.everything();
+                true
+            }
+            "set_view_mode" => {
+                let mut changed = false;
+                if let Some(mode) = payload.get("mode").and_then(Value::as_str) {
+                    changed |= crate::ui::spydr::set_view_mode(&mut self.spydr.view, mode);
+                }
+                if let Some(follow) = payload.get("followAgents").and_then(Value::as_bool) {
+                    self.spydr.view.set_follows(follow);
+                    changed = true;
+                }
+                if payload.get("fitView").and_then(Value::as_bool) == Some(true) {
+                    self.spydr.view.fit_all();
+                    changed = true;
+                }
+                if let Some(show_activity) = payload.get("showActivity").and_then(Value::as_bool) {
+                    crate::ui::spydr::set_activity_open(&mut self.spydr.view, show_activity);
+                    changed = true;
+                }
+                if changed {
+                    crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
+                    self.changes.everything();
+                }
+                changed
             }
             _ => false,
         }
@@ -2745,6 +3985,109 @@ impl AppState {
             _ => None,
         }
     }
+}
+
+fn apply_spydr_settings_patch(
+    settings: &mut SpydrSettings,
+    obj: &serde_json::Map<String, Value>,
+) -> bool {
+    let mut changed = false;
+    if let Some(v) = obj.get("minSubtasks").and_then(Value::as_u64) {
+        settings.min_subtasks = v as usize;
+        changed = true;
+    }
+    if let Some(v) = obj.get("maxSubtasks").and_then(Value::as_u64) {
+        settings.max_subtasks = v as usize;
+        changed = true;
+    }
+    if let Some(val) = obj.get("maxDepth") {
+        if val.is_null() || val.as_str().is_some_and(|s| s.eq_ignore_ascii_case("unlimited")) {
+            settings.max_depth = None;
+            changed = true;
+        } else if let Some(v) = val.as_u64().and_then(|n| u32::try_from(n).ok()) {
+            settings.max_depth = Some(v.min(20));
+            changed = true;
+        }
+    }
+    if let Some(v) = obj.get("workers").and_then(Value::as_u64) {
+        settings.workers = v as usize;
+        changed = true;
+    }
+    if let Some(merge) = obj.get("merge").and_then(Value::as_str).and_then(parse_spydr_merge) {
+        settings.merge = merge;
+        changed = true;
+    }
+    if let Some(v) = obj.get("reviewRetries").and_then(Value::as_u64) {
+        settings.review_retries = v as u32;
+        changed = true;
+    }
+    if let Some(v) = obj.get("approveRoot").and_then(Value::as_bool) {
+        settings.approve_root = v;
+        changed = true;
+    }
+    if let Some(v) = obj.get("concurrency").and_then(Value::as_u64) {
+        settings.concurrency = v as usize;
+        changed = true;
+    }
+    if let Some(v) = obj.get("timeoutMinutes").and_then(Value::as_u64) {
+        settings.timeout_minutes = v as u32;
+        changed = true;
+    }
+    if let Some(v) = obj.get("agentRetries").and_then(Value::as_u64) {
+        settings.agent_retries = v as u32;
+        changed = true;
+    }
+    if let Some(val) = obj.get("maxTasks") {
+        if val.is_null() {
+            settings.max_tasks = None;
+            changed = true;
+        } else if let Some(v) = val.as_u64() {
+            settings.max_tasks = Some(v as usize);
+            changed = true;
+        }
+    }
+    if let Some(v) = obj.get("keepChats").and_then(Value::as_bool) {
+        settings.keep_chats = v;
+        changed = true;
+    }
+    if let Some(provider) = obj
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if settings.model.provider != provider {
+            settings.model.provider = provider.to_owned();
+            settings.model.model = None;
+        }
+        changed = true;
+    }
+    if let Some(model_val) = obj.get("model") {
+        if model_val.is_null() {
+            settings.model.model = None;
+            changed = true;
+        } else if let Some(model) = model_val.as_str().map(str::trim) {
+            settings.model.model = (!model.is_empty()).then(|| model.to_owned());
+            changed = true;
+        }
+    }
+    if let Some(role_models) = obj.get("roleModels").and_then(Value::as_object) {
+        for (role_name, role_val) in role_models {
+            if let Some(role) = parse_spydr_role(role_name) {
+                if role_val.is_null() {
+                    settings.role_models[role as usize] = None;
+                    changed = true;
+                } else if let Some(choice) = parse_spydr_model_choice(role_val) {
+                    settings.role_models[role as usize] = Some(choice);
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        settings.clamp();
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -3194,6 +4537,15 @@ mod tests {
         assert_eq!(state.manager.memory.edit_draft, bad_draft);
         assert!(state.manager.memory.error.as_deref().unwrap_or("").contains("disk full"));
 
+        // A new fact does not replace one that has its name.
+        while rx.try_recv().is_ok() {}
+        let same_name = ManagerMemoryDraft { key: "Sortie Profile".into(), ..bad_draft };
+        state.save_manager_memory(None, same_name, true);
+        assert_eq!(state.manager.memory.entries.len(), 1);
+        assert!(state.manager.memory.entries[0].value.starts_with("Always"));
+        assert!(state.manager.memory.error.as_deref().is_some_and(|e| e.contains("sortie_profile")));
+        assert!(rx.try_recv().is_err());
+
         // Compress button sends a compression prompt straight to the Manager agent.
         state.compress_manager_memories(&ctx);
         let mut sent_prompt = None;
@@ -3577,5 +4929,461 @@ mod tests {
             c,
             UiCommand::PauseSchedule { schedule_id } if schedule_id == "s-1"
         )));
+    }
+
+    #[test]
+    fn inbox_actions_triage_expand_mark_read_archive_finished_and_respond_permissions() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+
+        let mut ws = crate::protocol::WorkspaceDescriptor::default();
+        ws.id = "ws-inbox".into();
+        ws.name = "inbox-ws".into();
+        state.workspaces.insert("ws-inbox".into(), ws);
+
+        let mut mgr = AgentSnapshot::default();
+        mgr.id = "mgr-1".into();
+        mgr.workspace_id = Some("ws-inbox".into());
+        mgr.status = "idle".into();
+        mgr.requires_attention = Some(true);
+        mgr.attention_reason = Some("finished".into());
+        mgr.labels = Some([("role".to_owned(), PLUGIN.to_owned())].into_iter().collect());
+        state
+            .agents
+            .insert("mgr-1".into(), crate::state::AgentEntry::from_snapshot(mgr, None));
+        state.manager.agent_id = Some("mgr-1".into());
+
+        let mut perm_agent = AgentSnapshot::default();
+        perm_agent.id = "a-perm".into();
+        perm_agent.workspace_id = Some("ws-inbox".into());
+        perm_agent.status = "idle".into();
+        perm_agent.requires_attention = Some(true);
+        perm_agent.attention_reason = Some("permission".into());
+        perm_agent.pending_permissions = Some(vec![crate::protocol::AgentPermissionRequest {
+            id: "req-1".into(),
+            kind: "tool".into(),
+            name: "bash".into(),
+            title: Some("Run tests".into()),
+            ..Default::default()
+        }]);
+        state
+            .agents
+            .insert("a-perm".into(), crate::state::AgentEntry::from_snapshot(perm_agent, None));
+
+        let mut done_agent = AgentSnapshot::default();
+        done_agent.id = "a-done".into();
+        done_agent.workspace_id = Some("ws-inbox".into());
+        done_agent.status = "idle".into();
+        done_agent.requires_attention = Some(true);
+        done_agent.attention_reason = Some("finished".into());
+        state
+            .agents
+            .insert("a-done".into(), crate::state::AgentEntry::from_snapshot(done_agent, None));
+
+        let mut run_agent = AgentSnapshot::default();
+        run_agent.id = "a-run".into();
+        run_agent.workspace_id = Some("ws-inbox".into());
+        run_agent.status = "running".into();
+        state
+            .agents
+            .insert("a-run".into(), crate::state::AgentEntry::from_snapshot(run_agent, None));
+
+        state.rebuild_sorted_agents();
+
+        // Expand/collapse Inbox & Working emit subtle pings on the sidebar fold targets.
+        state.inbox_open = false;
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-1".into(),
+                kind: "inbox_action".into(),
+                payload: json!({ "action": "open_inbox" }),
+            }
+        ));
+        assert!(state.inbox_open);
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("sidebar.fold.inbox")
+        );
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-2".into(),
+                kind: "inbox_action".into(),
+                payload: json!({ "action": "collapse_working" }),
+            }
+        ));
+        assert!(!state.working_open);
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("sidebar.fold.working")
+        );
+
+        // next_attention selects highest-priority item (a-perm) and pings agent.a-perm.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-next".into(),
+                kind: "inbox_action".into(),
+                payload: json!({ "action": "next_attention" }),
+            }
+        ));
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a-perm"));
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("agent.a-perm")
+        );
+
+        // Drain commands from selection.
+        while rx.try_recv().is_ok() {}
+
+        // respond_permission dispatches RespondPermission and pings agent.a-perm.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-perm".into(),
+                kind: "inbox_action".into(),
+                payload: json!({
+                    "action": "respond_permission",
+                    "agentId": "a-perm",
+                    "requestId": "req-1",
+                    "behavior": "allow"
+                }),
+            }
+        ));
+        let mut perm_cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            perm_cmds.push(cmd);
+        }
+        assert!(perm_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::RespondPermission { agent_id, request_id, .. }
+                if agent_id == "a-perm" && request_id == "req-1"
+        )));
+
+        // mark_read clears attention on a-done, skips mgr-1, and sends ClearAttention.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-read".into(),
+                kind: "inbox_action".into(),
+                payload: json!({
+                    "action": "mark_read",
+                    "agentIds": ["a-done", "mgr-1"]
+                }),
+            }
+        ));
+        assert_eq!(
+            state
+                .agents
+                .get("a-done")
+                .and_then(|a| a.snapshot.requires_attention),
+            Some(false)
+        );
+        let mut read_cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            read_cmds.push(cmd);
+        }
+        assert!(read_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::ClearAttention { agent_id } if agent_id == "a-done"
+        )));
+        assert!(!read_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::ClearAttention { agent_id } if agent_id == "mgr-1"
+        )));
+
+        // Re-mark a-done unread and verify archive_finished archives a-done only (never mgr-1 or a-run).
+        if let Some(entry) = state.agents.get_mut("a-done") {
+            entry.snapshot.requires_attention = Some(true);
+            entry.snapshot.attention_reason = Some("finished".into());
+        }
+        state.rebuild_sorted_agents();
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-arch".into(),
+                kind: "inbox_action".into(),
+                payload: json!({
+                    "action": "archive_finished",
+                    "workspaceId": "ws-inbox"
+                }),
+            }
+        ));
+        let mut arch_cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            arch_cmds.push(cmd);
+        }
+        assert!(arch_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::Archive(crate::client::ArchiveTarget::Agent(id)) if id == "a-done"
+        )));
+        assert!(!arch_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::Archive(crate::client::ArchiveTarget::Agent(id))
+                if id == "mgr-1" || id == "a-run"
+        )));
+    }
+
+    #[test]
+    fn spydr_actions_control_navigation_launch_lifecycle_settings_and_snapshot() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+
+        state.providers.push(crate::protocol::ProviderSnapshotEntry {
+            provider: "codex".into(),
+            ..Default::default()
+        });
+        state.providers.push(crate::protocol::ProviderSnapshotEntry {
+            provider: "claude".into(),
+            ..Default::default()
+        });
+        let mut ws = crate::protocol::WorkspaceDescriptor::default();
+        ws.id = "ws-tp".into();
+        ws.name = "turbopaseo".into();
+        ws.workspace_directory = Some("/repo/turbopaseo".into());
+        state.workspaces.insert("ws-tp".into(), ws);
+        state.sorted_workspace_ids.push("ws-tp".into());
+
+        // Initialize Spydr host binding (mirrors the app's first frame before actions arrive).
+        crate::spydr::tick(&mut state, &ctx);
+
+        // Digest starts stable and changes as Spydr runs and settings mutate.
+        let d0 = ui_state_digest(&state);
+
+        // open_spydr resolves fuzzy workspace, opens Spydr view, and triggers subtle workspace ping.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-open".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "open_spydr", "query": "turbopaseo" }),
+            }
+        ));
+        assert_eq!(state.active_view, ActiveView::Spydr);
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("ws-tp"));
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("workspace.ws-tp")
+        );
+
+        // new_run opens the New screen with prefilled draft fields.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-new".into(),
+                kind: "spydr_action".into(),
+                payload: json!({
+                    "action": "new_run",
+                    "workspaceId": "ws-tp",
+                    "title": "Audit crates",
+                    "description": "Check all Cargo dependencies",
+                    "depth": 2,
+                    "forceSplit": true
+                }),
+            }
+        ));
+        assert_eq!(state.spydr.view.screen_key(), "new");
+        let draft = state.spydr.view.draft().expect("draft prefilled");
+        assert_eq!(draft.title, "Audit crates");
+        assert_eq!(draft.depth, Some(SpydrDepth::Levels(2)));
+        assert!(draft.force_split);
+
+        // apply_preset ("auto_mix") configures multi-provider roles and updates digest.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-preset".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "apply_preset", "preset": "auto_mix" }),
+            }
+        ));
+        assert_eq!(state.spydr.settings().model_for(SpydrRole::Worker).provider, "codex");
+        assert_eq!(state.spydr.settings().model_for(SpydrRole::Decomposer).provider, "claude");
+
+        // start_run launches a Spydr run with prompt derivation, settings overrides, and opens it.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-start".into(),
+                kind: "spydr_action".into(),
+                payload: json!({
+                    "action": "start_run",
+                    "workspaceId": "ws-tp",
+                    "prompt": "Build benchmark report\nCompare cold start and p95 frame times.",
+                    "depth": 1,
+                    "settings": {
+                        "workers": 2,
+                        "merge": "reconcile",
+                        "concurrency": 6
+                    }
+                }),
+            }
+        ));
+        assert_eq!(state.spydr.settings().workers, 2);
+        assert_eq!(state.spydr.settings().merge, SpydrMerge::Reconcile);
+        assert_eq!(state.spydr.settings().concurrency, 6);
+        let root_id = state.spydr.roots().next().expect("Spydr run created");
+        assert_eq!(state.spydr.tasks()[&root_id].title, "Build benchmark report");
+        assert_eq!(state.spydr.view.run_id(), Some(root_id));
+        assert_eq!(state.spydr.view.screen_key(), "run");
+        assert_ne!(ui_state_digest(&state), d0);
+
+        // Snapshot includes Spydr run details, settings, and counts.
+        let snap = build_ui_state_snapshot(&state);
+        assert!(snap.spydr.enabled);
+        assert_eq!(snap.spydr.total_run_count, 1);
+        assert_eq!(snap.spydr.runs.len(), 1);
+        assert_eq!(snap.spydr.runs[0].id, root_id);
+        assert_eq!(snap.spydr.runs[0].workspace_id.as_deref(), Some("ws-tp"));
+        assert_eq!(snap.spydr.settings.workers, 2);
+        assert_eq!(snap.spydr.settings.merge, "reconcile");
+
+        // Grow subtasks and verify focus_task selects the subtask and triggers spydr.task.<id> ping.
+        let children = state.spydr.grow(root_id, &["Cold start", "Frame timing"]);
+        let child_id = children[1];
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-focus-task".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "focus_task", "taskId": child_id }),
+            }
+        ));
+        assert_eq!(state.spydr.view.selected_id(), Some(child_id));
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some(format!("spydr.task.{child_id}").as_str())
+        );
+
+        // pause_run and resume_run toggle paused state cleanly.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-pause".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "pause_run", "taskId": root_id }),
+            }
+        ));
+        assert!(state.spydr.tasks()[&root_id].paused);
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-resume".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "resume_run", "taskId": root_id }),
+            }
+        ));
+        assert!(!state.spydr.tasks()[&root_id].paused);
+
+        // Tick once to queue/create an agent, then stop_run cancels calls and pauses while keeping run.
+        state.spydr.on_listed();
+        crate::spydr::tick(&mut state, &ctx);
+        assert!(!state.spydr.all_calls().is_empty());
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-stop".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "stop_run", "taskId": root_id }),
+            }
+        ));
+        assert!(state.spydr.tasks()[&root_id].paused);
+        assert!(state.spydr.all_calls().is_empty());
+
+        // Offer a result, reject with notes, re-offer, and approve to Closed.
+        state.spydr.offer(root_id, "Draft report.");
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-reject".into(),
+                kind: "spydr_action".into(),
+                payload: json!({
+                    "action": "reject_run",
+                    "runId": root_id,
+                    "notes": "Include p99 numbers."
+                }),
+            }
+        ));
+        assert_eq!(
+            state.spydr.tasks()[&root_id].verdict.as_ref().map(|v| v.notes.as_str()),
+            Some("Include p99 numbers.")
+        );
+
+        state.spydr.offer(root_id, "Final report with p99.");
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-approve".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "approve_run", "runId": root_id }),
+            }
+        ));
+        assert_eq!(state.spydr.tasks()[&root_id].status, SpydrStatus::Closed);
+
+        // open_agent opens a task's failed_chat and pings the agent.
+        let mut fail_agent = AgentSnapshot::default();
+        fail_agent.id = "spydr-agent-1".into();
+        state.agents.insert(
+            "spydr-agent-1".into(),
+            crate::state::AgentEntry::from_snapshot(fail_agent, None),
+        );
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-open-agent".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "open_agent", "agentId": "spydr-agent-1" }),
+            }
+        ));
+        assert_eq!(state.active_view, ActiveView::Conversation);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("spydr-agent-1"));
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("agent.spydr-agent-1")
+        );
+
+        // delete_run and clear_completed refuse without confirm: true, then succeed with confirm: true.
+        assert!(!state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-del-no".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "delete_run", "taskId": root_id }),
+            }
+        ));
+        assert!(state.spydr.tasks().contains_key(&root_id));
+
+        assert!(!state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-clear-no".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "clear_completed" }),
+            }
+        ));
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-clear-yes".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "clear_completed", "confirm": true }),
+            }
+        ));
+        assert!(state.spydr.tasks().is_empty());
+
+        // Disabled Spydr blocks spydr_action cleanly.
+        state.config.builtin_plugin_uis.spydr = false;
+        assert!(!state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "spy-disabled".into(),
+                kind: "spydr_action".into(),
+                payload: json!({ "action": "open_spydr" }),
+            }
+        ));
+        let _ = rx.try_recv();
     }
 }

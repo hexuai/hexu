@@ -1,8 +1,7 @@
 # Native Paseo builds.
 .DEFAULT_GOAL := porffor-cli
 #
-# The paseo submodule tracks maci0/paseo (0.23.0-tp). Dependency patches live in
-# patches/porffor-node-modules/. Outputs land in builds/ and dist/.
+# Dependency patches live in patches/porffor-node-modules/. Outputs land in builds/ and dist/.
 
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 PASEO := $(ROOT)/paseo

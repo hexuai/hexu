@@ -107,6 +107,102 @@ fn text_row(ui: &mut Ui, part: Part, height: f32, painted: &Cell<u32>, text: &st
 }
 
 #[test]
+fn static_shapes_fold_once_and_follow_each_input() {
+    let mut window = Window::new();
+    window.panes = Panes::for_renderer();
+    let paints = Cell::new(0);
+    let triangles = |w: &Window| {
+        w.ctx.tessellate(w.shapes.clone(), w.ctx.pixels_per_point()).into_iter().map(|job| {
+            let Primitive::Mesh(mesh) = job.primitive else { panic!("expected a mesh") };
+            (job.clip_rect, mesh)
+        }).collect::<Vec<_>>()
+    };
+    let (mut place, mut clip) = (VIEW, VIEW);
+    let (mut size, mut revision) = (12.0f32, 0u64);
+    for input in ["initial", "options", "scale", "width", "clip", "size", "revision", "theme", "atlas"] {
+        match input {
+            "options" => window.ctx.tessellation_options_mut(|o| o.feathering = !o.feathering),
+            "scale" => window.ctx.set_pixels_per_point(1.25),
+            "width" => place = VIEW.with_max_x(360.0),
+            "clip" => clip = VIEW.with_max_x(220.0),
+            "size" => size = 16.0,
+            "revision" => revision += 1,
+            "theme" => window.state.palette = crate::theme::Palette::for_theme(crate::theme::ThemeKind::Light),
+            "atlas" => widgets::expect_new_atlas(),
+            _ => {}
+        }
+        let color = window.state.palette.foreground;
+        let draw = |ui: &Ui| {
+            for i in 0..20 {
+                let at = pos2(10.0 + i as f32 * place.width() / 20.0, 20.0);
+                ui.painter().circle_filled(at, 4.0, color);
+                ui.painter().text(at, egui::Align2::LEFT_TOP, revision, egui::FontId::proportional(size), color);
+            }
+        };
+        let paint = |ui: &mut Ui| {
+            ui.set_clip_rect(clip);
+            let key = revision << 32 | u64::from(size.to_bits());
+            let part = Part { place, key, ..row_part("sample") };
+            slot(ui, part, || {
+                paints.set(paints.get() + 1);
+                draw(ui);
+            });
+        };
+        window.frame(Vec::new(), |ui| {
+            ui.set_clip_rect(clip);
+            draw(ui);
+        });
+        let fresh = triangles(&window);
+        let before = paints.get();
+        window.frame(Vec::new(), paint);
+        assert!(paints.get() > before, "{input}");
+        assert!(triangles(&window) == fresh, "first frame after {input}");
+        for _ in 0..STILL + 2 {
+            window.frame(Vec::new(), paint);
+        }
+        let count = paints.get();
+        for _ in 0..2 {
+            window.frame(Vec::new(), paint);
+            assert_eq!(paints.get(), count);
+            assert!(window.shapes.len() < 4);
+            assert!(triangles(&window) == fresh, "replay after {input}");
+        }
+    }
+}
+
+#[test]
+fn a_hidden_panel_cannot_miss_an_invalidation() {
+    for trigger in ["theme", "scale", "options", "event", "pane"] {
+        let mut window = Window::new();
+        window.panes = Panes::for_renderer();
+        let text = Cell::new("old");
+        let paint = |ui: &mut Ui| {
+            show(ui, Pane::Sidebar, VIEW, |ui| {
+                for i in 0..18 {
+                    write(ui, pos2(4.0, 4.0 + 15.0 * i as f32), text.get());
+                }
+                0.0
+            });
+        };
+        for _ in 0..STILL + 5 {
+            window.frame(Vec::new(), paint);
+        }
+        assert!(window.shapes.len() < 4);
+        text.set("new");
+        match trigger {
+            "theme" => window.state.palette = crate::theme::Palette::for_theme(crate::theme::ThemeKind::Light),
+            "scale" => window.ctx.set_pixels_per_point(1.25),
+            "options" => window.ctx.tessellation_options_mut(|o| o.feathering = !o.feathering),
+            "event" => window.changes.everything(),
+            _ => window.changes.pane(Pane::Sidebar),
+        }
+        window.settle(|_| {});
+        window.frame(Vec::new(), paint);
+        assert_eq!(window.top_of("new"), Some(4.0), "{trigger}");
+    }
+}
+
+#[test]
 fn a_panel_is_painted_again_only_when_something_changed_it() {
     let mut window = Window::new();
     let painted = Cell::new(0);
@@ -406,6 +502,66 @@ fn a_kept_scroll_bar_stays_highlighted() {
     window.changes.pane(Pane::Sidebar);
     (0..50).for_each(|_| window.frame(Vec::new(), body));
     assert_eq!(painted.get(), 1);
+}
+
+#[test]
+fn the_arrows_of_a_windows_xp_scroll_bar_follow_a_kept_row() {
+    use crate::{theme, winxp};
+    const ARROW: Color32 = win2k::rgb(0x4D_61_85);
+    winxp::set_active(true);
+    let mut window = Window::new();
+    let palette = theme::Palette::for_theme(theme::ThemeKind::WinXp);
+    theme::apply_palette(&window.ctx, "test", palette, &fastframe_text::detect());
+    let (painted, scrolled) = (Cell::new(0), Cell::new(0.0));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            stays_live();
+            ui.add_space(100.0 - scrolled.get());
+            row(ui, row_part("scrolls"), |ui| {
+                painted.set(painted.get() + 1);
+                let list = egui::ScrollArea::vertical().max_height(80.0).auto_shrink(false);
+                list.show(ui, |ui| ui.allocate_space(vec2(100.0, 2000.0)));
+                1.0
+            });
+            0.0
+        });
+        win2k::dress(ui.ctx());
+    };
+    fn top_arrow(shape: &Shape) -> f32 {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().map(top_arrow).fold(f32::INFINITY, f32::min),
+            Shape::Mesh(mesh) => {
+                let marks = mesh.vertices.iter().filter(|v| v.color == ARROW);
+                marks.map(|v| v.pos.y).fold(f32::INFINITY, f32::min)
+            }
+            _ => f32::INFINITY,
+        }
+    }
+    let arrows = |window: &Window| {
+        let top = |s: &ClippedShape| top_arrow(&s.shape) + s.transform_after_tessellation.translation.y;
+        window.shapes.iter().map(top).fold(f32::INFINITY, f32::min)
+    };
+    let scrolls = |window: &Window, pos: Pos2| {
+        let event = Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+        let mut input = RawInput { time: Some(window.time), events: vec![event], ..Default::default() };
+        win2k::steer_scroll_bars(&window.ctx, &mut input);
+        win2k::undress(&window.ctx);
+        matches!(input.events.as_slice(), [Event::MouseWheel { .. }])
+    };
+    window.settle(body);
+    let top = arrows(&window);
+    assert!((100.0..120.0).contains(&top), "an arrow at {top}");
+    let press = pos2(VIEW.right() - 8.0, top + 2.0);
+    assert!(scrolls(&window, press));
+    painted.set(0);
+    scrolled.set(40.0);
+    window.frame(Vec::new(), body);
+    assert_eq!(painted.get(), 0, "the row was kept");
+    assert_eq!(arrows(&window), top - 40.0);
+    assert!(scrolls(&window, press - vec2(0.0, 40.0)));
+    window.frame(Vec::new(), body);
+    assert!(!scrolls(&window, press + vec2(0.0, 60.0)), "nothing is there any more");
+    winxp::set_active(false);
 }
 
 #[test]

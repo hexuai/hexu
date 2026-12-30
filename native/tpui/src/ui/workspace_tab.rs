@@ -131,7 +131,9 @@ impl Rail {
         let tabs: Vec<Tab> = tabs.collect();
         let layout = Layout::left_to_right(Align::Center);
         let mut row = ui.new_child(UiBuilder::new().max_rect(strip).layout(layout));
-        row.set_clip_rect(strip.intersect(ui.clip_rect()));
+        // A classic tab reaches down to its sheet.
+        let bottom = super::sidebar::bar_bottom(ui, strip.center().y);
+        row.set_clip_rect(strip.with_max_y(bottom).intersect(ui.clip_rect()));
         // A wheel turns the strip sideways.
         row.style_mut().always_scroll_the_only_direction = true;
         // The strip paints its own fades.
@@ -350,7 +352,7 @@ impl Tab<'_> {
             hover_fill(palette)
         };
         if palette.win2k || palette.winxp {
-            super::tabs::paint_classic_tab(ui, palette, rect, self.selected, lit);
+            super::tabs::paint_classic_tab(ui, palette, rect, self.selected, lit, crate::winxp::WINDOW);
         } else if hot {
             if let Some(g) = palette.glass {
                 let style = if self.selected {
@@ -516,10 +518,7 @@ fn name_field(
     let field = text_field(ui, palette, "tab_name", &mut draft, "Name", ui.available_width(), FieldStyle::default());
     if opened {
         field.request_focus();
-        let mut edit = egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
-        let end = egui::text::CCursor::new(draft.chars().count());
-        edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::default(), end)));
-        egui::TextEdit::store_state(ui.ctx(), field.id, edit);
+        super::composer::select_all(ui.ctx(), field.id, &draft);
     }
     let new = draft.trim();
     let changed = !new.is_empty() && new != name;

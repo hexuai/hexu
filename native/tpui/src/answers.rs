@@ -273,6 +273,7 @@ impl AppState {
             Ask::InspectArchive { removal, workspace_ids } => self.take_inspection(&removal, &workspace_ids, output),
             Ask::ArchiveWorkspace { workspace_id, .. } => match output {
                 Ok(answer) => {
+                    self.sweep.finish_archive(&workspace_id, true);
                     self.pending_workspace_archives.remove(&workspace_id);
                     for command in self.arena.close_workspace(&workspace_id) {
                         self.send_cmd(command);
@@ -303,6 +304,7 @@ impl AppState {
                     if self.toast_undo.as_deref() == Some(workspace_id.as_str()) {
                         self.toast_undo = None;
                     }
+                    self.sweep.finish_archive(&workspace_id, false);
                     self.restore_failed_workspace_archive(&workspace_id);
                     if matches!(self.connection, ConnectionState::Connected(_)) {
                         self.send_cmd(UiCommand::RefreshAll);

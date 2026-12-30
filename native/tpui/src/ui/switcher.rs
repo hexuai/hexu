@@ -102,7 +102,11 @@ fn show_card(ui: &mut Ui, state: &AppState, p: &Palette, id: &str, size: Vec2, s
 /// The start of what was last said in a workspace, in as many rows as fit into `body`. `in_lines`
 /// starts each block of an answer on a new one.
 pub fn paint_last_message(ui: &Ui, state: &AppState, p: &Palette, id: &str, body: Rect, max_chars: usize, in_lines: bool) {
-    let (spans, color) = match state.last_message(id, max_chars, in_lines) {
+    paint_message(ui, p, body, state.last_message(id, max_chars, in_lines));
+}
+
+pub(super) fn paint_message(ui: &Ui, p: &Palette, body: Rect, message: Option<crate::navigate::LastMessage>) {
+    let (spans, color) = match message {
         Some(mut last) => {
             if last.from_user {
                 last.spans.insert(0, InlineSpan::Text("You: ".to_owned()));

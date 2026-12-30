@@ -32,6 +32,156 @@ export const memoryMatchSchema = z.object({
 });
 export type MemoryMatch = z.infer<typeof memoryMatchSchema>;
 
+export const spydrRoleSchema = z.enum([
+  "decomposer",
+  "worker",
+  "synthesizer",
+  "reviewer",
+  "aggregator",
+]);
+export type SpydrRole = z.infer<typeof spydrRoleSchema>;
+
+export const spydrMergeSchema = z.enum(["best", "reconcile"]);
+export type SpydrMerge = z.infer<typeof spydrMergeSchema>;
+
+export const spydrPresetSchema = z.enum([
+  "quality",
+  "value",
+  "auto_mix",
+  "independent_review",
+  "single_model",
+]);
+export type SpydrPreset = z.infer<typeof spydrPresetSchema>;
+
+export const spydrModelChoiceSchema = z.object({
+  provider: z.string().default(""),
+  model: z.string().nullable().default(null),
+});
+export type SpydrModelChoice = z.infer<typeof spydrModelChoiceSchema>;
+
+export const spydrRoleModelsSchema = z
+  .object({
+    decomposer: spydrModelChoiceSchema.nullable().optional(),
+    worker: spydrModelChoiceSchema.nullable().optional(),
+    synthesizer: spydrModelChoiceSchema.nullable().optional(),
+    reviewer: spydrModelChoiceSchema.nullable().optional(),
+    aggregator: spydrModelChoiceSchema.nullable().optional(),
+  })
+  .default({});
+export type SpydrRoleModels = z.infer<typeof spydrRoleModelsSchema>;
+
+export const spydrSettingsSchema = z.object({
+  minSubtasks: z.number().int().min(2).max(32).default(2),
+  maxSubtasks: z.number().int().min(2).max(32).default(4),
+  maxDepth: z.number().int().min(0).max(20).nullable().default(3),
+  workers: z.number().int().min(1).max(8).default(1),
+  merge: spydrMergeSchema.default("best"),
+  reviewRetries: z.number().int().min(0).max(20).default(2),
+  approveRoot: z.boolean().default(true),
+  concurrency: z.number().int().min(1).max(32).default(4),
+  timeoutMinutes: z.number().int().min(1).max(1440).default(60),
+  agentRetries: z.number().int().min(0).max(20).default(2),
+  maxTasks: z.number().int().min(5).max(500).nullable().default(40),
+  keepChats: z.boolean().default(false),
+  model: spydrModelChoiceSchema.default({ provider: "", model: null }),
+  roleModels: spydrRoleModelsSchema,
+});
+export type SpydrSettings = z.infer<typeof spydrSettingsSchema>;
+
+export const spydrCallSummarySchema = z.object({
+  taskId: z.number().int().min(1),
+  role: spydrRoleSchema,
+  seat: z.number().int().min(0).default(0),
+  agentId: z.string(),
+  progress: z.string().default(""),
+  queued: z.boolean().default(false),
+  asksUser: z.boolean().default(false),
+  since: z.number().int().nullable().default(null),
+});
+export type SpydrCallSummary = z.infer<typeof spydrCallSummarySchema>;
+
+export const spydrTaskSummarySchema = z.object({
+  id: z.number().int().min(1),
+  parentId: z.number().int().min(1).nullable().default(null),
+  title: z.string(),
+  status: z.string(),
+  paused: z.boolean().default(false),
+  childIds: z.array(z.number().int().min(1)).default([]),
+  error: z.string().nullable().default(null),
+  failedChat: z.string().nullable().default(null),
+  hasResult: z.boolean().default(false),
+  resultPreview: z.string().nullable().default(null),
+  rejects: z.number().int().min(0).default(0),
+  began: z.number().int().nullable().default(null),
+  ended: z.number().int().nullable().default(null),
+  activeCalls: z.array(spydrCallSummarySchema).default([]),
+});
+export type SpydrTaskSummary = z.infer<typeof spydrTaskSummarySchema>;
+
+export const spydrRunCountsSchema = z.object({
+  needsYou: z.number().int().min(0).default(0),
+  atWork: z.number().int().min(0).default(0),
+  failed: z.number().int().min(0).default(0),
+  waiting: z.number().int().min(0).default(0),
+  done: z.number().int().min(0).default(0),
+});
+export type SpydrRunCounts = z.infer<typeof spydrRunCountsSchema>;
+
+export const spydrRunSummarySchema = z.object({
+  id: z.number().int().min(1),
+  title: z.string(),
+  description: z.string().default(""),
+  workspaceId: z.string().nullable().default(null),
+  workspaceName: z.string().nullable().optional().default(null),
+  cwd: z.string().nullable().default(null),
+  status: z.string(),
+  paused: z.boolean().default(false),
+  taskCount: z.number().int().min(1).default(1),
+  counts: spydrRunCountsSchema.default({
+    needsYou: 0,
+    atWork: 0,
+    failed: 0,
+    waiting: 0,
+    done: 0,
+  }),
+  error: z.string().nullable().default(null),
+  failedChat: z.string().nullable().default(null),
+  hasResult: z.boolean().default(false),
+  resultPreview: z.string().nullable().default(null),
+  began: z.number().int().nullable().default(null),
+  ended: z.number().int().nullable().default(null),
+  activeCallCount: z.number().int().min(0).default(0),
+  queuedCallCount: z.number().int().min(0).default(0),
+  tasks: z.array(spydrTaskSummarySchema).default([]),
+});
+export type SpydrRunSummary = z.infer<typeof spydrRunSummarySchema>;
+
+export const spydrDraftSchema = z.object({
+  title: z.string().default(""),
+  description: z.string().default(""),
+  workspaceId: z.string().nullable().default(null),
+  depth: z.union([z.number().int().min(0).max(20), z.literal("unlimited")]).nullable().default(null),
+  forceSplit: z.boolean().default(false),
+});
+export type SpydrDraft = z.infer<typeof spydrDraftSchema>;
+
+export const spydrStateSnapshotSchema = z.object({
+  enabled: z.boolean().default(true),
+  elsewhere: z.boolean().default(false),
+  screen: z.enum(["run", "new", "settings"]).default("run"),
+  activeRunId: z.number().int().min(1).nullable().default(null),
+  selectedTaskId: z.number().int().min(1).nullable().default(null),
+  awaitingApprovalCount: z.number().int().min(0).default(0),
+  activeCallCount: z.number().int().min(0).default(0),
+  queuedCallCount: z.number().int().min(0).default(0),
+  totalRunCount: z.number().int().min(0).default(0),
+  totalTaskCount: z.number().int().min(0).default(0),
+  draft: spydrDraftSchema.nullable().default(null),
+  settings: spydrSettingsSchema.optional(),
+  runs: z.array(spydrRunSummarySchema).default([]),
+});
+export type SpydrStateSnapshot = z.infer<typeof spydrStateSnapshotSchema>;
+
 export const uiStateSnapshotSchema = z.object({
   activeView: z.string().default("conversation"),
   selectedWorkspaceId: z.string().nullable().default(null),
@@ -51,6 +201,7 @@ export const uiStateSnapshotSchema = z.object({
   managerPinned: z.boolean().default(true),
   managerName: z.string().default(DEFAULT_MANAGER_NAME),
   daemonUrl: z.string().default(""),
+  spydr: spydrStateSnapshotSchema.nullable().optional().default(null),
   updatedAt: z.string().optional(),
 });
 export type UiStateSnapshot = z.infer<typeof uiStateSnapshotSchema>;
@@ -97,6 +248,8 @@ export const uiActionKindSchema = z.enum([
   "port_forward",
   "cua_action",
   "schedule_action",
+  "inbox_action",
+  "spydr_action",
   "open_feature_tour",
   "open_setup_wizard",
   "set_plugin_enabled",
@@ -296,6 +449,7 @@ export const contextSnapshot = defineRpc({
       includeSchedules: z.boolean().default(true),
       includeTerminals: z.boolean().default(true),
       includeProcesses: z.boolean().default(true),
+      includeSpydr: z.boolean().default(true),
       memoryLimit: z.number().int().min(0).max(30).default(12),
     })
     .default({}),
@@ -635,6 +789,309 @@ export const scheduleAction = defineRpc({
     ambiguousSchedules: z
       .array(z.object({ id: z.string(), name: z.string(), status: z.string().nullable() }))
       .default([]),
+    message: z.string(),
+  }),
+});
+
+export const inboxReasonSchema = z.enum(["permission", "question", "errored", "finished"]);
+export type InboxReason = z.infer<typeof inboxReasonSchema>;
+
+export const inboxFilterReasonSchema = z.enum([
+  "all",
+  "finished",
+  "permission",
+  "question",
+  "errored",
+  "needs_input",
+]);
+export type InboxFilterReason = z.infer<typeof inboxFilterReasonSchema>;
+
+export const inboxPermissionActionSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  behavior: z.enum(["allow", "deny"]).optional(),
+});
+
+export const inboxPendingPermissionSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  name: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  actions: z.array(inboxPermissionActionSchema).default([]),
+});
+export type InboxPendingPermission = z.infer<typeof inboxPendingPermissionSchema>;
+
+export const inboxItemSchema = z.object({
+  agentId: z.string(),
+  title: z.string().nullable(),
+  workspaceId: z.string().nullable(),
+  workspaceName: z.string().nullable(),
+  parentAgentId: z.string().nullable(),
+  isSubagent: z.boolean(),
+  reason: inboxReasonSchema,
+  priority: z.number().int().min(0),
+  status: z.string(),
+  provider: z.string(),
+  requiresAttention: z.boolean(),
+  attentionReason: z.string().nullable(),
+  attentionTimestamp: z.string().nullable(),
+  lastActivityAt: z.string().nullable(),
+  lastError: z.string().nullable(),
+  pendingPermissions: z.array(inboxPendingPermissionSchema).default([]),
+});
+export type InboxItem = z.infer<typeof inboxItemSchema>;
+
+export const inboxSummarySchema = z.object({
+  total: z.number().int().min(0),
+  unreadCount: z.number().int().min(0),
+  permissionCount: z.number().int().min(0),
+  questionCount: z.number().int().min(0),
+  erroredCount: z.number().int().min(0),
+  finishedCount: z.number().int().min(0),
+  workingCount: z.number().int().min(0),
+  waitingCount: z.number().int().min(0),
+  pendingPermissionCount: z.number().int().min(0),
+  pendingQuestionCount: z.number().int().min(0),
+});
+export type InboxSummary = z.infer<typeof inboxSummarySchema>;
+
+export const inboxList = defineRpc({
+  name: "manager.inbox.list",
+  input: z
+    .object({
+      reason: inboxFilterReasonSchema.default("all"),
+      workspace: z.string().max(300).optional(),
+      workspaceId: z.string().optional(),
+      includeSubagents: z.boolean().default(true),
+      limit: z.number().int().min(1).max(200).default(50),
+    })
+    .default({}),
+  output: z.object({
+    ok: z.boolean(),
+    workspace: workspaceCandidateSchema.nullable(),
+    ambiguousWorkspaces: z.array(workspaceCandidateSchema).default([]),
+    summary: inboxSummarySchema,
+    items: z.array(inboxItemSchema),
+    working: z.array(agentTargetSummarySchema),
+    waiting: z.array(agentTargetSummarySchema),
+    message: z.string(),
+  }),
+});
+
+export const inboxActionKindSchema = z.enum([
+  "open_inbox",
+  "expand_inbox",
+  "collapse_inbox",
+  "expand_working",
+  "collapse_working",
+  "next_attention",
+  "open_item",
+  "mark_read",
+  "archive_finished",
+  "respond_permission",
+  "answer_question",
+]);
+export type InboxActionKind = z.infer<typeof inboxActionKindSchema>;
+
+export const inboxAction = defineRpc({
+  name: "manager.inbox.action",
+  input: z.object({
+    action: inboxActionKindSchema,
+    agentId: z.string().optional(),
+    agentIds: z.array(z.string().min(1)).max(200).optional(),
+    query: z.string().max(300).optional(),
+    workspace: z.string().max(300).optional(),
+    workspaceId: z.string().optional(),
+    reason: inboxFilterReasonSchema.optional(),
+    all: z.boolean().default(false),
+    openBeside: z.boolean().default(false),
+    includeRunning: z.boolean().default(false),
+    dryRun: z.boolean().default(false),
+    requestId: z.string().optional(),
+    behavior: z.enum(["allow", "deny"]).optional(),
+    selectedActionId: z.string().optional(),
+    updatedInput: z.record(z.string(), z.unknown()).optional(),
+    answerText: z.string().max(4000).optional(),
+    message: z.string().max(1000).optional(),
+    interrupt: z.boolean().optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    action: inboxActionKindSchema,
+    dryRun: z.boolean().default(false),
+    workspace: workspaceCandidateSchema.nullable(),
+    ambiguousWorkspaces: z.array(workspaceCandidateSchema).default([]),
+    ambiguousItems: z.array(inboxItemSchema).default([]),
+    ambiguousPermissions: z.array(inboxPendingPermissionSchema).default([]),
+    openedItem: inboxItemSchema.nullable().default(null),
+    targets: z.array(inboxItemSchema).default([]),
+    succeeded: z.array(inboxItemSchema).default([]),
+    failed: z
+      .array(inboxItemSchema.extend({ error: z.string() }))
+      .default([]),
+    skipped: z.array(agentActionSkipSchema).default([]),
+    summary: inboxSummarySchema.nullable().default(null),
+    dispatchedToUi: z.boolean().default(false),
+    message: z.string(),
+  }),
+});
+
+export const spydrStatusFilterSchema = z.enum([
+  "all",
+  "active",
+  "awaiting_approval",
+  "paused",
+  "failed",
+  "closed",
+]);
+export type SpydrStatusFilter = z.infer<typeof spydrStatusFilterSchema>;
+
+export const spydrSummarySchema = z.object({
+  totalRuns: z.number().int().min(0),
+  activeRuns: z.number().int().min(0),
+  awaitingApprovalCount: z.number().int().min(0),
+  pausedRuns: z.number().int().min(0),
+  failedRuns: z.number().int().min(0),
+  closedRuns: z.number().int().min(0),
+  activeCallCount: z.number().int().min(0),
+  queuedCallCount: z.number().int().min(0),
+  totalTasks: z.number().int().min(0),
+});
+export type SpydrSummary = z.infer<typeof spydrSummarySchema>;
+
+export const spydrList = defineRpc({
+  name: "manager.spydr.list",
+  input: z
+    .object({
+      status: spydrStatusFilterSchema.default("all"),
+      workspace: z.string().max(300).optional(),
+      workspaceId: z.string().optional(),
+      query: z.string().max(300).optional(),
+      includeTasks: z.boolean().default(true),
+      limit: z.number().int().min(1).max(50).default(20),
+    })
+    .default({}),
+  output: z.object({
+    ok: z.boolean(),
+    uiConnected: z.boolean(),
+    enabled: z.boolean(),
+    elsewhere: z.boolean(),
+    screen: z.enum(["run", "new", "settings"]).nullable(),
+    activeRunId: z.number().int().min(1).nullable(),
+    selectedTaskId: z.number().int().min(1).nullable(),
+    workspace: workspaceCandidateSchema.nullable(),
+    ambiguousWorkspaces: z.array(workspaceCandidateSchema).default([]),
+    summary: spydrSummarySchema,
+    settings: spydrSettingsSchema.nullable(),
+    draft: spydrDraftSchema.nullable(),
+    runs: z.array(spydrRunSummarySchema),
+    fallbackAgents: z.array(agentTargetSummarySchema).default([]),
+    message: z.string(),
+  }),
+});
+
+export const spydrActionKindSchema = z.enum([
+  "open_spydr",
+  "new_run",
+  "open_settings",
+  "start_run",
+  "focus_run",
+  "focus_task",
+  "pause_run",
+  "resume_run",
+  "stop_run",
+  "retry_run",
+  "approve_run",
+  "reject_run",
+  "delete_run",
+  "clear_completed",
+  "open_agent",
+  "update_settings",
+  "apply_preset",
+  "set_view_mode",
+]);
+export type SpydrActionKind = z.infer<typeof spydrActionKindSchema>;
+
+export const spydrDepthInputSchema = z.union([
+  z.number().int().min(0).max(20),
+  z.literal("unlimited"),
+]);
+export type SpydrDepthInput = z.infer<typeof spydrDepthInputSchema>;
+
+export const spydrSettingsPatchSchema = z.object({
+  minSubtasks: z.number().int().min(2).max(32).optional(),
+  maxSubtasks: z.number().int().min(2).max(32).optional(),
+  maxDepth: spydrDepthInputSchema.nullable().optional(),
+  workers: z.number().int().min(1).max(8).optional(),
+  merge: spydrMergeSchema.optional(),
+  reviewRetries: z.number().int().min(0).max(20).optional(),
+  approveRoot: z.boolean().optional(),
+  concurrency: z.number().int().min(1).max(32).optional(),
+  timeoutMinutes: z.number().int().min(1).max(1440).optional(),
+  agentRetries: z.number().int().min(0).max(20).optional(),
+  maxTasks: z.number().int().min(5).max(500).nullable().optional(),
+  keepChats: z.boolean().optional(),
+  provider: z.string().max(120).optional(),
+  model: z.string().max(200).nullable().optional(),
+  roleModels: spydrRoleModelsSchema.optional(),
+});
+export type SpydrSettingsPatch = z.infer<typeof spydrSettingsPatchSchema>;
+
+export const spydrAction = defineRpc({
+  name: "manager.spydr.action",
+  input: z.object({
+    action: spydrActionKindSchema,
+    workspace: z.string().max(300).optional(),
+    workspaceId: z.string().optional(),
+    runId: z.number().int().min(1).optional(),
+    taskId: z.number().int().min(1).optional(),
+    query: z.string().max(300).optional(),
+    title: z.string().max(200).optional(),
+    description: z.string().max(8000).optional(),
+    prompt: z.string().max(8000).optional(),
+    depth: spydrDepthInputSchema.optional(),
+    forceSplit: z.boolean().optional(),
+    preset: spydrPresetSchema.optional(),
+    provider: z.string().max(120).optional(),
+    model: z.string().max(200).nullable().optional(),
+    roleModels: spydrRoleModelsSchema.optional(),
+    workers: z.number().int().min(1).max(8).optional(),
+    merge: spydrMergeSchema.optional(),
+    concurrency: z.number().int().min(1).max(32).optional(),
+    minSubtasks: z.number().int().min(2).max(32).optional(),
+    maxSubtasks: z.number().int().min(2).max(32).optional(),
+    maxDepth: spydrDepthInputSchema.nullable().optional(),
+    maxTasks: z.number().int().min(5).max(500).nullable().optional(),
+    approveRoot: z.boolean().optional(),
+    keepChats: z.boolean().optional(),
+    reviewRetries: z.number().int().min(0).max(20).optional(),
+    agentRetries: z.number().int().min(0).max(20).optional(),
+    timeoutMinutes: z.number().int().min(1).max(1440).optional(),
+    notes: z.string().max(4000).optional(),
+    agentId: z.string().optional(),
+    role: spydrRoleSchema.optional(),
+    openBeside: z.boolean().default(false),
+    mode: z.enum(["web", "tree"]).optional(),
+    followAgents: z.boolean().optional(),
+    fitView: z.boolean().optional(),
+    showActivity: z.boolean().optional(),
+    confirm: z.boolean().default(false),
+    dryRun: z.boolean().default(false),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    action: spydrActionKindSchema,
+    dryRun: z.boolean().default(false),
+    requiresConfirmation: z.boolean().default(false),
+    workspace: workspaceCandidateSchema.nullable().default(null),
+    ambiguousWorkspaces: z.array(workspaceCandidateSchema).default([]),
+    run: spydrRunSummarySchema.nullable().default(null),
+    task: spydrTaskSummarySchema.nullable().default(null),
+    ambiguousRuns: z.array(spydrRunSummarySchema).default([]),
+    ambiguousTasks: z.array(spydrTaskSummarySchema).default([]),
+    preview: z.record(z.string(), z.unknown()).nullable().default(null),
+    dispatchedToUi: z.boolean().default(false),
     message: z.string(),
   }),
 });

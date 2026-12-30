@@ -3,7 +3,7 @@
 use base64::Engine as _;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug)]
 pub struct PastedImage {
@@ -18,7 +18,111 @@ pub struct PastedImage {
 #[derive(Clone, Debug)]
 pub enum ClipboardPaste {
     Images(Vec<PastedImage>),
+    Files(Vec<PathBuf>),
     Text(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum ClipboardTerminalPaste {
+    Text(String),
+    Image(PastedImage),
+    Files(Vec<PathBuf>),
+}
+
+static LOCAL_COPIED_TEXTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn record_local_copy(text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Ok(mut queue) = LOCAL_COPIED_TEXTS.lock() {
+        if queue.len() >= 8 {
+            queue.remove(0);
+        }
+        queue.push(text.to_owned());
+    }
+}
+
+/// Drains texts explicitly copied inside TPUI since the previous frame for opt-in clipboard sync.
+pub fn take_local_copied_texts() -> Vec<String> {
+    LOCAL_COPIED_TEXTS
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
+}
+
+/// Escapes a filesystem path for safe insertion into a POSIX shell command line.
+pub fn shell_escape_path(path: &str) -> String {
+    if path.is_empty() {
+        return "''".to_owned();
+    }
+    let safe_unquoted = path.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(b, b'/' | b'.' | b'_' | b'-' | b':' | b'@' | b'+' | b',' | b'%' | b'=')
+    });
+    if safe_unquoted {
+        return path.to_owned();
+    }
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('\'');
+    for ch in path.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Joins one or more paths with single spaces, shell-escaping each path individually.
+pub fn shell_escape_paths<S: AsRef<str>>(paths: &[S]) -> String {
+    paths
+        .iter()
+        .map(|p| shell_escape_path(p.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Best-effort MIME type inference for uploaded local files.
+pub fn infer_mime_type(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        Some("json") => "application/json",
+        Some("zip") => "application/zip",
+        Some("gz" | "tgz") => "application/gzip",
+        Some("tar") => "application/x-tar",
+        Some("csv") => "text/csv",
+        Some("md" | "markdown") => "text/markdown",
+        Some("html" | "htm") => "text/html",
+        Some("xml") => "application/xml",
+        Some("yaml" | "yml") => "text/yaml",
+        Some("toml") => "text/plain",
+        Some("txt" | "log" | "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "c" | "h"
+            | "cpp" | "sh" | "bash" | "zsh" | "sql" | "css" | "diff" | "patch") => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+pub fn is_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif"
+            )
+        })
 }
 
 const IMAGE_MIME_TYPES: &[&str] = &[
@@ -32,17 +136,6 @@ const IMAGE_MIME_TYPES: &[&str] = &[
 const PLAIN_TEXT_MIME_TYPES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-
-fn is_image_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp" | "gif"
-            )
-        })
-}
 
 fn is_png_path(path: &Path) -> bool {
     path.extension()
@@ -210,6 +303,11 @@ fn read_plain_text_from_mimes(
     None
 }
 
+fn existing_regular_files(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    let files: Vec<PathBuf> = paths.iter().filter(|p| p.is_file()).cloned().collect();
+    (!files.is_empty()).then_some(files)
+}
+
 fn read_chat_from_mimes(
     next_id: u64,
     offered: &[String],
@@ -251,6 +349,9 @@ fn read_chat_from_mimes(
                     if let Some(imgs) = load_image_files(next_id, &paths) {
                         return Some(ClipboardPaste::Images(imgs));
                     }
+                    if let Some(files) = existing_regular_files(&paths) {
+                        return Some(ClipboardPaste::Files(files));
+                    }
                 }
             }
             return Some(ClipboardPaste::Text(plain));
@@ -264,12 +365,63 @@ fn read_chat_from_mimes(
         if let Some(imgs) = load_image_files(next_id, &paths) {
             return Some(ClipboardPaste::Images(imgs));
         }
+        if let Some(files) = existing_regular_files(&paths) {
+            return Some(ClipboardPaste::Files(files));
+        }
     }
 
     if has_image
         && let Some(img) = read_image_from_mimes(next_id, offered, &mut read_mime)
     {
         return Some(ClipboardPaste::Images(vec![img]));
+    }
+
+    None
+}
+
+fn read_terminal_from_mimes(
+    next_id: u64,
+    offered: &[String],
+    mut read_mime: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<ClipboardTerminalPaste> {
+    let has_image = IMAGE_MIME_TYPES
+        .iter()
+        .any(|mime| offered.iter().any(|m| m == mime));
+    let has_plain_text = PLAIN_TEXT_MIME_TYPES
+        .iter()
+        .any(|mime| offered.iter().any(|m| m == mime));
+    let has_uri_list = offered.iter().any(|m| m == "text/uri-list");
+
+    if has_plain_text {
+        let plain = read_plain_text_from_mimes(offered, &mut read_mime).unwrap_or_default();
+        if !plain.is_empty() {
+            if has_uri_list
+                && let Some(uri_bytes) = read_mime("text/uri-list")
+            {
+                let paths = crate::wayland_dnd::parse_uri_list(&uri_bytes);
+                if plain_text_matches_paths(&plain, &paths)
+                    && let Some(files) = existing_regular_files(&paths)
+                {
+                    return Some(ClipboardTerminalPaste::Files(files));
+                }
+            }
+            return Some(ClipboardTerminalPaste::Text(plain));
+        }
+    }
+
+    if has_uri_list
+        && let Some(uri_bytes) = read_mime("text/uri-list")
+    {
+        let paths = crate::wayland_dnd::parse_uri_list(&uri_bytes);
+        if let Some(files) = existing_regular_files(&paths) {
+            return Some(ClipboardTerminalPaste::Files(files));
+        }
+    }
+
+    if has_image
+        && let Some(img) = read_image_from_mimes(next_id, offered, &mut read_mime)
+    {
+        return Some(ClipboardTerminalPaste::Image(img));
     }
 
     None
@@ -347,11 +499,13 @@ pub fn read_clipboard_for_chat(next_id: u64) -> Option<ClipboardPaste> {
         if let Ok(text) = cb.get_text() {
             let text = normalize_newlines(text);
             if !text.is_empty() {
-                if !file_paths.is_empty()
-                    && plain_text_matches_paths(&text, &file_paths)
-                    && let Some(imgs) = load_image_files(next_id, &file_paths)
-                {
-                    return Some(ClipboardPaste::Images(imgs));
+                if !file_paths.is_empty() && plain_text_matches_paths(&text, &file_paths) {
+                    if let Some(imgs) = load_image_files(next_id, &file_paths) {
+                        return Some(ClipboardPaste::Images(imgs));
+                    }
+                    if let Some(files) = existing_regular_files(&file_paths) {
+                        return Some(ClipboardPaste::Files(files));
+                    }
                 }
                 return Some(ClipboardPaste::Text(text));
             }
@@ -361,6 +515,59 @@ pub fn read_clipboard_for_chat(next_id: u64) -> Option<ClipboardPaste> {
         }
         if let Some(imgs) = load_image_files(next_id, &file_paths) {
             return Some(ClipboardPaste::Images(imgs));
+        }
+        if let Some(files) = existing_regular_files(&file_paths) {
+            return Some(ClipboardPaste::Files(files));
+        }
+    }
+
+    None
+}
+
+/// Reads the system clipboard for pasting into a terminal (plain text first unless the clipboard
+/// holds copied local files or a standalone image).
+#[cfg(not(target_os = "ios"))]
+pub fn read_clipboard_for_terminal(next_id: u64) -> Option<ClipboardTerminalPaste> {
+    #[cfg(target_os = "linux")]
+    if is_wayland() {
+        let mut saw_wayland_mimes = false;
+        if let Some(offered) = crate::wayland_dnd::read_selection_mimes() {
+            saw_wayland_mimes = true;
+            if let Some(pasted) = read_terminal_from_mimes(
+                next_id,
+                &offered,
+                crate::wayland_dnd::read_selection_mime,
+            ) {
+                return Some(pasted);
+            }
+        }
+        if let Some(offered) = wl_paste_list_types() {
+            return read_terminal_from_mimes(next_id, &offered, wl_paste_read_mime);
+        }
+        if saw_wayland_mimes {
+            return None;
+        }
+    }
+
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        let file_paths = cb.get().file_list().ok().unwrap_or_default();
+        if let Ok(text) = cb.get_text() {
+            let text = normalize_newlines(text);
+            if !text.is_empty() {
+                if !file_paths.is_empty()
+                    && plain_text_matches_paths(&text, &file_paths)
+                    && let Some(files) = existing_regular_files(&file_paths)
+                {
+                    return Some(ClipboardTerminalPaste::Files(files));
+                }
+                return Some(ClipboardTerminalPaste::Text(text));
+            }
+        }
+        if let Some(files) = existing_regular_files(&file_paths) {
+            return Some(ClipboardTerminalPaste::Files(files));
+        }
+        if let Some(img) = read_arboard_image(next_id, &mut cb) {
+            return Some(ClipboardTerminalPaste::Image(img));
         }
     }
 
@@ -456,8 +663,21 @@ pub fn read_clipboard_text() -> Option<String> {
 /// Writes plain text to the system clipboard (and egui's clipboard).
 #[cfg(not(target_os = "ios"))]
 pub fn write_clipboard_text(ctx: &egui::Context, text: &str) {
+    record_local_copy(text);
     ctx.copy_text(text.to_owned());
-    if let Ok(mut cb) = arboard::Clipboard::new() {
+    if !cfg!(test)
+        && let Ok(mut cb) = arboard::Clipboard::new()
+    {
+        let _ = cb.set_text(text.to_owned());
+    }
+}
+
+/// Writes plain text only to the OS clipboard without notifying local clipboard-sync hooks.
+#[cfg(not(target_os = "ios"))]
+pub fn write_system_clipboard_only(text: &str) {
+    if !cfg!(test)
+        && let Ok(mut cb) = arboard::Clipboard::new()
+    {
         let _ = cb.set_text(text.to_owned());
     }
 }
@@ -500,8 +720,21 @@ pub fn read_clipboard_image(next_id: u64) -> Option<PastedImage> {
 }
 
 #[cfg(target_os = "ios")]
+pub fn read_clipboard_for_terminal(next_id: u64) -> Option<ClipboardTerminalPaste> {
+    read_clipboard_text()
+        .map(ClipboardTerminalPaste::Text)
+        .or_else(|| read_clipboard_image(next_id).map(ClipboardTerminalPaste::Image))
+}
+
+#[cfg(target_os = "ios")]
 pub fn write_clipboard_text(ctx: &egui::Context, text: &str) {
+    record_local_copy(text);
     ctx.copy_text(text.to_owned());
+    crate::ios_host::copy_to_pasteboard(text.as_bytes(), false);
+}
+
+#[cfg(target_os = "ios")]
+pub fn write_system_clipboard_only(text: &str) {
     crate::ios_host::copy_to_pasteboard(text.as_bytes(), false);
 }
 
@@ -645,5 +878,53 @@ mod tests {
         let decoded = image::load_from_memory(&pasted.png_bytes).unwrap().into_rgba8();
         assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(decoded.get_pixel(1, 0).0[3], 128);
+    }
+
+    #[test]
+    fn shell_escape_handles_safe_paths_spaces_quotes_and_metacharacters() {
+        assert_eq!(shell_escape_path("/home/user/.paseo/uploads/upload_1/a.png"), "/home/user/.paseo/uploads/upload_1/a.png");
+        assert_eq!(shell_escape_path("/tmp/my report (1).pdf"), "'/tmp/my report (1).pdf'");
+        assert_eq!(shell_escape_path("/tmp/it's $HOME.txt"), "'/tmp/it'\\''s $HOME.txt'");
+        assert_eq!(shell_escape_path(""), "''");
+        assert_eq!(
+            shell_escape_paths(&["/tmp/a.txt", "/tmp/b c.txt"]),
+            "/tmp/a.txt '/tmp/b c.txt'"
+        );
+    }
+
+    #[test]
+    fn terminal_clipboard_distinguishes_plain_text_files_and_images() {
+        let dir = std::env::temp_dir().join(format!("tpui-term-clip-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let note = dir.join("spec.txt");
+        std::fs::write(&note, "hello").unwrap();
+
+        let uri = format!("file://{}\r\n", note.display());
+        let file_data = HashMap::from([
+            ("text/uri-list", uri.into_bytes()),
+            ("text/plain;charset=utf-8", note.to_string_lossy().as_bytes().to_vec()),
+        ]);
+        let offered_files = mimes(&["text/uri-list", "text/plain;charset=utf-8"]);
+        match read_terminal_from_mimes(1, &offered_files, |m| file_data.get(m).cloned()).unwrap() {
+            ClipboardTerminalPaste::Files(paths) => assert_eq!(paths, vec![note.clone()]),
+            other => panic!("expected Files, got {other:?}"),
+        }
+
+        let png = sample_png();
+        let img_data = HashMap::from([("image/png", png)]);
+        let offered_img = mimes(&["image/png"]);
+        assert!(matches!(
+            read_terminal_from_mimes(2, &offered_img, |m| img_data.get(m).cloned()),
+            Some(ClipboardTerminalPaste::Image(_))
+        ));
+
+        let text_data = HashMap::from([("text/plain;charset=utf-8", b"echo hi".to_vec())]);
+        let offered_text = mimes(&["text/plain;charset=utf-8"]);
+        match read_terminal_from_mimes(3, &offered_text, |m| text_data.get(m).cloned()).unwrap() {
+            ClipboardTerminalPaste::Text(s) => assert_eq!(s, "echo hi"),
+            other => panic!("expected Text, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

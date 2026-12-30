@@ -40,11 +40,21 @@ use std::hash::{Hash, Hasher};
 /// Panel header height including the bottom rule.
 pub const BAR_HEIGHT: f32 = 40.0;
 
+/// How much lower a header has its controls in the classic Windows themes, whose tabs stand on a
+/// sheet.
+const CLASSIC_DROP: f32 = 3.0;
+
 /// The centre line of a header above its hairline. Controls around it start on whole pixels.
 pub fn bar_center(ui: &Ui, bar: Rect) -> f32 {
     let scale = ui.pixels_per_point();
     let half = CONTROL_HEIGHT * 0.5;
-    ((bar.top() + (BAR_HEIGHT - 1.0) * 0.5 - half) * scale).round() / scale + half
+    let drop = if crate::win2k::is_active() || crate::winxp::is_active() { CLASSIC_DROP } else { 0.0 };
+    ((bar.top() + (BAR_HEIGHT - 1.0) * 0.5 - half + drop) * scale).round() / scale + half
+}
+
+/// The bottom of the header that has a control with this centre.
+pub fn bar_bottom(ui: &Ui, center: f32) -> f32 {
+    center - bar_center(ui, Rect::ZERO) + BAR_HEIGHT
 }
 const FOOTER_CONTROLS_HEIGHT: f32 = 48.0;
 /// Rows are inset from the panel edge so their hover fill has a margin.
@@ -621,7 +631,7 @@ pub(super) fn show_pinned_manager_row(
 
     let mut right = pin_x - 12.0;
     let status_meta: Option<(&str, egui::Color32)> = if state.manager.ensuring {
-        Some(("Opening...", row_palette.foreground_muted))
+        Some(("Opening", row_palette.foreground_muted))
     } else if state.manager.error.is_some() {
         Some(("Error", row_palette.dot_danger))
     } else {
@@ -694,7 +704,7 @@ pub(super) fn show_pinned_manager_row(
         }
         let rename_row = MenuRow {
             icon: Some(Icon::Pencil),
-            label: "Rename...",
+            label: "Rename",
             ..Default::default()
         };
         if menu_row(ui, p, rename_row).clicked() {
@@ -936,7 +946,7 @@ fn priority(status: AgentStatus) -> u8 {
     AppState::attention_priority(status)
 }
 
-pub(super) fn next_attention(state: &mut AppState) {
+pub(crate) fn next_attention(state: &mut AppState) {
     let fallback;
     let rows: &[(String, AgentStatus)] = if state.attention_rows_fresh() {
         &state.attention_rows
@@ -996,6 +1006,11 @@ fn attention_row(
     let p = &p.when_selected(selected);
     let hot = resp.hovered() || resp.has_focus();
     paint_row_fill(ui, p, pill, resp.id, slot, selected, hot, compact);
+    super::ping::mark_viewport(
+        ui,
+        &format!("agent.{id}"),
+        slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+    );
     let tasks = super::composer::latest_todos(state, id).unwrap_or_default();
     let agent_progress = agent.progress();
     let running = status == AgentStatus::Running;
@@ -1100,7 +1115,7 @@ fn attention_row(
             .filter(|&secs| secs >= crate::state::QUIET_WORKING_THRESHOLD_SECS)
             .map(|secs| {
                 format!(
-                    "\nNo activity for {} — click to inspect or Stop",
+                    "\nNo activity for {}. Click to inspect or stop.",
                     crate::display::format_duration_secs((secs / 60) * 60)
                 )
             })
@@ -1461,11 +1476,15 @@ impl<'a> NavRow<'a> {
         let p = &p.in_row(active);
         paint_row_fill(ui, p, pill, resp.id, slot, active, hot, compact);
         if indent == 0.0 {
-            super::ping::mark(
-                ui,
-                &format!("sidebar.fold.{}", label.to_ascii_lowercase()),
-                slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
-            );
+            let fold_rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
+            let lower = label.to_ascii_lowercase();
+            super::ping::mark(ui, &format!("sidebar.fold.{lower}"), fold_rect);
+            if lower == "finished" {
+                super::ping::mark(ui, "sidebar.fold.inbox", fold_rect);
+            }
+        } else if label == "Spydr" {
+            let row_rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
+            super::ping::mark_viewport(ui, "sidebar.tool.spydr", row_rect);
         }
         let tint = if active || hot { p.foreground } else { p.foreground_muted };
         let cy = slot.center().y;
@@ -3398,11 +3417,35 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         }
     }
 
-    let host_right = if crate::alerts::SUPPORTED {
+    let mut host_right = if crate::alerts::SUPPORTED {
         alert_x - 16.0
     } else {
         bar.right() - ROW_INSET_X
     };
+    if state.config.clipboard_sync.enabled {
+        let clip_x = host_right - 14.0;
+        let supported = state.features().clipboard_sync;
+        let paused = state.clipboard_sync.paused;
+        let summary = state
+            .clipboard_sync
+            .summary_text(&state.config.clipboard_sync, supported);
+        let action_hint = if paused {
+            "Click to resume."
+        } else {
+            "Click to pause."
+        };
+        let tooltip = format!("Clipboard sync · {summary}. {action_hint}");
+        if IconButton::new(Icon::ClipboardPaste, &tooltip)
+            .small()
+            .accent(!paused && supported)
+            .active(paused)
+            .show_at(ui, p, Pos2::new(clip_x, host_y), id.with("clipboard_sync"))
+            .clicked()
+        {
+            state.toggle_clipboard_sync_paused();
+        }
+        host_right = clip_x - 16.0;
+    }
     let host = Rect::from_min_max(
         Pos2::new(bar.left() + ROW_INSET_X, host_y - ui_row(28.0) * 0.5),
         Pos2::new(host_right, host_y + ui_row(28.0) * 0.5),

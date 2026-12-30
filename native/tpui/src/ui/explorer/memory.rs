@@ -1,64 +1,43 @@
-//! Right-side Memory Viewer shown in the Manager chat window.
-//!
-//! Displays persisted user facts, preferences, and notes from `paseo-manager`, supports inline
-//! editing, adding, confirmed deletion (`confirm_removal`), rollback on write failure, and a
-//! one-click **Compress** button that instructs the Manager to tighten saved facts without losing
-//! semantic meaning.
+//! What the Manager remembers, beside its chat: a list of facts to filter, add, edit and delete, and a
+//! button that has the Manager shorten them.
 
-use crate::display::relative_time;
+use super::{MARGIN, show_loading, show_waiting, sub_bar, sub_bar_height, tab_scroll};
+use crate::diff_cache::format_file_size;
+use crate::display::{plural, relative_time};
 use crate::icons::Icon;
 use crate::manager::{MEMORY_CATEGORIES, ManagerMemoryDraft, ManagerMemoryEntry};
 use crate::pane::Pane;
-use crate::state::AppState;
+use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::explorer::tab_scroll;
+use crate::ui::composer::take_enter;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone,
-    badge, confirm_removal, empty_state, hairline, menu_row, muted, paint_icon, search_field,
+    badge, confirm_removal, empty_state, growing_field, menu_row, muted, notice, search_field,
     select, text_field, tooltip,
 };
-use egui::{CornerRadius, Frame, Key, RichText, ScrollArea, Stroke, TextEdit, Ui, Vec2};
+use egui::{Align, CornerRadius, Frame, Id, Key, Label, Layout, Margin, Modifiers, RichText, Role, ScrollArea, Stroke, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
 
-const HEADER_PAD_X: f32 = 12.0;
-const HEADER_PAD_Y: f32 = 10.0;
-
 #[derive(Debug)]
-enum MemoryUiAction {
-    Refresh,
+enum Action {
     Compress,
-    StartAdd,
-    CancelAdd,
-    SaveAdd(ManagerMemoryDraft),
-    StartEdit(String),
-    CancelEdit,
-    SaveEdit {
-        original_key: String,
-        draft: ManagerMemoryDraft,
-    },
+    Add,
+    /// Answers the form for a new fact.
+    Added(bool),
+    Edit(String),
+    /// Answers the form for the fact with this key.
+    Edited(String, bool),
     AskDelete(String),
-    ConfirmDelete(String),
-    CancelDelete,
+    /// Answers whether to delete the fact with this key.
+    Delete(String, bool),
     DismissError,
 }
 
-fn format_bytes(bytes: usize) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
+fn updated_ago(raw: &str, now_secs: i64) -> String {
+    match raw.trim().parse::<jiff::Timestamp>() {
+        Ok(at) => relative_time(at.as_second(), now_secs),
+        Err(_) => raw.trim().chars().take(16).collect(),
     }
-}
-
-fn format_updated_at(raw: &str, now_secs: i64) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "just now".to_owned();
-    }
-    if let Ok(ts) = trimmed.parse::<jiff::Timestamp>() {
-        return relative_time(ts.as_second(), now_secs);
-    }
-    trimmed.chars().take(16).collect()
 }
 
 fn category_tone(category: &str) -> Tone {
@@ -70,615 +49,285 @@ fn category_tone(category: &str) -> Tone {
     }
 }
 
-/// Renders the right-side Manager Memory viewer inside the Explorer panel.
+/// Whether a fact holds the lower-case `query` in its key, text, category or a tag.
+fn is_match(entry: &ManagerMemoryEntry, query: &str) -> bool {
+    let has = |text: &String| text.to_lowercase().contains(query);
+    query.is_empty() || has(&entry.key) || has(&entry.value) || has(&entry.category) || entry.tags.iter().any(has)
+}
+
+/// The Memory tab of the explorer beside the Manager's chat.
 pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     if !state.manager_available() {
-        empty_state(
-            ui,
-            p,
-            Icon::Brain,
-            "Memory unavailable",
-            "Connect to a daemon with the Paseo Manager plugin enabled to inspect and edit saved memories.",
-            None,
-        );
+        if matches!(state.connection, ConnectionState::Connected(_)) {
+            let detail = "Turn the Manager plugin on in the settings to see what it remembers.";
+            empty_state(ui, p, Icon::Brain, "The Manager is off", detail, None);
+        } else {
+            show_waiting(ui, p, &state.connection, "Loading memories");
+        }
         return;
     }
-
     if !state.manager.memory.loaded && !state.manager.memory.loading {
         state.refresh_manager_memories();
     }
-
-    let mut action: Option<MemoryUiAction> = None;
-    let (count, words, bytes) = state.manager.memory.stats();
-    let display_name = state.manager_display_name().to_owned();
-
-    // Header bar: title, compact stats, Compress, Add, Refresh.
-    Frame::new()
-        .inner_margin(egui::Margin::symmetric(HEADER_PAD_X as i8, HEADER_PAD_Y as i8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (icon_rect, _) =
-                    ui.allocate_exact_size(Vec2::splat(ui_row(18.0)), egui::Sense::hover());
-                paint_icon(ui, Icon::Brain, icon_rect.center(), 14.0, p.accent_bright);
-                ui.label(
-                    RichText::new("Memory")
-                        .font(ui_font(Weight::SemiBold, 13.5))
-                        .color(p.foreground),
-                );
-                let fact_noun = if count == 1 { "fact" } else { "facts" };
-                let word_noun = if words == 1 { "word" } else { "words" };
-                let stats_text = format!(
-                    "{count} {fact_noun} · {words} {word_noun} · {}",
-                    format_bytes(bytes)
-                );
-                ui.label(
-                    RichText::new(stats_text)
-                        .font(ui_font(Weight::Regular, 11.5))
-                        .color(p.foreground_muted),
-                );
-            });
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                let can_compress = count > 0 && !state.manager.ensuring;
-                let compress_resp = ui
-                    .add_enabled_ui(can_compress, |ui| {
-                        TextButton::new(ButtonKind::Secondary, "Compress")
-                            .icon(Icon::Sparkles)
-                            .show(ui, p)
-                    })
-                    .inner;
-                let compress_tip = format!(
-                    "Ask {display_name} to compress all saved memories without losing semantic meaning"
-                );
-                if tooltip(compress_resp, p, &compress_tip, None).clicked() {
-                    action = Some(MemoryUiAction::Compress);
-                }
-
-                let add_label = if state.manager.memory.adding {
-                    "Close"
-                } else {
-                    "Add fact"
-                };
-                let add_btn = TextButton::new(ButtonKind::Secondary, add_label)
-                    .icon(if state.manager.memory.adding {
-                        Icon::X
-                    } else {
-                        Icon::Plus
-                    })
-                    .show(ui, p);
-                if add_btn.clicked() {
-                    action = Some(if state.manager.memory.adding {
-                        MemoryUiAction::CancelAdd
-                    } else {
-                        MemoryUiAction::StartAdd
-                    });
-                }
-
-                if IconButton::new(Icon::RefreshCw, "Refresh saved memories")
-                    .show(ui, p)
-                    .clicked()
-                {
-                    action = Some(MemoryUiAction::Refresh);
-                }
-            });
-        });
-    hairline(ui, p);
-
-    // Error banner on failed load/save/delete (with rollback notice and dismiss).
-    if let Some(err) = state.manager.memory.error.clone() {
-        Frame::new()
-            .fill(p.dot_danger.gamma_multiply(0.12))
-            .stroke(Stroke::new(1.0, p.dot_danger.gamma_multiply(0.45)))
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&err)
-                            .font(ui_font(Weight::Medium, 12.0))
-                            .color(p.dot_danger),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if IconButton::new(Icon::X, "Dismiss memory error")
-                            .small()
-                            .show(ui, p)
-                            .clicked()
-                        {
-                            action = Some(MemoryUiAction::DismissError);
-                        }
-                    });
-                });
-            });
+    let mut action = None;
+    let count = state.manager.memory.entries.len();
+    if count > 0 {
+        show_bar(ui, state, p, &mut action);
     }
-
-    // Optional search filter when there are several facts or an active query.
-    if count > 3 || !state.manager.memory.filter.trim().is_empty() {
-        Frame::new()
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                let width = ui.available_width();
-                search_field(
-                    ui,
-                    p,
-                    "manager_memory_filter",
-                    &mut state.manager.memory.filter,
-                    "Filter facts by key, text, category, or tag",
-                    width,
-                );
-            });
-        hairline(ui, p);
-    }
-
-    // Scrollable body: inline Add form + filtered memory cards.
-    let area = ScrollArea::vertical()
-        .id_salt("explorer_memory_scroll")
-        .auto_shrink([false, false]);
+    let area = ScrollArea::vertical().id_salt("explorer_memory_scroll").auto_shrink([false, false]);
     tab_scroll(ui, "explorer/memory", area, |ui, area| {
         area.show(ui, |ui| {
-            Frame::new()
-                .inner_margin(egui::Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 8.0;
-
-                    if state.manager.memory.adding {
-                        if let Some(add_action) =
-                            show_add_form(ui, p, &mut state.manager.memory.add_draft)
-                        {
-                            action = Some(add_action);
-                        }
-                    }
-
-                    if state.manager.memory.loading && !state.manager.memory.loaded {
-                        ui.label(muted(p, "Loading saved memories..."));
-                        return;
-                    }
-
-                    let query = state.manager.memory.filter.trim().to_ascii_lowercase();
-                    let filtered: Vec<ManagerMemoryEntry> = state
-                        .manager
-                        .memory
-                        .entries
-                        .iter()
-                        .filter(|entry| {
-                            if query.is_empty() {
-                                return true;
-                            }
-                            entry.key.to_ascii_lowercase().contains(&query)
-                                || entry.value.to_ascii_lowercase().contains(&query)
-                                || entry.category.to_ascii_lowercase().contains(&query)
-                                || entry
-                                    .tags
-                                    .iter()
-                                    .any(|tag| tag.to_ascii_lowercase().contains(&query))
-                        })
-                        .cloned()
-                        .collect();
-
-                    if filtered.is_empty() && !state.manager.memory.adding {
-                        if count == 0 {
-                            let hint = format!(
-                                "{display_name} remembers your preferences, workflows, and Sortie conventions automatically. You can also add facts directly here."
-                            );
-                            if empty_state(
-                                ui,
-                                p,
-                                Icon::Brain,
-                                "No saved memories yet",
-                                &hint,
-                                Some(TextButton::new(ButtonKind::Secondary, "Add fact").icon(Icon::Plus)),
-                            ) {
-                                action = Some(MemoryUiAction::StartAdd);
-                            }
-                        } else {
-                            ui.label(muted(p, "No saved facts match that filter."));
-                        }
-                        return;
-                    }
-
-                    let now_secs = state.frame_now_secs;
-                    for entry in &filtered {
-                        let is_editing =
-                            state.manager.memory.editing_key.as_deref() == Some(entry.key.as_str());
-                        let is_confirming_delete = state
-                            .manager
-                            .memory
-                            .confirm_delete_key
-                            .as_deref()
-                            == Some(entry.key.as_str());
-                        if let Some(card_action) = show_memory_card(
-                            ui,
-                            p,
-                            entry,
-                            now_secs,
-                            is_editing,
-                            is_confirming_delete,
-                            &mut state.manager.memory.edit_draft,
-                        ) {
-                            action = Some(card_action);
-                        }
-                    }
-                });
+            Frame::new().inner_margin(Margin::same(MARGIN as i8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 8.0;
+                show_facts(ui, state, p, &mut action);
+            });
         })
     });
-
-    if let Some(act) = action {
-        let ctx = ui.ctx().clone();
-        match act {
-            MemoryUiAction::Refresh => state.refresh_manager_memories(),
-            MemoryUiAction::Compress => state.compress_manager_memories(&ctx),
-            MemoryUiAction::StartAdd => {
-                state.manager.memory.adding = true;
-                state.manager.memory.editing_key = None;
-                state.manager.memory.confirm_delete_key = None;
-                state.manager.memory.error = None;
-                state.changes.pane(Pane::Explorer);
-            }
-            MemoryUiAction::CancelAdd => {
-                state.manager.memory.adding = false;
-                state.manager.memory.add_draft = ManagerMemoryDraft::default();
-                state.changes.pane(Pane::Explorer);
-            }
-            MemoryUiAction::SaveAdd(draft) => {
-                state.save_manager_memory(None, draft, true);
-            }
-            MemoryUiAction::StartEdit(key) => {
-                if let Some(entry) = state
-                    .manager
-                    .memory
-                    .entries
-                    .iter()
-                    .find(|e| e.key == key)
-                    .cloned()
-                {
-                    state.manager.memory.edit_draft = ManagerMemoryDraft::from_entry(&entry);
-                    state.manager.memory.editing_key = Some(key);
-                    state.manager.memory.adding = false;
-                    state.manager.memory.confirm_delete_key = None;
-                    state.manager.memory.error = None;
-                    state.changes.pane(Pane::Explorer);
-                }
-            }
-            MemoryUiAction::CancelEdit => {
-                state.manager.memory.editing_key = None;
-                state.changes.pane(Pane::Explorer);
-            }
-            MemoryUiAction::SaveEdit {
-                original_key,
-                draft,
-            } => {
-                state.save_manager_memory(Some(original_key), draft, false);
-            }
-            MemoryUiAction::AskDelete(key) => {
-                state.manager.memory.confirm_delete_key = Some(key);
-                state.manager.memory.editing_key = None;
-                state.changes.pane(Pane::Explorer);
-            }
-            MemoryUiAction::ConfirmDelete(key) => {
-                state.delete_manager_memory(key);
-            }
-            MemoryUiAction::CancelDelete => {
-                state.manager.memory.confirm_delete_key = None;
-                state.changes.pane(Pane::Explorer);
-            }
-            MemoryUiAction::DismissError => {
-                state.manager.memory.error = None;
-                state.changes.pane(Pane::Explorer);
-            }
-        }
+    if let Some(action) = action {
+        apply(ui, state, action);
     }
 }
 
-fn show_add_form(
-    ui: &mut Ui,
-    p: &Palette,
-    draft: &mut ManagerMemoryDraft,
-) -> Option<MemoryUiAction> {
-    let mut action = None;
-    Frame::new()
-        .fill(p.surface2)
-        .stroke(Stroke::new(1.0, p.accent_bright.gamma_multiply(0.65)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.label(
-                RichText::new("New memory fact")
-                    .font(ui_font(Weight::SemiBold, 12.5))
-                    .color(p.foreground),
-            );
-            let field_w = ui.available_width();
-            let key_resp = text_field(
-                ui,
-                p,
-                "memory_add_key",
-                &mut draft.key,
-                "Key (e.g. sortie_profile)",
-                field_w,
-                FieldStyle::default(),
-            );
-            key_resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "New memory key")
-            });
-
-            show_category_and_tags(ui, p, "memory_add", draft);
-            let submit_shortcut = show_value_editor(
-                ui,
-                p,
-                "memory_add_value",
-                &mut draft.value,
-                "Fact or preference to remember...",
-                "New memory value",
-            );
-
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let can_save = !draft.key.trim().is_empty() && !draft.value.trim().is_empty();
-                let save = ui
-                    .add_enabled_ui(can_save, |ui| {
-                        TextButton::new(ButtonKind::Primary, "Save")
-                            .icon(Icon::Check)
-                            .show(ui, p)
-                    })
-                    .inner;
-                if (save.clicked() || (submit_shortcut && can_save)) && action.is_none() {
-                    action = Some(MemoryUiAction::SaveAdd(draft.clone()));
-                }
-                if TextButton::new(ButtonKind::Secondary, "Cancel")
-                    .show(ui, p)
-                    .clicked()
-                {
-                    action = Some(MemoryUiAction::CancelAdd);
-                }
-            });
-        });
-    action
-}
-
-fn show_memory_card(
-    ui: &mut Ui,
-    p: &Palette,
-    entry: &ManagerMemoryEntry,
-    now_secs: i64,
-    is_editing: bool,
-    is_confirming_delete: bool,
-    edit_draft: &mut ManagerMemoryDraft,
-) -> Option<MemoryUiAction> {
-    let mut action = None;
-    let stroke = if is_editing {
-        Stroke::new(1.5, p.accent_bright)
-    } else if is_confirming_delete {
-        Stroke::new(1.0, p.dot_danger.gamma_multiply(0.65))
-    } else {
-        Stroke::new(1.0, p.border)
-    };
-    Frame::new()
-        .fill(p.surface1)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
-
-            // Top metadata row: category badge, key, updated timestamp, and action buttons.
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                badge(ui, p, category_tone(&entry.category), &entry.category);
-                ui.label(
-                    RichText::new(&entry.key)
-                        .font(ui_font(Weight::SemiBold, 12.5))
-                        .color(p.foreground),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !is_editing && !is_confirming_delete {
-                        let del_tip = format!("Delete memory {}", entry.key);
-                        if IconButton::new(Icon::Trash, &del_tip)
-                            .small()
-                            .show(ui, p)
-                            .clicked()
-                        {
-                            action = Some(MemoryUiAction::AskDelete(entry.key.clone()));
-                        }
-                        let edit_tip = format!("Edit memory {}", entry.key);
-                        if IconButton::new(Icon::Pencil, &edit_tip)
-                            .small()
-                            .show(ui, p)
-                            .clicked()
-                        {
-                            action = Some(MemoryUiAction::StartEdit(entry.key.clone()));
-                        }
-                    }
-                    ui.label(
-                        RichText::new(format_updated_at(&entry.updated_at, now_secs))
-                            .font(ui_font(Weight::Regular, 11.0))
-                            .color(p.foreground_extra_muted),
-                    );
-                });
-            });
-
-            if is_editing {
-                let field_w = ui.available_width();
-                let key_resp = text_field(
-                    ui,
-                    p,
-                    ("memory_edit_key", &entry.key),
-                    &mut edit_draft.key,
-                    "Memory key",
-                    field_w,
-                    FieldStyle::default(),
-                );
-                key_resp.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::TextInput,
-                        ui.is_enabled(),
-                        format!("Edit key for {}", entry.key),
-                    )
-                });
-                show_category_and_tags(ui, p, &format!("memory_edit_{}", entry.key), edit_draft);
-                let submit_shortcut = show_value_editor(
-                    ui,
-                    p,
-                    &format!("memory_edit_val_{}", entry.key),
-                    &mut edit_draft.value,
-                    "Memory fact text...",
-                    &format!("Edit value for {}", entry.key),
-                );
-                let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let can_save =
-                        !edit_draft.key.trim().is_empty() && !edit_draft.value.trim().is_empty();
-                    let save = ui
-                        .add_enabled_ui(can_save, |ui| {
-                            TextButton::new(ButtonKind::Primary, "Save")
-                                .icon(Icon::Check)
-                                .show(ui, p)
-                        })
-                        .inner;
-                    if (save.clicked() || (submit_shortcut && can_save)) && action.is_none() {
-                        action = Some(MemoryUiAction::SaveEdit {
-                            original_key: entry.key.clone(),
-                            draft: edit_draft.clone(),
-                        });
-                    }
-                    if TextButton::new(ButtonKind::Secondary, "Cancel")
-                        .show(ui, p)
-                        .clicked()
-                        || esc
-                    {
-                        action = Some(MemoryUiAction::CancelEdit);
-                    }
-                });
-            } else {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&entry.value)
-                            .font(ui_font(Weight::Regular, 12.5))
-                            .color(p.foreground),
-                    )
-                    .wrap(),
-                );
-                if !entry.tags.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                        for tag in &entry.tags {
-                            badge(ui, p, Tone::Neutral, &format!("#{tag}"));
-                        }
-                    });
-                }
-                if is_confirming_delete {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.set_min_height(ui_row(CONTROL_HEIGHT));
-                        ui.label(muted(p, format!("Delete {}?", entry.key)));
-                        ui.add_space(6.0);
-                        if let Some(confirmed) = confirm_removal(ui, p, "Delete") {
-                            action = Some(if confirmed {
-                                MemoryUiAction::ConfirmDelete(entry.key.clone())
-                            } else {
-                                MemoryUiAction::CancelDelete
-                            });
-                        }
-                    });
-                }
+fn show_bar(ui: &mut Ui, state: &mut AppState, p: &Palette, action: &mut Option<Action>) {
+    sub_bar(ui, p, sub_bar_height(), |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if IconButton::new(Icon::Plus, "Add a fact").active(state.manager.memory.adding).show(ui, p).clicked() {
+                *action = Some(if state.manager.memory.adding { Action::Added(false) } else { Action::Add });
             }
-        });
-    action
-}
-
-fn show_category_and_tags(
-    ui: &mut Ui,
-    p: &Palette,
-    id_prefix: &str,
-    draft: &mut ManagerMemoryDraft,
-) {
-    let selected_cat = MEMORY_CATEGORIES
-        .iter()
-        .copied()
-        .find(|c| *c == draft.category.as_str())
-        .unwrap_or("preference");
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let cat_width = 112.0_f32.min((ui.available_width() * 0.42).max(90.0));
-        select(
-            ui,
-            p,
-            (id_prefix, "cat"),
-            selected_cat,
-            SelectStyle {
-                width: Some(cat_width),
-                menu_width: cat_width.max(132.0),
-                tooltip: "Memory category",
-                ..Default::default()
-            },
-            |ui| {
-                for &cat in &MEMORY_CATEGORIES {
-                    let row = MenuRow {
-                        label: cat,
-                        selected: cat == selected_cat,
-                        ..Default::default()
-                    };
-                    if menu_row(ui, p, row).clicked() {
-                        draft.category = cat.to_owned();
-                    }
-                }
-            },
-        );
-        let tags_w = ui.available_width().max(60.0);
-        let tags_resp = text_field(
-            ui,
-            p,
-            (id_prefix, "tags"),
-            &mut draft.tags,
-            "Tags (comma-separated)",
-            tags_w,
-            FieldStyle::default(),
-        );
-        tags_resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), "Memory tags")
+            let button = TextButton::new(ButtonKind::Secondary, "Compress").icon(Icon::Sparkles);
+            let tip = format!("Ask {} to shorten the facts without losing any", state.manager_display_name());
+            let button = button.enabled(!state.manager.ensuring).show(ui, p);
+            if tooltip(button, p, &tip, None).clicked() {
+                *action = Some(Action::Compress);
+            }
+            let width = ui.available_width();
+            let filter = &mut state.manager.memory.filter;
+            search_field(ui, p, "manager_memory_filter", filter, "Filter memories", width);
         });
     });
 }
 
-fn show_value_editor(
-    ui: &mut Ui,
-    p: &Palette,
-    id_salt: &str,
-    value: &mut String,
-    hint: &str,
-    accessible_label: &str,
-) -> bool {
-    let mut submit_shortcut = false;
-    Frame::new()
-        .fill(p.surface0)
-        .stroke(Stroke::new(1.0, p.border_accent))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            let resp = ui.add(
-                TextEdit::multiline(value)
-                    .id_salt(id_salt)
-                    .desired_rows(3)
-                    .desired_width(ui.available_width())
-                    .frame(Frame::NONE)
-                    .hint_text(hint)
-                    .font(ui_font(Weight::Regular, 12.5))
-                    .text_color(p.foreground),
-            );
-            resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), accessible_label)
+fn show_facts(ui: &mut Ui, state: &mut AppState, p: &Palette, action: &mut Option<Action>) {
+    if let Some(error) = &state.manager.memory.error {
+        notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
+        if TextButton::new(ButtonKind::Secondary, "Dismiss").show(ui, p).clicked() {
+            *action = Some(Action::DismissError);
+        }
+    }
+    if state.manager.memory.adding
+        && let Some(is_saved) = show_form(ui, p, "", "New fact", &mut state.manager.memory.add_draft)
+    {
+        *action = Some(Action::Added(is_saved));
+    }
+    if state.manager.memory.loading && !state.manager.memory.loaded {
+        return show_loading(ui, p, "Loading memories");
+    }
+    let (count, words, bytes) = state.manager.memory.stats();
+    if count == 0 {
+        if !state.manager.memory.adding {
+            let name = state.manager_display_name();
+            let detail = format!("{name} notes your preferences and workflows as you chat. You can also add facts yourself.");
+            let add = TextButton::new(ButtonKind::Secondary, "Add a fact").icon(Icon::Plus);
+            if empty_state(ui, p, Icon::Brain, "No memories yet", &detail, Some(add)) {
+                *action = Some(Action::Add);
+            }
+        }
+        return;
+    }
+    let query = state.manager.memory.filter.trim().to_lowercase();
+    let entries = std::mem::take(&mut state.manager.memory.entries);
+    let shown = entries.iter().filter(|entry| is_match(entry, &query)).count();
+    let summary = if query.is_empty() {
+        format!("{} · {} · {}", plural(count, "fact"), plural(words, "word"), format_file_size(bytes as u64))
+    } else if shown == 0 {
+        "No facts match the filter".to_owned()
+    } else {
+        format!("{shown} of {}", plural(count, "fact"))
+    };
+    ui.label(muted(p, summary));
+    for entry in entries.iter().filter(|entry| is_match(entry, &query)) {
+        let memory = &mut state.manager.memory;
+        if memory.editing_key.as_ref() == Some(&entry.key) {
+            if let Some(is_saved) = show_form(ui, p, &entry.key, "Edit fact", &mut memory.edit_draft) {
+                *action = Some(Action::Edited(entry.key.clone(), is_saved));
+            }
+        } else {
+            let asks = memory.confirm_delete_key.as_ref() == Some(&entry.key);
+            show_fact(ui, p, entry, state.frame_now_secs, asks, action);
+        }
+    }
+    state.manager.memory.entries = entries;
+}
+
+fn apply(ui: &Ui, state: &mut AppState, action: Action) {
+    let memory = &mut state.manager.memory;
+    if matches!(action, Action::Add | Action::Edit(_)) {
+        ui.data_mut(|d| d.insert_temp(focus_id(), ()));
+    }
+    match action {
+        Action::Compress => state.compress_manager_memories(ui.ctx()),
+        Action::Add => {
+            memory.adding = true;
+            memory.editing_key = None;
+            memory.confirm_delete_key = None;
+            memory.error = None;
+        }
+        Action::Added(true) => {
+            let draft = memory.add_draft.clone();
+            state.save_manager_memory(None, draft, true);
+        }
+        Action::Added(false) => {
+            memory.adding = false;
+            memory.add_draft = ManagerMemoryDraft::default();
+            memory.error = None;
+        }
+        Action::Edit(key) => {
+            if let Some(entry) = memory.entries.iter().find(|entry| entry.key == key) {
+                memory.edit_draft = ManagerMemoryDraft::from_entry(entry);
+                memory.editing_key = Some(key);
+                memory.adding = false;
+                memory.confirm_delete_key = None;
+                memory.error = None;
+            }
+        }
+        Action::Edited(key, true) => {
+            let draft = memory.edit_draft.clone();
+            state.save_manager_memory(Some(key), draft, false);
+        }
+        Action::Edited(_, false) => {
+            memory.editing_key = None;
+            memory.error = None;
+        }
+        Action::AskDelete(key) => {
+            memory.confirm_delete_key = Some(key);
+            memory.editing_key = None;
+        }
+        Action::Delete(key, true) => state.delete_manager_memory(key),
+        Action::Delete(_, false) => memory.confirm_delete_key = None,
+        Action::DismissError => memory.error = None,
+    }
+    state.changes.pane(Pane::Explorer);
+}
+
+/// Set for the form that opens in the next frame, whose first empty field takes the focus.
+fn focus_id() -> Id {
+    Id::unique("memory_form_opened")
+}
+
+fn show_card(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui)) {
+    let frame = Frame::new().fill(p.surface1).stroke(Stroke::new(1.0, p.border));
+    frame.corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 6.0;
+        content(ui);
+    });
+}
+
+fn show_fact(ui: &mut Ui, p: &Palette, entry: &ManagerMemoryEntry, now_secs: i64, asks: bool, action: &mut Option<Action>) {
+    show_card(ui, p, |ui| {
+        let row = Vec2::new(ui.available_width(), ui_row(24.0));
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if !asks {
+                let tip = format!("Delete {}", entry.key);
+                if IconButton::new(Icon::Trash, &tip).small().danger().show(ui, p).clicked() {
+                    *action = Some(Action::AskDelete(entry.key.clone()));
+                }
+                let tip = format!("Edit {}", entry.key);
+                if IconButton::new(Icon::Pencil, &tip).small().show(ui, p).clicked() {
+                    *action = Some(Action::Edit(entry.key.clone()));
+                }
+            }
+            let ago = RichText::new(updated_ago(&entry.updated_at, now_secs)).font(ui_font(Weight::Regular, 11.5));
+            ui.label(ago.color(p.foreground_extra_muted));
+            ui.add_space(4.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let key = RichText::new(&entry.key).font(ui_font(Weight::SemiBold, 13.0)).color(p.foreground);
+                ui.add(Label::new(key).truncate());
             });
-            if resp.has_focus()
-                && ui.input(|i| i.key_pressed(Key::Enter) && (i.modifiers.command || i.modifiers.ctrl))
-            {
-                submit_shortcut = true;
+        });
+        let text = RichText::new(&entry.value).font(ui_font(Weight::Regular, 13.0)).color(p.foreground);
+        ui.add(Label::new(text).wrap());
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+            badge(ui, p, category_tone(&entry.category), &entry.category);
+            for tag in &entry.tags {
+                badge(ui, p, Tone::Neutral, &format!("#{tag}"));
             }
         });
-    submit_shortcut
+        if asks {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.set_min_height(ui_row(CONTROL_HEIGHT));
+                ui.label(muted(p, "Delete this fact?"));
+                ui.add_space(4.0);
+                if let Some(is_sure) = confirm_removal(ui, p, "Delete") {
+                    *action = Some(Action::Delete(entry.key.clone(), is_sure));
+                }
+            });
+        }
+    });
+}
+
+/// The fields of a fact. Returns whether to save them once that is known. Ctrl+Enter saves, and Escape
+/// does not.
+fn show_form(ui: &mut Ui, p: &Palette, id: &str, title: &str, draft: &mut ManagerMemoryDraft) -> Option<bool> {
+    let mut answer = None;
+    show_card(ui, p, |ui| {
+        ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 13.0)).color(p.foreground));
+        let width = ui.available_width();
+        let is_complete = !draft.key.trim().is_empty() && !draft.value.trim().is_empty();
+        let is_writing = ui.ctx().memory(|m| m.focused().is_some());
+        if is_writing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            answer = Some(false);
+        } else if is_writing && is_complete && ui.input_mut(|i| take_enter(&mut i.events, |m| m.command)) {
+            answer = Some(true);
+        }
+        let key = text_field(ui, p, ("memory_key", id), &mut draft.key, "Name, such as release_day", width, FieldStyle::default());
+        key.widget_info(|| WidgetInfo::labeled(Role::TextInput, ui.is_enabled(), "Name of the fact"));
+        let hint = "What to remember";
+        let text = growing_field(ui, p, ("memory_text", id), &mut draft.value, hint, width);
+        text.widget_info(|| WidgetInfo::labeled(Role::TextInput, ui.is_enabled(), hint));
+        if ui.data_mut(|d| d.remove_temp::<()>(focus_id())).is_some() {
+            if draft.key.is_empty() { key } else { text }.request_focus();
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            show_category(ui, p, id, draft);
+            let hint = "Tags: review, writing";
+            let width = ui.available_width();
+            let tags = text_field(ui, p, ("memory_tags", id), &mut draft.tags, hint, width, FieldStyle::default());
+            tags.widget_info(|| WidgetInfo::labeled(Role::TextInput, ui.is_enabled(), "Tags, separated by commas"));
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let save = TextButton::new(ButtonKind::Primary, "Save").enabled(is_complete);
+            if save.show(ui, p).clicked() {
+                answer = Some(true);
+            }
+            if TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    answer
+}
+
+fn show_category(ui: &mut Ui, p: &Palette, id: &str, draft: &mut ManagerMemoryDraft) {
+    const WIDTH: f32 = 112.0;
+    let style = SelectStyle { width: Some(WIDTH), menu_width: WIDTH, tooltip: "Category", ..Default::default() };
+    let current = draft.category.clone();
+    select(ui, p, ("memory_category", id), &current, style, |ui| {
+        for category in MEMORY_CATEGORIES {
+            let row = MenuRow { label: category, selected: category == current, ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                draft.category = category.to_owned();
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -762,7 +411,7 @@ mod tests {
             .expect("Compress button must render in Memory header");
         out.textures_delta.clear();
 
-        assert!(texts.iter().any(|t| t == "Memory"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Filter memories"), "{texts:?}");
         assert!(texts.iter().any(|t| t.contains("1 fact")), "{texts:?}");
         assert!(texts.iter().any(|t| t == "sortie_profile"), "{texts:?}");
         assert!(
@@ -804,6 +453,35 @@ mod tests {
             )),
             "expected Compress click to send prompt to Manager, got {sent:?}"
         );
+    }
+
+    #[test]
+    fn a_long_name_leaves_room_for_the_age_and_the_buttons() {
+        let (ctx, mut state, _rx) = manager_memory_state();
+        let entry = &mut state.manager.memory.entries[0];
+        entry.key = "orbit/ci_runner_labels_for_the_nightly_websocket_soak_test".into();
+        entry.value = "The nightly soak test needs the runners with the label for large machines".into();
+        let key = entry.key.clone();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 640.0));
+        let mut out = egui::FullOutput::default();
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            out = ctx.run_ui(input, |ui| show_right_explorer(ui, &mut state));
+            out.textures_delta.clear();
+        }
+        let texts: Vec<(&str, Rect)> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if !t.galley.text().is_empty() => Some((t.galley.text(), t.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect();
+        let at = texts.iter().position(|(text, _)| *text == key).expect("the name");
+        let age = updated_ago(&state.manager.memory.entries[0].updated_at, state.frame_now_secs);
+        let age = texts.iter().find(|(text, _)| *text == age).expect("the age").1;
+        assert!(texts[at].1.right() < age.left(), "{:?} and {age:?}", texts[at].1);
+        assert!(texts.iter().all(|(_, rect)| rect.right() < screen.right()), "{texts:?}");
     }
 
     #[test]

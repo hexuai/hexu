@@ -15,18 +15,19 @@ use crate::protocol::{
     LocalSpeechModel, ParsedDiffFile, PermissionAnswer, PluginNotification, ProjectDescriptor,
     ProjectPlacement, ProviderControlsKey, ProviderSnapshotEntry, ProviderSubagentDescriptor,
     ScheduleRun, ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
-    TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_access_policy_set_relay_auth,
-    build_apply_agent_options_for_provider, build_archive_agent, build_archive_provider_subagents,
-    build_branch_suggestions, build_browser_automation_response, build_browser_host_register,
-    build_cancel_agent, build_checkout_status, build_clear_attention, build_create_agent,
+    TimelineEntryPayload, TimelineItem, UploadedFileAttachment, WorkspaceDescriptor,
+    build_access_policy_set_relay_auth, build_apply_agent_options_for_provider,
+    build_archive_agent, build_archive_provider_subagents, build_branch_suggestions,
+    build_browser_automation_response, build_browser_host_register, build_cancel_agent,
+    build_checkout_status, build_clear_attention, build_clipboard_sync_publish, build_create_agent,
     build_daemon_get_pairing_offer, build_daemon_get_status, build_daemon_relay_set,
     build_delete_agent, build_dictation_stream_cancel, build_dictation_stream_chunk,
     build_dictation_stream_finish, build_dictation_stream_start, build_directory_suggestions,
     build_fetch_agent, build_fetch_agents, build_fetch_archived_agents,
     build_fetch_provider_subagent_timeline, build_fetch_workspaces, build_file_explorer_list,
-    build_file_explorer_read, build_file_explorer_read_image, build_get_daemon_config,
-    build_get_providers_snapshot, build_github_search_repositories, build_hello_proof,
-    build_hello_with_device, build_lan_discovery_list, build_lan_pairing_cancel,
+    build_file_explorer_read, build_file_explorer_read_image, build_file_upload_request,
+    build_get_daemon_config, build_get_providers_snapshot, build_github_search_repositories,
+    build_hello_proof, build_hello_with_device, build_lan_discovery_list, build_lan_pairing_cancel,
     build_lan_pairing_pending_list, build_lan_pairing_start, build_lan_pairing_submit_pin,
     build_list_provider_subagents, build_list_terminals, build_permission_response,
     build_plugin_catalog_get, build_plugin_disable, build_plugin_enable, build_plugin_list,
@@ -37,11 +38,14 @@ use crate::protocol::{
     build_schedule_delete, build_schedule_list, build_schedule_logs, build_schedule_pause,
     build_schedule_resume, build_schedule_run_once, build_schedule_save, build_send_message,
     build_session_ping, build_set_agent_feature_for_provider, build_set_daemon_config,
-    build_set_event_subscriptions, build_set_mode_for_provider, build_set_model_for_provider,
-    build_set_thinking_for_provider, build_set_workspace_pin, build_speech_local_models_delete,
-    build_speech_local_models_download, build_speech_local_models_list, build_subscribe_diff,
-    build_subscribe_timeline, build_switch_provider, build_terminal_heartbeat, build_terminal_input,
-    build_unwatch_terminals, build_workspace_create, controls_from_features, options_from_features,
+    build_set_event_subscriptions_with_clipboard, build_set_mode_for_provider,
+    build_set_model_for_provider, build_set_thinking_for_provider, build_set_workspace_pin,
+    build_speech_local_models_delete, build_speech_local_models_download,
+    build_speech_local_models_list, build_subscribe_diff, build_subscribe_timeline,
+    build_switch_provider, build_terminal_heartbeat, build_terminal_input,
+    build_unwatch_terminals, build_workspace_create, controls_from_features,
+    encode_file_transfer_begin, encode_file_transfer_chunk, encode_file_transfer_end,
+    options_from_features,
 };
 use crate::turbopaseo::{
     AgentFastDelta, AgentSnapshotOrDelta, TpC2sOp, TpInboundMessage, TpInboundRef, TpStreamEvent,
@@ -156,6 +160,51 @@ pub struct Presence {
     pub focused: bool,
 }
 
+/// Maximum size of a single local file uploaded to a remote Paseo host (50 MiB).
+pub const MAX_REMOTE_UPLOAD_BYTES: u64 = 50 * 1024 * 1024;
+/// Bounded binary chunk size for streaming remote file uploads over WS/TP3.
+const FILE_UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Where a completed remote file upload should be inserted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UploadTarget {
+    Terminal { terminal_id: String },
+    Composer { in_new_workspace: bool },
+}
+
+/// Source data for a remote file upload (local file read off the UI thread, or in-memory bytes).
+#[derive(Clone, Debug)]
+pub enum UploadSource {
+    Path(std::path::PathBuf),
+    Bytes {
+        file_name: String,
+        mime_type: String,
+        bytes: Arc<[u8]>,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct PendingFileUpload {
+    upload_id: u64,
+    target: UploadTarget,
+    file_name: String,
+}
+
+struct PreparedUpload {
+    upload_id: u64,
+    target: UploadTarget,
+    file_name: String,
+    mime_type: String,
+    modified_at: String,
+    bytes: Arc<[u8]>,
+}
+
+struct PreparedUploadOutcome {
+    upload_id: u64,
+    target: UploadTarget,
+    result: Result<PreparedUpload, String>,
+}
+
 /// Commands sent from the UI thread to the background WebSocket client.
 #[derive(Clone, Debug)]
 pub enum UiCommand {
@@ -186,6 +235,28 @@ pub enum UiCommand {
     Ask(Ask),
     /// Whether to show desktop notifications.
     SetAlerts(bool),
+    /// Whether this window opts into receiving `"clipboard.sync.update"` events.
+    SetClipboardSync(bool),
+    /// Broadcasts copied UTF-8 text to other opted-in clients on the connected daemon.
+    ClipboardSyncPublish {
+        origin_id: String,
+        origin_label: Option<String>,
+        content_hash: String,
+        text: String,
+        sent_at_ms: u64,
+    },
+    /// Uploads a local file or in-memory payload to a remote daemon's private staging directory.
+    UploadFile {
+        upload_id: u64,
+        target: UploadTarget,
+        source: UploadSource,
+    },
+    /// Reads dropped local image files on a background worker thread (never blocks UI thread).
+    ReadDroppedLocalImages {
+        paths: Vec<std::path::PathBuf>,
+        in_new_workspace: bool,
+        in_report: bool,
+    },
     /// Extra listener for agent events (`None` disables).
     PlayFor(Option<Arc<Band>>),
     ShowAlert(Alert),
@@ -604,6 +675,8 @@ struct Requests {
     history_reads: HashMap<String, String>,
     /// Daemon upload path by request, for remote timeline image previews.
     image_reads: HashMap<String, String>,
+    /// In-flight `file.upload.request` operations by daemon `requestId`.
+    file_uploads: HashMap<String, PendingFileUpload>,
     /// Remaining archived-agent pages to fetch.
     archive_pages: usize,
     /// The same for pages that are only asked for when they have agents active after this.
@@ -655,6 +728,10 @@ struct Requests {
 
     /// Desktop notifications are off. Outlives the connection, like the next three.
     no_alerts: bool,
+    /// User opted into cross-host clipboard sync (and not paused). Outlives reconnects.
+    clipboard_sync_wanted: bool,
+    /// Connected daemon advertised `features.clipboardSync`.
+    clipboard_sync_supported: bool,
     band: Option<Arc<Band>>,
     presence: Presence,
     /// Last local user activity (ms).
@@ -839,6 +916,7 @@ impl Requests {
             connected_server_id: self.connected_server_id.clone(),
             needs_full_refresh_on_reconnect: self.needs_full_refresh_on_reconnect,
             no_alerts: self.no_alerts,
+            clipboard_sync_wanted: self.clipboard_sync_wanted,
             band: self.band.take(),
             presence: std::mem::take(&mut self.presence),
             active_at: self.active_at,
@@ -1489,6 +1567,31 @@ pub enum DaemonEvent {
         bytes: Option<Vec<u8>>,
         error: Option<String>,
     },
+    FileUploadProgress {
+        upload_id: u64,
+        file_name: String,
+        bytes_sent: u64,
+        total_bytes: u64,
+    },
+    FileUploadFinished {
+        upload_id: u64,
+        target: UploadTarget,
+        result: Result<UploadedFileAttachment, String>,
+    },
+    DroppedLocalImagesRead {
+        images: Vec<(Vec<u8>, bool)>,
+        non_image_paths: Vec<std::path::PathBuf>,
+        in_new_workspace: bool,
+        in_report: bool,
+    },
+    ClipboardSyncReceived {
+        origin_id: String,
+        origin_label: Option<String>,
+        content_hash: String,
+        text: String,
+        byte_length: usize,
+        sent_at_ms: u64,
+    },
     CheckoutStatus(CheckoutStatus),
     DiffLoaded {
         cwd: String,
@@ -1819,6 +1922,198 @@ fn emit(tx: &Sender<DaemonEvent>, ctx: &egui::Context, ev: DaemonEvent) {
     crate::pane::wake_for_events(ctx);
 }
 
+fn prepare_upload_on_worker(
+    upload_id: u64,
+    target: UploadTarget,
+    source: UploadSource,
+) -> Result<PreparedUpload, String> {
+    let now_iso = jiff::Timestamp::now().to_string();
+    match source {
+        UploadSource::Bytes {
+            file_name,
+            mime_type,
+            bytes,
+        } => {
+            if bytes.len() as u64 > MAX_REMOTE_UPLOAD_BYTES {
+                return Err(format!(
+                    "{file_name} exceeds the {} MiB upload limit",
+                    MAX_REMOTE_UPLOAD_BYTES / (1024 * 1024)
+                ));
+            }
+            let file_name = if file_name.trim().is_empty() {
+                "upload.bin".to_owned()
+            } else {
+                file_name
+            };
+            let mime_type = if mime_type.trim().is_empty() {
+                "application/octet-stream".to_owned()
+            } else {
+                mime_type
+            };
+            Ok(PreparedUpload {
+                upload_id,
+                target,
+                file_name,
+                mime_type,
+                modified_at: now_iso,
+                bytes,
+            })
+        }
+        UploadSource::Path(path) => {
+            let meta = std::fs::metadata(&path)
+                .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+            if !meta.is_file() {
+                return Err(format!("{} is not a regular file", path.display()));
+            }
+            let size = meta.len();
+            if size > MAX_REMOTE_UPLOAD_BYTES {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file");
+                return Err(format!(
+                    "{name} exceeds the {} MiB upload limit",
+                    MAX_REMOTE_UPLOAD_BYTES / (1024 * 1024)
+                ));
+            }
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("upload")
+                .to_owned();
+            let mime_type = crate::clipboard::infer_mime_type(&path).to_owned();
+            let modified_at = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .and_then(|d| jiff::Timestamp::from_millisecond(d.as_millis() as i64).ok())
+                .map_or(now_iso, |ts| ts.to_string());
+            Ok(PreparedUpload {
+                upload_id,
+                target,
+                file_name,
+                mime_type,
+                modified_at,
+                bytes: Arc::from(bytes),
+            })
+        }
+    }
+}
+
+async fn stream_prepared_upload(
+    socket: &mut DaemonSocket,
+    request_id: &str,
+    prep: &PreparedUpload,
+    event_tx: &Sender<DaemonEvent>,
+    egui_ctx: &egui::Context,
+) -> Result<(), String> {
+    let total_bytes = prep.bytes.len() as u64;
+    let req_json = build_file_upload_request(
+        request_id,
+        &prep.file_name,
+        &prep.mime_type,
+        total_bytes,
+        &prep.modified_at,
+    );
+    socket.send_json(req_json).await.map_err(|e| error_text(&e))?;
+
+    let begin = encode_file_transfer_begin(
+        request_id,
+        &prep.file_name,
+        &prep.mime_type,
+        total_bytes,
+        &prep.modified_at,
+    )?;
+    socket
+        .send(Message::Binary(begin.into()))
+        .await
+        .map_err(|e| error_text(&e))?;
+
+    emit(
+        event_tx,
+        egui_ctx,
+        DaemonEvent::FileUploadProgress {
+            upload_id: prep.upload_id,
+            file_name: prep.file_name.clone(),
+            bytes_sent: 0,
+            total_bytes,
+        },
+    );
+
+    let mut bytes_sent = 0u64;
+    let mut since_progress = 0usize;
+    for chunk in prep.bytes.chunks(FILE_UPLOAD_CHUNK_BYTES) {
+        let frame = encode_file_transfer_chunk(request_id, chunk)?;
+        socket
+            .send(Message::Binary(frame.into()))
+            .await
+            .map_err(|e| error_text(&e))?;
+        bytes_sent += chunk.len() as u64;
+        since_progress += chunk.len();
+        if since_progress >= 256 * 1024 || bytes_sent == total_bytes {
+            since_progress = 0;
+            emit(
+                event_tx,
+                egui_ctx,
+                DaemonEvent::FileUploadProgress {
+                    upload_id: prep.upload_id,
+                    file_name: prep.file_name.clone(),
+                    bytes_sent,
+                    total_bytes,
+                },
+            );
+        }
+        tokio::task::yield_now().await;
+    }
+
+    let end = encode_file_transfer_end(request_id)?;
+    socket
+        .send(Message::Binary(end.into()))
+        .await
+        .map_err(|e| error_text(&e))?;
+    Ok(())
+}
+
+fn spawn_read_dropped_local_images(
+    paths: Vec<std::path::PathBuf>,
+    in_new_workspace: bool,
+    in_report: bool,
+    event_tx: Sender<DaemonEvent>,
+    egui_ctx: egui::Context,
+) {
+    tokio::task::spawn_blocking(move || {
+        let mut images = Vec::new();
+        let mut non_image_paths = Vec::new();
+        for path in paths {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if crate::clipboard::is_image_path(&path)
+                && let Ok(raw) = std::fs::read(&path)
+            {
+                images.push((raw, ext == "png"));
+            } else {
+                non_image_paths.push(path);
+            }
+        }
+        emit(
+            &event_tx,
+            &egui_ctx,
+            DaemonEvent::DroppedLocalImagesRead {
+                images,
+                non_image_paths,
+                in_new_workspace,
+                in_report,
+            },
+        );
+    });
+}
+
 /// [`emit`] for all that came at once. It takes one frame.
 pub fn deliver(tx: &Sender<DaemonEvent>, ctx: &egui::Context, mut batch: Vec<DaemonEvent>) {
     match batch.len() {
@@ -2088,6 +2383,7 @@ async fn run_client_loop(
     let client_id = format!("tpui-{}", now_millis());
     let mut backoff = Duration::from_millis(250);
     let (browser_reply_tx, mut browser_reply_rx) = mpsc::unbounded_channel::<String>();
+    let (upload_ready_tx, mut upload_ready_rx) = mpsc::unbounded_channel::<PreparedUploadOutcome>();
     let mut requests = Requests {
         browser_host,
         browser_reply_tx: Some(browser_reply_tx),
@@ -2379,7 +2675,73 @@ async fn run_client_loop(
                                 }
                                 UiCommand::SetAlerts(on) => {
                                     requests.no_alerts = !on;
-                                    pending_ops.push(TpC2sOp::RawJson(build_set_event_subscriptions(&next_req_id("subev"), on)));
+                                    pending_ops.push(TpC2sOp::RawJson(
+                                        build_set_event_subscriptions_with_clipboard(
+                                            &next_req_id("subev"),
+                                            on,
+                                            requests.clipboard_sync_wanted
+                                                && requests.clipboard_sync_supported,
+                                        ),
+                                    ));
+                                }
+                                UiCommand::SetClipboardSync(wanted) => {
+                                    requests.clipboard_sync_wanted = wanted;
+                                    if requests.clipboard_sync_supported {
+                                        pending_ops.push(TpC2sOp::RawJson(
+                                            build_set_event_subscriptions_with_clipboard(
+                                                &next_req_id("subev"),
+                                                !requests.no_alerts,
+                                                wanted,
+                                            ),
+                                        ));
+                                    }
+                                }
+                                UiCommand::ClipboardSyncPublish {
+                                    origin_id,
+                                    origin_label,
+                                    content_hash,
+                                    text,
+                                    sent_at_ms,
+                                } => {
+                                    if requests.clipboard_sync_supported {
+                                        pending_ops.push(TpC2sOp::RawJson(
+                                            build_clipboard_sync_publish(
+                                                &origin_id,
+                                                origin_label.as_deref(),
+                                                &content_hash,
+                                                &text,
+                                                sent_at_ms,
+                                            ),
+                                        ));
+                                    }
+                                }
+                                UiCommand::UploadFile { upload_id, target, source } => {
+                                    let ready_tx = upload_ready_tx.clone();
+                                    tokio::task::spawn_blocking(move || {
+                                        let result = prepare_upload_on_worker(
+                                            upload_id,
+                                            target.clone(),
+                                            source,
+                                        );
+                                        let _ = ready_tx.send(PreparedUploadOutcome {
+                                            upload_id,
+                                            target,
+                                            result,
+                                        });
+                                    });
+                                }
+                                UiCommand::ReadDroppedLocalImages {
+                                    paths,
+                                    in_new_workspace,
+                                    in_report,
+                                } => {
+                                    spawn_read_dropped_local_images(
+                                        paths,
+                                        in_new_workspace,
+                                        in_report,
+                                        event_tx.clone(),
+                                        egui_ctx.clone(),
+                                    );
                                 }
                                 UiCommand::PlayFor(band) => requests.band = band,
                                 UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
@@ -2925,6 +3287,47 @@ async fn run_client_loop(
                                 break;
                             }
                         }
+                        Some(prepared) = upload_ready_rx.recv() => {
+                            match prepared.result {
+                                Err(err) => {
+                                    emit(&event_tx, &egui_ctx, DaemonEvent::FileUploadFinished {
+                                        upload_id: prepared.upload_id,
+                                        target: prepared.target,
+                                        result: Err(err),
+                                    });
+                                }
+                                Ok(prep) => {
+                                    let request_id = next_req_id("upload");
+                                    requests.file_uploads.insert(
+                                        request_id.clone(),
+                                        PendingFileUpload {
+                                            upload_id: prep.upload_id,
+                                            target: prep.target.clone(),
+                                            file_name: prep.file_name.clone(),
+                                        },
+                                    );
+                                    if let Err(err) = stream_prepared_upload(
+                                        &mut socket,
+                                        &request_id,
+                                        &prep,
+                                        &event_tx,
+                                        &egui_ctx,
+                                    )
+                                    .await
+                                    {
+                                        log::warn!("file upload stream failed: {err}");
+                                        if let Some(pending) = requests.file_uploads.remove(&request_id) {
+                                            emit(&event_tx, &egui_ctx, DaemonEvent::FileUploadFinished {
+                                                upload_id: pending.upload_id,
+                                                target: pending.target,
+                                                result: Err(err),
+                                            });
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         maybe_msg = socket.next_into(&mut rx_scratch) => {
                             use crate::daemon_socket::InboundMsg;
                             if matches!(
@@ -3312,6 +3715,20 @@ async fn run_client_loop(
                         },
                     );
                 }
+                for (_, pending) in requests.file_uploads.drain() {
+                    emit(&event_tx, &egui_ctx, DaemonEvent::FileUploadFinished {
+                        upload_id: pending.upload_id,
+                        target: pending.target,
+                        result: Err(CONNECTION_DROPPED.into()),
+                    });
+                }
+                while let Ok(prepared) = upload_ready_rx.try_recv() {
+                    emit(&event_tx, &egui_ctx, DaemonEvent::FileUploadFinished {
+                        upload_id: prepared.upload_id,
+                        target: prepared.target,
+                        result: Err(CONNECTION_DROPPED.into()),
+                    });
+                }
                 for (_, (agent_id, _)) in requests.detaches.drain() {
                     emit(&event_tx, &egui_ctx, DaemonEvent::DetachAnswered {
                         agent_id, result: Err(CONNECTION_DROPPED.into()),
@@ -3417,6 +3834,22 @@ async fn run_client_loop(
                         }
                         // The next connection starts with these.
                         UiCommand::SetAlerts(on) => requests.no_alerts = !on,
+                        UiCommand::SetClipboardSync(wanted) => {
+                            requests.clipboard_sync_wanted = wanted;
+                        }
+                        UiCommand::ReadDroppedLocalImages {
+                            paths,
+                            in_new_workspace,
+                            in_report,
+                        } => {
+                            spawn_read_dropped_local_images(
+                                paths,
+                                in_new_workspace,
+                                in_report,
+                                event_tx.clone(),
+                                egui_ctx.clone(),
+                            );
+                        }
                         UiCommand::PlayFor(band) => requests.band = band,
                         UiCommand::Presence(presence) => requests.presence = presence,
                         UiCommand::SetActiveWorkspace(ws_id) => requests.active_workspace_id = ws_id,
@@ -3509,6 +3942,11 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
         UiCommand::FetchUploadedImage { path } => {
             DaemonEvent::UploadedImageLoaded { path, bytes: None, error: Some(error()) }
         }
+        UiCommand::UploadFile { upload_id, target, .. } => DaemonEvent::FileUploadFinished {
+            upload_id,
+            target,
+            result: Err(error()),
+        },
         UiCommand::ListLocalSpeechModels => DaemonEvent::LocalSpeechModelsLoaded(Err(error())),
         UiCommand::DictationStreamStart { dictation_id, .. }
         | UiCommand::DictationStreamFinish { dictation_id, .. } => {
@@ -3598,6 +4036,9 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
         | UiCommand::AddRelayToRemote { .. }
         | UiCommand::Reconnect { .. }
         | UiCommand::SetAlerts(_)
+        | UiCommand::SetClipboardSync(_)
+        | UiCommand::ClipboardSyncPublish { .. }
+        | UiCommand::ReadDroppedLocalImages { .. }
         | UiCommand::PlayFor(_)
         | UiCommand::ShowAlert(_)
         | UiCommand::DismissAlert { .. }
@@ -3667,8 +4108,12 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::DirectorySuggestions { .. }
         | UiCommand::BranchSuggestions { .. }
         | UiCommand::FetchUploadedImage { .. }
+        | UiCommand::UploadFile { .. }
+        | UiCommand::ReadDroppedLocalImages { .. }
         | UiCommand::Ask(_)
         | UiCommand::SetAlerts(_)
+        | UiCommand::SetClipboardSync(_)
+        | UiCommand::ClipboardSyncPublish { .. }
         | UiCommand::PlayFor(_)
         | UiCommand::ShowAlert(_)
         | UiCommand::PickFiles
@@ -4693,13 +5138,20 @@ fn handle_inbound_session_value(
                 }
                 requests.messages = kept_messages;
 
+                requests.clipboard_sync_supported = info.features.clipboard_sync;
+                let sub_clipboard =
+                    requests.clipboard_sync_wanted && requests.clipboard_sync_supported;
                 emit(tx, ctx, DaemonEvent::Connected(info));
                 if delta_resumed {
                     emit(tx, ctx, DaemonEvent::SessionResumed);
                     // The TP3 resume journal replays agent and workspace updates, not project
                     // metadata, custom project icons, or non-journaled initial snapshots.
                     let mut resume_reqs = vec![
-                        build_set_event_subscriptions(&next_req_id("subev"), !requests.no_alerts),
+                        build_set_event_subscriptions_with_clipboard(
+                            &next_req_id("subev"),
+                            !requests.no_alerts,
+                            sub_clipboard,
+                        ),
                         build_project_list(&next_req_id("projlist")),
                     ];
                     append_missing_aux_bootstrap(requests, &mut resume_reqs, false);
@@ -4718,7 +5170,11 @@ fn handle_inbound_session_value(
                     return Some(resume_reqs);
                 }
                 let mut initial = vec![
-                    build_set_event_subscriptions(&next_req_id("subev"), !requests.no_alerts),
+                    build_set_event_subscriptions_with_clipboard(
+                        &next_req_id("subev"),
+                        !requests.no_alerts,
+                        sub_clipboard,
+                    ),
                     build_fetch_workspaces(&next_req_id("workspaces")),
                     build_fetch_agents(&next_req_id("agents")),
                     build_project_list(&next_req_id("projlist")),
@@ -4766,6 +5222,75 @@ fn handle_inbound_session_value(
                 return Some(vec![build_plugin_list(&next_req_id("plist"))]);
             } else if status_kind == "daemon_config_changed" {
                 emit_daemon_config(payload, tx, ctx);
+            }
+        }
+        "file.upload.response" => {
+            let req_id = payload
+                .get("requestId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if let Some(pending) = requests.file_uploads.remove(req_id) {
+                let err = payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let result = if let Some(err) = err {
+                    Err(err.to_owned())
+                } else if let Some(file_val) = payload.get("file")
+                    && !file_val.is_null()
+                    && let Ok(file) = UploadedFileAttachment::deserialize(file_val)
+                {
+                    Ok(file)
+                } else {
+                    Err(format!("Upload of {} returned an invalid response", pending.file_name))
+                };
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::FileUploadFinished {
+                        upload_id: pending.upload_id,
+                        target: pending.target,
+                        result,
+                    },
+                );
+            }
+        }
+        "clipboard.sync.update" => {
+            let origin_id = payload
+                .get("originId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let content_hash = payload
+                .get("contentHash")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let text = payload.get("text").and_then(Value::as_str).unwrap_or("");
+            if !origin_id.is_empty() && !content_hash.is_empty() && !text.is_empty() {
+                let origin_label = payload
+                    .get("originLabel")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let byte_length = payload
+                    .get("byteLength")
+                    .and_then(Value::as_u64)
+                    .map_or(text.len(), |n| n as usize);
+                let sent_at_ms = payload
+                    .get("sentAtMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::ClipboardSyncReceived {
+                        origin_id: origin_id.to_owned(),
+                        origin_label,
+                        content_hash: content_hash.to_owned(),
+                        text: text.to_owned(),
+                        byte_length,
+                        sent_at_ms,
+                    },
+                );
             }
         }
         "agent.skills.reconcile.response" => {

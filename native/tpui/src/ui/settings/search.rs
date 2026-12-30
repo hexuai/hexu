@@ -177,12 +177,22 @@ const GROUPS: &[Destination] = &[
     group(Connection, "Daemon", "websocket url pairing link password save reconnect status fingerprint default"),
     group(
         Connection,
+        "Clipboard sync",
+        "sync clipboard across hosts copy paste remote maximum size sensitive pause",
+    ),
+    group(
+        Connection,
         "On this network",
         "lan discovery pairing pin encrypted connect through relay network scan refresh",
     ),
     group(Connection, "Saved remotes", "hosts switch relay remove"),
     group(Connection, "Add a remote", "save name address pairing link password host"),
     group(LocalDaemon, "Local daemon", "tp status start stop restart reload install refresh"),
+    group(
+        LocalDaemon,
+        "Daemon runtime",
+        "switch daemon standard paseo turbopaseo build daemon runtime paseo-tp native",
+    ),
     group(
         LocalDaemon,
         "Resource limits and tp config",
@@ -453,10 +463,18 @@ mod tests {
             ("porffor aot", "Features", SettingsLevel::Experimental),
             ("daemon plugin catalog", "Features", SettingsLevel::Experimental),
             ("experimental", "Experimental", SettingsLevel::Experimental),
+            ("switch daemon", "Daemon runtime", SettingsLevel::Simple),
+            ("turbopaseo build", "Daemon runtime", SettingsLevel::Simple),
+            ("daemon runtime", "Daemon runtime", SettingsLevel::Simple),
         ] {
             let item = search_settings(query).next().unwrap();
             assert_eq!((item.heading, item.level), (heading, level));
         }
+        assert!(search_settings("standard paseo").any(|item| {
+            item.section == SettingsSection::LocalDaemon
+                && item.heading == "Daemon runtime"
+                && item.level == SettingsLevel::Simple
+        }));
         assert!(search_settings("plugin catalog").any(|item| {
             item.section == SettingsSection::Experimental
                 && item.heading == "Features"

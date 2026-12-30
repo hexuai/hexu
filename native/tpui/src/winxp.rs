@@ -30,7 +30,9 @@ pub const BORDER_LIGHT: Color32 = rgb(0xD0_CC_C0);
 pub const FOCUS_BLUE_OUTER: Color32 = rgb(0x59_91_DC);
 pub const FOCUS_BLUE_INNER: Color32 = rgb(0x98_C0_F2);
 pub const INFO: Color32 = rgb(0xFF_FF_E1);
-pub const SCROLL_TRACK: Color32 = rgb(0xF5_F3_EA);
+pub const DISABLED_TEXT: Color32 = rgb(0x8A_88_7A);
+/// One step off [`SURFACE_SOFT`], since the colour tells that a rectangle is a track.
+pub const SCROLL_TRACK: Color32 = rgb(0xF5_F3_EB);
 pub const SCROLL_THUMB: Color32 = rgb(0xC2_D5_F2);
 pub const SCROLL_THUMB_HOVER: Color32 = rgb(0xA8_C4_EE);
 pub const SCROLL_THUMB_ACTIVE: Color32 = rgb(0x88_AF_E6);
@@ -372,6 +374,13 @@ pub enum XpButtonKind {
     Toolbar,
 }
 
+/// A push button that takes no clicks: flat and gray, whatever its kind.
+pub fn paint_disabled_button(painter: &Painter, rect: Rect) {
+    let ppp = painter.ctx().pixels_per_point();
+    let stroke = Stroke::new(line(ppp), rgb(0xC9_C7_BA));
+    painter.rect(rect.round_to_pixels(ppp), CornerRadius::same(4), rgb(0xF5_F4_EA), stroke, StrokeKind::Inside);
+}
+
 /// Paints an authentic Windows XP Luna rounded button with cream/white sheen, `#003C74` border,
 /// warm amber-orange inner glow on hover, and sky-blue inner glow on keyboard focus.
 pub fn paint_button(
@@ -537,7 +546,7 @@ pub fn paint_button(
 
 /// Paints a classic Windows XP Luna tab with rounded top corners and the iconic orange-gold top
 /// highlight strip on the active tab (and subtle gold highlight on hover).
-pub fn paint_tab(painter: &Painter, rect: Rect, active: bool, hovered: bool) {
+pub fn paint_tab(painter: &Painter, rect: Rect, active: bool, hovered: bool, sheet: Color32) {
     let ppp = painter.ctx().pixels_per_point();
     let w = line(ppp);
     let mut r = rect.round_to_pixels(ppp);
@@ -551,8 +560,8 @@ pub fn paint_tab(painter: &Painter, rect: Rect, active: bool, hovered: bool) {
     let stops: [(f32, Color32); 3] = if active {
         [
             (0.0, WINDOW),
-            (0.65, rgb(0xFD_FC_F9)),
-            (1.0, rgb(0xFA_F9_F4)),
+            (0.35, WINDOW),
+            (1.0, sheet),
         ]
     } else if hovered {
         [
@@ -569,26 +578,105 @@ pub fn paint_tab(painter: &Painter, rect: Rect, active: bool, hovered: bool) {
     };
     painter.add(Shape::mesh(vgrad_rounded_mesh(r, top_r, 0.0, &stops)));
 
-    // Iconic Windows XP orange/gold top highlight bar on active tab (and hovered inactive tab).
-    if active || hovered {
-        let strip_h = if active { 3.0 * w } else { 2.0 * w };
-        let strip = Rect::from_min_max(r.min, Pos2::new(r.right(), (r.top() + strip_h).min(r.bottom())));
-        let strip_stops = [
-            (0.0, HOVER_AMBER),
-            (0.45, HOVER_GOLD),
-            (1.0, rgb(0xFC_C8_58)),
-        ];
-        painter.add(Shape::mesh(vgrad_rounded_mesh(strip, top_r, 0.0, &strip_stops)));
-    }
-
-    // Crisp Luna tab outline (left, top, right; bottom open when active).
-    let edge = if active { rgb(0x91_9B_9C) } else { BORDER };
     let cr = CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 };
-    painter.rect_stroke(r, cr, Stroke::new(w, edge), StrokeKind::Inside);
-    if active {
-        // Erase bottom stroke seam so active tab flows into the sheet.
-        painter.hline(r.left() + w..=r.right() - w, r.bottom() - w * 0.5, Stroke::new(w, WINDOW));
+    painter.rect_stroke(r, cr, Stroke::new(w, BORDER), StrokeKind::Inside);
+    if active || hovered {
+        // The orange top replaces the outline there, one step wider per line.
+        let mut top = Mesh::default();
+        for (i, color) in [rgb(0xE6_8B_2C), HOVER_AMBER, HOVER_GOLD].into_iter().enumerate() {
+            let line = i as f32 * w;
+            let inset = 2.0 * w - line;
+            let min = Pos2::new(r.left() + inset, r.top() + line);
+            top.add_colored_rect(Rect::from_min_max(min, Pos2::new(r.right() - inset, min.y + w)), color);
+        }
+        painter.add(Shape::mesh(top));
     }
+    if active {
+        // Open at the bottom, where the tab goes on as the sheet.
+        painter.hline(r.left() + w..=r.right() - w, r.bottom() - w * 0.5, Stroke::new(w, sheet));
+    }
+}
+
+/// Whether a rectangle of this color is the handle of a scroll bar.
+pub fn is_scroll_thumb(fill: Color32) -> bool {
+    matches!(fill, SCROLL_THUMB | SCROLL_THUMB_HOVER | SCROLL_THUMB_ACTIVE)
+}
+
+/// The groove of a scroll bar, darkest at its first edge.
+pub fn scroll_track(rect: Rect, vertical: bool, ppp: f32) -> Mesh {
+    let w = line(ppp);
+    let mut mesh = gradient(rect, vertical, rgb(0xF3_F1_EC), rgb(0xFE_FE_FB));
+    let edges = if vertical {
+        [rect.with_max_x(rect.left() + w), rect.with_min_x(rect.right() - w)]
+    } else {
+        [rect.with_max_y(rect.top() + w), rect.with_min_y(rect.bottom() - w)]
+    };
+    for edge in edges {
+        mesh.add_colored_rect(edge, rgb(0xEE_ED_E5));
+    }
+    mesh
+}
+
+/// An arrow button of a scroll bar. `on` leads to the end of the content.
+pub fn scroll_arrow(rect: Rect, vertical: bool, on: bool, down: bool, ppp: f32) -> [Shape; 2] {
+    let w = line(ppp);
+    let fill = if down { SCROLL_THUMB_ACTIVE } else { SCROLL_THUMB };
+    let mut mesh = scroll_face(rect, vertical, fill, w);
+    // A chevron, seven pixels wide and two strong.
+    let along = if on { 1.0 } else { -1.0 };
+    let center = (rect.center() / w).floor() * w;
+    for step in -3_i32..=3 {
+        let across = step as f32 * w;
+        let depth = along * (1.5 - step.abs() as f32) * w;
+        let at = if vertical { Vec2::new(across, depth) } else { Vec2::new(depth, across) };
+        let size = if vertical { Vec2::new(w, 2.0 * w) } else { Vec2::new(2.0 * w, w) };
+        mesh.add_colored_rect(Rect::from_center_size(center + at, size).round_to_pixels(ppp), rgb(0x4D_61_85));
+    }
+    [Shape::mesh(mesh), scroll_edge(rect, w)]
+}
+
+/// The handle of a scroll bar, with a grip where it is long enough.
+pub fn scroll_thumb(rect: Rect, vertical: bool, fill: Color32, ppp: f32) -> [Shape; 2] {
+    const GRIP: f32 = 6.0;
+    let w = line(ppp);
+    let mut mesh = scroll_face(rect, vertical, fill, w);
+    let length = if vertical { rect.height() } else { rect.width() };
+    if length >= 20.0 * w {
+        let from = rect.center() - Vec2::splat(4.0 * w);
+        for i in 0..4 {
+            let at = i as f32 * 2.0 * w;
+            for (shift, color) in [(0.0, rgb(0xEE_F4_FE)), (w, rgb(0x8C_B0_F8))] {
+                let line = if vertical {
+                    Rect::from_min_size(from + Vec2::new(w + shift, at + shift), Vec2::new(GRIP * w, w))
+                } else {
+                    Rect::from_min_size(from + Vec2::new(at + shift, w + shift), Vec2::new(w, GRIP * w))
+                };
+                mesh.add_colored_rect(line.round_to_pixels(ppp), color);
+            }
+        }
+    }
+    [Shape::mesh(mesh), scroll_edge(rect, w)]
+}
+
+fn scroll_face(rect: Rect, vertical: bool, fill: Color32, w: f32) -> Mesh {
+    let light = fill.lerp_to_gamma(Color32::WHITE, 0.45);
+    gradient(rect.shrink(w), vertical, light, fill)
+}
+
+fn scroll_edge(rect: Rect, w: f32) -> Shape {
+    Shape::rect_stroke(rect.shrink(w), CornerRadius::same(2), Stroke::new(w, rgb(0x98_B4_EA)), StrokeKind::Inside)
+}
+
+/// Fades from `from` to `to`, across a bar that is `vertical`.
+fn gradient(rect: Rect, vertical: bool, from: Color32, to: Color32) -> Mesh {
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.left_top(), from);
+    mesh.colored_vertex(rect.right_top(), if vertical { to } else { from });
+    mesh.colored_vertex(rect.left_bottom(), if vertical { from } else { to });
+    mesh.colored_vertex(rect.right_bottom(), to);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    mesh
 }
 
 /// Paints a crisp Windows XP Luna white content well with `#7F9DB9` border.
@@ -771,6 +859,13 @@ pub fn paint_preview(painter: &Painter, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_surface_has_the_colour_of_a_scroll_track() {
+        let p = crate::theme::Palette::for_theme(crate::theme::ThemeKind::WinXp);
+        let surfaces = [p.surface0, p.surface1, p.surface2, p.surface3, p.surface4, p.surface_sidebar, p.surface_hover];
+        assert!(!surfaces.contains(&SCROLL_TRACK));
+    }
 
     #[test]
     fn gradient_meshes_produce_valid_geometry() {

@@ -198,6 +198,20 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     tags: ["skills", "instructions", "reconcile", "tpui"],
   },
   {
+    id: "spydr",
+    title: "Spydr Multi-Agent Task Orchestrator",
+    category: "workflow",
+    settingsSection: "plugins",
+    pingTarget: "sidebar.tool.spydr",
+    configPath: "~/.config/tpui/config.json",
+    configKey: "builtinPluginUis.spydr",
+    cli: null,
+    shortcut: null,
+    summary:
+      "Split tasks into a hierarchical web or tree of subtasks worked, reviewed, and synthesized by parallel agents. Configure splitting depth, subtask bounds, concurrency, multi-worker merge mode (best or reconcile), root approval, and per-role model presets (Highest quality, Best value, Auto mix, Independent review, Single model) inside Spydr settings.",
+    tags: ["spydr", "decompose", "subtasks", "multi-agent", "web", "tree", "presets", "workers", "concurrency", "orchestrator"],
+  },
+  {
     id: "git-worktrees",
     title: "Git & Worktrees",
     category: "workflow",

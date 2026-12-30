@@ -142,6 +142,177 @@ impl View {
         self.stage.reset();
         self.screen = Screen::Run;
     }
+
+    pub(crate) const fn screen_key(&self) -> &'static str {
+        match self.screen {
+            Screen::Run => "run",
+            Screen::New => "new",
+            Screen::Settings => "settings",
+        }
+    }
+
+    pub(crate) const fn run_id(&self) -> Option<TaskId> {
+        self.run
+    }
+
+    pub(crate) const fn selected_id(&self) -> Option<TaskId> {
+        self.selected
+    }
+
+    pub(crate) const fn draft(&self) -> Option<&Draft> {
+        self.draft.as_ref()
+    }
+
+    pub(crate) fn open_new_screen(&mut self) {
+        self.asking = None;
+        self.screen = Screen::New;
+    }
+
+    pub(crate) fn open_settings_screen(&mut self) {
+        self.asking = None;
+        self.screen = Screen::Settings;
+    }
+
+    pub(crate) fn open_run_view(&mut self, run: Option<TaskId>) {
+        self.open_run(run);
+    }
+
+    pub(crate) fn focus_task(&mut self, id: TaskId, root: TaskId, tasks: &BTreeMap<TaskId, Task>) {
+        if self.run != Some(root) {
+            self.open_run(Some(root));
+        } else {
+            self.screen = Screen::Run;
+        }
+        self.go_to(id, tasks);
+    }
+
+    pub(crate) fn set_draft(&mut self, draft: Draft) {
+        remember(DRAFT_KEY, &draft);
+        self.draft = Some(draft);
+    }
+
+    pub(crate) fn set_follows(&mut self, follows: bool) {
+        self.stage.follows = follows;
+    }
+
+    pub(crate) fn fit_all(&mut self) {
+        self.stage.camera = None;
+        self.stage.follows = false;
+    }
+}
+
+pub(crate) fn set_view_mode(view: &mut View, mode_name: &str) -> bool {
+    let mode = match mode_name.trim().to_ascii_lowercase().as_str() {
+        "web" => Mode::Web,
+        "tree" => Mode::Tree,
+        _ => return false,
+    };
+    remember(MODE_KEY, mode);
+    view.stage.reset();
+    true
+}
+
+pub(crate) fn set_activity_open(view: &mut View, open: bool) {
+    remember(ACTIVITY_KEY, open);
+    if open {
+        view.select(None);
+    }
+}
+
+pub(crate) fn ensure_default_provider(choice: &mut ModelChoice, providers: &[ProviderSnapshotEntry]) {
+    choose_provider(choice, providers);
+}
+
+pub(crate) fn apply_model_preset(
+    state: &AppState,
+    set: &mut Settings,
+    preset: &str,
+) -> Result<&'static str, String> {
+    let key = preset.trim().to_ascii_lowercase();
+    if matches!(key.as_str(), "single_model" | "single" | "clear_overrides") {
+        set.role_models = Default::default();
+        return Ok("Single model");
+    }
+
+    let providers = &state.providers;
+    let mut confirmed = Vec::new();
+    let mut unknown = Vec::new();
+    for entry in providers.iter().filter(|entry| available(entry)) {
+        match quota_ok(&state.subscriptions, &entry.provider) {
+            Some(true) => confirmed.push(entry),
+            Some(false) => {}
+            None => unknown.push(entry),
+        }
+    }
+    let eligible = if confirmed.is_empty() { &unknown } else { &confirmed };
+    if eligible.is_empty() {
+        return Err("No providers are available for Spydr presets.".into());
+    }
+
+    match key.as_str() {
+        "quality" | "highest_quality" | "value" | "best_value" => {
+            let is_value = matches!(key.as_str(), "value" | "best_value");
+            let mut terminal = Vec::new();
+            let mut work = Vec::new();
+            for provider in eligible {
+                for model in provider.models.iter().flatten() {
+                    if model.is_selectable == Some(false) || model.id.is_empty() {
+                        continue;
+                    }
+                    let [worker, other] =
+                        benchmarks::candidates(&provider.provider, &model.id, &model.label);
+                    terminal.extend(worker);
+                    work.extend(other);
+                }
+            }
+            if terminal.is_empty() && work.is_empty() {
+                return Err("No selectable models match the benchmark snapshot.".into());
+            }
+            let worker = benchmarks::pick(&terminal, is_value.then_some(10.0));
+            let other = benchmarks::pick(&work, is_value.then_some(100.0));
+            if (worker.is_none() && !terminal.is_empty()) || (other.is_none() && !work.is_empty()) {
+                return Err("No priced model meets the quality threshold for Best value.".into());
+            }
+            let Some(default) = other.or(worker) else {
+                return Err("No matching model was found for that preset.".into());
+            };
+            let choice = |m: benchmarks::Candidate<'_>| ModelChoice {
+                provider: m.provider.into(),
+                model: Some(m.id.into()),
+            };
+            set.model = choice(default);
+            set.role_models = Default::default();
+            set.role_models[Role::Worker as usize] =
+                worker.map(choice).filter(|m| *m != set.model);
+            Ok(if is_value { "Best value" } else { "Highest quality" })
+        }
+        "auto_mix" | "mix" => {
+            let Some((worker, roles)) = auto_mix(eligible) else {
+                return Err("No eligible providers found for Auto mix.".into());
+            };
+            set.model = worker;
+            set.role_models = roles;
+            Ok("Auto mix")
+        }
+        "independent_review" | "review" => {
+            choose_provider(&mut set.model, providers);
+            if !eligible.iter().any(|entry| entry.provider == set.model.provider)
+                || !set.model.is_available(providers)
+            {
+                return Err("Default provider is unavailable for Independent review.".into());
+            }
+            let Some(other) = alternate(eligible, &set.model.provider, "claude") else {
+                return Err("Need a second available provider for Independent review.".into());
+            };
+            set.role_models = Default::default();
+            set.role_models[Role::Reviewer as usize] = Some(ModelChoice {
+                provider: other.into(),
+                model: None,
+            });
+            Ok("Independent review")
+        }
+        _ => Err(format!("Unknown Spydr preset \"{preset}\".")),
+    }
 }
 
 /// What the user asked for in a frame.
@@ -1505,9 +1676,9 @@ fn ranked_presets(ui: &mut Ui, p: &Palette, providers: &[&ProviderSnapshotEntry]
             format!("{} / {} ({:.0}{unit}, {price})", m.provider, m.id, m.score)
         };
         let summary = match (worker, other) {
-            (Some(w), Some(o)) => format!("Worker — {}. Other roles — {}.", describe(w, "%"), describe(o, " Elo")),
-            (Some(w), None) => format!("All roles — {} based on terminal work only.", describe(w, "%")),
-            _ => format!("All roles — {} based on GDPval only.", describe(default, " Elo")),
+            (Some(w), Some(o)) => format!("Worker: {}. Other roles: {}.", describe(w, "%"), describe(o, " Elo")),
+            (Some(w), None) => format!("All roles: {} based on terminal work only.", describe(w, "%")),
+            _ => format!("All roles: {} based on GDPval only.", describe(default, " Elo")),
         };
         setting_row(ui, p, title, &summary, |ui| {
             if TextButton::new(ButtonKind::Secondary, button).show(ui, p).clicked() {

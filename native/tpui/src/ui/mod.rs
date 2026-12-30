@@ -399,6 +399,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         win2k_window::hide();
     }
     if !winxp && winxp::is_active() {
+        win2k::undress(&ctx);
         winxp_window::hide();
     }
     win2k::set_active(win2k);
@@ -488,7 +489,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         manager_dictation::show_rename_dialog(&ctx, state);
         show_toast(&ctx, state, toast_anchor);
         ping::paint_overlay(&ctx, &state.palette);
-        if win2k {
+        if win2k || winxp {
             win2k::dress(&ctx);
         }
         vibe::paint_overlay(&ctx, state, input_snap.now_time);
@@ -534,7 +535,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             state.setup = Some(wizard);
         }
         show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0));
-        if win2k {
+        if win2k || winxp {
             win2k::dress(&ctx);
         }
         if !ctx.will_discard() {
@@ -886,7 +887,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     state.panes.end(&ctx);
 
-    if win2k {
+    if win2k || winxp {
         win2k::dress(&ctx);
     }
     if state.palette.win2k != win2k || state.palette.winxp != winxp {
@@ -894,6 +895,20 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     if !ctx.will_discard() {
         sync_window_title(&ctx, state);
+        let copied_from_widgets: Vec<String> = ctx.output(|o| {
+            o.commands
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    egui::OutputCommand::CopyText(text) if !text.is_empty() => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        for text in copied_from_widgets {
+            state.on_local_clipboard_copy(&text);
+        }
+        let focused = ctx.input(|i| i.focused);
+        state.poll_clipboard_sync_frame(&ctx, focused);
     }
 
     if replay_active {
@@ -950,19 +965,7 @@ fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool
     if !state.show_left_sidebar || state.focus_mode {
         sheet.min.x += 2.0;
     }
-    // The active tab covers the edge of the sheet.
-    if p.win2k {
-        win2k::paint_bevel(ui.painter(), sheet, win2k::FACE, Edge::Raised);
-    } else if p.winxp {
-        let stops = [(0.0, winxp::WINDOW), (0.04, winxp::SURFACE_SOFT), (1.0, winxp::FACE)];
-        ui.painter().add(egui::Shape::mesh(winxp::vgrad_rounded_mesh(sheet, 0.0, 2.0, &stops)));
-        ui.painter().rect_stroke(
-            sheet,
-            CornerRadius { nw: 0, ne: 2, sw: 2, se: 2 },
-            Stroke::new(1.0, winxp::BORDER),
-            StrokeKind::Inside,
-        );
-    }
+    paint_sheet(ui.painter(), p, sheet, winxp::WINDOW);
     let spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     show_tab_rail(ui, state, p, tabs_on_left);
@@ -982,6 +985,24 @@ fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool
     }
     quick_terminal::show(ui.ctx(), state, page, page);
     toast_anchor
+}
+
+/// Paints the sheet that the tabs of a classic Windows theme stand on. The active tab covers its
+/// edge, so it comes first. In Windows XP it fades from `top` to the color of the window.
+fn paint_sheet(painter: &egui::Painter, p: &Palette, sheet: Rect, top: Color32) {
+    if p.win2k {
+        win2k::paint_bevel(painter, sheet, win2k::FACE, Edge::Raised);
+    } else if p.winxp {
+        let soft = if top == winxp::WINDOW { winxp::SURFACE_SOFT } else { top };
+        let stops = [(0.0, top), (0.04, soft), (1.0, winxp::FACE)];
+        painter.add(egui::Shape::mesh(winxp::vgrad_rounded_mesh(sheet, 0.0, 2.0, &stops)));
+        painter.rect_stroke(
+            sheet,
+            CornerRadius { nw: 0, ne: 2, sw: 2, se: 2 },
+            Stroke::new(1.0, winxp::BORDER),
+            StrokeKind::Inside,
+        );
+    }
 }
 
 fn across(x: f32) -> egui::emath::TSTransform {
@@ -1296,7 +1317,21 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     );
     let bug_obstacle = crate::bug_reports::obstacle(state);
     let features = state.features();
-    let local_agents = if crate::local_diff::is_local_daemon(&state.daemon_url) {
+    let is_local_daemon = crate::local_diff::is_local_daemon(&state.daemon_url);
+    let connected_local_runtime = if is_local_daemon {
+        match &state.connection {
+            ConnectionState::Connected(info) => Some(if info.is_turbopaseo_daemon() {
+                crate::tp::DaemonRuntime::TurboPaseo
+            } else {
+                crate::tp::DaemonRuntime::StandardPaseo
+            }),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    state.daemon_control.set_connected_local_runtime(connected_local_runtime);
+    let local_agents = if is_local_daemon {
         settings::LocalAgents {
             working: state.agents.values().filter(|agent| !agent.snapshot.is_finished()).count(),
             survive_restart: features.agents_survive_restart,
@@ -1304,6 +1339,9 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     } else {
         settings::LocalAgents::default()
     };
+    let clipboard_sync_summary = state
+        .clipboard_sync
+        .summary_text(&state.config.clipboard_sync, features.clipboard_sync);
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -1347,6 +1385,9 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 .as_ref()
                 .and_then(|st| st.relay.as_ref()),
             state: &mut state.lan,
+            clipboard_sync_supported: features.clipboard_sync,
+            clipboard_sync_paused: state.clipboard_sync.paused,
+            clipboard_sync_summary,
         },
         paseo_skills_host,
         bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref(), features },
@@ -1499,6 +1540,18 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         if previous_alert_mode != state.config.alert_mode() {
             crate::config::AppConfig::flush_saves();
         }
+    }
+    if action.clipboard_sync_changed {
+        if state.config.clipboard_sync.enabled {
+            state.clipboard_sync.paused = false;
+        }
+        state.sync_clipboard_subscription();
+    }
+    if action.clipboard_sync_toggle_pause {
+        state.toggle_clipboard_sync_paused();
+    }
+    if action.clipboard_sync_push_now {
+        state.request_local_clipboard_sync_read(ui.ctx());
     }
     if let Some((url, password)) = action.reconnect {
         state.connect_to(url, password);
@@ -2329,10 +2382,11 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
 /// non-PNG formats and copied image files attach to the chat instead of being swallowed or pasted
 /// as HTML/URIs.
 fn handle_clipboard_events(ctx: &egui::Context, state: &mut AppState) {
-    handle_clipboard_events_with(
+    handle_clipboard_events_full(
         ctx,
         state,
         crate::clipboard::read_clipboard_for_chat,
+        crate::clipboard::read_clipboard_for_terminal,
         crate::clipboard::read_clipboard_text,
     );
 }
@@ -2340,7 +2394,24 @@ fn handle_clipboard_events(ctx: &egui::Context, state: &mut AppState) {
 fn handle_clipboard_events_with(
     ctx: &egui::Context,
     state: &mut AppState,
+    read_chat: impl FnMut(u64) -> Option<crate::clipboard::ClipboardPaste>,
+    read_text: impl FnMut() -> Option<String>,
+) {
+    let read_text = std::cell::RefCell::new(read_text);
+    handle_clipboard_events_full(
+        ctx,
+        state,
+        read_chat,
+        |_| (read_text.borrow_mut())().map(crate::clipboard::ClipboardTerminalPaste::Text),
+        || (read_text.borrow_mut())(),
+    );
+}
+
+fn handle_clipboard_events_full(
+    ctx: &egui::Context,
+    state: &mut AppState,
     mut read_chat: impl FnMut(u64) -> Option<crate::clipboard::ClipboardPaste>,
+    mut read_terminal: impl FnMut(u64) -> Option<crate::clipboard::ClipboardTerminalPaste>,
     mut read_text: impl FnMut() -> Option<String>,
 ) {
     let has_relevant = ctx.input(|i| {
@@ -2363,7 +2434,11 @@ fn handle_clipboard_events_with(
         return;
     }
 
-    let chat_image_target = !state.terminal_has_focus(ctx) && can_paste_image_to_chat(ctx, state);
+    let terminal_focused = state.terminal_has_focus(ctx);
+    let active_terminal = terminal_focused
+        .then(|| state.active_terminal_id(Some(ctx)))
+        .flatten();
+    let chat_image_target = !terminal_focused && can_paste_image_to_chat(ctx, state);
     let mut paste_count = 0usize;
     let mut pasted_color_images = Vec::new();
 
@@ -2372,7 +2447,7 @@ fn handle_clipboard_events_with(
         i.events.reserve(old.len());
         for ev in old {
             match ev {
-                egui::Event::PasteImage(img) if chat_image_target => {
+                egui::Event::PasteImage(img) if chat_image_target || active_terminal.is_some() => {
                     pasted_color_images.push(img);
                 }
                 egui::Event::Key {
@@ -2407,7 +2482,15 @@ fn handle_clipboard_events_with(
     for color_img in pasted_color_images {
         let next_id = state.next_pasted_image_id;
         if let Some(img) = crate::clipboard::pasted_image_from_color_image(next_id, &color_img) {
-            state.paste_images([img]);
+            if let Some(tid) = active_terminal.clone() {
+                state.next_pasted_image_id += 1;
+                state.handle_terminal_paste(
+                    tid,
+                    crate::clipboard::ClipboardTerminalPaste::Image(img),
+                );
+            } else {
+                state.paste_images([img]);
+            }
         }
     }
 
@@ -2418,8 +2501,25 @@ fn handle_clipboard_events_with(
                 Some(crate::clipboard::ClipboardPaste::Images(imgs)) => {
                     state.paste_images(imgs);
                 }
+                Some(crate::clipboard::ClipboardPaste::Files(paths)) => {
+                    state.handle_dropped_paths_for_target(&paths, None);
+                }
                 Some(crate::clipboard::ClipboardPaste::Text(text)) if !text.is_empty() => {
                     pasted_texts.push(text);
+                }
+                _ => {}
+            }
+        } else if let Some(tid) = active_terminal.clone() {
+            match read_terminal(state.next_pasted_image_id) {
+                Some(crate::clipboard::ClipboardTerminalPaste::Text(text)) if !text.is_empty() => {
+                    pasted_texts.push(text);
+                }
+                Some(other @ (crate::clipboard::ClipboardTerminalPaste::Image(_)
+                | crate::clipboard::ClipboardTerminalPaste::Files(_))) => {
+                    if matches!(other, crate::clipboard::ClipboardTerminalPaste::Image(_)) {
+                        state.next_pasted_image_id += 1;
+                    }
+                    state.handle_terminal_paste(tid, other);
                 }
                 _ => {}
             }
@@ -2766,6 +2866,21 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             || crate::plugin_aot::is_dialog_open(ctx)
             || stroll::is_open(ctx)
             || egui::Popup::is_any_open(ctx);
+        if !modal_open {
+            ctx.input_mut(|i| {
+                if i.consume_key(Modifiers::COMMAND, Key::F) {
+                    state.open_terminal_find_for_focused(ctx);
+                } else if i.consume_key(Modifiers::SHIFT, Key::F3)
+                    || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
+                {
+                    state.step_terminal_find_for_focused(ctx, false);
+                } else if i.consume_key(Modifiers::NONE, Key::F3)
+                    || i.consume_key(Modifiers::COMMAND, Key::G)
+                {
+                    state.step_terminal_find_for_focused(ctx, true);
+                }
+            });
+        }
         if !modal_open && state.quick_terminal.open_id().is_none() {
             let split_visible = state.is_split_visible();
             let kanban_on = state.config.use_better_paseo_kanban();
@@ -2816,6 +2931,24 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 });
             }
         }
+        return;
+    }
+    if state.terminal_find_focused_slot(ctx).is_some() {
+        ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::NONE, Key::Escape) {
+                state.close_terminal_find_if_focused(ctx);
+            } else if i.consume_key(Modifiers::COMMAND, Key::F) {
+                state.open_terminal_find_for_focused(ctx);
+            } else if i.consume_key(Modifiers::SHIFT, Key::F3)
+                || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
+            {
+                state.step_terminal_find_for_focused(ctx, false);
+            } else if i.consume_key(Modifiers::NONE, Key::F3)
+                || i.consume_key(Modifiers::COMMAND, Key::G)
+            {
+                state.step_terminal_find_for_focused(ctx, true);
+            }
+        });
         return;
     }
     let editing = ctx.text_edit_focused();
@@ -3159,10 +3292,34 @@ fn take_slash(input: &mut egui::InputState) -> bool {
 }
 
 fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
-    state.drain_wayland_dnd_events();
+    let terminal_target = state.active_terminal_id(Some(ctx));
+    state.drain_wayland_dnd_events(terminal_target.clone());
     let hovering = state.wayland_dnd_hovering || ctx.input(|i| !i.raw.hovered_files.is_empty());
     if hovering {
         let p = state.palette;
+        let is_remote = state.is_remote_host();
+        let (icon, title, subtitle) = match (terminal_target.is_some(), is_remote) {
+            (true, true) => (
+                Icon::SquareTerminal,
+                "Drop to upload to terminal",
+                "Files upload to the remote host and insert their path",
+            ),
+            (true, false) => (
+                Icon::SquareTerminal,
+                "Drop to insert path",
+                "Shell-escaped paths go into the active terminal",
+            ),
+            (false, true) => (
+                Icon::Image,
+                "Drop to upload and attach",
+                "Files upload to the remote host for this conversation",
+            ),
+            (false, false) => (
+                Icon::Image,
+                "Drop to attach",
+                "Images and files go to the message box",
+            ),
+        };
         let screen = ctx.viewport_rect();
         egui::Area::new(egui::Id::unique("paseo_drop_overlay"))
             .order(egui::Order::Tooltip)
@@ -3172,7 +3329,7 @@ fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
                 ui.painter()
                     .rect_filled(screen, 0.0, Color32::from_black_alpha(140));
                 let center = screen.center().round();
-                let rect = Rect::from_center_size(center, Vec2::new(340.0, 132.0));
+                let rect = Rect::from_center_size(center, Vec2::new(360.0, 132.0));
                 ui.painter().rect(
                     rect,
                     CornerRadius::same(12),
@@ -3181,18 +3338,18 @@ fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
                     StrokeKind::Inside,
                 );
                 let icon_at = Pos2::new(center.x, rect.top() + 40.0);
-                paint_icon(ui, Icon::Image, icon_at, 24.0, p.accent_bright);
+                paint_icon(ui, icon, icon_at, 24.0, p.accent_bright);
                 ui.painter().text(
                     Pos2::new(center.x, rect.top() + 76.0),
                     Align2::CENTER_CENTER,
-                    "Drop to attach",
+                    title,
                     ui_font(Weight::Medium, 14.0),
                     p.foreground,
                 );
                 ui.painter().text(
                     Pos2::new(center.x, rect.top() + 98.0),
                     Align2::CENTER_CENTER,
-                    "Images and files go to the message box",
+                    subtitle,
                     ui_font(Weight::Regular, 12.0),
                     p.foreground_muted,
                 );
@@ -3203,7 +3360,7 @@ fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
         let files = i.raw.dropped_files.iter();
         files.map(|f| f.path().to_owned()).collect()
     });
-    state.handle_dropped_paths(&dropped);
+    state.handle_dropped_paths_for_target(&dropped, terminal_target);
 }
 
 /// Shows the latest toast above `anchor`, fading in and out.
@@ -3544,6 +3701,80 @@ mod tests {
     pub fn run_pass(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) {
         let mut out = ctx.run_ui(raw_input(events), |ui| render_app(ui, state));
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn settings_paints_only_visible_previews_and_reuses_them() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.open_view(ActiveView::Settings);
+        let mut show = |height| {
+            crate::pane::take_counts();
+            let mut input = raw_input(Vec::new());
+            input.screen_rect = Some(input.screen_rect.unwrap().with_max_y(height));
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, &mut state));
+            out.textures_delta.clear();
+            crate::pane::take_counts().get("Appearance painted").copied().unwrap_or(0)
+        };
+        for height in [460.0, 600.0, 460.0] {
+            let count = show(height);
+            assert!(count > 0 && count < ThemeKind::ALL.len() as u32, "{count} previews at height {height}");
+            for _ in 0..6 {
+                show(height);
+            }
+            assert_eq!(show(height), 0);
+        }
+    }
+
+    #[test]
+    fn a_preview_matches_fresh_paint_after_scrolling_or_changing_the_grid() {
+        use crate::pane::{Changes, Panes, take_counts};
+        let (ctx, state) = test_ctx_and_state();
+        let mut panes = Panes::for_renderer();
+        let mut paint = |x, y, width, bottom, theme, fresh: bool| {
+            let mut changes = Changes::default();
+            if fresh {
+                changes.everything();
+            }
+            take_counts();
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| {
+                flow::begin_pass(false);
+                motion::begin_pass();
+                panes.begin(&ctx, &state, std::mem::take(&mut changes));
+                let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, 160.0));
+                let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                grid.set_clip_rect(ui.clip_rect().with_max_y(bottom));
+                settings::theme_grid(&mut grid, &state.palette, &[theme], None);
+                panes.end(&ctx);
+            });
+            out.textures_delta.clear();
+            let paints = take_counts().get("Appearance painted").copied().unwrap_or(0);
+            let triangles = ctx.tessellate(out.shapes, out.pixels_per_point).into_iter().map(|job| {
+                let egui::epaint::Primitive::Mesh(mesh) = job.primitive else { panic!("expected a mesh") };
+                (job.clip_rect, mesh)
+            }).collect::<Vec<_>>();
+            (paints, triangles)
+        };
+        let dark = ThemeKind::PaseoDark;
+        for (x, y, width, bottom, theme) in [
+            (10.0, 20.0, 420.0, 300.0, dark),
+            (11.0, 20.0, 420.0, 300.0, dark),
+            (11.0, 28.0, 420.0, 300.0, dark),
+            (11.0, 28.0, 404.0, 300.0, dark),
+            (11.0, 28.0, 404.0, 300.0, ThemeKind::Light),
+            (11.0, 28.0, 404.0, 56.0, ThemeKind::Light),
+        ] {
+            let mut draw = |fresh| paint(x, y, width, bottom, theme, fresh);
+            let (painted, first) = draw(false);
+            assert_eq!(painted, u32::from(bottom == 300.0));
+            let (_, fresh) = draw(true);
+            assert!(first == fresh);
+            for _ in 0..8 {
+                draw(false);
+            }
+            let (painted, replay) = draw(false);
+            assert_eq!(painted, 0);
+            assert!(replay == fresh);
+        }
     }
 
     #[test]

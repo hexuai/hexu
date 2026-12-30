@@ -12,6 +12,9 @@ struct Writer {
 }
 
 type VisitCell = unsafe extern "C" fn(Raw, u16, u16, u32, u32, u8, *const u8, usize);
+type VisitSearchSpan = unsafe extern "C" fn(Raw, u16, u16, u16, bool);
+type VisitLogicalCell =
+    unsafe extern "C" fn(Raw, i64, u16, bool, *const u8, usize, *const u8, usize);
 type VisitImagePlacement = unsafe extern "C" fn(
     Raw,
     u32,
@@ -57,6 +60,7 @@ unsafe extern "C" {
         cell_height: u32,
     ) -> bool;
     fn tpui_vt_scroll(terminal: Raw, delta: i32);
+    fn tpui_vt_scroll_to_bottom(terminal: Raw);
     fn tpui_vt_tick_animations(terminal: Raw, now_ms: u64) -> i64;
     fn tpui_vt_kitty_image(
         terminal: Raw,
@@ -78,6 +82,27 @@ unsafe extern "C" {
     ) -> bool;
     fn tpui_vt_select(terminal: Raw, x1: u16, y1: u16, x2: u16, y2: u16) -> bool;
     fn tpui_vt_clear_selection(terminal: Raw);
+    fn tpui_vt_select_all(terminal: Raw) -> bool;
+    fn tpui_vt_search_set(terminal: Raw, needle: *const u8, len: usize) -> bool;
+    fn tpui_vt_search_advance(terminal: Raw, max_steps: u32) -> u8;
+    fn tpui_vt_search_select(terminal: Raw, newer: bool) -> bool;
+    fn tpui_vt_search_results(
+        terminal: Raw,
+        cols: u16,
+        visit: VisitSearchSpan,
+        ctx: Raw,
+        total_out: *mut usize,
+        selected_out: *mut i64,
+    ) -> bool;
+    fn tpui_vt_logical_line(
+        terminal: Raw,
+        cols: u16,
+        rows: u16,
+        col: u16,
+        row: u16,
+        visit: VisitLogicalCell,
+        ctx: Raw,
+    ) -> bool;
     fn tpui_vt_copy(terminal: Raw, writer: Writer) -> bool;
     fn tpui_vt_paste(terminal: Raw, data: *const u8, len: usize, writer: Writer) -> bool;
     fn tpui_vt_pointer(terminal: Raw) -> u8;
@@ -151,6 +176,84 @@ fn ensure_png_decoder() {
     PNG_DECODER_INIT.call_once(|| unsafe {
         tpui_vt_set_png_decoder(Some(decode_png));
     });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchStatus {
+    Running,
+    FeedRequired,
+    Complete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchSpan {
+    pub row: u16,
+    pub start_col: u16,
+    pub end_col: u16,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchResults {
+    pub total: usize,
+    /// Zero-based index from the oldest match (0 = oldest, total - 1 = newest).
+    pub current: Option<usize>,
+    pub spans: Vec<SearchSpan>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogicalCell {
+    /// Row relative to the top of the viewport (negative above viewport).
+    pub row: i64,
+    pub col: u16,
+    pub wide: bool,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogicalLine {
+    pub text: String,
+    pub cells: Vec<LogicalCell>,
+    pub hyperlinks: Vec<crate::terminal_osc::Osc8Span>,
+}
+
+impl LogicalLine {
+    /// Byte offset in `self.text` for the cell covering viewport `(col, row)`.
+    pub fn byte_offset_at(&self, col: u16, row: u16) -> Option<usize> {
+        let target_row = i64::from(row);
+        for cell in &self.cells {
+            let last_col = cell.col + u16::from(cell.wide);
+            if cell.row == target_row && (cell.col..=last_col).contains(&col) {
+                return Some(cell.byte_start);
+            }
+        }
+        None
+    }
+
+    /// Viewport `(row, col_start..col_end_exclusive)` ranges for cells overlapping `byte_range`.
+    pub fn viewport_cells_in(&self, byte_range: std::ops::Range<usize>, rows: u16) -> Vec<(u16, u16, u16)> {
+        let mut out: Vec<(u16, u16, u16)> = Vec::new();
+        for cell in &self.cells {
+            if cell.byte_start < byte_range.end && cell.byte_end > byte_range.start {
+                if let Ok(vp_row) = u16::try_from(cell.row)
+                    && vp_row < rows
+                {
+                    let start = cell.col;
+                    let end = cell.col + 1 + u16::from(cell.wide);
+                    if let Some(last) = out.last_mut()
+                        && last.0 == vp_row
+                        && last.2 == start
+                    {
+                        last.2 = end;
+                    } else {
+                        out.push((vp_row, start, end));
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 #[derive(Default)]
@@ -472,6 +575,10 @@ impl Terminal {
         unsafe { tpui_vt_scroll(self.handle.as_ptr(), lines) }
     }
 
+    pub fn scroll_to_bottom(&mut self) {
+        unsafe { tpui_vt_scroll_to_bottom(self.handle.as_ptr()) }
+    }
+
     /// Advances playing Kitty graphics animations and returns the delay in ms until the next frame.
     pub fn tick_animations(&mut self, now_ms: u64) -> Option<u64> {
         let delay = unsafe { tpui_vt_tick_animations(self.handle.as_ptr(), now_ms) };
@@ -633,6 +740,153 @@ impl Terminal {
 
     pub fn clear_selection(&mut self) {
         unsafe { tpui_vt_clear_selection(self.handle.as_ptr()) }
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        unsafe { tpui_vt_select_all(self.handle.as_ptr()) }
+    }
+
+    pub fn search_set(&mut self, query: &str) -> bool {
+        let (ptr, len) = if query.is_empty() {
+            (std::ptr::null(), 0)
+        } else {
+            (query.as_ptr(), query.len())
+        };
+        unsafe { tpui_vt_search_set(self.handle.as_ptr(), ptr, len) }
+    }
+
+    pub fn search_advance(&mut self, max_steps: u32) -> SearchStatus {
+        match unsafe { tpui_vt_search_advance(self.handle.as_ptr(), max_steps) } {
+            0 => SearchStatus::Running,
+            1 => SearchStatus::FeedRequired,
+            _ => SearchStatus::Complete,
+        }
+    }
+
+    /// Selects the next match down toward newer output, wrapping around.
+    pub fn search_select_newer(&mut self) -> bool {
+        unsafe { tpui_vt_search_select(self.handle.as_ptr(), true) }
+    }
+
+    /// Selects the previous match up into scrollback, wrapping around.
+    pub fn search_select_older(&mut self) -> bool {
+        unsafe { tpui_vt_search_select(self.handle.as_ptr(), false) }
+    }
+
+    pub fn search_results(&mut self) -> SearchResults {
+        unsafe extern "C" fn visit(
+            ctx: Raw,
+            row: u16,
+            start_col: u16,
+            end_col: u16,
+            selected: bool,
+        ) {
+            let spans = unsafe { &mut *ctx.cast::<Vec<SearchSpan>>() };
+            spans.push(SearchSpan {
+                row,
+                start_col,
+                end_col,
+                selected,
+            });
+        }
+        let mut spans = Vec::new();
+        let mut total = 0usize;
+        let mut selected_from_newest = -1i64;
+        unsafe {
+            tpui_vt_search_results(
+                self.handle.as_ptr(),
+                self.cols,
+                visit,
+                (&mut spans as *mut Vec<SearchSpan>).cast(),
+                &mut total,
+                &mut selected_from_newest,
+            );
+        }
+        let current = usize::try_from(selected_from_newest)
+            .ok()
+            .filter(|&idx| idx < total)
+            .map(|from_newest| total.saturating_sub(from_newest + 1));
+        SearchResults { total, current, spans }
+    }
+
+    /// Reads the logical (soft-wrapped) line passing through viewport `(col, row)`, including
+    /// any OSC 8 hyperlink URIs attached to its cells.
+    pub fn logical_line(&self, col: u16, row: u16) -> Option<LogicalLine> {
+        struct Builder {
+            line: LogicalLine,
+            trimmed_text_len: usize,
+            trimmed_cell_count: usize,
+        }
+        unsafe extern "C" fn visit(
+            ctx: Raw,
+            rel_row: i64,
+            col: u16,
+            wide: bool,
+            utf8_ptr: *const u8,
+            utf8_len: usize,
+            uri_ptr: *const u8,
+            uri_len: usize,
+        ) {
+            let b = unsafe { &mut *ctx.cast::<Builder>() };
+            let byte_start = b.line.text.len();
+            let has_text = utf8_len > 0 && !utf8_ptr.is_null();
+            if has_text {
+                let bytes = unsafe { slice::from_raw_parts(utf8_ptr, utf8_len) };
+                b.line.text.push_str(&String::from_utf8_lossy(bytes));
+            } else {
+                b.line.text.push(' ');
+            }
+            let byte_end = b.line.text.len();
+            b.line.cells.push(LogicalCell {
+                row: rel_row,
+                col,
+                wide,
+                byte_start,
+                byte_end,
+            });
+            let has_uri = uri_len > 0 && !uri_ptr.is_null();
+            if has_uri {
+                let uri_bytes = unsafe { slice::from_raw_parts(uri_ptr, uri_len) };
+                let uri = String::from_utf8_lossy(uri_bytes);
+                match b.line.hyperlinks.last_mut() {
+                    Some(last) if last.range.end == byte_start && last.uri == uri => {
+                        last.range.end = byte_end;
+                    }
+                    _ => {
+                        b.line.hyperlinks.push(crate::terminal_osc::Osc8Span {
+                            uri: uri.into_owned(),
+                            range: byte_start..byte_end,
+                        });
+                    }
+                }
+            }
+            if has_text || has_uri {
+                b.trimmed_text_len = byte_end;
+                b.trimmed_cell_count = b.line.cells.len();
+            }
+        }
+        let mut builder = Builder {
+            line: LogicalLine::default(),
+            trimmed_text_len: 0,
+            trimmed_cell_count: 0,
+        };
+        let ok = unsafe {
+            tpui_vt_logical_line(
+                self.handle.as_ptr(),
+                self.cols,
+                self.rows,
+                col,
+                row,
+                visit,
+                (&mut builder as *mut Builder).cast(),
+            )
+        };
+        if !ok {
+            return None;
+        }
+        builder.line.text.truncate(builder.trimmed_text_len);
+        builder.line.cells.truncate(builder.trimmed_cell_count);
+        Some(builder.line)
     }
 
     pub fn copy(&mut self) -> Option<String> {
@@ -983,5 +1237,76 @@ mod tests {
         assert_eq!(terminal.kitty_image(2).unwrap().rgba, [255, 0, 0, 255]);
         assert!(terminal.tick_animations(delay).is_some());
         assert_eq!(terminal.kitty_image(2).unwrap().rgba, [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn select_all_copies_scrollback_and_viewport() {
+        let mut terminal = Terminal::new(3, 20).unwrap();
+        terminal.write(b"line one\r\nline two\r\nline three\r\nline four\r\nline five");
+        assert!(terminal.select_all());
+        let copied = terminal.copy().expect("select_all should produce copyable selection");
+        assert!(copied.contains("line one"), "{copied:?}");
+        assert!(copied.contains("line five"), "{copied:?}");
+    }
+
+    #[test]
+    fn search_finds_scrollback_and_viewport_matches_and_steps() {
+        let mut terminal = Terminal::new(3, 20).unwrap();
+        terminal.write(b"alpha first\r\nbeta\r\ngamma\r\ndelta\r\nalpha second\r\nALPHA third");
+        assert!(terminal.search_set("alpha"));
+        for _ in 0..32 {
+            if terminal.search_advance(16) == SearchStatus::Complete {
+                break;
+            }
+        }
+        let res = terminal.search_results();
+        assert_eq!(res.total, 3);
+        assert_eq!(res.current, None);
+
+        // Select older from idle selects the newest match (index 2 of 0..3).
+        assert!(terminal.search_select_older());
+        let res = terminal.search_results();
+        assert_eq!(res.total, 3);
+        assert_eq!(res.current, Some(2));
+        assert!(res.spans.iter().any(|s| s.selected));
+
+        // Previous (older) steps up into scrollback: 2 -> 1 -> 0 (oldest, scrolling into view).
+        assert!(terminal.search_select_older());
+        assert_eq!(terminal.search_results().current, Some(1));
+        assert!(terminal.search_select_older());
+        let oldest = terminal.search_results();
+        assert_eq!(oldest.current, Some(0));
+        assert!(
+            oldest.spans.iter().any(|s| s.selected),
+            "selecting scrollback match scrolls it into the viewport"
+        );
+
+        // Next (newer) moves back toward bottom: 0 -> 1.
+        assert!(terminal.search_select_newer());
+        assert_eq!(terminal.search_results().current, Some(1));
+
+        // Clearing search resets totals and spans.
+        assert!(terminal.search_set(""));
+        let cleared = terminal.search_results();
+        assert_eq!(cleared.total, 0);
+        assert!(cleared.spans.is_empty());
+    }
+
+    #[test]
+    fn logical_line_unwraps_soft_wraps_and_reads_osc8_hyperlinks() {
+        let mut terminal = Terminal::new(5, 16).unwrap();
+        terminal.write(
+            b"see \x1b]8;;https://paseo.sh/docs/guide\x1b\\paseo docs link here\x1b]8;;\x1b\\ ok",
+        );
+        let line = terminal.logical_line(4, 0).expect("logical line at row 0");
+        assert_eq!(line.text, "see paseo docs link here ok");
+        assert_eq!(line.hyperlinks.len(), 1);
+        assert_eq!(line.hyperlinks[0].uri, "https://paseo.sh/docs/guide");
+        assert_eq!(&line.text[line.hyperlinks[0].range.clone()], "paseo docs link here");
+
+        let cells = line.viewport_cells_in(line.hyperlinks[0].range.clone(), 5);
+        assert_eq!(cells.len(), 2, "wrapped OSC 8 link spans two viewport rows: {cells:?}");
+        assert_eq!(cells[0], (0, 4, 16));
+        assert_eq!(cells[1], (1, 0, 8));
     }
 }

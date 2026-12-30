@@ -30,7 +30,7 @@ use crate::state::{ActiveView, AppState, ConnectionState, ExplorerTab};
 use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::disk::show_disk_tab;
-use crate::ui::sidebar::BAR_HEIGHT;
+use crate::ui::sidebar::{BAR_HEIGHT, bar_center};
 use crate::ui::tab_drag;
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::{CARD_MARGIN, frame_stats};
@@ -104,6 +104,8 @@ pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
 fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let rect = ui.max_rect();
     ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let sheet = rect.with_min_y(rect.top() + BAR_HEIGHT).shrink2(Vec2::new(2.0, 0.0));
+    super::paint_sheet(ui.painter(), p, sheet, p.surface_sidebar);
     match show_tabs(ui, state, p) {
         TabAction::Switch => {
             state.sync_explorer_for_selected();
@@ -138,10 +140,14 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     state.sync_board(true);
     state.sync_cua(true);
     let mut well;
-    let ui = if p.win2k {
-        let frame = ui.available_rect_before_wrap().shrink2(Vec2::new(2.0, 0.0));
-        crate::win2k::paint_bevel(ui.painter(), frame, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
-        let inside = frame.shrink(2.0);
+    let ui = if p.win2k || p.winxp {
+        let inside = if p.win2k {
+            let frame = sheet.shrink(4.0);
+            crate::win2k::paint_bevel(ui.painter(), frame, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
+            frame.shrink(2.0)
+        } else {
+            sheet.shrink(1.0)
+        };
         well = ui.new_child(egui::UiBuilder::new().max_rect(inside));
         well.set_clip_rect(inside.intersect(ui.clip_rect()));
         &mut well
@@ -233,8 +239,7 @@ enum TabAction {
 /// Draws the tab bar. Returns whether the user switched tabs or requested a manual refresh.
 fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
     let mut action = TabAction::None;
-    // The rule continues the top edge of the page beside it.
-    sub_bar(ui, p, BAR_HEIGHT, |ui| {
+    show_bar(ui, BAR_HEIGHT, |ui| {
         let changes = state.explorer.diff_files.len();
         let (open_tasks, done_tasks, total_tasks) = tasks::explorer_task_totals(state);
         let processes = state.workspace_spawned_processes().len();
@@ -432,6 +437,10 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             }
         });
     });
+    if !(p.win2k || p.winxp) {
+        // The rule continues the top edge of the page beside it.
+        hairline(ui, p);
+    }
     action
 }
 
@@ -442,13 +451,19 @@ pub(crate) fn sub_bar_height() -> f32 {
 
 /// A toolbar with a rule under it.
 pub(crate) fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnce(&mut Ui)) {
+    show_bar(ui, height, content);
+    hairline(ui, p);
+}
+
+fn show_bar(ui: &mut Ui, height: f32, content: impl FnOnce(&mut Ui)) {
     let control_h = ui_row(CONTROL_HEIGHT);
     let size = Vec2::new(ui.available_width(), height);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     // Exact control height (matches inner scroll area height).
     let row = Vec2::new(bar.width() - 2.0 * MARGIN, control_h);
     // Rounds down the page, which lines the tabs up with the main tab bar.
-    let top = (bar.center().y - control_h * 0.5).round_to_pixels(ui.pixels_per_point());
+    let center = if height == BAR_HEIGHT { bar_center(ui, bar) } else { bar.center().y };
+    let top = (center - control_h * 0.5).round_to_pixels(ui.pixels_per_point());
     let mut child = ui.new_child(
         UiBuilder::new()
             .max_rect(Rect::from_min_size(Pos2::new(bar.left() + MARGIN, top), row))
@@ -456,7 +471,6 @@ pub(crate) fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnc
     );
     child.spacing_mut().item_spacing.x = 4.0;
     content(&mut child);
-    hairline(ui, p);
 }
 
 const UNREAD_HEIGHT: f32 = 16.0;
@@ -568,14 +582,9 @@ fn tab_button(
     let size = Vec2::new(text.width(style), CONTROL_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let hovered = resp.hovered() || resp.has_focus();
-    if p.win2k {
-        crate::win2k::paint_tab(ui.painter(), rect, active);
-        if hovered {
-            crate::win2k::paint_focus(ui.painter(), rect.shrink(3.0), p.foreground);
-        }
-    } else if p.winxp {
-        crate::winxp::paint_tab(ui.painter(), rect, active, hovered);
-        if resp.has_focus() {
+    if p.win2k || p.winxp {
+        super::tabs::paint_classic_tab(ui, p, rect, active, hovered, p.surface_sidebar);
+        if p.winxp {
             paint_focus_ring(ui, p, rect.shrink(2.0), &resp);
         }
     } else {
@@ -730,16 +739,43 @@ pub(super) fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
             );
         });
     } else {
-        show_source(ui, &p, view_id(), &path, content, code_size);
+        let jump_line = state
+            .explorer
+            .preview_scroll_line
+            .take_if(|(p, _)| *p == path)
+            .map(|(_, l)| l);
+        let highlight_line = state
+            .explorer
+            .preview_highlight_line
+            .as_ref()
+            .filter(|(p, _)| *p == path)
+            .map(|(_, l)| *l);
+        show_source_at(ui, &p, view_id(), &path, content, code_size, jump_line, highlight_line);
     }
     if back {
         state.explorer.preview_path = None;
         state.explorer.preview_error = None;
+        state.explorer.preview_scroll_line = None;
+        state.explorer.preview_highlight_line = None;
     }
 }
 
 /// Highlighted line-numbered text preview cached under `id`.
 pub fn show_source(ui: &mut Ui, p: &Palette, id: Id, path: &str, content: &str, font_size: f32) {
+    show_source_at(ui, p, id, path, content, font_size, None, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_source_at(
+    ui: &mut Ui,
+    p: &Palette,
+    id: Id,
+    path: &str,
+    content: &str,
+    font_size: f32,
+    scroll_to_line: Option<u32>,
+    highlight_line: Option<u32>,
+) {
     with_explorer_state(id, |view| {
         let cache = &mut view.preview_cache;
         cache.ensure_fresh(path, content);
@@ -749,7 +785,16 @@ pub fn show_source(ui: &mut Ui, p: &Palette, id: Id, path: &str, content: &str, 
         {
             ui.ctx().request_repaint();
         }
-        show_code(ui, p, path, font_size, cache.lines(), cache.max_columns());
+        show_code(
+            ui,
+            p,
+            path,
+            font_size,
+            cache.lines(),
+            cache.max_columns(),
+            scroll_to_line,
+            highlight_line,
+        );
     });
 }
 
@@ -897,6 +942,7 @@ fn visible_line_window<'a>(
 }
 
 /// Line-numbered source (gutter stays fixed during horizontal scroll).
+#[allow(clippy::too_many_arguments)]
 fn show_code(
     ui: &mut Ui,
     p: &Palette,
@@ -904,6 +950,8 @@ fn show_code(
     font_size: f32,
     lines: &[PreviewLine],
     max_columns: usize,
+    scroll_to_line: Option<u32>,
+    highlight_line: Option<u32>,
 ) {
     let metrics = CodeMetrics::new(ui, font_size, 1.5);
     let gutter = metrics.gutter(lines.len());
@@ -912,7 +960,11 @@ fn show_code(
     let view = ui.available_rect_before_wrap();
     let code_w = gutter + max_columns as f32 * metrics.column_width + 16.0;
     let width = view.width().max(code_w.ceil());
-    let area = egui::ScrollArea::both().auto_shrink([false, false]);
+    let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
+    if let Some(target) = scroll_to_line.filter(|&l| l > 0) {
+        let target_y = ((target.saturating_sub(1) as f32) * metrics.row_height - view.height() * 0.35).max(0.0);
+        area = area.vertical_scroll_offset(target_y);
+    }
     tab_scroll(ui, &format!("preview/{path}"), area, |ui, area| {
         show_with_end_fades(ui, area, |ui, viewport| {
             ui.set_min_size(Vec2::new(width, lines.len() as f32 * metrics.row_height));
@@ -926,6 +978,9 @@ fn show_code(
                 }
                 let top = origin.y + top;
                 let row = Rect::from_x_y_ranges(view.x_range(), top..=top + metrics.row_height);
+                if highlight_line == Some((index + 1) as u32) {
+                    ui.painter().rect_filled(row, 0.0, p.surface_selected);
+                }
                 let number_right = view.left() + gutter - 4.0;
                 metrics.paint_number(ui.painter(), number_right, row.center().y, index + 1, p);
                 let rect = row.with_min_x(view.left() + gutter);

@@ -28,7 +28,7 @@ mod tests;
 
 use crate::state::AppState;
 use crate::ui::widgets;
-use crate::{flow, motion};
+use crate::{flow, motion, win2k};
 use eframe::egui_wgpu;
 use egui::emath::TSTransform;
 use egui::epaint::{ClippedShape, Primitive, RectShape, TextShape};
@@ -63,6 +63,7 @@ pub enum Pane {
     Explorer,
     Composer,
     Conversation,
+    Appearance,
 }
 
 impl Pane {
@@ -180,6 +181,7 @@ struct Notes {
 /// What a frame can keep. [`Panes::begin`] decides it before anything is painted.
 #[derive(Clone, Copy, Default)]
 struct Frame {
+    meshes: bool,
     /// The pass of [`flow`].
     pass: u64,
     now: f64,
@@ -215,7 +217,7 @@ impl Frame {
 
 thread_local! {
     static FRAME: Cell<Frame> = const { Cell::new(Frame {
-        pass: 0, now: 0.0, scale: 1.0, all: true, stale: 0, repeats: 0, plain: true, passing: false, typed: false,
+        meshes: false, pass: 0, now: 0.0, scale: 1.0, all: true, stale: 0, repeats: 0, plain: true, passing: false, typed: false,
         pointer: None, moved: false, scrolls: Vec2b::FALSE, hits_changed: false,
     }) };
     static KEPT: RefCell<IdMap<Rc<Kept>>> = RefCell::default();
@@ -235,6 +237,8 @@ thread_local! {
     static HOVERED: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
     /// Textures that were replaced.
     static REPLACED: RefCell<Vec<TextureId>> = const { RefCell::new(Vec::new()) };
+    /// A hidden part may return after the frame that changed it. One pass number per pane bit.
+    static INVALIDATED: Cell<[u64; 8]> = const { Cell::new([0; 8]) };
     /// See [`Changes::rows`].
     static ROWS: RefCell<Vec<(String, usize)>> = const { RefCell::new(Vec::new()) };
     /// See [`Changes::listed`].
@@ -454,6 +458,7 @@ struct Look {
     screen: Rect,
     scale: u32,
     atlas: (u32, [usize; 2]),
+    options: egui::epaint::TessellationOptions,
     focused: Option<Id>,
     at_it: bool,
     modifiers: egui::Modifiers,
@@ -470,6 +475,7 @@ struct Look {
 #[derive(Default)]
 pub struct Panes {
     window: u64,
+    meshes: bool,
     /// A thread finished something since the last frame.
     work_done: Arc<AtomicBool>,
     /// Targeted panes dirtied by [`wake_panes`] since the last frame.
@@ -495,6 +501,11 @@ pub fn keep(keep: bool) {
 }
 
 impl Panes {
+    /// A renderer consumes triangles. Shape readers need the original labels and rectangles.
+    pub fn for_renderer() -> Self {
+        Self { meshes: true, ..Self::default() }
+    }
+
     /// Computes frame retention rules before painting.
     pub fn begin(&mut self, ctx: &egui::Context, state: &AppState, changes: Changes) {
         static WINDOWS: AtomicU64 = AtomicU64::new(1);
@@ -522,6 +533,7 @@ impl Panes {
             && state.command_center.preview_theme.is_none();
         let moves = in_palette && !crate::ui::command_center::lists_themes();
         let writes = in_composer || in_palette;
+        let options = ctx.tessellation_options(|options| *options);
         let (now, pointer, wheel, typed, discrete, look) = ctx.input(|i| {
             let mut typed = false;
             let mut expected = |event: &Event| match event {
@@ -545,6 +557,7 @@ impl Panes {
                 screen: i.viewport_rect(),
                 scale,
                 atlas: (resets, atlas),
+                options,
                 focused,
                 at_it: i.focused,
                 modifiers: egui::Modifiers { shift: i.modifiers.shift && !writes, ..i.modifiers },
@@ -606,6 +619,7 @@ impl Panes {
         }
         let (_, repeats) = DISCARDS.take();
         let frame = Frame {
+            meshes: self.meshes,
             pass: flow::pass().0,
             now,
             scale: ctx.pixels_per_point(),
@@ -659,6 +673,23 @@ impl Panes {
     /// Ends a pass, after everything that may ask for another. The glyph atlas may have been replaced
     /// after a part was kept with the old one.
     pub fn end(&mut self, ctx: &egui::Context) {
+        let frame = FRAME.get();
+        if frame.all || REPLACED.with_borrow(|textures| !textures.is_empty()) {
+            INVALIDATED.set([frame.pass; 8]);
+        } else {
+            let mut dirty = frame.stale | frame.repeats;
+            if frame.typed {
+                dirty |= Pane::Composer.bit();
+            }
+            if dirty != 0 {
+                let mut passes = INVALIDATED.get();
+                while dirty != 0 {
+                    passes[dirty.trailing_zeros() as usize] = frame.pass;
+                    dirty &= dirty - 1;
+                }
+                INVALIDATED.set(passes);
+            }
+        }
         self.goes_on = !paints_whole() && discards(ctx) == DISCARDS.get().0;
         if !paints_whole() && self.look.is_some_and(|look| look.atlas.1 != ctx.fonts(|f| f.font_image_resolution())) {
             ctx.request_discard("the glyph atlas grew");
@@ -768,6 +799,8 @@ struct Kept {
     zones: Vec<(Rect, bool)>,
     scrubs: Vec<Rect>,
     wheels: Vec<(Rect, Vec2b)>,
+    /// See [`win2k::dress_part`].
+    bars: Vec<win2k::Bar>,
     /// The pointer was over it, or over a widget of it.
     hot: bool,
     /// Pointer was inside when last shown.
@@ -922,6 +955,10 @@ impl Kept {
             return Err("wheel");
         }
         let unseen = self.shown.get() + 1 < f.pass;
+        // Replaying a panel shows its rows without advancing their individual pass counters.
+        if self.parent.is_none() && unseen && self.shown.get() < INVALIDATED.get()[self.pane as usize] {
+            return Err("changed while hidden");
+        }
         if (f.hits_changed || unseen) && hits_of(&self.reads) != self.hits {
             return Err("hits");
         }
@@ -965,6 +1002,7 @@ impl Kept {
             let (rect, cursor_rect) = (ime.rect.translate(by), ime.cursor_rect.translate(by));
             ctx.output_mut(|o| o.ime = Some(IMEOutput { rect, cursor_rect, ..ime }));
         }
+        win2k::add_part_bars(&self.bars, by, clip);
         if let Some(due) = self.due {
             ctx.request_repaint_after(Duration::from_secs_f64((due - f.now).max(1e-9)));
         }
@@ -1011,14 +1049,56 @@ impl Kept {
 impl Picture {
     fn uses(&self, textures: &[TextureId]) -> bool {
         let uses = |group: &gpu::Group| textures.iter().any(|texture| group.uses(*texture));
-        self.pieces.iter().any(|piece| matches!(piece, Piece::Gpu(groups) if groups.iter().any(uses)))
+        self.pieces.iter().chain(self.folded.get().into_iter().flatten())
+            .any(|piece| matches!(piece, Piece::Gpu(groups) if groups.iter().any(uses)))
     }
+}
+
+/// Fold only adjacent static shapes. A texture missing on the first pass may now be on the GPU.
+/// The original pieces keep the textures alive for both paths.
+fn fold_shapes(ctx: &egui::Context, run: &[Piece], clip: Rect, scale: f32, folded: &mut Vec<Piece>) -> bool {
+    let gpu = gpu::is_used();
+    // Small CPU runs still cost a mesh copy on every replay.
+    if !gpu && (!FRAME.get().meshes || run.len() < 16) {
+        return false;
+    }
+    if ctx.tessellation_options(|o| o.debug_paint_clip_rects || o.debug_ignore_clip_rects) {
+        return false;
+    }
+    let shapes = run.iter().map(|piece| {
+        let Piece::Shape(shape, _) = piece else { unreachable!() };
+        moved(shape, Vec2::ZERO, clip)
+    }).collect();
+    let meshes = ctx.tessellate(shapes, scale);
+    if meshes.iter().any(|m| !matches!(m.primitive, Primitive::Mesh(_))) {
+        return false;
+    }
+    if gpu {
+        let Some(groups) = gpu::upload(ctx, &[meshes], clip, 0.0, scale) else { return false };
+        if let Some(group) = groups.into_iter().flatten().next() {
+            folded.push(Piece::Gpu([group].into()));
+        }
+    } else {
+        folded.extend(crate::render_cache::mesh_shapes(meshes).map(|s| Piece::Shape(s, None)));
+    }
+    true
 }
 
 fn fold(ctx: &egui::Context, pieces: &[Piece], clip: Rect) -> Vec<Piece> {
     let scale = FRAME.get().scale;
     let mut folded: Vec<Piece> = Vec::with_capacity(pieces.len());
-    for piece in pieces.iter().filter(|piece| !piece.is_over()) {
+    let shape = |piece: &Piece| matches!(piece, Piece::Shape(..));
+    for run in pieces.chunk_by(|a, b| shape(a) && shape(b)) {
+        let piece = &run[0];
+        if shape(piece) {
+            if !fold_shapes(ctx, run, clip, scale, &mut folded) {
+                folded.extend_from_slice(run);
+            }
+            continue;
+        }
+        if piece.is_over() {
+            continue;
+        }
         match (piece, folded.last_mut()) {
             // What was between them is over.
             (Piece::Gpu(next), Some(Piece::Gpu(groups))) => {
@@ -1086,15 +1166,20 @@ fn paint(ui: &Ui, picture: &[Piece], by: Vec2, clip: Rect) {
             return;
         }
         let (steps, home, frame) = (std::mem::take(steps), clip.min, FRAME.get().pass);
-        let paint = gpu::Paint { steps, by, home, white: gpu::white(), frame, slot: Default::default() };
+        let white = if steps.iter().any(|step| matches!(step, gpu::Step::Moved(_))) { gpu::white() } else { None };
+        let paint = gpu::Paint { steps, by, home, white, frame, slot: Default::default() };
         let shape = Shape::Callback(egui_wgpu::Callback::new_paint_callback(clip, paint));
         ui.painter().with_clip_rect(clip).add(shape);
     };
-    for piece in picture {
-        match piece {
-            Piece::Shape(shape, _) => {
+    let shape = |piece: &Piece| matches!(piece, Piece::Shape(..));
+    for run in picture.chunk_by(|a, b| shape(a) && shape(b)) {
+        match &run[0] {
+            Piece::Shape(..) => {
                 draw(&mut steps);
-                add_shapes(ui.ctx(), ui.layer_id(), [moved(shape, by, clip)]);
+                add_shapes(ui.ctx(), ui.layer_id(), run.iter().map(|piece| {
+                    let Piece::Shape(shape, _) = piece else { unreachable!() };
+                    moved(shape, by, clip)
+                }));
             }
             Piece::Gpu(groups) => steps.push(gpu::Step::Kept(Arc::clone(groups))),
             Piece::Moving(part) => {
@@ -1218,6 +1303,7 @@ struct Recording {
 struct Around {
     painted: PaintList,
     discards: usize,
+    bars: usize,
     notes: Option<Notes>,
     asked: Option<Duration>,
     widgets: (usize, usize),
@@ -1270,6 +1356,7 @@ fn find(ui: &Ui, what: Part) -> Result<Rc<Kept>, Recording> {
         Box::new(Around {
             painted: ctx.graphics_mut(|g| std::mem::take(g.entry(layer))),
             discards: discards(ctx),
+            bars: win2k::part_bar_count(),
             notes: NOTES.replace(Some(Notes::default())),
             asked: ASKED.take(),
             widgets: widget_counts(ctx, layer),
@@ -1317,7 +1404,8 @@ impl Recording {
             widgets::keep_animated();
         }
         let mut painted = ctx.graphics_mut(|g| std::mem::replace(g.entry(layer), around.painted));
-        let shapes = take_shapes(&mut painted);
+        let mut shapes = take_shapes(&mut painted);
+        win2k::dress_part(ctx, layer, &mut shapes);
         let (first, floating) = around.widgets;
         let (last, floats) = widget_counts(ctx, layer);
         // Frees its place on the GPU for what comes now.
@@ -1400,6 +1488,7 @@ impl Recording {
             zones: notes.zones,
             scrubs: notes.scrubs,
             wheels: notes.wheels,
+            bars: win2k::part_bars_after(around.bars),
             hits: hits_of(&reads.widgets),
             reads: reads.widgets,
             cursors: reads.cursors,
@@ -1677,10 +1766,7 @@ fn bake(
             None => {
                 is_final = false;
                 for (run, meshes) in runs.iter_mut().zip(meshes) {
-                    run.extend(meshes.into_iter().filter_map(|p| match p.primitive {
-                        Primitive::Mesh(mesh) => Some(ClippedShape::new(p.clip_rect, Shape::mesh(mesh))),
-                        Primitive::Callback(_) | Primitive::Clear(_) => None,
-                    }));
+                    run.extend(crate::render_cache::mesh_shapes(meshes));
                 }
             }
         }

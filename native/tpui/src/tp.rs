@@ -4,6 +4,7 @@
 use crate::{cpu_limit, host, processes};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ pub const INSTALL_COMMAND: &str =
 
 /// How long `tp doctor` or `tp update --check` may take.
 const CHECK: Duration = Duration::from_secs(30);
+/// Short timeout for probing a binary's `--version` output.
+const VERSION_CHECK: Duration = Duration::from_secs(5);
 /// How long `tp update` or `tp install` may take to download and unpack a release.
 const UPDATE: Duration = Duration::from_secs(10 * 60);
 /// How long a daemon may take to stop and start again. `tp` gives the old one two minutes to stop.
@@ -580,6 +583,397 @@ impl MigrateReport {
     }
 }
 
+/// Which local daemon implementation is installed or active on this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DaemonRuntime {
+    StandardPaseo,
+    TurboPaseo,
+}
+
+impl DaemonRuntime {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TurboPaseo => "TurboPaseo (native)",
+            Self::StandardPaseo => "Standard Paseo",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::TurboPaseo => "TurboPaseo",
+            Self::StandardPaseo => "Standard Paseo",
+        }
+    }
+}
+
+/// Detection details for one local daemon runtime.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuntimeInfo {
+    pub installed: bool,
+    pub binary: Option<PathBuf>,
+    pub version: Option<String>,
+}
+
+/// Installed and active local daemon runtimes detected on a background thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DetectedRuntimes {
+    pub turbopaseo: RuntimeInfo,
+    pub standard_paseo: RuntimeInfo,
+    pub active: Option<DaemonRuntime>,
+}
+
+impl DetectedRuntimes {
+    pub fn info(&self, runtime: DaemonRuntime) -> &RuntimeInfo {
+        match runtime {
+            DaemonRuntime::TurboPaseo => &self.turbopaseo,
+            DaemonRuntime::StandardPaseo => &self.standard_paseo,
+        }
+    }
+}
+
+/// Candidate binary locations for local daemon runtime detection.
+/// Production code populates this from `PATH` and standard install directories;
+/// unit tests inject isolated temporary paths.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuntimeProbePaths {
+    pub turbopaseo_candidates: Vec<PathBuf>,
+    pub standard_paseo_candidates: Vec<PathBuf>,
+}
+
+impl RuntimeProbePaths {
+    /// Collects host `PATH` and standard install locations for TurboPaseo and Standard Paseo.
+    pub fn host() -> Self {
+        let home = std::env::home_dir();
+        let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|raw| std::env::split_paths(&raw).collect())
+            .unwrap_or_default();
+
+        let tp_names: &[&str] = if cfg!(windows) { &["paseo-tp.exe"] } else { &["paseo-tp"] };
+        let paseo_names: &[&str] = if cfg!(windows) { &["paseo.cmd", "paseo.exe"] } else { &["paseo"] };
+
+        let mut turbopaseo_candidates = Vec::new();
+        if let Some(prefix) = std::env::var_os("TP_PREFIX").map(PathBuf::from) {
+            for name in tp_names {
+                turbopaseo_candidates.push(prefix.join("bin").join(name));
+                turbopaseo_candidates.push(prefix.join("opt").join("turbopaseo").join("current").join(name));
+            }
+        }
+        if let Some(home) = &home {
+            for prefix in [home.join(".local"), home.join(APART)] {
+                for name in tp_names {
+                    turbopaseo_candidates.push(prefix.join("bin").join(name));
+                    turbopaseo_candidates.push(prefix.join("opt").join("turbopaseo").join("current").join(name));
+                }
+            }
+        }
+        for dir in &path_dirs {
+            for name in tp_names {
+                turbopaseo_candidates.push(dir.join(name));
+            }
+        }
+
+        let mut standard_paseo_candidates = Vec::new();
+        for dir in &path_dirs {
+            for name in paseo_names {
+                standard_paseo_candidates.push(dir.join(name));
+            }
+        }
+        if let Some(home) = &home {
+            for name in paseo_names {
+                standard_paseo_candidates.push(home.join(".local").join("bin").join(name));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            for dir in ["/usr/local/bin", "/opt/homebrew/bin"] {
+                for name in paseo_names {
+                    standard_paseo_candidates.push(Path::new(dir).join(name));
+                }
+            }
+        }
+        if let Some(npm_prefix) = std::env::var_os("NPM_CONFIG_PREFIX").map(PathBuf::from) {
+            for name in paseo_names {
+                if cfg!(windows) {
+                    standard_paseo_candidates.push(npm_prefix.join(name));
+                } else {
+                    standard_paseo_candidates.push(npm_prefix.join("bin").join(name));
+                }
+            }
+        }
+        if let Some(bun_install) = std::env::var_os("BUN_INSTALL").map(PathBuf::from) {
+            for name in paseo_names {
+                standard_paseo_candidates.push(bun_install.join("bin").join(name));
+            }
+        }
+        if let Some(pnpm_home) = std::env::var_os("PNPM_HOME").map(PathBuf::from) {
+            for name in paseo_names {
+                standard_paseo_candidates.push(pnpm_home.join(name));
+            }
+        }
+        if let Some(home) = &home {
+            for rel in [
+                ".npm-global/bin",
+                ".npm-packages/bin",
+                ".npm/bin",
+                ".bun/bin",
+                ".local/share/pnpm",
+                ".volta/bin",
+            ] {
+                let dir = home.join(rel);
+                for name in paseo_names {
+                    standard_paseo_candidates.push(dir.join(name));
+                }
+            }
+        }
+        #[cfg(windows)]
+        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            let npm_dir = appdata.join("npm");
+            for name in paseo_names {
+                standard_paseo_candidates.push(npm_dir.join(name));
+            }
+        }
+
+        Self { turbopaseo_candidates, standard_paseo_candidates }
+    }
+}
+
+/// Outcome of a completed local daemon runtime switch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwitchRuntimeOutcome {
+    pub target: DaemonRuntime,
+    pub lifecycle: Option<LifecycleResult>,
+}
+
+/// Error returned when switching local daemon runtimes fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwitchRuntimeError {
+    pub message: String,
+    /// True when the previous daemon was stopped before the target failed to start.
+    pub stopped_previous: bool,
+}
+
+fn path_looks_like_turbopaseo(path: &Path) -> bool {
+    if crate::releases::is_in_tp_prefix(path) {
+        return true;
+    }
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower == "paseo-tp" || lower.starts_with("paseo-tp.") || lower.starts_with("paseo-tp-")
+        })
+}
+
+/// Returns whether `path` or its resolved symlink target belongs to TurboPaseo
+/// (inside `opt/turbopaseo/` or named `paseo-tp*`).
+pub(crate) fn is_turbopaseo_binary(path: &Path) -> bool {
+    if path_looks_like_turbopaseo(path) {
+        return true;
+    }
+    if let Ok(target) = std::fs::read_link(path) {
+        let resolved = if target.is_relative() {
+            path.parent().map_or_else(|| target.clone(), |dir| dir.join(&target))
+        } else {
+            target
+        };
+        if path_looks_like_turbopaseo(&resolved) {
+            return true;
+        }
+    }
+    std::fs::canonicalize(path).is_ok_and(|canon| path_looks_like_turbopaseo(&canon))
+}
+
+fn version_looks_like_turbopaseo(version: &str) -> bool {
+    let lower = version.to_ascii_lowercase();
+    lower.contains("turbopaseo")
+        || lower.contains("paseo-tp")
+        || lower.contains("-tp-")
+        || lower.ends_with("-tp")
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn probe_binary_version(binary: &Path, direct: bool) -> Option<String> {
+    let mut cmd = if direct {
+        Command::new(binary)
+    } else {
+        host::command(binary, &[])
+    };
+    cmd.arg("--version");
+    let out = cpu_limit::run_within(&mut cmd, VERSION_CHECK).ok()?;
+    out.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+fn detect_standard_paseo(candidates: &[PathBuf], direct: bool) -> RuntimeInfo {
+    let mut seen = HashSet::new();
+    for candidate in candidates {
+        if !is_executable_file(candidate) {
+            continue;
+        }
+        if is_turbopaseo_binary(candidate) {
+            continue;
+        }
+        let key = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        let Some(version) = probe_binary_version(candidate, direct) else {
+            continue;
+        };
+        if version_looks_like_turbopaseo(&version) {
+            continue;
+        }
+        return RuntimeInfo {
+            installed: true,
+            binary: Some(candidate.clone()),
+            version: Some(version),
+        };
+    }
+    RuntimeInfo::default()
+}
+
+fn detect_turbopaseo(
+    status: Option<&StatusReport>,
+    candidates: &[PathBuf],
+    direct: bool,
+) -> RuntimeInfo {
+    let mut seen = HashSet::new();
+    let mut found_candidate: Option<PathBuf> = None;
+    for candidate in candidates {
+        if !is_executable_file(candidate) {
+            continue;
+        }
+        let key = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.clone());
+        if seen.insert(key) {
+            found_candidate = Some(candidate.clone());
+            break;
+        }
+    }
+
+    if let Some(st) = status.filter(|s| s.is_installed()) {
+        let binary = found_candidate
+            .or_else(|| {
+                let link = st.link.trim();
+                (!link.is_empty()).then(|| PathBuf::from(link))
+            })
+            .or_else(|| st.link_target.as_deref().filter(|s| !s.trim().is_empty()).map(PathBuf::from))
+            .or_else(|| st.path.as_deref().filter(|s| !s.trim().is_empty()).map(PathBuf::from));
+        let version = st
+            .tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                st.daemon
+                    .as_ref()
+                    .and_then(|d| d.version.as_deref())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                binary
+                    .as_deref()
+                    .filter(|path| is_executable_file(path))
+                    .and_then(|path| probe_binary_version(path, direct))
+            });
+        return RuntimeInfo { installed: true, binary, version };
+    }
+
+    if let Some(candidate) = found_candidate {
+        let version = probe_binary_version(&candidate, direct);
+        return RuntimeInfo {
+            installed: true,
+            binary: Some(candidate),
+            version,
+        };
+    }
+
+    RuntimeInfo::default()
+}
+
+/// Determines which local daemon runtime is currently active from `tp status` and the
+/// connected local `ServerInfo::is_turbopaseo_daemon()`.
+pub fn resolve_active_runtime(
+    status: Option<&StatusReport>,
+    connected_is_turbopaseo: Option<bool>,
+) -> Option<DaemonRuntime> {
+    if let Some(st) = status.filter(|s| s.is_running()) {
+        if let Some(exe) = st
+            .daemon
+            .as_ref()
+            .and_then(|d| d.executable.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(if is_turbopaseo_binary(Path::new(exe)) {
+                DaemonRuntime::TurboPaseo
+            } else {
+                DaemonRuntime::StandardPaseo
+            });
+        }
+        if let Some(is_tp) = connected_is_turbopaseo {
+            return Some(if is_tp {
+                DaemonRuntime::TurboPaseo
+            } else {
+                DaemonRuntime::StandardPaseo
+            });
+        }
+        if st
+            .daemon
+            .as_ref()
+            .and_then(|d| d.version.as_deref())
+            .is_some_and(version_looks_like_turbopaseo)
+            || st.is_installed()
+        {
+            return Some(DaemonRuntime::TurboPaseo);
+        }
+    }
+    connected_is_turbopaseo.map(|is_tp| {
+        if is_tp {
+            DaemonRuntime::TurboPaseo
+        } else {
+            DaemonRuntime::StandardPaseo
+        }
+    })
+}
+
+fn is_keep_terminals_unsupported(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("keep-terminals")
+        && (lower.contains("unknown option")
+            || lower.contains("unrecognized option")
+            || lower.contains("unexpected argument")
+            || lower.contains("unknown flag"))
+}
+
+fn is_already_stopped_error(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("not running")
+        || lower.contains("no daemon")
+        || lower.contains("already stopped")
+}
+
 /// Runner for `tp` CLI subcommands. Defaults to auto-detected `tp` (`TP_PREFIX`, `~/.local`,
 /// `~/.local/turbopaseo`, or `PATH`); tests inject a fake executable via [`TpCli::with_program`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -748,6 +1142,159 @@ impl TpCli {
         self.push_home_arg(&mut args);
         let text = self.run_raw(&args, CHANGE, false)?;
         parse_json(&text, "tp migrate --fix")
+    }
+
+    /// Detects installed local daemon runtimes (TurboPaseo native and Standard Paseo) and which
+    /// runtime is currently active. Runs external `--version` probes, so call on a worker thread.
+    pub fn detect_runtimes(
+        &self,
+        status: Option<&StatusReport>,
+        connected_is_turbopaseo: Option<bool>,
+        probe_paths: Option<&RuntimeProbePaths>,
+    ) -> DetectedRuntimes {
+        let active = resolve_active_runtime(status, connected_is_turbopaseo);
+        let (paths, direct) = match probe_paths {
+            Some(paths) => (paths.clone(), true),
+            None if cfg!(test) => {
+                // Under tests, never probe host PATH or standard install directories.
+                let turbopaseo = detect_turbopaseo(status, &[], true);
+                return DetectedRuntimes {
+                    turbopaseo,
+                    standard_paseo: RuntimeInfo::default(),
+                    active,
+                };
+            }
+            None => (RuntimeProbePaths::host(), false),
+        };
+        let mut tp_candidates = paths.turbopaseo_candidates;
+        if let Some(prefix) = &self.prefix {
+            let name = if cfg!(windows) { "paseo-tp.exe" } else { "paseo-tp" };
+            tp_candidates.insert(0, prefix.join("opt").join("turbopaseo").join("current").join(name));
+            tp_candidates.insert(0, prefix.join("bin").join(name));
+        }
+        let turbopaseo = detect_turbopaseo(status, &tp_candidates, direct);
+        let standard_paseo = detect_standard_paseo(&paths.standard_paseo_candidates, direct);
+        DetectedRuntimes {
+            turbopaseo,
+            standard_paseo,
+            active,
+        }
+    }
+
+    /// Switches the active local daemon runtime to `target`. Callers MUST confirm with the user
+    /// before invoking and run this on a background worker thread.
+    pub fn switch_runtime(
+        &self,
+        target: DaemonRuntime,
+        current_active: Option<DaemonRuntime>,
+        standard_paseo_bin: Option<&Path>,
+    ) -> Result<SwitchRuntimeOutcome, SwitchRuntimeError> {
+        match target {
+            DaemonRuntime::TurboPaseo => {
+                let mut stopped_previous = false;
+                if current_active != Some(DaemonRuntime::TurboPaseo)
+                    && let Some(paseo_bin) = standard_paseo_bin
+                {
+                    let stop_res = self
+                        .run_standard_paseo(paseo_bin, &["stop", "--keep-terminals"], false)
+                        .or_else(|detail| {
+                            if is_keep_terminals_unsupported(&detail) {
+                                self.run_standard_paseo(paseo_bin, &["stop"], false)
+                            } else {
+                                Err(detail)
+                            }
+                        });
+                    match stop_res {
+                        Ok(_) => stopped_previous = true,
+                        Err(detail) if is_already_stopped_error(&detail) => {}
+                        Err(detail) => {
+                            return Err(SwitchRuntimeError {
+                                message: format!("Could not stop Standard Paseo: {detail}"),
+                                stopped_previous: false,
+                            });
+                        }
+                    }
+                }
+                match self.start() {
+                    Ok(lifecycle) => Ok(SwitchRuntimeOutcome {
+                        target,
+                        lifecycle: Some(lifecycle),
+                    }),
+                    Err(trouble) => Err(SwitchRuntimeError {
+                        message: format!(
+                            "TurboPaseo failed to start: {}",
+                            trouble.display_message()
+                        ),
+                        stopped_previous,
+                    }),
+                }
+            }
+            DaemonRuntime::StandardPaseo => {
+                let Some(paseo_bin) = standard_paseo_bin else {
+                    return Err(SwitchRuntimeError {
+                        message: "Standard Paseo is not installed.".to_owned(),
+                        stopped_previous: false,
+                    });
+                };
+                let mut stopped_previous = false;
+                if current_active != Some(DaemonRuntime::StandardPaseo) {
+                    match self.stop() {
+                        Ok(res) => {
+                            stopped_previous =
+                                res.changed || current_active == Some(DaemonRuntime::TurboPaseo);
+                        }
+                        Err(Trouble::Missing) => {}
+                        Err(Trouble::Failed(detail)) if is_already_stopped_error(&detail) => {}
+                        Err(Trouble::Failed(detail)) => {
+                            return Err(SwitchRuntimeError {
+                                message: format!("Could not stop TurboPaseo: {detail}"),
+                                stopped_previous: false,
+                            });
+                        }
+                    }
+                }
+                match self.run_standard_paseo(paseo_bin, &["start"], true) {
+                    Ok(_) => Ok(SwitchRuntimeOutcome {
+                        target,
+                        lifecycle: None,
+                    }),
+                    Err(detail) => Err(SwitchRuntimeError {
+                        message: format!("Standard Paseo failed to start: {detail}"),
+                        stopped_previous,
+                    }),
+                }
+            }
+        }
+    }
+
+    fn run_standard_paseo(
+        &self,
+        bin: &Path,
+        subargs: &[&str],
+        prefer_shell: bool,
+    ) -> Result<String, String> {
+        let mut args: Vec<String> = Vec::with_capacity(subargs.len() + 3);
+        args.push("daemon".to_owned());
+        args.extend(subargs.iter().map(|s| (*s).to_owned()));
+        self.push_home_arg(&mut args);
+
+        let direct = self.program.is_some() || cfg!(test);
+        let mut command = if direct {
+            let mut cmd = Command::new(bin);
+            cmd.args(&args);
+            cmd
+        } else if prefer_shell && bin.is_file() {
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            in_shell_optional_env(bin.as_os_str(), None, &arg_refs)
+        } else {
+            let mut cmd = host::command(bin, &[]);
+            cmd.args(&args);
+            cmd
+        };
+        cpu_limit::run_within(&mut command, CHANGE).map_err(|error| {
+            let raw = crate::display::error_text(&error);
+            error_detail(&raw)
+        })
     }
 
     fn push_home_arg(&self, args: &mut Vec<String>) {
@@ -1852,5 +2399,217 @@ esac
         assert!(report.daemon_needs_restart());
         report.issues.clear();
         assert!(!report.daemon_needs_restart());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_paseo_to_turbopaseo_is_excluded_while_real_paseo_is_detected() {
+        use std::fs;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = std::env::temp_dir().join(format!(
+            "tpui-runtime-detect-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let tp_current = dir.join("opt/turbopaseo/current");
+        let local_bin = dir.join("local/bin");
+        let std_bin = dir.join("usr/local/bin");
+        fs::create_dir_all(&tp_current).unwrap();
+        fs::create_dir_all(&local_bin).unwrap();
+        fs::create_dir_all(&std_bin).unwrap();
+
+        let write_exec = |path: &Path, body: &str| {
+            fs::write(path, body).unwrap();
+            let mut perms = fs::metadata(path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(path, perms).unwrap();
+        };
+
+        // Native TurboPaseo binary inside opt/turbopaseo/current.
+        let tp_bin = tp_current.join("paseo-tp");
+        write_exec(&tp_bin, "#!/bin/sh\necho 'v0.23.0-tp-12'\n");
+
+        // Alias ~/.local/bin/paseo -> opt/turbopaseo/current/paseo-tp MUST NOT count as Standard Paseo.
+        let alias_paseo = local_bin.join("paseo");
+        symlink(&tp_bin, &alias_paseo).unwrap();
+        assert!(is_turbopaseo_binary(&alias_paseo));
+
+        let alias_only_paths = RuntimeProbePaths {
+            turbopaseo_candidates: vec![tp_bin.clone()],
+            standard_paseo_candidates: vec![alias_paseo.clone()],
+        };
+        let detected = TpCli::default().detect_runtimes(None, Some(true), Some(&alias_only_paths));
+        assert!(detected.turbopaseo.installed);
+        assert_eq!(detected.turbopaseo.binary.as_deref(), Some(tp_bin.as_path()));
+        assert_eq!(detected.turbopaseo.version.as_deref(), Some("v0.23.0-tp-12"));
+        assert!(!detected.standard_paseo.installed, "symlink to paseo-tp must not be detected as Standard Paseo");
+        assert_eq!(detected.active, Some(DaemonRuntime::TurboPaseo));
+
+        // Now add a real separate Standard Paseo binary in a later candidate folder.
+        let real_paseo = std_bin.join("paseo");
+        write_exec(&real_paseo, "#!/bin/sh\necho '0.23.0'\n");
+        assert!(!is_turbopaseo_binary(&real_paseo));
+
+        let both_paths = RuntimeProbePaths {
+            turbopaseo_candidates: vec![tp_bin.clone()],
+            standard_paseo_candidates: vec![alias_paseo, real_paseo.clone()],
+        };
+        let detected = TpCli::default().detect_runtimes(None, Some(false), Some(&both_paths));
+        assert!(detected.turbopaseo.installed);
+        assert!(detected.standard_paseo.installed);
+        assert_eq!(detected.standard_paseo.binary.as_deref(), Some(real_paseo.as_path()));
+        assert_eq!(detected.standard_paseo.version.as_deref(), Some("0.23.0"));
+        assert_eq!(detected.active, Some(DaemonRuntime::StandardPaseo));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_active_runtime_combines_status_report_and_connected_server_info() {
+        let running_tp = StatusReport {
+            tag: Some("v0.23.0-tp-12".into()),
+            daemon: Some(DaemonStatus {
+                running: true,
+                pid: Some(100),
+                executable: Some("/home/me/.local/opt/turbopaseo/current/paseo-daemon".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(resolve_active_runtime(Some(&running_tp), None), Some(DaemonRuntime::TurboPaseo));
+
+        let running_node = StatusReport {
+            tag: Some("v0.23.0-tp-12".into()),
+            daemon: Some(DaemonStatus {
+                running: true,
+                pid: Some(200),
+                executable: Some("/usr/bin/node".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(resolve_active_runtime(Some(&running_node), Some(true)), Some(DaemonRuntime::StandardPaseo));
+
+        // When tp is missing, connected ServerInfo::is_turbopaseo_daemon() identifies the runtime.
+        assert_eq!(resolve_active_runtime(None, Some(true)), Some(DaemonRuntime::TurboPaseo));
+        assert_eq!(resolve_active_runtime(None, Some(false)), Some(DaemonRuntime::StandardPaseo));
+        assert_eq!(resolve_active_runtime(None, None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn switch_runtime_stops_old_and_starts_new_with_keep_terminals_fallback() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "tpui-switch-runtime-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let log_file = dir.join("switch.log");
+        let fake_tp = dir.join("tp");
+        let fake_paseo = dir.join("paseo");
+        let fail_flag = dir.join("fail-tp-start");
+
+        let write_exec = |path: &Path, body: &str| {
+            fs::write(path, body).unwrap();
+            let mut perms = fs::metadata(path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(path, perms).unwrap();
+        };
+
+        write_exec(
+            &fake_tp,
+            &format!(
+                r#"#!/bin/sh
+echo "tp $*" >> "{log}"
+case "$1" in
+  start)
+    if [ -f "{fail}" ]; then
+      echo '{{"error":{{"message":"port 6767 busy"}}}}' >&2
+      exit 1
+    fi
+    echo '{{"running":true,"pid":3001,"listen":"127.0.0.1:6767","changed":true}}'
+    ;;
+  stop)
+    echo '{{"running":false,"pid":null,"listen":null,"changed":true}}'
+    ;;
+esac
+"#,
+                log = log_file.display(),
+                fail = fail_flag.display(),
+            ),
+        );
+
+        // Fake standard `paseo` that rejects `--keep-terminals` to verify graceful fallback.
+        write_exec(
+            &fake_paseo,
+            &format!(
+                r#"#!/bin/sh
+echo "paseo $*" >> "{log}"
+case "$*" in
+  *"--keep-terminals"*)
+    echo "error: unknown option '--keep-terminals'" >&2
+    exit 2
+    ;;
+esac
+exit 0
+"#,
+                log = log_file.display(),
+            ),
+        );
+
+        let cli = TpCli::with_program(&fake_tp);
+
+        // 1. StandardPaseo -> TurboPaseo falls back from --keep-terminals and runs tp start.
+        let outcome = cli
+            .switch_runtime(
+                DaemonRuntime::TurboPaseo,
+                Some(DaemonRuntime::StandardPaseo),
+                Some(&fake_paseo),
+            )
+            .unwrap();
+        assert_eq!(outcome.target, DaemonRuntime::TurboPaseo);
+        assert_eq!(outcome.lifecycle.unwrap().pid, Some(3001));
+
+        // 2. TurboPaseo -> StandardPaseo runs tp stop then paseo daemon start.
+        let outcome = cli
+            .switch_runtime(
+                DaemonRuntime::StandardPaseo,
+                Some(DaemonRuntime::TurboPaseo),
+                Some(&fake_paseo),
+            )
+            .unwrap();
+        assert_eq!(outcome.target, DaemonRuntime::StandardPaseo);
+
+        // 3. Failure during start after stopping previous reports stopped_previous = true.
+        fs::write(&fail_flag, "1").unwrap();
+        let err = cli
+            .switch_runtime(
+                DaemonRuntime::TurboPaseo,
+                Some(DaemonRuntime::StandardPaseo),
+                Some(&fake_paseo),
+            )
+            .unwrap_err();
+        assert!(err.stopped_previous);
+        assert!(err.message.contains("port 6767 busy"), "{}", err.message);
+
+        let log = fs::read_to_string(&log_file).unwrap();
+        assert!(log.contains("paseo daemon stop --keep-terminals"), "{log}");
+        assert!(log.contains("paseo daemon stop\n"), "{log}");
+        assert!(log.contains("tp start --json"), "{log}");
+        assert!(log.contains("tp stop --json"), "{log}");
+        assert!(log.contains("paseo daemon start"), "{log}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

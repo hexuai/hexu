@@ -52,7 +52,7 @@
   font-weight: 580;
 }
 #tour .chapters button {
-  padding: .63rem clamp(.6rem, 1.2vw, 1.1rem);
+  padding: .63rem .75rem;
   border-radius: 2rem;
   border: 1px solid var(--line);
 }
@@ -129,6 +129,7 @@
   background: radial-gradient(ellipse at 50% 5%, #294262, #0a1120 86%);
 }
 .view > * { animation: arrive .45s cubic-bezier(.16,1,.3,1) both }
+.view video { position: absolute; width: 100%; height: 100%; object-fit: contain }
 .view .shot { width: 100%; height: 100%; position: absolute; inset: 0 }
 .view .shot:focus-visible { outline-offset: -4px }
 .view .shot img { height: 100%; object-fit: contain; border-radius: 0 }
@@ -136,8 +137,6 @@
 .view > code { position: absolute; bottom: 4%; color: #ffc670 }
 [data-look="liquid-glass"] { background: radial-gradient(ellipse at top, #cfdff9, #849bc9 90%) }
 [data-look="liquid-glass"] > code { color: #101932 }
-.view:has(> .xp) { background: #3a6ea5 }
-.view:has(> .xp) > code { color: white }
 [data-look="vista-aero"] { background: radial-gradient(ellipse at top, #0d807c, #041729 85%) }
 #tour .stage :is(button, select) {
   border-radius: .45em;
@@ -170,25 +169,9 @@
 .patch ins, .patch del { display: block; text-decoration: none }
 .patch ins { color: #8deac5; background: #123a38 }
 .patch del { color: #ffa89f; background: #43252e }
-.xp {
-  width: 83%;
-  transform: translateY(-6%);
-  border-radius: 1.4cqw 1.4cqw 0 0;
-  overflow: hidden;
-  font: 2.3cqw/1.4 Tahoma, sans-serif;
-  background: #ece9d8;
-  color: #111;
-  border: .5cqw solid #245edc;
+@media (max-width: 77rem) {
+  .chapters { max-width: 46rem }
 }
-.xp > b { display: block; padding: .45em; color: white; background: linear-gradient(#6499ff, #0654df 18%, #245edc 85%,#0039ae) }
-.xp > b span { float: right; background: #d44318; padding-inline: .4em; border: 1px solid white }
-.xp > div { padding: .4em }
-.xp-body { display: grid; grid-template-columns: 28% auto; gap: .4em }
-.xp-body > div { background: white; padding: .8em; border: 1px solid #7f9db9 }
-.xp-body p { margin-block: .5em; color: #245edc }
-.xp strong { display: block; background: #245edc; color: white; padding: .2em .4em; margin-top: .5em }
-.xp-body div:last-child strong { float: right; padding-inline: 1em; border-radius: .4em; background: linear-gradient(#52b852,#277227) }
-
 @media (max-width: 69rem) {
   .chapter { grid-template-columns: 35% 65% }
   .story { padding: 1rem }
@@ -211,12 +194,11 @@
 @media (max-width: 35rem) {
   .transport h2 { font-size: 1.55rem }
   #tour .transport button { height: 2.45rem; width: 2.45rem }
-  #tour .chapters button { padding: .53rem .67rem; font-size: .86rem }
+  #tour .chapters button { padding: .53rem .45rem; font-size: .86rem }
   .story p { margin: .4rem 0 .7rem }
-  .stage { aspect-ratio: 1.32 }
+  .stage:not(:has(video)) { aspect-ratio: 1.32 }
   .view, .vibe { font-size: max(11px, 2.7cqw) }
   .panel, .ask > div { width: 93%; padding: 3cqw }
-  .xp { font-size: 2.65cqw; width: 94% }
   .view:has(> code) .shot { width: 98%; left: 1% }
 }
 
@@ -302,7 +284,7 @@
 
 /* Manager and agent activity */
 .ask { width: 100%; text-align: center }
-kbd { display: inline-block; border-radius: .4em; padding: .4em .7em; background: #32435e; border-bottom: .18em solid #081220; font: inherit; animation: press .8s both }
+.ask kbd { display: inline-block; border-radius: .4em; padding: .4em .7em; background: #32435e; border-bottom: .18em solid #081220; font: inherit; animation: press .8s both }
 @keyframes press { 40%,70% { transform: translateY(.15em); background: #8e5318 } }
 .ask > div { margin: 3cqw auto 0; animation: arrive .5s .65s both }
 .ask p { font-size: 1.35em; line-height: 1.35; text-wrap: balance; animation: appear .7s 1.6s both }
@@ -312,19 +294,6 @@ kbd { display: inline-block; border-radius: .4em; padding: .4em .7em; background
 .wave i:nth-child(3n) { animation-delay: -.2s; height: 90% }
 @keyframes signal { to { transform: scaleY(.25) } }
 .panel .target { position: relative; background: #284263; border-radius: .45em; padding: .8em }
-[data-scene="ping"] .target::before, [data-scene="ping"] .target::after {
-  content: "";
-  position: absolute;
-  right: 3.3em;
-  width: 1.1em;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  border: 1px solid #66ffdc;
-  box-shadow: 0 0 .5em #50ffd6;
-  animation: radar 1.75s ease-out infinite;
-}
-[data-scene="ping"] .target::after { animation-delay: -.85s }
-@keyframes radar { from { transform: scale(.35) } to { transform: scale(5); opacity: 0 } }
 .panel .switch { border-radius: 2em; padding: .15em 1em; background: #146452; color: #fff; animation: appear .4s .85s both }
 .board > div { display: flex; gap: 1em; margin-block: 1.2em; animation: arrive .6s .65s both }
 .board > div + div { margin-left: 3em; animation-delay: 2.4s }

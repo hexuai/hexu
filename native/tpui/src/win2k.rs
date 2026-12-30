@@ -6,14 +6,15 @@
 //! a bevel still has the right colour.
 
 use crate::icons::{BrandIcon, FileIcon, Icon};
+use crate::winxp;
 use egui::emath::GuiRounding as _;
-use egui::epaint::RectShape;
+use egui::epaint::{ClippedShape, RectShape};
 use egui::layers::ShapeIdx;
 use egui::{
     Color32, Context, CornerRadius, FontDefinitions, Id, LayerId, Mesh, Order, Painter, Pos2, Rect,
     Shape, StrokeKind, TextureId, Vec2,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,6 +53,11 @@ pub const SCROLL_BAR: f32 = 16.0;
 
 thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The room that a scroll bar takes beside the content in the themes that never hide it.
+pub fn scroll_bar_room() -> f32 {
+    if is_active() || winxp::is_active() { SCROLL_BAR } else { 0.0 }
 }
 
 /// Whether this frame is drawn in the Windows 2000 theme, for code that has no palette at hand.
@@ -430,8 +436,10 @@ fn round_mark(center: Pos2, picked: bool, ppp: f32) -> Shape {
 /// A scroll bar on screen. egui lets its handle run over the whole track; here an arrow button
 /// takes each end, and the handle is drawn between them.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Bar {
+pub struct Bar {
     layer: LayerId,
+    /// It is seen and pressed only in here.
+    clip: Rect,
     vertical: bool,
     track: Rect,
     back: Rect,
@@ -449,7 +457,7 @@ enum BarPart {
 }
 
 impl Bar {
-    fn new(layer: LayerId, track: Rect, handle: Rect, ppp: f32) -> Self {
+    fn new(layer: LayerId, clip: Rect, track: Rect, handle: Rect, ppp: f32) -> Self {
         let vertical = track.height() > track.width();
         let at = |rect: Rect| if vertical { rect.y_range() } else { rect.x_range() };
         let (whole, handle) = (at(track), at(handle));
@@ -467,11 +475,23 @@ impl Bar {
         };
         Self {
             layer,
+            clip,
             vertical,
             track: track.round_to_pixels(ppp),
             back: part(whole.min, whole.min + arrow),
             on: part(whole.max - arrow, whole.max),
             thumb: part(place(handle.min), place(handle.max)),
+        }
+    }
+
+    fn moved(&self, by: Vec2, clip: Rect) -> Self {
+        Self {
+            clip: self.clip.translate(by).intersect(clip),
+            track: self.track.translate(by),
+            back: self.back.translate(by),
+            on: self.on.translate(by),
+            thumb: self.thumb.translate(by),
+            ..*self
         }
     }
 
@@ -531,7 +551,7 @@ pub fn steer_scroll_bars(ctx: &Context, input: &mut egui::RawInput) {
     }
     let bar_at = |pos: Pos2| {
         let layer = ctx.layer_id_at(pos).unwrap_or(LayerId::background());
-        bars.iter().rev().find(|bar| bar.track.contains(pos) && bar.layer == layer)
+        bars.iter().rev().find(|bar| bar.track.intersect(bar.clip).contains(pos) && bar.layer == layer)
     };
     let now = input.time.unwrap_or_else(|| ctx.input(|i| i.time));
     let mut steps = Vec::new();
@@ -588,9 +608,30 @@ struct Dresser {
     bars: Vec<Bar>,
     /// The track of a scroll bar whose handle comes next.
     track: Option<Rect>,
+    /// Whether this is the Windows XP theme, of which only the scroll bars are dressed.
+    winxp: bool,
 }
 
 impl Dresser {
+    fn new(ctx: &Context) -> Self {
+        let winxp = winxp::is_active();
+        Self {
+            ppp: ctx.pixels_per_point(),
+            checker: if winxp { TextureId::default() } else { checker(ctx) },
+            layer: LayerId::background(),
+            clip: Rect::NOTHING,
+            held: ctx.data(|d| d.get_temp(held_id())),
+            bars: Vec::new(),
+            track: None,
+            winxp,
+        }
+    }
+
+    fn clipped(&mut self, clipped: &mut ClippedShape) {
+        self.clip = clipped.clip_rect;
+        self.shape(&mut clipped.shape);
+    }
+
     fn shape(&mut self, shape: &mut Shape) {
         match shape {
             Shape::Vec(shapes) => {
@@ -598,6 +639,18 @@ impl Dresser {
                     self.shape(shape);
                 }
             }
+            Shape::Rect(rect) if self.winxp => {
+                if rect.fill == winxp::SCROLL_TRACK {
+                    self.track = Some(rect.rect);
+                    *shape = Shape::Noop;
+                } else if winxp::is_scroll_thumb(rect.fill)
+                    && let Some(track) = self.track.take()
+                {
+                    let fill = rect.fill;
+                    *shape = self.scroll_bar(track, rect.rect, fill);
+                }
+            }
+            _ if self.winxp => {}
             Shape::Rect(rect) => {
                 if let Some(dressed) = self.rect(rect) {
                     *shape = dressed;
@@ -655,7 +708,7 @@ impl Dresser {
             }
             THUMB => {
                 let track = self.track.take()?;
-                return Some(self.scroll_bar(track, rect.rect));
+                return Some(self.scroll_bar(track, rect.rect, THUMB));
             }
             PEN if rect.rect.size().min_elem() < 2.0 => return Some(self.groove(rect.rect)),
             PEN_TREE => return Some(Shape::mesh(dither(self.checker, rect.rect, SHADOW, self.ppp))),
@@ -688,12 +741,22 @@ impl Dresser {
         Some(Shape::mesh(bevel(outline, fill, edge, self.ppp)))
     }
 
-    fn scroll_bar(&mut self, track: Rect, handle: Rect) -> Shape {
-        let bar = Bar::new(self.layer, track, handle, self.ppp);
+    fn scroll_bar(&mut self, track: Rect, handle: Rect, fill: Color32) -> Shape {
+        let bar = Bar::new(self.layer, self.clip, track, handle, self.ppp);
         if !self.clip.intersects(bar.track) {
             return Shape::Noop;
         }
         let held = self.held.filter(|held| bar.track.contains(held.at)).map(|held| held.part);
+        if self.winxp {
+            let mut shapes = vec![Shape::mesh(winxp::scroll_track(bar.track, bar.vertical, self.ppp))];
+            for (rect, on) in [(bar.back, false), (bar.on, true)] {
+                let down = held == Some(BarPart::Arrow { on });
+                shapes.extend(winxp::scroll_arrow(rect, bar.vertical, on, down, self.ppp));
+            }
+            shapes.extend(winxp::scroll_thumb(bar.thumb, bar.vertical, fill, self.ppp));
+            self.bars.push(bar);
+            return Shape::Vec(shapes);
+        }
         let mut mesh = Mesh::default();
         mesh.add_colored_rect(bar.track, FACE);
         let mut shapes = vec![
@@ -717,20 +780,13 @@ impl Dresser {
 }
 
 /// Squares off everything drawn in this frame, drops its soft shadows, and turns pens into bevels.
+/// In the Windows XP theme it only gives the scroll bars their arrows.
 pub fn dress(ctx: &Context) {
     let mut layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
     if !layers.contains(&LayerId::background()) {
         layers.push(LayerId::background());
     }
-    let mut dresser = Dresser {
-        ppp: ctx.pixels_per_point(),
-        checker: checker(ctx),
-        layer: LayerId::background(),
-        clip: Rect::NOTHING,
-        held: ctx.data(|d| d.get_temp(held_id())),
-        bars: Vec::new(),
-        track: None,
-    };
+    let mut dresser = Dresser::new(ctx);
     ctx.graphics_mut(|graphics| {
         for layer in layers {
             let Some(list) = graphics.get_mut(layer) else {
@@ -738,14 +794,44 @@ pub fn dress(ctx: &Context) {
             };
             dresser.layer = layer;
             for i in 0..list.next_idx().0 {
-                list.mutate_shape(ShapeIdx(i), |clipped| {
-                    dresser.clip = clipped.clip_rect;
-                    dresser.shape(&mut clipped.shape);
-                });
+                list.mutate_shape(ShapeIdx(i), |clipped| dresser.clipped(clipped));
             }
         }
     });
-    ctx.data_mut(|d| d.insert_temp(bars_id(), Arc::new(dresser.bars)));
+    let mut bars = PART_BARS.take();
+    bars.append(&mut dresser.bars);
+    ctx.data_mut(|d| d.insert_temp(bars_id(), Arc::new(bars)));
+}
+
+thread_local! {
+    /// The scroll bars in the parts of this pass that are kept, see [`dress_part`].
+    static PART_BARS: RefCell<Vec<Bar>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Does the work of [`dress`] for a part of the window that is kept ([`crate::pane`]), as it is stored as
+/// triangles. In the Windows 2000 theme no part is.
+pub fn dress_part(ctx: &Context, layer: LayerId, shapes: &mut [ClippedShape]) {
+    if !winxp::is_active() {
+        return;
+    }
+    let mut dresser = Dresser { layer, ..Dresser::new(ctx) };
+    shapes.iter_mut().for_each(|clipped| dresser.clipped(clipped));
+    PART_BARS.with_borrow_mut(|bars| bars.append(&mut dresser.bars));
+}
+
+/// How many scroll bars the kept parts of this pass have so far.
+pub fn part_bar_count() -> usize {
+    PART_BARS.with_borrow(Vec::len)
+}
+
+/// The scroll bars of the kept parts after the first `count`.
+pub fn part_bars_after(count: usize) -> Vec<Bar> {
+    PART_BARS.with_borrow(|bars| bars.get(count..).unwrap_or_default().to_vec())
+}
+
+/// Adds the scroll bars of a part that is shown again `by` from where it was, cut off at `clip`.
+pub fn add_part_bars(bars: &[Bar], by: Vec2, clip: Rect) {
+    PART_BARS.with_borrow_mut(|all| all.extend(bars.iter().map(|bar| bar.moved(by, clip))));
 }
 
 /// Forgets the scroll bars, so that presses reach those of another theme.
@@ -1309,6 +1395,7 @@ mod tests {
             checker: TextureId::default(),
             layer: LayerId::new(order, Id::unique("test")),
             clip: Rect::EVERYTHING,
+            winxp: false,
             held: None,
             bars: Vec::new(),
             track: None,
@@ -1441,7 +1528,7 @@ mod tests {
         let track = Rect::from_min_size(Pos2::ZERO, Vec2::new(16.0, 200.0));
         let layer = LayerId::background();
         let at = |top: f32, bottom: f32| {
-            Bar::new(layer, track, Rect::from_x_y_ranges(track.x_range(), top..=bottom), 1.0)
+            Bar::new(layer, Rect::EVERYTHING, track, Rect::from_x_y_ranges(track.x_range(), top..=bottom), 1.0)
         };
         assert_eq!(at(0.0, 50.0).thumb.top(), 16.0);
         assert_eq!(at(150.0, 200.0).thumb.bottom(), 184.0);
@@ -1459,7 +1546,7 @@ mod tests {
     fn a_press_on_an_arrow_scrolls_instead_of_jumping() {
         let ctx = Context::default();
         let track = Rect::from_min_size(Pos2::new(100.0, 0.0), Vec2::new(16.0, 200.0));
-        let bar = Bar::new(LayerId::background(), track, track.with_max_y(50.0), 1.0);
+        let bar = Bar::new(LayerId::background(), Rect::EVERYTHING, track, track.with_max_y(50.0), 1.0);
         ctx.data_mut(|d| d.insert_temp(bars_id(), Arc::new(vec![bar])));
         let press = |y: f32, pressed: bool, time: f64| egui::RawInput {
             time: Some(time),

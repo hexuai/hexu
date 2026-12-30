@@ -258,7 +258,7 @@ impl BrowserHandle {
             let _ = fallback_tx.send(error_payload(
                 request_id,
                 "browser_no_host",
-                "The tpui browser host is not running.",
+                "The TPUI browser host is not running.",
                 true,
                 Vec::new(),
             ));
@@ -2346,7 +2346,7 @@ impl Engine {
                     return error_payload(
                         &request_id,
                         "browser_tab_not_found",
-                        "Browser tab not found in tpui.",
+                        "Browser tab not found in TPUI.",
                         false,
                         Vec::new(),
                     );

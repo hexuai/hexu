@@ -69,7 +69,7 @@ To undo a migration on the default home, run `tp stop` or revert the service’s
 
 ## Commands
 
-Use `tp help <command>` for options or `tp schema <command>` for a machine-readable command description. The lifecycle, diagnostics, migration, configuration, update, SSH and plugin sync commands accept `--home <path>` for the daemon home (default `PASEO_HOME` or `~/.paseo`).
+Use `tp help <command>` for options or `tp schema <command>` for a machine-readable command description. The lifecycle, diagnostics, migration, configuration, update, SSH, terminal, event stream and plugin sync commands accept `--home <path>` for the daemon home (default `PASEO_HOME` or `~/.paseo`).
 
 | Command | Effect |
 | --- | --- |
@@ -81,6 +81,8 @@ Use `tp help <command>` for options or `tp schema <command>` for a machine-reada
 | [`tp migrate`](#migrate-from-paseo-or-paseo-bun) | Inspect conflicts and choose which fixes to apply. |
 | [`tp plugins sync`](#bundled-plugins) | Refresh bundled plugins. |
 | [`tp ssh <host>`](#connect-over-ssh-tp-ssh) | Connect to a remote daemon via `~/.ssh/config` without manual relay pairing. Use `tp ssh --list` to list configured aliases. |
+| [`tp term`](#scriptable-terminals-and-events) | Run, wait for, capture, send keys to, interactively attach to, or reap daemon-managed terminals. |
+| [`tp events`](#scriptable-terminals-and-events) | Stream live read-only daemon, agent, workspace and terminal events as timestamped text or NDJSON. |
 
 **Check the target before using `--force`.** It allows `stop`, `reload` and `restart` to act on a daemon from another installation.
 
@@ -91,6 +93,21 @@ Start with `tp status`. If the daemon is unhealthy, check the installation and f
 - `tp status [--json]` reports the release, binary path, home, user service (`paseo.service` or LaunchAgent), uptime, start time, RSS, swap, CPU, providers and relay. Linux also reports threads, file descriptors and cgroup v2 usage and limits. The read-only `/api/health` probe has a 250 ms timeout. Status is stopped or running (healthy, unresponsive or not ready).
 - `tp doctor` checks the installation, launchers and daemon target. It also lists missing [Computer Use prerequisites](../../plugins/cua-driver/README.md#set-up-the-daemon-host) without failing the check.
 - `tp logs -n 50 -f` shows the last 50 lines and follows new output.
+
+### Scriptable terminals and events
+
+Drive daemon-managed terminals and react to live events from shell scripts or agents. All `tp term` and `tp events` commands accept `--home <path>` (local daemon) or `--host <url>` (`ws://`, `wss://`, `host:port`, or Unix socket path) and `PASEO_PASSWORD` when required.
+
+| Command | Effect |
+| --- | --- |
+| `tp term list [--workspace <id>] [--json]` | List active terminals with ID, label, status, exit code, cwd and workspace. |
+| `tp term run [--label <name>] [--cwd <dir>] [--workspace <id>] [--] [cmd...]` | Spawn a command (or default shell when omitted) in a daemon terminal, persist label/exit metadata (`0600`), and print its ID/label. |
+| `tp term wait <id-or-label> [--timeout <sec>]` | Block until the terminal finishes and exit with its exit code. |
+| `tp term capture <id-or-label> [--lines <N>] [--raw]` | Print terminal screen and scrollback text to stdout (ANSI stripped unless `--raw`). |
+| `tp term send <id-or-label> <text...> [--literal]` | Send keystrokes or text input (expands standalone tokens such as `Enter`, `Tab`, `C-c` unless `--literal`). |
+| `tp term attach <id-or-label>` | Attach interactively with raw TTY pass-through, live resize forwarding, `Ctrl-]` detach, and automatic reconnect across transient disconnects or daemon restarts. |
+| `tp term kill <id-or-label>` / `tp term kill --orphans [--dry-run] [--workspace <id>]` | Stop one terminal, or list/reap orphaned detached terminal sessions while preserving workspace scripts and live attached clients. |
+| `tp events [--type <filter>] [--agent <id>] [--workspace <id>] [--json]` | Connect read-only to the daemon WebSocket and stream live daemon, agent, workspace and terminal events as timestamped lines or NDJSON until `SIGINT`, `SIGTERM`, or stdout closes. |
 
 ### Updates and rollback
 
