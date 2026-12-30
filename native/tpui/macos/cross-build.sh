@@ -14,7 +14,29 @@ cd "$(dirname "$0")/../../.."
 root=$PWD
 case "$product" in
     tp) manifest=src/tp/Cargo.toml; owners=() ;;
-    tpui) manifest=native/tpui/Cargo.toml; owners=(--owner NSApp=AppKit --owner UCKeyTranslate=CoreServices) ;;
+    tpui)
+        manifest=native/tpui/Cargo.toml
+        owners=(
+            --owner NSApp=AppKit
+            --owner UCKeyTranslate=CoreServices
+            --owner CGDisplayCreateUUIDFromDisplayID=ColorSync
+            --owner CGDisplayGetDisplayIDFromUUID=ColorSync
+        )
+        # Some objc2 bindings appear under Foundation but belong to libobjc.
+        for symbol in \
+            class_addIvar class_addMethod class_addProtocol class_getClassMethod \
+            class_getInstanceMethod class_getInstanceVariable class_getName \
+            class_getSuperclass class_isMetaClass class_respondsToSelector ivar_getOffset \
+            method_getImplementation method_getName method_getTypeEncoding method_setImplementation \
+            objc_alloc objc_allocateClassPair objc_autoreleaseReturnValue objc_copyWeak \
+            objc_destroyWeak objc_disposeClassPair objc_getAssociatedObject objc_getProtocol \
+            objc_initWeak objc_loadWeakRetained objc_msgSendSuper objc_registerClassPair \
+            objc_release objc_retain objc_retainAutoreleasedReturnValue objc_setAssociatedObject \
+            object_getClass object_setClass protocol_copyMethodDescriptionList protocol_getName \
+            sel_getName; do
+            owners+=(--owner "$symbol=objc")
+        done
+        ;;
     *) echo "Unsupported product: $product" >&2; exit 2 ;;
 esac
 
@@ -75,6 +97,8 @@ fi
 sdk="$tools/stubs"
 python3 "$tools/apple_stubs.py" generate --arch "$arch" --out "$sdk" --libsystem "$libsystem" \
     --cargo-manifest "$manifest" "${owners[@]}"
+TP_DARWIN_STUBS_SHA256=$(find "$sdk" -type f -name '*.tbd' -print0 | sort -z | xargs -0 sha256sum | sha256sum)
+export TP_DARWIN_STUBS_SHA256
 
 # Rust's linker sees the generated stubs. Zig compiles against its bundled Darwin headers.
 export TPUI_ZIG_CC="$root/scripts/zig-cc.sh"

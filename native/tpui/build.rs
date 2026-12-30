@@ -154,6 +154,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/processes/macos_inspect.c");
     println!("cargo:rerun-if-changed=src/audio_mute_windows.c");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-env-changed=TP_DARWIN_STUBS_SHA256");
         cc::Build::new()
             .file("src/processes/macos_inspect.c")
             .compile("tpui_macos_inspect");
