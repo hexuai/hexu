@@ -519,7 +519,7 @@ impl AppState {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             self.daemon_db_compact.seq = self.daemon_db_compact.seq.wrapping_add(1);
             self.daemon_db_compact.last_result =
-                Some(Err("The daemon is not connected.".to_owned()));
+                Some(Err(crate::client::NOT_CONNECTED.to_owned()));
             return;
         }
         if !self.features().database_compaction {

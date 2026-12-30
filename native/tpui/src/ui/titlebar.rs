@@ -1103,7 +1103,7 @@ fn paint_macos_traffic_light(
     }
 }
 
-fn paint_window_glyph(
+pub(super) fn paint_window_glyph(
     painter: &Painter,
     center: Pos2,
     kind: WindowButton,

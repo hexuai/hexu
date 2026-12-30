@@ -17,6 +17,7 @@ use egui::{
 use fastframe_fonts::Weight;
 use std::collections::HashMap;
 use std::f32::consts::TAU;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 pub(super) fn category_height() -> f32 {
@@ -896,13 +897,18 @@ pub fn tool_chip(ui: &mut Ui, p: &Palette, icon: Option<Icon>, label: &str, on: 
     tooltip(resp, p, tip, None)
 }
 
+/// Whether a click stands alone. A button that confirms can appear under the pointer, where the rest of
+/// a double or triple click is no answer.
+pub fn clicked_alone(resp: &Response) -> bool {
+    resp.clicked() && !resp.double_clicked() && !resp.triple_clicked()
+}
+
 /// Asks at the right end of a row before something is removed. Returns the answer once there is one.
 pub fn confirm_removal(ui: &mut Ui, p: &Palette, remove: &str) -> Option<bool> {
     ui.spacing_mut().item_spacing.x = 6.0;
     let remove = TextButton::new(ButtonKind::Danger, remove).show(ui, p);
     let keep = TextButton::new(ButtonKind::Secondary, "Keep").show(ui, p);
-    // The question opens under the pointer, so the second half of a double click is no answer.
-    let remove = remove.clicked() && !remove.double_clicked();
+    let remove = clicked_alone(&remove);
     (remove || keep.clicked()).then_some(remove)
 }
 
@@ -1052,9 +1058,11 @@ pub fn side_tooltip(resp: Response, p: &Palette, text: &str) -> Response {
     resp
 }
 
-/// The content of a tooltip: one line of text, with each of its keyboard shortcuts in a key cap.
+/// The content of a tooltip: one line of text, with each of its keyboard shortcuts in a key cap. An
+/// empty shortcut is that of an action the user took the keys from.
 pub fn tooltip_text(ui: &mut Ui, p: &Palette, text: &str, shortcut: Option<&str>) {
     let p = &p.on_own_surface();
+    let shortcut = shortcut.filter(|keys| !keys.is_empty());
     egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -1269,7 +1277,12 @@ impl<'a> TextButton<'a> {
         }
         let hot = resp.hovered() || resp.has_focus();
         let glow = motion::hover(resp.id, hot);
-        let (fill, stroke, text) = match self.kind {
+        // Its label would vanish in a dimmed accent.
+        let kind = match self.kind {
+            ButtonKind::Primary if !ui.is_enabled() => ButtonKind::Secondary,
+            kind => kind,
+        };
+        let (fill, stroke, text) = match kind {
             ButtonKind::Primary => {
                 let fill = p.accent.lerp_to_gamma(p.accent_hover, glow);
                 (fill, Color32::TRANSPARENT, p.on_accent(fill))
@@ -1296,7 +1309,7 @@ impl<'a> TextButton<'a> {
             ),
         };
         if let Some(g) = p.glass {
-            let style = match self.kind {
+            let style = match kind {
                 ButtonKind::Primary => super::glass::GlassStyle::PrimaryButton,
                 ButtonKind::Secondary => super::glass::GlassStyle::SecondaryButton,
                 ButtonKind::Ghost => super::glass::GlassStyle::Hover,
@@ -1516,6 +1529,80 @@ pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
     }
     if checked {
         paint_icon(ui, Icon::Check, center, 11.0, p.on_accent(p.accent));
+    }
+}
+
+/// The round button of one of several choices, 14 px wide.
+pub fn paint_radio(ui: &Ui, p: &Palette, center: Pos2, picked: bool) {
+    if p.win2k {
+        win2k::paint_radio(ui.painter(), center, picked);
+        return;
+    }
+    if p.winxp {
+        let hovered = ui.rect_contains_pointer(Rect::from_center_size(center, Vec2::splat(13.0)));
+        winxp::paint_radio(ui.painter(), center, picked, hovered);
+        return;
+    }
+    let edge = if picked { p.accent_bright } else { p.foreground_extra_muted };
+    ui.painter().circle_stroke(center, 6.25, Stroke::new(1.5, edge));
+    if picked {
+        ui.painter().circle_filled(center, 3.5, p.accent_bright);
+    }
+}
+
+/// One of several choices: a round button, the mark of `provider`, a title and what it means below.
+/// A click anywhere on the row picks it.
+pub fn radio_row(ui: &mut Ui, p: &Palette, picked: bool, provider: Option<&str>, title: &str, detail: &str) -> Response {
+    let left = if provider.is_some() { 52.0 } else { 26.0 };
+    let width = ui.available_width();
+    let text = wrapped_galley(ui, detail, ui_font(Weight::Regular, 12.0), p.foreground_muted, width - left);
+    let line = text.rows.first().map_or(0.0, |row| row.height());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(36.0) + text.size().y - line), Sense::hover());
+    let around = rect.expand2(Vec2::new(8.0, 6.0));
+    let resp = ui.interact(around, ui.scope_id().with(("radio", title)), Sense::click());
+    crate::render_cache::record_widget(&resp);
+    paint_hover(ui, p, resp.id, around, CornerRadius::same(6), resp.hovered());
+    paint_focus_ring(ui, p, around, &resp);
+    let cy = rect.top() + ui_row(9.0);
+    paint_radio(ui, p, Pos2::new(rect.left() + 7.0, cy), picked);
+    if let Some(provider) = provider {
+        paint_provider(ui, p, provider, Pos2::new(rect.left() + 35.0, cy), 16.0);
+    }
+    let font = ui_font(Weight::Medium, 13.0);
+    paint_truncated_text(ui.painter(), rect.left() + left, cy, width - left, title, font, p.foreground);
+    let top = row_galley_top(ui.painter(), rect.top() + ui_row(27.0), &text);
+    ui.painter().galley(Pos2::new(rect.left() + left, top), text, p.foreground_muted);
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), picked, format!("{title}: {detail}")));
+    resp
+}
+
+/// `button` as it looks while its action runs.
+pub fn busy_button<'a>(button: TextButton<'a>, busy: bool) -> TextButton<'a> {
+    if !busy {
+        button
+    } else if motion::is_on() {
+        button.busy()
+    } else {
+        button.icon(Icon::Hourglass)
+    }
+}
+
+/// A line that says what is being waited for.
+pub fn loading_row(ui: &mut Ui, p: &Palette, text: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        loading_mark(ui, p);
+        ui.label(muted(p, text));
+    });
+}
+
+/// A spinner in a square of 16 px, or a still ring without motion.
+pub fn loading_mark(ui: &mut Ui, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    if motion::is_on() {
+        paint_spinner(ui.painter(), rect.center(), 5.5, p.accent_bright, ui.input(|i| i.time));
+    } else {
+        paint_waiting_ring(ui.painter(), rect.center(), 5.5, p.foreground_muted);
     }
 }
 
@@ -3522,7 +3609,9 @@ fn segmented_control_inner<T: Copy + PartialEq>(
 
 /// An on/off switch. Returns whether it was flipped.
 pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) -> bool {
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(34.0, 20.0), Sense::click());
+    // The classic themes draw a check box, which is narrower.
+    let width = if p.has_classic_font() { 16.0 } else { 34.0 };
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click());
     if resp.clicked() {
         *value = !*value;
         resp.mark_changed();
@@ -4389,7 +4478,7 @@ pub fn confirm_dialog(
     dialog_with_actions(ctx, p, id, width, title, content, |ui| {
         let response = confirm.show(ui, p);
         let cancel = TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked();
-        let accepted = response.clicked() && !response.double_clicked();
+        let accepted = clicked_alone(&response);
         (accepted || cancel).then_some(accepted)
     })
 }
@@ -4448,6 +4537,25 @@ pub fn dialog_with_actions(
     (confirmed || cancel).then_some(confirmed)
 }
 
+/// Scrolls the content of a dialog that is taller than `most`. The bar lies in the padding of the
+/// dialog, beside the content.
+pub fn dialog_scroll(ui: &mut Ui, most: f32, content: impl FnOnce(&mut Ui)) {
+    // What a hovered row reaches beyond the text of the dialog.
+    const OVERHANG: i8 = 4;
+    const BAR_ROOM: f32 = 18.0;
+    let (at, width) = (ui.cursor().min, ui.available_width());
+    let overhang = f32::from(OVERHANG);
+    let area = Rect::from_min_size(at - Vec2::new(overhang, 0.0), Vec2::new(overhang + width + BAR_ROOM, most));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(&mut child, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin { left: OVERHANG, ..Default::default() }).show(ui, |ui| {
+            ui.set_width(width);
+            content(ui);
+        });
+    });
+    ui.advance_cursor_after_rect(Rect::from_min_size(at, Vec2::new(width, child.min_rect().height())));
+}
+
 /// The buttons below the content of a dialog, from the right. The row has a height of its own, as a
 /// centred layout would fill the height that the dialog had before.
 pub fn dialog_buttons(ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
@@ -4456,6 +4564,84 @@ pub fn dialog_buttons(ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
         ui.spacing_mut().item_spacing.x = 8.0;
         buttons(ui);
     });
+}
+
+/// The size of a stepper whose number has a room of `width`: 40 px in [`stepper`].
+pub fn stepper_size(width: f32) -> Vec2 {
+    Vec2::new(ui_row(width + 48.0) + 8.0, ui_row(24.0))
+}
+
+/// A number that can be typed or dragged, between two buttons.
+pub fn stepper(ui: &mut Ui, p: &Palette, name: &str, value: &mut usize, range: RangeInclusive<usize>, step: usize) {
+    stepper_in_words(ui, p, name, value, range, step, 40.0, |number| number.to_string());
+}
+
+/// A [`stepper`] that shows its number as `words`, in a room of `width`. The buttons go to the next
+/// multiple of `step`.
+#[allow(clippy::too_many_arguments)]
+pub fn stepper_in_words(
+    ui: &mut Ui,
+    p: &Palette,
+    name: &str,
+    value: &mut usize,
+    range: RangeInclusive<usize>,
+    step: usize,
+    width: f32,
+    words: impl Fn(usize) -> String,
+) {
+    let (least, most, now) = (*range.start(), *range.end(), *value);
+    let button = |ui: &mut Ui, icon, tooltip: String, is_on: bool| {
+        let button = IconButton::new(icon, &tooltip).small();
+        ui.add_enabled_ui(is_on, |ui| button.show(ui, p)).inner.clicked()
+    };
+    ui.allocate_ui_with_layout(stepper_size(width), egui::Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if button(ui, Icon::Minus, format!("{name}: less"), now > least) {
+            *value = (now.saturating_sub(1) / step * step).max(least);
+        }
+        ui.scope(|ui| {
+            let style = ui.style_mut();
+            // Its usual padding makes the number larger than its room, which moves the second button.
+            style.spacing.button_padding = Vec2::new(2.0, 0.0);
+            style.text_styles.insert(style.drag_value_text_style.clone(), ui_font(Weight::Medium, 13.0));
+            let visuals = &mut style.visuals;
+            visuals.override_text_color = Some(p.foreground);
+            visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+            let digits = |text: &str| text.chars().filter(char::is_ascii_digit).collect::<String>().parse().ok();
+            let number = egui::DragValue::new(&mut *value)
+                .range(range)
+                .speed(0.05 * step as f32)
+                .custom_formatter(|number, _| words(number as usize))
+                .custom_parser(digits);
+            let resp = ui.add_sized(Vec2::new(ui_row(width), ui_row(22.0)), number);
+            resp.widget_info(|| WidgetInfo { label: Some(name.into()), ..WidgetInfo::drag_value(true, *value as f64) });
+        });
+        if button(ui, Icon::Plus, format!("{name}: more"), now < most) {
+            *value = ((now / step + 1) * step).min(most);
+        }
+    });
+}
+
+/// A name with its value beside it, or below it where there is little room.
+pub fn fact_row(ui: &mut Ui, p: &Palette, name: &str, value: &str) {
+    let width = ui.available_width();
+    let font = ui_font(Weight::Regular, 13.0);
+    if width < ui_row(380.0) {
+        ui.label(RichText::new(name).font(ui_font(Weight::Regular, 12.0)).color(p.foreground_muted));
+        ui.add(egui::Label::new(RichText::new(value).font(font).color(p.foreground)).wrap());
+        ui.add_space(4.0);
+        return;
+    }
+    let column = ui_row(160.0);
+    let galley = wrapped_galley(ui, value, font.clone(), p.foreground, width - column);
+    let line = galley.rows.first().map_or(0.0, |row| row.height());
+    let size = Vec2::new(width, ui_row(24.0) + galley.size().y - line);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let center = rect.top() + ui_row(12.0);
+    paint_cached_text(ui.painter(), Pos2::new(rect.left(), center), Align2::LEFT_CENTER, name, font, p.foreground_muted);
+    let top = row_galley_top(ui.painter(), center, &galley);
+    label_at(ui, Pos2::new(rect.left() + column, top), galley);
 }
 
 /// A tinted message with an icon.
@@ -4795,6 +4981,78 @@ pub fn text_baselines(ppp: f32, mut content: impl FnMut(&mut Ui)) -> Vec<f32> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_disabled_main_action_keeps_a_readable_label() {
+        for theme in [ThemeKind::Light, ThemeKind::PaseoDark, ThemeKind::Zinc, ThemeKind::LiquidGlass] {
+            let p = Palette::for_theme(theme);
+            let draw = |kind| {
+                let ctx = egui::Context::default();
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    TextButton::new(kind, "Add account").enabled(false).show(ui, &p);
+                });
+                out.textures_delta.clear();
+                format!("{:?}", out.shapes)
+            };
+            assert_eq!(draw(ButtonKind::Primary), draw(ButtonKind::Secondary), "{theme:?}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_description_picks_a_choice() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut picked = 0;
+        let mut frame = |events| {
+            let input = egui::RawInput { events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                for (index, name) in ["Codex", "Grok"].into_iter().enumerate() {
+                    if radio_row(ui, &p, picked == index, Some("codex"), name, "What it does").clicked() {
+                        picked = index;
+                    }
+                    ui.add_space(24.0);
+                }
+            });
+            let at = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "What it does" => Some(text.visual_bounding_rect().center()),
+                _ => None,
+            });
+            let at = at.last().unwrap();
+            let nodes = out.platform_output.accesskit_update.take().unwrap().nodes;
+            out.drop_without_applying_deltas();
+            let chosen = nodes.iter().find(|(_, node)| node.is_selected() == Some(true) || node.toggled() == Some(egui::accesskit::Toggled::True));
+            (at, chosen.and_then(|(_, node)| node.label().map(str::to_owned)))
+        };
+        let (at, name) = frame(vec![]);
+        assert_eq!(name.as_deref(), Some("Codex: What it does"));
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        assert_eq!(frame(vec![]).1.as_deref(), Some("Grok: What it does"));
+    }
+
+    #[test]
+    fn a_stepper_keeps_its_width_for_every_number() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        for (width, words) in [(40.0, "100%"), (72.0, "Automatic")] {
+            let mut size = Vec2::ZERO;
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let show = |ui: &mut Ui| stepper_in_words(ui, &p, "Share", &mut 5, 0..=9, 1, width, |_| words.into());
+                size = ui.scope(show).response.rect.size();
+            });
+            output.drop_without_applying_deltas();
+            assert_eq!(size, Vec2::new(ui_row(width + 48.0) + 8.0, ui_row(24.0)), "{words}");
+        }
+    }
+
     fn assert_picker_detail(output: &egui::FullOutput, label: &str, detail: &str) {
         let position = |value: &str| {
             output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -4998,8 +5256,11 @@ mod tests {
             }
             time += 2.0;
         };
-        click(2, &mut asks, &mut removed);
-        assert!(asks && !removed, "asks {asks}, removed {removed}");
+        for clicks in [2, 3] {
+            asks = false;
+            click(clicks, &mut asks, &mut removed);
+            assert!(asks && !removed, "{clicks} clicks: asks {asks}, removed {removed}");
+        }
         click(1, &mut asks, &mut removed);
         assert!(!asks && removed, "asks {asks}, removed {removed}");
     }

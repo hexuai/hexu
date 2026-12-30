@@ -72,7 +72,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, state: &mut AppState, computer: &Co
         } else {
             "Your voice stays on that computer."
         };
-        ui.label(muted(p, format!("These settings save at once on {host}, even if you discard the rest. {place}")));
+        ui.label(muted(p, format!("These settings save at once on {host}, even if you leave without saving. {place}")));
     } else {
         ui.label(muted(p, "Voice settings aren’t ready yet. You can continue and open Voice later."));
         return;

@@ -10,8 +10,8 @@ use crate::protocol::{
 use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, card, confirm_dialog, growing_field, menu_row,
-    muted, notice, paint_provider, select, text_field, toggle_switch,
+    ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, busy_button, card, confirm_dialog, growing_field,
+    menu_row, muted, notice, paint_provider, select, text_field, toggle_switch,
 };
 use egui::Ui;
 use serde_json::{Value, json};
@@ -285,7 +285,7 @@ pub(super) fn show_missing(ui: &mut Ui, p: &Palette, connected: bool) {
     if connected {
         ui.label(muted(p, "Loading daemon settings"));
     } else {
-        notice(ui, p, Icon::Info, Tone::Warning, "Connect in Settings → Connection to manage daemon settings.");
+        notice(ui, p, Icon::Info, Tone::Info, "Connect in Settings → Connection to manage daemon settings.");
     }
 }
 
@@ -505,8 +505,7 @@ fn save_draft(
     let (save, discard) = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let save = ui.add_enabled_ui(error.is_none() && !saving, |ui| {
-            let label = if saving { "Saving…" } else { "Save" };
-            TextButton::new(ButtonKind::Primary, label).show(ui, p).clicked()
+            busy_button(TextButton::new(ButtonKind::Primary, "Save"), saving).show(ui, p).clicked()
         }).inner;
         let discard = TextButton::new(ButtonKind::Secondary, "Discard").show(ui, p).clicked();
         (save, discard)
@@ -613,7 +612,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         && config.workspace_sandbox.is_none() && metadata.is_none();
     if empty {
         let why = "This daemon has no settings for running agents. Update the daemon to set them up here.";
-        notice(ui, p, Icon::Info, Tone::Warning, why);
+        notice(ui, p, Icon::Info, Tone::Info, why);
     }
     // A gap goes before every section but the first.
     let mut is_below = empty;
@@ -1087,8 +1086,8 @@ mod tests {
         assert_eq!(page.patches.last(), Some(&change));
         assert!(page.drafts.metadata.is_some());
         page.saving = true;
-        page.pass(vec![]);
-        assert!(page.shows("Saving…"));
+        page.click("Save");
+        assert_eq!(page.patches.len(), 2, "a second click waits for the answer");
         page.saving = false;
         page.config = Some(serde_json::from_value(change).unwrap());
         page.pass(vec![]);
@@ -1172,6 +1171,7 @@ mod tests {
         ]})).unwrap();
         let mut page = Page::new(Some(config));
         assert!(page.shows("New profile"));
+        page.click("More actions for Review");
         page.click("Duplicate");
         page.click("Save profile");
         let list = &page.patches[0]["agentProfiles"];
@@ -1202,10 +1202,12 @@ mod tests {
         ]);
         let config = serde_json::from_value(json!({"agentProfiles":profiles})).unwrap();
         let mut page = Page::new(Some(config));
-        page.click("Move");
-        page.pass(Vec::new());
+        page.click("More actions for Review");
         page.click("Move down");
         assert_eq!(page.patches, vec![json!({"agentProfiles":[profiles[1], profiles[0], profiles[2]]})]);
+        page.click("More actions for Check");
+        page.click("Move up");
+        assert_eq!(page.patches[1], json!({"agentProfiles":[profiles[0], profiles[2], profiles[1]]}));
         assert_eq!(json!(page.config.unwrap().agent_profiles), profiles);
     }
 
@@ -1220,6 +1222,7 @@ mod tests {
             o.input_options.max_double_click_delay = 2.0;
             o.input_options.max_click_dist = 2000.0;
         });
+        page.click("More actions for Review");
         page.click("Delete");
         page.pass(Vec::new());
         assert!(page.shows("Delete profile"));
@@ -1229,6 +1232,7 @@ mod tests {
         assert!(page.patches.is_empty());
         page.click("Cancel");
         assert!(page.patches.is_empty());
+        page.click("More actions for Review");
         page.click("Delete");
         page.pass(Vec::new());
         page.click("Delete profile");

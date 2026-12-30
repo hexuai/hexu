@@ -34,7 +34,7 @@ test("tp and TPUI read the same plain-text Standard Paseo warning", () => {
   expect(parts).toHaveLength(3);
   expect(parts[1].replace(/\r\n/g, "\n")).toBe(STANDARD_PASEO_NOTICE);
   expect(STANDARD_PASEO_NOTICE).toContain("Reverse port forwarding");
-  expect(STANDARD_PASEO_NOTICE).toContain("Chat, workspaces, terminals, themes");
+  expect(STANDARD_PASEO_NOTICE).toContain("Conversations, workspaces, terminals and themes");
 });
 
 test("Doctor explains a different installation and how to switch without forcing a restart", () => {

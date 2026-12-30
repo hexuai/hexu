@@ -4,10 +4,15 @@ use crate::accounts::{
     AccountTask, PLUGIN,
     discovery::{self, Choice, Handoff, Tool},
 };
+use super::provider_row;
+use crate::display::home_relative;
+use crate::icons::Icon;
 use crate::state::{AppState, ConnectionState};
 use crate::theme::Palette;
 use crate::ui::settings::row_rule;
-use crate::ui::widgets::{ButtonKind, TextButton, Tone, badge, card, muted, segmented_control};
+use crate::ui::widgets::{
+    ButtonKind, TextButton, Tone, badge, card, loading_mark, loading_row, muted, notice, segmented_control,
+};
 use egui::Ui;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -32,7 +37,6 @@ pub(super) struct Tools {
     running: bool,
     error: Option<&'static str>,
     server: Option<String>,
-    details: Option<&'static str>,
 }
 
 fn local_server(state: &AppState) -> Option<&str> {
@@ -97,7 +101,7 @@ impl Tools {
             return Some(self.installer.primary());
         }
         if self.running {
-            return Some("Adding accounts…");
+            return Some("Adding accounts");
         }
         let tool = &self.tools[self.selected()?];
         Some(if self.error.is_some() {
@@ -253,7 +257,7 @@ impl Tools {
 
     pub(super) fn show(&mut self, ui: &mut Ui, p: &Palette, state: &mut AppState) {
         if self.scan.is_some() {
-            ui.label(muted(p, "Checking this computer for coding tools…"));
+            loading_row(ui, p, "Checking this computer for coding tools");
             return;
         }
         let online = local_server(state).is_some();
@@ -261,34 +265,20 @@ impl Tools {
         if !self.running && self.selected().is_some() && !online {
             self.skip();
         }
-        let has_import = self.tools.iter().any(|t| !t.added && t.can_reuse());
-        let has_login = self.tools.iter().any(|t| !t.added && t.can_sign_in());
-        let scan = |ui: &mut Ui| {
-            TextButton::new(ButtonKind::Secondary, "Scan again")
-                .show(ui, p)
-                .clicked()
-        };
         if self.empty() {
-            self.installer.show(ui, p);
-            if !self.installer.running() {
-                if let Some(error) = self.error {
-                    ui.label(muted(p, error));
-                }
-                if !self.tools.is_empty() {
-                    let found = self.tools.iter().map(|t| t.name).collect::<Vec<_>>().join(", ");
-                    ui.label(muted(
-                        p,
-                        format!(
-                            "Saved sign-ins found for {found}. You can choose whether to reuse them after installation."
-                        ),
-                    ));
-                }
-                if scan(ui) {
-                    self.scan(ui.ctx());
-                }
+            if let Some(error) = self.error {
+                notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
+                ui.add_space(12.0);
+            }
+            let found = self.tools.iter().map(|t| t.name).collect::<Vec<_>>().join(", ");
+            let note = format!("Saved sign-ins found for {found}. You can choose whether to reuse them after installation.");
+            if self.installer.show(ui, p, (!found.is_empty()).then_some(note.as_str())) {
+                self.scan(ui.ctx());
             }
             return;
         }
+        let has_import = self.tools.iter().any(|t| !t.added && t.can_reuse());
+        let has_login = self.tools.iter().any(|t| !t.added && t.can_sign_in());
         if !online {
             let hint = if state.is_remote_host() {
                 "Local sign-ins stay here. Add accounts on the other computer in Subscriptions."
@@ -297,7 +287,7 @@ impl Tools {
             } else {
                 "Subscriptions isn’t ready here. Enable it in Settings → Plugins and run setup again."
             };
-            ui.label(muted(p, hint));
+            notice(ui, p, Icon::Info, Tone::Info, hint);
             ui.add_space(12.0);
         } else if has_login {
             if has_import && !can_reuse {
@@ -308,13 +298,13 @@ impl Tools {
             } else if has_import {
                 ui.label(muted(p, "Reuse copies the current sign-in into a private profile. You may need to sign in again when it expires."));
             }
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.add_enabled_ui(!self.running, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
                     for (choice, label) in [
-                        (Choice::Reuse, "Reuse all existing sign-ins"),
-                        (Choice::Fresh, "Sign in fresh"),
+                        (Choice::Reuse, "Reuse all"),
+                        (Choice::Fresh, "Sign in fresh to all"),
                         (Choice::Skip, "Skip all"),
                     ] {
                         if choice == Choice::Reuse && !(has_import && can_reuse) {
@@ -331,91 +321,72 @@ impl Tools {
             });
             ui.add_space(12.0);
         }
-        let active = self.running.then(|| self.selected()).flatten();
+        let running = self.running;
+        let active = running.then(|| self.selected()).flatten();
+        let mut picked = None;
         card(ui, p, |ui| {
-            for (index, tool) in self.tools.iter_mut().enumerate() {
+            for (index, tool) in self.tools.iter().enumerate() {
                 if index > 0 {
                     row_rule(ui, p);
                 }
-                let (tone, status) = if tool.added {
-                    (Tone::Success, "Added to Subscriptions")
+                let at = tool.installation.as_ref().map(|found| home_relative(&found.path)).unwrap_or_default();
+                let detail = if tool.added {
+                    "Its account is in Subscriptions.".to_owned()
                 } else if active == Some(index) {
-                    (Tone::Info, "Adding account…")
+                    "Adding the account".to_owned()
                 } else if !tool.installed() {
-                    (Tone::Warning, "Sign-in found · Install tool first")
+                    "Sign-in found. Install the tool to use it.".to_owned()
+                } else if !tool.can_sign_in() {
+                    match tool.id {
+                        "pi" => "Use /login in Pi or add an API key in Subscriptions.",
+                        "opencode" => "Open OpenCode and type /connect to choose a provider.",
+                        _ => "Manage this sign-in in the tool itself.",
+                    }
+                    .to_owned()
+                } else if tool.id == "claude" && online && cfg!(target_os = "macos") {
+                    "Use a fresh sign-in to keep your Keychain login private.".to_owned()
                 } else if tool.signed_in {
-                    (Tone::Success, "Existing sign-in found")
+                    format!("Existing sign-in found · {at}")
                 } else {
-                    (Tone::Neutral, "Installed · No saved sign-in found")
+                    format!("No saved sign-in · {at}")
                 };
                 ui.push_id(tool.id, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 4.0);
-                        ui.strong(tool.name);
-                        badge(ui, p, tone, status);
-                        if tool.installed() {
-                            let open = self.details == Some(tool.id);
-                            let label = if open { "Hide details" } else { "Details" };
-                            if TextButton::new(ButtonKind::Ghost, label).show(ui, p).clicked() {
-                                self.details = (!open).then_some(tool.id);
+                    provider_row(ui, p, tool.family(), (tool.name, &detail), |ui| {
+                        if tool.added {
+                            badge(ui, p, Tone::Success, "Added");
+                        } else if active == Some(index) {
+                            loading_mark(ui, p);
+                        } else if !tool.installed() {
+                            badge(ui, p, Tone::Warning, "Not installed");
+                        } else if !tool.can_sign_in() || !online {
+                            badge(ui, p, Tone::Neutral, "Installed");
+                        } else {
+                            if running {
+                                ui.disable();
+                            }
+                            let choices = [(Choice::Reuse, "Reuse"), (Choice::Fresh, "Sign in fresh"), (Choice::Skip, "Skip")];
+                            let options = if tool.can_reuse() && can_reuse { &choices[..] } else { &choices[1..] };
+                            if let Some(choice) = segmented_control(ui, p, options, tool.choice) {
+                                picked = Some((index, choice));
                             }
                         }
                     });
-                    if self.details == Some(tool.id)
-                        && let Some(found) = &tool.installation
-                    {
-                        ui.add(
-                            egui::Label::new(muted(p, format!("{} · {}", found.origin, found.path.display()))).wrap(),
-                        );
-                    }
-                    if tool.added || !tool.installed() {
-                        return;
-                    }
-                    if !tool.can_sign_in() {
-                        ui.label(muted(
-                            p,
-                            if tool.id == "pi" {
-                                "Use /login in Pi or add an API key in Subscriptions."
-                            } else if tool.id == "opencode" {
-                                "Open OpenCode and type /connect to choose a provider."
-                            } else {
-                                "Manage this sign-in in the tool itself."
-                            },
-                        ));
-                    } else if online {
-                        if tool.id == "claude" && cfg!(target_os = "macos") {
-                            ui.label(muted(p, "Use a fresh sign-in to keep your Keychain login private."));
-                        }
-                        ui.add_space(6.0);
-                        let choices = [
-                            (Choice::Reuse, "Reuse"),
-                            (Choice::Fresh, "Sign in fresh"),
-                            (Choice::Skip, "Skip"),
-                        ];
-                        let options = if tool.can_reuse() && can_reuse {
-                            &choices[..]
-                        } else {
-                            &choices[1..]
-                        };
-                        ui.add_enabled_ui(!self.running, |ui| {
-                            if let Some(choice) = segmented_control(ui, p, options, tool.choice) {
-                                tool.select(choice);
-                                self.error = None;
-                            }
-                        });
-                    }
                 });
             }
         });
+        if let Some((index, choice)) = picked {
+            self.tools[index].select(choice);
+            self.error = None;
+        }
         ui.add_space(12.0);
         if let Some(text) = self.error {
-            ui.label(muted(p, text));
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, text);
         } else if self.selected().is_some() {
             ui.label(muted(
                 p,
                 "Accounts are added now. You can remove them later in Subscriptions.",
             ));
-        } else if !self.running && scan(ui) {
+        } else if !self.running && TextButton::new(ButtonKind::Secondary, "Scan again").show(ui, p).clicked() {
             self.scan(ui.ctx());
             if matches!(state.connection, ConnectionState::Connected(_)) {
                 state.refresh();
@@ -454,7 +425,7 @@ mod tests {
         let mut tools = Tools::default();
         tools.poll(&ctx, &mut state);
         assert!(tools.empty());
-        assert_eq!(tools.primary(), Some("Install & set up"));
+        assert_eq!(tools.primary(), Some("Install and set up"));
         tools.begin(&ctx, &state);
         assert!(!tools.installing());
         tools.installer.simulate_rescan(vec![
@@ -470,6 +441,41 @@ mod tests {
         assert!(state.account_dialog.is_none());
         tools.skip();
         assert!(tools.primary().is_none() && !tools.busy());
+    }
+
+    #[test]
+    fn each_tool_says_where_it_is_and_what_happened_to_its_account() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        local(&mut state);
+        let mut added = discovery::fixture("grok", true);
+        added.added = true;
+        let mut missing = discovery::fixture("claude", true);
+        missing.installation = None;
+        let mut tools = Tools {
+            started: true,
+            tools: vec![discovery::fixture("codex", true), added, missing, discovery::fixture("pi", false)],
+            ..Default::default()
+        };
+        let p = state.palette;
+        let mut out = ctx.run_ui(Default::default(), |ui| tools.show(ui, &p, &mut state));
+        out.textures_delta.clear();
+        let texts: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        for text in [
+            "Existing sign-in found · codex",
+            "Added",
+            "Not installed",
+            "Use /login in Pi or add an API key in Subscriptions.",
+            "Reuse all",
+        ] {
+            assert!(texts.iter().any(|shown| shown == text), "{text:?} is missing: {texts:?}");
+        }
     }
 
     #[test]

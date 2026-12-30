@@ -1,5 +1,6 @@
 use super::*;
-use crate::ui::widgets::{key_cap, paint_focus_ring};
+use crate::ui::titlebar::{WindowButton, paint_window_glyph};
+use crate::ui::widgets::{cached_no_wrap_galley, key_cap, paint_focus_ring, row_galley_top};
 
 fn grid(
     ui: &mut Ui,
@@ -141,7 +142,7 @@ fn choice(ui: &Ui, p: &Palette, rect: Rect, resp: &egui::Response, selected: boo
         p.foreground,
     );
     if selected {
-        paint_icon(ui, Icon::CircleCheck, Pos2::new(rect.right() - 14.0, y), 14.0, p.accent_text());
+        paint_icon(ui, Icon::Check, Pos2::new(rect.right() - 17.0, y), 14.0, p.accent_text());
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, label));
 }
@@ -194,7 +195,8 @@ pub(super) fn window(ui: &mut Ui, p: &Palette, style: TitlebarStyle) {
         }
         (bar.center().x - ui_row(40.0)).max(bar.left() + 62.0)
     } else if custom {
-        paint_icon(ui, Icon::PanelLeft, Pos2::new(bar.left() + 16.0, y), 14.0, p.foreground_muted);
+        let mark = Pos2::new(bar.left() + 16.0, y);
+        crate::ui::home::paint_turbine(ui.painter(), mark, 15.0, 0.0, mark);
         bar.left() + 32.0
     } else {
         bar.left() + (bar.width() / 2.0 - ui_row(40.0)).max(10.0)
@@ -203,14 +205,16 @@ pub(super) fn window(ui: &mut Ui, p: &Palette, style: TitlebarStyle) {
         ui.painter(),
         start,
         y,
-        bar.right() - start - if glass { 8.0 } else { 64.0 },
+        bar.right() - start - if glass { 8.0 } else { 88.0 },
         "TurboPaseo",
         ui_font(Weight::Medium, 12.0),
         p.foreground,
     );
     if !glass {
-        for (i, icon) in [Icon::X, Icon::Minus].into_iter().enumerate() {
-            paint_icon(ui, icon, Pos2::new(bar.right() - 16.0 - 24.0 * i as f32, y), 13.0, p.foreground);
+        let buttons = [WindowButton::Close, WindowButton::MaximizeRestore, WindowButton::Minimize];
+        for (i, button) in buttons.into_iter().enumerate() {
+            let center = Pos2::new(bar.right() - 16.0 - 24.0 * i as f32, y);
+            paint_window_glyph(ui.painter(), center, button, false, p.foreground_muted, 1.25);
         }
     }
     ui.add_space(10.0);
@@ -231,16 +235,18 @@ pub(super) fn sidebar(ui: &mut Ui, p: &Palette, c: &AppConfig) {
         let row_h = ui_row(c.density.sidebar_row_height());
         let row = |ui: &mut Ui, icon, name: &str, right: &str, indent: f32, selected: bool, detail: Option<&str>| {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
-            let color = if selected {
+            if selected {
                 ui.painter().rect_filled(rect, 5, selected_fill(p));
-                p.on_selection().foreground
-            } else {
-                p.foreground
-            };
+            }
+            let p = p.when_selected(selected);
+            let color = p.foreground;
             let y = rect.center().y;
             let x = rect.left() + indent;
             paint_icon(ui, icon, Pos2::new(x + 12.0, y), 14.0, color);
-            let end = if right.is_empty() { rect.right() - 8.0 } else { rect.right() - ui_row(72.0) };
+            let galley = cached_no_wrap_galley(ui.painter(), right, ui_font(Weight::Regular, 11.0), p.foreground_muted);
+            let end = rect.right() - 8.0 - galley.size().x;
+            let top = row_galley_top(ui.painter(), y, &galley);
+            ui.painter().galley(Pos2::new(end, top), galley, p.foreground_muted);
             let offset = if detail.is_some() { ui_row(8.0) } else { 0.0 };
             paint_truncated_text(
                 ui.painter(),
@@ -259,18 +265,9 @@ pub(super) fn sidebar(ui: &mut Ui, p: &Palette, c: &AppConfig) {
                     end - x - 28.0,
                     detail,
                     ui_font(Weight::Regular, 11.0),
-                    color,
+                    p.foreground_muted,
                 );
             }
-            paint_truncated_text(
-                ui.painter(),
-                end,
-                y,
-                rect.right() - end - 4.0,
-                right,
-                ui_font(Weight::Regular, 11.0),
-                color,
-            );
         };
         if c.manager_pinned {
             row(ui, Icon::Pin, c.manager_display_name(), "", 0.0, false, None);
@@ -282,8 +279,8 @@ pub(super) fn sidebar(ui: &mut Ui, p: &Palette, c: &AppConfig) {
             let (name, other) =
                 if c.workspace_names == WorkspaceNames::Branch { (branch, title) } else { (title, branch) };
             let trailing = match c.sidebar_trailing {
-                SidebarTrailing::Timestamp => ["8 min", "1 hr", "2 min"][i],
-                SidebarTrailing::Changes => ["+18 -2", "+4 -1", "+6"][i],
+                SidebarTrailing::Timestamp => ["8m", "1h", "2m"][i],
+                SidebarTrailing::Changes => ["+18 −2", "+4 −1", "+6"][i],
                 SidebarTrailing::Provider => ["Codex", "Claude", "Pi"][i],
                 SidebarTrailing::None => "",
             };
@@ -297,14 +294,14 @@ pub(super) fn sidebar(ui: &mut Ui, p: &Palette, c: &AppConfig) {
                 (c.density == DensityPreset::Comfortable).then_some(other),
             );
             if i == 0 && c.sidebar_show_agents {
-                row(ui, Icon::Bot, "Search results", "", 34.0, false, None);
+                row(ui, Icon::Bot, "Search results", "", 28.0, false, None);
                 if c.list_subagents {
-                    row(ui, Icon::Bot, "Review tests", "", 54.0, false, None);
+                    row(ui, Icon::Bot, "Review tests", "", 42.0, false, None);
                 }
             }
         }
         let nested = c.effective_nested_workspaces();
-        row(ui, Icon::Folder, "Components", "", if nested { 18.0 } else { 0.0 }, false, None);
+        row(ui, Icon::Folder, "Components", "", if nested { 14.0 } else { 0.0 }, false, None);
     });
 }
 

@@ -2,6 +2,7 @@
 //! filtering, and off-UI-thread OS clipboard I/O.
 
 use crate::config::ClipboardSyncConfig;
+use crate::diff_cache::format_file_size;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use sha2::{Digest as _, Sha256};
 use std::collections::hash_map::RandomState;
@@ -285,9 +286,9 @@ impl ClipboardSyncState {
         let max_bytes = cfg.max_bytes();
         if bytes > max_bytes {
             let reason = format!(
-                "Skipped oversized copy ({} > {} KiB limit)",
-                format_kib(bytes),
-                cfg.max_kib,
+                "Skipped a copy of {}, over the limit of {}",
+                format_file_size(bytes as u64),
+                size_label(cfg.max_kib),
             );
             self.last_activity = Some(SyncActivity {
                 kind: SyncActivityKind::Skipped { reason },
@@ -297,7 +298,7 @@ impl ClipboardSyncState {
         if cfg.exclude_sensitive
             && let Some(kind) = sensitive_payload_kind(text)
         {
-            let reason = format!("Skipped sensitive clipboard content ({kind})");
+            let reason = format!("Skipped a copy with credentials ({kind})");
             self.last_activity = Some(SyncActivity {
                 kind: SyncActivityKind::Skipped { reason },
             });
@@ -338,9 +339,9 @@ impl ClipboardSyncState {
         let max_bytes = cfg.max_bytes();
         if bytes > max_bytes {
             let reason = format!(
-                "Ignored oversized remote clipboard ({} > {} KiB limit)",
-                format_kib(bytes),
-                cfg.max_kib,
+                "Ignored {} from another device, over the limit of {}",
+                format_file_size(bytes as u64),
+                size_label(cfg.max_kib),
             );
             self.last_activity = Some(SyncActivity {
                 kind: SyncActivityKind::Skipped { reason },
@@ -350,7 +351,7 @@ impl ClipboardSyncState {
         if cfg.exclude_sensitive
             && let Some(kind) = sensitive_payload_kind(&update.text)
         {
-            let reason = format!("Ignored sensitive remote clipboard ({kind})");
+            let reason = format!("Ignored credentials from another device ({kind})");
             self.last_activity = Some(SyncActivity {
                 kind: SyncActivityKind::Skipped { reason },
             });
@@ -383,35 +384,33 @@ impl ClipboardSyncState {
         }
     }
 
-    pub fn summary_text(&self, cfg: &ClipboardSyncConfig, daemon_supported: bool) -> String {
+    /// What sync does now, or what the last copy came to. `daemon_supported` is `None` while offline.
+    pub fn summary_text(&self, cfg: &ClipboardSyncConfig, daemon_supported: Option<bool>) -> String {
         if !cfg.enabled {
             return "Off".to_owned();
         }
-        if !daemon_supported {
-            return "Unsupported by connected daemon".to_owned();
+        match daemon_supported {
+            None => return "Waiting for the daemon".to_owned(),
+            Some(false) => return "Sync still works on hosts that support it".to_owned(),
+            Some(true) => {}
         }
         if self.paused {
-            return "Paused".to_owned();
+            return "Copied text stays on this computer".to_owned();
         }
         match self.last_activity.as_ref().map(|a| &a.kind) {
-            Some(SyncActivityKind::Sent { bytes }) => {
-                format!("Synced out ({})", format_kib(*bytes))
-            }
+            Some(SyncActivityKind::Sent { bytes }) => format!("Sent {}", format_file_size(*bytes as u64)),
             Some(SyncActivityKind::Received { from, bytes }) => {
-                format!("Synced from {from} ({})", format_kib(*bytes))
+                format!("Received {} from {from}", format_file_size(*bytes as u64))
             }
             Some(SyncActivityKind::Skipped { reason }) => reason.clone(),
-            None => format!("Active (up to {} KiB)", cfg.max_kib),
+            None => "Nothing copied yet".to_owned(),
         }
     }
 }
 
-fn format_kib(bytes: usize) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else {
-        format!("{:.1} KiB", bytes as f64 / 1024.0)
-    }
+/// A size limit as the settings name it.
+pub fn size_label(kib: u32) -> String {
+    if kib >= 1024 { format!("{} MB", kib / 1024) } else { format!("{kib} KB") }
 }
 
 enum WorkerJob {
@@ -607,5 +606,22 @@ mod tests {
             st.prepare_outbound(token, &permissive, true),
             OutboundDecision::Publish(_)
         ));
+    }
+
+    #[test]
+    fn the_summary_says_what_stops_sync_or_what_was_copied_last() {
+        let mut cfg = ClipboardSyncConfig { enabled: true, max_kib: 1024, ..Default::default() };
+        let mut sync = ClipboardSyncState::default();
+        assert_eq!(sync.summary_text(&cfg, None), "Waiting for the daemon");
+        assert_eq!(sync.summary_text(&cfg, Some(false)), "Sync still works on hosts that support it");
+        assert_eq!(sync.summary_text(&cfg, Some(true)), "Nothing copied yet");
+        sync.prepare_outbound(&"a".repeat(2048), &cfg, true);
+        assert_eq!(sync.summary_text(&cfg, Some(true)), "Sent 2.0 KB");
+        cfg.max_kib = 64;
+        sync.prepare_outbound(&"b".repeat(128 * 1024), &cfg, true);
+        assert_eq!(sync.summary_text(&cfg, Some(true)), "Skipped a copy of 128.0 KB, over the limit of 64 KB");
+        sync.paused = true;
+        assert_eq!(sync.summary_text(&cfg, Some(true)), "Copied text stays on this computer");
+        assert_eq!(size_label(1024), "1 MB");
     }
 }

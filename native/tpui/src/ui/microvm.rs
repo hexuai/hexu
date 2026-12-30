@@ -1,7 +1,7 @@
 use super::settings::{SettingsAction, field_label, row_rule, setting_row, slider_row};
 use super::widgets::{
-    ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, badge, card, confirm_dialog, growing_field,
-    menu_row, muted, notice, paint_icon, segmented_control, select, text_field,
+    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, confirm_dialog,
+    growing_field, menu_row, muted, notice, paint_icon, segmented_control, select, text_field,
 };
 use crate::icons::Icon;
 use crate::microvm::smol::{self, Action, Status};
@@ -9,6 +9,8 @@ use crate::microvm::{self, Job, MicroVmBackend as Backend, Panel, Report, Runtim
 use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_row};
 use egui::{Id, Ui};
+
+const GUIDE: &str = "https://github.com/maci0/turbopaseo/blob/main/docs/research/agent-microvms.md";
 
 fn inventory(ui: &Ui, cfg: &Settings, refresh: bool) -> Job<Report> {
     let id = Id::unique("microvm/inventory");
@@ -22,7 +24,7 @@ fn inventory(ui: &Ui, cfg: &Settings, refresh: bool) -> Job<Report> {
 
 fn resolve<'a>(job: &'a Job<Report>, cfg: &Settings, backend: Backend) -> Result<&'a Runtime, &'a str> {
     job.get()
-        .ok_or("Checking local runtimes…")?
+        .ok_or("Checking local runtimes")?
         .as_ref()
         .map_err(String::as_str)?
         .resolve(backend, cfg)
@@ -93,6 +95,11 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, action: &mu
         "Backend",
         "Auto prefers smolvm when it supports the selected policy.",
         |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let refresh = |ui: &mut Ui| IconButton::new(Icon::RefreshCw, "Check again").show(ui, p);
+            if ui.add_enabled_ui(job.get().is_some(), refresh).inner.clicked() {
+                inventory(ui, cfg, true);
+            }
             select(ui, p, "vm_backend", cfg.backend.label(), style, |ui| {
                 for backend in Backend::ALL {
                     let (icon, detail) = match resolve(&job, cfg, backend) {
@@ -148,26 +155,16 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, action: &mu
         ),
         Err(hint) => notice(ui, p, Icon::Info, Tone::Info, hint),
     }
-    ui.add_space(6.0);
-    ui.label(muted(
-        p,
-        if cfg.persistent {
-            "Persistent sessions keep the guest between prompts. RAM suspend requires a branchable machine.".to_owned()
-        } else {
-            format!("{}. One-shot jobs do not save VM state.", backend.suspend())
-        },
-    ));
-    ui.add_space(8.0);
-    if ui
-        .add_enabled_ui(job.get().is_some(), |ui| {
-            TextButton::new(ButtonKind::Secondary, "Check again")
-                .icon(Icon::RefreshCw)
-                .show(ui, p)
-        })
-        .inner
-        .clicked()
-    {
-        inventory(ui, cfg, true);
+    if cfg.persistent || resolved.is_ok() {
+        ui.add_space(6.0);
+        ui.label(muted(
+            p,
+            if cfg.persistent {
+                "Persistent sessions keep the guest between prompts. RAM suspend requires a branchable machine.".to_owned()
+            } else {
+                format!("{}. One-shot jobs do not save VM state.", backend.suspend())
+            },
+        ));
     }
     row_rule(ui, p);
     setting_row(
@@ -235,7 +232,11 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, action: &mu
         field("Extra arguments (JSON)", &mut cfg.extra_args, "[]");
     }
     ui.label(muted(p, "The guest runs the agent and its tools. Configure authentication in the runtime. Keep secrets out of arguments and the workspace."));
-    ui.label(muted(p, "Setup and isolation limits · docs/research/agent-microvms.md"));
+    ui.add_space(8.0);
+    let guide = TextButton::new(ButtonKind::Secondary, "Setup and isolation limits").icon(Icon::ExternalLink);
+    if guide.show(ui, p).clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(GUIDE));
+    }
 }
 
 fn local_workspace(state: &AppState) -> bool {

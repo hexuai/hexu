@@ -55,6 +55,7 @@ impl ShortcutAction {
         Self::NewWorkspace,
         Self::NewAgent,
         Self::CloseTab,
+        Self::FocusComposer,
         Self::SplitRight,
         Self::SplitDown,
         Self::CloseSplitPane,
@@ -70,7 +71,6 @@ impl ShortcutAction {
         Self::QuickTerminal,
         Self::ToggleSidebar,
         Self::ToggleExplorer,
-        Self::FocusComposer,
         Self::ToggleDictation,
         Self::CycleTheme,
         Self::Stroll,
@@ -125,8 +125,8 @@ impl ShortcutAction {
             Self::SplitRight => "Split right",
             Self::SplitDown => "Split down",
             Self::CloseSplitPane => "Close split pane",
-            Self::ToggleMaximizePane => "Maximize / restore split pane",
-            Self::UnsplitAll => "Show only active pane (unsplit)",
+            Self::ToggleMaximizePane => "Maximize or restore split pane",
+            Self::UnsplitAll => "Keep only the active pane",
             Self::NextSplitPane => "Next split pane",
             Self::PrevSplitPane => "Previous split pane",
             Self::ToggleBroadcast => "Toggle multi-send",
@@ -138,7 +138,7 @@ impl ShortcutAction {
             Self::ToggleSidebar => "Toggle sidebar",
             Self::ToggleExplorer => "Toggle explorer",
             Self::FocusComposer => "Focus message box",
-            Self::ToggleDictation => "Start / stop dictation",
+            Self::ToggleDictation => "Start or stop dictation",
             Self::CycleTheme => "Cycle theme",
             Self::Stroll => "Go for a paseo",
             Self::OpenTasks => "Tasks board",
@@ -156,7 +156,7 @@ impl ShortcutAction {
             | Self::NewWorkspace
             | Self::NewAgent
             | Self::CloseTab
-            | Self::FocusComposer => "Navigation & tabs",
+            | Self::FocusComposer => "Navigation and tabs",
             Self::SplitRight
             | Self::SplitDown
             | Self::CloseSplitPane
@@ -165,7 +165,7 @@ impl ShortcutAction {
             | Self::NextSplitPane
             | Self::PrevSplitPane
             | Self::ToggleBroadcast
-            | Self::NewTabGroup => "Split panes & groups",
+            | Self::NewTabGroup => "Split panes and groups",
             Self::FocusMode
             | Self::ZenMode
             | Self::VibeMode
@@ -176,7 +176,7 @@ impl ShortcutAction {
             | Self::CycleTheme
             | Self::Stroll
             | Self::OpenTasks
-            | Self::OpenSettings => "Panels, modes & tools",
+            | Self::OpenSettings => "Panels, modes and tools",
         }
     }
 
@@ -473,7 +473,7 @@ impl KeyChord {
         self.strokes.first().copied()
     }
 
-    /// Formats the chord for UI display (`"Ctrl+K, Ctrl+S"` or `"Unbound"`).
+    /// Formats the chord for UI display (`"Ctrl+K, Ctrl+S"`, empty when unbound).
     pub fn display_label(&self) -> String {
         if self.strokes.is_empty() {
             return String::new();

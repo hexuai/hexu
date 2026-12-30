@@ -16,7 +16,7 @@ mod view;
 mod work;
 
 pub use attachments::{attach_button, show_attachments};
-pub use buttons::{LISTENING, dictation_disc, send_disc, show_dictation_strip};
+pub use buttons::{dictation_disc, send_disc, show_dictation_strip};
 pub(super) use daybreak::daybreak_pill;
 pub use editor::{
     composer_id, cursor_char_index, select_all, set_cursor, set_cursor_to_end, show_alias_preview, take_enter,

@@ -7,14 +7,13 @@ use crate::state::tool_label;
 use crate::theme::{Palette, ui_font, ui_px, ui_row};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, cached_no_wrap_galley, key_hints, paint_cached_text,
-    paint_checkbox, paint_hover, paint_icon, paint_meter, row_galley_top, selected_fill, text_field,
+    paint_checkbox, paint_hover, paint_icon, paint_meter, paint_radio, row_galley_top, selected_fill, text_field,
     wrapped_galley,
 };
 use egui::{
     Align2, Color32, CornerRadius, FontId, Id, Key, Margin, Modifiers, Pos2, Rect, Response, Sense,
     Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
-use crate::win2k;
 use fastframe_fonts::Weight;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -512,15 +511,7 @@ fn paint_mark(ui: &Ui, p: &Palette, center: Pos2, picked: bool, multi: bool) {
         paint_checkbox(ui, p, center, picked);
         return;
     }
-    if p.win2k {
-        win2k::paint_radio(ui.painter(), center, picked);
-        return;
-    }
-    let edge = if picked { p.accent_bright } else { p.foreground_extra_muted };
-    ui.painter().circle_stroke(center, 6.25, Stroke::new(1.5, edge));
-    if picked {
-        ui.painter().circle_filled(center, 3.5, p.accent_bright);
-    }
+    paint_radio(ui, p, center, picked);
 }
 
 #[cfg(test)]

@@ -21,16 +21,15 @@ use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
     ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, label_at, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
-    segmented_control, select, text_field, toggle_switch, truncated_galley, wrapped_galley,
+    segmented_control, select, stepper, stepper_size, text_field, toggle_switch, truncated_galley, wrapped_galley,
 };
 use egui::{
-    Align, Color32, CornerRadius, DragValue, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Ui,
+    Align, Color32, CornerRadius, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Ui,
     UiBuilder, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
-use std::ops::RangeInclusive;
 use look::{Look, PILL};
 use web::{Card, Mode, Scene, Spider, Stage, plate};
 
@@ -45,7 +44,6 @@ const SPLIT_WIDTH: f32 = 760.0;
 const ROOMY_WIDTH: f32 = 1080.0;
 const MAP: Vec2 = Vec2::new(176.0, 116.0);
 const BANNER_HEIGHT: f32 = 52.0;
-const STEPPER: Vec2 = Vec2::new(96.0, 24.0);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Screen {
@@ -1419,10 +1417,7 @@ impl Page<'_> {
         let p = self.p;
         let state = self.state;
         let width = ui.available_width();
-        let label = |ui: &mut Ui, text: &str| {
-            ui.label(heading_text(&p, text));
-            ui.add_space(4.0);
-        };
+        let label = |ui: &mut Ui, text: &str| super::settings::field_label(ui, &p, text);
         label(ui, "Task");
         text_field(ui, &p, "spydr_title", &mut draft.title, "Write a migration guide", width, FieldStyle::default());
         ui.add_space(12.0);
@@ -1452,7 +1447,7 @@ impl Page<'_> {
             notice(ui, &p, Icon::CircleAlert, Tone::Danger, error);
         }
         ui.add_space(12.0);
-        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model);
+        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model, &label);
         let overrides = settings.role_models.iter().flatten().count();
         if overrides > 0 {
             ui.add_space(4.0);
@@ -1547,9 +1542,8 @@ impl Page<'_> {
                 });
             } else {
                 ui.vertical(|ui| {
-                    ui.label(muted(p, name));
-                    ui.add_space(2.0);
-                    let size = Vec2::new(STEPPER.x + 4.0 + 24.0, STEPPER.y);
+                    super::settings::field_label(ui, p, name);
+                    let size = stepper_size(40.0) + Vec2::new(4.0 + 24.0, 0.0);
                     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         control(ui);
@@ -1661,7 +1655,7 @@ impl Page<'_> {
             section_gap(ui);
             if self.view.settings_tab == SettingsTab::Presets {
                 section_heading(ui, &p, "Model presets", "Applying a preset replaces role assignments. Review them in Models.");
-                card(ui, &p, |ui| model_presets(ui, &p, state, set));
+                model_presets(ui, &p, state, set);
                 return;
             }
             if self.view.settings_tab == SettingsTab::Models {
@@ -1852,10 +1846,14 @@ fn show_scale_warning(ui: &mut Ui, p: &Palette, set: &Settings, depth: Option<u3
 
 fn model_settings(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings) {
     section_heading(ui, p, "Models", "Roles use the default unless you assign a different model.");
+    let label = |ui: &mut Ui, text: &str| {
+        ui.label(muted(p, text));
+        ui.add_space(4.0);
+    };
     card(ui, p, |ui| {
         ui.label(heading_text(p, "Default model"));
         ui.add_space(6.0);
-        model_selects(ui, p, &state.providers, "spydr_model", &mut set.model);
+        model_selects(ui, p, &state.providers, "spydr_model", &mut set.model, &label);
         for role in Role::ALL {
             row_rule(ui, p);
             let choice = &mut set.role_models[role as usize];
@@ -1870,7 +1868,7 @@ fn model_settings(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings
                     ui.label(muted(p, "Unavailable. Choose another model or turn off this override."));
                 }
                 ui.add_space(6.0);
-                model_selects(ui, p, &state.providers, role.label(), choice);
+                model_selects(ui, p, &state.providers, role.label(), choice, &label);
             }
         }
     });
@@ -1979,44 +1977,6 @@ fn depth_select(
     picked
 }
 
-/// A number that can be typed or dragged, between two buttons.
-fn stepper(
-    ui: &mut Ui,
-    p: &Palette,
-    name: &str,
-    value: &mut usize,
-    range: RangeInclusive<usize>,
-    step: usize,
-) {
-    let (least, most, now) = (*range.start(), *range.end(), *value);
-    let button = |ui: &mut Ui, icon, tooltip: String, is_on: bool| {
-        let button = IconButton::new(icon, &tooltip).small();
-        ui.add_enabled_ui(is_on, |ui| button.show(ui, p)).inner.clicked()
-    };
-    ui.allocate_ui_with_layout(STEPPER, Layout::left_to_right(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if button(ui, Icon::Minus, format!("{name}: less"), now > least) {
-            *value = now.saturating_sub(step).max(least);
-        }
-        ui.scope(|ui| {
-            let style = ui.style_mut();
-            // Padding makes number taller than buttons, shifting second button down.
-            style.spacing.button_padding.y = 0.0;
-            style.text_styles.insert(style.drag_value_text_style.clone(), ui_font(Weight::Medium, 13.0));
-            let visuals = &mut style.visuals;
-            visuals.override_text_color = Some(p.foreground);
-            visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-            visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-            let number = DragValue::new(&mut *value).range(range).speed(0.05 * step as f32);
-            let resp = ui.add_sized(Vec2::new(40.0, 22.0), number);
-            resp.widget_info(|| WidgetInfo { label: Some(name.into()), ..WidgetInfo::drag_value(true, *value as f64) });
-        });
-        if button(ui, Icon::Plus, format!("{name}: more"), now < most) {
-            *value = (now + step).min(most);
-        }
-    });
-}
-
 fn alternate<'a>(providers: &[&'a ProviderSnapshotEntry], except: &str, preferred: &str) -> Option<&'a str> {
     providers
         .iter()
@@ -2077,10 +2037,30 @@ fn quota_ok(subscriptions: &crate::plugins::SubscriptionsStateView, provider: &s
     (found && !unknown).then_some(false)
 }
 
-fn ranked_presets(ui: &mut Ui, p: &Palette, providers: &[&ProviderSnapshotEntry], set: &mut Settings) {
+/// A preset with a rule above it unless it is the first. Returns whether it was picked.
+fn preset_row(ui: &mut Ui, p: &Palette, is_first: &mut bool, (title, detail): (&str, &str), button: &str) -> bool {
+    if !std::mem::take(is_first) {
+        row_rule(ui, p);
+    }
+    let mut is_picked = false;
+    setting_row(ui, p, title, detail, |ui| {
+        is_picked = TextButton::new(ButtonKind::Secondary, button).show(ui, p).clicked();
+    });
+    is_picked
+}
+
+/// Presets by benchmark. Returns whether a model of `eligible` has a score.
+fn ranked_presets(
+    ui: &mut Ui,
+    p: &Palette,
+    providers: &[ProviderSnapshotEntry],
+    eligible: &[&ProviderSnapshotEntry],
+    is_first: &mut bool,
+    set: &mut Settings,
+) -> bool {
     let mut terminal = Vec::new();
     let mut work = Vec::new();
-    for provider in providers {
+    for provider in eligible {
         for model in provider.models.iter().flatten() {
             if model.is_selectable == Some(false) || model.id.is_empty() {
                 continue;
@@ -2091,41 +2071,48 @@ fn ranked_presets(ui: &mut Ui, p: &Palette, providers: &[&ProviderSnapshotEntry]
         }
     }
     if terminal.is_empty() && work.is_empty() {
-        ui.label(muted(p, "No selectable models match the Artificial Analysis snapshot."));
-        return;
+        return false;
     }
     for (title, button, value) in [("Highest quality", "Apply quality", false), ("Best value", "Apply value", true)] {
         let worker = benchmarks::pick(&terminal, value.then_some(10.0));
         let other = benchmarks::pick(&work, value.then_some(100.0));
         if (worker.is_none() && !terminal.is_empty()) || (other.is_none() && !work.is_empty()) {
+            if !std::mem::take(is_first) {
+                row_rule(ui, p);
+            }
             ui.label(muted(p, "No priced model meets the quality threshold for Best value."));
             continue;
         }
         let Some(default) = other.or(worker) else { continue };
         let describe = |m: benchmarks::Candidate<'_>, unit: &str| {
-            let price = if m.cost.is_finite() { format!("${:.2}/task", m.cost) } else { "unpriced".into() };
-            format!("{} / {} ({:.0}{unit}, {price})", m.provider, m.id, m.score)
+            let price = if m.cost.is_finite() { format!("${:.2} per task", m.cost) } else { "unpriced".into() };
+            let (provider, model) = (provider_name(providers, m.provider), model_name(providers, m.provider, m.id));
+            format!("{provider} · {model} ({:.0}{unit}, {price})", m.score)
         };
         let summary = match (worker, other) {
-            (Some(w), Some(o)) => format!("Worker: {}. Other roles: {}.", describe(w, "%"), describe(o, " Elo")),
-            (Some(w), None) => format!("All roles: {} based on terminal work only.", describe(w, "%")),
-            _ => format!("All roles: {} based on GDPval only.", describe(default, " Elo")),
+            (Some(w), Some(o)) => format!("Worker: {}\nOther roles: {}", describe(w, "%"), describe(o, " Elo")),
+            (Some(w), None) => format!("All roles: {}, by terminal work only", describe(w, "%")),
+            _ => format!("All roles: {}, by GDPval only", describe(default, " Elo")),
         };
-        setting_row(ui, p, title, &summary, |ui| {
-            if TextButton::new(ButtonKind::Secondary, button).show(ui, p).clicked() {
-                let choice = |m: benchmarks::Candidate<'_>| ModelChoice {
-                    provider: m.provider.into(),
-                    model: Some(m.id.into()),
-                };
-                set.model = choice(default);
-                set.role_models = Default::default();
-                set.role_models[Role::Worker as usize] = worker.map(choice).filter(|m| *m != set.model);
-            }
-        });
-        row_rule(ui, p);
+        if preset_row(ui, p, is_first, (title, &summary), button) {
+            let choice = |m: benchmarks::Candidate<'_>| ModelChoice {
+                provider: m.provider.into(),
+                model: Some(m.id.into()),
+            };
+            set.model = choice(default);
+            set.role_models = Default::default();
+            set.role_models[Role::Worker as usize] = worker.map(choice).filter(|m| *m != set.model);
+        }
     }
-    ui.label(muted(p, "Artificial Analysis · 29 Dec 2026. Best value picks the lowest cost within 10 percentage points of the best worker score or 100 Elo for other roles. Benchmark costs may differ from your bill."));
+    true
+}
+
+/// Where the scores of [`ranked_presets`] come from.
+fn benchmark_note(ui: &mut Ui, p: &Palette) {
+    ui.label(muted(p, "Scores and costs come from Artificial Analysis, Dec 29, 2026. Best value picks the lowest cost within 10 percentage points of the best worker score, or 100 Elo for other roles. Benchmark costs may differ from your bill."));
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
         for (label, url) in [("Terminal-Bench 4.1", benchmarks::TERMINAL), ("GDPval-AA 2.1", benchmarks::GDPVAL)] {
             let resp = ui.link(label);
             if resp.clicked() && !cfg!(test) {
@@ -2152,26 +2139,36 @@ fn model_presets(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings)
         }
     }
     let eligible = if confirmed.is_empty() { &unknown } else { &confirmed };
-    if eligible.is_empty() {
-        ui.label(muted(p, "No providers available for presets. Check your accounts and quota."));
-    } else {
-        let note = if confirmed.is_empty() {
-            "Quota unknown. Presets use available providers and exclude known limits."
+    let mut has_scores = false;
+    card(ui, p, |ui| {
+        let mut is_first = true;
+        if eligible.is_empty() {
+            is_first = false;
+            ui.label(muted(p, "No providers available for presets. Check your accounts and quota."));
         } else {
-            "Presets use providers with reported quota remaining."
-        };
-        ui.label(muted(p, note));
-        ranked_presets(ui, p, eligible, set);
-        row_rule(ui, p);
-        provider_presets(ui, p, providers, eligible, set);
+            has_scores = ranked_presets(ui, p, providers, eligible, &mut is_first, set);
+            provider_presets(ui, p, providers, eligible, &mut is_first, set);
+        }
+        let single = ("Single model", "Use your default for every role.");
+        if set.role_models.iter().any(Option::is_some) && preset_row(ui, p, &mut is_first, single, "Clear overrides") {
+            set.role_models = Default::default();
+        }
+    });
+    if eligible.is_empty() {
+        return;
     }
-    if set.role_models.iter().any(Option::is_some) {
-        setting_row(ui, p, "Single model", "Use your default for every role.", |ui| {
-            if TextButton::new(ButtonKind::Secondary, "Clear overrides").show(ui, p).clicked() {
-                set.role_models = Default::default();
-            }
-        });
-        row_rule(ui, p);
+    ui.add_space(12.0);
+    let quota = if confirmed.is_empty() {
+        "The quota is unknown. Presets use available providers and exclude known limits."
+    } else {
+        "Presets use providers with reported quota remaining."
+    };
+    ui.label(muted(p, quota));
+    ui.add_space(4.0);
+    if has_scores {
+        benchmark_note(ui, p);
+    } else {
+        ui.label(muted(p, "No selectable model has a score from Artificial Analysis."));
     }
 }
 
@@ -2180,6 +2177,7 @@ fn provider_presets(
     p: &Palette,
     providers: &[ProviderSnapshotEntry],
     eligible: &[&ProviderSnapshotEntry],
+    is_first: &mut bool,
     set: &mut Settings,
 ) {
     let Some((worker, roles)) = auto_mix(eligible) else { return };
@@ -2195,25 +2193,19 @@ fn provider_presets(
     } else {
         format!("Only {} is available. Use its default model for all roles.", name(&worker))
     };
-    setting_row(ui, p, "Auto mix", &summary, |ui| {
-        if TextButton::new(ButtonKind::Secondary, "Apply mix").show(ui, p).clicked() {
-            set.model = worker;
-            set.role_models = roles;
-        }
-    });
-    row_rule(ui, p);
+    if preset_row(ui, p, is_first, ("Auto mix", &summary), "Apply mix") {
+        set.model = worker;
+        set.role_models = roles;
+    }
     if eligible.iter().any(|entry| entry.provider == set.model.provider)
         && set.model.is_available(providers)
         && let Some(other) = alternate(eligible, &set.model.provider, "claude")
     {
         let summary = format!("{} reviews. All other roles use your default.", provider_name(providers, other));
-        setting_row(ui, p, "Independent review", &summary, |ui| {
-            if TextButton::new(ButtonKind::Secondary, "Apply review").show(ui, p).clicked() {
-                set.role_models = Default::default();
-                set.role_models[Role::Reviewer as usize] = Some(ModelChoice { provider: other.into(), model: None });
-            }
-        });
-        row_rule(ui, p);
+        if preset_row(ui, p, is_first, ("Independent review", &summary), "Apply review") {
+            set.role_models = Default::default();
+            set.role_models[Role::Reviewer as usize] = Some(ModelChoice { provider: other.into(), model: None });
+        }
     }
 }
 
@@ -2226,13 +2218,14 @@ fn choose_provider(choice: &mut ModelChoice, providers: &[ProviderSnapshotEntry]
     }
 }
 
-/// Provider and model pickers (side-by-side, stacking when narrow).
+/// Provider and model pickers (side-by-side, stacking when narrow). `label` writes the name above each.
 fn model_selects(
     ui: &mut Ui,
     p: &Palette,
     providers: &[ProviderSnapshotEntry],
     id: &str,
     choice: &mut ModelChoice,
+    label: &dyn Fn(&mut Ui, &str),
 ) {
     let room = ui.available_width();
     let (layout, width) = if room < 460.0 {
@@ -2240,13 +2233,9 @@ fn model_selects(
     } else {
         (Layout::left_to_right(Align::Min), (room - 12.0) * 0.5)
     };
-    let label = |ui: &mut Ui, text: &str| {
-        ui.set_width(width);
-        ui.label(muted(p, text));
-        ui.add_space(4.0);
-    };
     ui.push_id(id, |ui| {
         ui.with_layout(layout, |ui| {
+            let line_gap = ui.spacing().item_spacing.y;
             ui.spacing_mut().item_spacing = Vec2::new(12.0, 8.0);
             let name = provider_name(providers, &choice.provider);
             let text = if choice.provider.is_empty() { "Choose a provider" } else { &name };
@@ -2258,6 +2247,8 @@ fn model_selects(
             let style = SelectStyle { icon, brand, width: Some(width), ..Default::default() };
             let mut picked = None;
             ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = line_gap;
                 label(ui, "Provider");
                 select(ui, p, "provider", text, style, |ui| {
                     let usable = providers.iter().filter(|provider| available(provider));
@@ -2305,6 +2296,8 @@ fn model_selects(
             };
             let mut model = None;
             ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = line_gap;
                 label(ui, "Model");
                 select(ui, p, "model", &text, style, |ui| {
                     model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
@@ -2938,10 +2931,11 @@ mod tests {
         app.click("Run options");
         let label = find(&app.settle(), "Agents at once").unwrap();
         // Buttons flank the number below the label.
+        const STEPPER: f32 = 96.0;
         let row = label.bottom() + 16.0;
-        app.click_at(pos2(label.left() + STEPPER.x - 12.0, row));
+        app.click_at(pos2(label.left() + STEPPER - 12.0, row));
         assert_eq!(app.state.spydr.settings().concurrency, 5);
-        app.click_at(pos2(label.left() + STEPPER.x * 0.5, row));
+        app.click_at(pos2(label.left() + STEPPER * 0.5, row));
         app.frame(vec![Event::Text("12".into())]);
         app.press(Key::Enter);
         app.settle();
@@ -3094,7 +3088,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let mut out = ctx.run_ui(input, |ui| model_selects(ui, &state.palette, &providers, "test", &mut choice));
+            let mut out = ctx.run_ui(input, |ui| model_selects(ui, &state.palette, &providers, "test", &mut choice, &|ui, text| drop(ui.label(text))));
             out.textures_delta.clear();
             let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
                 Shape::Text(text) => {

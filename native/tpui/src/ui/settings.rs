@@ -1,5 +1,6 @@
 pub mod daemon_control;
 mod doctor;
+mod keybindings;
 pub(crate) mod pairing;
 mod preview;
 mod search;
@@ -23,7 +24,7 @@ use crate::config::{
     SPACE_HOLD_DICTATION_DELAY_STEP_MS,
 };
 use crate::icons::Icon;
-use crate::keybindings::{KeyChord, KeyStroke, ShortcutAction, ShortcutRecorder};
+use crate::keybindings::{ShortcutAction, ShortcutRecorder};
 use crate::mono_font;
 use crate::plugin_aot::{AotPluginHost, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
@@ -171,7 +172,7 @@ impl SettingsSection {
             Self::Notifications => Icon::Bell,
             Self::BetterPaseo => Icon::Sparkles,
             Self::Sidebar => Icon::PanelLeft,
-            Self::Keybindings => Icon::KeyRound,
+            Self::Keybindings => Icon::Keyboard,
             Self::Agents => Icon::Bot,
             Self::Voice => Icon::MicVocal,
             Self::Skills => Icon::Blocks,
@@ -204,7 +205,7 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     ExperimentalFeature {
         id: "experimental_aot_plugins",
         title: "Porffor AOT compiled plugins",
-        description: "Compiles plugin client code to native shared libraries with Porffor and loads them at runtime.",
+        description: "Compile the client code of plugins to native libraries with Porffor and load them at runtime.",
         get: |config| config.experimental_aot_plugins,
         set: |config, enabled| config.experimental_aot_plugins = enabled,
         on_toggle: |_, _| {},
@@ -212,7 +213,7 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     ExperimentalFeature {
         id: "experimental_plugin_catalog",
         title: "Official daemon plugin catalog",
-        description: "Fetches and lists client plugin bundles reported by the connected daemon.",
+        description: "List the client plugin bundles of the connected daemon.",
         get: |config| config.experimental_plugin_catalog,
         set: |config, enabled| config.experimental_plugin_catalog = enabled,
         on_toggle: |enabled, action| {
@@ -939,20 +940,6 @@ fn show_section_body(
     action: &mut SettingsAction,
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
-    if let Some((next, hint)) = level_hint(section, config.settings_level) {
-        let button = TextButton::new(ButtonKind::Secondary, hint).icon(Icon::SlidersHorizontal);
-        let button = if button.width(ui) > ui.available_width() {
-            let label = if next == SettingsLevel::Expert { "Switch to Expert" } else { "Switch to Standard" };
-            TextButton::new(ButtonKind::Secondary, label)
-        } else {
-            button
-        };
-        if button.show(ui, p).clicked() {
-            config.settings_level = next;
-            action.config_changed = true;
-        }
-        ui.add_space(12.0);
-    }
     let offer_connection = !daemon.connected
         && daemon.config.is_none()
         && matches!(section, SettingsSection::Agents | SettingsSection::Voice | SettingsSection::Git);
@@ -968,7 +955,7 @@ fn show_section_body(
         SettingsSection::BetterPaseo => show_better_paseo_section(ui, config, p, action),
         SettingsSection::Sidebar => show_sidebar_section(ui, config, p, action),
         SettingsSection::Keybindings => {
-            show_keybindings_section(ui, config, p, keybinding_recorder, action)
+            action.config_changed |= keybindings::show(ui, &mut config.keybindings, p, keybinding_recorder);
         }
         SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon, config.settings_level),
         SettingsSection::Voice => {
@@ -1034,6 +1021,20 @@ fn show_section_body(
             *active_section = SettingsSection::Connection;
         }
     }
+    if let Some((next, hint)) = level_hint(section, config.settings_level) {
+        section_gap(ui);
+        let button = TextButton::new(ButtonKind::Secondary, hint).icon(Icon::SlidersHorizontal);
+        let short = format!("Switch to {}", next.label());
+        let button = if button.width(ui) > ui.available_width() {
+            TextButton::new(ButtonKind::Secondary, &short)
+        } else {
+            button
+        };
+        if button.show(ui, p).clicked() {
+            config.settings_level = next;
+            action.config_changed = true;
+        }
+    }
 }
 
 fn level_hint(section: SettingsSection, level: SettingsLevel) -> Option<(SettingsLevel, &'static str)> {
@@ -1061,57 +1062,9 @@ fn show_experimental_section(
     action: &mut SettingsAction,
 ) {
     ping_row(ui, "settings.experimental", |ui| {
-        section_heading(
-            ui,
-            p,
-            "Experimental",
-            "Opt-in features under active development.",
-        );
+        let detail = "Opt-in features under active development. They can change, have rough edges or be removed.";
+        group_heading(ui, p, Icon::Sparkles, "Experimental", detail);
     });
-    notice(
-        ui,
-        p,
-        Icon::TriangleAlert,
-        Tone::Warning,
-        "Experimental features are under active development and may change, have rough edges, or be removed.",
-    );
-    ui.add_space(16.0);
-
-    let enabled = enabled_experimental_count(config);
-    let total = EXPERIMENTAL_FEATURES.len();
-    card(ui, p, |ui| {
-        let (title, detail, dot_color) = if enabled > 0 {
-            (
-                format!("{enabled} of {total} enabled"),
-                "Changes apply immediately and are saved to your local settings.",
-                p.dot_warning,
-            )
-        } else {
-            (
-                format!("0 of {total} enabled"),
-                "All experimental features are currently turned off.",
-                p.foreground_muted,
-            )
-        };
-        status_row(ui, p, (&title, detail, dot_color), |ui| {
-            if enabled > 0
-                && TextButton::new(ButtonKind::Secondary, "Reset all experimental features")
-                    .icon(Icon::RotateCcw)
-                    .show(ui, p)
-                    .clicked()
-            {
-                reset_experimental_features(config, action);
-            }
-        });
-    });
-
-    section_gap(ui);
-    section_heading(
-        ui,
-        p,
-        "Features",
-        "Enable individual previews below. Disabling a feature reverts to standard behavior.",
-    );
     card(ui, p, |ui| {
         for (idx, feature) in EXPERIMENTAL_FEATURES.iter().enumerate() {
             if idx > 0 {
@@ -1122,13 +1075,11 @@ fn show_experimental_section(
                 ui.push_id(feature.id, |ui| {
                     let mut is_on = (feature.get)(config);
                     let rect = setting_row_with(ui, p, (feature.title, feature.description, p.foreground_muted), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
                         if toggle_switch(ui, p, &mut is_on, feature.title) {
                             (feature.set)(config, is_on);
                             (feature.on_toggle)(is_on, action);
                             action.config_changed = true;
                         }
-                        badge(ui, p, Tone::Warning, "Experimental");
                     });
                     search::highlight(ui, p, feature.title, rect);
                     if feature.id == "microvm" && is_on {
@@ -1138,6 +1089,13 @@ fn show_experimental_section(
             });
         }
     });
+    if enabled_experimental_count(config) > 0 {
+        ui.add_space(12.0);
+        let button = TextButton::new(ButtonKind::Secondary, "Turn all off").icon(Icon::RotateCcw);
+        if button.show(ui, p).clicked() {
+            reset_experimental_features(config, action);
+        }
+    }
 }
 
 fn show_appearance_section(
@@ -1491,7 +1449,7 @@ fn theme_choice(
             Icon::Check,
             Pos2::new(rect.right() - 17.0, cy),
             14.0,
-            p.accent_bright,
+            p.accent_text(),
         );
     }
     resp.widget_info(|| {
@@ -1570,7 +1528,7 @@ fn terminal_theme_card(
             Icon::Check,
             Pos2::new(rect.right() - 17.0, cy),
             14.0,
-            p.accent_bright,
+            p.accent_text(),
         );
     }
     resp.widget_info(|| {
@@ -2107,17 +2065,20 @@ fn show_voice_shortcuts_section(
         ui,
         p,
         Icon::MicVocal,
-        "Shortcuts",
-        "Check your microphone and set the hold delay.",
+        "Dictation",
+        "Your microphone and the keys that start it.",
     );
     card(ui, p, |ui| {
         microphone_check(ui, p);
         row_rule(ui, p);
-        ui.horizontal(|ui| {
-            let shortcut = if cfg!(target_os = "macos") { "⌘D" } else { "Ctrl+D" };
-            crate::ui::widgets::key_hints(ui, p, &[(shortcut, "Toggle dictation")]);
+        let shortcut = config.keybindings.display_for(ShortcutAction::ToggleDictation);
+        setting_row(ui, p, "Dictation shortcut", "Starts and stops dictation.", |ui| match &*shortcut {
+            "" => {
+                ui.label(muted(p, "Not set"));
+            }
+            keys => crate::ui::widgets::key_cap(ui, p, keys),
         });
-        ui.add_space(12.0);
+        row_rule(ui, p);
         setting_row(
             ui,
             p,
@@ -2464,15 +2425,6 @@ fn show_budgets_section(
     action: &mut SettingsAction,
 ) {
     group_heading(ui, p, Icon::Gauge, "Budgets", "Limits apply per agent session on this daemon. Blank or zero means unlimited.");
-    let (tone, label) = if !config.budgets.enabled() {
-        (Tone::Neutral, "Unlimited")
-    } else if config.budgets.stop_running {
-        (Tone::Warning, "Request stop at limit")
-    } else {
-        (Tone::Info, "Warn at limit")
-    };
-    badge(ui, p, tone, label);
-    ui.add_space(10.0);
     let id = ui.make_persistent_id("budget_draft");
     let mut draft = ui.data(|data| data.get_temp::<BudgetDraft>(id))
         .filter(|draft| draft.saved == config.budgets)
@@ -2541,17 +2493,14 @@ fn show_notifications_section(
     }
     ui.add_enabled_ui(alerts::SUPPORTED, |ui| {
         changed |= preview::alerts(ui, p, config);
+        ui.add_space(8.0);
+        ui.label(muted(p, match config.alert_mode() {
+            AlertMode::Standard => "Desktop alerts come for the events you choose.",
+            AlertMode::NeedsInput => "Desktop alerts come only when an agent asks a question or needs permission.",
+            AlertMode::Quiet => "No desktop alerts. A paired phone can still notify you.",
+        }));
         ui.add_space(12.0);
         card(ui, p, |ui| {
-            let hint = match config.alert_mode() {
-                AlertMode::Standard => "Notify me about selected events.",
-                AlertMode::NeedsInput => "Only when an agent asks a question or needs permission.",
-                AlertMode::Quiet => "No desktop alerts. A paired phone can still notify you.",
-            };
-            setting_row(ui, p, "Desktop notifications", hint, |ui| {
-                badge(ui, p, Tone::Neutral, config.alert_mode().label());
-            });
-            row_rule(ui, p);
             ui.add_enabled_ui(config.desktop_alerts, |ui| {
                 let sound = &mut config.alerts.sound;
                 setting_row(ui, p, "Sound", "Play one with each notification.", |ui| {
@@ -2563,7 +2512,7 @@ fn show_notifications_section(
                     changed |= toggle_switch(ui, p, &mut config.alerts.hide_previews, title);
                 });
                 row_rule(ui, p);
-                setting_row(ui, p, "Preview", "Try your current notification settings.", |ui| {
+                setting_row(ui, p, "Test", "Try your current notification settings.", |ui| {
                     let send = TextButton::new(ButtonKind::Secondary, "Send test notification").icon(Icon::Bell);
                     action.test_alert |= send.show(ui, p).clicked();
                 });
@@ -2619,13 +2568,17 @@ fn show_better_paseo_section(
     );
     preview::conversation(ui, p, config);
     ui.add_space(12.0);
+    let tasks_note = match config.keybindings.display_for(ShortcutAction::OpenTasks).as_str() {
+        "" => "The command palette opens the page.".to_owned(),
+        keys => format!("{keys} opens the page."),
+    };
     let bp = &mut config.better_paseo;
     if !builtin_on {
         crate::ui::widgets::notice(
             ui,
             p,
             Icon::Info,
-            Tone::Warning,
+            Tone::Info,
             "Enable Better Paseo in Settings → Plugins to change these options.",
         );
         ui.add_space(12.0);
@@ -2705,7 +2658,7 @@ fn show_better_paseo_section(
             ui,
             p,
             "Tasks",
-            "Ctrl+Shift+Y opens the page.",
+            &tasks_note,
         );
         card(ui, p, |ui| {
             setting_row(
@@ -2988,8 +2941,8 @@ fn show_connection_section(
         row_rule(ui, p);
 
         if lan_view.standard_paseo {
-            notice(ui, p, Icon::TriangleAlert, Tone::Warning, crate::tp::standard_paseo_notice());
-            ui.add_space(10.0);
+            notice(ui, p, Icon::Info, Tone::Info, crate::tp::standard_paseo_notice());
+            ui.add_space(14.0);
         }
 
         let width = ui.available_width();
@@ -3051,7 +3004,7 @@ fn show_connection_section(
         ui,
         p,
         "Clipboard sync",
-        "Opt-in text clipboard sharing across connected clients on the active Paseo daemon. Off by default for privacy.",
+        "Share the text you copy with your other devices on this daemon.",
     );
     card(ui, p, |ui| {
         let was_enabled = config.clipboard_sync.enabled;
@@ -3059,7 +3012,7 @@ fn show_connection_section(
             ui,
             p,
             "Sync clipboard across hosts",
-            "When enabled, text copied on this machine syncs in memory to other opted-in clients on the same daemon. Origin and hash checks prevent copy loops.",
+            "Devices with this on share a clipboard. The daemon keeps the text in memory only.",
             |ui| {
                 let available = tone != ConnectionTone::Connected || lan_view.clipboard_sync_supported;
                 ui.add_enabled_ui(available || config.clipboard_sync.enabled, |ui| {
@@ -3075,83 +3028,41 @@ fn show_connection_section(
         }
 
         if config.clipboard_sync.enabled {
-            if tone == ConnectionTone::Connected && !lan_view.clipboard_sync_supported {
-                ui.add_space(8.0);
-                crate::ui::widgets::notice(
-                    ui,
-                    p,
-                    Icon::TriangleAlert,
-                    Tone::Warning,
-                    "Clipboard sync is unavailable on this daemon. Your saved preference still applies to supported hosts.",
-                );
-            }
             row_rule(ui, p);
-            let status_color = if !lan_view.clipboard_sync_supported && tone == ConnectionTone::Connected {
-                p.dot_warning
+            let (title, color) = if tone != ConnectionTone::Connected {
+                ("Offline", p.dot_warning)
+            } else if !lan_view.clipboard_sync_supported {
+                ("Not supported here", p.dot_warning)
             } else if lan_view.clipboard_sync_paused {
-                p.dot_warning
+                ("Paused", p.dot_warning)
             } else {
-                p.dot_success
+                ("On", p.dot_success)
             };
-            let status_title = if lan_view.clipboard_sync_paused {
-                "Paused"
-            } else {
-                "Status"
-            };
-            status_row(
-                ui,
-                p,
-                (status_title, &lan_view.clipboard_sync_summary, status_color),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let pause_label = if lan_view.clipboard_sync_paused {
-                        "Resume"
-                    } else {
-                        "Pause"
-                    };
-                    if !lan_view.clipboard_sync_supported {
-                        return;
-                    }
-                    if TextButton::new(ButtonKind::Secondary, pause_label)
-                        .show(ui, p)
-                        .clicked()
-                    {
-                        action.clipboard_sync_toggle_pause = true;
-                    }
-                    if !lan_view.clipboard_sync_paused
-                        && TextButton::new(ButtonKind::Secondary, "Sync now")
-                            .show(ui, p)
-                            .clicked()
-                    {
-                        action.clipboard_sync_push_now = true;
-                    }
-                },
-            );
+            status_row(ui, p, (title, &lan_view.clipboard_sync_summary, color), |ui| {
+                if !lan_view.clipboard_sync_supported {
+                    return;
+                }
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let pause = if lan_view.clipboard_sync_paused { "Resume" } else { "Pause" };
+                action.clipboard_sync_toggle_pause |= TextButton::new(ButtonKind::Secondary, pause).show(ui, p).clicked();
+                if !lan_view.clipboard_sync_paused {
+                    let sync = TextButton::new(ButtonKind::Secondary, "Sync now").show(ui, p);
+                    action.clipboard_sync_push_now |= sync.clicked();
+                }
+            });
 
             row_rule(ui, p);
             setting_row(
                 ui,
                 p,
-                "Maximum payload size",
-                "Oversized copies are skipped instead of truncated.",
+                "Size limit",
+                "Longer copies are left out.",
                 |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for kib in crate::config::CLIPBOARD_SYNC_SIZE_PRESETS_KIB.into_iter().rev() {
-                        let label = if kib >= 1024 {
-                            format!("{} MiB", kib / 1024)
-                        } else {
-                            format!("{kib} KiB")
-                        };
-                        let selected = config.clipboard_sync.max_kib == kib;
-                        let kind = if selected {
-                            ButtonKind::Primary
-                        } else {
-                            ButtonKind::Secondary
-                        };
-                        if TextButton::new(kind, &label).show(ui, p).clicked() && !selected {
-                            config.clipboard_sync.max_kib = kib;
-                            action.config_changed = true;
-                        }
+                    let sizes = crate::config::CLIPBOARD_SYNC_SIZE_PRESETS_KIB.map(|kib| (kib, crate::clipboard_sync::size_label(kib)));
+                    let choices = sizes.each_ref().map(|(kib, label)| (*kib, label.as_str()));
+                    if let Some(kib) = segmented_control(ui, p, &choices, config.clipboard_sync.max_kib) {
+                        config.clipboard_sync.max_kib = kib;
+                        action.config_changed = true;
                     }
                 },
             );
@@ -3161,14 +3072,14 @@ fn show_connection_section(
             setting_row(
                 ui,
                 p,
-                "Exclude sensitive payloads",
-                "Skips private keys, bearer tokens, and common API credentials.",
+                "Leave out credentials",
+                "Skip private keys, access tokens and other credentials it recognizes.",
                 |ui| {
                     toggle_switch(
                         ui,
                         p,
                         &mut config.clipboard_sync.exclude_sensitive,
-                        "Exclude sensitive payloads",
+                        "Leave out credentials",
                     );
                 },
             );
@@ -3602,7 +3513,7 @@ fn show_worktree_settings(
     group_heading(ui, p, Icon::FolderGit2, "Worktrees", "Where the daemon creates managed worktrees.");
     let Some(worktrees) = worktrees else {
         let why = "This daemon has no worktree settings. Update the daemon to set them up here.";
-        notice(ui, p, Icon::Info, Tone::Warning, why);
+        notice(ui, p, Icon::Info, Tone::Info, why);
         return;
     };
     card(ui, p, |ui| {
@@ -3797,367 +3708,6 @@ pub(super) fn status_row_with(
     ui.painter().circle_filled(at, 4.0, dot_color);
 }
 
-fn show_keybindings_section(
-    ui: &mut Ui,
-    config: &mut AppConfig,
-    p: &Palette,
-    recorder: &mut Option<ShortcutRecorder>,
-    action: &mut SettingsAction,
-) {
-    // Capture raw keystrokes while recording a shortcut or two-key chord.
-    if let Some(rec) = recorder.as_mut() {
-        let mut commit: Option<KeyChord> = None;
-        let mut cancel = false;
-        ui.ctx().input_mut(|input| {
-            let old = std::mem::take(&mut input.events);
-            input.events.reserve(old.len());
-            let mut i = 0;
-            while i < old.len() {
-                if let egui::Event::Key {
-                    key,
-                    physical_key,
-                    pressed: true,
-                    repeat: false,
-                    modifiers,
-                } = &old[i]
-                {
-                    if *key == egui::Key::Escape && !modifiers.any() {
-                        cancel = true;
-                        i += 1;
-                        continue;
-                    }
-                    if matches!(key, egui::Key::Backspace | egui::Key::Delete)
-                        && !modifiers.any()
-                        && rec.strokes.is_empty()
-                    {
-                        commit = Some(KeyChord::unbound());
-                        i += 1;
-                        continue;
-                    }
-                    if *key == egui::Key::Enter && !modifiers.any() && rec.strokes.len() == 1 {
-                        commit = Some(KeyChord::single(rec.strokes[0]));
-                        i += 1;
-                        continue;
-                    }
-                    if let Some(stroke) = KeyStroke::from_egui_event(*key, *physical_key, *modifiers) {
-                        if rec.strokes.is_empty() {
-                            if stroke.is_recordable() {
-                                rec.strokes.push(stroke);
-                            }
-                        } else if rec.strokes.len() == 1 {
-                            commit = Some(KeyChord::two(rec.strokes[0], stroke));
-                        }
-                        if matches!(old.get(i + 1), Some(egui::Event::Text(_))) {
-                            i += 2;
-                        } else {
-                            i += 1;
-                        }
-                        continue;
-                    }
-                }
-                input.events.push(old[i].clone());
-                i += 1;
-            }
-        });
-        if let Some(chord) = commit {
-            let target = rec.action;
-            config.keybindings.set_binding(target, chord);
-            action.config_changed = true;
-            *recorder = None;
-        } else if cancel {
-            *recorder = None;
-        }
-    }
-
-    ping_row(ui, "settings.keybindings", |ui| {
-        section_heading(
-            ui,
-            p,
-            "Keyboard shortcuts",
-            "Click any binding to record a single shortcut or two-key chord. Custom bindings also forward past focused terminals.",
-        );
-    });
-
-    let filter_id = egui::Id::unique("settings_keybindings_filter");
-    let mut filter = ui.data(|d| d.get_temp::<String>(filter_id).unwrap_or_default());
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let reset_enabled = !config.keybindings.overrides.is_empty();
-        let field_w = (ui.available_width() - 140.0).max(160.0);
-        text_field(
-            ui,
-            p,
-            "settings_keybindings_filter_field",
-            &mut filter,
-            "Filter shortcuts",
-            field_w,
-            FieldStyle::default(),
-        );
-        ui.add_enabled_ui(reset_enabled, |ui| {
-            if TextButton::new(ButtonKind::Secondary, "Reset all")
-                .icon(Icon::RotateCcw)
-                .show(ui, p)
-                .clicked()
-            {
-                config.keybindings.reset_all();
-                *recorder = None;
-                action.config_changed = true;
-            }
-        });
-    });
-    ui.data_mut(|d| d.insert_temp(filter_id, filter.clone()));
-    ui.add_space(12.0);
-
-    let all_conflicts = config.keybindings.conflicts();
-    if !all_conflicts.is_empty() {
-        let msg = if all_conflicts.len() == 1 {
-            format!(
-                "1 shortcut conflict: {} and {}.",
-                all_conflicts[0].0.label(),
-                all_conflicts[0].1.label()
-            )
-        } else {
-            format!(
-                "{} shortcut conflicts detected. Rebind or reset conflicting shortcuts below.",
-                all_conflicts.len()
-            )
-        };
-        notice(ui, p, Icon::TriangleAlert, Tone::Warning, &msg);
-        ui.add_space(12.0);
-    }
-
-    let query = filter.trim().to_ascii_lowercase();
-    let categories = [
-        "Navigation & tabs",
-        "Split panes & groups",
-        "Panels, modes & tools",
-    ];
-    let mut rendered_any_group = false;
-
-    for category in categories {
-        let items: Vec<ShortcutAction> = ShortcutAction::ALL
-            .into_iter()
-            .filter(|a| a.category() == category)
-            .filter(|a| {
-                query.is_empty()
-                    || a.label().to_ascii_lowercase().contains(&query)
-                    || config
-                        .keybindings
-                        .display_for(*a)
-                        .to_ascii_lowercase()
-                        .contains(&query)
-            })
-            .collect();
-        if items.is_empty() {
-            continue;
-        }
-        if rendered_any_group {
-            section_gap(ui);
-        }
-        rendered_any_group = true;
-        ui.label(
-            RichText::new(category)
-                .font(ui_font(Weight::SemiBold, 12.5))
-                .color(p.foreground_muted),
-        );
-        ui.add_space(8.0);
-        card(ui, p, |ui| {
-            for (idx, item) in items.iter().copied().enumerate() {
-                if idx > 0 {
-                    row_rule(ui, p);
-                }
-                let conflicts = config.keybindings.conflicts_for(item);
-                let is_recording = recorder.as_ref().is_some_and(|r| r.action == item);
-                let is_overridden = config.keybindings.is_overridden(item);
-                let current_display = config.keybindings.display_for(item);
-                let default_display = item.default_binding().display_label();
-
-                let (subtitle, subtitle_color) = if is_recording {
-                    let count = recorder.as_ref().map_or(0, |r| r.strokes.len());
-                    if count == 0 {
-                        (
-                            "Press shortcut (Esc cancels, Backspace clears)".to_owned(),
-                            p.accent_bright,
-                        )
-                    } else {
-                        (
-                            "Press 2nd key for chord, Enter to save, Esc to cancel".to_owned(),
-                            p.accent_bright,
-                        )
-                    }
-                } else if !conflicts.is_empty() {
-                    let names = conflicts
-                        .iter()
-                        .map(|c| c.label())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    (format!("Conflict with {names}"), p.status_warning)
-                } else if is_overridden {
-                    (format!("Default: {default_display}"), p.foreground_muted)
-                } else {
-                    (String::new(), p.foreground_muted)
-                };
-
-                setting_row_with(ui, p, (item.label(), &subtitle, subtitle_color), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if is_recording {
-                        if TextButton::new(ButtonKind::Secondary, "Cancel")
-                            .show(ui, p)
-                            .clicked()
-                        {
-                            *recorder = None;
-                            return;
-                        }
-                        if let Some(rec) = recorder.as_ref()
-                            && rec.strokes.len() == 1
-                            && TextButton::new(ButtonKind::Primary, "Save")
-                                .show(ui, p)
-                                .clicked()
-                        {
-                            let chord = KeyChord::single(rec.strokes[0]);
-                            config.keybindings.set_binding(item, chord);
-                            action.config_changed = true;
-                            *recorder = None;
-                            return;
-                        }
-                        let preview = recorder.as_ref().map_or_else(
-                            || "Listening...".to_owned(),
-                            |r| {
-                                if r.strokes.is_empty() {
-                                    "Press keys...".to_owned()
-                                } else {
-                                    format!("{}, ...", r.strokes[0].display_label())
-                                }
-                            },
-                        );
-                        let font = ui_font(Weight::Medium, 12.0);
-                        let galley = super::widgets::cached_no_wrap_galley(
-                            ui.painter(),
-                            &preview,
-                            font,
-                            p.accent_bright,
-                        );
-                        let size = Vec2::new((galley.size().x + 18.0).max(96.0), ui_row(26.0));
-                        let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-                        ui.painter().rect(
-                            rect,
-                            CornerRadius::same(6),
-                            p.surface2.blend(Tone::Accent.badge_fill(p)),
-                            Stroke::new(1.5, p.border_focus),
-                            StrokeKind::Inside,
-                        );
-                        ui.painter().galley(
-                            rect.center() - galley.size() * 0.5,
-                            galley,
-                            p.accent_bright,
-                        );
-                        resp.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                ui.is_enabled(),
-                                format!("Recording shortcut for {}: {}", item.label(), preview),
-                            )
-                        });
-                    } else {
-                        if is_overridden {
-                            let reset_id = ui.scope_id().with(("kb_reset", item.id()));
-                            let (r_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(ui_row(24.0)), Sense::hover());
-                            if IconButton::new(Icon::RotateCcw, "Reset to default")
-                                .tiny()
-                                .show_at(ui, p, r_rect.center(), reset_id)
-                                .clicked()
-                            {
-                                config.keybindings.reset_binding(item);
-                                action.config_changed = true;
-                            }
-                        }
-                        if !conflicts.is_empty() {
-                            let (w_rect, w_resp) =
-                                ui.allocate_exact_size(Vec2::splat(ui_row(20.0)), Sense::hover());
-                            paint_icon(
-                                ui,
-                                Icon::TriangleAlert,
-                                w_rect.center(),
-                                14.0,
-                                p.status_warning,
-                            );
-                            let tip = format!("Conflict: {}", subtitle);
-                            tooltip(w_resp, p, &tip, None);
-                        }
-                        let cap_text = if current_display.is_empty() {
-                            "Unbound"
-                        } else {
-                            current_display.as_str()
-                        };
-                        let font = ui_font(Weight::Medium, 12.0);
-                        let fg = if !conflicts.is_empty() {
-                            p.status_warning
-                        } else if current_display.is_empty() {
-                            p.foreground_extra_muted
-                        } else {
-                            p.foreground
-                        };
-                        let galley = super::widgets::cached_no_wrap_galley(
-                            ui.painter(),
-                            cap_text,
-                            font,
-                            fg,
-                        );
-                        let size = Vec2::new((galley.size().x + 18.0).max(68.0), ui_row(26.0));
-                        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-                        let hot = resp.hovered() || resp.has_focus();
-                        let bg = if hot {
-                            p.surface2.blend(super::widgets::hover_fill(p))
-                        } else {
-                            p.surface2
-                        };
-                        let border = if resp.has_focus() {
-                            p.border_focus
-                        } else if !conflicts.is_empty() {
-                            p.status_warning.gamma_multiply(0.75)
-                        } else if hot {
-                            p.border_accent
-                        } else {
-                            p.border
-                        };
-                        ui.painter().rect(
-                            rect,
-                            CornerRadius::same(6),
-                            bg,
-                            Stroke::new(if resp.has_focus() { 1.5 } else { 1.0 }, border),
-                            StrokeKind::Inside,
-                        );
-                        ui.painter().galley(rect.center() - galley.size() * 0.5, galley, fg);
-                        resp.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                ui.is_enabled(),
-                                format!(
-                                    "{}, current shortcut: {}. Click to change.",
-                                    item.label(),
-                                    cap_text
-                                ),
-                            )
-                        });
-                        if tooltip(resp, p, "Click to record a new shortcut or chord", None)
-                            .clicked()
-                        {
-                            *recorder = Some(ShortcutRecorder::new(item));
-                        }
-                    }
-                });
-            }
-        });
-    }
-
-    if !rendered_any_group {
-        card(ui, p, |ui| {
-            ui.label(muted(p, "No shortcuts match this filter."));
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4319,79 +3869,6 @@ mod tests {
     }
 
     #[test]
-    fn keybindings_section_renders_conflicts_and_records_two_key_chords() {
-        let ctx = egui::Context::default();
-        let p = Palette::for_theme(ThemeKind::PaseoDark);
-        let mut config = AppConfig::default();
-        config.keybindings.set_binding(
-            ShortcutAction::FocusMode,
-            KeyChord::parse("Ctrl+B").unwrap(),
-        );
-        let mut recorder = Some(ShortcutRecorder::new(ShortcutAction::OpenSettings));
-        let mut action = SettingsAction::default();
-
-        // Stroke 1: Ctrl+K arms the chord recorder.
-        let input1 = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 2000.0))),
-            events: vec![egui::Event::Key {
-                key: egui::Key::K,
-                physical_key: Some(egui::Key::K),
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::COMMAND,
-            }],
-            ..Default::default()
-        };
-        let mut out1 = ctx.run_ui(input1, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                show_keybindings_section(ui, &mut config, &p, &mut recorder, &mut action);
-            });
-        });
-        out1.textures_delta.clear();
-        assert_eq!(recorder.as_ref().map(|r| r.strokes.len()), Some(1));
-        let has_text = |out: &egui::FullOutput, needle: &str| {
-            fn find(shape: &egui::Shape, needle: &str) -> bool {
-                match shape {
-                    egui::Shape::Text(text) => text.galley.text().contains(needle),
-                    egui::Shape::Vec(shapes) => shapes.iter().any(|s| find(s, needle)),
-                    _ => false,
-                }
-            }
-            out.shapes.iter().any(|c| find(&c.shape, needle))
-        };
-        assert!(has_text(&out1, "Keyboard shortcuts"));
-        assert!(has_text(&out1, "shortcut conflict"));
-
-        // Stroke 2: Ctrl+S commits the two-key chord.
-        let input2 = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 2000.0))),
-            events: vec![egui::Event::Key {
-                key: egui::Key::S,
-                physical_key: Some(egui::Key::S),
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::COMMAND,
-            }],
-            ..Default::default()
-        };
-        let mut out2 = ctx.run_ui(input2, |ui| {
-            egui::CentralPanel::default().show(ui, |ui| {
-                show_keybindings_section(ui, &mut config, &p, &mut recorder, &mut action);
-            });
-        });
-        out2.textures_delta.clear();
-        assert!(recorder.is_none());
-        assert!(action.config_changed);
-        assert_eq!(
-            config
-                .keybindings
-                .binding(ShortcutAction::OpenSettings)
-                .to_config_string(),
-            "Ctrl+K, Ctrl+S"
-        );
-    }
-
-    #[test]
     fn experimental_section_persists_and_deserializes_backwards_compatibly() {
         // Legacy section names continue to deserialize.
         assert_eq!(
@@ -4521,13 +3998,12 @@ mod tests {
         };
 
         let (_, controls, texts) = run_frame(&ctx, &mut config, &mut time, Vec::new());
-        assert!(texts.iter().any(|t| t.contains("Experimental features are under active development")));
+        assert!(texts.iter().any(|t| t.starts_with("Opt-in features under active development")));
         assert!(texts.iter().any(|t| t == "Experimental"));
-        assert!(texts.iter().any(|t| t == "0 of 4 enabled"));
         assert!(
             !controls
                 .iter()
-                .any(|(name, _)| name == "Reset all experimental features"),
+                .any(|(name, _)| name == "Turn all off"),
             "Reset button should be hidden when no experimental features are enabled"
         );
         let initial_fp = experimental_state_fingerprint(&config);
@@ -4539,10 +4015,9 @@ mod tests {
         assert!(action.config_changed);
         assert!(config.experimental_aot_plugins);
         assert_ne!(experimental_state_fingerprint(&config), initial_fp);
-        assert!(texts.iter().any(|t| t == "1 of 4 enabled"));
         assert!(controls
             .iter()
-            .any(|(name, _)| name == "Reset all experimental features"));
+            .any(|(name, _)| name == "Turn all off"));
 
         // Toggle Official daemon plugin catalog on and verify FetchCatalog side effect.
         let (action, controls, texts) = click(
@@ -4555,11 +4030,9 @@ mod tests {
         assert!(action.config_changed);
         assert!(config.experimental_plugin_catalog);
         assert!(matches!(action.plugin_action, Some(PluginAction::FetchCatalog)));
-        assert!(texts.iter().any(|t| t == "2 of 4 enabled"));
 
         let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Run agents in microVMs");
         assert!(action.config_changed && config.microvm.enabled);
-        assert!(texts.iter().any(|t| t == "3 of 4 enabled"));
         assert!(texts.iter().any(|t| t == "Workspace"));
         assert!(texts.iter().any(|t| t == "Network"));
         assert!(controls.iter().any(|(name, _)| name == "Check again"));
@@ -4568,7 +4041,6 @@ mod tests {
         assert!(action.config_changed && config.experimental_resource_qos);
         assert!(!config.auto_optimize);
         config.auto_optimize = true;
-        assert!(texts.iter().any(|t| t == "4 of 4 enabled"));
         assert_eq!(enabled_experimental_count(&config), 4);
 
         let round_trip: AppConfig =
@@ -4584,7 +4056,7 @@ mod tests {
             &mut config,
             &mut time,
             &controls,
-            "Reset all experimental features",
+            "Turn all off",
         );
         assert!(action.config_changed);
         assert!(!config.experimental_aot_plugins);
@@ -4593,10 +4065,9 @@ mod tests {
         assert!(!config.experimental_resource_qos && !config.auto_optimize);
         assert_eq!(enabled_experimental_count(&config), 0);
         assert_eq!(experimental_state_fingerprint(&config), 0);
-        assert!(texts.iter().any(|t| t == "0 of 4 enabled"));
         assert!(!controls
             .iter()
-            .any(|(name, _)| name == "Reset all experimental features"));
+            .any(|(name, _)| name == "Turn all off"));
     }
 
     #[test]

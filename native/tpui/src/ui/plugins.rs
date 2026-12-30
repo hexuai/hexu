@@ -58,7 +58,7 @@ pub(super) fn compiling_page(ui: &mut Ui, p: &Palette, name: &str) {
         let (slot, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         progress_icon(ui, slot.center(), p.accent_text());
         ui.add_space(8.0);
-        ui.label(format!("Compiling {name}…"));
+        ui.label(format!("Compiling {name}"));
     });
 }
 

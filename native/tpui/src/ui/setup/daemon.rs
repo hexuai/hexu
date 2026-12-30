@@ -7,8 +7,8 @@ use crate::state::{AppState, ConnectionState};
 use crate::icons::Icon;
 use crate::theme::Palette;
 use crate::tp::{self, DaemonRuntime as Runtime, DetectedRuntimes, TpCli};
-use crate::ui::settings::{row_rule, setting_row};
-use crate::ui::widgets::{ButtonKind, FieldStyle, TextButton, Tone, badge, card, confirm_dialog, muted, notice, text_field};
+use crate::ui::settings::{field_label, row_rule, setting_row};
+use crate::ui::widgets::{ButtonKind, FieldStyle, TextButton, Tone, badge, card, confirm_dialog, loading_row, muted, notice, text_field};
 use egui::Ui;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -256,7 +256,11 @@ impl Daemon {
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.worker.is_some() || self.waiting.is_some() || self.confirm.is_some()
+        self.working() || self.confirm.is_some()
+    }
+
+    pub(super) fn working(&self) -> bool {
+        self.worker.is_some() || self.waiting.is_some()
     }
 
     pub(super) fn can_skip(&self) -> bool {
@@ -264,16 +268,16 @@ impl Daemon {
     }
 
     pub(super) fn primary(&self) -> Option<&'static str> {
-        if self.error.is_some() {
+        if self.error.is_some() && !self.remote {
             return Some("Retry");
         }
-        if self.busy() {
+        if self.working() {
             return Some("Please wait");
         }
         Some(match self.action()? {
             Action::Remote | Action::Connect => "Connect",
             Action::Switch(_) => "Review switch",
-            Action::Start(Runtime::TurboPaseo) if self.survey.as_ref()?.needs_install() => "Install & start",
+            Action::Start(Runtime::TurboPaseo) if self.survey.as_ref()?.needs_install() => "Install and start",
             Action::Start(_) => "Start",
         })
     }
@@ -313,7 +317,7 @@ impl Daemon {
             return;
         }
         let pid = self.survey.as_ref().and_then(|s| s.pid);
-        self.status = Some("Checking this computer…");
+        self.status = Some("Checking this computer");
         self.spawn(ctx, move |send| match start(choice, confirmed, pid, send) {
             Ok(url) => send(Event::Started(url)),
             Err(text) => send(Event::Failed(text)),
@@ -344,17 +348,17 @@ impl Daemon {
         card(ui, p, |ui| {
             if self.waiting.is_some() || self.worker.is_some() {
                 let text = self.status.unwrap_or(if self.waiting.is_some() {
-                    "Connecting…"
+                    "Connecting"
                 } else {
-                    "Checking this computer…"
+                    "Checking this computer"
                 });
-                ui.label(muted(p, text));
+                loading_row(ui, p, text);
                 return;
             }
             let current = self.chosen();
             let choose = |ui: &mut Ui, label: &str| TextButton::new(ButtonKind::Secondary, label).show(ui, p).clicked();
             if self.remote {
-                ui.label("Address or pairing link");
+                field_label(ui, p, "Address or pairing link");
                 text_field(
                     ui,
                     p,
@@ -364,14 +368,14 @@ impl Daemon {
                     ui.available_width(),
                     FieldStyle::default(),
                 );
-                ui.add_space(10.0);
-                ui.label("Password (optional)");
+                ui.add_space(14.0);
+                field_label(ui, p, "Password (optional)");
                 text_field(
                     ui,
                     p,
                     "setup_password",
                     &mut self.password,
-                    "Password",
+                    "Leave empty if there is none",
                     ui.available_width(),
                     FieldStyle {
                         password: true,
@@ -467,12 +471,10 @@ impl Daemon {
             }
         });
         ui.add_space(12.0);
-        if self.action().is_some() {
-            ui.label(muted(
-                p,
-                self.error
-                    .unwrap_or("You can skip this step and connect later in Settings → Connection."),
-            ));
+        if let Some(error) = self.error.filter(|_| self.action().is_some()) {
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
+        } else if self.action().is_some() {
+            ui.label(muted(p, "You can skip this step and connect later in Settings → Connection."));
         }
         if let Some(choice) = self.confirm {
             let title = format!("Switch to {}?", choice.short_label());
@@ -510,7 +512,7 @@ fn start(
         if expected_pid.is_none() || local.report.pid() != expected_pid || survey.pid != expected_pid {
             return Err(START_FAILED);
         }
-        send(Event::Status("Switching services…"));
+        send(Event::Status("Switching services"));
         match choice {
             Runtime::TurboPaseo if !local.report.runs_turbopaseo() => tp::switch(&local),
             Runtime::StandardPaseo if local.is_switched => tp::go_back(local.service.as_deref().ok_or(START_FAILED)?),
@@ -519,10 +521,10 @@ fn start(
         .map_err(|_| START_FAILED)?;
     } else if survey.found.active.is_none() && survey.url.is_none() {
         if choice == Runtime::TurboPaseo && survey.needs_install() {
-            send(Event::Status("Downloading and verifying TurboPaseo…"));
+            send(Event::Status("Downloading and verifying TurboPaseo"));
             tp::install_for_setup(&cli).map_err(|_| OFFLINE)?;
         }
-        send(Event::Status("Starting the local service…"));
+        send(Event::Status("Starting the local service"));
         let failed = |detail: &str| {
             let text = detail.to_lowercase();
             if text.contains("in use") || text.contains("eaddrinuse") {
@@ -555,7 +557,7 @@ mod tests {
         let mut daemon = Daemon::default();
         daemon.poll(&ctx, &mut state);
         assert_eq!(daemon.chosen(), Runtime::TurboPaseo);
-        assert_eq!(daemon.primary(), Some("Install & start"));
+        assert_eq!(daemon.primary(), Some("Install and start"));
         daemon.run(&ctx, &mut state);
         assert!(!daemon.busy());
         assert_eq!(
@@ -585,7 +587,8 @@ mod tests {
         daemon.remote = true;
         daemon.address = "bad address".into();
         daemon.run(&ctx, &mut state);
-        assert_eq!(daemon.primary(), Some("Retry"));
+        assert!(daemon.error.is_some());
+        assert_eq!(daemon.primary(), Some("Connect"));
         assert_eq!(daemon.address, "bad address");
     }
 

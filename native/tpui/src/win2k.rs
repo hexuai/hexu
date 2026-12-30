@@ -1104,6 +1104,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::Info => W::Info,
         Icon::Issue => W::Flag,
         Icon::KeyRound => W::Key,
+        Icon::Keyboard => W::Keyboard,
         Icon::LayoutGrid => W::ViewIcons,
         Icon::Leaf => W::Tree,
         Icon::Link => W::Link,

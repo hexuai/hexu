@@ -520,7 +520,7 @@ impl Command {
             Self::SplitWithTerminal => "Split with terminal",
             Self::SplitWithBrowser => "Split with browser",
             Self::SplitWithCua => "Split with Computer Use",
-            Self::ToggleMaximizePane => "Maximize / restore split pane",
+            Self::ToggleMaximizePane => "Maximize or restore split pane",
             Self::CloseSplitPane => "Close pane",
             Self::UnsplitAll => "Show only this pane",
             Self::NextSplitPane => "Next pane",

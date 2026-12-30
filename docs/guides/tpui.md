@@ -44,13 +44,13 @@ For the Swift AppKit shell, see [macOS builds](../../native/tpui/macos/).
 The wizard opens on first launch. Reopen it from **Settings → Setup wizard** or the command palette.
 
 1. Choose a [settings level](#find-a-setting). This leaves agent permissions unchanged.
-2. Keep the current connection, choose **Install & start** to run TurboPaseo locally, or connect to another computer. **Skip for now** lets you finish offline.
-3. Review detected tools and saved sign-ins. TPUI checks `PATH` and common install locations including Homebrew, winget and MSYS2. **Details** shows each path. If no tool is installed, choose one and select **Install & set up**. Check whether it requires Node.js with npm. Setup verifies the download and scans again after installation.
+2. Keep the current connection, choose **Install and start** to run TurboPaseo locally, or connect to another computer. **Skip for now** lets you finish offline.
+3. Review detected tools and saved sign-ins. TPUI checks `PATH` and common install locations including Homebrew, winget and MSYS2. Each row shows the path. If no tool is installed, choose one and select **Install and set up**. Check whether it requires Node.js with npm. **Installation details** shows the command to install it by hand. Setup verifies the download and scans again after installation.
 4. For each supported tool, choose **Reuse**, **Sign in fresh** or **Skip**. Reuse copies a file-based sign-in into a private Subscriptions profile on this computer. The original files stay in place. You may need to sign in again when the copy expires. For a Keychain login or an older Subscriptions plugin, use fresh sign-in. Local logins stay on this computer. For a remote daemon, add accounts in [Subscriptions](#subscriptions) on that host.
 5. Preview the layout, select a send shortcut and choose when to receive alerts. Where available, **Enable dictation** downloads a model for your language and hardware. **Show advanced settings** lets you select the provider, model and device.
 6. Review the choices and select **Finish** to save desktop preferences. If you chose **Choose sessions**, select past conversations to import next.
 
-Connections, installations, account changes and voice settings take effect immediately. **Discard preferences** leaves those changes in place.
+Connections, installations, account changes and voice settings take effect immediately. **Leave without saving** leaves those changes in place.
 
 If the wizard offers **Review switch**, [check compatibility](#daemon-compatibility) first. **Confirming interrupts active work.** The new daemon uses the same Paseo home.
 
@@ -198,7 +198,7 @@ On daemons that support profiles, save launch settings and instructions once and
 3. Choose **Save profile**. The profile appears in the list when the daemon confirms the save.
 4. Choose **Profile** in the new chat composer or **New workspace**. Alternatively, search Command Center for the profile name and select **New agent with** followed by the name. Review the settings before sending the first message.
 
-The picker lists profiles with available providers in the order shown in Settings. To reorder profiles, clear the Settings list filter and choose **Move** on a profile.
+The picker lists profiles with available providers in the order shown in Settings. To reorder profiles, clear the Settings list filter and choose **Move up**, **Move down** or **Move to top** in the menu of a profile.
 
 **Clear profile** restores the previous launch settings. If you restart TPUI before sending, select the profile again. A badge above the composer identifies the profile TPUI used at launch. Editing or deleting a profile leaves existing agents unchanged.
 
@@ -371,7 +371,7 @@ See [bundled plugins](daemon.md#bundled-plugins) for installation and [Manager](
 - **Aliases** (`paseo-alias`): lists slash commands (search at >=6); appears after save, keeping form text+error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
 - **Daybreak** appears in **New workspace** and in the composer’s **Mode** menu when `paseo-daybreak` is active for a supported provider. Toggle it for eligible chats. Hover over the info icon beside **Daybreak unavailable** to check the session’s hardware-key sign-in or model eligibility.
 - TPUI nests workspaces directly. The `nested-workspaces` plugin is web-only.
-- **Settings → Experimental** offers **Porffor AOT compiled plugins** and **Official daemon plugin catalog** at the [Experimental level](#find-a-setting). Changes save immediately. **Reset all experimental features** clears enabled previews.
+- **Settings → Experimental** offers **Porffor AOT compiled plugins** and **Official daemon plugin catalog** at the [Experimental level](#find-a-setting). Changes save immediately. **Turn all off** disables every preview.
 
 ### Subscriptions
 
@@ -382,6 +382,8 @@ With `paseo-subscriptions` enabled on the daemon, open **Subscriptions** to comp
 3. Use the star to set the provider default or choose an account for the next agent. In an existing chat, use the composer’s account picker or send `/account` followed by the account label.
 
 Open the card menu to rename an account, configure its proxy or change its routing priority. **Subscription settings** controls when agents move and whether interrupted turns resume. **Registry backups** lets you select a saved registry to restore.
+
+**Account display** at the top of the page switches between cards and a table, filters the accounts and sorts them. **Planning** lists the coming resets, renewals and spending limits.
 
 ## Bug reports
 

@@ -11,7 +11,6 @@ use super::{
 };
 use crate::display::{home_relative, plural};
 use crate::icons::Icon;
-use crate::motion;
 use crate::theme::{ui_font, ui_mono, ui_row};
 use crate::tp::{
     self, ConfigChange, ConfigList, ConfigSetting, DaemonLimits, DaemonRuntime, DaemonStatus,
@@ -20,10 +19,9 @@ use crate::tp::{
     SwitchRuntimeOutcome, TpCli, Trouble,
 };
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, Tone, badge, badge_width,
-    command_box, confirm_dialog, copy_button, field_fill, fold_row, label_at, menu_row, notice,
-    paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_spinner, paint_truncated_text,
-    paint_waiting_ring, row_galley_top, segmented_control, select, text_field, wrapped_galley,
+    CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, Tone, badge, badge_width, busy_button, command_box,
+    confirm_dialog, copy_button, fact_row, field_fill, fold_row, loading_row, menu_row, notice, paint_cached_text,
+    paint_focus_ring, paint_hover, paint_icon, paint_truncated_text, segmented_control, select, text_field,
 };
 use crossbeam_channel::{Receiver, Sender};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -1036,13 +1034,13 @@ fn show_runtime_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
         ui,
         p,
         "Daemon runtime",
-        "Switch between native TurboPaseo and Standard Paseo on port 6767.",
+        "Switch port 6767 between TurboPaseo and Standard Paseo.",
     );
     card(ui, p, |ui| {
         let active = state.effective_active_runtime();
         if active == Some(DaemonRuntime::StandardPaseo) && state.pending_confirm.is_none() {
-            notice(ui, p, Icon::TriangleAlert, Tone::Warning, tp::standard_paseo_notice());
-            ui.add_space(10.0);
+            notice(ui, p, Icon::Info, Tone::Info, tp::standard_paseo_notice());
+            ui.add_space(12.0);
         }
         if state.loading_runtimes && state.runtimes.is_none() {
             loading_row(ui, p, "Checking installed daemon runtimes");
@@ -1128,7 +1126,7 @@ fn runtime_option_card(
     busy: bool,
     width: f32,
 ) -> bool {
-    let enabled = info.installed && !busy;
+    let enabled = (info.installed || is_active) && !busy;
     let icon = match runtime {
         DaemonRuntime::TurboPaseo => Icon::Zap,
         DaemonRuntime::StandardPaseo => Icon::Server,
@@ -1151,7 +1149,8 @@ fn runtime_option_card(
     } else {
         match runtime {
             DaemonRuntime::TurboPaseo => "Install tp to use the native daemon.".to_owned(),
-            DaemonRuntime::StandardPaseo => "Not found on PATH or standard folders.".to_owned(),
+            DaemonRuntime::StandardPaseo if is_active => "Runs from a folder TPUI does not know.".to_owned(),
+            DaemonRuntime::StandardPaseo => "Not on PATH or in a usual folder.".to_owned(),
         }
     };
     let path_line = info
@@ -1190,7 +1189,7 @@ fn runtime_option_card(
                 paint_hover(ui, p, resp.id, rect, radius, resp.hovered());
             }
             let stroke = if is_active {
-                Stroke::new(2.0, p.accent_bright)
+                Stroke::new(2.0, p.accent_text())
             } else if enabled && (resp.hovered() || resp.has_focus()) {
                 Stroke::new(1.5, p.border_focus)
             } else {
@@ -1208,7 +1207,7 @@ fn runtime_option_card(
             let header_cy = rect.top() + pad + header_h * 0.5;
 
             let icon_tint = if is_active {
-                p.accent_bright
+                p.accent_text()
             } else if info.installed {
                 p.foreground
             } else {
@@ -1226,7 +1225,7 @@ fn runtime_option_card(
 
             let title_x = left + 22.0;
             let title_max_w = (badge_rect.left() - title_x - 8.0).max(1.0);
-            let title_color = if info.installed {
+            let title_color = if info.installed || is_active {
                 p.foreground
             } else {
                 p.foreground_muted
@@ -1433,9 +1432,9 @@ fn config_choices(setting: &ConfigSetting) -> &'static [ConfigChoice] {
             (Value("process-group"), "process-group"),
         ],
         "ugit" => &[(Value("auto"), "Auto"), (Value("true"), "On"), (Value("false"), "Off")],
-        "worktrees-root" => &[(Value("auto"), "Auto"), (Custom, "Custom path…")],
+        "worktrees-root" => &[(Value("auto"), "Auto"), (Custom, "Custom path")],
         _ if setting.is_mount() => &[
-            (Value("none"), "None"), (Value("tmpfs"), "tmpfs"), (Custom, "Custom path…"),
+            (Value("none"), "None"), (Value("tmpfs"), "tmpfs"), (Custom, "Custom path"),
         ],
         _ => &[],
     }
@@ -1509,10 +1508,10 @@ fn percent_slider(ui: &mut Ui, p: &Palette, title: &str, saved: u8) -> Option<St
     let id = ui.make_persistent_id(("tp_percent", title));
     let mut value = ui.data_mut(|data| data.remove_temp::<f32>(id)).unwrap_or(f32::from(saved));
     let before = value;
-    let (readout, _) = ui.allocate_exact_size(Vec2::new(ui_row(44.0), ui_row(24.0)), Sense::hover());
     let response = slider(ui, p, &mut value, 1.0..=100.0, 1.0, title);
     let text = format!("{value}%");
-    ui.painter().text(readout.center(), Align2::CENTER_CENTER, &text, ui_mono(12.0), p.foreground);
+    let (readout, _) = ui.allocate_exact_size(Vec2::new(ui_row(44.0), ui_row(24.0)), Sense::hover());
+    ui.painter().text(readout.left_center(), Align2::LEFT_CENTER, &text, ui_font(Weight::Medium, 13.0), p.foreground);
     if response.is_pointer_button_down_on() {
         ui.data_mut(|data| data.insert_temp(id, value));
         return None;
@@ -1530,9 +1529,6 @@ fn custom_config_field(
 ) -> Option<String> {
     let mut draft = drafts.get(&setting.name).unwrap_or(&setting.value).clone();
     let changed = |text: &str| !text.trim().is_empty() && text != setting.value && text.trim() != setting.value;
-    let dirty = changed(&draft);
-    let kind = if dirty { ButtonKind::Primary } else { ButtonKind::Secondary };
-    let apply = TextButton::new(kind, "Apply").enabled(dirty).show(ui, p);
     let hint = match setting.name.as_str() {
         "memory" | "swap" | "workspace-memory" | "workspace-swap" => "16G",
         "cpu" | "workspace-cpu" => "2.5",
@@ -1543,9 +1539,10 @@ fn custom_config_field(
     };
     let field = text_field(
         ui, p, ("tp_cfg", &setting.name), &mut draft, hint,
-        ui_row(132.0).min(ui.available_width()),
+        ui_row(200.0).min(ui.available_width() - 70.0),
         FieldStyle { mono: true, ..Default::default() },
     );
+    let apply = TextButton::new(ButtonKind::Primary, "Apply").enabled(changed(&draft)).show(ui, p);
     let commit = ((apply.clicked() || is_entered(ui, &field)) && changed(&draft))
         .then(|| draft.trim().to_owned());
     if field.changed() {
@@ -1573,14 +1570,6 @@ fn show_config_row(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState, set
     let mut reset = false;
     let mut picked = None;
     let mut commit = None;
-    let separate = ui.available_width() < ui_row(580.0);
-    let mut editor = |ui: &mut Ui| {
-        commit = match mode {
-            ConfigMode::Percent => percent_slider(ui, p, &title, percent(&setting.value).unwrap()),
-            ConfigMode::Custom => custom_config_field(ui, p, setting, &mut state.config_drafts, saved),
-            ConfigMode::Value(_) => None,
-        };
-    };
     let enabled = !state.loading_config && !state.saving_config;
     ui.add_enabled_ui(enabled, |ui| {
         setting_row(ui, p, &title, &detail, |ui| {
@@ -1589,18 +1578,20 @@ fn show_config_row(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState, set
                 IconButton::new(Icon::Undo2, &format!("Reset {title} to default")).show(ui, p)
             }).inner.clicked();
             picked = config_picker(ui, p, setting, choices, mode, &title);
-            if !separate {
-                editor(ui);
-            }
         });
-        if separate && !matches!(mode, ConfigMode::Value(_)) {
-            ui.add_space(6.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT)),
-                egui::Layout::right_to_left(egui::Align::Center),
-                editor,
-            );
+        if matches!(mode, ConfigMode::Value(_)) {
+            return;
         }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.set_min_height(ui_row(24.0));
+            ui.spacing_mut().item_spacing.x = 8.0;
+            commit = if mode == ConfigMode::Percent {
+                percent_slider(ui, p, &title, percent(&setting.value).unwrap())
+            } else {
+                custom_config_field(ui, p, setting, &mut state.config_drafts, saved)
+            };
+        });
     });
     if reset && setting.is_default() {
         state.config_drafts.remove(name);
@@ -2158,53 +2149,6 @@ fn show_confirm_dialog(
 
 fn is_entered(ui: &Ui, field: &egui::Response) -> bool {
     field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-}
-
-fn busy_button<'a>(button: TextButton<'a>, busy: bool) -> TextButton<'a> {
-    if !busy {
-        button
-    } else if motion::is_on() {
-        button.busy()
-    } else {
-        button.icon(Icon::Hourglass)
-    }
-}
-
-fn loading_row(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_loading_mark(ui, p, rect.center());
-        ui.label(muted(p, text));
-    });
-}
-
-fn paint_loading_mark(ui: &Ui, p: &Palette, center: Pos2) {
-    if motion::is_on() {
-        paint_spinner(ui.painter(), center, 5.5, p.accent_bright, ui.input(|i| i.time));
-    } else {
-        paint_waiting_ring(ui.painter(), center, 5.5, p.foreground_muted);
-    }
-}
-
-fn fact_row(ui: &mut Ui, p: &Palette, name: &str, value: &str) {
-    let width = ui.available_width();
-    let font = ui_font(Weight::Regular, 13.0);
-    if width < ui_row(380.0) {
-        ui.label(RichText::new(name).font(ui_font(Weight::Regular, 12.0)).color(p.foreground_muted));
-        ui.add(egui::Label::new(RichText::new(value).font(font).color(p.foreground)).wrap());
-        ui.add_space(4.0);
-        return;
-    }
-    let column = ui_row(160.0);
-    let galley = wrapped_galley(ui, value, font.clone(), p.foreground, width - column);
-    let line = galley.rows.first().map_or(0.0, |row| row.height());
-    let size = Vec2::new(width, ui_row(24.0) + galley.size().y - line);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let center = rect.top() + ui_row(12.0);
-    paint_cached_text(ui.painter(), Pos2::new(rect.left(), center), Align2::LEFT_CENTER, name, font, p.foreground_muted);
-    let top = row_galley_top(ui.painter(), center, &galley);
-    label_at(ui, Pos2::new(rect.left() + column, top), galley);
 }
 
 #[cfg(test)]

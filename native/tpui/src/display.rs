@@ -321,6 +321,16 @@ pub(crate) fn clock_time_from_timestamp(timestamp: jiff::Timestamp) -> String {
     at.strftime(format).to_string()
 }
 
+/// A date such as "2027-01-14" as "Jan 14, 2027", or "Jan 14" in the year `now` is in.
+pub fn calendar_date(date: &str, now: i64) -> String {
+    let Ok(date) = date.parse::<jiff::civil::Date>() else {
+        return date.to_owned();
+    };
+    let year = jiff::Timestamp::from_second(now).map(|now| now.to_zoned_datetime(jiff::tz::TimeZone::system()).year());
+    let format = if year.is_ok_and(|year| year == date.year()) { "%b %-d" } else { "%b %-d, %Y" };
+    date.strftime(format).to_string()
+}
+
 pub fn clock_time(iso: &str) -> String {
     let Ok(timestamp) = iso.parse::<jiff::Timestamp>() else {
         return String::new();
@@ -332,6 +342,14 @@ pub fn clock_time(iso: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_date_names_its_year_unless_it_is_this_one() {
+        let now = "2026-12-30T12:00:00Z".parse::<jiff::Timestamp>().unwrap().as_second();
+        assert_eq!(calendar_date("2027-01-14", now), "Jan 14, 2027");
+        assert_eq!(calendar_date("2026-03-02", now), "Mar 2");
+        assert_eq!(calendar_date("soon", now), "soon");
+    }
 
     #[test]
     fn a_model_that_is_not_listed_is_named_like_the_listed_ones() {

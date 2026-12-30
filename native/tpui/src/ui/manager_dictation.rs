@@ -2,7 +2,7 @@
 //! Alt+Space (Linux/Windows) from anywhere in the app.
 
 use super::SpaceHold;
-use super::composer::{DISC, LISTENING, dictation_disc, select_all, show_dictation_strip, take_send_key};
+use super::composer::{DISC, dictation_disc, select_all, show_dictation_strip, take_send_key};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ui_font, ui_row};
@@ -54,13 +54,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     let mut entered = false;
     let mut toggle_mic = false;
     let content = |ui: &mut Ui| {
-        let listening = if is_held {
-            format!("Listening. Release {} to send.", shortcut_label())
-        } else {
-            LISTENING.to_owned()
-        };
+        let listening = is_held.then(|| format!("Listening. Release {} to send.", shortcut_label()));
         // Escape closes the whole prompt.
-        show_dictation_strip(ui, state, &p, &listening, false);
+        show_dictation_strip(ui, state, &p, listening.as_deref(), false);
         entered = take_send_key(ui, state.config.send_shortcut);
         let hint = format!("Message to {}", state.manager_display_name());
         let row = ui.available_rect_before_wrap();

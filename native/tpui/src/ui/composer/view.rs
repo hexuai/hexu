@@ -7,7 +7,7 @@ use super::settings::{
 };
 use super::status::{PillAction, show_cpu_pill, show_status_pills};
 use super::{
-    BOX_RADIUS, DISC, DraggedSession, LISTENING, attach_button, composer_column, composer_frame, composer_id,
+    BOX_RADIUS, DISC, DraggedSession, attach_button, composer_column, composer_frame, composer_id,
     composer_text_well, dictation_disc, show_alias_preview, show_attachments, show_dictation_strip,
     space_below_composer, take_enter,
 };
@@ -259,7 +259,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             if let Some(preview) = &alias_preview {
                 show_alias_preview(ui, &p, preview);
             }
-            show_dictation_strip(ui, state, &p, LISTENING, true);
+            show_dictation_strip(ui, state, &p, None, true);
             let broadcasting = state.broadcast.active && !broadcast_targets.is_empty();
             if broadcasting {
                 if let Some(act) = show_broadcast_bar(ui, state, &p, &broadcast_targets) {

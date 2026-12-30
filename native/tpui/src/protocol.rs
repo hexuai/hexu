@@ -3083,7 +3083,8 @@ impl ScheduleSummary {
             .map(str::trim)
             .find(|line| !line.is_empty())
         {
-            return first_line.to_owned();
+            // A title has no period, but may end in an ellipsis.
+            return first_line.strip_suffix('.').filter(|title| !title.ends_with('.')).unwrap_or(first_line).to_owned();
         }
         if self.is_heartbeat() {
             "Untitled heartbeat".to_owned()
@@ -5142,6 +5143,10 @@ mod tests {
         .unwrap();
         assert!(!cron.is_heartbeat());
         assert_eq!(cron.display_title(), "Run nightly sweep");
+        for (prompt, title) in [("Check the build.", "Check the build"), ("Wait...", "Wait...")] {
+            let unnamed = ScheduleSummary { prompt: prompt.into(), ..cron.clone() };
+            assert_eq!(unnamed.display_title(), title);
+        }
         assert!(
             matches!(cron.target, ScheduleTarget::NewAgent { ref config } if config.cwd == "/repo/app")
         );
