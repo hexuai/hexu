@@ -189,7 +189,7 @@ With `paseo-manager` on, the pinned row sits above the sidebar or vertical tabs.
 
 Hold `Ctrl+Space` and release to send your dictation after transcription. You can also tap to start recording and tap again to send after transcription. The overlay shows captured UI attachments, including selected chat text, while you record. Click **×** on an attachment to leave it out of the message. Press `Esc` to cancel before sending.
 
-Turn on **Review before sending** under **Settings → Voice → Dictation** to keep the transcript and attachments in a draft until you send it. See [recording limits](#budgets-and-voice).
+See [Review before sending and recording limits](#budgets-and-voice).
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 
@@ -348,7 +348,11 @@ First scan reads all transcripts + Paseo history (minutes); refreshes every 5 mi
 
 ## Budgets and voice
 
-In chat and Manager, toggle dictation stays on through pauses until you stop it. TPUI shows a countdown in the last minute of a 30-minute recording, then stops and keeps the transcript as a draft. Vibe mode's hands-free setting sends after 10 seconds of silence.
+Hold `Space` in an empty chat composer and release to send after transcription. TPUI sends to the chat where you started recording and uses its usual Enter send behavior. If that chat's draft has text or attachments when transcription finishes, TPUI adds the transcript to the draft. Press `Esc` to cancel before sending. On the **New workspace** page, release inserts the transcript. In chat, `Ctrl+D` toggles recording and inserts the transcript for you to send.
+
+Turn on **Review before sending** under **Settings → Voice → Dictation** to keep chat hold-`Space` and Manager `Ctrl+Space` dictation in a draft until you send it. Manager keeps the remaining attachments with its draft.
+
+Toggle dictation stays on through pauses until you stop it. TPUI shows a countdown in the last minute of a 30-minute recording, then stops and keeps the transcript as a draft. Vibe mode's hands-free setting sends after 10 seconds of silence.
 
 **Settings → Budgets**: per-session token and USD limits (check [model prices/effort](model-usage.md)). **Reset to default** clears draft; **Apply budgets** saves. Warns or requests stop while connected (providers may omit/round/delay totals, so overrun is possible).
 

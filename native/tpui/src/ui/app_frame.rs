@@ -104,8 +104,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     ping::begin_frame(&ctx, input_snap.now_time);
 
-    // Give Escape priority over a transcript or Manager reply queued for this frame.
-    let cancel_manager_dictation = state.manager.dictation.open
+    // Give Escape priority over dictation replies queued for this frame.
+    let cancel_dictation = (state.manager.dictation.open || state.space_dictation.is_some())
         && ctx.input_mut(|input| {
             let before = input.events.len();
             input.events.retain(|event| !matches!(
@@ -114,8 +114,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             ));
             input.events.len() != before
         });
-    if cancel_manager_dictation {
-        state.cancel_manager_dictation(&ctx);
+    if cancel_dictation {
+        if state.manager.dictation.open {
+            state.cancel_manager_dictation(&ctx);
+        } else {
+            state.cancel_dictation(&ctx);
+        }
     }
 
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
@@ -138,7 +142,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending()
         || state.manager.resources.sampling() || state.manager.resources.confirming();
-    if !cancel_manager_dictation {
+    if !cancel_dictation || matches!(state.space_hold, Some(super::SpaceHold::Held { .. })) {
         handle_space_hold(&ctx, state, input_snap.now_time);
     }
 
@@ -151,6 +155,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
     // 2a. Vibe Mode has the window to itself, and moves in every frame.
     if state.vibe.active {
+        state.deliver_space_transcript(&ctx);
         arena::release(&ctx);
         let _frame_guard = widgets::begin_frame_guard(&ctx);
         state.apply_next_look(&ctx);
@@ -203,6 +208,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
     if let Some(mut wizard) = state.setup.take() {
+        state.deliver_space_transcript(&ctx);
         let _frame_guard = widgets::begin_frame_guard(&ctx);
         state.apply_next_look(&ctx);
         let mut client;
@@ -258,6 +264,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         && !chrome_moving
         && !pending_procs
         && !poll_plugins
+        && !state.has_space_transcript()
         && state.theme != theme::ThemeKind::Auto
         && let Some(has_any_running) =
             crate::render_cache::try_replay(ui, state, input_snap, had_events)
@@ -600,6 +607,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.scrolling.stop();
     }
     handle_file_drag_drop(&ctx, state);
+    state.deliver_space_transcript(&ctx);
     if let Some(reference) = crate::board::take_pending_reference(&ctx)
         && let Err(error) = state.open_board_reference(reference)
     {

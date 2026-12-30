@@ -350,7 +350,7 @@ pub fn show(
             ui,
             p,
             "Review before sending",
-            "Keep Manager Ctrl+Space dictation as a draft until you send it.",
+            "Keep dictation from Manager Ctrl+Space and chat hold-Space as a draft until you send it.",
             |ui| {
                 toggle_switch(ui, p, review_manager_dictation_before_send, "Review before sending");
             },

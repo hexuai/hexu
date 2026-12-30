@@ -639,6 +639,7 @@ pub struct AppState {
     pub yolo_audit_log: VecDeque<YoloAuditEntry>,
     /// Total permission requests auto-approved by YOLO mode on the current host.
     pub yolo_total_approved: usize,
+    pub(crate) space_dictation: Option<voice::SpaceDictation>,
     pub(crate) space_hold: Option<crate::ui::SpaceHold>,
     /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
     pub dictation: crate::dictation::DictationController,
@@ -972,6 +973,7 @@ impl AppState {
                 mute_output_while_dictating,
             ),
             pending_deep_link: None,
+            space_dictation: None,
             space_hold: None,
             vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,

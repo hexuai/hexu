@@ -109,7 +109,7 @@ const GROUPS: &[Destination] = &[
     group(
         Voice,
         "Dictation",
-        "enable speech to text stt transcription review before sending manager dictation Ctrl+Space provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode",
+        "enable speech to text stt transcription review before sending manager dictation Ctrl+Space chat hold Space release to send provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode",
     ),
     group(
         Voice,
@@ -489,6 +489,7 @@ mod tests {
             ("manager name", "Manager", Standard),
             ("enable dictation", "Dictation", Standard),
             ("review before sending", "Dictation", Standard),
+            ("chat release to send", "Dictation", Standard),
             ("pairing qr", "Pair another device", SettingsLevel::Simple),
             ("network scan", "On this network", SettingsLevel::Simple),
             ("fps hud", "Diagnostics", Expert),
