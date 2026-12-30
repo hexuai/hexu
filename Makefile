@@ -757,7 +757,19 @@ porffor-package: porffor-web-ui
 	  $(NODE) "$(ROOT)/scripts/stage-bundled-plugins.ts" "$(ROOT)/plugins" "$$dest/plugins"; \
 	  $(if $(filter linux-x64,$(HOST_NAME)),PORF_ENTRY="$(PORFFOR_DIR)/runtime/index.js" $(NODE) "$(ROOT)/scripts/precompile-bundled-plugins.ts" "$$dest";) \
 	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",paseo-tp$(EXE) paseo$(EXE) paseo-daemon$(EXE) paseo-worker$(EXE) paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
-	  if [ -n "$(EXE)" ] && [ -f "$(BUILD_DIR)/porffor/libsqlite3-0.dll" ]; then cp "$(BUILD_DIR)/porffor/libsqlite3-0.dll" "$$dest/"; fi; \
+	  if [ -n "$(EXE)" ]; then \
+	    clang_bin=$$(dirname "$$(command -v clang)"); \
+	    cp "$$clang_bin/libc++.dll" "$$clang_bin/libunwind.dll" "$$clang_bin/libz-1.dll" "$$dest/"; \
+	    cp "$$dest/libc++.dll" "$$dest/libunwind.dll" "$$dest/plugin-runtime/"; \
+	    licenses="$$clang_bin/../share/licenses"; \
+	    libcxx_license="$$licenses/libc++-runtime/LICENSE"; \
+	    if [ ! -f "$$libcxx_license" ]; then libcxx_license="$$licenses/libc++/LICENSE"; fi; \
+	    mkdir -p "$$dest/licenses"; \
+	    cp "$$libcxx_license" "$$dest/licenses/libc++-LICENSE"; \
+	    cp "$$licenses/libunwind/LICENSE" "$$dest/licenses/libunwind-LICENSE"; \
+	    cp "$$licenses/zlib/LICENSE" "$$dest/licenses/zlib-LICENSE"; \
+	    if [ -f "$(BUILD_DIR)/porffor/libsqlite3-0.dll" ]; then cp "$(BUILD_DIR)/porffor/libsqlite3-0.dll" "$$dest/"; fi; \
+	  fi; \
 	  $(if $(MUSL_LIBS),cp -R "$(MUSL_LIBS)/licenses" "$$dest/"; cp "$(GLIBC_LIBS)/licenses"/* "$$dest/licenses/"; cp "$(PORFFOR_DIR)/LICENSE" "$$dest/licenses/porffor-LICENSE";) \
 	  tar -C "$$dest" -cf - . | zstd -q -$(PACKAGE_LEVEL) --long=23 -T$(PORFFOR_JOBS) -o "$$stage/payload"; \
 	  $(SHA256SUM) < "$$stage/payload" | cut -c1-16 > "$$stage/payload-id"; \
