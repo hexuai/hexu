@@ -63,6 +63,7 @@ TPUI restores tabs, groups and splits for each daemon. Open **?** in the sidebar
 
 Open via **Settings → Local daemon**, sidebar host switcher, **Settings → Connection**, or **Ctrl+K → Local daemon** (wraps [`tp`](daemon.md#commands)):
 - **Lifecycle:** state, PID, listen address, release tag, active Linux cgroup limits; **Start**, **Restart**, **Stop** (last two confirm and warn on active agents).
+- **Daemon runtime:** detects installed **TurboPaseo (native)** and **Standard Paseo** builds with version, path, and active badge; confirmed switching stops the running daemon and starts the selected runtime on port 6767, with one-click retry or restore if startup fails.
 - **Config:** edit/reset `memory`, `cpu`, `swap`, `tasks`, `sandbox`, mounts (limits apply next start/restart; mounts require stop+start).
 - **Diagnostics:** copy `tp logs`, run `tp doctor` / `tp migrate --dry-run` (confirmed safe fixes without `--include-daemon`).
 - **Installed releases** lists local versions. TPUI asks for confirmation before running `tp rollback`.

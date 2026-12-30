@@ -185,6 +185,11 @@ const GROUPS: &[Destination] = &[
     group(LocalDaemon, "Local daemon", "tp status start stop restart reload install refresh"),
     group(
         LocalDaemon,
+        "Daemon runtime",
+        "switch daemon standard paseo turbopaseo build daemon runtime paseo-tp native",
+    ),
+    group(
+        LocalDaemon,
         "Resource limits and tp config",
         "launcher memory cpu ram mounts swap tasks sandbox configuration reset",
     ),
@@ -453,10 +458,18 @@ mod tests {
             ("porffor aot", "Features", SettingsLevel::Experimental),
             ("daemon plugin catalog", "Features", SettingsLevel::Experimental),
             ("experimental", "Experimental", SettingsLevel::Experimental),
+            ("switch daemon", "Daemon runtime", SettingsLevel::Simple),
+            ("turbopaseo build", "Daemon runtime", SettingsLevel::Simple),
+            ("daemon runtime", "Daemon runtime", SettingsLevel::Simple),
         ] {
             let item = search_settings(query).next().unwrap();
             assert_eq!((item.heading, item.level), (heading, level));
         }
+        assert!(search_settings("standard paseo").any(|item| {
+            item.section == SettingsSection::LocalDaemon
+                && item.heading == "Daemon runtime"
+                && item.level == SettingsLevel::Simple
+        }));
         assert!(search_settings("plugin catalog").any(|item| {
             item.section == SettingsSection::Experimental
                 && item.heading == "Features"
