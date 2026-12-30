@@ -324,7 +324,7 @@ fn controls(ui: &mut Ui, state: &mut AppState, mesh: &mut Mesh, area: Rect, c: &
     let button = area.width() / 5.0;
     let size = (area.height() * 0.75).min(button * 0.88).min(57.0);
     let label = (button * 0.22).clamp(9.0, 11.5);
-    let sound = state.vibe.player.is_some();
+    let sound = state.vibe.is_sound_on();
     let keys = [
         ("VOL−", "Lower volume", "↓"),
         ("VOL+", "Raise volume", "↑"),

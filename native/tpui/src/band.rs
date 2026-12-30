@@ -533,6 +533,8 @@ pub struct Band {
     /// Quieter while the user speaks.
     hushed: AtomicBool,
     volume: AtomicU8,
+    /// Smooth fade multiplier in `0.0..=1.0`, stored as `f32` bits.
+    fade: AtomicU32,
     /// Current loudness as the bits of an `f32`.
     level: AtomicU32,
 }
@@ -550,6 +552,7 @@ impl Default for Band {
             stage: Mutex::default(),
             hushed: AtomicBool::new(false),
             volume: AtomicU8::new(6),
+            fade: AtomicU32::new(1.0f32.to_bits()),
             level: AtomicU32::new(0),
         }
     }
@@ -603,6 +606,10 @@ impl Band {
         self.stage().tally
     }
 
+    pub fn clear_tally(&self) {
+        self.stage().tally = Tally::default();
+    }
+
     pub fn mood(&self) -> Mood {
         self.stage().mood
     }
@@ -635,6 +642,14 @@ impl Band {
         self.hushed.store(on, Ordering::Relaxed);
     }
 
+    pub fn fade(&self) -> f32 {
+        f32::from_bits(self.fade.load(Ordering::Relaxed))
+    }
+
+    pub fn set_fade(&self, gain: f32) {
+        self.fade.store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
     pub fn level(&self) -> f32 {
         f32::from_bits(self.level.load(Ordering::Relaxed))
     }
@@ -655,7 +670,7 @@ impl Band {
             load: stage.load,
             working: count(AgentStatus::Running),
             waiting: count(AgentStatus::NeedsInput),
-            gain: loudness * loudness * if self.hushed.load(Ordering::Relaxed) { HUSH } else { 1.0 },
+            gain: loudness * loudness * if self.hushed.load(Ordering::Relaxed) { HUSH } else { 1.0 } * self.fade(),
             notes: stage.unplayed.drain(..).collect(),
         }
     }
@@ -698,6 +713,22 @@ mod tests {
         let hushed = band.score().gain;
         assert!(hushed > 0.0 && hushed < full);
         band.hush(false);
+        assert_eq!(band.score().gain, full);
+    }
+
+    #[test]
+    fn fade_multiplier_scales_score_gain_and_clamps_bounds() {
+        let band = Band::default();
+        let full = band.score().gain;
+        assert!(full > 0.0);
+        band.set_fade(0.5);
+        assert!((band.score().gain - full * 0.5).abs() < 1e-6);
+        band.set_fade(0.0);
+        assert_eq!(band.score().gain, 0.0);
+        band.set_fade(-0.5);
+        assert_eq!(band.fade(), 0.0);
+        band.set_fade(2.0);
+        assert_eq!(band.fade(), 1.0);
         assert_eq!(band.score().gain, full);
     }
 

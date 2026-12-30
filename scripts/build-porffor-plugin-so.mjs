@@ -2567,6 +2567,8 @@ export function __paseo_render_frame() {
         const settings = __settingsScreens[0];
         if (settings) __hostEffects.push({ kind: "openScreen", screenId: "" + settings.id });
       },
+      // Not part of the Paseo SDK, whose navigation prop also promises actions that the app lacks.
+      openBrowser(url) { __hostEffects.push({ kind: "openBrowser", url: "" + (url || "") }); },
       close() {},
     };
 

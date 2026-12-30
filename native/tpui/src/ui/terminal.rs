@@ -301,7 +301,7 @@ pub(super) fn show_leaving(ui: &Ui, state: &mut AppState, pane: Rect, look: Look
     let metrics = CodeMetrics::new(ui.ctx(), state.config.terminal_font_size);
     let dock = state.dock_mut(true);
     let Some(grid) = &mut dock.grid else {
-        look.fill(ui.painter(), pane, look.palette.surface0);
+        look.fill(ui.painter(), pane, look.palette.terminal_bg());
         return;
     };
     let area = cell_area(ui.ctx(), pane);
@@ -341,7 +341,7 @@ fn show_session_in_slot(
     let shares_colors = state.features().terminal_palette_ownership;
     let dock = state.dock_for_slot_mut(slot);
     let Some(grid) = &mut dock.grid else {
-        look.fill(ui.painter(), pane, p.surface0);
+        look.fill(ui.painter(), pane, p.terminal_bg());
         let error = dock.error.as_deref().unwrap_or("Could not initialize Ghostty");
         empty_state(ui, &p, Icon::SquareTerminal, "No terminal", error, None);
         return;
@@ -1114,8 +1114,8 @@ fn shifted_or_unshifted_char(key: Key, unshifted: Option<char>, shift: bool) -> 
 #[cfg(tpui_ghostty)]
 fn theme_colors(p: &Palette) -> crate::terminal::Colors {
     crate::terminal::Colors {
-        foreground: packed_rgb(p.foreground),
-        background: packed_rgb(p.surface0),
+        foreground: packed_rgb(p.terminal_fg()),
+        background: packed_rgb(p.terminal_bg()),
         ansi: p.terminal_ansi().map(packed_rgb),
     }
 }
@@ -1137,10 +1137,11 @@ fn legible(text: Color32, behind: Color32, p: &Palette) -> Color32 {
         return text;
     }
     let of = |color: Color32| contrast(color, behind);
-    let [a, b] = [p.foreground, p.surface0];
+    let bg = p.terminal_bg();
+    let [a, b] = [p.terminal_fg(), bg];
     let clearest = if of(a) > of(b) { a } else { b };
     let mut steps = (1..10).map(|tenths| text.lerp_to_gamma(clearest, tenths as f32 / 10.0));
-    steps.find(|step| behind == p.surface0 && of(*step) >= LEAST).unwrap_or(clearest)
+    steps.find(|step| behind == bg && of(*step) >= LEAST).unwrap_or(clearest)
 }
 
 /// Paints the cells and Kitty graphics into `area`. The rest of `pane` takes the terminal's background.
@@ -1198,7 +1199,8 @@ fn paint_terminal(
 
     paint_images(ImageLayer::BelowBackground);
 
-    let selection = p.foreground.gamma_multiply(if p.dark { 0.2 } else { 0.15 });
+    let selection = p.terminal_selection();
+    let cursor_fg = p.terminal_cursor(focused);
     let block = frame.cursor.filter(|&(_, _, style)| focused && style == 1);
     let size = Vec2::new(metrics.column_width, metrics.row_height);
     let rect_at = |x: u16, y: u16| {
@@ -1234,14 +1236,14 @@ fn paint_terminal(
     paint_images(ImageLayer::BelowText);
 
     if let Some((x, y, _)) = block {
-        painter.rect_filled(rect_at(x, y), 0.0, p.foreground);
+        painter.rect_filled(rect_at(x, y), 0.0, cursor_fg);
     }
     // What the lines and the letters of a cell are painted with, and how much of the letters twice.
     let colors_of = |cell: &crate::terminal::Cell, is_under_cursor: bool| {
         let is_selected = cell.flags & 32 != 0;
         let [mut foreground, mut behind] = [cell.foreground, cell.background].map(color);
         if is_under_cursor {
-            [foreground, behind] = [color(frame.background), p.foreground];
+            [foreground, behind] = [color(frame.background), cursor_fg];
         } else if is_selected {
             behind = color(frame.background).blend(selection);
         }
@@ -1279,7 +1281,7 @@ fn paint_terminal(
     letters.show();
     if let Some((x, y, style)) = frame.cursor.filter(|_| block.is_none()) {
         let rect = rect_at(x, y);
-        let stroke = Stroke::new(1.0, if focused { p.foreground } else { p.foreground_muted });
+        let stroke = Stroke::new(1.0, cursor_fg);
         match (style, focused) {
             (0, true) => {
                 painter.vline(rect.left(), rect.y_range(), stroke);
@@ -1294,6 +1296,20 @@ fn paint_terminal(
     }
 
     paint_images(ImageLayer::AboveText);
+
+    // Classic Windows Command Prompt viewport framing (3D sunken bevel in Win2k, crisp Luna border in WinXP).
+    if look.corners == CornerRadius::ZERO {
+        if p.win2k {
+            crate::win2k::paint_bevel(&painter, pane, Color32::TRANSPARENT, crate::win2k::Edge::Sunken);
+        } else if p.winxp {
+            painter.rect_stroke(
+                pane,
+                CornerRadius::same(1),
+                Stroke::new(1.0, crate::winxp::BORDER),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
 }
 
 
@@ -1477,9 +1493,10 @@ mod tests {
                     assert!(contrast(shown, behind) >= 3.0, "{} {text:?} on {behind:?}", kind.name());
                 }
             }
-            for text in ansi.into_iter().filter(|text| *text != p.surface0) {
-                let shown = super::legible(text, p.surface0, &p);
-                assert!(contrast(shown, p.surface0) >= 4.5, "{} {text:?}", kind.name());
+            let bg = p.terminal_bg();
+            for text in ansi.into_iter().filter(|text| *text != bg) {
+                let shown = super::legible(text, bg, &p);
+                assert!(contrast(shown, bg) >= 4.5, "{} {text:?}", kind.name());
             }
         }
         let [white, black] = [egui::Color32::WHITE, egui::Color32::BLACK];

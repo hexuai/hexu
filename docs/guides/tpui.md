@@ -164,7 +164,7 @@ First scan reads all transcripts + Paseo history (minutes); open TPUI refreshes 
 
 ## Bug reports
 
-Captures crash logs and can run an agent (most-used agent/model/thinking) to triage, file an issue, or draft a fix PR in `~/turbopaseo-bugs`. Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description+screenshots); agent asks in chat.
+Captures crash logs and can run an agent (most-used agent/model/thinking) to triage, file an issue, or draft a fix PR in `~/turbopaseo-bugs`, creating one workspace per bug under the **TurboPaseo Bug Triage** project. Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description+screenshots); agent asks in chat.
 
 ### Automation levels and publishing
 
@@ -213,11 +213,13 @@ All except Classic track local **Resources** (CPU accents, RAM stereo width, dis
 
 ## Appearance and motion
 
-Sidebar palette icon previews themes on hover (click saves, Esc cancels); also **Settings → Appearance**. **Afterburner**: navy panels, amber buttons, ice-blue links. **Windows 2000** (`tpui --theme win2k`): own window controls, menu/status bars, beveled controls, scroll arrows, [win2kcss](https://github.com/maci0/win2kcss) icons.
+Sidebar palette icon previews themes on hover (click saves, Esc cancels); also **Settings → Appearance**. **Afterburner**: navy panels, amber buttons, ice-blue links. **Windows 2000** (`tpui --theme win2k`): own window controls, menu/status bars, beveled controls, scroll arrows, [win2kcss](https://github.com/maci0/win2kcss) icons, dark Command Prompt terminal. **Windows XP** (`tpui --theme winxp`): Luna cream chrome, glossy royal-blue titlebar with coral-red close button, rounded controls with amber hover glow, orange-topped tabs, green primary accents, dark Command Prompt terminal.
 
 ![A conversation and its changes in the Windows 2000 theme](../images/screenshots/tpui-windows-2000.png)
 
 **Windows Vista Aero** (`tpui --theme vista-aero`): dark sapphire, teal/emerald Aurora ribbons, glass streaks, glossy chrome. **macOS Liquid Glass** (`tpui --theme liquid-glass`): frosted crystal, bokeh, iridescent rims, capsule controls.
+
+**Settings → Appearance → Window titlebar** (`tpui --titlebar custom|system`) defaults to **Custom**, drawing a theme-matched titlebar (Vista Aero glass, macOS Liquid Glass traffic lights, or standard light/dark) with drag, double-click maximize, edge resize, and right-click window menu. **System** uses the native OS titlebar synced to the active light or dark theme (Windows 2000 and Windows XP always use their classic titlebars).
 
 | Windows Vista Aero | macOS Liquid Glass |
 | --- | --- |

@@ -1,5 +1,6 @@
 use crate::config::DEFAULT_UI_FONT_SIZE;
 use crate::win2k;
+use crate::winxp;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
@@ -76,11 +77,21 @@ pub enum ThemeKind {
     LiquidGlass,
     #[serde(alias = "win2k")]
     Windows2000,
+    #[serde(
+        alias = "winxp",
+        alias = "xp",
+        alias = "win-xp",
+        alias = "windows-xp",
+        alias = "windowsXp",
+        alias = "luna",
+        alias = "winxp-luna"
+    )]
+    WinXp,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -96,6 +107,7 @@ impl ThemeKind {
         Self::VistaAero,
         Self::LiquidGlass,
         Self::Windows2000,
+        Self::WinXp,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -115,6 +127,7 @@ impl ThemeKind {
             Self::VistaAero => "Windows Vista Aero",
             Self::LiquidGlass => "macOS Liquid Glass",
             Self::Windows2000 => "Windows 2000",
+            Self::WinXp => "Windows XP",
         }
     }
 
@@ -134,7 +147,8 @@ impl ThemeKind {
             Self::Afterburner => Self::VistaAero,
             Self::VistaAero => Self::LiquidGlass,
             Self::LiquidGlass => Self::Windows2000,
-            Self::Windows2000 => Self::Light,
+            Self::Windows2000 => Self::WinXp,
+            Self::WinXp => Self::Light,
         }
     }
 
@@ -168,6 +182,16 @@ impl ThemeKind {
             | "macos liquid glass"
             | "tahoe" => Some(Self::LiquidGlass),
             "win2k" | "windows-2000" | "windows2000" | "windows 2000" => Some(Self::Windows2000),
+            "winxp"
+            | "xp"
+            | "win-xp"
+            | "windows-xp"
+            | "windowsxp"
+            | "windows xp"
+            | "luna"
+            | "winxp-luna"
+            | "windows-xp-luna"
+            | "windows xp luna" => Some(Self::WinXp),
             _ => None,
         }
     }
@@ -190,6 +214,7 @@ impl ThemeKind {
             Self::VistaAero => Color32::from_rgb(0x1E, 0xC2, 0xB0),
             Self::LiquidGlass => Color32::from_rgb(0x78, 0xB6, 0xFF),
             Self::Windows2000 => win2k::DESKTOP,
+            Self::WinXp => winxp::LUNA_BLUE,
         }
     }
 
@@ -210,7 +235,11 @@ impl ThemeKind {
     pub const fn is_dark(self) -> bool {
         !matches!(
             self,
-            Self::Light | Self::AntigravityLight | Self::LiquidGlass | Self::Windows2000
+            Self::Light
+                | Self::AntigravityLight
+                | Self::LiquidGlass
+                | Self::Windows2000
+                | Self::WinXp
         )
     }
 }
@@ -313,6 +342,8 @@ pub struct Palette {
     pub dark: bool,
     /// Draws bevels, square corners and pixel icons, see [`win2k`].
     pub win2k: bool,
+    /// Draws Windows XP Luna chrome, rounded glossy buttons, orange-topped tabs and blue titlebars.
+    pub winxp: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -366,9 +397,84 @@ impl Palette {
         Self::for_theme_resolved(kind, true)
     }
 
-    /// The terminal's 16 ANSI colours. The hues are the web app's. Black, white and their bright
-    /// forms come from the theme, so that each can be read on its background.
+    /// Whether this theme uses a dark terminal surface (all dark themes plus classic Windows
+    /// Command Prompt themes).
+    pub const fn has_dark_terminal(&self) -> bool {
+        self.dark || self.win2k || self.winxp
+    }
+
+    /// Terminal viewport background color. Classic Windows themes use a dark `cmd.exe` backdrop.
+    pub const fn terminal_bg(&self) -> Color32 {
+        if self.win2k {
+            Color32::from_rgb(0x00, 0x00, 0x00)
+        } else if self.winxp {
+            Color32::from_rgb(0x0C, 0x0C, 0x0C)
+        } else {
+            self.surface0
+        }
+    }
+
+    /// Default terminal text color.
+    pub const fn terminal_fg(&self) -> Color32 {
+        if self.win2k {
+            Color32::from_rgb(0xC0, 0xC0, 0xC0)
+        } else if self.winxp {
+            Color32::from_rgb(0xCC, 0xCC, 0xCC)
+        } else {
+            self.foreground
+        }
+    }
+
+    /// Terminal cursor color for focused and unfocused states.
+    pub const fn terminal_cursor(&self, focused: bool) -> Color32 {
+        if self.win2k || self.winxp {
+            if focused {
+                Color32::from_rgb(0xE8, 0xE8, 0xE8)
+            } else {
+                Color32::from_rgb(0x80, 0x80, 0x80)
+            }
+        } else if focused {
+            self.foreground
+        } else {
+            self.foreground_muted
+        }
+    }
+
+    /// Terminal text selection highlight fill.
+    pub fn terminal_selection(&self) -> Color32 {
+        if self.win2k {
+            Color32::from_rgba_unmultiplied(0xC0, 0xC0, 0xC0, 72)
+        } else if self.winxp {
+            Color32::from_rgba_unmultiplied(0x31, 0x6A, 0xC5, 110)
+        } else {
+            self.foreground.gamma_multiply(if self.dark { 0.2 } else { 0.15 })
+        }
+    }
+
+    /// The terminal's 16 ANSI colours. Classic Windows themes use a readable dark Windows Console
+    /// palette; other themes use the web app's hues with black and white derived from the theme.
     pub fn terminal_ansi(&self) -> [Color32; 16] {
+        if self.win2k || self.winxp {
+            let fg = self.terminal_fg();
+            return [
+                Color32::from_rgb(0x38, 0x38, 0x38), // Black (readable dark grey on black)
+                Color32::from_rgb(0xD9, 0x3B, 0x3B), // Red
+                Color32::from_rgb(0x13, 0xA1, 0x0E), // Green
+                Color32::from_rgb(0xC1, 0x9C, 0x00), // Yellow
+                Color32::from_rgb(0x3B, 0x78, 0xFF), // Blue
+                Color32::from_rgb(0xC8, 0x50, 0xC0), // Magenta
+                Color32::from_rgb(0x3A, 0x96, 0xDD), // Cyan
+                fg,                                  // White / light grey
+                Color32::from_rgb(0x76, 0x76, 0x76), // Bright Black
+                Color32::from_rgb(0xE7, 0x48, 0x56), // Bright Red
+                Color32::from_rgb(0x16, 0xC6, 0x0C), // Bright Green
+                Color32::from_rgb(0xF9, 0xF1, 0xA5), // Bright Yellow
+                Color32::from_rgb(0x61, 0xA8, 0xFF), // Bright Blue
+                Color32::from_rgb(0xE0, 0x6C, 0xE0), // Bright Magenta
+                Color32::from_rgb(0x61, 0xD6, 0xD6), // Bright Cyan
+                Color32::from_rgb(0xF2, 0xF2, 0xF2), // Bright White
+            ];
+        }
         let (black, bright_black, white, bright_white) = if self.dark {
             let white = Color32::from_rgb(0xD4, 0xD4, 0xD8);
             (self.surface4, self.foreground_extra_muted, white, Color32::from_rgb(0xF0, 0xF0, 0xF2))
@@ -417,40 +523,62 @@ impl Palette {
             ThemeKind::VistaAero => Self::vista_aero(),
             ThemeKind::LiquidGlass => Self::liquid_glass(),
             ThemeKind::Windows2000 => Self::windows_2000(),
+            ThemeKind::WinXp => Self::windows_xp(),
         }
     }
 
-    /// The palette of a page of controls, which is grey instead of white in the Windows 2000 theme.
+    /// The palette of a page of controls, which is grey/cream instead of white in classic Windows themes.
     pub const fn on_face(self) -> Self {
-        if !self.win2k {
-            return self;
+        if self.win2k {
+            Self { surface0: win2k::FACE, ..self }
+        } else if self.winxp {
+            Self { surface0: winxp::FACE, ..self }
+        } else {
+            self
         }
-        Self { surface0: win2k::FACE, ..self }
     }
 
-    /// The palette for what is drawn on a selected row, whose fill is dark in the Windows 2000
-    /// theme.
+    /// The palette for what is drawn on a selected row, whose fill is dark blue in Windows 2000 and XP.
     pub const fn on_selection(self) -> Self {
-        if !self.win2k {
-            return self;
+        if self.win2k {
+            const WHITE: Color32 = Color32::WHITE;
+            const QUIET: Color32 = Color32::from_rgb(0xC6, 0xCF, 0xE6);
+            return Self {
+                foreground: WHITE,
+                foreground_muted: WHITE,
+                foreground_extra_muted: QUIET,
+                accent: Color32::from_rgb(0xA6, 0xCA, 0xF0),
+                accent_bright: WHITE,
+                surface_sidebar: win2k::SELECTION,
+                surface1: win2k::SELECTION,
+                status_success: Color32::from_rgb(0x9C, 0xE8, 0xA6),
+                status_danger: Color32::from_rgb(0xFF, 0xB3, 0xAB),
+                status_warning: Color32::from_rgb(0xFF, 0xD9, 0x8A),
+                dot_running: Color32::from_rgb(0xA6, 0xCA, 0xF0),
+                dot_idle: QUIET,
+                ..self
+            };
         }
-        const WHITE: Color32 = Color32::WHITE;
-        const QUIET: Color32 = Color32::from_rgb(0xC6, 0xCF, 0xE6);
-        Self {
-            foreground: WHITE,
-            foreground_muted: WHITE,
-            foreground_extra_muted: QUIET,
-            accent: Color32::from_rgb(0xA6, 0xCA, 0xF0),
-            accent_bright: WHITE,
-            surface_sidebar: win2k::SELECTION,
-            surface1: win2k::SELECTION,
-            status_success: Color32::from_rgb(0x9C, 0xE8, 0xA6),
-            status_danger: Color32::from_rgb(0xFF, 0xB3, 0xAB),
-            status_warning: Color32::from_rgb(0xFF, 0xD9, 0x8A),
-            dot_running: Color32::from_rgb(0xA6, 0xCA, 0xF0),
-            dot_idle: QUIET,
-            ..self
+        if self.winxp {
+            const WHITE: Color32 = Color32::WHITE;
+            const QUIET: Color32 = Color32::from_rgb(0xE2, 0xEC, 0xFF);
+            return Self {
+                foreground: WHITE,
+                foreground_muted: WHITE,
+                foreground_extra_muted: QUIET,
+                accent: Color32::from_rgb(0xDF, 0xEC, 0xFF),
+                accent_bright: WHITE,
+                surface_sidebar: winxp::SELECTION,
+                surface1: winxp::SELECTION,
+                status_success: Color32::from_rgb(0xCE, 0xFC, 0xD4),
+                status_danger: Color32::from_rgb(0xFF, 0xEC, 0xEA),
+                status_warning: Color32::from_rgb(0xFF, 0xE8, 0xAD),
+                dot_running: Color32::from_rgb(0xC4, 0xE0, 0xFF),
+                dot_idle: QUIET,
+                ..self
+            };
         }
+        self
     }
 
     /// [`Self::on_selection`] for a row, a chip or a tile that is `selected`.
@@ -461,7 +589,13 @@ impl Palette {
     /// The palette for a menu, a tooltip or a raised button, whose surface stays the same on a
     /// selected row.
     pub const fn on_own_surface(self) -> Self {
-        if self.win2k { Self::windows_2000() } else { self }
+        if self.win2k {
+            Self::windows_2000()
+        } else if self.winxp {
+            Self::windows_xp()
+        } else {
+            self
+        }
     }
 
     /// The palette for Markdown and code on a card. In Windows 2000 the card is as gray as the fill
@@ -644,7 +778,10 @@ impl Palette {
 
     /// Like [`Self::in_row`], for a row with the opaque fill `under`.
     pub fn in_row_on(&self, selected: bool, under: Color32) -> Self {
-        if selected && self.win2k && under == win2k::SELECTION {
+        if selected
+            && ((self.win2k && under == win2k::SELECTION)
+                || (self.winxp && under == winxp::SELECTION))
+        {
             return self.on_selection();
         }
         let mut row = *self;
@@ -674,6 +811,7 @@ impl Palette {
         Self {
             dark: true,
             win2k: false,
+            winxp: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1104,11 +1242,57 @@ impl Palette {
         p
     }
 
+    /// Windows XP Luna: warm cream chrome, crisp white panes, royal Luna blue accents, warm
+    /// amber hover highlights, Luna green primary accents, and crisp blue-grey borders.
+    const fn windows_xp() -> Self {
+        let mut p = Self::light();
+        p.winxp = true;
+        p.swatch = ThemeKind::WinXp.swatch();
+        p.surface0 = winxp::WINDOW;
+        p.surface_sidebar = winxp::FACE;
+        p.surface1 = winxp::SURFACE_SOFT;
+        p.surface2 = winxp::FACE;
+        p.surface3 = Color32::from_rgb(0xDD, 0xD8, 0xC6);
+        p.surface4 = Color32::from_rgb(0xC8, 0xC2, 0xAE);
+        p.surface_hover = Color32::from_rgb(0xF8, 0xF1, 0xDC);
+        p.surface_selected = winxp::SELECTION;
+        p.surface_sidebar_hover = Color32::from_rgb(0xF8, 0xF1, 0xDC);
+        p.surface_sidebar_selected = winxp::SELECTION;
+        p.border = winxp::BORDER;
+        p.border_accent = winxp::BORDER_DARK;
+        p.border_focus = winxp::BORDER_DARK;
+        p.tree_guide = winxp::BORDER_SOFT;
+        p.foreground = Color32::from_rgb(0x00, 0x00, 0x00);
+        p.foreground_muted = Color32::from_rgb(0x3D, 0x3B, 0x35);
+        p.foreground_extra_muted = Color32::from_rgb(0x59, 0x56, 0x4E);
+        p.accent = winxp::LUNA_BLUE;
+        p.accent_hover = Color32::from_rgb(0x1B, 0x4E, 0xC4);
+        p.accent_bright = Color32::from_rgb(0x1B, 0x4E, 0xC4);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.destructive = Color32::from_rgb(0xB8, 0x28, 0x1A);
+        p.status_success = Color32::from_rgb(0x1F, 0x6E, 0x25);
+        p.status_danger = Color32::from_rgb(0xA8, 0x20, 0x16);
+        p.status_warning = Color32::from_rgb(0x7D, 0x4D, 0x00);
+        p.status_merged = Color32::from_rgb(0x5E, 0x38, 0x9E);
+        p.dot_running = winxp::LUNA_BLUE;
+        p.dot_rate_limit = Color32::from_rgb(0x70, 0x44, 0xBA);
+        p.dot_warning = winxp::HOVER_AMBER;
+        p.dot_danger = Color32::from_rgb(0xD9, 0x3B, 0x2B);
+        p.dot_success = winxp::START_GREEN_MID;
+        p.dot_idle = Color32::from_rgb(0xA4, 0xA0, 0x96);
+        p.diff_add_text = Color32::from_rgb(0x1A, 0x68, 0x20);
+        p.diff_del_text = Color32::from_rgb(0xA8, 0x20, 0x16);
+        p.diff_add_bg = rgba_translucent(0x3C, 0x9A, 0x3C, 36);
+        p.diff_del_bg = rgba_translucent(0xD9, 0x3B, 0x2B, 30);
+        p
+    }
+
     /// Light: crisp white surfaces with forest green accent.
     const fn light() -> Self {
         Self {
             dark: false,
             win2k: false,
+            winxp: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -1339,6 +1523,8 @@ pub fn apply_palette(
         style.animation_time = 0.0;
         if p.win2k {
             apply_win2k_style(style);
+        } else if p.winxp {
+            apply_winxp_style(style);
         }
     });
     apply_calm(ctx);
@@ -1391,6 +1577,53 @@ fn apply_win2k_style(style: &mut egui::Style) {
     };
     style.spacing.scroll.fade.strength = 0.0;
     style.interaction.tooltip_delay = 0.4;
+    style.animation_time = 0.0;
+}
+
+/// Crisp XP Luna chrome: subtle 4 px corners, royal Luna blue text selection, and classic
+/// sky-blue solid scrollbars over a warm cream track.
+fn apply_winxp_style(style: &mut egui::Style) {
+    let v = &mut style.visuals;
+    v.window_fill = winxp::SURFACE_SOFT;
+    v.window_stroke = Stroke::new(1.0, winxp::BORDER);
+    v.window_corner_radius = CornerRadius::same(4);
+    v.menu_corner_radius = CornerRadius::same(3);
+    v.window_shadow = egui::Shadow {
+        offset: [2, 3],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_black_alpha(64),
+    };
+    v.popup_shadow = v.window_shadow;
+    v.extreme_bg_color = winxp::SCROLL_TRACK;
+    v.selection.bg_fill = winxp::SELECTION;
+    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+
+    let widgets = &mut v.widgets;
+    widgets.noninteractive.corner_radius = CornerRadius::same(3);
+    widgets.inactive.corner_radius = CornerRadius::same(3);
+    widgets.inactive.bg_fill = winxp::SCROLL_THUMB;
+    widgets.inactive.bg_stroke = Stroke::new(1.0, winxp::SCROLL_BORDER);
+    widgets.hovered.corner_radius = CornerRadius::same(3);
+    widgets.hovered.bg_fill = winxp::SCROLL_THUMB_HOVER;
+    widgets.hovered.bg_stroke = Stroke::new(1.0, winxp::LUNA_HIGHLIGHT);
+    widgets.active.corner_radius = CornerRadius::same(3);
+    widgets.active.bg_fill = winxp::SCROLL_THUMB_ACTIVE;
+    widgets.active.bg_stroke = Stroke::new(1.0, winxp::BORDER_DARK);
+    widgets.open.corner_radius = CornerRadius::same(3);
+
+    style.spacing.menu_margin = egui::Margin::same(3);
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating: false,
+        bar_width: 13.0,
+        handle_min_length: 24.0,
+        bar_inner_margin: 1.0,
+        bar_outer_margin: 1.0,
+        foreground_color: false,
+        ..egui::style::ScrollStyle::solid()
+    };
+    style.spacing.scroll.fade.strength = 0.0;
+    style.interaction.tooltip_delay = 0.35;
     style.animation_time = 0.0;
 }
 
@@ -1451,10 +1684,10 @@ mod tests {
             assert_eq!(on.on_own_surface(), p, "{theme:?}");
             let under = p.surface1.blend(crate::ui::widgets::selected_fill(&p));
             assert!(contrast(on.foreground, under) >= 4.5, "{theme:?}");
-            if p.win2k {
+            if p.win2k || p.winxp {
                 let quiet = [on.foreground_muted, on.foreground_extra_muted, on.accent, on.accent_bright, on.meter()];
                 for color in quiet.into_iter().chain([on.status_success, on.status_warning, on.status_danger]) {
-                    assert!(contrast(color, under) >= 4.5, "{color:?}");
+                    assert!(contrast(color, under) >= 4.5, "{theme:?} {color:?}");
                 }
             }
         }
@@ -1647,6 +1880,89 @@ mod tests {
     }
 
     #[test]
+    fn winxp_aliases_palette_and_serde_roundtrip_are_valid() {
+        let p = Palette::for_theme(ThemeKind::WinXp);
+        assert!(!p.dark);
+        assert!(!ThemeKind::WinXp.is_dark());
+        assert!(p.winxp);
+        assert!(!p.win2k);
+        assert!(p.glass.is_none());
+        for fill in [p.accent, p.accent_hover] {
+            assert!(contrast(p.accent_foreground, fill) >= 4.5);
+        }
+        for surface in [p.surface0, p.surface1, p.surface_sidebar] {
+            assert!(contrast(p.accent_bright, surface) >= 4.5, "{surface:?}");
+            assert!(contrast(surface.blend(p.border_focus), surface) >= 3.0, "{surface:?}");
+        }
+        for alias in [
+            "winxp",
+            "WinXP",
+            "xp",
+            "win-xp",
+            "windows-xp",
+            "windowsxp",
+            "windows xp",
+            "luna",
+            "winxp-luna",
+        ] {
+            assert_eq!(ThemeKind::from_name(alias), Some(ThemeKind::WinXp), "{alias}");
+        }
+        for raw in [
+            "\"winXp\"",
+            "\"winxp\"",
+            "\"xp\"",
+            "\"windows-xp\"",
+            "\"windowsXp\"",
+            "\"luna\"",
+        ] {
+            let parsed: ThemeKind = serde_json::from_str(raw).expect(raw);
+            assert_eq!(parsed, ThemeKind::WinXp, "{raw}");
+        }
+        let encoded = serde_json::to_string(&ThemeKind::WinXp).expect("serialize winxp");
+        let decoded: ThemeKind = serde_json::from_str(&encoded).expect("deserialize winxp");
+        assert_eq!(decoded, ThemeKind::WinXp);
+    }
+
+    #[test]
+    fn windows_themes_have_dark_command_prompt_terminals() {
+        let relative_luma = |c: Color32| {
+            let r = egui::Rgba::from(c);
+            0.2126 * r.r() + 0.7152 * r.g() + 0.0722 * r.b()
+        };
+        for kind in [ThemeKind::Windows2000, ThemeKind::WinXp, ThemeKind::VistaAero] {
+            let p = Palette::for_theme(kind);
+            assert!(p.has_dark_terminal(), "{kind:?} must use a dark terminal");
+            let bg = p.terminal_bg();
+            let fg = p.terminal_fg();
+            let luma = relative_luma(bg);
+            assert!(luma < 0.15, "{kind:?} terminal bg luma too bright: {luma} ({bg:?})");
+            let ratio = contrast(fg, bg);
+            assert!(ratio >= 7.0, "{kind:?} terminal fg contrast too low: {ratio} ({fg:?} on {bg:?})");
+            // Check on_face() too (Terminal view receives on_face() in classic Windows sheet).
+            let face = p.on_face();
+            assert_eq!(face.terminal_bg(), bg, "{kind:?} on_face must preserve dark terminal bg");
+            assert_eq!(face.terminal_fg(), fg, "{kind:?} on_face must preserve terminal fg");
+            // Protocol TerminalColors must carry the dark Command Prompt colors to the daemon.
+            let wire = crate::protocol::TerminalColors::from(&face);
+            assert_eq!(wire.background, packed_rgb(bg), "{kind:?} wire background");
+            assert_eq!(wire.foreground, packed_rgb(fg), "{kind:?} wire foreground");
+        }
+        // Classic Win2k and WinXP ANSI colors 1..=15 must all be readable on their dark backdrop.
+        for kind in [ThemeKind::Windows2000, ThemeKind::WinXp] {
+            let p = Palette::for_theme(kind);
+            let bg = p.terminal_bg();
+            let ansi = p.terminal_ansi();
+            for (idx, color) in ansi.iter().enumerate().skip(1) {
+                assert!(
+                    contrast(*color, bg) >= 4.0,
+                    "{kind:?} ANSI[{idx}] {color:?} contrast on {bg:?} is {}",
+                    contrast(*color, bg)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn selected_text_is_readable_in_every_theme() {
         let ctx = egui::Context::default();
         for kind in ThemeKind::ALL {
@@ -1664,6 +1980,6 @@ mod tests {
 impl From<&Palette> for crate::protocol::TerminalColors {
     fn from(p: &Palette) -> Self {
         let packed = packed_rgb;
-        Self { foreground: packed(p.foreground), background: packed(p.surface0) }
+        Self { foreground: packed(p.terminal_fg()), background: packed(p.terminal_bg()) }
     }
 }

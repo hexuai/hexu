@@ -64,6 +64,7 @@ pub(crate) mod quick_terminal;
 pub mod workspace_map;
 mod workspace_tab;
 pub mod timeline;
+pub mod titlebar;
 pub mod turn_rail;
 pub mod units;
 pub mod vibe;
@@ -71,6 +72,7 @@ pub mod voice_settings;
 pub mod widgets;
 pub mod yolo;
 pub mod win2k_window;
+pub mod winxp_window;
 
 use crate::client::UiCommand;
 use crate::icons::Icon;
@@ -83,6 +85,7 @@ use crate::sidebar_tree::SidebarRowKind;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{self, Palette, ui_font, ui_mono, ui_px, ui_row};
 use crate::win2k::{self, Edge};
+use crate::winxp;
 use crate::ui::settings::ConnectionTone;
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::timeline::TimelineOpts;
@@ -385,13 +388,20 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let phone = cfg!(target_os = "ios");
     theme::set_ui_font_size(state.config.ui_font_size);
     let win2k = state.palette.win2k;
+    let winxp = state.palette.winxp;
     if !win2k && win2k::is_active() {
         win2k::undress(&ctx);
         win2k_window::hide();
     }
+    if !winxp && winxp::is_active() {
+        winxp_window::hide();
+    }
     win2k::set_active(win2k);
+    winxp::set_active(winxp);
     glass::set_active(state.palette.glass.is_some());
-    win2k_window::sync(&ctx, state);
+    if titlebar::sync(&ctx, state) {
+        state.changes.everything();
+    }
     if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, win2k) {
         state.changes.everything();
         ctx.request_repaint();
@@ -438,6 +448,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
     handle_space_hold(&ctx, state, input_snap.now_time);
 
+    if state.vibe.tick_audio(input_snap.now_time) {
+        state.changes.pane(Pane::Sidebar);
+    }
+    if state.vibe.is_fading_audio() {
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
     // 2a. Vibe Mode has the window to itself, and moves in every frame.
     if state.vibe.active {
         arena::release(&ctx);
@@ -446,6 +463,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         let p = state.palette;
         if win2k {
             vibe::render_vibe_mode(&mut win2k_window::show(ui, state), state);
+        } else if winxp {
+            vibe::render_vibe_mode(&mut winxp_window::show(ui, state), state);
+        } else if titlebar::is_active(state) {
+            vibe::render_vibe_mode(&mut titlebar::show(ui, state), state);
         } else {
             vibe::render_vibe_mode(ui, state);
         }
@@ -459,15 +480,17 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         if win2k {
             win2k::dress(&ctx);
         }
-        if let Some(color) = state.vibe.exit_cover(input_snap.now_time, motion::is_on()) {
-            paint_vibe_cover(&ctx, color);
-        }
+        vibe::paint_overlay(&ctx, state, input_snap.now_time);
         let first_pass = ctx.current_pass_index() == 0;
         if !ctx.will_discard() {
             sync_window_title(&ctx, state);
         }
         state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
         return;
+    }
+
+    if state.vibe.minimized {
+        vibe::tick_minimized(&ctx, state, input_snap.now_time);
     }
 
     // 2b. Poll regular voice dictation when active (no-op when idle).
@@ -481,6 +504,17 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         let mut client;
         let ui = if win2k {
             client = win2k_window::show(ui, state);
+            &mut client
+        } else if winxp {
+            client = winxp_window::show(ui, state);
+            &mut client
+        } else if titlebar::is_active(state) {
+            if let Some(g) = state.palette.glass {
+                let window = ui.ctx().viewport_rect();
+                let shape = glass::shell_backdrop_shape(&ctx, window, g, input_snap.pointer_pos, motion::is_on());
+                ui.painter().add(shape);
+            }
+            client = titlebar::show(ui, state);
             &mut client
         } else {
             ui
@@ -498,7 +532,6 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         return;
     }
 
-    let vibe_cover = state.vibe.exit_cover(input_snap.now_time, motion::is_on());
     if state.show_left_sidebar
         && (phone || !state.focus_mode)
         && matches!(state.connection, crate::state::ConnectionState::Connected(_))
@@ -619,20 +652,34 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if trace_frame0 {
         crate::startup_perf::mark("ui_before_sidebar");
     }
-    let mut client;
-    let ui = if win2k {
-        client = win2k_window::show(ui, state);
-        &mut client
-    } else {
-        win2k_window::hide();
-        ui
-    };
     let ground = ui.painter().add(egui::Shape::Noop);
-    if let Some(g) = state.palette.glass {
+    if !win2k
+        && !winxp
+        && let Some(g) = state.palette.glass
+    {
         let window = ui.ctx().viewport_rect();
         let shape = glass::shell_backdrop_shape(&ctx, window, g, input_snap.pointer_pos, motion::is_on());
         ui.painter().set(ground, shape);
     }
+    let mut client;
+    let ui = if win2k {
+        winxp_window::hide();
+        client = win2k_window::show(ui, state);
+        &mut client
+    } else if winxp {
+        win2k_window::hide();
+        client = winxp_window::show(ui, state);
+        &mut client
+    } else if titlebar::is_active(state) {
+        win2k_window::hide();
+        winxp_window::hide();
+        client = titlebar::show(ui, state);
+        &mut client
+    } else {
+        win2k_window::hide();
+        winxp_window::hide();
+        ui
+    };
     let sidebar_open = !phone && state.show_left_sidebar && !state.focus_mode;
     if !state.command_center.open && (!state.show_left_sidebar || (!phone && state.focus_mode)) {
         state.restore_theme_preview(&ctx);
@@ -663,7 +710,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let center = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }))
         .show(ui, |ui| {
-            if win2k && !phone {
+            if (win2k || winxp) && !phone {
                 return show_sheet(ui, state, &p, tabs_on_left);
             }
             let spacing = ui.spacing().item_spacing;
@@ -827,7 +874,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if win2k {
         win2k::dress(&ctx);
     }
-    if state.palette.win2k != win2k {
+    if state.palette.win2k != win2k || state.palette.winxp != winxp {
         ctx.request_discard("the theme draws its controls differently");
     }
     if !ctx.will_discard() {
@@ -860,9 +907,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     } else {
         curtain::show(&ctx, &state.palette);
     }
-    if let Some(color) = vibe_cover {
-        paint_vibe_cover(&ctx, color);
-    }
+    vibe::paint_overlay(&ctx, state, input_snap.now_time);
     if motion::is_moving() {
         ctx.request_repaint();
     }
@@ -879,12 +924,6 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
-fn paint_vibe_cover(ctx: &egui::Context, color: Color32) {
-    ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("vibe_exit")))
-        .rect_filled(ctx.viewport_rect(), 0.0, color);
-    ctx.request_repaint();
-}
-
 /// Draws the tabs and the page of a property sheet with the current view on it. Returns where a
 /// toast sits.
 fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool) -> Pos2 {
@@ -897,7 +936,18 @@ fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool
         sheet.min.x += 2.0;
     }
     // The active tab covers the edge of the sheet.
-    win2k::paint_bevel(ui.painter(), sheet, win2k::FACE, Edge::Raised);
+    if p.win2k {
+        win2k::paint_bevel(ui.painter(), sheet, win2k::FACE, Edge::Raised);
+    } else if p.winxp {
+        let stops = [(0.0, winxp::WINDOW), (0.04, winxp::SURFACE_SOFT), (1.0, winxp::FACE)];
+        ui.painter().add(egui::Shape::mesh(winxp::vgrad_rounded_mesh(sheet, 0.0, 2.0, &stops)));
+        ui.painter().rect_stroke(
+            sheet,
+            CornerRadius { nw: 0, ne: 2, sw: 2, se: 2 },
+            Stroke::new(1.0, winxp::BORDER),
+            StrokeKind::Inside,
+        );
+    }
     let spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     show_tab_rail(ui, state, p, tabs_on_left);
@@ -1075,8 +1125,15 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
             let page_fill = if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface0 };
             let show_composer = !state.is_split() || state.split_has_agent_pane();
             if show_composer {
+                let composer_fill = if p.win2k {
+                    win2k::FACE
+                } else if p.winxp {
+                    winxp::FACE
+                } else {
+                    page_fill
+                };
                 let composer = egui::Panel::bottom("paseo_composer_panel")
-                    .frame(egui::Frame::new().fill(if p.win2k { win2k::FACE } else { page_fill }))
+                    .frame(egui::Frame::new().fill(composer_fill))
                     .show_separator_line(false)
                     .show(ui, |ui| {
                         pane::show(ui, Pane::Composer, ui.max_rect(), |ui| {
@@ -1113,7 +1170,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                 quote_actions: bp_builtin && bp.use_quote_actions(),
             };
             let mut well = egui::Frame::new().fill(page_fill);
-            if p.win2k {
+            if p.win2k || p.winxp {
                 well = well.stroke(Stroke::new(1.0, p.border)).inner_margin(1.0);
             }
             egui::CentralPanel::default()
@@ -1291,6 +1348,10 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
     if action.start_setup {
         setup::open(state);
+        ui.ctx().request_repaint();
+    }
+    if action.start_tour {
+        setup::open_tour(state);
         ui.ctx().request_repaint();
     }
     state.restart_requested |= action.restart;
@@ -1522,9 +1583,11 @@ fn show_tab_rail(
         state.focus_mode = !state.focus_mode;
     }
     right -= 30.0;
-    if IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
+    if state.vibe.shows_dock_orb() && sidebar_hidden {
+        vibe::show_dock_orb(ui, state, p, Pos2::new(right, cy), id.with("vibe"));
+    } else if IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
         .shortcut("Ctrl+Shift+J")
-        .active(state.vibe.active)
+        .active(state.vibe.is_running())
         .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"))
         .clicked()
     {
@@ -1875,7 +1938,10 @@ fn show_lan_pairing_incoming(ctx: &egui::Context, state: &mut AppState) {
     let mut deny_clicked = false;
     let area = egui::Area::new(egui::Id::unique("lan_pairing_incoming_modal"))
         .order(egui::Order::Foreground)
-        .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-16.0, sidebar::BAR_HEIGHT + 16.0));
+        .anchor(
+            egui::Align2::RIGHT_TOP,
+            Vec2::new(-16.0, titlebar::top_offset(state) + sidebar::BAR_HEIGHT + 16.0),
+        );
     area.show(ctx, |ui| {
         egui::Frame::NONE
             .fill(p.surface1)
@@ -1979,7 +2045,7 @@ fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
             ui.add_space(4.0);
             if let Some(command) = command {
                 egui::Frame::new()
-                    .fill(if p.win2k { win2k::WINDOW } else { p.surface2 })
+                    .fill(if p.win2k { win2k::WINDOW } else if p.winxp { winxp::WINDOW } else { p.surface2 })
                     .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(egui::Margin::symmetric(10, 6))
@@ -3659,7 +3725,7 @@ mod tests {
         assert!(state.setup.is_none());
         assert_eq!(state.config, original);
         state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-        for name in ["Multi-agent", "Continue", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
+        for name in ["Multi-agent", "Continue", "Continue", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
             click(name, &mut state);
         }
         assert!(state.setup.is_none());
@@ -3670,7 +3736,7 @@ mod tests {
         state.active_view = ActiveView::Settings;
         state.config.builtin_plugin_uis.import_sessions = false;
         state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-        for name in ["Customize", "Continue", "Continue", "Continue", "Choose sessions", "Review"] {
+        for name in ["Customize", "Continue", "Continue", "Continue", "Continue", "Choose sessions", "Review"] {
             click(name, &mut state);
         }
         assert!(crate::session_import::tests::asks(&mut sent).is_empty());
@@ -3680,6 +3746,49 @@ mod tests {
         run_pass(&ctx, &mut state, vec![]);
         let asks = crate::session_import::tests::asks(&mut sent);
         assert!(matches!(asks.as_slice(), [crate::ask::Ask::ImportableSessions { .. }]));
+    }
+
+    #[test]
+    fn feature_tour_click_through_live_themes_and_relaunch() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.animate_interface = false;
+        state.config.theme = crate::theme::ThemeKind::PaseoDark;
+        state.active_view = ActiveView::Settings;
+        let click = |label: &str, state: &mut AppState| {
+            let mut output = ctx.run_ui(raw_input(vec![]), |ui| render_app(ui, state));
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            output.textures_delta.clear();
+            click_at(&ctx, state, pos);
+        };
+
+        // Re-open Feature tour from Settings header button, try Vista Aero, then discard.
+        click("Feature tour", &mut state);
+        assert!(state.setup.is_some());
+        click("Vista Aero", &mut state);
+        click("Discard theme", &mut state);
+        assert!(state.setup.is_none());
+        assert_eq!(state.config.theme, crate::theme::ThemeKind::PaseoDark);
+
+        // Re-open, switch to Liquid Glass, click another feature card, and save via Done.
+        click("Feature tour", &mut state);
+        click("Liquid Glass", &mut state);
+        click("Multi-agent orchestration", &mut state);
+        click("Done", &mut state);
+        assert!(state.setup.is_none());
+        assert_eq!(state.config.theme, crate::theme::ThemeKind::LiquidGlass);
+
+        // Re-open and transition into the full setup wizard, then skip cleanly.
+        click("Feature tour", &mut state);
+        click("Full setup wizard", &mut state);
+        click("Skip setup", &mut state);
+        assert!(state.setup.is_none());
     }
 
     fn click_at(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
@@ -3779,7 +3888,11 @@ mod tests {
         state.config.builtin_plugin_uis.yolo = false;
         state.aot_plugins.show_output("paseo-yolo", yolo);
         let at = badge(&mut state, "29m").expect("the plugin's icon");
-        assert!(at.x < state.left_sidebar_width - 100.0 && at.y > 780.0, "{at:?}");
+        let inset = if titlebar::is_active(&state) { titlebar::RESIZE_BORDER } else { 0.0 };
+        assert!(
+            at.x < inset + state.left_sidebar_width - 100.0 && at.y > 780.0 - inset,
+            "{at:?}"
+        );
 
         // Icons without room stay away from the app's own buttons.
         let many: Vec<_> = (0..30).map(|n| icon(&format!("i{n}"), &format!("n{n}"))).collect();
@@ -4093,11 +4206,12 @@ mod tests {
             };
             let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
             out.textures_delta.clear();
+            let bar_top = titlebar::top_offset(state);
             let update = out.platform_output.accesskit_update.take().expect("accessible names");
             update.nodes.iter().find_map(|(_, node)| {
                 let matches = node.label().is_some_and(|label| label == name);
                 let rect = node.bounds()?;
-                (matches && rect.y1 as f32 <= BAR_HEIGHT + 4.0)
+                (matches && rect.y0 as f32 >= bar_top && rect.y1 as f32 <= bar_top + BAR_HEIGHT + 4.0)
                     .then(|| Pos2::new((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5))
             })
         };
@@ -4344,7 +4458,11 @@ mod tests {
         run_pass(&ctx, &mut state, Vec::new());
         assert!(motion::is_moving());
         // The button that brings the sidebar back is at its place, whatever still moves.
-        let at = Pos2::new(ICON_COLUMN_X, (BAR_HEIGHT - 1.0) * 0.5);
+        let left_inset = if titlebar::is_active(&state) { titlebar::RESIZE_BORDER } else { 0.0 };
+        let at = Pos2::new(
+            left_inset + ICON_COLUMN_X,
+            titlebar::top_offset(&state) + (BAR_HEIGHT - 1.0) * 0.5,
+        );
         run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(at)]);
         for pressed in [true, false] {
             let button = egui::PointerButton::Primary;
@@ -4546,10 +4664,11 @@ mod tests {
 
         let ([first, second], page) = tab_positions(false);
         assert!(first.x < page.left() && second.x < page.left());
-        assert!(first.y >= BAR_HEIGHT && second.y > first.y);
+        assert!(first.y >= page.top() && second.y > first.y);
 
-        let ([first, second], _) = tab_positions(true);
-        assert!(first.y < BAR_HEIGHT && second.y < BAR_HEIGHT);
+        let ([first, second], page) = tab_positions(true);
+        let top = page.top() - BAR_HEIGHT;
+        assert!(first.y >= top && first.y < page.top() && second.y >= top && second.y < page.top());
         assert!(second.x > first.x);
     }
 
@@ -4560,11 +4679,14 @@ mod tests {
             state.render_cache.invalidate();
             let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
             out.textures_delta.clear();
+            let top = titlebar::top_offset(&state);
             let is_fade = |shape: &&egui::epaint::ClippedShape| match &shape.shape {
                 egui::Shape::Mesh(mesh) => {
                     // A spinner is lower.
-                    mesh.calc_bounds().bottom() < BAR_HEIGHT
-                        && mesh.calc_bounds().height() > 20.0
+                    let bounds = mesh.calc_bounds();
+                    bounds.top() >= top
+                        && bounds.bottom() < top + BAR_HEIGHT
+                        && bounds.height() > 20.0
                         && mesh.vertices.iter().any(|v| v.color != mesh.vertices[0].color)
                 }
                 _ => false,
@@ -4578,8 +4700,9 @@ mod tests {
         state.render_cache.invalidate();
         let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
         out.textures_delta.clear();
+        let expected_top = titlebar::top_offset(state) + BAR_HEIGHT;
         let page = out.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.corner_radius == CARD_RADIUS.into() && r.rect.top() == BAR_HEIGHT => {
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.corner_radius == CARD_RADIUS.into() && r.rect.top() == expected_top => {
                 Some(r.rect)
             }
             _ => None,
@@ -5004,7 +5127,9 @@ mod tests {
             phase: egui::TouchPhase::Move,
             modifiers: Modifiers::NONE,
         };
-        let over = egui::Event::PointerMoved(Pos2::new(600.0, 20.0));
+        let (_, page) = shapes_and_page(&mut state, &ctx);
+        let top = page.top() - BAR_HEIGHT;
+        let over = egui::Event::PointerMoved(Pos2::new(600.0, top + 20.0));
         run_pass(&ctx, &mut state, vec![over]);
         run_pass(&ctx, &mut state, vec![wheel]);
         for _ in 0..30 {
@@ -5017,11 +5142,12 @@ mod tests {
     fn a_wheel_over_the_tabs_works_on_the_whole_bar() {
         let (ctx, mut state) = state_with_tabs(20);
         let (_, page) = shapes_and_page(&mut state, &ctx);
+        let top = page.top() - BAR_HEIGHT;
         let spots = [
-            ("top edge", Pos2::new(600.0, 1.0)),
-            ("under the tabs", Pos2::new(600.0, BAR_HEIGHT - 2.0)),
-            ("arrow", Pos2::new(page.left() + 21.0, 20.0)),
-            ("buttons after the tabs", Pos2::new(page.right() - 20.0, 20.0)),
+            ("top edge", Pos2::new(600.0, top + 1.0)),
+            ("under the tabs", Pos2::new(600.0, top + BAR_HEIGHT - 2.0)),
+            ("arrow", Pos2::new(page.left() + 21.0, top + 20.0)),
+            ("buttons after the tabs", Pos2::new(page.right() - 20.0, top + 20.0)),
         ];
         let offset = || crate::session::recall::<[f32; 2]>("scroll/tabs").map_or(0.0, |at| at[0]);
         let mut wheel_at = |pos, lines| {
@@ -5040,13 +5166,13 @@ mod tests {
             }
             offset() - before
         };
-        let over_tabs = wheel_at(Pos2::new(600.0, 20.0), -2.0);
+        let over_tabs = wheel_at(Pos2::new(600.0, top + 20.0), -2.0);
         assert!(over_tabs > 50.0, "{over_tabs}");
         let moved = spots.map(|(spot, pos)| (spot, wheel_at(pos, -2.0), wheel_at(pos, 2.0)));
         for (spot, down, up) in moved {
             assert!((down - over_tabs).abs() < 1.0 && (up + over_tabs).abs() < 1.0, "{spot} of {moved:?}");
         }
-        let below = wheel_at(Pos2::new(600.0, BAR_HEIGHT + 60.0), -2.0);
+        let below = wheel_at(Pos2::new(600.0, page.top() + 60.0), -2.0);
         assert_eq!(below, 0.0, "a wheel over the page leaves the tabs alone");
     }
 
@@ -6266,14 +6392,17 @@ mod tests {
             run_pass(&ctx, &mut state, Vec::new());
         }
         let place = |state: &mut AppState, title: &str| -> Pos2 {
-            let (shapes, _) = shapes_and_page(state, &ctx);
+            let (shapes, page) = shapes_and_page(state, &ctx);
+            let top = page.top() - BAR_HEIGHT;
             let at = shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(t) if t.galley.text().contains(title) && t.pos.y < BAR_HEIGHT => {
+                egui::Shape::Text(t)
+                    if t.galley.text().contains(title) && t.pos.y >= top && t.pos.y < page.top() =>
+                {
                     Some(shape.transform_after_tessellation * t.pos)
                 }
                 _ => None,
             });
-            Pos2::new(at.expect("the tab is painted").x + 12.0, BAR_HEIGHT * 0.5)
+            Pos2::new(at.expect("the tab is painted").x + 12.0, top + BAR_HEIGHT * 0.5)
         };
         let button = |pos, pressed, modifiers| egui::Event::PointerButton {
             pos,
@@ -6335,15 +6464,18 @@ mod tests {
         }
         let tab_pos = |state: &mut AppState, ctx: &egui::Context, needle: &str| -> Pos2 {
             let sidebar_right = state.left_sidebar_width;
-            let (shapes, _) = shapes_and_page(state, ctx);
+            let (shapes, page) = shapes_and_page(state, ctx);
+            let top = page.top() - BAR_HEIGHT;
             shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
                     egui::Shape::Text(t)
-                        if t.galley.text().contains(needle) && t.pos.y < BAR_HEIGHT =>
+                        if t.galley.text().contains(needle)
+                            && t.pos.y >= top
+                            && t.pos.y < page.top() =>
                     {
                         let p = shape.transform_after_tessellation * t.pos;
-                        (p.x >= sidebar_right).then(|| Pos2::new(p.x + 12.0, BAR_HEIGHT * 0.5))
+                        (p.x >= sidebar_right).then(|| Pos2::new(p.x + 12.0, top + BAR_HEIGHT * 0.5))
                     }
                     _ => None,
                 })

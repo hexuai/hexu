@@ -283,10 +283,13 @@ fn read_local_changes_list(req: &ListRequest) -> Option<LocalDiffResult> {
     let include_untracked = req.compare.head_rev.is_none();
 
     let mut diff_args: Vec<&str> = vec![
+        "-c",
+        "diff.suppressBlankEmpty=false",
         "diff",
         "-M",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
         "--raw",
         "--numstat",
         "--no-abbrev",
@@ -446,10 +449,15 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
     }
     let effective_base = resolve_effective_base(&req.cwd, &req.compare)?;
     let mut args: Vec<&str> = vec![
+        "-c",
+        "diff.suppressBlankEmpty=false",
         "diff",
         "-M",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         "-U3",
     ];
     if req.ignore_whitespace {
@@ -460,8 +468,8 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
         args.push(head);
     }
     args.push("--");
-    let old_spec = req.old_path.as_ref().map(|p| format!(":(literal){p}"));
-    let path_spec = format!(":(literal){}", req.path);
+    let old_spec = req.old_path.as_ref().map(|p| format!(":(top,literal){p}"));
+    let path_spec = format!(":(top,literal){}", req.path);
     if let Some(old) = old_spec.as_deref() {
         args.push(old);
     }
@@ -496,7 +504,17 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
 
     // Untracked file (not in base or index): synthesize a single-hunk addition directly from disk.
     if req.is_new && req.compare.head_rev.is_none() {
-        let full = Path::new(&req.cwd).join(&req.path);
+        let mut full = Path::new(&req.cwd).join(&req.path);
+        if !full.exists()
+            && let Some((top_out, false)) =
+                run_git_bounded(&req.cwd, &["rev-parse", "--show-toplevel"], 4096)
+            && let Ok(top) = std::str::from_utf8(&top_out)
+        {
+            let top = top.trim();
+            if !top.is_empty() {
+                full = Path::new(top).join(&req.path);
+            }
+        }
         let meta = std::fs::symlink_metadata(&full).ok()?;
         if meta.file_type().is_file() {
             let size = meta.len() as usize;
@@ -974,6 +992,87 @@ index 111..222 100644
         };
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["tracked.rs", "untracked.txt"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_crlf_and_no_trailing_newline_patch_with_69_additions_and_1_deletion() {
+        let mut patch = String::from(
+            "diff --git a/src/Develop/Units/d3/d3_scan.c b/src/Develop/Units/d3/d3_scan.c\r\n\
+             index 1111111..2222222 100644\r\n\
+             --- a/src/Develop/Units/d3/d3_scan.c\r\n\
+             +++ b/src/Develop/Units/d3/d3_scan.c\r\n\
+             @@ -1,3 +1,71 @@ int d3_scan(void)\r\n\
+              int d3_scan(void) {\r\n\
+             -    return 0;\r\n",
+        );
+        for i in 0..69 {
+            patch.push_str(&format!("+    step({i});\r\n"));
+        }
+        patch.push_str(" }\r\n\\ No newline at end of file\r\n");
+
+        let (hunks, is_binary) = parse_unified_patch(&patch);
+        assert!(!is_binary);
+        assert_eq!(hunks.len(), 1);
+        let adds = hunks[0].lines.iter().filter(|l| l.kind == "add").count();
+        let removes = hunks[0].lines.iter().filter(|l| l.kind == "remove").count();
+        assert_eq!((adds, removes), (69, 1));
+        assert!(hunks[0].lines.iter().all(|l| !l.content.ends_with('\r')));
+    }
+
+    #[test]
+    fn reads_single_file_diff_from_subdirectory_with_crlf_and_no_trailing_newline() {
+        let dir = std::env::temp_dir().join(format!("tpui-local-diff-subdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let nested = dir.join("src/Develop/Units/d3");
+        std::fs::create_dir_all(&nested).unwrap();
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(&dir)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        let rel = "src/Develop/Units/d3/d3_scan.c";
+        std::fs::write(dir.join(rel), "int d3_scan(void) {\r\n    return 0;\r\n}").unwrap();
+        git(&["add", rel]);
+        git(&["commit", "-q", "-m", "init"]);
+
+        let mut modified = String::from("int d3_scan(void) {\r\n");
+        for i in 0..69 {
+            modified.push_str(&format!("    step({i});\r\n"));
+        }
+        modified.push('}');
+        std::fs::write(dir.join(rel), modified).unwrap();
+
+        // Query using a subdirectory cwd while passing the repo-relative path git diff --raw emits.
+        let subdir = dir.join("src/Develop").to_string_lossy().into_owned();
+        let Some(LocalDiffResult::SingleFile { hunks, is_binary, too_large, .. }) =
+            read_single_file_diff(&FileRequest {
+                epoch: 1,
+                cwd: subdir,
+                compare: DiffCompare::uncommitted(),
+                path: rel.into(),
+                old_path: None,
+                is_new: false,
+                ignore_whitespace: false,
+            })
+        else {
+            panic!("expected SingleFile from subdirectory");
+        };
+        assert!(!is_binary && !too_large && hunks.len() == 1);
+        let adds = hunks[0].lines.iter().filter(|l| l.kind == "add").count();
+        let removes = hunks[0].lines.iter().filter(|l| l.kind == "remove").count();
+        assert_eq!((adds, removes), (69, 1));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

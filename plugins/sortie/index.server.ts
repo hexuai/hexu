@@ -2,10 +2,14 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   launchProfiles,
   listSessions,
+  machinesLoad,
   readSavedLog,
+  sortieManager,
   startTerminal,
   workspaceChoices,
 } from "./shared/contracts";
+import { readLoad } from "./server/load";
+import { openManager } from "./server/manager";
 import {
   loadProfiles,
   loadSavedLog,
@@ -45,6 +49,8 @@ export default function contribute(server: PluginServerContext) {
     };
   });
   server.handle(readSavedLog, loadSavedLog);
+  server.handle(machinesLoad, readLoad);
+  server.handle(sortieManager, openManager);
   server.handle(launchProfiles, loadProfiles);
   server.handle(workspaceChoices, async ({ query }, { paseo }) => {
     const result = await paseo.workspaces.list({

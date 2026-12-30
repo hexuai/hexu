@@ -968,6 +968,13 @@ impl Player {
         Self { stop: Arc::default(), failed: Arc::new(AtomicBool::new(true)) }
     }
 
+    /// A silent test handle that spawns no audio thread and exposes its stop flag.
+    #[cfg(test)]
+    pub fn silent() -> (Self, Arc<AtomicBool>) {
+        let stop = Arc::new(AtomicBool::new(false));
+        (Self { stop: Arc::clone(&stop), failed: Arc::new(AtomicBool::new(false)) }, stop)
+    }
+
     /// Whether nothing on this machine could play it.
     pub fn has_failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)

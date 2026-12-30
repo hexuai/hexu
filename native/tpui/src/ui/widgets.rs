@@ -8,6 +8,7 @@ use crate::session::{kept_scroll, restore_focus};
 use crate::sidebar_tree::identity_initial;
 use crate::theme::{Palette, icon_px, identity_color, ui_font, ui_mono, ui_px, ui_row};
 use crate::win2k::{self, Drawing, Edge, Glyph, Win2kIcon};
+use crate::winxp::{self, XpButtonKind};
 use egui::emath::GuiRounding as _;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rangef, Rect, RectAlign, Response,
@@ -715,6 +716,38 @@ impl<'a> IconButton<'a> {
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip));
             return tooltip(resp, p, self.tooltip, self.shortcut);
         }
+        if p.winxp {
+            let held = resp.is_pointer_button_down_on();
+            let latched = self.active || self.accent || self.warning;
+            winxp::paint_button(
+                ui.painter(),
+                rect,
+                XpButtonKind::Toolbar,
+                resp.hovered(),
+                held,
+                resp.has_focus(),
+                latched,
+            );
+            let shift = if held || latched { winxp::line(ui.pixels_per_point()) } else { 0.0 };
+            let center = rect.center() + Vec2::splat(shift);
+            let own = p.on_own_surface();
+            let tint = if self.danger && hot {
+                own.status_danger
+            } else if self.warning {
+                own.status_warning
+            } else if self.accent {
+                own.accent_bright
+            } else if hot || held || latched {
+                own.foreground
+            } else if self.strong {
+                p.foreground
+            } else {
+                p.foreground_muted
+            };
+            paint_icon(ui, self.icon, center, self.icon_size, tint);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip));
+            return tooltip(resp, self.tooltip_palette.unwrap_or(p), self.tooltip, self.shortcut);
+        }
         let radius = if self.size < 20.0 { 4 } else { 6 };
         let pulses = self.pulse && self.warning;
         let time = ui.input(|i| i.time);
@@ -822,6 +855,23 @@ pub fn tool_chip(ui: &mut Ui, p: &Palette, icon: Option<Icon>, label: &str, on: 
         if resp.has_focus() {
             win2k::paint_focus(ui.painter(), rect.shrink(2.0), Color32::BLACK);
         }
+    } else if p.winxp {
+        let held = resp.is_pointer_button_down_on();
+        winxp::paint_button(
+            ui.painter(),
+            rect,
+            XpButtonKind::Toolbar,
+            resp.hovered(),
+            held,
+            resp.has_focus(),
+            on,
+        );
+        if hot || held || on {
+            color = p.on_own_surface().foreground;
+        }
+        if held || on {
+            inside = rect.translate(Vec2::splat(winxp::line(ui.pixels_per_point())));
+        }
     } else {
         if on {
             paint_latched(ui, p, rect, 6, selected_fill(p));
@@ -854,6 +904,9 @@ pub fn confirm_removal(ui: &mut Ui, p: &Palette, remove: &str) -> Option<bool> {
 pub fn selected_fill(p: &Palette) -> Color32 {
     if p.win2k {
         return win2k::SELECTION;
+    }
+    if p.winxp {
+        return winxp::SELECTION;
     }
     if p.has_two_accents() && p.glass.is_none() {
         return p.accent_tint(0.13);
@@ -1203,6 +1256,10 @@ impl<'a> TextButton<'a> {
             self.paint_win2k(ui, p, rect, &resp, galley, pad);
             return resp;
         }
+        if p.winxp {
+            self.paint_winxp(ui, p, rect, &resp, galley, pad);
+            return resp;
+        }
         let hot = resp.hovered() || resp.has_focus();
         let glow = motion::hover(resp.id, hot);
         let (fill, stroke, text) = match self.kind {
@@ -1316,6 +1373,62 @@ impl<'a> TextButton<'a> {
         ui.painter().galley_with_override_text_color(Pos2::new(x, y), galley, text);
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.label));
     }
+
+    /// Classic Windows XP Luna rounded button: cream/white sheen, `#003C74` border, warm orange
+    /// inner glow on hover, sky-blue inner glow on keyboard focus, and Luna green primary fill.
+    fn paint_winxp(
+        &self,
+        ui: &Ui,
+        p: &Palette,
+        rect: Rect,
+        resp: &Response,
+        galley: Arc<egui::Galley>,
+        pad: f32,
+    ) {
+        let held = resp.is_pointer_button_down_on() && resp.hovered();
+        let hovered = resp.hovered();
+        let focused = resp.has_focus();
+        let kind = match self.kind {
+            ButtonKind::Primary => XpButtonKind::Primary,
+            ButtonKind::Secondary => XpButtonKind::Standard,
+            ButtonKind::Ghost => XpButtonKind::Toolbar,
+            ButtonKind::Danger | ButtonKind::GhostDanger => XpButtonKind::Danger,
+        };
+        let is_flat_ghost = self.kind == ButtonKind::Ghost && !(held || hovered || focused);
+        let own = p.on_own_surface();
+        if self.kind == ButtonKind::GhostDanger && !(held || hovered || focused) {
+            // Keep ghost danger transparent until hovered/focused.
+        } else {
+            winxp::paint_button(ui.painter(), rect, kind, hovered, held, focused, false);
+        }
+        let text = match self.kind {
+            ButtonKind::Primary => Color32::WHITE,
+            ButtonKind::Danger | ButtonKind::GhostDanger if hovered || held => Color32::WHITE,
+            ButtonKind::Danger | ButtonKind::GhostDanger => own.status_danger,
+            ButtonKind::Ghost if is_flat_ghost => p.foreground_muted,
+            _ => own.foreground,
+        };
+        let shift = if held { winxp::line(ui.pixels_per_point()) } else { 0.0 };
+        let (mut x, cy) = (rect.left() + pad + shift, rect.center().y + shift);
+        let mark = Pos2::new(x + 7.0, cy);
+        if self.busy {
+            paint_spinner(ui.painter(), mark, 5.5, text, ui.input(|i| i.time));
+            x += 20.0;
+        } else if let Some(icon) = self.icon {
+            paint_icon(ui, icon, mark, 14.0, text);
+            x += 20.0;
+        }
+        let y = row_galley_top(ui.painter(), cy, &galley);
+        if self.kind == ButtonKind::Primary {
+            ui.painter().galley_with_override_text_color(
+                Pos2::new(x + 1.0, y + 1.0),
+                Arc::clone(&galley),
+                Color32::from_rgba_premultiplied(12, 48, 12, 160),
+            );
+        }
+        ui.painter().galley_with_override_text_color(Pos2::new(x, y), galley, text);
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.label));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1359,6 +1472,12 @@ impl Tone {
 pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
     if p.win2k {
         paint_classic_box(ui, center, win2k::WINDOW, checked);
+        return;
+    }
+    if p.winxp {
+        let rect = Rect::from_center_size(center, Vec2::splat(13.0));
+        let hovered = ui.rect_contains_pointer(rect);
+        winxp::paint_checkbox(ui.painter(), center, checked, hovered, false);
         return;
     }
     let rect = Rect::from_center_size(center, Vec2::splat(14.0));
@@ -1472,6 +1591,10 @@ pub fn paint_hover(ui: &Ui, p: &Palette, id: Id, rect: Rect, radius: CornerRadiu
 pub fn paint_meter(ui: &Ui, p: &Palette, rect: Rect, fraction: f32, color: Color32) {
     if p.win2k {
         return paint_blocks(ui, rect, fraction, color);
+    }
+    if p.winxp {
+        winxp::paint_meter(ui.painter(), rect, fraction, color);
+        return;
     }
     let radius = CornerRadius::same((rect.height() * 0.5) as u8);
     let id = ui.scope_id().with(("meter", rect.left() as i32, rect.top() as i32));
@@ -1721,6 +1844,13 @@ fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
         win2k::paint_bevel(ui.painter(), rect, field_fill(p), Edge::Sunken);
         return;
     }
+    if p.winxp {
+        pane::zone(rect);
+        let focused = ui.memory(|m| m.has_focus(id));
+        let hovered = ui.rect_contains_pointer(rect);
+        winxp::paint_field_frame(ui.painter(), rect, focused, hovered);
+        return;
+    }
     // Paint fill before stroke so translucent border blends over field, not background.
     let radius = if let Some(g) = p.glass {
         let r = super::glass::effective_radius(
@@ -1764,6 +1894,8 @@ fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {
 pub fn field_fill(p: &Palette) -> Color32 {
     if p.win2k {
         win2k::WINDOW
+    } else if p.winxp {
+        winxp::WINDOW
     } else if p.dark {
         Color32::from_black_alpha(46)
     } else {
@@ -2322,9 +2454,27 @@ pub fn select(
             let button = drop_button(ui, rect);
             let edge = if open { Edge::SunkenThin } else { Edge::Window };
             win2k::paint_bevel(ui.painter(), button, win2k::FACE, edge);
+        } else if p.winxp {
+            let button = drop_button(ui, rect);
+            let stops: [(f32, Color32); 3] = if open {
+                [(0.0, winxp::rgb(0x98_B8_EC)), (0.5, winxp::rgb(0xB4_CE_F6)), (1.0, winxp::rgb(0xD2_E2_FA))]
+            } else if hot {
+                [(0.0, winxp::rgb(0xE0_EE_FF)), (0.5, winxp::rgb(0xC2_DC_FF)), (1.0, winxp::rgb(0xA4_C8_F6))]
+            } else {
+                [(0.0, winxp::rgb(0xDB_E8_FA)), (0.5, winxp::rgb(0xC0_D6_F4)), (1.0, winxp::rgb(0xA8_C4_EA))]
+            };
+            ui.painter().add(egui::Shape::mesh(winxp::vgrad_rounded_mesh(button, 1.5, 1.5, &stops)));
+            ui.painter().rect_stroke(
+                button,
+                CornerRadius::same(1),
+                Stroke::new(1.0, winxp::SCROLL_BORDER),
+                StrokeKind::Inside,
+            );
         }
     } else if p.win2k {
         paint_tool_button(ui, rect, hot, open, false);
+    } else if p.winxp {
+        winxp::paint_button(ui.painter(), rect, XpButtonKind::Toolbar, resp.hovered(), open, resp.has_focus(), open);
     } else {
         let radius = CornerRadius::same((rect.height() * 0.5) as u8);
         paint_hover(ui, p, resp.id, rect, radius, hot);
@@ -2354,6 +2504,9 @@ pub fn select(
     if p.win2k && framed {
         let center = drop_button(ui, rect).center();
         win2k::paint_glyph(ui.painter(), Glyph::Down, center, Color32::BLACK);
+    } else if p.winxp && framed {
+        let center = drop_button(ui, rect).center();
+        paint_icon(ui, Icon::ChevronDown, center, 11.0, winxp::BORDER_DARK);
     } else if !icon_only {
         paint_icon(
             ui,
@@ -2638,15 +2791,16 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
             state.open_item == Some(egui::containers::menu::SubMenu::id_from_widget_id(resp.id))
         });
     let hot = resp.hovered() || resp.has_focus() || submenu_open;
-    if p.win2k && hot {
-        ui.painter().rect_filled(rect, 0.0, win2k::SELECTION);
+    if (p.win2k || p.winxp) && hot {
+        let radius = if p.winxp { CornerRadius::same(2) } else { CornerRadius::ZERO };
+        ui.painter().rect_filled(rect, radius, p.surface_selected);
     } else {
         paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot);
     }
     let cy = rect.center().y;
     let mut left = rect.left() + 8.0;
     let mut right = rect.right() - 8.0;
-    let p = &if p.win2k && hot { p.on_selection() } else { p.in_row_on(hot, ui.stack().bg_color().blend(hover_fill(p))) };
+    let p = &if (p.win2k || p.winxp) && hot { p.on_selection() } else { p.in_row_on(hot, ui.stack().bg_color().blend(hover_fill(p))) };
     let icon_tint = if row.danger && hot {
         p.status_danger
     } else {
@@ -3212,7 +3366,7 @@ fn segmented_control_inner<T: Copy + PartialEq>(
     const INSET: f32 = 2.0;
     let galleys = |font: &FontId| -> Vec<_> {
         let galley = |(value, label): &(T, &str)| {
-            let strong = *value == current || p.win2k;
+            let strong = *value == current || p.win2k || p.winxp;
             let color = if strong { p.foreground } else { p.foreground_muted };
             ui.painter().layout_no_wrap((*label).to_owned(), font.clone(), color)
         };
@@ -3243,7 +3397,7 @@ fn segmented_control_inner<T: Copy + PartialEq>(
         ui_row(CONTROL_HEIGHT),
     );
     let (rect, slot) = ui.allocate_exact_size(size, Sense::hover());
-    if !p.win2k {
+    if !p.win2k && !p.winxp {
         ui.painter().rect(
             rect,
             CONTROL_RADIUS,
@@ -3284,6 +3438,25 @@ fn segmented_control_inner<T: Copy + PartialEq>(
             if resp.has_focus() {
                 win2k::paint_focus(ui.painter(), cell.shrink(4.0), Color32::BLACK);
             }
+        } else if p.winxp {
+            let cell = cell.expand2(Vec2::new(0.0, INSET));
+            let held = resp.is_pointer_button_down_on();
+            winxp::paint_button(
+                ui.painter(),
+                cell,
+                XpButtonKind::Standard,
+                resp.hovered(),
+                held,
+                resp.has_focus(),
+                selected,
+            );
+            if selected {
+                ui.painter().hline(
+                    cell.left() + 2.0..=cell.right() - 2.0,
+                    cell.top() + 1.5,
+                    Stroke::new(2.0, winxp::HOVER_GOLD),
+                );
+            }
         } else {
             let bare = !selected || pill.select(ui, resp.id, cell);
             let hot = bare && (resp.hovered() || resp.has_focus());
@@ -3319,6 +3492,18 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
     }
     if p.win2k {
         paint_check_box(ui, rect, &resp, *value);
+        resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *value, label));
+        return resp.changed();
+    }
+    if p.winxp {
+        let center = Pos2::new(rect.right() - 8.0, rect.center().y);
+        winxp::paint_checkbox(
+            ui.painter(),
+            center,
+            *value,
+            resp.hovered() || resp.has_focus(),
+            resp.is_pointer_button_down_on(),
+        );
         resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *value, label));
         return resp.changed();
     }
@@ -3537,6 +3722,10 @@ pub fn hairline(ui: &mut Ui, p: &Palette) {
 
 /// Paints a [`hairline`] at the top of `rect`.
 pub fn paint_hairline(ui: &Ui, p: &Palette, rect: Rect) {
+    if p.winxp {
+        winxp::paint_divider(ui.painter(), rect);
+        return;
+    }
     for (y, share) in pixel_line(rect.top(), ui.pixels_per_point()) {
         let rect = Rect::from_x_y_ranges(rect.x_range(), y);
         ui.painter().rect_filled(rect, CornerRadius::ZERO, p.border.gamma_multiply(share));
@@ -4161,8 +4350,13 @@ pub fn confirm_dialog(
     let dialog = |ui: &mut Ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 15.0)).color(p.foreground));
-        ui.add_space(8.0);
+        if p.winxp {
+            cancel |= super::winxp_window::dialog_caption(ui, title, PAD);
+            ui.add_space(6.0);
+        } else {
+            ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 15.0)).color(p.foreground));
+            ui.add_space(8.0);
+        }
         content(ui);
         ui.add_space(12.0);
         dialog_buttons(ui, |ui| {
@@ -4205,6 +4399,8 @@ pub fn notice(ui: &mut Ui, p: &Palette, icon: Icon, tone: Tone, message: &str) {
     let tint = tone.color(p);
     let (fill, border) = if p.win2k {
         (win2k::INFO, Color32::BLACK)
+    } else if p.winxp {
+        (winxp::INFO, winxp::BORDER)
     } else {
         (tone.fill(p).gamma_multiply(0.1), tone.fill(p).gamma_multiply(0.25))
     };
