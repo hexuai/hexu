@@ -18,6 +18,14 @@ import {
   buildManagerSystemPrompt,
   isManagerAgent,
 } from "./agent-tools";
+import {
+  bulkAgentAction,
+  detachSubagentsAction,
+  manageAgentAction,
+  PARENT_AGENT_ID_LABEL,
+  scheduleActionHandler,
+  workspaceActionHandler,
+} from "./agent-ops";
 import { buildContextSnapshot } from "./context";
 import { searchSettingsGuide, SETTINGS_GUIDE_CATALOG } from "./settings-guide";
 import {
@@ -51,10 +59,20 @@ function createFakePaseo(overrides: {
   terminals?: Array<Record<string, unknown>>;
   schedules?: Array<Record<string, unknown>>;
   providers?: Array<{ provider: string; available: boolean; error?: string | null }>;
+  failDetachIds?: ReadonlySet<string>;
+  failArchiveIds?: ReadonlySet<string>;
+  omitDetachMethod?: boolean;
 } = {}) {
   const patchedConfigs: Array<Record<string, unknown>> = [];
   const createdAgents: Array<Record<string, unknown>> = [];
   const createdTerminals: Array<{ workspaceId: string; options: Record<string, unknown> }> = [];
+  const detachedAgents: string[] = [];
+  const archivedAgents: string[] = [];
+  const cancelledAgents: string[] = [];
+  const updatedAgents: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const pinnedWorkspaces: Array<{ id: string; pinned: boolean }> = [];
+  const archivedWorkspaces: Array<{ id: string; force: boolean }> = [];
+  const scheduleCalls: Array<{ action: string; id: string }> = [];
   let configState: Record<string, unknown> = {
     pluginsEnabled: overrides.pluginsEnabled ?? true,
     plugins: overrides.plugins ?? {
@@ -101,8 +119,22 @@ function createFakePaseo(overrides: {
         entries: [...workspaceMap.values()],
         pageInfo: { hasMore: false },
       }),
+      archive: async (id: string, opts?: { force?: boolean }) => {
+        archivedWorkspaces.push({ id, force: Boolean(opts?.force) });
+        workspaceMap.delete(id);
+        return { archived: true };
+      },
       ref: (id: string) => ({
         refresh: async () => workspaceMap.get(id) ?? null,
+        setPinned: async (pinned: boolean) => {
+          pinnedWorkspaces.push({ id, pinned });
+          return { pinnedAt: pinned ? new Date().toISOString() : null };
+        },
+        archive: async (opts?: { force?: boolean }) => {
+          archivedWorkspaces.push({ id, force: Boolean(opts?.force) });
+          workspaceMap.delete(id);
+          return { archived: true };
+        },
         agents: {
           create: (opts: Record<string, unknown>) => createAgentIn(opts, id),
         },
@@ -126,6 +158,41 @@ function createFakePaseo(overrides: {
       }),
       ref: (id: string) => ({
         refresh: async () => agentMap.get(id) ?? null,
+        update: async (patch: Record<string, unknown>) => {
+          updatedAgents.push({ id, patch });
+          const existing = agentMap.get(id);
+          if (existing && typeof patch.title === "string") {
+            existing.title = patch.title;
+          }
+        },
+        ...(overrides.omitDetachMethod
+          ? {}
+          : {
+              detach: async () => {
+                if (overrides.failDetachIds?.has(id)) {
+                  throw new Error(`detach rejected for ${id}`);
+                }
+                detachedAgents.push(id);
+                const existing = agentMap.get(id);
+                if (existing?.labels && typeof existing.labels === "object") {
+                  delete (existing.labels as Record<string, unknown>)[PARENT_AGENT_ID_LABEL];
+                }
+              },
+            }),
+        archive: async () => {
+          if (overrides.failArchiveIds?.has(id)) {
+            throw new Error(`archive rejected for ${id}`);
+          }
+          archivedAgents.push(id);
+          const existing = agentMap.get(id);
+          if (existing) existing.archivedAt = new Date().toISOString();
+          return { archivedAt: new Date().toISOString() };
+        },
+        cancel: async () => {
+          cancelledAgents.push(id);
+          const existing = agentMap.get(id);
+          if (existing) existing.status = "idle";
+        },
       }),
       create: (opts: Record<string, unknown>) => createAgentIn(opts),
     },
@@ -136,6 +203,21 @@ function createFakePaseo(overrides: {
     },
     schedules: {
       list: async () => overrides.schedules ?? [],
+      pause: async (id: string) => {
+        scheduleCalls.push({ action: "pause", id });
+        return { id, status: "paused" };
+      },
+      resume: async (id: string) => {
+        scheduleCalls.push({ action: "resume", id });
+        return { id, status: "active" };
+      },
+      runOnce: async (id: string) => {
+        scheduleCalls.push({ action: "run_once", id });
+        return { id };
+      },
+      delete: async (id: string) => {
+        scheduleCalls.push({ action: "delete", id });
+      },
     },
     providers: {
       listAvailable: async () => ({
@@ -161,7 +243,20 @@ function createFakePaseo(overrides: {
     },
   } as unknown as PaseoApi;
 
-  return { paseo, patchedConfigs, createdAgents, createdTerminals, getConfig: () => configState };
+  return {
+    paseo,
+    patchedConfigs,
+    createdAgents,
+    createdTerminals,
+    detachedAgents,
+    archivedAgents,
+    cancelledAgents,
+    updatedAgents,
+    pinnedWorkspaces,
+    archivedWorkspaces,
+    scheduleCalls,
+    getConfig: () => configState,
+  };
 }
 
 describe("ManagerStore persistence and memory", () => {
@@ -720,6 +815,11 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(handlers.has("manager.ui.actions.watch")).toBe(true);
     expect(handlers.has("manager.context.snapshot")).toBe(true);
     expect(handlers.has("manager.settings.guide")).toBe(true);
+    expect(handlers.has("manager.agents.detach")).toBe(true);
+    expect(handlers.has("manager.agents.bulk_action")).toBe(true);
+    expect(handlers.has("manager.agents.manage")).toBe(true);
+    expect(handlers.has("manager.workspaces.action")).toBe(true);
+    expect(handlers.has("manager.schedules.action")).toBe(true);
     expect(handlers.has("manager.plugins.set_enabled")).toBe(true);
     expect(handlers.has("manager.sortie.sessions")).toBe(true);
     expect(handlers.has("manager.sortie.profiles")).toBe(true);
@@ -807,5 +907,312 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
 
     await cleanup();
     expect(openHook).toBeNull();
+  });
+});
+
+describe("Bulk subagent detach, workspace agent commands, and Manager self-protection", () => {
+  test("detaches all subagents in a workspace resolved by fuzzy name and emits subtle UI notification", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    await store.updateState((d) => {
+      d.agentId = "mgr-1";
+      d.workspaceId = "ws-mgr";
+    });
+    const bridge = new UiBridge();
+    const fake = createFakePaseo({
+      workspaces: [
+        { id: "ws-xyz", name: "xyz-feature", projectDisplayName: "TurboPaseo", branch: "feat/xyz", workspaceDirectory: "/repo/xyz" },
+        { id: "ws-other", name: "billing", projectDisplayName: "Payments", branch: "main", workspaceDirectory: "/repo/billing" },
+      ],
+      agents: [
+        { id: "mgr-1", workspaceId: "ws-xyz", title: "Manager", provider: "claude", status: "idle", labels: { role: "paseo-manager", [PARENT_AGENT_ID_LABEL]: "parent-1" } },
+        { id: "parent-1", workspaceId: "ws-xyz", title: "Lead", provider: "claude", status: "running", labels: {} },
+        { id: "sub-1", workspaceId: "ws-xyz", title: "Worker A", provider: "codex", status: "running", labels: { [PARENT_AGENT_ID_LABEL]: "parent-1" } },
+        { id: "sub-2", workspaceId: "ws-xyz", title: "Worker B", provider: "claude", status: "idle", labels: { [PARENT_AGENT_ID_LABEL]: "parent-1" } },
+        { id: "sub-other", workspaceId: "ws-other", title: "Other Worker", provider: "codex", status: "idle", labels: { [PARENT_AGENT_ID_LABEL]: "parent-2" } },
+      ],
+    });
+
+    const result = await detachSubagentsAction(fake.paseo, store, bridge, {
+      workspace: "xyz",
+    });
+    expect(result.ok).toBe(true);
+    expect(result.workspace?.id).toBe("ws-xyz");
+    expect(result.succeeded.map((a) => a.agentId)).toEqual(["sub-1", "sub-2"]);
+    expect(result.failed).toEqual([]);
+    expect(result.skipped).toEqual([
+      { agentId: "mgr-1", title: "Manager", reason: "protected_manager" },
+    ]);
+    expect(fake.detachedAgents).toEqual(["sub-1", "sub-2"]);
+
+    const actions = bridge.pollActions();
+    expect(
+      actions.some(
+        (a) =>
+          a.kind === "detach_subagents" &&
+          a.payload.workspaceId === "ws-xyz" &&
+          a.payload.alreadyExecuted === true,
+      ),
+    ).toBe(true);
+  });
+
+  test("returns clear disambiguation candidates when fuzzy workspace name is ambiguous", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    const bridge = new UiBridge();
+    const fake = createFakePaseo({
+      workspaces: [
+        { id: "ws-1", name: "xyz-api", projectDisplayName: "Core", branch: "xyz-api", workspaceDirectory: "/repo/xyz-api" },
+        { id: "ws-2", name: "xyz-ui", projectDisplayName: "Core", branch: "xyz-ui", workspaceDirectory: "/repo/xyz-ui" },
+      ],
+      agents: [
+        { id: "sub-1", workspaceId: "ws-1", title: "API worker", provider: "codex", status: "idle", labels: { [PARENT_AGENT_ID_LABEL]: "p1" } },
+      ],
+    });
+
+    const res = await detachSubagentsAction(fake.paseo, store, bridge, { workspace: "xyz" });
+    expect(res.ok).toBe(false);
+    expect(res.ambiguousWorkspaces.map((w) => w.id)).toEqual(["ws-1", "ws-2"]);
+    expect(fake.detachedAgents).toEqual([]);
+
+    // Disambiguating with "Core / xyz-api" resolves cleanly.
+    const resolved = await detachSubagentsAction(fake.paseo, store, bridge, {
+      workspace: "Core / xyz-api",
+    });
+    expect(resolved.ok).toBe(true);
+    expect(resolved.workspace?.id).toBe("ws-1");
+    expect(fake.detachedAgents).toEqual(["sub-1"]);
+  });
+
+  test("supports single subagent detach, parent-filtered detach, dryRun preview, partial failure, and UI fallback", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    const bridge = new UiBridge();
+    const fake = createFakePaseo({
+      workspaces: [{ id: "ws-1", name: "alpha", workspaceDirectory: "/repo/alpha" }],
+      agents: [
+        { id: "parent-a", workspaceId: "ws-1", title: "Lead A", provider: "claude", status: "running", labels: {} },
+        { id: "parent-b", workspaceId: "ws-1", title: "Lead B", provider: "claude", status: "running", labels: {} },
+        { id: "child-a1", workspaceId: "ws-1", title: "Bench runner", provider: "codex", status: "idle", labels: { [PARENT_AGENT_ID_LABEL]: "parent-a" } },
+        { id: "child-a2", workspaceId: "ws-1", title: "Doc editor", provider: "claude", status: "idle", labels: { [PARENT_AGENT_ID_LABEL]: "parent-a" } },
+        { id: "child-b1", workspaceId: "ws-1", title: "Lint worker", provider: "codex", status: "idle", labels: { [PARENT_AGENT_ID_LABEL]: "parent-b" } },
+      ],
+      failDetachIds: new Set(["child-a2"]),
+    });
+
+    // Dry-run preview by parentAgentId performs zero mutations.
+    const preview = await detachSubagentsAction(fake.paseo, store, bridge, {
+      parentAgentId: "parent-a",
+      dryRun: true,
+    });
+    expect(preview.ok).toBe(true);
+    expect(preview.dryRun).toBe(true);
+    expect(preview.targets.map((t) => t.agentId)).toEqual(["child-a1", "child-a2"]);
+    expect(fake.detachedAgents).toEqual([]);
+
+    // Partial failure reporting when parent-a has one good child and one failing child.
+    const partial = await detachSubagentsAction(fake.paseo, store, bridge, {
+      parentAgentId: "parent-a",
+    });
+    expect(partial.ok).toBe(false);
+    expect(partial.succeeded.map((s) => s.agentId)).toEqual(["child-a1"]);
+    expect(partial.failed.length).toBe(1);
+    expect(partial.failed[0].agentId).toBe("child-a2");
+    expect(partial.failed[0].error).toContain("detach rejected");
+
+    // Single subagent detach by title query.
+    const byQuery = await detachSubagentsAction(fake.paseo, store, bridge, {
+      workspace: "alpha",
+      query: "Lint worker",
+    });
+    expect(byQuery.ok).toBe(true);
+    expect(byQuery.succeeded.map((s) => s.agentId)).toEqual(["child-b1"]);
+
+    // Fallback to TPUI detach_subagents UI action when SDK ref lacks detach().
+    const bridgeFallback = new UiBridge();
+    const fakeNoDetach = createFakePaseo({
+      workspaces: [{ id: "ws-1", name: "alpha", workspaceDirectory: "/repo/alpha" }],
+      agents: [
+        { id: "child-fb", workspaceId: "ws-1", title: "Fallback child", provider: "codex", status: "idle", labels: { [PARENT_AGENT_ID_LABEL]: "parent-a" } },
+      ],
+      omitDetachMethod: true,
+    });
+    const fallbackRes = await detachSubagentsAction(fakeNoDetach.paseo, store, bridgeFallback, {
+      agentId: "child-fb",
+    });
+    expect(fallbackRes.ok).toBe(true);
+    expect(fallbackRes.dispatchedToUi).toBe(true);
+    const fbActions = bridgeFallback.pollActions();
+    expect(
+      fbActions.some(
+        (a) =>
+          a.kind === "detach_subagents" &&
+          a.payload.alreadyExecuted === false &&
+          Array.isArray(a.payload.agentIds) &&
+          a.payload.agentIds.includes("child-fb"),
+      ),
+    ).toBe(true);
+  });
+
+  test("bulk archive and cancel protect running agents by default and never touch the Manager agent", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    await store.updateState((d) => {
+      d.agentId = "mgr-self";
+      d.workspaceId = "ws-work";
+    });
+    const bridge = new UiBridge();
+    const fake = createFakePaseo({
+      workspaces: [{ id: "ws-work", name: "xyz-work", workspaceDirectory: "/repo/xyz" }],
+      agents: [
+        { id: "mgr-self", workspaceId: "ws-work", title: "Manager", provider: "claude", status: "idle", labels: { role: "paseo-manager" } },
+        { id: "a-idle", workspaceId: "ws-work", title: "Done task", provider: "codex", status: "idle", labels: {} },
+        { id: "a-run", workspaceId: "ws-work", title: "Active build", provider: "claude", status: "running", labels: {} },
+      ],
+    });
+
+    // Archive finished/idle agents in workspace xyz-work: archives a-idle, skips a-run and mgr-self.
+    const archived = await bulkAgentAction(fake.paseo, store, bridge, {
+      action: "archive",
+      workspace: "xyz-work",
+    });
+    expect(archived.ok).toBe(true);
+    expect(archived.succeeded.map((a) => a.agentId)).toEqual(["a-idle"]);
+    expect(archived.skipped).toEqual([
+      { agentId: "mgr-self", title: "Manager", reason: "protected_manager" },
+      { agentId: "a-run", title: "Active build", reason: "running_requires_include_running" },
+    ]);
+    expect(fake.archivedAgents).toEqual(["a-idle"]);
+
+    // Explicitly targeting Manager for archive or cancel is refused.
+    const selfArchive = await bulkAgentAction(fake.paseo, store, bridge, {
+      action: "archive",
+      agentId: "mgr-self",
+      includeRunning: true,
+    });
+    expect(selfArchive.ok).toBe(false);
+    expect(selfArchive.skipped[0]?.reason).toBe("protected_manager");
+
+    // Cancel running agents in workspace xyz-work stops a-run only, never mgr-self.
+    const cancelled = await bulkAgentAction(fake.paseo, store, bridge, {
+      action: "cancel",
+      workspace: "xyz-work",
+    });
+    expect(cancelled.ok).toBe(true);
+    expect(cancelled.succeeded.map((a) => a.agentId)).toEqual(["a-run"]);
+    expect(fake.cancelledAgents).toEqual(["a-run"]);
+  });
+
+  test("manages workspaces, single agents, and schedules with confirmation guardrails", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    await store.updateState((d) => {
+      d.agentId = "mgr-1";
+      d.workspaceId = "ws-mgr";
+    });
+    const bridge = new UiBridge();
+    const fake = createFakePaseo({
+      workspaces: [
+        { id: "ws-mgr", name: "home-mgr", workspaceDirectory: "/repo/home" },
+        { id: "ws-feat", name: "search-redesign", projectDisplayName: "TurboPaseo", workspaceDirectory: "/repo/search" },
+      ],
+      agents: [
+        { id: "mgr-1", workspaceId: "ws-mgr", title: "Manager", provider: "claude", status: "idle", labels: { role: "paseo-manager" } },
+        { id: "a-1", workspaceId: "ws-feat", title: "Search impl", provider: "codex", status: "idle", labels: {} },
+      ],
+      schedules: [{ id: "sched-1", name: "Nightly sweep", status: "active" }],
+    });
+
+    // Pin & rename workspace by fuzzy name.
+    const pinned = await workspaceActionHandler(fake.paseo, store, bridge, {
+      action: "pin",
+      workspace: "search-redesign",
+    });
+    expect(pinned.ok).toBe(true);
+    expect(fake.pinnedWorkspaces).toEqual([{ id: "ws-feat", pinned: true }]);
+
+    const renamedWs = await workspaceActionHandler(fake.paseo, store, bridge, {
+      action: "rename",
+      workspace: "search-redesign",
+      name: "Search v2",
+    });
+    expect(renamedWs.ok).toBe(true);
+
+    // Archiving Manager's own workspace is refused.
+    const blockedMgrWs = await workspaceActionHandler(fake.paseo, store, bridge, {
+      action: "archive",
+      workspaceId: "ws-mgr",
+      confirm: true,
+    });
+    expect(blockedMgrWs.ok).toBe(false);
+
+    // Archiving normal workspace requires confirm: true.
+    const needsConfirm = await workspaceActionHandler(fake.paseo, store, bridge, {
+      action: "archive",
+      workspaceId: "ws-feat",
+    });
+    expect(needsConfirm.ok).toBe(false);
+    expect(needsConfirm.requiresConfirmation).toBe(true);
+
+    const confirmedArchive = await workspaceActionHandler(fake.paseo, store, bridge, {
+      action: "archive",
+      workspaceId: "ws-feat",
+      confirm: true,
+    });
+    expect(confirmedArchive.ok).toBe(true);
+    expect(fake.archivedWorkspaces).toEqual([{ id: "ws-feat", force: false }]);
+
+    // Single agent rename and focus.
+    const renamedAgent = await manageAgentAction(fake.paseo, store, bridge, {
+      action: "rename",
+      agentId: "a-1",
+      title: "Search v2 impl",
+    });
+    expect(renamedAgent.ok).toBe(true);
+    expect(fake.updatedAgents).toEqual([{ id: "a-1", patch: { title: "Search v2 impl" } }]);
+
+    // Schedule actions: pause, run_once, and delete confirmation guardrail.
+    const paused = await scheduleActionHandler(fake.paseo, bridge, {
+      action: "pause",
+      query: "nightly",
+    });
+    expect(paused.ok).toBe(true);
+    expect(fake.scheduleCalls).toEqual([{ action: "pause", id: "sched-1" }]);
+
+    const delBlocked = await scheduleActionHandler(fake.paseo, bridge, {
+      action: "delete",
+      scheduleId: "sched-1",
+    });
+    expect(delBlocked.ok).toBe(false);
+    expect(delBlocked.requiresConfirmation).toBe(true);
+
+    const delOk = await scheduleActionHandler(fake.paseo, bridge, {
+      action: "delete",
+      scheduleId: "sched-1",
+      confirm: true,
+    });
+    expect(delOk.ok).toBe(true);
+    expect(fake.scheduleCalls.some((c) => c.action === "delete" && c.id === "sched-1")).toBe(true);
+
+    // Context snapshot detects subagents via labels["paseo.parent-agent-id"].
+    const fakeSnap = createFakePaseo({
+      workspaces: [{ id: "ws-1", name: "main", workspaceDirectory: "/repo" }],
+      agents: [
+        { id: "lead", workspaceId: "ws-1", title: "Lead", provider: "claude", status: "running", labels: {} },
+        { id: "worker", workspaceId: "ws-1", title: "Worker", provider: "codex", status: "idle", labels: { [PARENT_AGENT_ID_LABEL]: "lead" } },
+      ],
+    });
+    const snap = await buildContextSnapshot(
+      { paseo: fakeSnap.paseo, host: { id: "h", label: "local" }, store, bridge },
+      { includeSortie: false },
+    );
+    expect((snap.summary as Record<string, number>).subagentCount).toBe(1);
+    expect((snap.subagents as Array<Record<string, unknown>>)[0]?.parentAgentId).toBe("lead");
+
+    // Prompt mentions bulk detach/archive/cancel tools.
+    const prompt = buildManagerSystemPrompt([]);
+    expect(prompt).toContain("manager_detach_subagents");
+    expect(prompt).toContain("manager_bulk_agent_action");
+    expect(prompt).toContain("manager_workspace_action");
   });
 });

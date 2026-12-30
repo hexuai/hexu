@@ -1,17 +1,23 @@
 # Porffor releases
 
-[porffor-release.yml](../../.github/workflows/porffor-release.yml) builds, verifies, and publishes Linux x64, macOS arm64/x64, and Windows x64 standalone releases from pinned Paseo/Porffor sources. Linux + Windows gate publication; macOS is optional and attaches later.
+Use the [release workflow](../../.github/workflows/porffor-release.yml) to verify and publish standalone builds from the pinned Paseo and Porffor sources. Linux x64 and Windows x64 gate publication. macOS arm64 and x64 builds can arrive later.
+
+[All documentation](../README.md) · [Local build and verification](../guides/porffor-port.md) · [Published releases](https://github.com/maci0/turbopaseo/releases)
 
 ## Verification and packaging
 
-PRs touching native builds run verification without publishing:
-- **Toolchain & daemon:** patches compiler, builds `tp` and `paseo-tp` (static Linux), verifies SHA-256, installs via `tp`, verifies daemon, browser assets, speech worker, and standalone SQLite migration/reopen.
-- **TPUI:** Linux `tp` installs/tests `tpui`; separate job packages, launches, and tests self-update for AppImage, Flatpak, macOS DMG, Windows `.exe`.
-- **Manual dispatch:** `tpui_only` (TPUI job only); `compare_performance` (benchmarks vs npm Paseo with identical web assets; saves JSON + summary).
+Pull requests that touch native builds run verification without publishing.
+
+- The daemon jobs patch the compiler, build `tp` and `paseo-tp` (static on Linux), verify SHA-256 checksums and install with `tp`. They check the installed daemon, browser assets, speech worker and standalone SQLite migration and reopen.
+- The Linux installation also tests `tpui`. Separate TPUI jobs package, launch and test self-updates for AppImage, Flatpak, macOS DMG and Windows `.exe` builds.
+
+For a manual run, select `tpui_only` to skip the daemon builds. Select `compare_performance` with daemon builds to compare against npm Paseo with identical web assets and save the JSON and summary.
 
 ## Publish a release
 
-1. Push tag matching pinned Paseo version (`v0.22.4` or `v0.22.4-1` re-release; `paseo-tp --version` keeps Paseo version); manage existing tags explicitly.
-2. Wait for Linux, Windows, and installed-daemon gate; write-scoped `publish` creates release + `.sha256` assets.
-3. `publish-macos` attaches macOS assets once passed (until then macOS `tp update` fails and `tpui` retries every 30 min).
-4. If no macOS runner was available, rerun the skipped job after the workflow finishes (also reruns `publish-macos`): `gh run rerun --job <id>`.
+Only a tag push triggers publication. Check the version in the pinned `paseo/packages/server/package.json` before tagging.
+
+1. Push a new tag with `v` and the Paseo version. The workflow accepts an optional `-tp` and an optional positive revision suffix, for example `v0.23.0-tp-6`. Manage existing tags explicitly. `paseo-tp --version` keeps the Paseo version.
+2. Wait for the Linux and Windows `build` and `tpui` jobs, including installed-daemon verification. The `publish` job has write access. It checks the sums and creates the GitHub release with its `.sha256` files.
+3. Check the release for the expected assets. `publish-macos` attaches the available macOS files after the macOS jobs finish. Until those files arrive, macOS `tp update` can fail and TPUI retries every 30 minutes.
+4. If a macOS runner was unavailable, wait for the workflow to finish. Find the skipped job’s `databaseId` with `gh run view <run-id> --json jobs`. Run `gh run rerun --job <databaseId>` to rerun it and `publish-macos`.

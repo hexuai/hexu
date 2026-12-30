@@ -12,7 +12,7 @@ use crate::markdown::{CachedMarkdown, InlineSpan, preview_job};
 use crate::motion::{self, Pill};
 use crate::protocol::{AgentStatus, AgentUsage, WorkspaceDescriptor};
 use crate::session::{kept_scroll, recall, remember};
-use crate::state::{ActiveView, AgentEntry, AppState, TimelineRowKind};
+use crate::state::{AgentEntry, AppState, TimelineRowKind};
 use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
 use crate::theme::{Palette, ui_font, ui_px, ui_row};
 use crate::ui::composer::{latest_todos, usage_tone};
@@ -339,10 +339,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                 }
                 ui.add_space(density.sidebar_section_gap());
             }
-            let selected = state
-                .selected_agent_id
-                .as_deref()
-                .filter(|_| state.active_view == ActiveView::Conversation);
+            let selected = state.selected_agent_tab();
             if entries.is_empty() {
                 let label = if state.tab_filter_query().is_some() && !state.workspace_tabs().is_empty() {
                     "No matching tabs"
@@ -669,9 +666,7 @@ pub fn show_tabs(
     if raw_tabs.is_empty() || right - left < 40.0 {
         return left;
     }
-    let selected = (state.active_view == ActiveView::Conversation)
-        .then(|| state.selected_agent_id.clone())
-        .flatten();
+    let selected = state.selected_agent_tab().map(str::to_owned);
     let split_visible: HashSet<String> = state.split_visible_agents().into_iter().collect();
 
     let entries = state.tab_groups.ordered_strip(&raw_tabs);
@@ -1893,7 +1888,7 @@ fn paint_tab_preview_card(
     {
         let m = model_name(&state.providers, &entry.snapshot.provider, model_id);
         if !m.is_empty() {
-            meta_parts.push(m.to_owned());
+            meta_parts.push(m.into_owned());
         }
     }
     if !entry.snapshot.cwd.is_empty()
@@ -2877,7 +2872,7 @@ fn show_tab(
     let classic = (p.win2k || p.winxp) && !tab.vertical;
     let bare = !active || (!classic && pill.select(ui, Id::unique(("tab", id)), rect));
     let marked = if tab.in_broadcast {
-        p.accent.gamma_multiply(0.14)
+        p.accent_tint(0.14)
     } else {
         tab.group_color.map_or(Color32::TRANSPARENT, |gc| gc.gamma_multiply(if p.dark { 0.07 } else { 0.06 }))
     };
@@ -2911,7 +2906,7 @@ fn show_tab(
             Stroke::new(1.0, p.accent_bright.gamma_multiply(0.75)),
             StrokeKind::Inside,
         );
-    } else if tab.in_split && !active {
+    } else if tab.in_split && !active && !p.win2k {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(6),
@@ -3009,7 +3004,7 @@ fn show_tab(
         if tab.in_broadcast {
             tip.push_str("\nGets multi-send messages. Ctrl+Click takes it out.");
         } else if tab.in_split {
-            tip.push_str("\nOpen in another pane");
+            tip.push_str("\nShown in the split view");
         }
         tooltip(resp, p, &tip, None);
     }
@@ -3332,7 +3327,7 @@ mod tests {
     use super::*;
     use crate::config::DensityPreset;
     use crate::protocol::{AgentSnapshot, TimelineItem};
-    use crate::state::AgentTimeline;
+    use crate::state::{ActiveView, AgentTimeline};
 
     /// Two workspaces of a project with `count` agents each, all with an open tab.
     fn state_with_workspaces(count: usize) -> (egui::Context, AppState) {

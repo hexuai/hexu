@@ -55,7 +55,15 @@ impl FsHealth {
     pub fn crit(label: impl Into<String>, reason: impl Into<String>) -> Self {
         Self { level: HealthLevel::Crit, label: label.into(), reason: reason.into() }
     }
+
+    /// Whether it is about the free space and nothing else.
+    pub fn is_about_space(&self) -> bool {
+        self.label == FULL || self.label == TIGHT
+    }
 }
+
+const FULL: &str = "Full";
+const TIGHT: &str = "Tight";
 
 /// A single bar in a commit / TXG latency sparkline.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -263,6 +271,19 @@ pub struct KernelStorage {
     pub net: NetStats,
     pub nvme: Vec<NvmeHealth>,
     pub devices: Vec<DeviceRate>,
+}
+
+impl KernelStorage {
+    /// Whether they have figures that only Linux gives.
+    pub fn is_linux(&self) -> bool {
+        self.psi_io.is_some() || self.vfs.inotify.max_user_watches > 0
+    }
+
+    /// Whether the caches of the kernel and the block devices are unknown. The daemon of another
+    /// computer does not send them.
+    pub fn is_partial(&self) -> bool {
+        self.vfs.dentries == 0 && self.devices.is_empty()
+    }
 }
 
 /// Filesystem capacity and inode counts, where available.
@@ -2290,7 +2311,7 @@ fn fs_sort_rank(fs: &MountedFs) -> (u8, u8) {
     (primary, kind)
 }
 
-fn compute_overall_health(
+pub fn compute_overall_health(
     filesystems: &[MountedFs],
     psi_io: Option<&PsiIo>,
     psi_mem: Option<&PsiIo>,
@@ -2300,7 +2321,8 @@ fn compute_overall_health(
     let mut worst = FsHealth::ok("Calm", "Filesystems and I/O nominal");
     for fs in filesystems {
         if fs.health.level > worst.level {
-            worst = fs.health.clone();
+            let FsHealth { level, label, reason } = fs.health.clone();
+            worst = FsHealth { level, label, reason: format!("{} · {reason}", fs.mount_point) };
         }
     }
     for dev in nvme {
@@ -2378,7 +2400,7 @@ pub fn classify_fs_health(
                 return FsHealth::crit("FS errors", format!("{} ext4 errors recorded", e.errors_count));
             }
             if let Some(j) = &e.jbd2 && j.avg_commit_ms >= 500 {
-                return FsHealth::crit("Slow journal", format!("JBD2 avg commit {}ms", j.avg_commit_ms));
+                return FsHealth::crit("Slow journal", format!("JBD2 avg commit {} ms", j.avg_commit_ms));
             }
             if let Some(h) = classify_space_health(space) {
                 return h;
@@ -2387,7 +2409,7 @@ pub fn classify_fs_health(
                 return FsHealth::warn("Warnings", format!("{} ext4 warnings", e.warning_count));
             }
             if let Some(j) = &e.jbd2 && j.avg_commit_ms >= 150 {
-                return FsHealth::warn("Journal busy", format!("JBD2 avg commit {}ms", j.avg_commit_ms));
+                return FsHealth::warn("Journal busy", format!("JBD2 avg commit {} ms", j.avg_commit_ms));
             }
             FsHealth::ok("Calm", "ext4 nominal")
         }
@@ -2396,7 +2418,7 @@ pub fn classify_fs_health(
                 return FsHealth::crit(&z.state, format!("ZFS pool {} is {}", z.pool, z.state));
             }
             if let Some(ms) = z.last_txg_ms && ms >= 500 {
-                return FsHealth::crit("TXG stall", format!("Last TXG sync {ms}ms"));
+                return FsHealth::crit("TXG stall", format!("Last TXG sync {ms} ms"));
             }
             if let Some(h) = classify_space_health(space) {
                 return h;
@@ -2435,13 +2457,13 @@ fn classify_space_health(space: Option<&FsSpace>) -> Option<FsHealth> {
     let space = space?;
     let pct = space.used_pct();
     if pct >= 95.0 {
-        return Some(FsHealth::crit("Full", format!("{pct:.0}% space used")));
+        return Some(FsHealth::crit(FULL, format!("{pct:.0}% space used")));
     }
     if let Some(ipct) = space.inode_pct() && ipct >= 90.0 {
         return Some(FsHealth::crit("Inodes full", format!("{ipct:.0}% inodes used")));
     }
     if pct >= 85.0 {
-        return Some(FsHealth::warn("Tight", format!("{pct:.0}% space used")));
+        return Some(FsHealth::warn(TIGHT, format!("{pct:.0}% space used")));
     }
     if let Some(ipct) = space.inode_pct() && ipct >= 80.0 {
         return Some(FsHealth::warn("Inodes high", format!("{ipct:.0}% inodes used")));
@@ -4172,7 +4194,7 @@ pub fn format_duration_ms(ms: u64) -> String {
     } else if ms >= 1_000 {
         format!("{:.2}s", ms as f64 / 1000.0)
     } else {
-        format!("{ms}ms")
+        format!("{ms} ms")
     }
 }
 

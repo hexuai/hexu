@@ -7,6 +7,7 @@ use crate::state::AppState;
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::switcher::paint_last_message;
+use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
     ButtonKind, TextButton, card, empty_state, key_cap, muted, page, page_header, paint_project_icon,
     paint_truncated_text,
@@ -67,7 +68,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         };
         page_header(ui, &p, "Sweep", &subtitle, |_| {});
         let Some((id, touched)) = &next else {
-            empty_state(ui, &p, Icon::Check, "Nothing to sweep", "Pinned workspaces never come here.", None);
+            if !show_unconnected(ui, state, &p) {
+                empty_state(ui, &p, Icon::CircleCheck, "Nothing to sweep", "Pinned workspaces never come here.", None);
+            }
             return;
         };
         card(ui, &p, |ui| show_workspace(ui, state, &p, id, *touched));

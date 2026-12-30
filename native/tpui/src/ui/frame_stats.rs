@@ -817,10 +817,10 @@ impl Graph<'_> {
         ui.painter().add(area_under(
             &points,
             plot.bottom(),
-            p.accent_bright.gamma_multiply(0.14),
+            p.meter().gamma_multiply(0.14),
         ));
         ui.painter()
-            .add(Shape::line(points, Stroke::new(1.25, p.accent_bright)));
+            .add(Shape::line(points, Stroke::new(1.25, p.meter())));
 
         let y = rect.bottom() - foot * 0.5 - 1.0;
         let small = ui_font(Weight::Regular, 10.0);
@@ -1279,7 +1279,7 @@ mod tests {
     fn graph_lines_show_in_every_theme() {
         for kind in ThemeKind::ALL {
             let p = Palette::for_theme(kind);
-            let ratio = contrast(p.accent_bright, p.surface1);
+            let ratio = contrast(p.meter(), p.surface1);
             assert!(ratio >= 3.0, "{kind:?}: {ratio}");
         }
     }

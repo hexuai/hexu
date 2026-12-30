@@ -615,7 +615,7 @@ tpui: tpui-ghostty $(addsuffix /.ready,$(TPUI_PARTS))
 	rm "$(BUILD_DIR)/tpui/tpui-licenses.new"
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(TPUI_CARGO_ENV) \
 	  TPUI_LICENSES="$(BUILD_DIR)/tpui/tpui-licenses.txt" $(TPUI_BUILD)
-	cp "$(TPUI_TARGET)/$(TPUI_RUST_TARGET)/release/tpui$(EXE)" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
+	cp "$(TPUI_TARGET)/$(TPUI_RUST_TARGET)/release/tpui$(EXE)" "$(ROOT)/native/tpui/assets/turbopaseo.desktop" "$(BUILD_DIR)/tpui/"
 	cp "$(ROOT)/native/tpui/assets/icons/512x512/tpui.png" "$(BUILD_DIR)/tpui/"
 
 tpui-check: tpui-ghostty
@@ -636,7 +636,7 @@ TPUI_TREE := $(BUILD_DIR)/tpui/tree
 tpui-tree: tpui
 	rm -rf "$(TPUI_TREE)"
 	install -Dm755 "$(BUILD_DIR)/tpui/tpui" -t "$(TPUI_TREE)/bin"
-	install -Dm644 "$(ROOT)/native/tpui/assets/tpui.desktop" -t "$(TPUI_TREE)/share/applications"
+	install -Dm644 "$(ROOT)/native/tpui/assets/turbopaseo.desktop" -t "$(TPUI_TREE)/share/applications"
 	install -Dm644 "$(BUILD_DIR)/tpui/tpui-licenses.txt" -t "$(TPUI_TREE)/share/licenses/tpui"
 	@set -eu; for size in 16 32 48 64 128 256 512; do \
 	  install -Dm644 "$(ROOT)/native/tpui/assets/icons/$${size}x$$size/tpui.png" \
@@ -656,7 +656,7 @@ tpui-appimage: tpui-tree
 	@set -eu; stage=$$(mktemp -d "$(BUILD_DIR)/tpui/AppDir.XXXXXX"); trap 'rm -rf "$$stage" "$$stage.squashfs"' EXIT; \
 	  chmod 755 "$$stage"; \
 	  cp -a "$(TPUI_TREE)" "$$stage/usr"; \
-	  cp "$$stage/usr/share/applications/tpui.desktop" "$$stage/"; \
+	  cp "$$stage/usr/share/applications/turbopaseo.desktop" "$$stage/"; \
 	  cp "$$stage/usr/share/icons/hicolor/256x256/apps/tpui.png" "$$stage/"; \
 	  ln -s tpui.png "$$stage/.DirIcon"; \
 	  ln -s usr/bin/tpui "$$stage/AppRun"; \

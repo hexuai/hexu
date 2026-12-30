@@ -33,6 +33,7 @@ use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::scratch::{ScratchPage, prepare_scratch, progress_text, show_scratch};
 use crate::ui::settings::slider;
 use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, show_suggestions};
+use crate::ui::timeline::show_unconnected;
 use crate::ui::units::show_units;
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, Tone, empty_state, first_baseline, hairline, hover_fill,
@@ -204,6 +205,13 @@ pub struct ProcessPage {
 impl ProcessPage {
     pub const fn view(&self) -> ProcessView {
         self.view
+    }
+
+    pub fn set_view(&mut self, view: ProcessView) {
+        if self.view != view {
+            self.view = view;
+            self.ui_rev = self.ui_rev.wrapping_add(1);
+        }
     }
 
     pub const fn has_prompt(&self) -> bool {
@@ -1189,20 +1197,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 &mut view.storage,
             );
             ui.add_space(10.0);
-            let detail = match &state.connection {
-                ConnectionState::Connected(info) if state.remote_resources.unsupported.is_some() => {
-                    format!(
-                        "{} is running an older daemon that does not expose remote resource snapshots yet.",
-                        info.hostname
-                    )
-                }
-                ConnectionState::Connected(info) => format!(
-                    "{} is another computer, and only processes on this one can be read.",
-                    info.hostname
-                ),
-                _ => "Connect to a daemon to see its resources.".to_owned(),
-            };
-            empty_state(ui, &p, Icon::Cpu, "Resources not available", &detail, None);
+            if !show_unconnected(ui, state, &p)
+                && let Some(text) = state.no_resources_text()
+            {
+                empty_state(ui, &p, Icon::Cpu, "Resources not available", &text, None);
+            }
             return;
         }
         let sampled = state.processes.snapshot.cores != 0;
@@ -1265,7 +1264,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 ProcessView::AgentData => agent_progress_text(state.agent_data.listing()),
                 ProcessView::Suggestions => {
                     if remote {
-                        None
+                        (!state.remote_resources.received_fs).then(|| "Reading filesystems".to_owned())
                     } else if cfg!(target_os = "linux") && state.units.list().is_none() {
                         Some("Checking systemd units".to_owned())
                     } else if state.folder_sizes.left() > 0 {
@@ -1314,6 +1313,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             }
             ProcessView::Running => "Filter processes",
             ProcessView::Folders => "Filter folders",
+            ProcessView::Filesystem if remote => "Filter filesystems",
             ProcessView::Filesystem => "Filter filesystems or worktrees",
             ProcessView::Units => "Filter units",
             ProcessView::Scratch => "Filter files",
@@ -1920,7 +1920,7 @@ fn show_database_summary_only(
     }
     let selected = *selection == Some(tile.label);
     let border = if selected {
-        Stroke::new(2.0, p.accent)
+        Stroke::new(2.0, p.accent_text())
     } else if response.hovered() || response.has_focus() {
         Stroke::new(1.0, p.border_accent)
     } else {
@@ -1933,7 +1933,7 @@ fn show_database_summary_only(
         if selected { Icon::ChevronDown } else { Icon::ChevronRight },
         Pos2::new(response.rect.right() - 18.0, response.rect.top() + ui_row(20.0)),
         14.0,
-        if selected { p.accent } else { p.foreground_muted },
+        if selected { p.accent_text() } else { p.foreground_muted },
     );
     if !scrubbing
         && let Some(tip) = &tile.tooltip
@@ -2326,12 +2326,13 @@ fn show_summary(
     } else {
         (0, 0, false)
     };
-    let net_detail = if !net.ifaces.is_empty() && snapshot.has_net_io && tracked_net.total() > 0 {
-        format!("{} tracked", format_rate(tracked_net.total()))
+    let (net_detail, net_tip) = if !net.ifaces.is_empty() && snapshot.has_net_io && tracked_net.total() > 0 {
+        let rate = format_rate(tracked_net.total());
+        (format!("{rate} TCP"), Some(format!("{rate} is TCP traffic of the processes in the list")))
     } else if use_tracked_net {
-        "tracked TCP".to_owned()
+        ("TCP only".to_owned(), Some("TCP traffic of the processes in the list".to_owned()))
     } else {
-        String::new()
+        (String::new(), None)
     };
     tiles.push(Tile {
         label: "Network",
@@ -2348,7 +2349,7 @@ fn show_summary(
             net_split(net_rx_shown, net_tx_shown)
         }),
         graph: net_graph,
-        tooltip: None,
+        tooltip: net_tip,
     });
 
     tiles.push(database_tile(p, state, window, mode, storage));
@@ -2402,7 +2403,7 @@ fn show_summary(
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, tile.label)
         });
         let border = if selected {
-            Stroke::new(2.0, p.accent)
+            Stroke::new(2.0, p.accent_text())
         } else if response.hovered() || response.has_focus() {
             Stroke::new(1.0, p.border_accent)
         } else {
@@ -2424,7 +2425,7 @@ fn show_summary(
             ),
             14.0,
             if selected {
-                p.accent
+                p.accent_text()
             } else {
                 p.foreground_muted
             },
@@ -2722,7 +2723,7 @@ fn show_summary_detail(
                                 bytes(ui, "Host swap capacity", kernel.mem.swap_total_bytes);
                             }
                             if fs.sampled_secs != 0
-                                && (cfg!(target_os = "linux") || state.is_remote_resources())
+                                && (if state.is_remote_resources() { kernel.is_linux() } else { cfg!(target_os = "linux") })
                             {
                                 bytes(ui, "Host dirty pages", kernel.mem.dirty_bytes);
                                 bytes(ui, "Host writeback", kernel.mem.writeback_bytes);
@@ -3100,7 +3101,7 @@ fn paint_tile(
     let value_top = row_galley_top(painter, y, &value);
     // The detail is left out where only a stub of it would fit.
     let regular = ui_font(Weight::Regular, 12.0);
-    let detail_x = x + value.size().x + 8.0;
+    let detail_x = x + value.size().x + TILE_DETAIL_GAP;
     let detail_max = rect.right() - TILE_PAD - detail_x;
     if !detail.is_empty() && detail_max > 0.0 {
         let full = painter.layout_no_wrap(detail.clone(), regular.clone(), muted);
@@ -3140,6 +3141,9 @@ fn paint_tile(
     }
     past.is_some()
 }
+
+/// Between the figure of a tile and its detail.
+const TILE_DETAIL_GAP: f32 = 6.0;
 
 /// Right edges of the columns in a row, and whether the CPU column has room for its bar.
 struct Columns {
@@ -3535,7 +3539,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
             RowKind::Leftover => (
                 "Not in the sidebar".to_owned(),
                 "not in the sidebar".to_owned(),
-                p.foreground_muted,
+                leftover_color(p),
             ),
             _ => continue,
         };
@@ -3655,6 +3659,11 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
         }
     });
     ui.add_space(10.0);
+}
+
+/// The share of what no project owns, quieter than the projects beside it.
+fn leftover_color(p: &Palette) -> Color32 {
+    p.foreground_muted.lerp_to_gamma(p.surface1, 0.4)
 }
 
 /// The label colour on a segment of the share bar, over its card and track.
@@ -3786,19 +3795,7 @@ pub(crate) fn format_uptime(started_at: i64) -> Option<String> {
         return None;
     }
     let now = jiff::Timestamp::now().as_second();
-    let secs = (now - started_at).max(0) as u64;
-    let mins = secs / 60;
-    let hours = mins / 60;
-    let days = hours / 24;
-    Some(if days > 0 {
-        format!("{days}d {}h", hours % 24)
-    } else if hours > 0 {
-        format!("{hours}h {}m", mins % 60)
-    } else if mins > 0 {
-        format!("{mins}m {}s", secs % 60)
-    } else {
-        format!("{secs}s")
-    })
+    Some(crate::display::format_duration_secs(now - started_at))
 }
 
 /// The details of a process under its row.
@@ -4181,7 +4178,7 @@ fn show_row(
         }
         RowKind::Paseo => {
             paint_icon(ui, Icon::Server, icon_at, 16.0, p.foreground_muted);
-            let text = ("Paseo", "daemon, plugins and this window");
+            let text = ("Paseo", if list.can_end { "daemon, plugins and TPUI" } else { "daemon and plugins" });
             paint_name(ui, p, name_at, cy, right, text, Weight::Medium);
             text.0
         }
@@ -4916,12 +4913,12 @@ fn paint_figures(
                 SortColumn::Network if h.net.len() >= 2 => {
                     let vals: Vec<f32> = h.net.iter().map(|&v| v as f32).collect();
                     let peak = vals.iter().copied().fold(0.0f32, f32::max);
-                    (peak >= 512.0).then_some((vals, peak, 16.0 * 1024.0, p.accent_bright))
+                    (peak >= 512.0).then_some((vals, peak, 16.0 * 1024.0, p.meter()))
                 }
                 SortColumn::Gpu if h.gpu.len() >= 2 => {
                     let vals: Vec<f32> = h.gpu.iter().copied().collect();
                     let peak = vals.iter().copied().fold(0.0f32, f32::max);
-                    (peak >= 0.5).then_some((vals, peak, 50.0, Tone::Warning.fill(p)))
+                    (peak >= 0.5).then_some((vals, peak, 50.0, p.meter()))
                 }
                 _ if h.cpu.len() >= 2 => {
                     let vals: Vec<f32> = h.cpu.iter().copied().collect();
@@ -5133,7 +5130,7 @@ mod tests {
                     matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == heading)
                 }));
                 assert!(output.shapes.iter().any(|shape| {
-                    matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke == Stroke::new(2.0, p.accent))
+                    matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke == Stroke::new(2.0, p.accent_text()))
                 }));
             }
             output.drop_without_applying_deltas();
@@ -5383,6 +5380,21 @@ mod tests {
             "No fill time at the current trend"
         );
         assert_eq!(disk_forecast(0, None), "Full");
+    }
+
+    #[test]
+    fn the_network_tile_has_room_for_its_detail_in_a_row_of_four() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let mut room = 0.0;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let width = |text: &str, font| ui.painter().layout_no_wrap(text.into(), font, Color32::WHITE).size().x;
+            let figure = width("888 MB/s", ui_font(Weight::SemiBold, 18.0));
+            let detail = width("888 MB/s TCP", ui_font(Weight::Regular, 12.0));
+            room = 206.0 - 2.0 * TILE_PAD - figure - TILE_DETAIL_GAP - detail;
+        });
+        output.drop_without_applying_deltas();
+        assert!(room >= 0.0, "{room}");
     }
 
     #[test]
@@ -5695,7 +5707,7 @@ mod tests {
         for theme in ThemeKind::ALL {
             let p = Palette::for_theme(theme);
             let projects = ["paseo", "spydr", "atlas", "billing", "docs", "web", "infra", "mobile"].map(identity_color);
-            for color in projects.into_iter().chain([p.accent_bright, p.foreground_muted]) {
+            for color in projects.into_iter().chain([p.accent_bright, leftover_color(&p)]) {
                 for alpha in [0.68, 0.88] {
                     let under = p.surface1.blend(neutral_fill(&p)).blend(color.gamma_multiply(alpha));
                     let ratio = contrast(share_text(&p, color, alpha), under);

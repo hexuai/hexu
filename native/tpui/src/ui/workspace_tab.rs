@@ -8,7 +8,7 @@ use crate::state::AppState;
 use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::terminal_osc::TerminalCommandStatus;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
-use crate::ui::tab_drag;
+use crate::ui::{split, tab_drag};
 use crate::ui::widgets::{
     FieldStyle, IconButton, MenuRow, Tone, cached_no_wrap_galley, context_menu, has_open_menu,
     hover_fill, menu_row, menu_separator, paint_icon, paint_spinner, paint_truncated_text,
@@ -27,7 +27,7 @@ pub enum Action {
     Close,
     Rename(String),
     Split(SplitAxis),
-    OpenInSplit,
+    /// Shows the tab in place of what the pane has.
     MoveToPane(u64),
     ShowOnlyPane,
     CloseSplitPane(u64),
@@ -50,8 +50,6 @@ pub struct Tab<'a> {
     pub split_content: Option<PaneContent>,
     /// Split pane currently hosting this tab, if any.
     pub split_pane_id: Option<u64>,
-    /// Other existing split panes `(pane_id, label)` for "Move to pane".
-    pub move_targets: Vec<(u64, String)>,
 }
 
 /// The room that a strip of tabs takes in the tab bar.
@@ -366,7 +364,8 @@ impl Tab<'_> {
             }
         }
 
-        let color = if hot { palette.foreground } else { palette.foreground_muted };
+        let in_split = self.split_pane_id.is_some();
+        let color = if hot || in_split { palette.foreground } else { palette.foreground_muted };
         let cy = rect.center().y;
         let mark = Pos2::new(rect.left() + 16.0, cy);
         if self.loading {
@@ -403,13 +402,9 @@ impl Tab<'_> {
         if hot && tail < trailing + badge_w {
             cover_title_end(ui, rect, palette.surface_sidebar.blend(fill));
         }
-        if self.split_pane_id.is_some() && !self.selected {
-            let bar = Rect::from_min_max(
-                Pos2::new(rect.left() + 8.0, rect.bottom() - 2.0),
-                Pos2::new(rect.right() - 8.0, rect.bottom()),
-            );
-            ui.painter()
-                .rect_filled(bar, CornerRadius::ZERO, palette.accent.gamma_multiply(0.75));
+        if in_split && !self.selected && !palette.win2k {
+            let stroke = Stroke::new(1.0, palette.border_accent);
+            ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
         }
         if tab.has_focus() {
             let stroke = Stroke::new(1.0, palette.border_focus);
@@ -433,7 +428,7 @@ impl Tab<'_> {
         }
         context_menu(&tab, |ui| {
             if let Some(name) = self.name {
-                ui.set_width(218.0);
+                ui.set_width(260.0);
                 if let Some(name) = name_field(ui, palette, &tab, name, None) {
                     action = Some(Action::Rename(name));
                 }
@@ -459,16 +454,8 @@ impl Tab<'_> {
                 if item(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\")) {
                     action = Some(Action::Split(SplitAxis::Vertical));
                 }
-                if self.split_pane_id.is_none()
-                    && item(ui, Icon::LayoutGrid, "Open in split", "")
-                {
-                    action = Some(Action::OpenInSplit);
-                }
-                for (pane_id, pane_label) in &self.move_targets {
-                    let label = format!("Move to {pane_label}");
-                    if item(ui, Icon::ArrowLeftRight, &label, "") {
-                        action = Some(Action::MoveToPane(*pane_id));
-                    }
+                if let Some(pane_id) = split::replace_rows(ui, state, palette, self.split_pane_id) {
+                    action = Some(Action::MoveToPane(pane_id));
                 }
                 if let Some(pane_id) = self.split_pane_id {
                     if item(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\")) {
@@ -488,10 +475,10 @@ impl Tab<'_> {
         if self.selected {
             reveal_selection(ui, ui.scope_id().with("revealed_tab"), self.id, rect);
         }
-        if self.tooltip != self.title || cut || self.split_pane_id.is_some() {
+        if self.tooltip != self.title || cut || in_split {
             let mut tip = self.tooltip.to_owned();
-            if self.split_pane_id.is_some() {
-                tip.push_str("\nOpen in a split pane");
+            if in_split {
+                tip.push_str("\nShown in the split view");
             }
             tooltip(tab, palette, &tip, None);
         }
