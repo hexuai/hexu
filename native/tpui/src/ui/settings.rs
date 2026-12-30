@@ -81,11 +81,12 @@ enum SettingsSection {
     Connection,
     LocalDaemon,
     Doctor,
+    Experimental,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Appearance,
         Self::Typography,
         Self::Sidebar,
@@ -102,6 +103,7 @@ impl SettingsSection {
         Self::Connection,
         Self::LocalDaemon,
         Self::Doctor,
+        Self::Experimental,
         Self::Updates,
     ];
 
@@ -109,10 +111,12 @@ impl SettingsSection {
     const fn minimum(self) -> SettingsLevel {
         match self {
             Self::Appearance | Self::Typography | Self::Chat | Self::Notifications
-            | Self::Connection | Self::LocalDaemon | Self::Budgets | Self::Updates => SettingsLevel::Simple,
+            | Self::Connection | Self::LocalDaemon | Self::Budgets
+            | Self::Updates => SettingsLevel::Simple,
             Self::Sidebar | Self::BetterPaseo | Self::Voice | Self::Agents
             | Self::Skills | Self::Plugins | Self::BugReports => SettingsLevel::Standard,
             Self::Git | Self::Doctor => SettingsLevel::Expert,
+            Self::Experimental => SettingsLevel::Experimental,
         }
     }
 
@@ -125,7 +129,8 @@ impl SettingsSection {
             Self::Appearance | Self::Typography | Self::Sidebar => ("settings/layout/closed", "Display"),
             Self::Chat | Self::BetterPaseo | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
             Self::Agents | Self::Budgets | Self::Skills | Self::Git => ("settings/work/closed", "Agent workflow"),
-            Self::BugReports | Self::Plugins | Self::Connection | Self::LocalDaemon | Self::Doctor | Self::Updates => ("settings/system/closed", "System"),
+            Self::BugReports | Self::Plugins | Self::Connection | Self::LocalDaemon
+            | Self::Doctor | Self::Experimental | Self::Updates => ("settings/system/closed", "System"),
         }
     }
 
@@ -147,6 +152,7 @@ impl SettingsSection {
             Self::Connection => "Connection",
             Self::LocalDaemon => "Local daemon",
             Self::Doctor => "Doctor",
+            Self::Experimental => "Experimental",
             Self::Updates => "Updates",
         }
     }
@@ -169,9 +175,76 @@ impl SettingsSection {
             Self::Connection => Icon::Plug,
             Self::LocalDaemon => Icon::SquareTerminal,
             Self::Doctor => Icon::Activity,
+            Self::Experimental => Icon::Sparkles,
             Self::Updates => Icon::CircleArrowUp,
         }
     }
+}
+
+/// Declarative descriptor for an experimental feature toggle.
+/// Add future experimental flags here to expose them in Settings -> Experimental,
+/// reset-all handling, and live pane invalidation.
+struct ExperimentalFeature {
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    get: fn(&AppConfig) -> bool,
+    set: fn(&mut AppConfig, bool),
+    on_toggle: fn(bool, &mut SettingsAction),
+}
+
+const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
+    ExperimentalFeature {
+        id: "experimental_aot_plugins",
+        title: "Porffor AOT compiled plugins",
+        description: "Compiles plugin client code to native shared libraries with Porffor and loads them at runtime.",
+        get: |config| config.experimental_aot_plugins,
+        set: |config, enabled| config.experimental_aot_plugins = enabled,
+        on_toggle: |_, _| {},
+    },
+    ExperimentalFeature {
+        id: "experimental_plugin_catalog",
+        title: "Official daemon plugin catalog",
+        description: "Fetches and lists client plugin bundles reported by the connected daemon.",
+        get: |config| config.experimental_plugin_catalog,
+        set: |config, enabled| config.experimental_plugin_catalog = enabled,
+        on_toggle: |enabled, action| {
+            if enabled {
+                action.plugin_action = Some(PluginAction::FetchCatalog);
+            }
+        },
+    },
+];
+
+/// Number of experimental feature flags currently enabled.
+pub fn enabled_experimental_count(config: &AppConfig) -> usize {
+    EXPERIMENTAL_FEATURES
+        .iter()
+        .filter(|feature| (feature.get)(config))
+        .count()
+}
+
+/// Compact bitmask of all experimental flags so the shell can detect changes for pane invalidation.
+pub fn experimental_state_fingerprint(config: &AppConfig) -> u64 {
+    EXPERIMENTAL_FEATURES
+        .iter()
+        .enumerate()
+        .fold(0_u64, |mask, (idx, feature)| {
+            let bit = u64::from((feature.get)(config));
+            mask | (bit << (idx.min(63)))
+        })
+}
+
+fn reset_experimental_features(config: &mut AppConfig, action: &mut SettingsAction) {
+    let mut changed = false;
+    for feature in EXPERIMENTAL_FEATURES {
+        if (feature.get)(config) {
+            (feature.set)(config, false);
+            (feature.on_toggle)(false, action);
+            changed = true;
+        }
+    }
+    action.config_changed |= changed;
 }
 
 #[derive(Clone, Debug)]
@@ -238,6 +311,7 @@ pub struct SettingsAction {
     pub clipboard_sync_changed: bool,
     pub clipboard_sync_toggle_pause: bool,
     pub clipboard_sync_push_now: bool,
+    pub(super) open_experimental: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -371,6 +445,11 @@ pub fn open_budgets_section() {
     remember(SECTION_KEY, SettingsSection::Budgets);
 }
 
+/// Makes the Experimental section the one the Settings screen opens on.
+pub fn open_experimental_section() {
+    remember(SECTION_KEY, SettingsSection::Experimental);
+}
+
 /// Opens the target Settings section and ensures the required settings level is visible.
 pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool {
     let lower = target.trim().to_ascii_lowercase();
@@ -405,6 +484,9 @@ pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool 
             "settings.local_daemon" => SettingsSection::LocalDaemon,
             "settings.git" => SettingsSection::Git,
             "settings.doctor" => SettingsSection::Doctor,
+            "settings.experimental"
+            | "settings.experimental_aot_plugins"
+            | "settings.experimental_plugin_catalog" => SettingsSection::Experimental,
             "settings.updates" => SettingsSection::Updates,
             _ => return false,
         }
@@ -428,8 +510,9 @@ fn ping_row<R>(ui: &mut Ui, target: &str, body: impl FnOnce(&mut Ui) -> R) -> R 
     inner.inner
 }
 
-/// Selects a Settings section by its normalized name for `paseo-manager` UI navigation.
-pub fn open_section_by_name(name: &str) -> bool {
+/// Selects a Settings section by its normalized name for `paseo-manager` UI navigation
+/// and raises `level` when the target section requires a higher settings level.
+pub fn open_section_by_name(name: &str, level: &mut SettingsLevel) -> bool {
     let section = match name.trim().to_ascii_lowercase().as_str() {
         "appearance" | "theme" => SettingsSection::Appearance,
         "typography" | "fonts" | "text" => SettingsSection::Typography,
@@ -447,9 +530,14 @@ pub fn open_section_by_name(name: &str) -> bool {
         "connection" | "hosts" => SettingsSection::Connection,
         "local_daemon" | "local-daemon" | "daemon" => SettingsSection::LocalDaemon,
         "doctor" => SettingsSection::Doctor,
+        "experimental" | "labs" | "preview" => SettingsSection::Experimental,
         "updates" => SettingsSection::Updates,
         _ => return false,
     };
+    let min_level = section.minimum();
+    if *level < min_level {
+        *level = min_level;
+    }
     remember(SECTION_KEY, section);
     true
 }
@@ -515,16 +603,28 @@ pub fn show_settings_screen(
         }
         action.config_changed |= search::show(ui, &p, &mut section, &mut config.settings_level);
         ui.add_space(12.0);
-        let levels = [
-            (SettingsLevel::Simple, "Simple"),
-            (SettingsLevel::Standard, "Standard"),
-            (SettingsLevel::Expert, "Expert"),
-        ];
+        let levels = SettingsLevel::ALL.map(|level| (level, level.label()));
         let count = |level| SettingsSection::ALL.iter().filter(|s| s.minimum() == level).count();
+        let exp_count = count(SettingsLevel::Experimental);
+        let exp_word = if exp_count == 1 { "section" } else { "sections" };
         let hint = match config.settings_level {
-            SettingsLevel::Simple => format!("{} more sections in Standard, {} more in Expert. Hidden settings keep their values.", count(SettingsLevel::Standard), count(SettingsLevel::Expert)),
-            SettingsLevel::Standard => format!("{} more sections in Expert. Search includes all levels.", count(SettingsLevel::Expert)),
-            SettingsLevel::Expert => "All sections and advanced controls are visible.".to_owned(),
+            SettingsLevel::Simple => format!(
+                "{} more sections in Standard, {} in Expert, {} in Experimental. Hidden settings keep their values.",
+                count(SettingsLevel::Standard),
+                count(SettingsLevel::Expert),
+                exp_count,
+            ),
+            SettingsLevel::Standard => format!(
+                "{} more sections in Expert, {} in Experimental. Search includes all levels.",
+                count(SettingsLevel::Expert),
+                exp_count,
+            ),
+            SettingsLevel::Expert => format!(
+                "{exp_count} more {exp_word} in Experimental. Search includes all levels.",
+            ),
+            SettingsLevel::Experimental => {
+                "All sections and controls are visible, including opt-in Experimental previews.".to_owned()
+            }
         };
         setting_row(ui, &p, "Settings level", &hint, |ui| {
             if let Some(level) = segmented_control(ui, &p, &levels, config.settings_level) {
@@ -621,6 +721,14 @@ pub fn show_settings_screen(
             );
         });
     });
+
+    if action.open_experimental {
+        if config.settings_level < SettingsLevel::Experimental {
+            config.settings_level = SettingsLevel::Experimental;
+            action.config_changed = true;
+        }
+        section = SettingsSection::Experimental;
+    }
 
     remember(SECTION_KEY, section);
 
@@ -856,6 +964,7 @@ fn show_section_body(
             daemon_control::show(ui, p, daemon_control_state, local_agents);
         }
         SettingsSection::Doctor => doctor::show(ui, p),
+        SettingsSection::Experimental => show_experimental_section(ui, config, p, action),
         SettingsSection::Updates => {
             updates::show(ui, config, p, build, tp_updates, local_agents, action)
         }
@@ -869,7 +978,7 @@ fn show_section_body(
 }
 
 fn level_hint(section: SettingsSection, level: SettingsLevel) -> Option<(SettingsLevel, &'static str)> {
-    use SettingsLevel::*;
+    use SettingsLevel::{Expert, Simple, Standard};
     use SettingsSection::*;
     match (section, level) {
         (Appearance, Simple) => Some((Standard, "Show turbine motion in Standard")),
@@ -878,10 +987,94 @@ fn level_hint(section: SettingsSection, level: SettingsLevel) -> Option<(Setting
         (Notifications, Simple) => Some((Standard, "Show alert events in Standard")),
         (Sidebar, Standard) => Some((Expert, "Show workspace details in Expert")),
         (Agents, Standard) => Some((Expert, "Show advanced agent settings in Expert")),
-        (Plugins, Standard) => Some((Expert, "Show compiled plugins in Expert")),
+        (Plugins, Standard | Expert) => {
+            Some((SettingsLevel::Experimental, "Show compiled plugins in Experimental"))
+        }
         (Updates, Simple | Standard) => Some((Expert, "Show frame timing in Expert")),
         _ => None,
     }
+}
+
+fn show_experimental_section(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    action: &mut SettingsAction,
+) {
+    ping_row(ui, "settings.experimental", |ui| {
+        section_heading(
+            ui,
+            p,
+            "Experimental",
+            "Opt-in features under active development.",
+        );
+    });
+    notice(
+        ui,
+        p,
+        Icon::TriangleAlert,
+        Tone::Warning,
+        "Experimental features are under active development and may change, have rough edges, or be removed.",
+    );
+    ui.add_space(16.0);
+
+    let enabled = enabled_experimental_count(config);
+    let total = EXPERIMENTAL_FEATURES.len();
+    card(ui, p, |ui| {
+        let (title, detail, dot_color) = if enabled > 0 {
+            (
+                format!("{enabled} of {total} enabled"),
+                "Changes apply immediately and are saved to your local settings.",
+                p.dot_warning,
+            )
+        } else {
+            (
+                format!("0 of {total} enabled"),
+                "All experimental features are currently turned off.",
+                p.foreground_muted,
+            )
+        };
+        status_row(ui, p, (&title, detail, dot_color), |ui| {
+            if enabled > 0
+                && TextButton::new(ButtonKind::Secondary, "Reset all experimental features")
+                    .icon(Icon::RotateCcw)
+                    .show(ui, p)
+                    .clicked()
+            {
+                reset_experimental_features(config, action);
+            }
+        });
+    });
+
+    section_gap(ui);
+    section_heading(
+        ui,
+        p,
+        "Features",
+        "Enable individual previews below. Disabling a feature reverts to standard behavior.",
+    );
+    card(ui, p, |ui| {
+        for (idx, feature) in EXPERIMENTAL_FEATURES.iter().enumerate() {
+            if idx > 0 {
+                row_rule(ui, p);
+            }
+            let target = format!("settings.{}", feature.id);
+            ping_row(ui, &target, |ui| {
+                ui.push_id(feature.id, |ui| {
+                    let mut is_on = (feature.get)(config);
+                    setting_row(ui, p, feature.title, feature.description, |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if toggle_switch(ui, p, &mut is_on, feature.title) {
+                            (feature.set)(config, is_on);
+                            (feature.on_toggle)(is_on, action);
+                            action.config_changed = true;
+                        }
+                        badge(ui, p, Tone::Warning, "Experimental");
+                    });
+                });
+            });
+        }
+    });
 }
 
 fn show_appearance_section(
@@ -2059,7 +2252,7 @@ fn show_skills_section(
     };
     let mut paseo_card = |ui: &mut Ui| {
         card(ui, p, |ui| {
-            skill_card_heading(ui, p, "Paseo skills", Icon::Server, p.foreground_muted);
+            skill_card_heading(ui, p, "Built-in skills", Icon::Server, p.foreground_muted);
             ui.label(muted(
                 p,
                 "Help, plugins, orchestration, and workspace boards for agents on the daemon.",
@@ -2067,7 +2260,7 @@ fn show_skills_section(
             skill_card_footer(ui, p, destination, status_color);
             ui.add_enabled_ui(paseo_skills_host.is_some(), |ui| {
                 action.install_paseo_skills |=
-                    TextButton::new(ButtonKind::Secondary, "Install Paseo skills")
+                    TextButton::new(ButtonKind::Secondary, "Install built-in skills")
                         .show(ui, p)
                         .clicked();
             });
@@ -2633,7 +2826,7 @@ fn show_connection_section(
     active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
-    group_heading(ui, p, Icon::Plug, "Daemon", "Connect this window to a Paseo daemon.");
+    group_heading(ui, p, Icon::Plug, "Daemon", "Connect this window to a daemon.");
     let (tone, status) = connection;
     let is_local = crate::local_diff::is_local_daemon(lan_view.current_daemon_url);
     card(ui, p, |ui| {
@@ -3257,9 +3450,9 @@ fn show_worktree_settings(
     worktrees: Option<&WorktreeSettings>,
     action: &mut SettingsAction,
 ) {
-    group_heading(ui, p, Icon::FolderGit2, "Worktrees", "Where Paseo creates managed worktrees.");
+    group_heading(ui, p, Icon::FolderGit2, "Worktrees", "Where the daemon creates managed worktrees.");
     let Some(worktrees) = worktrees else {
-        let why = "This daemon has no worktree settings. Update Paseo to set them up here.";
+        let why = "This daemon has no worktree settings. Update the daemon to set them up here.";
         notice(ui, p, Icon::Info, Tone::Warning, why);
         return;
     };
@@ -3461,17 +3654,30 @@ mod tests {
 
     #[test]
     fn settings_levels_are_cumulative() {
-        use SettingsLevel::*;
+        use SettingsLevel::{Expert, Simple, Standard};
         use SettingsSection::*;
         let config: AppConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(config.settings_level, Standard);
         let simple: Vec<_> = SettingsSection::visible(Simple).collect();
         let standard: Vec<_> = SettingsSection::visible(Standard).collect();
-        assert!(simple.contains(&Connection) && simple.contains(&LocalDaemon) && simple.contains(&Budgets));
+        let expert: Vec<_> = SettingsSection::visible(Expert).collect();
+        let experimental: Vec<_> =
+            SettingsSection::visible(SettingsLevel::Experimental).collect();
+        assert!(
+            simple.contains(&Connection)
+                && simple.contains(&LocalDaemon)
+                && simple.contains(&Budgets)
+        );
         assert!(!simple.contains(&Sidebar) && standard.contains(&Sidebar));
-        assert!(!standard.contains(&Doctor));
+        assert!(!standard.contains(&Doctor) && expert.contains(&Doctor));
+        assert!(!simple.contains(&SettingsSection::Experimental));
+        assert!(!standard.contains(&SettingsSection::Experimental));
+        assert!(!expert.contains(&SettingsSection::Experimental));
+        assert!(experimental.contains(&SettingsSection::Experimental));
         assert!(simple.iter().all(|item| standard.contains(item)));
-        assert!(SettingsSection::visible(Expert).eq(SettingsSection::ALL));
+        assert!(standard.iter().all(|item| expert.contains(item)));
+        assert!(expert.iter().all(|item| experimental.contains(item)));
+        assert!(SettingsSection::visible(SettingsLevel::Experimental).eq(SettingsSection::ALL));
     }
 
     #[test]
@@ -3567,6 +3773,209 @@ mod tests {
                 preset.label()
             );
         }
+    }
+
+    #[test]
+    fn experimental_section_persists_and_deserializes_backwards_compatibly() {
+        // Legacy section names continue to deserialize.
+        assert_eq!(
+            serde_json::from_str::<SettingsSection>("\"Appearance\"").unwrap(),
+            SettingsSection::Appearance
+        );
+        assert_eq!(
+            serde_json::from_str::<SettingsSection>("\"Plugins\"").unwrap(),
+            SettingsSection::Plugins
+        );
+        // New Experimental section round-trips cleanly.
+        let encoded = serde_json::to_string(&SettingsSection::Experimental).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SettingsSection>(&encoded).unwrap(),
+            SettingsSection::Experimental
+        );
+        // Unknown persisted section names fall back cleanly without panicking.
+        assert!(serde_json::from_str::<SettingsSection>("\"UnknownFutureSection\"").is_err());
+        open_experimental_section();
+        assert_eq!(recall::<SettingsSection>(SECTION_KEY), Some(SettingsSection::Experimental));
+    }
+
+    #[test]
+    fn experimental_section_renders_at_experimental_level_and_toggles_and_resets() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut config = AppConfig::default();
+        config.settings_level = SettingsLevel::Experimental;
+        let mut time = 0.0;
+
+        let run_frame = |ctx: &egui::Context,
+                         config: &mut AppConfig,
+                         time: &mut f64,
+                         events: Vec<egui::Event>|
+         -> (SettingsAction, Vec<(String, Pos2)>, Vec<String>) {
+            *time += 0.1;
+            let mut action = SettingsAction::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 1200.0))),
+                time: Some(*time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show_experimental_section(ui, config, &p, &mut action);
+                });
+            });
+            let update = out
+                .platform_output
+                .accesskit_update
+                .take()
+                .expect("accesskit nodes");
+            let mut texts = Vec::new();
+            fn collect_text(shape: &egui::Shape, texts: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                    egui::Shape::Vec(shapes) => {
+                        for s in shapes {
+                            collect_text(s, texts);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for c in &out.shapes {
+                collect_text(&c.shape, &mut texts);
+            }
+            out.textures_delta.clear();
+            let controls = update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    let center = Pos2::new(
+                        (bounds.x0 + bounds.x1) as f32 * 0.5,
+                        (bounds.y0 + bounds.y1) as f32 * 0.5,
+                    );
+                    Some((node.label()?.to_owned(), center))
+                })
+                .collect();
+            (action, controls, texts)
+        };
+
+        let click = |ctx: &egui::Context,
+                     config: &mut AppConfig,
+                     time: &mut f64,
+                     controls: &[(String, Pos2)],
+                     label: &str|
+         -> (SettingsAction, Vec<(String, Pos2)>, Vec<String>) {
+            let pos = controls
+                .iter()
+                .find(|(name, _)| name == label)
+                .unwrap_or_else(|| panic!("missing control {label:?} in {controls:?}"))
+                .1;
+            *time += 1.0;
+            run_frame(ctx, config, time, vec![egui::Event::PointerMoved(pos)]);
+            let _ = run_frame(
+                ctx,
+                config,
+                time,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let (mut action, _, _) = run_frame(
+                ctx,
+                config,
+                time,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let (follow, controls, texts) = run_frame(ctx, config, time, Vec::new());
+            action.config_changed |= follow.config_changed;
+            if action.plugin_action.is_none() {
+                action.plugin_action = follow.plugin_action;
+            }
+            (action, controls, texts)
+        };
+
+        let (_, controls, texts) = run_frame(&ctx, &mut config, &mut time, Vec::new());
+        assert!(texts.iter().any(|t| t.contains("Experimental features are under active development")));
+        assert!(texts.iter().any(|t| t == "Experimental"));
+        assert!(texts.iter().any(|t| t == "0 of 2 enabled"));
+        assert!(
+            !controls
+                .iter()
+                .any(|(name, _)| name == "Reset all experimental features"),
+            "Reset button should be hidden when no experimental features are enabled"
+        );
+        let initial_fp = experimental_state_fingerprint(&config);
+        assert_eq!(initial_fp, 0);
+
+        // Toggle Porffor AOT compiled plugins on.
+        let (action, controls, texts) =
+            click(&ctx, &mut config, &mut time, &controls, "Porffor AOT compiled plugins");
+        assert!(action.config_changed);
+        assert!(config.experimental_aot_plugins);
+        assert_ne!(experimental_state_fingerprint(&config), initial_fp);
+        assert!(texts.iter().any(|t| t == "1 of 2 enabled"));
+        assert!(controls
+            .iter()
+            .any(|(name, _)| name == "Reset all experimental features"));
+
+        // Toggle Official daemon plugin catalog on and verify FetchCatalog side effect.
+        let (action, controls, texts) = click(
+            &ctx,
+            &mut config,
+            &mut time,
+            &controls,
+            "Official daemon plugin catalog",
+        );
+        assert!(action.config_changed);
+        assert!(config.experimental_plugin_catalog);
+        assert!(matches!(action.plugin_action, Some(PluginAction::FetchCatalog)));
+        assert!(texts.iter().any(|t| t == "2 of 2 enabled"));
+
+        // Persisted AppConfig JSON keeps both flags enabled.
+        let round_trip: AppConfig =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert!(round_trip.experimental_aot_plugins);
+        assert!(round_trip.experimental_plugin_catalog);
+
+        // Clicking Reset all experimental features disables all experimental flags.
+        let (action, controls, texts) = click(
+            &ctx,
+            &mut config,
+            &mut time,
+            &controls,
+            "Reset all experimental features",
+        );
+        assert!(action.config_changed);
+        assert!(!config.experimental_aot_plugins);
+        assert!(!config.experimental_plugin_catalog);
+        assert_eq!(enabled_experimental_count(&config), 0);
+        assert_eq!(experimental_state_fingerprint(&config), 0);
+        assert!(texts.iter().any(|t| t == "0 of 2 enabled"));
+        assert!(!controls
+            .iter()
+            .any(|(name, _)| name == "Reset all experimental features"));
+    }
+
+    #[test]
+    fn manager_navigation_raises_level_to_experimental() {
+        let mut level = SettingsLevel::Simple;
+        assert!(open_section_for_target("settings.experimental_aot_plugins", &mut level));
+        assert_eq!(level, SettingsLevel::Experimental);
+        assert_eq!(recall::<SettingsSection>(SECTION_KEY), Some(SettingsSection::Experimental));
+
+        let mut level = SettingsLevel::Standard;
+        assert!(open_section_by_name("experimental", &mut level));
+        assert_eq!(level, SettingsLevel::Experimental);
     }
 
     #[test]

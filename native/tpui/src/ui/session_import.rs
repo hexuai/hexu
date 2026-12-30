@@ -106,7 +106,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     match action {
         Some(Action::Import(sessions)) => state.import_sessions(sessions),
         Some(Action::Open(id)) if state.agents.contains_key(&id) => state.select_agent(id),
-        Some(Action::Open(_)) => state.show_toast("This agent is not in Paseo any more"),
+        Some(Action::Open(_)) => state.show_toast("This agent is no longer available"),
         Some(Action::Refresh) => state.session_import.refresh(),
         Some(Action::Settings) => {
             open_agents_section();
@@ -373,7 +373,7 @@ fn show_failures(ui: &mut Ui, state: &AppState, p: &Palette, import: &SessionImp
 fn in_paseo(import: &SessionImport) -> Option<String> {
     let count = import.in_paseo();
     let (verb, them) = if count == 1 { ("is", "it is") } else { ("are", "they are") };
-    (count > 0).then(|| format!("{} {verb} in Paseo already, so {them} not listed.", plural(count, "session")))
+    (count > 0).then(|| format!("{} {verb} already imported, so {them} not listed.", plural(count, "session")))
 }
 
 /// Says why no session is listed. Returns whether to open the settings.

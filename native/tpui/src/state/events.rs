@@ -596,10 +596,10 @@ impl AppState {
                     }
                 }
                 DaemonEvent::AgentSkillsReconciled { installed: 0 } => {
-                    self.show_toast("No Paseo skills are selected on this daemon");
+                    self.show_toast("No built-in skills are selected on this daemon");
                 }
                 DaemonEvent::AgentSkillsReconciled { installed } => {
-                    self.show_toast(format!("Installed {}", plural(installed, "Paseo skill")));
+                    self.show_toast(format!("Installed {}", plural(installed, "built-in skill")));
                     if !self.skills.busy() {
                         self.skills.refresh(ctx, false);
                     }

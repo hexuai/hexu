@@ -14,7 +14,7 @@ import type { AddressInfo } from "node:net";
 import { basename } from "node:path";
 
 const TIMEOUT_MS = 90_000;
-const TAG = "v9999.0.0";
+const TAG = "tpui-v9999.0.0";
 
 const [file, program, ...args] = process.argv.slice(2);
 if (file === undefined || program === undefined) {
@@ -34,12 +34,26 @@ let downloads = 0;
 const server = createServer((request, response) => {
   const path = request.url ?? "";
   say(path);
-  if (path.endsWith("/releases/latest")) {
-    response.writeHead(302, { location: path.replace(/latest$/, `tag/${TAG}`) }).end();
+  const checkRestart = () => {
     if (downloads > 0) {
       say("tpui restarted after the update");
       process.exit(downloads === 1 ? 0 : 1);
     }
+  };
+  if (path.startsWith("/repos/maci0/turbopaseo/releases")) {
+    const payload = JSON.stringify([
+      {
+        tag_name: TAG,
+        draft: false,
+        prerelease: false,
+        assets: [{ name }, { name: `${name}.sha256` }],
+      },
+    ]);
+    response.writeHead(200, { "content-type": "application/json" }).end(payload);
+    checkRestart();
+  } else if (path.endsWith("/releases/latest")) {
+    response.writeHead(302, { location: path.replace(/latest$/, `tag/${TAG}`) }).end();
+    checkRestart();
   } else if (path.endsWith(`/releases/download/${TAG}/${name}.sha256`)) {
     response.end(sum);
   } else if (path.endsWith(`/releases/download/${TAG}/${name}`)) {

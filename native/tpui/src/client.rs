@@ -5193,7 +5193,7 @@ fn handle_inbound_session_value(
             if let Some(installed) = payload.get("installed").and_then(Value::as_array) {
                 emit(tx, ctx, DaemonEvent::AgentSkillsReconciled { installed: installed.len() });
             } else {
-                emit(tx, ctx, DaemonEvent::ErrorBanner("Invalid Paseo skills response".into()));
+                emit(tx, ctx, DaemonEvent::ErrorBanner("Invalid built-in skills response".into()));
             }
         }
         "get_daemon_config_response" | "set_daemon_config_response" => {

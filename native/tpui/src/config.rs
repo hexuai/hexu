@@ -996,12 +996,48 @@ fn default_daemon_url() -> String {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "SettingsLevelWire")]
 pub enum SettingsLevel {
     Simple,
     #[default]
     Standard,
     Expert,
+    Experimental,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SettingsLevelWire {
+    Simple,
+    Expert,
+    #[serde(alias = "labs", alias = "preview")]
+    Experimental,
+    #[serde(other)]
+    Standard,
+}
+
+impl From<SettingsLevelWire> for SettingsLevel {
+    fn from(wire: SettingsLevelWire) -> Self {
+        match wire {
+            SettingsLevelWire::Simple => Self::Simple,
+            SettingsLevelWire::Standard => Self::Standard,
+            SettingsLevelWire::Expert => Self::Expert,
+            SettingsLevelWire::Experimental => Self::Experimental,
+        }
+    }
+}
+
+impl SettingsLevel {
+    pub const ALL: [Self; 4] = [Self::Simple, Self::Standard, Self::Expert, Self::Experimental];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Simple => "Simple",
+            Self::Standard => "Standard",
+            Self::Expert => "Expert",
+            Self::Experimental => "Experimental",
+        }
+    }
 }
 
 /// How the window titlebar and frame decorations are drawn.
@@ -2566,6 +2602,38 @@ mod tests {
         assert_eq!(TitlebarStyle::from_name("system"), Some(TitlebarStyle::System));
         assert_eq!(TitlebarStyle::from_name("native"), Some(TitlebarStyle::System));
         assert_eq!(TitlebarStyle::from_name("unknown"), None);
+    }
+
+    #[test]
+    fn settings_level_orders_and_roundtrips_with_aliases_and_fallback() {
+        assert!(SettingsLevel::Simple < SettingsLevel::Standard);
+        assert!(SettingsLevel::Standard < SettingsLevel::Expert);
+        assert!(SettingsLevel::Expert < SettingsLevel::Experimental);
+        assert_eq!(SettingsLevel::default(), SettingsLevel::Standard);
+
+        for level in SettingsLevel::ALL {
+            let cfg = AppConfig {
+                settings_level: level,
+                ..AppConfig::default()
+            };
+            let encoded = serde_json::to_string(&cfg).expect("serialize settings_level");
+            let decoded: AppConfig = serde_json::from_str(&encoded).expect("deserialize settings_level");
+            assert_eq!(decoded.settings_level, level, "{level:?}");
+        }
+
+        for (raw, expected) in [
+            ("simple", SettingsLevel::Simple),
+            ("standard", SettingsLevel::Standard),
+            ("expert", SettingsLevel::Expert),
+            ("experimental", SettingsLevel::Experimental),
+            ("labs", SettingsLevel::Experimental),
+            ("preview", SettingsLevel::Experimental),
+            ("futureUnknownLevel", SettingsLevel::Standard),
+        ] {
+            let json = format!(r#"{{"settingsLevel":"{raw}"}}"#);
+            let cfg: AppConfig = serde_json::from_str(&json).expect(raw);
+            assert_eq!(cfg.settings_level, expected, "{raw}");
+        }
     }
 
     #[test]
