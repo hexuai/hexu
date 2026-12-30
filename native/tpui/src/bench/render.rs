@@ -390,6 +390,11 @@ pub fn run() {
                 crate::pane::use_gpu(Some(render.clone()));
             }
             let mut app = scene(name);
+            if let Ok(theme) = std::env::var("TPUI_BENCH_THEME") {
+                app.state.theme = crate::theme::ThemeKind::from_name(&theme).expect("theme name");
+                app.state.config.theme = app.state.theme;
+                app.state.sync_theme(&app.ctx);
+            }
             let theme_change = name == "ThemeChange";
             let opaque_aperture = theme_change && std::env::var_os("TPUI_BENCH_CURTAIN_OPAQUE_APERTURE").is_some();
             let stable_aperture_damage = opaque_aperture && std::env::var_os("TPUI_BENCH_APERTURE_DAMAGE").is_some();
@@ -742,7 +747,7 @@ pub fn run() {
             println!(
                 "{}",
                 json!({
-                    "scene": name, "view": format!("{:?}", app.state.active_view), "frames": frames,
+                    "scene": name, "theme": format!("{:?}", app.state.theme), "view": format!("{:?}", app.state.active_view), "frames": frames,
                     "cpu_us": of(0), "layout_us": of(1), "tess_us": of(2), "pass_us": of(3),
                     "snapshot_pass_us": theme_change.then(|| of(10)),
                     "snapshot_frames": theme_change.then_some(snapshots),
