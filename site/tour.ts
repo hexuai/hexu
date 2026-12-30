@@ -29,8 +29,8 @@ export const tour: Chapter[] = [
     guide: "tpui.md#manager",
     steps: [
       { label: "Dictation, radar and Memory", seconds: 17, demo: "manager" },
-      { label: "Find a past chat", seconds: 5, shot: "tpui-history", gallery: true, alt: "Command center search results for checkout" },
-      { label: "Installed plugins", seconds: 5, shot: "tpui-plugins", gallery: true, alt: "Plugin settings with three enabled plugins" },
+      { label: "Find a past chat", seconds: 5, shot: "tpui-history", gallery: true, alt: "User asks pinned Manager to find a past chat about checkout, and Manager lists two matching chats and opens both in tabs" },
+      { label: "Installed plugins", seconds: 5, shot: "tpui-plugins", gallery: true, alt: "User asks pinned Manager to show installed plugins, and Manager lists four enabled plugins with descriptions" },
     ],
   },
   {
