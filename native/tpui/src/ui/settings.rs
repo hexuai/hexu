@@ -1125,9 +1125,15 @@ pub(super) fn theme_grid(
                         };
                         paint_previews(ui, rect, colors);
                     };
+                    // A moving clip can expose geometry culled at tessellation time.
+                    let pixels = rect.size() * ui.ctx().pixels_per_point();
+                    if !ui.clip_rect().contains_rect(rect) || pixels.x.fract() != 0.0 || pixels.y.fract() != 0.0 {
+                        return paint();
+                    }
                     let id = ui.scope_id().with(("theme preview", kind));
                     let part = crate::pane::Part {
                         place: rect,
+                        key: u64::from(rect.left().to_bits()) << 32 | u64::from(rect.top().to_bits()),
                         live: !ui.is_enabled() || ui.painter().opacity() != 1.0,
                         ..crate::pane::Part::new(crate::pane::Pane::Appearance, id)
                     };

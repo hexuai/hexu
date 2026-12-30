@@ -945,7 +945,8 @@ impl Kept {
             return Err("wheel");
         }
         let unseen = self.shown.get() + 1 < f.pass;
-        if unseen && self.shown.get() < INVALIDATED.get()[self.pane as usize] {
+        // Replaying a panel shows its rows without advancing their individual pass counters.
+        if self.parent.is_none() && unseen && self.shown.get() < INVALIDATED.get()[self.pane as usize] {
             return Err("changed while hidden");
         }
         if (f.hits_changed || unseen) && hits_of(&self.reads) != self.hits {
