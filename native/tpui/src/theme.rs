@@ -1,5 +1,6 @@
 use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
 use crate::macos9;
+use crate::rose_pine;
 use crate::win2k;
 use crate::winxp;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
@@ -97,11 +98,15 @@ pub enum ThemeKind {
         alias = "os9"
     )]
     MacOs9,
+    #[serde(alias = "rose-pine", alias = "rosé-pine")]
+    RosePine,
+    #[serde(alias = "rose-pine-dawn", alias = "rosé-pine-dawn")]
+    RosePineDawn,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -119,6 +124,8 @@ impl ThemeKind {
         Self::Windows2000,
         Self::WinXp,
         Self::MacOs9,
+        Self::RosePine,
+        Self::RosePineDawn,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -140,6 +147,8 @@ impl ThemeKind {
             Self::Windows2000 => "Windows 2000",
             Self::WinXp => "Windows XP",
             Self::MacOs9 => "Mac OS 9",
+            Self::RosePine => "Rosé Pine",
+            Self::RosePineDawn => "Rosé Pine Dawn",
         }
     }
 
@@ -161,7 +170,9 @@ impl ThemeKind {
             Self::LiquidGlass => Self::Windows2000,
             Self::Windows2000 => Self::WinXp,
             Self::WinXp => Self::MacOs9,
-            Self::MacOs9 => Self::Light,
+            Self::MacOs9 => Self::RosePine,
+            Self::RosePine => Self::RosePineDawn,
+            Self::RosePineDawn => Self::Light,
         }
     }
 
@@ -206,7 +217,7 @@ impl ThemeKind {
             | "winxp-luna"
             | "windows-xp-luna"
             | "windows xp luna" => Some(Self::WinXp),
-            _ => None,
+            _ => rose_pine::from_name(s),
         }
     }
 
@@ -235,6 +246,8 @@ impl ThemeKind {
             Self::Windows2000 => win2k::DESKTOP,
             Self::WinXp => winxp::LUNA_BLUE,
             Self::MacOs9 => macos9::THUMB,
+            Self::RosePine => Color32::from_rgb(0xEB, 0xBC, 0xBA),
+            Self::RosePineDawn => Color32::from_rgb(0xD7, 0x82, 0x7E),
         }
     }
 
@@ -261,6 +274,7 @@ impl ThemeKind {
                 | Self::Windows2000
                 | Self::WinXp
                 | Self::MacOs9
+                | Self::RosePineDawn
         )
     }
 }
@@ -366,6 +380,8 @@ pub struct Palette {
     /// Draws Windows XP Luna chrome, rounded glossy buttons, orange-topped tabs and blue titlebars.
     pub winxp: bool,
     pub macos9: bool,
+    /// Colors code and terminals as [`rose_pine`] does.
+    pub rose_pine: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -513,6 +529,9 @@ impl Palette {
                 Color32::from_rgb(0xF2, 0xF2, 0xF2), // Bright White
             ];
         }
+        if self.rose_pine {
+            return rose_pine::ansi(self.dark);
+        }
         let (black, bright_black, white, bright_white) = if self.dark {
             let white = Color32::from_rgb(0xD4, 0xD4, 0xD8);
             (self.surface4, self.foreground_extra_muted, white, Color32::from_rgb(0xF0, 0xF0, 0xF2))
@@ -563,6 +582,8 @@ impl Palette {
             ThemeKind::Windows2000 => Self::windows_2000(),
             ThemeKind::WinXp => Self::windows_xp(),
             ThemeKind::MacOs9 => Self::platinum(),
+            ThemeKind::RosePine => rose_pine::main(Self::dark_base()),
+            ThemeKind::RosePineDawn => rose_pine::dawn(Self::light()),
         }
     }
 
@@ -885,6 +906,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            rose_pine: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1395,6 +1417,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            rose_pine: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -1992,7 +2015,10 @@ mod tests {
             .into_iter()
             .filter(|kind| Palette::for_theme(*kind).underlines_links())
             .collect();
-        assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000]);
+        assert_eq!(
+            underlined,
+            [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000, ThemeKind::RosePineDawn]
+        );
     }
 
     #[test]
@@ -2053,7 +2079,7 @@ mod tests {
     fn macos9_aliases_and_contrast() {
         let kind = ThemeKind::MacOs9;
         assert_eq!(ThemeKind::WinXp.next(), kind);
-        assert_eq!(kind.next(), ThemeKind::Light);
+        assert_eq!(kind.next(), ThemeKind::RosePine);
         assert_eq!(serde_json::to_value(kind).unwrap(), "macOs9");
         for name in ["macos9", "macos-9", "mac-os-9", "platinum", "classic-mac", "os9", "macOs9"] {
             assert_eq!(ThemeKind::from_name(name), Some(kind));
@@ -2304,6 +2330,8 @@ impl TerminalPalette {
             TerminalTheme::GruvboxDark => Self::gruvbox_dark(),
             TerminalTheme::SolarizedDark => Self::solarized_dark(),
             TerminalTheme::Nord => Self::nord(),
+            TerminalTheme::RosePine => rose_pine::terminal(true),
+            TerminalTheme::RosePineDawn => rose_pine::terminal(false),
         }
     }
 

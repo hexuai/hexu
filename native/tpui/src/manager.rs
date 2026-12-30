@@ -688,7 +688,10 @@ fn parse_terminal_theme(raw: &str) -> Option<TerminalTheme> {
             Some(TerminalTheme::SolarizedDark)
         }
         "nord" => Some(TerminalTheme::Nord),
-        _ => None,
+        _ => match crate::rose_pine::from_name(raw.trim())? {
+            ThemeKind::RosePineDawn => Some(TerminalTheme::RosePineDawn),
+            _ => Some(TerminalTheme::RosePine),
+        },
     }
 }
 

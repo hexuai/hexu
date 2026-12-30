@@ -187,6 +187,7 @@ fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> La
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LayoutCacheKey {
     dark: bool,
+    rose_pine: bool,
     surface0: Color32,
     code_fill: Color32,
     foreground: Color32,
@@ -198,6 +199,7 @@ impl LayoutCacheKey {
     fn new(p: &Palette, font_size: f32) -> Self {
         Self {
             dark: p.dark,
+            rose_pine: p.rose_pine,
             surface0: p.surface0,
             code_fill: p.surface2,
             foreground: p.foreground,

@@ -281,13 +281,17 @@ pub enum TerminalTheme {
     #[serde(alias = "solarized-dark", alias = "solarized")]
     SolarizedDark,
     Nord,
+    #[serde(alias = "rose-pine", alias = "rosé-pine")]
+    RosePine,
+    #[serde(alias = "rose-pine-dawn", alias = "rosé-pine-dawn")]
+    RosePineDawn,
     #[default]
     #[serde(other)]
     Dark,
 }
 
 impl TerminalTheme {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Dark,
         Self::ClassicConsole,
         Self::MatchApp,
@@ -296,6 +300,8 @@ impl TerminalTheme {
         Self::GruvboxDark,
         Self::SolarizedDark,
         Self::Nord,
+        Self::RosePine,
+        Self::RosePineDawn,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -308,6 +314,8 @@ impl TerminalTheme {
             Self::GruvboxDark => "Gruvbox Dark",
             Self::SolarizedDark => "Solarized Dark",
             Self::Nord => "Nord",
+            Self::RosePine => "Rosé Pine",
+            Self::RosePineDawn => "Rosé Pine Dawn",
         }
     }
 
@@ -321,6 +329,8 @@ impl TerminalTheme {
             Self::GruvboxDark => "Warm retro dark canvas with earthy Gruvbox hues.",
             Self::SolarizedDark => "Precision low-glare teal canvas with Solarized accents.",
             Self::Nord => "Arctic slate canvas with crisp frosty Nord colors.",
+            Self::RosePine => "Muted violet canvas with rose, gold and pine.",
+            Self::RosePineDawn => "Warm cream canvas with rose, gold and pine.",
         }
     }
 }

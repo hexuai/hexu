@@ -80,6 +80,7 @@ mod redact;
 mod relay;
 mod releases;
 mod render_cache;
+mod rose_pine;
 mod scratch;
 mod search;
 mod self_install;

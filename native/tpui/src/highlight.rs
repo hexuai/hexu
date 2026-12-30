@@ -58,6 +58,9 @@ impl Token {
         if p.win2k {
             return self.win2k_color(p);
         }
+        if p.rose_pine {
+            return crate::rose_pine::token_color(self, p.dark);
+        }
         let (dark, light) = match self {
             Self::Plain => return p.foreground,
             // The palette's own colours, which are readable on every theme's surfaces.
