@@ -4,7 +4,7 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Kind;
 use crate::ui::glass;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, cached_no_wrap_galley, key_cap, label_at, lines_galley, paint_icon,
+    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, cached_no_wrap_galley, key_cap, label_at, lines_galley, paint_focus_ring, paint_icon,
     paint_meter, paint_spinner, paint_waiting_ring, row_galley_top,
 };
 use crate::{motion, win2k, winxp};
@@ -70,10 +70,11 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
         Kind::Warning => (Icon::TriangleAlert, Tone::Warning),
         Kind::Failed => (Icon::CircleAlert, Tone::Danger),
     };
-    let (mut undo, mut dismiss) = (false, false);
+    let actionable = toast.open_manager.is_some();
+    let (mut undo, mut dismiss, mut open) = (false, false, false);
     egui::Area::new(toast_area())
         .order(if is_behind { egui::Order::Middle } else { egui::Order::Tooltip })
-        .interactable(undoable || is_problem)
+        .interactable(undoable || is_problem || actionable)
         .pivot(pivot)
         .fixed_pos(anchor)
         .show(ctx, |ui| {
@@ -86,7 +87,7 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
                 let room = (2.0 * half - 110.0).clamp(160.0, TOAST_WIDTH);
                 let title = lines_galley(ui, &toast.title, ui_font(Weight::Medium, 13.0), p.foreground, room, 4);
                 let detail = (!toast.detail.is_empty()).then(|| {
-                    lines_galley(ui, &toast.detail, ui_font(Weight::Regular, 12.5), p.foreground_muted, room, 6)
+                    lines_galley(ui, &toast.detail, ui_font(Weight::Regular, 12.5), p.foreground_muted, room, if actionable { 1 } else { 6 })
                 });
                 let done = toast.share.map(|share| format!("{}%", (share * 100.0).round()));
                 // As wide as the last one, or the toast would grow while it counts.
@@ -113,6 +114,19 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
                 };
                 let height = if undoable { text.y.max(ui_row(CONTROL_HEIGHT) - 6.0) } else { text.y };
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(MARK + text.x + buttons, height), Sense::hover());
+                if actionable {
+                    let hit = Rect::from_min_max(rect.min, Pos2::new(rect.right() - buttons, rect.bottom())).expand(3.0);
+                    let action = ui.interact(hit, ui.scope_id().with("open_manager"), Sense::click());
+                    let action = action.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    action.widget_info(|| egui::WidgetInfo::labeled(
+                        Role::Button, ui.is_enabled(), format!("Open Manager chat. {}", toast.text()),
+                    ));
+                    if action.hovered() {
+                        ui.painter().rect_filled(hit, 5.0, tone.badge_fill(&p));
+                    }
+                    paint_focus_ring(ui, &p, hit, &action);
+                    open = action.clicked();
+                }
                 let left = rect.left() + MARK;
                 let mut top = (rect.center().y - text.y * 0.5).round();
                 let first = top + row * 0.5;
@@ -126,11 +140,18 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
                     Kind::Working => paint_waiting_ring(ui.painter(), mark, 5.5, tone.color(&p)),
                     _ => paint_icon(ui, icon, mark, if is_classic { 16.0 } else { 14.0 }, tone.color(&p)),
                 }
+                let mut show_text = |pos, galley| {
+                    if actionable {
+                        ui.painter().galley(pos, galley, p.foreground);
+                    } else {
+                        label_at(ui, pos, galley);
+                    }
+                };
                 let end = title.size().y;
-                label_at(ui, Pos2::new(left, top), title);
+                show_text(Pos2::new(left, top), title);
                 top += end;
                 if let Some(detail) = detail {
-                    label_at(ui, Pos2::new(left, top + 1.0), detail);
+                    show_text(Pos2::new(left, top + 1.0), detail);
                 }
                 if let Some(((count, width), share)) = count.zip(toast.share) {
                     let at = Pos2::new(left + text.x - width, row_galley_top(ui.painter(), first, &count));
@@ -158,7 +179,11 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
                 node.set_label(toast.text());
             });
         });
-    if dismiss {
+    if open {
+        if let Some(target) = state.toast.take().and_then(|toast| toast.open_manager) {
+            state.open_manager_notice(target);
+        }
+    } else if dismiss {
         state.toast = None;
     }
     if undo && let Some(workspace_id) = state.toast_undo.take() {
@@ -268,6 +293,67 @@ mod tests {
         let spoken = spoken.collect();
         out.drop_without_applying_deltas();
         Seen { texts, spoken }
+    }
+
+    #[test]
+    fn manager_toast_click_opens_the_reply_and_dismisses_the_card() {
+        use crate::client::{LiveItem, TurnOutcome};
+        use crate::protocol::TimelineItem;
+        use crate::state::{ActiveView, AgentTimeline};
+
+        let (ctx, mut state) = test_ctx_and_state();
+        ctx.enable_accesskit();
+        let agent = "agent-0";
+        let stamp = "2026-12-30T05:00:00Z";
+        state.config.manager_pinned = true;
+        state.config.manager_name = "Office".into();
+        state.manager.agent_id = Some(agent.into());
+        state.active_view = ActiveView::Settings;
+        state.track_manager_prompt(agent, "message");
+        let prompt = TimelineItem::UserMessage {
+            text: "Send an update".into(),
+            message_id: None,
+            client_message_id: Some("message".into()),
+            images: Vec::new(),
+        };
+        let reply = TimelineItem::AssistantMessage {
+            text: "The report is ready. I checked it twice.".into(),
+            message_id: Some("reply".into()),
+        };
+        for item in [prompt, reply.clone()] {
+            state.observe_manager_timeline(agent, &LiveItem::new(item, stamp.into(), None));
+        }
+        let mut timeline = AgentTimeline::new(agent);
+        timeline.loaded = true;
+        timeline.push_item(reply, stamp, Some(1));
+        let row = timeline.rows[0].id;
+        timeline.push_item(TimelineItem::AssistantMessage {
+            text: "This later message should stay below the target.".into(),
+            message_id: Some("later".into()),
+        }, stamp, Some(2));
+        state.timelines.insert(agent.into(), timeline);
+        let input = egui::RawInput { focused: true, ..Default::default() };
+        ctx.run_ui(input, |ui| state.manager_turn_ended(ui.ctx(), agent, TurnOutcome::Completed))
+            .drop_without_applying_deltas();
+
+        frame(&ctx, &mut state, vec![]);
+        let seen = frame(&ctx, &mut state, vec![]);
+        let pos = seen.at("Office replied").center();
+        assert!(seen.spoken.iter().any(|(role, _, label)| {
+            *role == Role::Button && label == "Open Manager chat. Office replied: The report is ready"
+        }));
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut state, vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(&ctx, &mut state, vec![click(false)]);
+        assert!(state.toast.is_none());
+        assert_eq!(state.active_view, ActiveView::Conversation);
+        assert_eq!(state.selected_agent_id.as_deref(), Some(agent));
+        assert_eq!(state.pending_timeline_jump, Some((agent.into(), row)));
     }
 
     fn run_out(state: &mut AppState) {

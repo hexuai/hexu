@@ -104,6 +104,20 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     ping::begin_frame(&ctx, input_snap.now_time);
 
+    // Give Escape priority over a transcript or Manager reply queued for this frame.
+    let cancel_manager_dictation = state.manager.dictation.open
+        && ctx.input_mut(|input| {
+            let before = input.events.len();
+            input.events.retain(|event| !matches!(
+                event,
+                egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }
+            ));
+            input.events.len() != before
+        });
+    if cancel_manager_dictation {
+        state.cancel_manager_dictation(&ctx);
+    }
+
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
     let mut had_events = if input_snap.has_user_input {
         state.drain_daemon_events_budgeted(&ctx, Duration::from_micros(250), 4)
@@ -124,7 +138,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending()
         || state.manager.resources.sampling() || state.manager.resources.confirming();
-    handle_space_hold(&ctx, state, input_snap.now_time);
+    if !cancel_manager_dictation {
+        handle_space_hold(&ctx, state, input_snap.now_time);
+    }
 
     if state.vibe.tick_audio(input_snap.now_time) {
         state.changes.pane(Pane::Sidebar);

@@ -1174,6 +1174,9 @@ impl AppState {
                 self.open_view(ActiveView::BugReports);
                 self.bug_reports.open_case = Some(case_id);
             }
+            DeepLink::ManagerNotice { agent_id } => {
+                self.open_alert(crate::alerts::AlertTarget::ManagerNotice(agent_id), None, ctx);
+            }
             DeepLink::Terminal { terminal_id } => {
                 self.pending_deep_link = None;
                 self.open_alert(crate::alerts::AlertTarget::Terminal(terminal_id), None, ctx);

@@ -222,8 +222,8 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: null,
     shortcut: null,
     summary:
-      "Set spending or token budget notices and inspect provider subscription usage limits.",
-    tags: ["budgets", "cost", "usage", "limits", "tokens", "subscriptions"],
+      "Set spending or token budget notices and inspect provider subscription usage limits. Use manager_statistics to query recorded local usage read-only by project, model, effort, agent, provider, or day.",
+    tags: ["budgets", "cost", "usage", "limits", "tokens", "subscriptions", "statistics"],
   },
   {
     id: "skills",

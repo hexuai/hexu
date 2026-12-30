@@ -185,7 +185,11 @@ Sidebar switches workspaces and shows attention state; header shows workspace/wo
 
 ### Manager
 
-With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Tap `Ctrl+Space` to start dictating to Manager, then tap it again to stop and review. Holding the shortcut records until release. Review or remove the captured UI attachments before sending. If you removed every attachment during a hold, release sends after transcription. See [recording limits](#budgets-and-voice).
+With `paseo-manager` on, the pinned row sits above the sidebar or vertical tabs. Shift-click to keep the current view alongside Manager.
+
+Hold `Ctrl+Space` and release to send your dictation after transcription. You can also tap to start recording and tap again to send after transcription. The overlay shows captured UI attachments, including selected chat text, while you record. Click **×** on an attachment to leave it out of the message. Press `Esc` to cancel before sending.
+
+Turn on **Review before sending** under **Settings → Voice → Dictation** to keep the transcript and attachments in a draft until you send it. See [recording limits](#budgets-and-voice).
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 
@@ -338,7 +342,7 @@ Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings
 
 **Statistics** (disable in **Settings → Plugins**) tracks local Claude Code, Codex, OpenCode, Antigravity, and microagent tokens, API list-price cost, edit-tool lines by model/thinking/provider/project/agent/subagent + 1-year calendar. **Your favorites**: top agent/model/project/weekday/hour (requests) and most-sent Paseo user prompt (excl. agent/schedule/restart; stored from 2nd send). Click days/rows/favorites to filter.
 
-First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.local/state/tpui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price.
+First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.local/state/tpui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Manager's `manager_statistics` tool reads this database strictly read-only (respecting `XDG_STATE_HOME`, no TPUI window required), querying only `usage`, `contexts`, `agents`, and `projects`.
 
 ![Daily cost by provider and totals for the past 30 days](../images/screenshots/tpui-statistics.png)
 

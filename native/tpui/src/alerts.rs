@@ -20,6 +20,7 @@ const MAX_BODY_CHARS: usize = 512;
 pub enum AlertTarget {
     Window,
     Agent(String),
+    ManagerNotice(String),
     Workspace(String),
     /// A case of Bug reports.
     BugReport(String),
@@ -109,6 +110,7 @@ pub(crate) fn format_alert_target_url(target: &AlertTarget) -> String {
     match target {
         AlertTarget::Window => "paseo://focus".to_owned(),
         AlertTarget::Agent(id) => format!("paseo://agent/{}", encode(id)),
+        AlertTarget::ManagerNotice(id) => format!("paseo://manager-notice/{}", encode(id)),
         AlertTarget::Workspace(id) => format!("paseo://workspace/{}", encode(id)),
         AlertTarget::BugReport(id) => format!("paseo://bug-report/{}", encode(id)),
         AlertTarget::Terminal(id) => format!("paseo://terminal/{}", encode(id)),

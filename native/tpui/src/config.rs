@@ -1237,6 +1237,8 @@ pub struct AppConfig {
     /// mute state when recording ends.
     #[serde(default = "default_true")]
     pub mute_output_while_dictating: bool,
+    #[serde(default)]
+    pub review_manager_dictation_before_send: bool,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
     pub better_paseo: BetterPaseoConfig,
@@ -1416,6 +1418,7 @@ impl Default for AppConfig {
             chat_display: ChatDisplay::Full,
             space_hold_dictation_delay_ms: DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS,
             mute_output_while_dictating: true,
+            review_manager_dictation_before_send: false,
             auto_expand_reasoning: false,
             better_paseo: BetterPaseoConfig::default(),
             builtin_plugin_uis: BuiltinPluginUisConfig::default(),
@@ -3020,6 +3023,21 @@ mod tests {
         let json = serde_json::to_string(&cfg).unwrap();
         let decoded: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded.clipboard_sync, cfg.clipboard_sync);
+    }
+
+    #[test]
+    fn manager_dictation_review_defaults_off_and_persists_when_enabled() {
+        let defaults: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(!defaults.review_manager_dictation_before_send);
+
+        let config = AppConfig {
+            review_manager_dictation_before_send: true,
+            ..defaults
+        };
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(json["reviewManagerDictationBeforeSend"], true);
+        let reloaded: AppConfig = serde_json::from_value(json).unwrap();
+        assert!(reloaded.review_manager_dictation_before_send);
     }
 
     #[test]

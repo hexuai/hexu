@@ -107,7 +107,7 @@ impl AppState {
         };
         let targets = broadcast.iter().filter(|id| known(id));
         let extra = split.iter().chain(targets).chain(&self.vibe.following)
-            .map(String::as_str).chain(self.arena.followed());
+            .map(String::as_str).chain(self.arena.followed()).chain(self.pinned_manager_agent());
         let agent_ids = subscription_ids(&self.open_tabs, extra);
         self.send_cmd(UiCommand::SubscribeTimelines { agent_ids });
     }

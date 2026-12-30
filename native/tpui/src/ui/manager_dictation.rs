@@ -10,7 +10,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, confirm_dialog, growing_field_with_id,
     text_field, tooltip,
 };
-use egui::{Id, Key, Modifiers, Pos2, RichText, Role, Ui, WidgetInfo};
+use egui::{Id, Key, Modifiers, Pos2, RichText, Role, Stroke, Ui, WidgetInfo};
 use fastframe_fonts::Weight;
 
 /// Minimum hold to finish recording on release.
@@ -48,25 +48,31 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     let p = state.palette;
     let recording = state.dictation.is_recording();
     let transcribing = state.dictation.is_transcribing();
+    let waiting = state.manager.dictation.waiting_for_manager;
     let title = format!("Send to {}", state.manager_display_name());
     let has_text = !state.manager.dictation.text.trim().is_empty();
     let is_held = matches!(state.space_hold, Some(SpaceHold::ManagerHeld { .. }));
     let mut entered = false;
     let mut toggle_mic = false;
     let content = |ui: &mut Ui| {
-        let listening = if is_held {
-            let action = if state.manager.dictation.context.is_empty() {
-                "send"
-            } else {
-                "review"
-            };
-            format!("Listening. Release {} to {action}.", shortcut_label())
+        let action = if state.config.review_manager_dictation_before_send {
+            "review"
         } else {
-            format!("Listening. Press {} to stop.", shortcut_label())
+            "send after transcription"
+        };
+        let listening = if is_held {
+            format!("Listening. Release {} after a hold to {action}.", shortcut_label())
+        } else {
+            format!("Listening. Press {} again to {action}.", shortcut_label())
         };
         // Escape closes the whole prompt.
         show_dictation_strip(ui, state, &p, Some(&listening), false);
-        entered = ui.memory(|mem| mem.has_focus(input_id()))
+        if waiting {
+            ui.label("Opening Manager. Press Esc to cancel.");
+        }
+        let draft = &mut state.manager.dictation;
+        show_context(ui, &p, &mut draft.context, &mut draft.preview);
+        entered = !waiting && ui.memory(|mem| mem.has_focus(input_id()))
             && take_send_key(ui, state.config.send_shortcut);
         let hint = format!("Message to {}", state.manager_display_name());
         let row = ui.available_rect_before_wrap();
@@ -87,13 +93,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         if std::mem::take(&mut state.manager.dictation.focus_input) {
             field.request_focus();
         }
-        toggle_mic = dictation_disc(ui, state, &p, mic_at, input_id());
-        let draft = &mut state.manager.dictation;
-        show_context(ui, &p, &mut draft.context, &mut draft.preview);
+        if !waiting {
+            toggle_mic = dictation_disc(ui, state, &p, mic_at, input_id());
+        }
     };
     let send = TextButton::new(ButtonKind::Primary, "Send")
         .icon(Icon::ArrowUp)
-        .enabled(!transcribing && (has_text || recording));
+        .enabled(!waiting && !transcribing && (has_text || recording));
     let answer = confirm_dialog(ctx, &p, "manager_dictation", 520.0, &title, content, send);
 
     if answer == Some(false) {
@@ -123,7 +129,6 @@ fn show_context(
     if context.items().next().is_none() {
         return;
     }
-    ui.add_space(12.0);
     ui.label(
         RichText::new("Attached context")
             .font(ui_font(Weight::Medium, 12.0))
@@ -133,14 +138,19 @@ fn show_context(
     ui.horizontal_wrapped(|ui| {
         for (item, label, _) in context.items() {
             ui.push_id(item, |ui| {
+                let selected_text = item == Attachment::Selection;
                 egui::Frame::new()
                     .fill(p.surface2)
+                    .stroke(if selected_text { Stroke::new(1.0, p.accent) } else { Stroke::NONE })
                     .corner_radius(11)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            let details = TextButton::new(ButtonKind::Ghost, label).show(ui, p);
-                            let details = tooltip(details, p, "Preview attachment", None);
+                            let mut details = TextButton::new(ButtonKind::Ghost, label);
+                            if selected_text {
+                                details = details.icon(Icon::Quote);
+                            }
+                            let details = tooltip(details.show(ui, p), p, "Preview attachment", None);
                             if details.clicked() {
                                 *preview = (*preview != Some(item)).then_some(item);
                             }
@@ -265,7 +275,7 @@ mod tests {
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
         let (node, _) = nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Remove Selection (16 chars)"))
+            .find(|(_, node)| node.label() == Some("Remove Selected chat text (16 chars)"))
             .expect("selection has an accessible remove button");
         render(vec![egui::Event::AccessKitActionRequest(
             egui::accesskit::ActionRequest {

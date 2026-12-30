@@ -516,7 +516,7 @@ fn ctrl_c_and_ctrl_x_translate_to_copy_and_cut_events() {
 fn manager_dictation_shortcut_captures_context_and_reviews_before_sending() {
     let (ctx, mut state) = test_ctx_and_state();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let (_ev_tx, ev_rx) = crossbeam_channel::unbounded();
+    let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
     state.client = Some(crate::client::DaemonClientHandle {
         cmd_tx: tx,
         event_rx: ev_rx,
@@ -530,6 +530,7 @@ fn manager_dictation_shortcut_captures_context_and_reviews_before_sending() {
         ..Default::default()
     });
     state.manager.agent_id = Some("mgr-agent-1".into());
+    state.config.review_manager_dictation_before_send = true;
     state.composer_text = "draft text".into();
     state.focus_composer = true;
     run_pass(&ctx, &mut state, vec![]);
@@ -641,7 +642,17 @@ fn manager_dictation_shortcut_captures_context_and_reviews_before_sending() {
         "expected SendMessage directly to Manager agent, got {cmds:?}"
     );
 
-    // 4. Re-opening and pressing Escape cancels cleanly without sending.
+    let message_id = cmds.into_iter().find_map(|cmd| match cmd {
+        UiCommand::SendMessage { client_message_id, .. } => Some(client_message_id),
+        _ => None,
+    }).unwrap();
+    ev_tx.send(crate::client::DaemonEvent::MessageAnswered {
+        client_message_id: message_id,
+        queued: false,
+        error: None,
+    }).unwrap();
+
+    // Re-opening and pressing Escape cancels cleanly without sending.
     run_frame(
         3.0,
         vec![egui::Event::Key {
@@ -725,6 +736,117 @@ fn manager_dictation_shortcut_captures_context_and_reviews_before_sending() {
     assert!(state.manager.dictation.open);
     assert!(!state.dictation.is_recording());
     assert!(std::iter::from_fn(|| rx.try_recv().ok()).all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
+}
+
+#[test]
+fn manager_dictation_shortcut_auto_sends_with_attachments() {
+    use crate::client::DaemonEvent;
+    use crate::manager::DictationContext;
+
+    for (tap, review, cancel) in [(false, false, false), (true, false, false), (true, true, false), (true, false, true)] {
+        let (ctx, mut state) = test_ctx_and_state();
+        let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx: tx, event_rx });
+        state.connection = ConnectionState::Connected(Default::default());
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: crate::manager::PLUGIN.into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        state.manager.agent_id = Some("manager".into());
+        assert!(!state.config.review_manager_dictation_before_send);
+        state.config.review_manager_dictation_before_send = review;
+        ctx.enable_accesskit();
+
+        let frame = |state: &mut AppState, time, events| {
+            let mut input = raw_input(events);
+            input.time = Some(time);
+            input.focused = true;
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+            let accesskit = out.platform_output.accesskit_update.take();
+            out.drop_without_applying_deltas();
+            accesskit
+        };
+        let shortcut = |pressed| egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        };
+
+        frame(&mut state, 1.0, vec![shortcut(true)]);
+        assert!(state.dictation.is_recording());
+        state.manager.dictation.context = DictationContext::capture(&state, Some("highlighted chat"));
+        let id = state.dictation.stream_id().unwrap().to_owned();
+        let _ = state.dictation.on_ack(&id, -1);
+        let samples = crate::dictation::analyze_pcm16_frame(&[0; 1280]);
+        let actions = state.dictation.ingest_frame(samples, true);
+        state.apply_dictation_actions(&ctx, actions);
+
+        if tap {
+            let update = frame(&mut state, 1.05, vec![shortcut(false)]).unwrap();
+            assert!(state.dictation.is_recording());
+            let (node, _) = update.nodes.iter()
+                .find(|(_, node)| node.label() == Some("Remove Selected chat text (16 chars)"))
+                .expect("recording overlay exposes a remove button for selected chat text");
+            frame(&mut state, 1.10, vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: *node,
+                    data: None,
+                },
+            )]);
+            frame(&mut state, 1.20, vec![shortcut(true)]);
+        } else {
+            frame(&mut state, 1.35, vec![shortcut(false)]);
+        }
+
+        assert!(state.dictation.is_transcribing());
+        assert_eq!(state.manager.dictation.auto_send_on_final, !review);
+        assert!(std::iter::from_fn(|| commands.try_recv().ok())
+            .all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
+
+        events.send(DaemonEvent::DictationFinal {
+            dictation_id: id,
+            text: "Pin this workspace".into(),
+        }).unwrap();
+        let input = if cancel { press_with(Key::Escape, Modifiers::CTRL) } else { vec![] };
+        frame(&mut state, 1.50, input);
+        if cancel {
+            assert!(!state.manager.dictation.open);
+            assert!(state.manager.dictation.text.is_empty());
+            assert!(!state.dictation.is_active());
+            assert!(std::iter::from_fn(|| commands.try_recv().ok())
+                .all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
+            continue;
+        }
+        if review {
+            assert!(state.manager.dictation.open);
+            assert_eq!(state.manager.dictation.text, "Pin this workspace");
+            assert!(std::iter::from_fn(|| commands.try_recv().ok())
+                .all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
+            continue;
+        }
+
+        assert!(!state.manager.dictation.open);
+        let messages: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok())
+            .filter_map(|cmd| match cmd {
+                UiCommand::SendMessage { agent_id, text, .. } => Some((agent_id, text)),
+                _ => None,
+            })
+            .collect();
+        let [(agent_id, text)] = messages.as_slice() else {
+            panic!("expected one Manager message, got {messages:?}");
+        };
+        assert_eq!(agent_id, "manager");
+        assert!(text.starts_with("Pin this workspace\n\n<tpui-context>"));
+        assert!(text.contains("\"active\""));
+        assert_eq!(text.contains("highlighted chat"), !tap);
+    }
 }
 
 #[test]
