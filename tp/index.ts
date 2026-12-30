@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { checkSetting, help, note, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
+import { checkSetting, help, note, outputFormat, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
 import type { Invocation } from "./cli.ts";
 import { computerUsePrerequisites, computerUseText } from "./computer-use.ts";
 import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
@@ -32,6 +32,13 @@ import { isUnmigratedExistingPaseoHome, syncBundledPlugins } from "./plugins.ts"
 import type { SyncBundledPluginsResult } from "./plugins.ts";
 import { CONFIG, DAEMON_SETTINGS, MOUNTS, normalizeDaemonSetting, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import type { DaemonSettingName } from "./settings.ts";
+import {
+  defaultSshContext,
+  formatSshConnectText,
+  formatSshListText,
+  parseSshConfig,
+  runSshConnect,
+} from "./ssh.ts";
 import {
   buildDaemonStatusDetail,
   detectServiceStatus,
@@ -1482,6 +1489,33 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         endpoint = daemon.listen ?? endpoint;
         return result({ ...daemon, home: directory, endpoint, changed }, `home: ${directory}\nendpoint: ${endpoint}\n${daemonText(daemon)}`);
       });
+    case "ssh": {
+      if (args.list === "true") {
+        const listReport = parseSshConfig(args.config, HOME_DIR);
+        return result(listReport, formatSshListText(listReport));
+      }
+      if (!args.host) {
+        fail("usage", "missing <host>", "usage: tp ssh <host> [options] or tp ssh --list");
+      }
+      const ui = installedUi();
+      const interactive = outputFormat() === "text" && Boolean(process.stdout.isTTY);
+      const ctx = defaultSshContext({
+        paseoHome: directory,
+        sshConfigPath: args.config,
+        interactive,
+        tpuiPath: ui?.executable ?? null,
+        onNote: (msg) => note(msg),
+      });
+      const sshReport = await runSshConnect(ctx, {
+        host: args.host,
+        bootstrap: args.bootstrap === "true",
+        localPort: args.port !== undefined ? Number(args.port) : undefined,
+        remotePort: args["remote-port"] !== undefined ? Number(args["remote-port"]) : undefined,
+        noOpen: args["no-open"] === "true",
+        sshConfigPath: args.config,
+      });
+      return result(sshReport, formatSshConnectText(sshReport));
+    }
     case "config list": {
       const saved = savedConfig();
       const items = [...Object.keys(SETTINGS).map((name) => settingRow(name, saved)), ...Object.keys(DAEMON_SETTINGS).map((name) => daemonSetting(name as DaemonSettingName, directory))];

@@ -46,7 +46,10 @@ pub(crate) use resources::RemoteResourcesState;
 #[cfg(test)]
 pub(crate) use schedules::ScheduleLogsState;
 pub(crate) use schedules::{ScheduleDerivedState, ScheduleDraft, SchedulesState};
-pub(crate) use terminal::{TerminalDock, TerminalTabs};
+pub(crate) use terminal::{
+    MAX_PENDING_TERMINAL_INPUT_AGE, MAX_PENDING_TERMINAL_INPUT_BYTES, PendingTerminalInput,
+    TerminalDock, TerminalStreamCursor, TerminalTabs,
+};
 pub(crate) use timeline::{
     AgentTimeline, Reading, TaskStatus, TimelineRow, TimelineRowKind, open_key, reading_key,
     tool_label,
@@ -1362,7 +1365,9 @@ impl AppState {
         self.cancelling_closed_tabs.clear();
         self.tab_groups = TabGroupsState::default();
         self.split_layout = None;
+        self.terminal_dock = TerminalDock::default();
         self.split_terminal_docks.clear();
+        self.quick_terminal.dock = TerminalDock::default();
         self.pending_terminal_pane = None;
         self.browser.pane_url_drafts.clear();
         self.browser.pending_split_pane = None;

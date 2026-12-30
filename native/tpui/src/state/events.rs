@@ -145,7 +145,8 @@ impl AppState {
                 | DaemonEvent::Rtt(_)
                 | DaemonEvent::HistoryRead { .. }
                 | DaemonEvent::ArchivedAgentsListed { .. }
-                | DaemonEvent::TerminalFrame { .. } => None,
+                | DaemonEvent::TerminalFrame { .. }
+                | DaemonEvent::TerminalResumed { .. } => None,
                 DaemonEvent::TimelineLoaded { agent_id, .. } | DaemonEvent::TimelineFailed { agent_id, .. } => {
                     self.note_history(agent_id);
                     None
@@ -325,9 +326,11 @@ impl AppState {
                     self.alias_not_saved("the connection dropped. Check the list once it is back.");
                     self.terminal_dock.observing = None;
                     self.terminal_dock.ready = false;
+                    self.terminal_dock.reconnecting = self.terminal_dock.shown.is_some();
                     for dock in self.split_terminal_docks.values_mut() {
                         dock.observing = None;
                         dock.ready = false;
+                        dock.reconnecting = dock.shown.is_some();
                     }
                     self.pending_terminal_pane = None;
                     if std::mem::take(&mut self.terminal_tabs.creating) {
@@ -1946,6 +1949,11 @@ impl AppState {
                     }
                 }
                 DaemonEvent::TerminalFrame { generation, frame } => self.apply_terminal_frame(generation, frame),
+                DaemonEvent::TerminalResumed {
+                    generation,
+                    stream_epoch,
+                    stream_offset,
+                } => self.apply_terminal_resumed(generation, stream_epoch, stream_offset),
                 DaemonEvent::TerminalEnded { generation, error } => {
                     let slot = self.slot_for_terminal_generation(generation);
                     if let Some(slot) = slot {
@@ -1958,6 +1966,9 @@ impl AppState {
                             dock.grid = None;
                         }
                         dock.ready = false;
+                        dock.reconnecting = false;
+                        dock.stream_cursor = None;
+                        dock.pending_input.clear();
                         let id = dock.observing.clone();
                         match error {
                             Some(error) if !quick || error != "Terminal not found" => {
