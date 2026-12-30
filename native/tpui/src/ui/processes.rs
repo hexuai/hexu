@@ -206,6 +206,13 @@ impl ProcessPage {
         self.view
     }
 
+    pub fn set_view(&mut self, view: ProcessView) {
+        if self.view != view {
+            self.view = view;
+            self.ui_rev = self.ui_rev.wrapping_add(1);
+        }
+    }
+
     pub const fn has_prompt(&self) -> bool {
         self.pending_prompt.is_some()
     }
