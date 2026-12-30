@@ -184,9 +184,16 @@ Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**)
 
 ## Spydr
 
-**Tools → Spydr** splits large tasks recursively (<=3 levels) across a workspace: workers execute parts, reviewers return notes, results merge upward, you approve the final result. The run is drawn as a spider web; click or use arrow keys for a task's result, review, and chats.
+**Tools → Spydr** splits work across agents in one workspace. Agents share your permissions and may incur charges. Keep TPUI open to launch new agents. Runs resume when you reopen it.
 
-Defaults: 4 concurrent agents (changeable mid-run), 1 worker/task (multi-worker tasks told not to edit files), 40 tasks/run. Shares workspace permissions; may incur charges. Launches new agents only while TPUI is open (resumes on reopen); archives finished chats unless **Keep chats** is on. Disable in **Settings → Plugins**.
+1. Name the task, choose a [workspace](#choosing-a-workspace) and check the provider and model.
+2. Open **Run options** to adjust the split depth for this run. The default is three levels. A high workload warning estimates how many tasks the run can create before retries. Changes to concurrency, workers per task and task limits also affect other runs on this daemon.
+3. Select **Start** or press Ctrl+Enter (⌘ Enter on macOS). The sidebar counts active runs and those awaiting approval.
+4. Select a task or use the arrow keys to inspect results, reviews and chats. Enter opens the root from the web when no task is selected. Approve the final result or send it back with feedback. Press N on the web to start another draft.
+
+Spydr defaults to four agents across runs, one worker per task and 40 tasks per run. Multiple workers receive instructions to return answers without editing files. Spydr archives finished chats unless **Keep chats** is on.
+
+Open Spydr settings for **Limits**, role assignments under **Models**, and **Presets**. Applying a preset replaces role assignments. Disable Spydr in **Settings → Plugins**.
 
 ![A task split into subtasks in a spider web, with a spider for each agent at work](../images/screenshots/tpui-spydr.png)
 

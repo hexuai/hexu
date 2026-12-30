@@ -12,7 +12,7 @@ use crate::icons::{BrandIcon, Icon};
 use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
 use crate::session::{recall, remember};
 use crate::spydr::{
-    AGENTS, Call, Depth, Draft, Event, Merge, Place, Role, Settings, Spydr, Status, TASKS, Task, TaskId, WORKERS, What,
+    AGENTS, MAX_DESCRIPTION, MAX_TITLE, TIMEOUT_MINUTES, Call, Depth, Draft, Event, Merge, Place, Role, Settings, Spydr, Status, TASKS, Task, TaskId, WORKERS, What,
 };
 use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
@@ -28,6 +28,7 @@ use egui::{
     UiBuilder, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::RangeInclusive;
 use look::{Look, PILL};
@@ -52,6 +53,14 @@ enum Screen {
     Run,
     New,
     Settings,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SettingsTab {
+    #[default]
+    Limits,
+    Models,
+    Presets,
 }
 
 /// Confirmation prompt inside details panel.
@@ -84,6 +93,16 @@ impl Group {
         }
     }
 
+    const fn icon(self) -> Icon {
+        match self {
+            Self::NeedsYou => Icon::MessageCircleQuestionMark,
+            Self::AtWork => Icon::Zap,
+            Self::Failed => Icon::CircleX,
+            Self::Waiting => Icon::Clock,
+            Self::Done => Icon::CircleCheck,
+        }
+    }
+
     const fn tint(self, look: &Look) -> Color32 {
         match self {
             Self::NeedsYou => look.asks,
@@ -98,6 +117,9 @@ impl Group {
 #[derive(Default)]
 pub struct View {
     screen: Screen,
+    settings_tab: SettingsTab,
+    return_to: Screen,
+    options: bool,
     /// Selected run (defaults to newest).
     run: Option<TaskId>,
     selected: Option<TaskId>,
@@ -110,8 +132,17 @@ pub struct View {
 }
 
 impl View {
+    fn open_settings(&mut self) {
+        self.return_to = self.screen;
+        self.screen = Screen::Settings;
+    }
+
     /// Closes what is open on top of the web. Returns whether there was something.
     pub fn step_back(&mut self) -> bool {
+        if self.screen == Screen::Settings {
+            self.screen = self.return_to;
+            return true;
+        }
         self.asking.take().is_some()
             || std::mem::take(&mut self.screen) != Screen::Run
             || self.selected.take().is_some()
@@ -317,8 +348,9 @@ pub(crate) fn apply_model_preset(
 
 /// What the user asked for in a frame.
 enum Action {
+    RetrySave,
     Open(String),
-    Start(Draft, Place),
+    Start(Draft, Place, Box<Settings>),
     Set(Box<Settings>),
     Pause(TaskId, bool),
     Retry(TaskId),
@@ -335,13 +367,17 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let spydr = &mut state.spydr;
     match action {
         None => {}
+        Some(Action::RetrySave) => spydr.retry_save(),
         Some(Action::Set(settings)) => spydr.set_settings(*settings),
         Some(Action::Pause(id, paused)) => spydr.set_paused(id, paused),
         Some(Action::Retry(id)) => spydr.retry(id),
         Some(Action::Approve(id)) => spydr.approve(id),
         Some(Action::Reject(id, notes)) => spydr.reject(id, &notes),
         Some(Action::Delete(id)) => spydr.delete(id),
-        Some(Action::Start(draft, place)) => view.open_run(Some(spydr.submit(&draft, place))),
+        Some(Action::Start(draft, place, settings)) => {
+            spydr.set_settings(*settings);
+            view.open_run(Some(spydr.submit(&draft, place)));
+        }
         Some(Action::Open(id)) => {
             spydr.view = view;
             state.select_agent(id);
@@ -366,6 +402,15 @@ impl Page<'_> {
 
     fn show(mut self, ui: &mut Ui) -> Option<Action> {
         let spydr = &self.state.spydr;
+        if let Some(error) = &spydr.open_error {
+            let text = format!("Cannot open Spydr runs. Retrying in a few seconds. {error}");
+            notice(ui, &self.p, Icon::CircleAlert, Tone::Danger, &text);
+            return None;
+        }
+        if spydr.opening() {
+            empty_state(ui, &self.p, Icon::Clock, "Opening Spydr", "Loading runs for this daemon.", None);
+            return None;
+        }
         if spydr.is_elsewhere() {
             let detail = "It shows here once that window is closed.";
             empty_state(ui, &self.p, Icon::Lock, "Another window runs Spydr for this daemon", detail, None);
@@ -373,7 +418,7 @@ impl Page<'_> {
         }
         let tasks = spydr.tasks();
         self.view.selected = self.view.selected.filter(|id| tasks.contains_key(id));
-        self.view.run = self.view.run.filter(|id| tasks.contains_key(id)).or_else(|| spydr.roots().last());
+        self.view.run = self.view.run.filter(|id| tasks.contains_key(id)).or_else(|| spydr.roots().next_back());
         if self.view.screen == Screen::Settings {
             return self.show_settings(ui);
         }
@@ -384,12 +429,15 @@ impl Page<'_> {
         }
     }
 
-    fn show_save_error(&self, ui: &mut Ui, p: &Palette) {
+    fn show_save_error(&self, ui: &mut Ui, p: &Palette) -> bool {
         if let Some(error) = &self.spydr().save_error {
-            let text = format!("The runs could not be saved and will be lost when the window closes: {error}");
+            let text = format!("Changes could not be saved. Keep this window open. {error}");
             notice(ui, p, Icon::CircleAlert, Tone::Danger, &text);
+            let retry = TextButton::new(ButtonKind::Secondary, "Retry save").show(ui, p).clicked();
             ui.add_space(12.0);
+            return retry;
         }
+        false
     }
 
     // -- The run ---------------------------------------------------------------------------------
@@ -482,6 +530,14 @@ impl Page<'_> {
     /// Run items awaiting user input, most urgent first.
     fn banner(&self, run: TaskId, cards: &BTreeMap<TaskId, Card>) -> Option<Banner> {
         let spydr = self.spydr();
+        if spydr.save_error.is_some() {
+            return Some(Banner {
+                tint: self.look.failed,
+                text: "Changes not saved".into(),
+                button: "Details",
+                goal: Goal::Settings,
+            });
+        }
         let asks = spydr.subtree(run).into_iter().find_map(|id| {
             let call = spydr.calls(id).find(|call| self.asks(call))?;
             let text = format!("An agent asks you about \"{}\"", spydr.tasks()[&id].title);
@@ -493,8 +549,11 @@ impl Page<'_> {
                 let text = "The result is ready for your approval".to_owned();
                 Some(Banner { tint: self.look.done, text, button: "Read it", goal: Goal::Task(run) })
             }
-            Status::Failed => {
-                let text = "The run failed. What is done is kept.".to_owned();
+            Status::Closed if !selected => {
+                Some(Banner { tint: self.look.done, text: "Run complete".into(), button: "View result", goal: Goal::Task(run) })
+            }
+            Status::Failed if !selected => {
+                let text = "Run failed. Retry keeps completed work.".to_owned();
                 Some(Banner { tint: self.look.failed, text, button: "Retry", goal: Goal::Retry(run) })
             }
             _ => None,
@@ -527,6 +586,10 @@ impl Page<'_> {
             return None;
         }
         match &banner.goal {
+            Goal::Settings => {
+                self.view.open_settings();
+                None
+            }
             Goal::Chat(id) => Some(Action::Open(id.clone())),
             Goal::Retry(id) => Some(Action::Retry(*id)),
             Goal::Task(id) => {
@@ -594,7 +657,7 @@ impl Page<'_> {
                 self.view.screen = Screen::New;
             }
             if IconButton::new(Icon::Settings, "Spydr settings").show(ui, &p).clicked() {
-                self.view.screen = Screen::Settings;
+                self.view.open_settings();
             }
             let is_open = activity && self.view.selected.is_none();
             if IconButton::new(Icon::ListOrdered, "Activity").active(is_open).show(ui, &p).clicked() {
@@ -604,7 +667,8 @@ impl Page<'_> {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let title = &spydr.tasks()[&run].title;
                 let style = SelectStyle {
-                    dot: Some(cards[&run].tint),
+                    icon: Some(cards[&run].icon),
+                    inner_scroll: true,
                     tooltip: "Runs",
                     max_text_width: (ui.available_width() - 60.0).max(40.0),
                     menu_width: 340.0,
@@ -613,21 +677,24 @@ impl Page<'_> {
                 };
                 let mut picked = None;
                 select(ui, &p, "spydr_run", title, style, |ui| {
-                    let roots: Vec<_> = spydr.roots().collect();
-                    for id in roots.into_iter().rev() {
-                        let task = &spydr.tasks()[&id];
-                        let progress = self.progress(id, task);
-                        let row = MenuRow {
-                            label: &task.title,
-                            detail: &progress.text,
-                            detail_at_edge: true,
-                            selected: id == run,
-                            ..Default::default()
-                        };
-                        if menu_row(ui, &p, row).clicked() {
-                            picked = Some(id);
+                    let roots = spydr.roots();
+                    let row = super::widgets::menu_row_height();
+                    egui::ScrollArea::vertical().show_rows(ui, row, roots.len(), |ui, shown| {
+                        for id in roots.rev().skip(shown.start).take(shown.len()) {
+                            let task = &spydr.tasks()[&id];
+                            let progress = self.progress(id, task);
+                            let row = MenuRow {
+                                label: &task.title,
+                                detail: &progress.text,
+                                detail_at_edge: true,
+                                selected: id == run,
+                                ..Default::default()
+                            };
+                            if menu_row(ui, &p, row).clicked() {
+                                picked = Some(id);
+                            }
                         }
-                    }
+                    });
                 });
                 if picked.is_some() {
                     self.view.open_run(picked);
@@ -640,21 +707,32 @@ impl Page<'_> {
     fn show_chips(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, cards: &BTreeMap<TaskId, Card>, right: f32) {
         let (p, look) = (self.p, self.look);
         let spydr = &self.state.spydr;
-        let all = spydr.subtree(run);
-        let group_of = |id: &TaskId| match cards.get(id) {
-            Some(card) => card.group,
-            None => self.progress(*id, &spydr.tasks()[id]).group,
+        let mut counts = [0_usize; Group::ALL.len()];
+        let mut targets = [None; Group::ALL.len()];
+        let selected = self.view.selected.unwrap_or_default();
+        let mut count = |id: TaskId, group: Group| {
+            counts[group as usize] += 1;
+            let target = &mut targets[group as usize];
+            if target.is_none_or(|old| (id <= selected, id) < (old <= selected, old)) {
+                *target = Some(id);
+            }
         };
-        let mut members = Group::ALL.map(|_| Vec::new());
-        for id in &all {
-            members[group_of(id) as usize].push(*id);
+        if self.view.folded.is_empty() {
+            for (&id, card) in cards {
+                count(id, card.group);
+            }
+        } else {
+            for id in spydr.subtree(run) {
+                count(id, cards.get(&id).map_or_else(|| self.progress(id, &spydr.tasks()[&id]).group, |c| c.group));
+            }
         }
+        let total = counts.iter().sum::<usize>();
         let mut at = Pos2::new(bar.left() + 2.0, bar.bottom() + 8.0);
         let start = at.x;
-        let is_tight = bar.width() < 520.0;
+        let is_tight = right - start < ui_row(520.0);
         let mut picked = None;
-        for (group, ids) in Group::ALL.into_iter().zip(&members).filter(|(_, ids)| !ids.is_empty()) {
-            let text = if is_tight { ids.len().to_string() } else { format!("{} {}", ids.len(), group.label()) };
+        for (group, count) in Group::ALL.into_iter().zip(counts).filter(|(_, count)| *count > 0) {
+            let text = if is_tight { count.to_string() } else { format!("{count} {}", group.label()) };
             let font = ui_font(Weight::Medium, 12.0);
             let galley = cached_no_wrap_galley(ui.painter(), &text, font, p.foreground);
             let size = Vec2::new(galley.size().x + 31.0, ui_row(24.0));
@@ -670,12 +748,12 @@ impl Page<'_> {
             let edge = Stroke::new(1.0, tint.gamma_multiply(if is_hot { 0.9 } else { 0.4 }));
             ui.painter().rect_filled(rect, round, p.surface1);
             ui.painter().rect(rect, round, fill, edge, StrokeKind::Inside);
-            ui.painter().circle_filled(Pos2::new(rect.left() + 13.0, rect.center().y), 3.5, tint);
+            paint_icon(ui, group.icon(), Pos2::new(rect.left() + 12.0, rect.center().y), 13.0, look.text(tint));
             ui.painter().galley(Pos2::new(rect.left() + 22.0, rect.center().y - galley.size().y * 0.5), galley, p.foreground);
-            resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &text));
+            resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("{count} {}", group.label())));
+            let resp = if is_tight { super::widgets::tooltip(resp, &p, group.label(), None) } else { resp };
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                let next = ids.iter().find(|id| self.view.selected.is_some_and(|selected| **id > selected));
-                picked = next.or(ids.first()).copied();
+                picked = targets[group as usize];
             }
             at.x = rect.right() + 6.0;
         }
@@ -693,8 +771,8 @@ impl Page<'_> {
         let line = Rect::from_min_size(Pos2::new(start, at.y + ui_row(24.0) + 8.0), Vec2::new(width, 3.0));
         ui.painter().rect_filled(line, 1.5, p.foreground.gamma_multiply(0.1));
         let mut from = line.left();
-        for (group, ids) in Group::ALL.into_iter().zip(&members) {
-            let share = ids.len() as f32 / all.len() as f32;
+        for (group, count) in Group::ALL.into_iter().zip(counts) {
+            let share = count as f32 / total as f32;
             let share = flow::toward(ui.scope_id().with(("share", group as usize)), share, 0.002);
             let to = from + width * share;
             ui.painter().rect_filled(Rect::from_x_y_ranges(from..=to, line.y_range()), 1.5, group.tint(&look));
@@ -708,7 +786,7 @@ impl Page<'_> {
     /// Web display-mode toggles.
     fn show_controls(&mut self, ui: &mut Ui, view: Rect, free: Rect, mode: Mode) -> Option<Action> {
         let p = self.p;
-        let mut settings = self.spydr().settings().clone();
+        let mut concurrency = self.spydr().settings().concurrency;
         let id = ui.scope_id().with("controls");
         let last = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(290.0);
         let size = Vec2::new(last + 12.0, ui_row(28.0) + 12.0);
@@ -745,11 +823,13 @@ impl Page<'_> {
                 let (icon, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                 paint_icon(ui, Icon::Bot, icon.center(), 15.0, p.foreground_muted);
                 lines_tooltip(resp, &p, &[("Agents at once, in all runs together".to_owned(), true)]);
-                stepper(ui, &p, "Agents at once", &mut settings.concurrency, AGENTS, 1);
+                stepper(ui, &p, "Agents at once", &mut concurrency, AGENTS, 1);
             }
         });
         ui.data_mut(|d| d.insert_temp(id, used.response.rect.width()));
-        (settings != *self.spydr().settings()).then(|| Action::Set(settings.into()))
+        (concurrency != self.spydr().settings().concurrency).then(|| {
+            Action::Set(Box::new(Settings { concurrency, ..self.spydr().settings().clone() }))
+        })
     }
 
     /// Keys for the web: arrows go from task to task.
@@ -758,6 +838,14 @@ impl Page<'_> {
             return;
         }
         let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        if pressed(Key::N) {
+            self.view.screen = Screen::New;
+            return;
+        }
+        if pressed(Key::Enter) && self.view.selected.is_none() {
+            self.view.go_to(run, self.state.spydr.tasks());
+            return;
+        }
         if pressed(Key::F) {
             (self.view.stage.camera, self.view.stage.follows) = (None, false);
         }
@@ -850,21 +938,29 @@ impl Page<'_> {
     fn show_activity(&mut self, ui: &mut Ui, run: TaskId) {
         let p = self.p;
         let spydr = &self.state.spydr;
-        let all = spydr.subtree(run);
-        let events: Vec<_> = spydr.log().iter().rev().filter(|event| all.contains(&event.task)).collect();
+        let events = spydr.activity(run);
         let mut picked = None;
         egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 6, top: 14, bottom: 6 }).show(ui, |ui| {
-            ui.label(heading_text(&p, "Activity"));
+            ui.horizontal(|ui| {
+                ui.label(heading_text(&p, "Activity"));
+                ui.label(muted(&p, "Newest first"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if IconButton::new(Icon::X, "Close activity").small().show(ui, &p).clicked() {
+                        remember(ACTIVITY_KEY, false);
+                    }
+                });
+            });
             ui.add_space(8.0);
             if events.is_empty() {
                 ui.label(muted(&p, "No recent events in this run."));
                 return;
             }
             let row = ui_row(44.0);
-            let area = egui::ScrollArea::vertical().id_salt("spydr_activity").auto_shrink([false, false]);
+            let area = egui::ScrollArea::vertical().id_salt(("spydr_activity", run)).auto_shrink([false, false]);
             ui.spacing_mut().item_spacing.y = 0.0;
             area.show_rows(ui, row, events.len(), |ui, shown| {
-                for event in &events[shown] {
+                for &index in &events[shown] {
+                    let event = &spydr.log()[index];
                     if self.show_event(ui, event, row) {
                         picked = Some(event.task);
                     }
@@ -891,12 +987,17 @@ impl Page<'_> {
         let right = rect.right() - galley.size().x;
         ui.painter().galley(Pos2::new(right, mark.y - galley.size().y * 0.5), galley, p.foreground_muted);
         let left = rect.left() + 24.0;
-        let font = ui_font(Weight::Regular, 13.0);
+        let font = ui_font(Weight::Medium, 13.0);
         paint_truncated_text(ui.painter(), left, mark.y, right - left - 8.0, &text, font, p.foreground);
         let font = ui_font(Weight::Regular, 12.0);
         let y = rect.center().y + ui_row(9.0);
         paint_truncated_text(ui.painter(), left, y, rect.right() - left, title, font, p.foreground_muted);
         resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("{title}: {text}, {time}")));
+        let resp = if resp.hovered() {
+            lines_tooltip(resp, p, &[(title.clone(), true), (text, false)])
+        } else {
+            resp
+        };
         resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }
 
@@ -931,20 +1032,23 @@ impl Page<'_> {
             self.view.select(None);
         }
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             pill(ui, &self.look, progress.tint, &progress.text);
             let time = self.time_of(id, task);
             if !time.is_empty() {
                 ui.label(egui::RichText::new(time).font(ui_mono(11.0)).color(p.foreground_muted));
             }
-            if let Some(parent) = task.parent {
+        });
+        if let Some(parent) = task.parent {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
                 let label = format!("Part of {}", spydr.tasks()[&parent].title);
                 let link = egui::Label::new(muted(&p, label)).truncate().sense(Sense::click());
                 if ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.view.go_to(parent, spydr.tasks());
                 }
-            }
-        });
+            });
+        }
         ui.add_space(12.0);
         action = self.show_task_buttons(ui, id, task).or(action);
 
@@ -988,13 +1092,19 @@ impl Page<'_> {
             self.markdown(ui, "verdict", &verdict.notes);
         }
         if task.candidates.len() > 1 {
-            self.heading(ui, "Results of the workers");
+            self.heading(ui, "Compare worker results");
             for (at, text) in task.candidates.iter().enumerate().filter(|(_, text)| !text.is_empty()) {
-                let title = egui::RichText::new(format!("Worker {}", at + 1)).font(ui_font(Weight::Regular, 13.0));
+                let chosen = task.result.as_deref() == Some(text.as_str());
+                let name = if chosen { "Matches result" } else { "Answer" };
+                let title = egui::RichText::new(format!("Worker {} · {name}", at + 1))
+                    .font(ui_font(Weight::Medium, 13.0)).color(p.foreground);
                 egui::CollapsingHeader::new(title)
                     .id_salt(("spydr_candidate", id, at))
                     .icon(fold_icon(&self.p))
-                    .show(ui, |ui| self.markdown(ui, "candidate", text));
+                    .show(ui, |ui| {
+                        copy_button(ui, &p, "Copy worker answer", text);
+                        self.markdown(ui, ("candidate", at), text);
+                    });
             }
         }
         if !task.memory.is_empty() {
@@ -1089,15 +1199,13 @@ impl Page<'_> {
         let is_known = self.state.agents.contains_key(call.agent_id());
         let mut open = false;
         let text = if self.asks(call) { "Asks you" } else { call.progress() };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.set_min_height(ui_row(CONTROL_HEIGHT));
             ui.label(egui::RichText::new(call.role.label()).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
             ui.label(muted(p, text));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if is_known {
-                    open = TextButton::new(ButtonKind::Secondary, "Open chat").show(ui, p).clicked();
-                }
-            });
+            if is_known {
+                open = TextButton::new(ButtonKind::Secondary, "Open chat").show(ui, p).clicked();
+            }
         });
         ui.add_space(4.0);
         open.then(|| Action::Open(call.agent_id().to_owned()))
@@ -1138,7 +1246,7 @@ impl Page<'_> {
         ui.set_clip_rect(ui.clip_rect().intersect(view));
         let column = page_column(view.width(), PAGE_WIDTH);
         let hook = Pos2::new(view.center().x + column * 0.5 - 54.0, view.top() + 96.0);
-        let is_ready = self.start_error(&draft, self.place_of(&draft).as_ref(), &settings).is_none();
+        let is_ready = self.start_error(&draft, &settings).is_none();
         let ready = flow::toward(ui.scope_id().with("ready"), f32::from(u8::from(is_ready)), 0.01);
         web::paint_empty(ui, &self.look, view, self.texture, hook, ready);
 
@@ -1152,133 +1260,142 @@ impl Page<'_> {
                     self.view.screen = Screen::Run;
                 }
                 if TextButton::new(ButtonKind::Ghost, "Settings").icon(Icon::Settings).show(ui, &p).clicked() {
-                    self.view.screen = Screen::Settings;
+                    self.view.open_settings();
                 }
             });
-            ui.add_space(34.0);
-            let headline = egui::RichText::new("What should be done?").font(ui_font(Weight::SemiBold, 28.0)).color(p.foreground);
+            ui.add_space(16.0);
+            let size = if column < 480.0 { 21.0 } else { 26.0 };
+            let headline = egui::RichText::new("What should be done?").font(ui_font(Weight::SemiBold, size)).color(p.foreground);
             ui.label(headline);
             ui.add_space(2.0);
-            let text = "Spydr splits it into a web of smaller tasks, and agents bring the results back together.";
-            let right = ui.available_width() - 110.0;
+            let text = "Spydr splits work across agents, reviews subtasks and combines their results.";
+            let right = ui.available_width() - if column < 480.0 { 0.0 } else { 110.0 };
             ui.scope(|ui| {
                 ui.set_max_width(right.max(180.0));
                 ui.label(egui::RichText::new(text).font(ui_font(Weight::Regular, 14.0)).color(p.foreground_muted));
             });
-            ui.add_space(22.0);
-            self.show_save_error(ui, &p);
+            ui.add_space(16.0);
+            if self.show_save_error(ui, &p) {
+                action = Some(Action::RetrySave);
+            }
             let frame = egui::Frame::new()
                 .fill(p.surface1)
                 .stroke(Stroke::new(1.0, p.border_accent))
                 .corner_radius(12)
-                .inner_margin(egui::Margin::same(20));
+                .inner_margin(egui::Margin::same(if column < 480.0 { 12 } else { 20 }));
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                action = self.show_fields(ui, &mut draft, &mut settings);
+                action = self.show_fields(ui, &mut draft, &mut settings).or(action.take());
             });
         });
         if draft != before {
             remember(DRAFT_KEY, &draft);
         }
         self.view.draft = Some(draft);
-        // Settings changed on launch frame persist next frame.
         action.or_else(|| (settings != *state.spydr.settings()).then(|| Action::Set(settings.into())))
     }
 
-    fn place_of(&self, draft: &Draft) -> Option<Place> {
-        let id = draft.workspace.as_ref()?;
-        let cwd = self.state.workspaces.get(id)?.directory().to_owned();
-        (!cwd.is_empty()).then(|| Place { workspace: id.clone(), cwd })
-    }
-
-    fn show_fields(&self, ui: &mut Ui, draft: &mut Draft, settings: &mut Settings) -> Option<Action> {
+    fn show_fields(&mut self, ui: &mut Ui, draft: &mut Draft, settings: &mut Settings) -> Option<Action> {
         let p = self.p;
         let state = self.state;
         let width = ui.available_width();
         let label = |ui: &mut Ui, text: &str| {
-            ui.label(muted(&p, text));
+            ui.label(heading_text(&p, text));
             ui.add_space(4.0);
         };
         label(ui, "Task");
-        text_field(ui, &p, "spydr_title", &mut draft.title, "Name it in a line", width, FieldStyle::default());
+        text_field(ui, &p, "spydr_title", &mut draft.title, "Write a migration guide", width, FieldStyle::default());
         ui.add_space(12.0);
-        label(ui, "Description");
-        let hint = "What the agents have to know: goal, constraints, and what the result should look like.";
-        growing_field(ui, &p, "spydr_description", &mut draft.description, hint, width);
+        label(ui, "Description (optional)");
+        growing_field(ui, &p, "spydr_description", &mut draft.description, "Goals, constraints and expected output", width);
         ui.add_space(12.0);
-
-        let default = format!("As in the settings, {}", depth_label(settings.max_depth));
-        let depth = draft.depth.map(levels_of);
-        let half = if width < 460.0 { width } else { (width - 12.0) * 0.5 };
-        let is_wide = half < width;
-        let place = |ui: &mut Ui, draft: &mut Draft| {
-            label(ui, "Workspace");
-            super::workspace_picker::show(ui, self.state, &p, "spydr_workspace", half, &mut draft.workspace, None);
-        };
-        let levels = |ui: &mut Ui, draft: &mut Draft| {
-            label(ui, "Depth of the web");
-            let text = depth.map_or(default.clone(), depth_label);
-            let picked = depth_select(ui, &p, "spydr_draft_depth", half, &text, Some(&default), depth);
+        label(ui, "Workspace");
+        super::workspace_picker::show(ui, state, &p, "spydr_workspace", width, &mut draft.workspace, None);
+        ui.add_space(12.0);
+        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model);
+        let overrides = settings.role_models.iter().flatten().count();
+        if overrides > 0 {
+            ui.add_space(4.0);
+            let text = format!("{} in Settings", plural(overrides, "role override"));
+            if TextButton::new(ButtonKind::Ghost, &text).icon(Icon::Settings).show(ui, &p).clicked() {
+                self.view.settings_tab = SettingsTab::Models;
+                self.view.open_settings();
+            }
+        }
+        ui.add_space(14.0);
+        row_rule(ui, &p);
+        let expanded = self.view.options;
+        let icon = if expanded { Icon::ChevronUp } else { Icon::ChevronDown };
+        if TextButton::new(ButtonKind::Ghost, "Run options").icon(icon).show(ui, &p).clicked() {
+            self.view.options = !expanded;
+        }
+        if self.view.options {
+            ui.add_space(6.0);
+            label(ui, "Split depth for this run");
+            let default = format!("Default · {}", depth_label(settings.max_depth));
+            let depth = draft.depth.map(levels_of);
+            let text = depth.map(depth_label);
+            let picked = depth_select(ui, &p, "spydr_draft_depth", width, text.as_deref().unwrap_or(&default), Some(&default), depth);
             if let Some(picked) = picked {
                 draft.depth = picked.map(|levels| levels.map_or(Depth::Unlimited, Depth::Levels));
             }
-        };
-        if is_wide {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                ui.vertical(|ui| place(ui, draft));
-                ui.vertical(|ui| levels(ui, draft));
-            });
-        } else {
-            place(ui, draft);
+            if draft.depth.map(levels_of).unwrap_or(settings.max_depth) != Some(0) {
+                ui.add_space(8.0);
+                checkbox(ui, &p, &mut draft.force_split, "Request a split even for a small task");
+            }
             ui.add_space(12.0);
-            levels(ui, draft);
+            ui.label(muted(&p, "These limits also affect running tasks on this daemon."));
+            ui.add_space(6.0);
+            self.show_numbers(ui, width, settings);
+        } else {
+            let depth = draft.depth.map(levels_of).unwrap_or(settings.max_depth);
+            let split = if draft.force_split && depth != Some(0) { " · Split requested" } else { "" };
+            let budget = settings.max_tasks.map_or_else(|| "No task limit".into(), |n| format!("{n} tasks max"));
+            let summary = format!("{}{} · {} · {} at once · {} per task", depth_label(depth), split, budget,
+                plural(settings.concurrency, "agent"), plural(settings.workers, "worker"));
+            ui.label(muted(&p, summary));
         }
-        ui.add_space(12.0);
-        if settings.role_models.iter().any(Option::is_some) {
-            ui.label(muted(&p, "Some roles use their own models. See Spydr settings."));
+        if settings.workers > 1 {
+            ui.add_space(6.0);
+            ui.label(muted(&p, "Multiple workers are instructed to return answers without editing files."));
         }
-        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model);
-        ui.add_space(12.0);
-        self.show_numbers(ui, width, settings);
-        if depth.unwrap_or(settings.max_depth) != Some(0) {
-            ui.add_space(14.0);
-            checkbox(ui, &p, &mut draft.force_split, "Always split, even where one agent could do it all");
-        }
-        ui.add_space(18.0);
-
-        let place = self.place_of(draft);
-        let reason = self.start_error(draft, place.as_ref(), settings);
+        ui.add_space(10.0);
+        row_rule(ui, &p);
+        show_scale_warning(ui, &p, settings, draft.depth.map(levels_of).unwrap_or(settings.max_depth));
+        let reason = self.start_error(draft, settings);
         let mut start = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(12.0, 6.0);
             let button = TextButton::new(ButtonKind::Primary, "Start").icon(Icon::Zap);
             start = ui.add_enabled_ui(reason.is_none(), |ui| button.show(ui, &p)).inner.clicked();
-            if let Some(reason) = reason {
-                ui.add(egui::Label::new(muted(&p, reason)).wrap());
+            if let Some(reason) = &reason {
+                ui.add(egui::Label::new(muted(&p, reason.as_ref())).wrap());
+            } else {
+                ui.label(muted(&p, if cfg!(target_os = "macos") { "⌘ Enter" } else { "Ctrl + Enter" }));
             }
         });
-        // As in the message box, for a form that is filled in from the keyboard.
-        start |= reason.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-        ui.add_space(12.0);
-        let text = "Agents work in the folder of the workspace with your normal permissions, and use your plan or credits.";
+        start |= reason.is_none() && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        ui.add_space(8.0);
+        let text = "Agents use your workspace permissions and plan credits. Keep the app open to launch new agents.";
         ui.label(egui::RichText::new(text).font(ui_font(Weight::Regular, 12.0)).color(p.foreground_muted));
-        let place = place.filter(|_| start)?;
-        // The next run is likely in the same workspace and of the same kind.
-        let next = Draft { title: String::new(), description: String::new(), ..draft.clone() };
-        Some(Action::Start(std::mem::replace(draft, next), place))
+        if !start {
+            return None;
+        }
+        let workspace = draft.workspace.clone()?;
+        let cwd = state.workspaces.get(&workspace)?.directory().to_owned();
+        let next = Draft { workspace: Some(workspace.clone()), depth: draft.depth, force_split: draft.force_split, ..Draft::default() };
+        Some(Action::Start(std::mem::replace(draft, next), Place { workspace, cwd }, Box::new(std::mem::take(settings))))
     }
 
     /// How many agents a run gets.
     fn show_numbers(&self, ui: &mut Ui, width: f32, settings: &mut Settings) {
         let p = self.p;
-        let mut numbers = vec![
-            ("Agents at once", &mut settings.concurrency, AGENTS, 1),
-            ("Workers on a task", &mut settings.workers, WORKERS, 1),
-        ];
-        if let Some(most) = &mut settings.max_tasks {
-            numbers.push(("Tasks at most", most, TASKS, 5));
-        }
+        let numbers = [
+            Some(("Agents at once", &mut settings.concurrency, AGENTS, 1)),
+            Some(("Workers on a task", &mut settings.workers, WORKERS, 1)),
+            settings.max_tasks.as_mut().map(|most| ("Tasks at most", most, TASKS, 5)),
+        ].into_iter().flatten();
         if width < 460.0 {
             for (name, value, range, step) in numbers {
                 ui.horizontal(|ui| {
@@ -1302,19 +1419,42 @@ impl Page<'_> {
         });
     }
 
-    fn start_error(&self, draft: &Draft, place: Option<&Place>, settings: &Settings) -> Option<&'static str> {
+    fn start_error(&self, draft: &Draft, settings: &Settings) -> Option<Cow<'static, str>> {
         let state = self.state;
+        let workspace = draft.workspace.as_ref().and_then(|id| state.workspaces.get(id));
         if !matches!(state.connection, ConnectionState::Connected(_)) {
-            Some("Connect to a daemon to start.")
-        } else if draft.title.trim().is_empty() {
-            Some("Name the task to start.")
-        } else if place.is_none() {
-            Some("Choose a workspace to start.")
-        } else if !Role::ALL.iter().all(|role| settings.model_for(*role).is_available(&state.providers)) {
-            Some("Choose an available provider and model. Each role can have its own in the settings.")
-        } else {
-            None
+            return Some("Connect to a daemon to start.".into());
         }
+        if draft.title.trim().is_empty() {
+            return Some("Name the task to start.".into());
+        }
+        for (text, limit, field) in [
+            (&draft.title, MAX_TITLE, "task name"),
+            (&draft.description, MAX_DESCRIPTION, "description"),
+        ] {
+            if text.len() > limit && text.trim().chars().nth(limit).is_some() {
+                return Some(format!("Shorten the {field} to {limit} characters.").into());
+            }
+        }
+        if workspace.is_none_or(|ws| ws.directory().is_empty()) {
+            return Some("Choose a workspace to start.".into());
+        }
+        let split = draft.depth.map(levels_of).unwrap_or(settings.max_depth) != Some(0);
+        for role in Role::ALL {
+            let needed = match role {
+                Role::Worker => true,
+                Role::Aggregator => settings.workers > 1,
+                _ => split,
+            };
+            if needed && !settings.model_for(role).is_available(&state.providers) {
+                return Some(if settings.role_models[role as usize].is_some() {
+                    format!("Change the {} assignment in Settings → Models.", role.label()).into()
+                } else {
+                    "Choose an available provider and model.".into()
+                });
+            }
+        }
+        None
     }
 
     // -- Settings --------------------------------------------------------------------------------
@@ -1324,16 +1464,36 @@ impl Page<'_> {
         let state = self.state;
         let mut settings = state.spydr.settings().clone();
         choose_provider(&mut settings.model, &state.providers);
+        let mut retry = false;
         page(ui, "spydr_settings", PAGE_WIDTH, |ui| {
-            page_header(ui, &p, "Spydr settings", "Changes apply to running tasks starting with their next step.", |ui| {
+            page_header(ui, &p, "Spydr settings", "Changes are saved for this daemon and can affect running tasks.", |ui| {
                 if TextButton::new(ButtonKind::Secondary, "Done").show(ui, &p).clicked() {
-                    self.view.screen = Screen::Run;
+                    self.view.step_back();
                 }
             });
-            self.show_save_error(ui, &p);
+            retry = self.show_save_error(ui, &p);
             let set = &mut settings;
 
-            section_heading(ui, &p, "Splitting", "How a task becomes smaller ones.");
+            let choices = [
+                (SettingsTab::Limits, "Limits"),
+                (SettingsTab::Models, "Models"),
+                (SettingsTab::Presets, "Presets"),
+            ];
+            if let Some(tab) = segmented_control(ui, &p, &choices, self.view.settings_tab) {
+                self.view.settings_tab = tab;
+            }
+            section_gap(ui);
+            if self.view.settings_tab == SettingsTab::Presets {
+                section_heading(ui, &p, "Model presets", "Applying a preset replaces role assignments. Review them in Models.");
+                card(ui, &p, |ui| model_presets(ui, &p, state, set));
+                return;
+            }
+            if self.view.settings_tab == SettingsTab::Models {
+                model_settings(ui, &p, state, set);
+                return;
+            }
+            show_scale_warning(ui, &p, set, set.max_depth);
+            section_heading(ui, &p, "Splitting", "Depth limits nesting. The task limit covers the whole run, including the root.");
             card(ui, &p, |ui| {
                 setting_row(ui, &p, "Maximum subtasks", "For each task that is split.", |ui| {
                     stepper(ui, &p, "Maximum subtasks", &mut set.max_subtasks, 2..=32, 1);
@@ -1386,7 +1546,7 @@ impl Page<'_> {
                 row_rule(ui, &p);
                 setting_row(ui, &p, "Time limit", "Minutes per agent response.", |ui| {
                     let mut minutes = set.timeout_minutes as usize;
-                    stepper(ui, &p, "Time limit", &mut minutes, 5..=24 * 60, 5);
+                    stepper(ui, &p, "Time limit", &mut minutes, *TIMEOUT_MINUTES.start() as usize..=*TIMEOUT_MINUTES.end() as usize, 1);
                     set.timeout_minutes = minutes as u32;
                 });
                 row_rule(ui, &p);
@@ -1418,32 +1578,74 @@ impl Page<'_> {
                     toggle_switch(ui, &p, &mut set.approve_root, "Approve results");
                 });
             });
-
-            section_gap(ui);
-            section_heading(ui, &p, "Models", "Apply a preset or assign models manually. You can edit any assignment.");
-            card(ui, &p, |ui| {
-                model_presets(ui, &p, state, set);
-                setting_row(ui, &p, "All roles", "Default model for every role.", |_| {});
-                model_selects(ui, &p, &state.providers, "spydr_model", &mut set.model);
-                for role in Role::ALL {
-                    row_rule(ui, &p);
-                    let choice = &mut set.role_models[role as usize];
-                    setting_row(ui, &p, role.label(), role.purpose(), |ui| {
-                        let mut has_own = choice.is_some();
-                        if toggle_switch(ui, &p, &mut has_own, &format!("Own model for the {}", role.label())) {
-                            *choice = has_own.then(|| set.model.clone());
-                        }
-                    });
-                    if let Some(choice) = choice {
-                        ui.add_space(6.0);
-                        model_selects(ui, &p, &state.providers, role.label(), choice);
-                    }
-                }
-            });
         });
         settings.clamp();
-        (settings != *state.spydr.settings()).then(|| Action::Set(settings.into()))
+        (settings != *state.spydr.settings()).then(|| Action::Set(settings.into())).or(retry.then_some(Action::RetrySave))
     }
+}
+
+/// Bound a fully split tree by both limits, even for an unbounded or very deep draft.
+fn scale_warning(set: &Settings, depth: Option<u32>) -> Option<String> {
+    let cap = set.max_tasks.unwrap_or(usize::MAX);
+    let mut tasks = 1_usize;
+    for _ in 0..depth.unwrap_or(u32::MAX) {
+        tasks = tasks.saturating_mul(set.max_subtasks).saturating_add(1).min(cap);
+        if tasks == cap {
+            break;
+        }
+    }
+    let fan_out = set.max_subtasks.min(tasks - 1);
+    let leaves = tasks - (tasks - 1).div_ceil(set.max_subtasks);
+    let retries = set.agent_retries.max(set.review_retries);
+    if set.concurrency < 8 && set.workers < 4 && retries < 5 && fan_out < 8
+        && tasks < 80 && leaves.saturating_mul(set.workers) < 80
+    {
+        return None;
+    }
+    let size = if tasks == usize::MAX {
+        "No practical task limit".to_owned()
+    } else {
+        format!("Up to {}", plural(tasks, "task"))
+    };
+    Some(format!(
+        "High workload. {size} with {} per unsplit task. Up to {} can run at once across runs. \
+         Allow for {} and {}. Large runs can consume more credits and memory.",
+        plural(set.workers, "worker"), plural(set.concurrency, "agent"),
+        plural(set.agent_retries as usize, "agent retry"), plural(set.review_retries as usize, "review retry"),
+    ))
+}
+
+fn show_scale_warning(ui: &mut Ui, p: &Palette, set: &Settings, depth: Option<u32>) {
+    if let Some(message) = scale_warning(set, depth) {
+        notice(ui, p, Icon::TriangleAlert, Tone::Warning, &message);
+        ui.add_space(10.0);
+    }
+}
+
+fn model_settings(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings) {
+    section_heading(ui, p, "Models", "Roles use the default unless you assign a different model.");
+    card(ui, p, |ui| {
+        ui.label(heading_text(p, "Default model"));
+        ui.add_space(6.0);
+        model_selects(ui, p, &state.providers, "spydr_model", &mut set.model);
+        for role in Role::ALL {
+            row_rule(ui, p);
+            let choice = &mut set.role_models[role as usize];
+            setting_row(ui, p, role.label(), role.purpose(), |ui| {
+                let mut has_own = choice.is_some();
+                if toggle_switch(ui, p, &mut has_own, &format!("Own model for the {}", role.label())) {
+                    *choice = has_own.then(|| set.model.clone());
+                }
+            });
+            if let Some(choice) = choice {
+                if !choice.is_available(&state.providers) {
+                    ui.label(muted(p, "Unavailable. Choose another model or turn off this override."));
+                }
+                ui.add_space(6.0);
+                model_selects(ui, p, &state.providers, role.label(), choice);
+            }
+        }
+    });
 }
 
 /// Footer banner for pending user action with jump button.
@@ -1455,6 +1657,7 @@ struct Banner {
 }
 
 enum Goal {
+    Settings,
     Chat(String),
     Task(TaskId),
     Retry(TaskId),
@@ -1480,7 +1683,7 @@ fn tell(look: &Look, event: &Event) -> (Icon, Color32, String) {
         What::Again => (Icon::RotateCcw, look.asks, format!("New attempt. {text}")),
         What::Offered => (Icon::Star, look.asks, "Needs your approval".to_owned()),
         What::Closed => (Icon::CircleCheck, look.done, "Done".to_owned()),
-        What::Failed => (Icon::CircleX, look.failed, text.clone()),
+        What::Failed => (Icon::CircleX, look.failed, format!("Failed · {text}")),
         What::Retried => (Icon::RotateCcw, look.p.foreground_muted, "Tried again".to_owned()),
     }
 }
@@ -1803,16 +2006,19 @@ fn model_selects(
     id: &str,
     choice: &mut ModelChoice,
 ) {
-    // The columns of the form's other pair.
     let room = ui.available_width();
-    let width = if room < 460.0 { room } else { (room - 12.0) * 0.5 };
+    let (layout, width) = if room < 460.0 {
+        (Layout::top_down(Align::Min), room)
+    } else {
+        (Layout::left_to_right(Align::Min), (room - 12.0) * 0.5)
+    };
     let label = |ui: &mut Ui, text: &str| {
         ui.set_width(width);
         ui.label(muted(p, text));
         ui.add_space(4.0);
     };
     ui.push_id(id, |ui| {
-        ui.horizontal_wrapped(|ui| {
+        ui.with_layout(layout, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(12.0, 8.0);
             let name = provider_name(providers, &choice.provider);
             let text = if choice.provider.is_empty() { "Choose a provider" } else { &name };
@@ -2029,6 +2235,118 @@ mod tests {
     }
 
     #[test]
+    fn scale_warning_respects_depth_caps_and_retry_limits() {
+        let mut set = Settings::default();
+        assert!(scale_warning(&set, set.max_depth).is_none());
+        set.max_tasks = None;
+        assert!(scale_warning(&set, None).unwrap().contains("No practical task limit"));
+        assert!(scale_warning(&set, Some(0)).is_none());
+        set.max_tasks = Some(40);
+        set.workers = 3;
+        assert!(scale_warning(&set, Some(3)).unwrap().contains("40 tasks"));
+        assert!(scale_warning(&set, Some(1)).is_none());
+        set.workers = 4;
+        assert!(scale_warning(&set, Some(0)).unwrap().contains("4 workers"));
+        set.workers = 1;
+        set.max_subtasks = 8;
+        assert!(scale_warning(&set, Some(1)).unwrap().contains("9 tasks"));
+        set.max_tasks = Some(5);
+        assert!(scale_warning(&set, Some(1)).is_none());
+        set.agent_retries = 5;
+        assert!(scale_warning(&set, Some(1)).is_some());
+    }
+
+    #[test]
+    fn high_concurrency_warns_on_launch_and_in_limits() {
+        let mut app = App::new(vec2(420.0, 1150.0));
+        let warns = |texts: &Texts| texts.iter().any(|(text, rect)| {
+            text.starts_with("High workload.") && text.contains("8 agents") && rect.right() <= 420.0
+        });
+        let mut settings = app.state.spydr.settings().clone();
+        settings.concurrency = 7;
+        app.state.spydr.set_settings(settings.clone());
+        assert!(!app.settle().iter().any(|(text, _)| text.starts_with("High workload.")));
+        settings.concurrency = 8;
+        app.state.spydr.set_settings(settings);
+        let launch = app.settle();
+        let provider = find(&launch, "Provider").unwrap();
+        let model = find(&launch, "Model").unwrap();
+        assert!(model.top() > provider.bottom() && model.right() <= app.size.x);
+        assert!(warns(&launch));
+        assert!(warns(&app.click("Settings")));
+    }
+
+    #[test]
+    fn sidebar_badge_counts_runs_without_counting_subtasks() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 920.0));
+        app.state.active_view = ActiveView::Conversation;
+        if find(&app.settle(), "Agent arena").is_none() {
+            app.click("Tools");
+        }
+        let badge = |app: &mut App| {
+            let texts = app.settle();
+            let row = find(&texts, "Spydr").expect("sidebar row");
+            texts.into_iter().find_map(|(text, rect)| {
+                (rect.left() > row.right() && rect.left() < app.state.left_sidebar_width
+                    && (rect.center().y - row.center().y).abs() < 4.0)
+                    .then(|| text.parse::<usize>().ok()).flatten()
+            })
+        };
+        assert_eq!(badge(&mut app), Some(1));
+        let place = Place { workspace: "ws".into(), cwd: "/repo".into() };
+        let second = app.state.spydr.submit(&Draft::default(), place);
+        assert_eq!(badge(&mut app), Some(2));
+        app.state.spydr.set_paused(second, true);
+        assert_eq!(badge(&mut app), Some(1));
+        app.state.spydr.offer(root, "Ready");
+        assert_eq!(badge(&mut app), Some(1));
+        app.state.spydr.approve(root);
+        assert_eq!(badge(&mut app), None);
+        app.state.spydr.set_paused(second, false);
+        assert_eq!(badge(&mut app), Some(1));
+        app.state.spydr.delete(second);
+        assert_eq!(badge(&mut app), None);
+    }
+
+    #[test]
+    fn settings_return_to_the_draft_without_rounding_short_timeouts() {
+        let (mut app, _) = App::with_run(vec2(1280.0, 920.0));
+        app.state.spydr.set_settings(Settings { timeout_minutes: 1, ..Settings::default() });
+        app.state.spydr.view.screen = Screen::New;
+        app.state.spydr.view.draft = Some(Draft { title: "Keep me".into(), ..Draft::default() });
+        assert!(find(&app.settle(), "Agents at once").is_none());
+        app.click("Settings");
+        app.click("Done");
+        assert_eq!(app.state.spydr.settings().timeout_minutes, 1);
+        assert_eq!(app.state.spydr.view.screen, Screen::New);
+        app.click("Settings");
+        app.escape();
+        assert_eq!(app.state.spydr.view.screen, Screen::New);
+        assert_eq!(app.state.spydr.view.draft.as_ref().unwrap().title, "Keep me");
+    }
+
+    #[test]
+    fn launch_checks_only_reachable_roles_and_never_truncates_the_draft() {
+        let mut app = App::new(vec2(420.0, 1040.0));
+        let mut settings = app.state.spydr.settings().clone();
+        settings.role_models[Role::Reviewer as usize] = Some(ModelChoice::default());
+        app.state.spydr.set_settings(settings);
+        app.state.spydr.view.draft = Some(Draft {
+            title: "é".repeat(MAX_TITLE + 1), workspace: Some("ws".into()), ..Draft::default()
+        });
+        let texts = app.click("Start");
+        assert!(find(&texts, "Shorten the task name to 200 characters.").is_some());
+        assert!(app.state.spydr.tasks().is_empty());
+        app.state.spydr.view.draft.as_mut().unwrap().title.pop();
+        let texts = app.click("Start");
+        assert!(find(&texts, "Change the Reviewer assignment in Settings → Models.").is_some());
+        assert!(app.state.spydr.tasks().is_empty());
+        app.state.spydr.view.draft.as_mut().unwrap().depth = Some(Depth::Levels(0));
+        app.click("Start");
+        assert_eq!(app.state.spydr.tasks().len(), 1);
+    }
+
+    #[test]
     fn the_sidebar_has_a_row_for_it_until_the_plugin_is_turned_off() {
         let mut app = App::new(vec2(1280.0, 820.0));
         app.state.active_view = ActiveView::Conversation;
@@ -2177,6 +2495,22 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_opens_the_result_and_starts_another_draft() {
+        let (mut app, root) = App::with_run(vec2(420.0, 820.0));
+        app.state.spydr.offer(root, "Release notes");
+        app.state.spydr.approve(root);
+        let texts = app.settle();
+        let button = find(&texts, "View result").expect("completed run action");
+        assert!(button.right() <= app.size.x);
+        app.press(Key::Enter);
+        assert_eq!(app.state.spydr.view.selected, Some(root));
+        app.escape();
+        app.press(Key::N);
+        assert_eq!(app.state.spydr.view.screen, Screen::New);
+        assert!(app.state.spydr.roots().eq([root]));
+    }
+
+    #[test]
     fn a_result_is_approved_or_sent_back_from_its_details() {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
         app.state.spydr.offer(root, "The **manual**.");
@@ -2195,6 +2529,7 @@ mod tests {
     #[test]
     fn the_number_of_agents_is_set_in_the_form_and_beside_the_web() {
         let mut app = App::new(vec2(1280.0, 1000.0));
+        app.click("Run options");
         let label = find(&app.settle(), "Agents at once").unwrap();
         // Buttons flank the number below the label.
         let row = label.bottom() + 16.0;
@@ -2306,6 +2641,7 @@ mod tests {
             ..Default::default()
         }];
         app.state.spydr.view.screen = Screen::Settings;
+        app.click("Presets");
         app.click("Apply quality");
         let settings = app.state.spydr.settings();
         assert_eq!(settings.model_for(Role::Worker).model.as_deref(), Some("claude-opus-5-6"));
@@ -2321,6 +2657,7 @@ mod tests {
         let mut app = App::new(vec2(1280.0, 3200.0));
         app.state.providers.push(ProviderSnapshotEntry { provider: "claude".into(), ..Default::default() });
         app.state.spydr.view.screen = Screen::Settings;
+        app.click("Presets");
         app.click("Apply mix");
         assert_eq!(app.state.spydr.settings().model_for(Role::Decomposer).provider, "claude");
         app.click("Apply review");
@@ -2390,9 +2727,11 @@ mod tests {
             let mut app = App::new(vec2(width, 2400.0));
             app.state.spydr.view.screen = Screen::Settings;
             let texts = app.settle();
-            for text in ["Maximum subtasks", "Agents at once", "Approve results", "Aggregator"] {
+            for text in ["Maximum subtasks", "Agents at once", "Approve results"] {
                 assert!(find(&texts, text).is_some_and(|rect| rect.right() <= width), "{text} at {width}");
             }
+            let models = app.click("Models");
+            assert!(find(&models, "Aggregator").is_some_and(|rect| rect.right() <= width));
         }
     }
 }

@@ -1107,7 +1107,9 @@ pub fn compute_frame_key(
         | (u64::from(state.config.builtin_plugin_uis.bug_reports) << 15);
     h = hash_u64(h, sections);
     h = hash_u64(h, state.graph.revision());
-    h = hash_u64(h, state.spydr.awaiting() as u64);
+    let badge = state.spydr.badge();
+    h = hash_u64(h, badge.active as u64);
+    h = hash_u64(h, badge.awaiting as u64);
     h = hash_u64(h, state.bug_reports.revision);
     h = hash_u64(h, state.config.titlebar_style as u64);
     if state.palette.win2k || state.palette.winxp || crate::ui::titlebar::is_active(state) {
