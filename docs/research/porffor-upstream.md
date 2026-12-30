@@ -48,6 +48,10 @@ Patch `17` (`compiler/render.js`): 30 MB live / 1.5 s pause `5→2 madvise`. `po
 
 Patch `35` (`compiler/render.js`, Linux): >=32 MB live marks in forked COW child sharing mark bits; parent sweeps ~0.5 ms slices; 4th bit plane protects newly promoted blocks; reading snapshot-dead `WeakRef` discards cycle. Check: `make porffor-gc-pause-check`; [figures](../performance/performance.md#daemon-latency-with-a-large-heap).
 
+## `gc-span-exhaustion`
+
+Patch `38` (`compiler/render.js`) preserves the heap diagnostics and throws `RangeError` when a span cannot fit after collection. A failed small allocation exits with status 1 because constructing the error itself needs a small allocation. Run `bun scripts/porffor-span-oom-check.ts <prepared Porffor checkout>` to check both paths at a 32 MiB heap limit.
+
 ## `http-fs-readfile-fastpath`
 
 Patch `18` (`runtime/node/http.js`, `runtime/node/internal/{uws,fs/binding}.js`, `compiler/index.js`): 5.7 KB `readFileSync` `16.41→10.73 µs` (8→4 syscalls, -49.6%), `.rela.dyn` `2.19 MB → 288 B + 12 KB .relr.dyn`. Moves `REQ_STATE`/`RES_STATE` to `I`/`R` prototypes; parses `host` only for `bufferBodies`; `U.end` skips `nextTick` without `prefinish`/`finish`/`close` listeners or unread body (`c=8, n=4000` `5,727→5,965`, peak `6,215 rps`); `PORF_FS_READFILE` uses `fstat`+`malloc`+`read()` (growing fallback for `st_size==0`/non-regular, no `fcntl`); `-fvisibility=hidden` + Linux non-musl `-Wl,-z,pack-relative-relocs`.

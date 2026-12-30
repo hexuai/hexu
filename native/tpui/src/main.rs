@@ -50,6 +50,7 @@ mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
 mod mac_menu;
+mod manager;
 mod markdown;
 mod media;
 mod mermaid;
@@ -63,6 +64,7 @@ mod places;
 mod plugin_aot;
 mod plugin_facts;
 mod plugins;
+mod port_forward;
 mod processes;
 mod protocol;
 mod prompt_image;
@@ -89,6 +91,7 @@ mod skills;
 mod state;
 #[cfg(tpui_ghostty)]
 mod terminal;
+mod terminal_osc;
 mod subagents;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tabbar;
@@ -500,7 +503,7 @@ impl eframe::App for PaseoApp {
             let now = self.state.start_instant.elapsed().as_secs_f64();
             let previous = frame.info().cpu_usage;
             let stats = &mut self.state.frame_stats;
-            stats.begin_frame(now, perf::cpu_time(), previous, eframe::egui_wgpu::winit::thread_time());
+            stats.begin_frame(now, perf::cpu_time, previous, eframe::egui_wgpu::winit::thread_time());
         }
         #[cfg(target_os = "ios")]
         {

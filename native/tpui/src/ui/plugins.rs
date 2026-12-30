@@ -1113,6 +1113,13 @@ fn apply_account_action(state: &mut AppState, account_id: String, action: &Accou
         state.show_toast("The daemon is not connected");
         return;
     }
+    if state.account_changes.in_flight_mutations > 0 {
+        state.show_toast("Another account update is in progress");
+        return;
+    }
+    if !state.subscriptions.accounts.iter().any(|a| a.id == account_id) {
+        return;
+    }
     state.keep_accounts();
     let accounts = &mut state.subscriptions.accounts;
     let Some(index) = accounts.iter().position(|a| a.id == account_id) else {
@@ -1135,7 +1142,14 @@ fn apply_account_action(state: &mut AppState, account_id: String, action: &Accou
             )
         }
         AccountAction::SetNext(enabled) => {
-            accounts[index].next_agent_until = enabled.then(|| "pending".to_owned());
+            let family = accounts[index].family.clone();
+            if *enabled {
+                for account in accounts.iter_mut().filter(|a| a.family == family) {
+                    account.next_agent_until = (account.id == account_id).then(|| "pending".to_owned());
+                }
+            } else {
+                accounts[index].next_agent_until = None;
+            }
             (
                 "next_agent",
                 json!({ "accountId": account_id, "enabled": enabled }),
@@ -1143,9 +1157,13 @@ fn apply_account_action(state: &mut AppState, account_id: String, action: &Accou
         }
         AccountAction::ClearLimit => {
             accounts[index].limited_until = None;
+            if accounts[index].status == "limited" {
+                accounts[index].status = "ok".to_owned();
+            }
             ("available", json!({ "accountId": account_id }))
         }
     };
+    state.account_changes.in_flight_mutations += 1;
     state.subscriptions_revision = state.subscriptions_revision.wrapping_add(1);
     state.send_cmd(UiCommand::PluginRpc {
         plugin_id: "paseo-subscriptions".into(),

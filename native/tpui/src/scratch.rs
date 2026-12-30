@@ -496,6 +496,9 @@ impl Index {
     }
 
     fn save(&self) {
+        if cfg!(test) {
+            return;
+        }
         // What is found out without a daemon must not replace what is known about the last one.
         if self.server.is_empty() {
             return;

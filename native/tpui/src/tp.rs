@@ -1177,27 +1177,51 @@ pub fn switch(local: &Local) -> Result<(), String> {
     let paseo = service_cli(Path::new(&local.report.prefix))?;
     let text = service_override(&shell(), &paseo.to_string_lossy(), &local.report.home);
     let folder = file.parent().ok_or("There is no folder for the settings of the service")?;
-    std::fs::create_dir_all(folder)
-        .and_then(|()| std::fs::write(&file, text))
+    let previous = std::fs::read(&file).ok();
+    write_override_atomic(folder, &file, text.as_bytes())
         .map_err(|error| format!("Could not change {unit}: {error}"))?;
     let changed = restart_service(unit).and_then(|()| wait_until_ready(Report::runs_turbopaseo));
-    changed.map_err(|error| match go_back(unit) {
+    changed.map_err(|error| match restore_override(unit, previous.as_deref()) {
         Ok(()) => format!("{error}. The service runs its earlier daemon again"),
         Err(back) => format!("{error}. Going back failed too: {back}"),
     })
 }
 
-/// Has the service `unit` run the daemon that it had before [`switch`]. Returns once it answers.
-pub fn go_back(unit: &str) -> Result<(), String> {
+fn write_override_atomic(folder: &Path, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let temporary = crate::session::write_beside(file, bytes, 0o644)?;
+    std::fs::rename(&temporary, file).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })?;
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(folder) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+fn restore_override(unit: &str, previous: Option<&[u8]>) -> Result<(), String> {
     let file = override_file(unit).ok_or("There is no folder for the settings of the service")?;
-    match std::fs::remove_file(&file) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("Could not change {unit}: {error}"));
+    match previous {
+        Some(bytes) => {
+            let folder = file.parent().ok_or("There is no folder for the settings of the service")?;
+            write_override_atomic(folder, &file, bytes)
+                .map_err(|error| format!("Could not restore {unit}: {error}"))?;
         }
-        _ => {}
+        None => match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("Could not change {unit}: {error}"));
+            }
+            _ => {}
+        },
     }
     restart_service(unit)?;
     wait_until_ready(|_| true)
+}
+
+/// Has the service `unit` run the daemon that it had before [`switch`]. Returns once it answers.
+pub fn go_back(unit: &str) -> Result<(), String> {
+    restore_override(unit, None)
 }
 
 fn restart_service(unit: &str) -> Result<(), String> {

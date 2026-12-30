@@ -12,6 +12,12 @@
 
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.
 
+## Settings plugin list
+
+The expanded card separates two fixed-height runs. Only cards intersecting the viewport and the expanded card register controls. The index rebuilds when the query, filter or plugin data changes.
+
+On a four-core Linux Sortie VM, the previous list built 63 named controls for 16 daemon plugins and 1,055 for 512 on each Settings pass (700 × 1,600 AccessKit harness, ten debug passes averaging 2.52 and 32.97 ms). These timings cover the debug harness only. The [visible-card test](../../native/tpui/src/ui/plugin_settings.rs) bounds work with 512 plugins. The screenshot cache holds six textures of at most 1,600 × 1,000 pixels, with up to two decodes in flight.
+
 ## Daemon latency with a large heap
 
 Linux patch `35` forks a child to mark heaps >32 MB and sweeps in ~0.5 ms slices (no full stop-the-world marks).
@@ -34,6 +40,33 @@ Client-loop pings include harness delay; dedicated probe thread on a VM losing 1
 - **`FS_NOCOW_FL` WAL on btrfs:** max commit `72-874` vs `31-657 ms`.
 - **Skip clean cards 64 at a time:** `932` vs `955 ms` (noise).
 - **Huge pages merged post-GC:** 512 MB fork `6.4→0.3 ms` (Linux 7.4), 1 merge `13 ms`; Linux 6.12 >=47% merges failed (max `44 ms`).
+
+## Frame statistics sampling
+
+On 2026-12-30, sampling process CPU time and wire counters once per second reduced CPU clock reads from 240 to 2 in a two-second test at 120 frames/s. Moving the clock read back before the sampling check produced 240 reads and failed the test. The Linux clock call alone cost 0.32/0.39/0.45 µs including timing overhead (100,000 calls). The window runs show no consistent speedup.
+
+Sortie built A (`ee9ba9a`) and B (`9bff97b`) with Rust 1.101.0 and `cargo build --locked --profile bench-fast --features bench`. All 1,345 `--bench-digest` hashes matched. An earlier comparison across different Settings revisions differed on 10 frames and was discarded.
+
+Linux X11, Mesa 26.3.3, Radeon RX 7900 XTX or Mesa software rendering, VSync off, disconnected window, `TPUI_SCRIPT=warm=1,hover=4`, `--size 1280x820`. FPS counts redraws during hover. Instructions and cycles are UI thread medians. Times are p50/p95/p99 in µs. UI time excludes display waits. Vulkan drawing time includes render thread waits. Gaps measure consecutive input hooks under 100 ms. Neither measures GPU execution directly.
+
+| Renderer | Build | Frames | FPS | Instructions | Cycles | UI | Drawing | Gaps |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Vulkan GPU | A | 21637 | 5409 | 402936 | 271840 | 127/253/466 | 50/103/144 | 156/318/703 |
+| Vulkan GPU | B | 23373 | 5843 | 400991 | 233004 | 112/234/535 | 48/100/148 | 136/313/732 |
+| Vulkan GPU | A | 21968 | 5492 | 401364 | 255222 | 120/259/522 | 50/108/162 | 148/330/730 |
+| Vulkan GPU | B | 21043 | 5261 | 401046 | 259349 | 122/301/601 | 51/117/198 | 150/387/747 |
+| Vulkan CPU | A | 6783 | 1696 | 395477 | 422371 | 434/984/1386 | 60/330/542 | 505/1201/1739 |
+| Vulkan CPU | B | 6461 | 1615 | 395896 | 469349 | 442/1090/1595 | 67/339/485 | 524/1280/1932 |
+| Vulkan CPU | A | 4928 | 1232 | 395398 | 604961 | 569/1472/2202 | 77/401/715 | 677/1782/2751 |
+| Vulkan CPU | B | 5912 | 1478 | 398350 | 533402 | 474/1199/1764 | 68/365/592 | 572/1428/2184 |
+| GL GPU | A | 10719 | 2680 | 923370 | 612182 | 219/513/911 | n/a | 311/723/1200 |
+| GL GPU | B | 11847 | 2962 | 920019 | 571148 | 209/386/830 | n/a | 297/546/1115 |
+| GL GPU | A | 9613 | 2403 | 922981 | 698383 | 242/638/1172 | n/a | 344/871/1459 |
+| GL GPU | B | 10784 | 2696 | 920686 | 591271 | 232/410/806 | n/a | 329/581/1102 |
+| GL CPU | A | 1705 | 426 | 4367201 | 3884950 | 875/1557/2137 | n/a | 2190/3673/4488 |
+| GL CPU | B | 1729 | 432 | 4373508 | 3809290 | 850/1607/2388 | n/a | 2112/3623/5132 |
+| GL CPU | A | 1680 | 420 | 4370762 | 3869526 | 879/1668/2251 | n/a | 2172/3822/4985 |
+| GL CPU | B | 2014 | 503 | 4371771 | 3177749 | 708/1228/1692 | n/a | 1848/2913/3713 |
 
 ## Drawing without VSync
 
