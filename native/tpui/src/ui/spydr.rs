@@ -1182,6 +1182,7 @@ impl Page<'_> {
         }
         ui.add_space(10.0);
         row_rule(ui, &p);
+        show_scale_warning(ui, &p, settings, draft.depth.map(levels_of).unwrap_or(settings.max_depth));
         let reason = self.start_error(draft, settings);
         let mut start = false;
         ui.horizontal_wrapped(|ui| {
@@ -1312,6 +1313,7 @@ impl Page<'_> {
                 model_settings(ui, &p, state, set);
                 return;
             }
+            show_scale_warning(ui, &p, set, set.max_depth);
             section_heading(ui, &p, "Splitting", "Depth limits nesting. The task limit covers the whole run, including the root.");
             card(ui, &p, |ui| {
                 setting_row(ui, &p, "Maximum subtasks", "For each task that is split.", |ui| {
@@ -1400,6 +1402,44 @@ impl Page<'_> {
         });
         settings.clamp();
         (settings != *state.spydr.settings()).then(|| Action::Set(settings.into())).or(retry.then_some(Action::RetrySave))
+    }
+}
+
+/// Bound a fully split tree by both limits, even for an unbounded or very deep draft.
+fn scale_warning(set: &Settings, depth: Option<u32>) -> Option<String> {
+    let cap = set.max_tasks.unwrap_or(usize::MAX);
+    let mut tasks = 1_usize;
+    for _ in 0..depth.unwrap_or(u32::MAX) {
+        tasks = tasks.saturating_mul(set.max_subtasks).saturating_add(1).min(cap);
+        if tasks == cap {
+            break;
+        }
+    }
+    let fan_out = set.max_subtasks.min(tasks - 1);
+    let leaves = tasks - (tasks - 1).div_ceil(set.max_subtasks);
+    let retries = set.agent_retries.max(set.review_retries);
+    if set.concurrency < 8 && set.workers < 4 && retries < 5 && fan_out < 8
+        && tasks < 80 && leaves.saturating_mul(set.workers) < 80
+    {
+        return None;
+    }
+    let size = if tasks == usize::MAX {
+        "No practical task limit".to_owned()
+    } else {
+        format!("Up to {}", plural(tasks, "task"))
+    };
+    Some(format!(
+        "High workload. {size} with {} per unsplit task. Up to {} can run at once across runs. \
+         Allow for {} and {}. Large runs can consume more credits and memory.",
+        plural(set.workers, "worker"), plural(set.concurrency, "agent"),
+        plural(set.agent_retries as usize, "agent retry"), plural(set.review_retries as usize, "review retry"),
+    ))
+}
+
+fn show_scale_warning(ui: &mut Ui, p: &Palette, set: &Settings, depth: Option<u32>) {
+    if let Some(message) = scale_warning(set, depth) {
+        notice(ui, p, Icon::TriangleAlert, Tone::Warning, &message);
+        ui.add_space(10.0);
     }
 }
 
@@ -2013,6 +2053,44 @@ mod tests {
     }
 
     #[test]
+    fn scale_warning_respects_depth_caps_and_retry_limits() {
+        let mut set = Settings::default();
+        assert!(scale_warning(&set, set.max_depth).is_none());
+        set.max_tasks = None;
+        assert!(scale_warning(&set, None).unwrap().contains("No practical task limit"));
+        assert!(scale_warning(&set, Some(0)).is_none());
+        set.max_tasks = Some(40);
+        set.workers = 3;
+        assert!(scale_warning(&set, Some(3)).unwrap().contains("40 tasks"));
+        assert!(scale_warning(&set, Some(1)).is_none());
+        set.workers = 4;
+        assert!(scale_warning(&set, Some(0)).unwrap().contains("4 workers"));
+        set.workers = 1;
+        set.max_subtasks = 8;
+        assert!(scale_warning(&set, Some(1)).unwrap().contains("9 tasks"));
+        set.max_tasks = Some(5);
+        assert!(scale_warning(&set, Some(1)).is_none());
+        set.agent_retries = 5;
+        assert!(scale_warning(&set, Some(1)).is_some());
+    }
+
+    #[test]
+    fn high_concurrency_warns_on_launch_and_in_limits() {
+        let mut app = App::new(vec2(420.0, 1150.0));
+        let warns = |texts: &Texts| texts.iter().any(|(text, rect)| {
+            text.starts_with("High workload.") && text.contains("8 agents") && rect.right() <= 420.0
+        });
+        let mut settings = app.state.spydr.settings().clone();
+        settings.concurrency = 7;
+        app.state.spydr.set_settings(settings.clone());
+        assert!(!app.settle().iter().any(|(text, _)| text.starts_with("High workload.")));
+        settings.concurrency = 8;
+        app.state.spydr.set_settings(settings);
+        assert!(warns(&app.settle()));
+        assert!(warns(&app.click("Settings")));
+    }
+
+    #[test]
     fn sidebar_badge_counts_runs_without_counting_subtasks() {
         let (mut app, root) = App::with_run(vec2(1280.0, 920.0));
         app.state.active_view = ActiveView::Conversation;
@@ -2228,6 +2306,22 @@ mod tests {
         app.state.spydr.offer(below[2], "Done.");
         app.click("1 needs you");
         assert_eq!(app.state.spydr.view.selected, Some(below[2]));
+    }
+
+    #[test]
+    fn keyboard_opens_the_result_and_starts_another_draft() {
+        let (mut app, root) = App::with_run(vec2(420.0, 820.0));
+        app.state.spydr.offer(root, "Release notes");
+        app.state.spydr.approve(root);
+        let texts = app.settle();
+        let button = find(&texts, "View result").expect("completed run action");
+        assert!(button.right() <= app.size.x);
+        app.press(Key::Enter);
+        assert_eq!(app.state.spydr.view.selected, Some(root));
+        app.escape();
+        app.press(Key::N);
+        assert_eq!(app.state.spydr.view.screen, Screen::New);
+        assert_eq!(app.state.spydr.roots(), &[root]);
     }
 
     #[test]
