@@ -9,7 +9,7 @@ use crate::icons::Icon;
 use crate::protocol::browser_tools_patch;
 use crate::client::UiCommand;
 use crate::state::{ActiveView, AppState};
-use crate::tabs_layout::{PaneContent, SplitAxis};
+use crate::tabs_layout::PaneContent;
 use crate::theme::{Palette, ui_row};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, confirm_dialog, empty_state, hairline,
@@ -277,22 +277,6 @@ pub fn open_blank_tab(state: &mut AppState) {
 pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {
     let tabs: Vec<(&BrowserTabSummary, String)> = visible_tabs(state).map(|tab| (tab, tab_label(tab))).collect();
     let split_visible = state.is_split_visible();
-    let split_panes: Vec<(u64, String)> = if split_visible {
-        state
-            .split_layout
-            .as_ref()
-            .map(|layout| {
-                layout
-                    .pane_ids()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
     let entries = tabs.iter().map(|(tab, title)| {
         let split_pane_id = if split_visible {
             state
@@ -307,11 +291,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
                 .split_layout
                 .as_ref()
                 .is_some_and(|layout| Some(layout.active_pane) == split_pane_id);
-        let move_targets = split_panes
-            .iter()
-            .filter(|(pid, _)| Some(*pid) != split_pane_id)
-            .cloned()
-            .collect();
         Tab {
             id: &tab.browser_id,
             title,
@@ -327,7 +306,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             name: None,
             split_content: Some(PaneContent::browser(Some(tab.browser_id.clone()))),
             split_pane_id,
-            move_targets,
         }
     });
     let clicked = rail.show(ui, state, p, "paseo_browser_tabs_scroll", (left, cy), entries);
@@ -352,9 +330,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         }
         Some((id, Action::Split(axis))) => {
             state.split_content_tab(PaneContent::browser(Some(id)), axis);
-        }
-        Some((id, Action::OpenInSplit)) => {
-            state.open_content_in_split(PaneContent::browser(Some(id)), SplitAxis::Horizontal);
         }
         Some((id, Action::MoveToPane(pane_id))) => {
             state.set_split_pane_content(pane_id, PaneContent::browser(Some(id)));
@@ -556,10 +531,10 @@ fn show_navigation_bar_for(
 fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Option<u64>) {
     let hint = if let Some(ref label) = state.browser.registered_host_label {
         &format!(
-            "Browse local or web pages inside tpui with persistent logins.\nConnected as MCP browser host: {label}"
+            "Open a local or web page. Logins are kept.\nAgents reach this browser as “{label}”."
         )
     } else if state.browser.binary_path.is_some() {
-        "Browse local or web pages inside tpui with persistent logins."
+        "Open a local or web page. Logins are kept."
     } else {
         "Install Chromium or Google Chrome (or set PASEO_BROWSER_BIN) to enable the embedded browser."
     };

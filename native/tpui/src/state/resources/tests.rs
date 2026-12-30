@@ -67,8 +67,43 @@ fn parses_remote_resources_snapshot_and_handles_unsupported() {
     assert_eq!(fs_snap.kernel.net.rx_bps, 125_000);
     assert_eq!(fs_snap.kernel.nvme[0].temp_c, Some(42));
     assert_eq!(fs_snap.kernel.vfs.inotify.max_user_watches, 524288);
+    assert_eq!(fs_snap.filesystems[0].health.label, "Calm");
+    assert_eq!(fs_snap.overall_health.label, "Calm");
+    let mut full = payload.clone();
+    full["mounts"][0]["usedBytes"] = 480_000_000_000_u64.into();
+    full["mounts"][0]["availBytes"] = 20_000_000_000_u64.into();
+    let (_, fs_snap) = parse_remote_resources_payload(&full).expect("valid payload");
+    assert_eq!(fs_snap.overall_health.label, "Full", "worded as for this computer");
+    assert_eq!(fs_snap.overall_health.reason, "/ · 96% space used");
     assert!(!proc_snap.has_net_io);
     assert!(proc_snap.gpus.is_empty());
+}
+
+#[test]
+fn a_remote_answer_without_filesystems_keeps_the_known_ones() {
+    let ctx = egui::Context::default();
+    let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let mut answer = |asked_fs: bool, mounts: serde_json::Value| {
+        state.remote_resources.asked_fs = asked_fs;
+        let payload = serde_json::json!({ "cores": 4, "mounts": mounts });
+        event_tx.send(DaemonEvent::HostResourcesSnapshot(payload)).unwrap();
+        state.drain_daemon_events(&ctx);
+        (state.fs_stats.snapshot.filesystems.len(), state.remote_resources.received_fs)
+    };
+    let full = serde_json::json!([{ "mountPoint": "/", "totalBytes": 100, "usedBytes": 97, "availBytes": 3 }]);
+    assert_eq!(answer(false, serde_json::json!([])), (0, false));
+    assert_eq!(answer(true, full), (1, true));
+    assert_eq!(answer(false, serde_json::json!([])), (1, true));
+    assert_eq!(answer(true, serde_json::json!([])), (0, true), "unmounted since");
 }
 
 #[test]

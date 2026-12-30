@@ -209,8 +209,22 @@ const ALIAS_LINK = join(BIN, IS_WIN ? "paseo.cmd" : "paseo");
 const WIN_SHIM_MARKER = "REM turbopaseo";
 
 const UI_LINK = join(BIN, IS_WIN ? "tpui.cmd" : "tpui");
-const UI_ENTRY = join(PREFIX, "share", "applications", "tpui.desktop");
+const UI_ENTRY = join(PREFIX, "share", "applications", "turbopaseo.desktop");
+const LEGACY_UI_ENTRY = join(PREFIX, "share", "applications", "tpui.desktop");
 const UI_MARKER = "X-Turbopaseo-Managed=true";
+
+/** Finds the desktop entry template in a release directory (preferring `turbopaseo.desktop`). */
+function releaseDesktopFile(dir: string): string | undefined {
+  for (const name of ["turbopaseo.desktop", "tpui.desktop"]) {
+    const file = join(dir, name);
+    if (existsSync(file)) return file;
+  }
+  return undefined;
+}
+
+function isManagedDesktopEntry(path: string): boolean {
+  return existsSync(path) && readFileSync(path, "utf8").includes(UI_MARKER);
+}
 
 /** The tpui executable inside `dir` (`tpui.AppImage`, `tpui`, or `tpui.exe`). */
 function releaseUiBinary(dir: string): string | undefined {
@@ -310,23 +324,28 @@ function linkUi(): boolean {
     warn(`left ${UI_LINK}, not a turbopaseo link; the installed one is ${target}`);
     return false;
   }
-  const desktopFile = join(dir, "tpui.desktop");
-  const entry = existsSync(desktopFile)
+  const desktopFile = releaseDesktopFile(dir);
+  const entry = desktopFile !== undefined
     ? readFileSync(desktopFile, "utf8")
         .replace(/^Exec=.*$/m, () => `Exec="${UI_LINK.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%")}"`)
         .replace(/^Icon=.*$/m, () => `Icon=${join(dir, "tpui.png")}`)
         .replace(/\n*$/, `\n${UI_MARKER}\n`)
     : undefined;
   const old = existsSync(UI_ENTRY) ? readFileSync(UI_ENTRY, "utf8") : undefined;
-  const desktopUnchanged = entry === undefined || old === entry || (old !== undefined && !old.includes(UI_MARKER));
-  if (link === target && desktopUnchanged) return false;
+  const hasLegacyManaged = isManagedDesktopEntry(LEGACY_UI_ENTRY);
+  const canWriteEntry = entry !== undefined && (old === undefined || old.includes(UI_MARKER));
+  const desktopChanged = (canWriteEntry && old !== entry) || (entry !== undefined && hasLegacyManaged);
+  if (link === target && !desktopChanged) return false;
   if (link !== target) {
     mkdirSync(BIN, { recursive: true });
     replaceLink(target, UI_LINK);
   }
-  if (entry !== undefined && (old === undefined || old.includes(UI_MARKER))) {
+  if (canWriteEntry && old !== entry) {
     mkdirSync(dirname(UI_ENTRY), { recursive: true });
     replaceFile(UI_ENTRY, entry);
+  }
+  if (entry !== undefined && hasLegacyManaged) {
+    rmSync(LEGACY_UI_ENTRY, { force: true });
   }
   return true;
 }
@@ -344,8 +363,13 @@ function removeUi(): boolean {
   }
   const linked = readLink(UI_LINK)?.startsWith(OPT + "/") === true;
   if (linked) rmSync(UI_LINK);
-  const listed = existsSync(UI_ENTRY) && readFileSync(UI_ENTRY, "utf8").includes(UI_MARKER);
-  if (listed) rmSync(UI_ENTRY);
+  let listed = false;
+  for (const entryPath of [UI_ENTRY, LEGACY_UI_ENTRY]) {
+    if (isManagedDesktopEntry(entryPath)) {
+      rmSync(entryPath);
+      listed = true;
+    }
+  }
   return linked || listed;
 }
 
@@ -889,7 +913,7 @@ function doctor(home: string, flags: string[]): void {
     if (managedUi !== undefined && !existsSync(UI_LINK)) {
       issues.push(`desktop launcher missing or broken: ${UI_LINK}`);
     }
-    if (!IS_WIN && managedUi !== undefined && existsSync(join(managedUi.dir, "tpui.desktop")) && !existsSync(UI_ENTRY)) {
+    if (!IS_WIN && managedUi !== undefined && releaseDesktopFile(managedUi.dir) !== undefined && !existsSync(UI_ENTRY)) {
       issues.push(`desktop menu entry missing: ${UI_ENTRY}`);
     }
   }

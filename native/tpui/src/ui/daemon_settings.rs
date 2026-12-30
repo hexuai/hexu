@@ -1,7 +1,7 @@
 //! How the daemon runs agents. These settings apply to every window and phone connected to it.
 
 use crate::display::{plural, provider_entry_name};
-use crate::icons::{BrandIcon, Icon};
+use crate::icons::Icon;
 use crate::protocol::{
     DaemonConfig, ProviderConfigField, ProviderSnapshotEntry, WorkspaceSandboxSettings, browser_tools_patch,
 };
@@ -9,7 +9,7 @@ use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, card, growing_field, menu_row,
-    muted, notice, paint_brand_icon, paint_icon, select, text_field, toggle_switch,
+    muted, notice, paint_provider, select, text_field, toggle_switch,
 };
 use egui::Ui;
 use serde_json::{Value, json};
@@ -394,7 +394,7 @@ fn show_workspace_sandbox_section(
 
         if let Some(err) = draft.as_ref().and_then(|d| d.error.as_deref()) {
             rows.ui.add_space(12.0);
-            notice(rows.ui, rows.p, Icon::TriangleAlert, Tone::Danger, err);
+            notice(rows.ui, rows.p, Icon::CircleAlert, Tone::Danger, err);
         }
 
         if draft.is_some() {
@@ -519,7 +519,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
             rows.switch(
                 &mut config.auto_archive_after_merge,
                 "Archive merged workspaces",
-                "Archives a clean workspace once its pull request is merged.",
+                "Archive a clean workspace once its pull request is merged.",
                 |on| json!({ "autoArchiveAfterMerge": on }),
             );
         });
@@ -536,7 +536,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
             rows.switch(
                 &mut config.default_system_prompt,
                 "Built-in system prompt",
-                "Includes built-in instructions for enabled tools, including progress reporting.",
+                "Include built-in instructions for enabled tools, including progress reporting.",
                 |on| json!({ "defaultSystemPrompt": on }),
             );
             if let Some(saved) = &mut config.append_system_prompt {
@@ -628,10 +628,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
                         toggled = toggle_switch(ui, p, &mut on, &name);
                     });
                     let center = egui::Pos2::new(row.left() + 9.0, text.center().y);
-                    match BrandIcon::for_provider(&entry.provider) {
-                        Some(brand) => paint_brand_icon(ui, brand, center, 18.0),
-                        None => paint_icon(ui, Icon::for_provider(&entry.provider), center, 18.0, p.foreground_muted),
-                    }
+                    paint_provider(ui, p, &entry.provider, center, 18.0);
                 });
                 if toggled {
                     entry.enabled = Some(on);
