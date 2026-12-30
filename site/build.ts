@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, write
 import { basename, join, relative } from "node:path";
 import { compareReleaseTags, isDaemonTag, isTpTag, isTpuiTag } from "../tp/updates.ts";
 import { tour, type Chapter } from "./tour.ts";
-import { demos, vibe, type Demo } from "./scenes.ts";
+import { demos, looks, vibe, type Demo } from "./scenes.ts";
 
 const REPO = "maci0/turbopaseo";
 const GITHUB = `https://github.com/${REPO}`;
@@ -127,13 +127,25 @@ export function demo(name: string, inTour = false) {
   return `<div class="demo">${video}
     <div class="controls">
       <button type="button" aria-label="Play demo" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg></button>
-      <progress value="0" max="1" aria-hidden="true"></progress>
+      <input type="range" min="0" max="1" step="any" value="0" aria-label="Seek. ${label}" disabled hidden>
       <a href="${path}.webm" aria-label="Open video. ${label}" title="Open full-size video">${fullscreenIcon}</a>
     </div>
   </div>`;
 }
 
 const STACKS = ["Node + Electron", "Node + TPUI", "Native + TPUI"];
+
+/** One row of the medians table of README.md: a value for each of STACKS, and their unit. */
+export function medians(readme: string, row: string, part = 0) {
+  const line = readme.split("\n").find((text) => text.startsWith(`| ${row} |`));
+  if (!line) throw new Error(`README.md has no medians for ${row}`);
+  const cells = line.split("|").slice(2, 5).map((cell) => cell.trim());
+  const unit = cells[0].split(" ").at(-1) ?? "";
+  const values = cells.map((cell) => cell.replace(` ${unit}`, "").split(" / ")[part]);
+  const numbers = values.map((value) => Number(value.replaceAll(",", "")));
+  if (numbers.length !== 3 || numbers.some((n) => !(n > 0))) throw new Error(`Cannot read the medians for ${row}: ${line}`);
+  return { values, numbers, unit };
+}
 
 /** The medians table of README.md as bar charts. */
 export function benchmarks(readme: string, startupOnly = false): string {
@@ -146,18 +158,15 @@ export function benchmarks(readme: string, startupOnly = false): string {
   return metrics
     .filter(({ row }) => !startupOnly || row !== "Combined memory (RSS / PSS)")
     .map(({ row, title, part }) => {
-      const line = readme.split("\n").find((text) => text.startsWith(`| ${row} |`));
-      if (!line) throw new Error(`README.md has no medians for ${row}`);
-      const cells = line.split("|").slice(2, 5).map((cell) => cell.trim());
-      const unit = cells[0].split(" ").at(-1);
-      const values = cells.map((cell) => cell.replace(` ${unit}`, "").split(" / ")[part]);
-      const numbers = values.map((value) => Number(value.replaceAll(",", "")));
-      if (numbers.length !== 3 || numbers.some((n) => !(n > 0))) throw new Error(`Cannot read the medians for ${row}: ${line}`);
+      const { values, numbers, unit } = medians(readme, row, part);
       const rows = numbers.map((n, i) => {
         const width = ((100 * n) / Math.max(...numbers)).toFixed(1);
-        return `<tr><th scope="row">${STACKS[i]}</th><td><svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="${width}" height="1"/></svg></td><td class="value">${values[i]} ${unit}</td></tr>`;
+        const time = unit === "ms" ? ` data-ms="${n}"` : "";
+        return `<tr${time}><th scope="row">${STACKS[i]}</th><td><svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="${width}" height="1"/></svg></td><td class="value">${values[i]} ${unit}</td></tr>`;
       });
-      return `<table class="bars"><caption>${title}</caption><tbody>${rows.join("")}</tbody></table>`;
+      const [before, , after] = numbers;
+      const gain = unit === "ms" ? `${(before / after).toFixed(1)} times faster` : `${Math.round(100 - (100 * after) / before)}% less`;
+      return `<table class="bars"><caption>${title} <span>${gain}</span></caption><tbody>${rows.join("")}</tbody></table>`;
     })
     .join("\n");
 }
@@ -183,36 +192,35 @@ function renderGallery() {
   })).join("");
 }
 
-function renderTour(readme: string) {
+export function renderTour(readme: string) {
   validateTour(tour);
-  const pills = tour.map(({ label }) => `<button type="button">${escapeHtml(label)}</button>`);
-  const chapters = tour.map(({ title, summary, guide, steps }) => {
+  const total = tour.reduce((sum, { steps }) => sum + steps.length, 0);
+  const chapters = tour.map(({ label }) => `<button type="button">${escapeHtml(label)}</button>`);
+  const stories = tour.map(({ title, summary, guide, steps }) => {
     const buttons = steps.map(step => {
       const theme = step.theme ? ` data-theme="${escapeHtml(step.theme)}"` : "";
       const clip = "demo" in step ? " data-demo" : "";
       const mode = "vibe" in step ? ` data-mode="${step.vibe}"` : "";
       return `<button type="button" data-seconds="${step.seconds}"${theme}${mode}${clip}>${escapeHtml(step.label)}</button>`;
     });
-    const views = steps.map((step, index) => {
-      if ("vibe" in step) return "";
-      let content: string;
-      if ("shot" in step) content = `{{shot ${step.shot} | ${step.alt} | (min-width: 1200px) 800px, (min-width: 860px) 60vw, 94vw}}`;
-      else if ("demo" in step) content = demo(step.demo, true);
-      else content = `<div class="numbers">${benchmarks(readme, true)}
+    return `<article class="chapter"><h3>${escapeHtml(title)}</h3><p>${escapeHtml(summary)}</p>
+      <div class="steps">${buttons.join("")}</div><a href="${docUrl(guide)}">Read the guide</a></article>`;
+  });
+  const views = tour.flatMap(({ steps }) => steps).flatMap((step, index) => {
+    if ("vibe" in step) return [];
+    let content: string;
+    if ("shot" in step) content = `{{shot ${step.shot} | ${step.alt} | (min-width: 1200px) 800px, (min-width: 860px) 60vw, 94vw}}`;
+    else if ("demo" in step) content = demo(step.demo, true);
+    else content = `<div class="numbers">${benchmarks(readme, true)}
         <p>Linux VM medians. Shorter is better. <a href="#benchmarks">Test setup</a></p>
         <p>In a separate <a href="doc:performance-tpui.md#1-whole-frame-latency-retained-gpu-panels-paners">Linux frame test</a>, median UI CPU time was under 1 ms at load 9 to 13.</p></div>`;
-      const flag = step.theme ? `<code>tpui --theme ${escapeHtml(step.theme)}</code>` : "";
-      const kind = "shot" in step || "demo" in step ? "capture" : "chart";
-      return `<div class="view" data-scene="${kind}"${step.theme ? ` data-look="${escapeHtml(step.theme)}"` : ""} data-view="${index}" hidden>${content}${flag}</div>`;
-    });
-    return `<article class="chapter" hidden>
-      <div class="story"><h3>${escapeHtml(title)}</h3><p>${escapeHtml(summary)}</p>
-      <div class="steps">${buttons.join("")}</div><a href="${docUrl(guide)}">Read the guide</a></div>
-      <div class="stage">${views.join("")}${steps.some(step => "vibe" in step) ? vibe : ""}</div>
-    </article>`;
+    const flag = step.theme ? `<code>tpui --theme ${escapeHtml(step.theme)}</code>` : "";
+    const kind = "shot" in step || "demo" in step ? "capture" : "chart";
+    return [`<div class="view" data-scene="${kind}"${step.theme ? ` data-look="${escapeHtml(step.theme)}"` : ""} data-view="${index}" hidden>${content}${flag}</div>`];
   });
-  return `<div class="chapters" role="group" aria-label="Chapters">${pills.join("")}</div>
-    <div class="player">${chapters.join("")}</div>`;
+  return `<p class="count"><span>Stop <b>1</b> of ${total}</span> <span class="clock"></span></p>
+    <div class="chapters" role="group" aria-label="Chapters">${chapters.join("")}</div>
+    <div class="player"><div class="stories">${stories.join("")}</div><div class="stage">${views.join("")}${vibe}</div></div>`;
 }
 
 const DOWNLOADS = [
@@ -297,14 +305,17 @@ export function downloads(daemonRelease: Release, uiRelease: Release = daemonRel
   return gap + columns.join("");
 }
 
-/** One of the glass themes. It says so while docs/ has no picture of it. */
-async function glass(name: string, title: string, text: string): Promise<string> {
-  const file = findPicture(`tpui-${name}`);
-  const about = file
-    ? `<p>${text}</p><p>Start it with <code>tpui --theme ${name}</code>.</p>`
-    : `<p>This theme is in development. Its screenshot appears here when the theme is part of TPUI.</p>`;
-  const image = file ? await shot(`tpui-${name}`, `TPUI in the ${title} theme`, "(min-width: 1000px) 780px, 94vw") : "";
-  return `<article class="look ${name}${file ? "" : " pending"}"><div class="wrap"><div class="dialog"><h3>${title}</h3><div class="body">${about}</div></div>${image}</div></article>`;
+/** Each theme as a desktop of its own system, with the picker as its taskbar. */
+export function renderLooks(): string {
+  const desks = looks.map(({ id, name, shot, alt, text }) => `<article class="look ${id}"><div class="wrap">
+      <div class="dialog"><h3>${name}</h3><div class="body"><p>${text}</p>
+        <div class="command"><pre><code>tpui --theme ${id}</code></pre></div></div></div>
+      {{shot ${shot} | ${alt} | (min-width: 1000px) 800px, 92vw}}
+    </div></article>`);
+  const choices = looks.map(({ id, name }, i) =>
+    `<label data-theme="${id}"><input type="radio" name="theme" value="${id}"${i ? "" : " checked"}>${name}</label>`);
+  return `${desks.join("\n")}
+    <fieldset class="taskbar"><legend>Theme</legend>${choices.join("")}</fieldset>`;
 }
 
 /** Tags from before the Windows Vista Aero, macOS Liquid Glass and Windows 2000 themes. */
@@ -321,6 +332,7 @@ const QUOTED: [string, string][] = [
   ["README.md", "43.25–43.31 ms on native versus 436.7–438.8 ms on Node"],
   ["README.md", "Node handled more concurrent `fetchAgents` requests and had lower median `checkoutStatus` latency"],
   ["README.md", "Medians from three alternating rounds with a 1200×800 window and software rendering under Xvfb"],
+  ["tpui.md", "The picker includes 15 themes plus **Auto**"],
   ["performance-tpui.md", "PGO @ load 9-13: UI CPU median p50 `0.37-0.63 ms`"],
   ["performance-tpui.md", "503.7 MB / 1,132.3 MB"],
   ["performance-tpui.md", "98.2 MB / 379.7 MB"],
@@ -393,17 +405,22 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   cpSync(join(import.meta.dir, "demos"), join(OUT, "demos"), { recursive: true });
   copyBadges(OUT);
 
+  const ready = medians(readme, "UI ready and connected");
+  const wholeMs = (stack: number) => `${Math.round(ready.numbers[stack]).toLocaleString("en-US")} ${ready.unit}`;
+
   let html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
   html = html.replace("{{tour}}", () => renderTour(readme));
   html = html.replace("{{gallery}}", renderGallery);
+  html = html.replace("{{looks}}", renderLooks);
   html = await replaceAsync(html, /\{\{(shot|frame) ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g,
     (kind, name, alt, sizes) => shot(name, alt, sizes, kind === "shot"));
-  html = await replaceAsync(html, /\{\{glass ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g, glass);
   html = await replaceAsync(html, /\{\{demo ([^}]+)\}\}/g, name => demo(name));
   html = await replaceAsync(html, /"doc:([^"]+)"/g, (target) => `"${docUrl(target)}"`);
   html = html
     .replace("{{fullscreen-icon}}", fullscreenIcon)
     .replace("{{benchmarks}}", () => benchmarks(readme))
+    .replaceAll("{{ready-electron}}", () => wholeMs(0))
+    .replaceAll("{{ready-tpui}}", () => wholeMs(2))
     .replace("{{downloads}}", () => downloads(daemonRelease, uiRelease, cliReleases))
     .replace("{{theme-note}}", () => themeNote(uiRelease))
     .replace("{{windows-download}}", () => windowsDownload(uiRelease))
