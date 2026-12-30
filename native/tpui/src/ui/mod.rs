@@ -1310,7 +1310,21 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     );
     let bug_obstacle = crate::bug_reports::obstacle(state);
     let features = state.features();
-    let local_agents = if crate::local_diff::is_local_daemon(&state.daemon_url) {
+    let is_local_daemon = crate::local_diff::is_local_daemon(&state.daemon_url);
+    let connected_local_runtime = if is_local_daemon {
+        match &state.connection {
+            ConnectionState::Connected(info) => Some(if info.is_turbopaseo_daemon() {
+                crate::tp::DaemonRuntime::TurboPaseo
+            } else {
+                crate::tp::DaemonRuntime::StandardPaseo
+            }),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    state.daemon_control.set_connected_local_runtime(connected_local_runtime);
+    let local_agents = if is_local_daemon {
         settings::LocalAgents {
             working: state.agents.values().filter(|agent| !agent.snapshot.is_finished()).count(),
             survive_restart: features.agents_survive_restart,
