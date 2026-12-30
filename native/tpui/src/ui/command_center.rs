@@ -100,6 +100,7 @@ enum Command {
     ZoomReset,
     Refresh,
     Settings,
+    ExperimentalSettings,
     SetupWizard,
     FeatureTour,
     LocalDaemonControl,
@@ -377,8 +378,9 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 14] = [
+    const SYSTEM: [Self; 15] = [
         Self::Settings,
+        Self::ExperimentalSettings,
         Self::SetupWizard,
         Self::FeatureTour,
         Self::LocalDaemonControl,
@@ -575,6 +577,7 @@ impl Command {
             Self::ZoomReset => "Reset zoom",
             Self::Refresh => "Refresh",
             Self::Settings => "Settings",
+            Self::ExperimentalSettings => "Open Experimental settings",
             Self::SetupWizard => "Setup wizard",
             Self::FeatureTour => "Feature tour",
             Self::LocalDaemonControl => "Local daemon: Control panel (tp)",
@@ -587,7 +590,7 @@ impl Command {
             Self::Stroll => "Go for a paseo",
             Self::ToggleVibeMode => "Vibe mode",
             Self::ToggleYoloMode => "Toggle YOLO mode",
-            Self::Restart => "Restart Paseo",
+            Self::Restart => "Restart TurboPaseo",
         }
     }
 
@@ -673,6 +676,7 @@ impl Command {
             Self::ZoomReset => "scale 100% default",
             Self::Refresh => "reload sync daemon reconnect",
             Self::Settings => "preferences config options",
+            Self::ExperimentalSettings => "experimental preview beta labs flags aot porffor compiled plugins catalog settings",
             Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate tour features showcase",
             Self::FeatureTour => "explore showcase features tour themes vista aero liquid glass win2k split panes spydr graph arena cua sortie vibe voice resources statistics onboarding",
             Self::LocalDaemonControl => "tp daemon control status limits config releases migrate",
@@ -765,7 +769,7 @@ impl Command {
             Self::ZoomIn | Self::ZoomOut | Self::ZoomReset => Icon::Type,
             Self::Refresh => Icon::RefreshCw,
             Self::Settings => Icon::Settings,
-            Self::SetupWizard | Self::FeatureTour => Icon::Sparkles,
+            Self::ExperimentalSettings | Self::SetupWizard | Self::FeatureTour => Icon::Sparkles,
             Self::LocalDaemonControl => Icon::SquareTerminal,
             Self::LocalDaemonStart => Icon::Play,
             Self::LocalDaemonStop => Icon::CircleStop,
@@ -869,6 +873,10 @@ impl Command {
             Self::ToggleVibeMode if state.vibe.active => Some(("On".into(), true)),
             Self::ToggleVibeMode if state.vibe.minimized => Some(("Minimized".into(), true)),
             Self::ToggleZen if state.config.zen_mode => Some(("On".into(), true)),
+            Self::ExperimentalSettings => {
+                let count = crate::ui::settings::enabled_experimental_count(&state.config);
+                (count > 0).then(|| (format!("{count} on"), true))
+            }
             Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
             Self::ToggleBroadcastAll if state.broadcast.active => Some((
                 format!("{} tabs", state.broadcast_valid_targets().len()),
@@ -3818,6 +3826,14 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
+        Command::ExperimentalSettings => {
+            if state.config.settings_level < crate::config::SettingsLevel::Experimental {
+                state.config.settings_level = crate::config::SettingsLevel::Experimental;
+                state.config.save();
+            }
+            crate::ui::settings::open_experimental_section();
+            state.active_view = ActiveView::Settings;
+        }
         Command::SetupWizard => super::setup::open(state),
         Command::FeatureTour => super::setup::open_tour(state),
         Command::LocalDaemonControl => {
@@ -4180,5 +4196,40 @@ mod tests {
         run(&ctx, &mut state, Item::Command(Command::LocalDaemonRestart));
         assert_eq!(state.active_view, ActiveView::Settings);
         assert!(state.daemon_control.has_modal(), "Restart from palette must ask confirmation");
+    }
+
+    #[test]
+    fn experimental_settings_palette_command_opens_settings() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        for query in ["experimental", "porffor", "plugin catalog"] {
+            let matches = matching_items(&state, query);
+            let cmds: Vec<Command> = matches
+                .into_iter()
+                .flat_map(|(_, items)| items)
+                .filter_map(|item| match item {
+                    Item::Command(cmd) => Some(cmd),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                cmds.contains(&Command::ExperimentalSettings),
+                "query {query:?} did not match ExperimentalSettings in {cmds:?}"
+            );
+        }
+
+        assert_eq!(Command::ExperimentalSettings.status_badge(&state), None);
+        state.config.experimental_aot_plugins = true;
+        assert_eq!(
+            Command::ExperimentalSettings.status_badge(&state),
+            Some(("1 on".into(), true))
+        );
+
+        state.config.settings_level = crate::config::SettingsLevel::Simple;
+        run(&ctx, &mut state, Item::Command(Command::ExperimentalSettings));
+        assert_eq!(state.active_view, ActiveView::Settings);
+        assert_eq!(
+            state.config.settings_level,
+            crate::config::SettingsLevel::Experimental
+        );
     }
 }

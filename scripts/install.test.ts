@@ -23,10 +23,15 @@ const files = new Map<string, Buffer>();
 let tags: string[] = [];
 let latest = "";
 let broken = "";
+let apiReleases: Array<{ tag_name: string; draft?: boolean; prerelease?: boolean; assets: Array<{ name: string }> }> | null = null;
 
 const server = createServer((request, response) => {
   const path = request.url!;
   if (broken !== "" && path.includes(broken)) return response.writeHead(500).end();
+  if (path.startsWith(`/repos${REPO}/releases`)) {
+    if (apiReleases === null) return response.writeHead(404).end();
+    return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(apiReleases));
+  }
   if (path === `${REPO}/releases/latest`) {
     return response.writeHead(302, { location: `http://${request.headers.host}${REPO}/releases/tag/${latest}` }).end();
   }
@@ -55,24 +60,38 @@ function image(version: string, status = 0, bundleName = "TurboPaseo.app"): Buff
   return readFileSync(file);
 }
 
-function release(tag: string, assets: Record<string, Buffer | string>): void {
-  tags.unshift(tag);
-  latest = tag;
+function release(
+  tag: string,
+  assets: Record<string, Buffer | string>,
+  opts: { makeLatest?: boolean; draft?: boolean; prerelease?: boolean } = {},
+): void {
+  const isLatest = opts.makeLatest ?? true;
+  if (!opts.draft && !opts.prerelease) tags.unshift(tag);
+  if (isLatest) latest = tag;
   for (const [name, content] of Object.entries(assets)) {
     const bytes = Buffer.from(content);
     const sum = createHash("sha256").update(bytes).digest("hex");
     files.set(`${REPO}/releases/download/${tag}/${name}`, bytes);
     files.set(`${REPO}/releases/download/${tag}/${name}.sha256`, Buffer.from(`${sum}  ${name}\n`));
   }
+  if (apiReleases !== null) {
+    apiReleases.unshift({
+      tag_name: tag,
+      draft: opts.draft ?? false,
+      prerelease: opts.prerelease ?? false,
+      assets: Object.keys(assets).flatMap((name) => [{ name }, { name: `${name}.sha256` }]),
+    });
+  }
 }
 
 /** A tp that writes down its arguments. */
 const tp = (tag: string) => `#!/bin/sh\necho "${tag} $1 \${2##*/}" >> "$TP_PREFIX/calls"\n`;
 
-function reset(): void {
+function reset(enableApi = false): void {
   files.clear();
   tags = [];
   broken = "";
+  apiReleases = enableApi ? [] : null;
 }
 
 type InstallFixture = {
@@ -268,6 +287,84 @@ test("says that nothing is there for macOS", async () => {
   const done = await install();
   assert.equal(done.status, 1);
   assert.match(done.output, new RegExp(`No release has ${TP} yet`));
+});
+
+test("resolves decoupled tpui-v* release alongside /releases/latest daemon release on macOS", async () => {
+  reset(true);
+  release("v0.23.0-tp-12", { [TP]: tp("v0.23.0-tp-12"), [PASEO]: "daemon", [DMG]: image("0.23.0-tp-12") });
+  release("tpui-v1.0.0", { [DMG]: image("1.0.0") }, { makeLatest: false });
+  release("tpui-v1.0.1", { "tpui-linux-x64": "linux-only" }, { makeLatest: false });
+  release("tpui-v1.0.2", { [DMG]: image("draft-ui") }, { makeLatest: false, draft: true });
+  release("tpui-v1.0.2-rc1", { [DMG]: image("pre-ui") }, { makeLatest: false, prerelease: true });
+
+  const done = await install();
+  assert.equal(done.status, 0, done.output);
+  assert.equal(done.calls, "v0.23.0-tp-12 install \n");
+  assert.equal(done.version, "1.0.0");
+  assert.equal(JSON.parse(done.record!).tag, "tpui-v1.0.0");
+});
+
+test("falls back cleanly to /releases/latest when the releases API is unavailable", async () => {
+  reset(true);
+  release("v0.23.0-tp-12", { [TP]: tp("v0.23.0-tp-12"), [PASEO]: "daemon", [DMG]: image("0.23.0-tp-12") });
+  release("tpui-v1.0.0", { [DMG]: image("1.0.0") }, { makeLatest: false });
+  apiReleases = null; // Simulate GitHub API 404/unavailable.
+
+  const done = await install();
+  assert.equal(done.status, 0, done.output);
+  assert.equal(done.calls, "v0.23.0-tp-12 install \n");
+  assert.equal(done.version, "0.23.0-tp-12");
+  assert.equal(JSON.parse(done.record!).tag, "v0.23.0-tp-12");
+});
+
+test("installs newer decoupled tpui-v* binary on Linux x64 when /releases/latest is an older daemon tag", async () => {
+  if (IS_MAC) return;
+  reset(true);
+  const home = mkdtempSync(join(root, "linux-home-"));
+  const linuxBin = join(root, "linux-bin");
+  mkdirSync(linuxBin, { recursive: true });
+  program(join(linuxBin, "uname"), 'case "$1" in -s) echo Linux ;; *) echo x86_64 ;; esac');
+
+  const linuxTp = `#!/bin/sh
+mkdir -p "$TP_PREFIX/opt/turbopaseo/paseo-0.23.0/bin" "$TP_PREFIX/bin"
+ln -sfn paseo-0.23.0 "$TP_PREFIX/opt/turbopaseo/current"
+printf '#!/bin/sh\\necho tpui-old\\n' > "$TP_PREFIX/opt/turbopaseo/current/tpui"
+chmod 755 "$TP_PREFIX/opt/turbopaseo/current/tpui"
+printf 'v0.23.0-tp-12\\n' > "$TP_PREFIX/opt/turbopaseo/current/.tp-tpui-tag"
+ln -sfn "$TP_PREFIX/opt/turbopaseo/current/tpui" "$TP_PREFIX/bin/tpui"
+echo "v0.23.0-tp-12 $1" >> "$TP_PREFIX/calls"
+`;
+  const linuxUiNew = `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "tpui 1.0.1"; exit 0; fi
+if [ "$1" = "desktop-files" ]; then exit 0; fi
+echo "tpui-1.0.1"
+`;
+  release("v0.23.0-tp-12", { "tp-linux-x64": linuxTp, "tpui-linux-x64": "#!/bin/sh\necho old\n" });
+  release("tpui-v1.0.0", { "tpui-linux-x64": "#!/bin/sh\necho 1.0.0\n" }, { makeLatest: false });
+  release("tpui-v1.0.1", { "tpui-linux-x64": linuxUiNew }, { makeLatest: false });
+
+  const env = {
+    ...process.env,
+    HOME: home,
+    TP_PREFIX: join(home, "prefix"),
+    TP_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    PATH: `${linuxBin}:${process.env.PATH}`,
+  };
+  const child = spawn("sh", [], { env, stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.end(readFileSync(SCRIPT));
+  let output = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", (data) => (output += data));
+  const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  assert.equal(status, 0, output);
+  assert.equal(readFileSync(join(home, "prefix", "calls"), "utf8"), "v0.23.0-tp-12 install\n");
+  assert.equal(
+    readFileSync(join(home, "prefix", "opt", "turbopaseo", "current", ".tp-tpui-tag"), "utf8").trim(),
+    "tpui-v1.0.1",
+  );
+  assert.equal(
+    execFileSync(join(home, "prefix", "bin", "tpui"), ["--version"], { encoding: "utf8" }).trim(),
+    "tpui 1.0.1",
+  );
 });
 
 test("macOS install.sh leaves existing Paseo.app and LaunchAgents untouched", async () => {
