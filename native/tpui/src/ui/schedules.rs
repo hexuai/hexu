@@ -990,6 +990,9 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
         return;
     }
     if save && let Ok(fields) = fields {
+        state.schedules.next_save_seq = state.schedules.next_save_seq.wrapping_add(1).max(1);
+        draft.save_seq = state.schedules.next_save_seq;
+        state.schedules.saving_seq = Some(draft.save_seq);
         draft.saving = true;
         draft.error = None;
         state.send_cmd(UiCommand::SaveSchedule(fields));

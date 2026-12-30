@@ -11,10 +11,12 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { flushFile, flushTree } from "./files.ts";
+import { acquireLockFile, flushDir, flushFile, flushTree } from "./files.ts";
 
 export const BUNDLED_MARKER = ".turbopaseo-bundled";
 export const SEEDED_STATE_FILE = ".turbopaseo-seeded.json";
@@ -26,6 +28,69 @@ export interface SyncBundledPluginsOptions {
   releaseDir: string;
   paseoHome: string;
   tag: string;
+  /** Override detection of whether the `sortie` CLI binary is installed. */
+  hasSortieBinary?: () => boolean;
+}
+
+/**
+ * Checks whether the `sortie` CLI binary is present on PATH or in standard
+ * user/system bin directories. Used to decide the initial `enabled` flag when
+ * seeding the bundled `sortie` plugin for the first time.
+ */
+export function detectSortieBinary(
+  env: Record<string, string | undefined> = process.env,
+  home?: string,
+  platform: string = process.platform,
+  systemDirs?: string[],
+): boolean {
+  const isWin = platform === "win32";
+  const exeNames = isWin ? ["sortie.exe", "sortie.cmd", "sortie.bat"] : ["sortie"];
+  const rawPath = env.PATH ?? env.Path ?? "";
+  const sep = isWin ? ";" : ":";
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const addDir = (dir: string): void => {
+    const cleaned = isWin ? dir.trim().replace(/^"+|"+$/g, "") : dir.trim();
+    if (cleaned.length === 0 || seen.has(cleaned)) return;
+    seen.add(cleaned);
+    dirs.push(cleaned);
+  };
+
+  for (const part of rawPath.split(sep)) {
+    addDir(part);
+  }
+
+  let homeDir = home;
+  if (homeDir === undefined) {
+    try {
+      homeDir = homedir();
+    } catch {
+      homeDir = "";
+    }
+  }
+  if (homeDir.length > 0) {
+    addDir(join(homeDir, ".local", "bin"));
+  }
+  if (!isWin) {
+    for (const dir of systemDirs ?? ["/usr/local/bin", "/opt/homebrew/bin"]) {
+      addDir(dir);
+    }
+  }
+
+  for (const dir of dirs) {
+    for (const exe of exeNames) {
+      const candidate = join(dir, exe);
+      try {
+        const st = statSync(candidate);
+        if (st.isFile() && (isWin || (st.mode & 0o111) !== 0)) {
+          return true;
+        }
+      } catch {
+        // Missing or unreadable candidate.
+      }
+    }
+  }
+  return false;
 }
 
 export interface SyncBundledPluginsResult {
@@ -69,15 +134,56 @@ function ensurePrivateDir(dirPath: string): void {
 
 function writePrivateFile(filePath: string, content: string): void {
   ensurePrivateDir(dirname(filePath));
-  const draft = `${filePath}.${process.pid}`;
+  const draft = `${filePath}.${process.pid}.${Date.now()}`;
   try {
-    writeFileSync(draft, content, { mode: 0o600 });
+    writeFileSync(draft, content, { flag: "wx", mode: 0o600 });
     if (!IS_WIN) chmodSync(draft, 0o600);
     flushFile(draft);
     renameSync(draft, filePath);
+    flushDir(dirname(filePath));
   } catch (error) {
     rmSync(draft, { force: true });
     throw error;
+  }
+}
+
+/**
+ * Recovers interrupted bundled-plugin swaps before evaluating whether a plugin
+ * was removed by the user. If a crash happened between moving target -> .old
+ * and moving .stage -> target, restore the backup so the plugin is never
+ * misclassified as user-removed.
+ */
+function recoverInterruptedSwaps(pluginsDir: string, bundledIds: string[]): void {
+  if (!existsSync(pluginsDir)) return;
+  let entries: string[];
+  try {
+    entries = readdirSync(pluginsDir);
+  } catch {
+    return;
+  }
+  const bundledSet = new Set(bundledIds);
+  for (const id of bundledSet) {
+    const targetDir = join(pluginsDir, id);
+    const oldPrefix = `.${id}.old.`;
+    const stagePrefix = `.${id}.stage.`;
+    const backups = entries.filter((name) => name.startsWith(oldPrefix)).sort();
+    const stages = entries.filter((name) => name.startsWith(stagePrefix));
+
+    if (!existsSync(targetDir) && backups.length > 0) {
+      const candidate = join(pluginsDir, backups[backups.length - 1]!);
+      try {
+        if (lstatSync(candidate).isDirectory()) {
+          renameSync(candidate, targetDir);
+          flushDir(pluginsDir);
+          backups.pop();
+        }
+      } catch {
+        // Leave backup untouched if restore fails.
+      }
+    }
+    for (const stale of [...backups, ...stages]) {
+      rmSync(join(pluginsDir, stale), { recursive: true, force: true });
+    }
   }
 }
 
@@ -232,6 +338,7 @@ function installPluginAtomic(
       movedOld = true;
     }
     renameSync(stageDir, targetDir);
+    flushDir(pluginsDir);
     if (movedOld) rmSync(backupDir, { recursive: true, force: true });
   } catch (error) {
     rmSync(stageDir, { recursive: true, force: true });
@@ -286,6 +393,8 @@ export function syncBundledPlugins(options: SyncBundledPluginsOptions): SyncBund
   const seededStatePath = join(pluginsDir, SEEDED_STATE_FILE);
   const sourcesPath = join(pluginsDir, "sources.json");
   const configPath = join(paseoHome, "config.json");
+
+  recoverInterruptedSwaps(pluginsDir, bundled.map((item) => item.id));
 
   const { ids: seededSet, existed: seededStateExisted } = readSeededSet(seededStatePath);
   const initialSeededKey = [...seededSet].sort().join("\n");
@@ -376,6 +485,68 @@ export function syncBundledPlugins(options: SyncBundledPluginsOptions): SyncBund
     seeded.push(id);
   }
 
+  // Commit config.json BEFORE .turbopaseo-seeded.json so a crash or error on
+  // config write never leaves a plugin marked as seeded while absent from
+  // config.json (which would falsely count as user-removed on the next sync).
+  // Re-read config.json under a lock immediately before merging to minimize
+  // lost-update races against concurrent config writers.
+  if (newConfigEntries.length > 0 && !configParseError) {
+    ensurePrivateDir(paseoHome);
+    const configLock = acquireLockFile(join(paseoHome, ".turbopaseo-config.lock"), {
+      label: configPath,
+    });
+    try {
+      let latestConfigObj: Record<string, unknown> | null = null;
+      let latestParseError = false;
+      if (existsSync(configPath)) {
+        try {
+          const parsed: unknown = JSON.parse(readFileSync(configPath, "utf8").replace(/^\uFEFF/, ""));
+          if (isPlainObject(parsed)) {
+            latestConfigObj = parsed;
+          } else {
+            latestParseError = true;
+            warnings.push(`left ${configPath} unchanged (expected a JSON object)`);
+          }
+        } catch {
+          latestParseError = true;
+          warnings.push(`left ${configPath} unchanged (invalid JSON)`);
+        }
+      }
+      if (!latestParseError) {
+        const baseConfig: Record<string, unknown> = latestConfigObj !== null ? { ...latestConfigObj } : defaultPaseoConfig();
+        const mergedPlugins: Record<string, unknown> = isPlainObject(baseConfig.plugins)
+          ? { ...baseConfig.plugins }
+          : {};
+        let sortieAvailable: boolean | undefined;
+        const defaultEnabledFor = (id: string): boolean => {
+          if (id !== "sortie") return true;
+          if (sortieAvailable === undefined) {
+            sortieAvailable = options.hasSortieBinary
+              ? options.hasSortieBinary()
+              : detectSortieBinary();
+          }
+          return sortieAvailable;
+        };
+        for (const entry of newConfigEntries) {
+          if (mergedPlugins[entry.id] === undefined) {
+            mergedPlugins[entry.id] = {
+              source: "directory",
+              path: entry.path,
+              enabled: defaultEnabledFor(entry.id),
+            };
+          }
+        }
+        baseConfig.plugins = mergedPlugins;
+        if (baseConfig.pluginsEnabled === undefined) {
+          baseConfig.pluginsEnabled = true;
+        }
+        writePrivateFile(configPath, `${JSON.stringify(baseConfig, null, 2)}\n`);
+      }
+    } finally {
+      configLock.release();
+    }
+  }
+
   const nextSeededList = [...seededSet].sort();
   const nextSeededKey = nextSeededList.join("\n");
   if (seededSet.size > 0 && (!seededStateExisted || nextSeededKey !== initialSeededKey)) {
@@ -385,28 +556,6 @@ export function syncBundledPlugins(options: SyncBundledPluginsOptions): SyncBund
       seededStatePath,
       `${JSON.stringify({ version: 1, seeded: nextSeededList }, null, 2)}\n`,
     );
-  }
-
-  if (newConfigEntries.length > 0 && !configParseError) {
-    ensurePrivateDir(paseoHome);
-    const baseConfig: Record<string, unknown> = configObj !== null ? { ...configObj } : defaultPaseoConfig();
-    const mergedPlugins: Record<string, unknown> = isPlainObject(baseConfig.plugins)
-      ? { ...baseConfig.plugins }
-      : {};
-    for (const entry of newConfigEntries) {
-      if (mergedPlugins[entry.id] === undefined) {
-        mergedPlugins[entry.id] = {
-          source: "directory",
-          path: entry.path,
-          enabled: true,
-        };
-      }
-    }
-    baseConfig.plugins = mergedPlugins;
-    if (baseConfig.pluginsEnabled === undefined) {
-      baseConfig.pluginsEnabled = true;
-    }
-    writePrivateFile(configPath, `${JSON.stringify(baseConfig, null, 2)}\n`);
   }
 
   return {

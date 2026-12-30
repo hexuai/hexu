@@ -650,7 +650,11 @@ fn check_with(
         return Ok(CheckOutcome::Available { tag });
     }
     std::fs::create_dir_all(state).map_err(failed(state.display()))?;
-    let lock = File::options().create(true).truncate(false).write(true).open(state.join(LOCK));
+    let mut lock_opts = File::options();
+    lock_opts.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut lock_opts, 0o600);
+    let lock = lock_opts.open(state.join(LOCK));
     let lock = lock.map_err(failed(LOCK))?;
     if lock.try_lock().is_err() {
         return Ok(CheckOutcome::Busy); // another window is at it, and this one will see the new build

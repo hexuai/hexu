@@ -106,4 +106,50 @@ esac
     expect(calls.some((line) => line.includes("stop --keep-terminals --keep-agents"))).toBe(true);
     expect(calls.some((line) => line.includes("stop --keep-terminals --timeout 120"))).toBe(true);
   });
+
+  test("restart restores previous binary when replacement fails to start", () => {
+    if (process.platform === "win32") return;
+    const dir = makeTempDir();
+    const logPath = join(dir, "recovery.log");
+    const newBin = join(dir, "paseo-tp-new");
+    const oldBin = join(dir, "paseo-tp-old");
+
+    writeFileSync(
+      newBin,
+      `#!/bin/sh
+echo "new:$@" >> ${JSON.stringify(logPath)}
+case "$2" in
+  status)
+    printf '{"pid":101,"listen":"127.0.0.1:6767","workerPid":201}\\n'
+    ;;
+  stop)
+    printf '{"action":"stopped","pid":101}\\n'
+    ;;
+  start)
+    printf '{"error":{"message":"new binary crashed"}}\\n' >&2
+    exit 1
+    ;;
+esac
+`,
+    );
+    writeFileSync(
+      oldBin,
+      `#!/bin/sh
+echo "old:$@" >> ${JSON.stringify(logPath)}
+case "$2" in
+  start)
+    printf '{"pid":505,"listen":"127.0.0.1:6767","workerPid":606}\\n'
+    ;;
+esac
+`,
+    );
+    chmodSync(newBin, 0o755);
+    chmodSync(oldBin, 0o755);
+
+    expect(() => restart(newBin, ["--home", dir], () => {}, { previousBinary: oldBin })).toThrow(
+      /restored previous daemon PID 505/,
+    );
+    const calls = readFileSync(logPath, "utf8").trim().split("\n");
+    expect(calls.some((line) => line.startsWith("old:daemon start "))).toBe(true);
+  });
 });

@@ -1527,6 +1527,11 @@ impl AppConfig {
         }
         cfg.join_hosts();
         cfg.clamp();
+        if Self::save_path().is_some()
+            && let Ok(serde_json::Value::Object(map)) = serde_json::to_value(&cfg)
+        {
+            *LAST_CONFIG_BASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(map);
+        }
         cfg
     }
 
@@ -1960,13 +1965,70 @@ impl ConfigWriter {
     }
 }
 
+static LAST_CONFIG_BASE: std::sync::Mutex<Option<serde_json::Map<String, serde_json::Value>>> =
+    std::sync::Mutex::new(None);
+
+/// Merges fields changed relative to `base` into the current on-disk `config.json`
+/// under an exclusive lock so two concurrent TPUI windows do not overwrite each other's
+/// unrelated settings or saved hosts.
+pub(crate) fn save_config_merged(
+    path: &std::path::Path,
+    json: &str,
+    base: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "config path has no parent")
+    })?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.json");
+    let _lock = crate::session::lock_private(parent, ".config.lock")?;
+    let new_obj = match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(serde_json::Value::Object(map)) => map,
+        _ => {
+            crate::session::write_private(parent, name, json.as_bytes())?;
+            return Ok(serde_json::Map::new());
+        }
+    };
+    let merged = if let Some(base_obj) = base
+        && let Ok(disk_bytes) = std::fs::read(path)
+        && let Ok(serde_json::Value::Object(mut disk_obj)) = serde_json::from_slice(&disk_bytes)
+    {
+        for (key, value) in &new_obj {
+            if base_obj.get(key) != Some(value) {
+                disk_obj.insert(key.clone(), value.clone());
+            }
+        }
+        for key in base_obj.keys() {
+            if !new_obj.contains_key(key) {
+                disk_obj.remove(key);
+            }
+        }
+        disk_obj
+    } else {
+        new_obj
+    };
+    let out = serde_json::to_string_pretty(&merged)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    crate::session::write_private(parent, name, out.as_bytes())?;
+    Ok(merged)
+}
+
 /// Readable by the user only, since a saved host can have a password.
 fn write_config_atomic(path: &std::path::Path, json: &str) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if let Err(err) = crate::session::write_private(parent, "config.json", json.as_bytes()) {
-        log::warn!("could not save settings to {}: {err}", path.display());
+    let base = LAST_CONFIG_BASE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    match save_config_merged(path, json, base.as_ref()) {
+        Ok(written) if !written.is_empty() => {
+            *LAST_CONFIG_BASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(written);
+        }
+        Ok(_) => {}
+        Err(err) => {
+            log::warn!("could not save settings to {}: {err}", path.display());
+        }
     }
 }
 
@@ -2558,5 +2620,42 @@ mod tests {
             resolve_config_path_with(false, None, None, None, None),
             None
         );
+    }
+
+    #[test]
+    fn two_windows_saving_config_merge_non_overlapping_changes_in_both_orders() {
+        let dir = std::env::temp_dir().join(format!(
+            "tpui-config-merge-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        let base_cfg = AppConfig::default();
+        let base_json = serde_json::to_string_pretty(&base_cfg).unwrap();
+        let base_map = save_config_merged(&path, &base_json, None).unwrap();
+
+        // Window 1 changes theme; Window 2 changes show_fps_hud from the same base.
+        let mut w1 = base_cfg.clone();
+        w1.theme = ThemeKind::Light;
+        let mut w2 = base_cfg.clone();
+        w2.show_fps_hud = !base_cfg.show_fps_hud;
+
+        save_config_merged(&path, &serde_json::to_string_pretty(&w1).unwrap(), Some(&base_map))
+            .unwrap();
+        save_config_merged(&path, &serde_json::to_string_pretty(&w2).unwrap(), Some(&base_map))
+            .unwrap();
+
+        let final_cfg: AppConfig =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(final_cfg.theme, ThemeKind::Light, "window 1 theme change must survive");
+        assert_eq!(
+            final_cfg.show_fps_hud,
+            !base_cfg.show_fps_hud,
+            "window 2 show_fps_hud change must survive"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -842,6 +842,7 @@ impl AsyncSessionWriter {
                 crate::perf::make_thread_idle();
                 let mut written = String::new();
                 let mut known_images: BTreeMap<u64, String> = BTreeMap::new();
+                let mut known_drafts: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
                 let mut failed = false;
                 let (lock, cvar) = &*worker_slot;
                 let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -856,7 +857,7 @@ impl AsyncSessionWriter {
                         continue;
                     };
                     drop(guard);
-                    match write_async_job(&mut job, &mut known_images, &mut written) {
+                    match write_async_job(&mut job, &mut known_images, &mut known_drafts, &mut written) {
                         Ok(()) => failed = false,
                         Err(err) if !failed => {
                             failed = true;
@@ -895,11 +896,48 @@ impl Drop for AsyncSessionWriter {
     }
 }
 
+fn merge_session_with_disk(
+    dir: &Path,
+    session: &mut Session,
+    known_drafts: &mut std::collections::BTreeSet<String>,
+) {
+    if let Ok(bytes) = std::fs::read(dir.join("session.json"))
+        && let Ok(disk) = serde_json::from_slice::<Session>(&bytes)
+    {
+        // Preserve drafts added by another TPUI window since our last write.
+        for (id, draft) in disk.drafts {
+            if !session.drafts.contains_key(&id) && !known_drafts.contains(&id) {
+                session.drafts.insert(id, draft);
+            }
+        }
+        // Preserve host layouts for other hosts saved by another window.
+        for (host, layout) in disk.host_layouts {
+            session.host_layouts.entry(host).or_insert(layout);
+        }
+    }
+    *known_drafts = session.drafts.keys().cloned().collect();
+}
+
+fn collect_session_image_names(
+    session: &Session,
+    extra: &BTreeMap<u64, String>,
+) -> std::collections::HashSet<String> {
+    let mut keep: std::collections::HashSet<String> = extra.values().cloned().collect();
+    keep.extend(session.composer.images.iter().cloned());
+    keep.extend(session.new_workspace_images.iter().cloned());
+    for draft in session.drafts.values() {
+        keep.extend(draft.images.iter().cloned());
+    }
+    keep
+}
+
 fn write_async_job(
     job: &mut AsyncSessionJob,
     known_images: &mut BTreeMap<u64, String>,
+    known_drafts: &mut std::collections::BTreeSet<String>,
     written: &mut String,
 ) -> io::Result<()> {
+    let _lock = lock_private(&job.dir, ".session.lock")?;
     let images_changed = job.images.len() != known_images.len()
         || job.images.iter().any(|(id, _)| !known_images.contains_key(id));
     if images_changed {
@@ -929,13 +967,15 @@ fn write_async_job(
             )
         })
         .collect();
+    merge_session_with_disk(&job.dir, &mut job.session, known_drafts);
     let json = serde_json::to_string(&job.session)?;
     if json != *written {
         write_private(&job.dir, "session.json", json.as_bytes())?;
         *written = json;
     }
     if images_changed {
-        remove_unused_images(&job.dir, known_images);
+        let keep = collect_session_image_names(&job.session, known_images);
+        remove_unused_images(&job.dir, &keep);
     }
     Ok(())
 }
@@ -963,13 +1003,13 @@ fn write_images<'a>(
 
 /// Removes the files of images that are gone. Only for after `session.json` was replaced: the one
 /// before still names them.
-fn remove_unused_images(dir: &Path, used: &BTreeMap<u64, String>) {
+fn remove_unused_images(dir: &Path, used: &std::collections::HashSet<String>) {
     let Ok(entries) = std::fs::read_dir(image_dir(dir)) else {
         return;
     };
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        if !used.values().any(|used| name == used.as_str()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !used.contains(&name) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -984,6 +1024,8 @@ pub struct SessionKeeper {
     window: WindowView,
     /// Pasted image files by image ID.
     images: BTreeMap<u64, String>,
+    /// Draft keys known to this window (used for multi-window merge).
+    known_drafts: std::collections::BTreeSet<String>,
     failed: bool,
     async_writer: Option<AsyncSessionWriter>,
 }
@@ -998,6 +1040,7 @@ impl SessionKeeper {
             written: String::new(),
             window,
             images: BTreeMap::new(),
+            known_drafts: std::collections::BTreeSet::new(),
             failed: false,
             async_writer: None,
         }
@@ -1072,6 +1115,7 @@ impl SessionKeeper {
     }
 
     fn write(&mut self, session: &mut Session, state: &AppState) -> io::Result<()> {
+        let _lock = lock_private(&self.dir, ".session.lock")?;
         let drafts = state.drafts.values().map(|draft| &draft.images);
         let used: Vec<_> = drafts
             .chain([&state.pasted_images, &state.new_workspace_images])
@@ -1099,42 +1143,81 @@ impl SessionKeeper {
             .map(|(id, kept)| (id.clone(), Draft { text: kept.text.clone(), images: names(&kept.images) }))
             .collect();
 
+        merge_session_with_disk(&self.dir, session, &mut self.known_drafts);
         let json = serde_json::to_string(session)?;
         if json != self.written {
             write_private(&self.dir, "session.json", json.as_bytes())?;
             self.written = json;
         }
         if images_changed {
-            remove_unused_images(&self.dir, &self.images);
+            let keep = collect_session_image_names(session, &self.images);
+            remove_unused_images(&self.dir, &keep);
         }
         Ok(())
     }
+}
+
+/// Acquires an exclusive advisory OS lock on `dir/name` (mode `0o600`).
+pub(crate) fn lock_private(dir: &Path, name: &str) -> io::Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let file = opts.open(dir.join(name))?;
+    file.lock()?;
+    Ok(file)
 }
 
 /// Replaces `dir/name` in one step, readable by the user only. A crash or a power cut leaves the old
 /// file or the new one. Waits for the disk, so it is not for the UI thread.
 pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
     let temporary = write_beside(&dir.join(name), bytes, 0o600)?;
     std::fs::rename(&temporary, dir.join(name)).inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
-    })
+    })?;
+    #[cfg(unix)]
+    if let Ok(folder) = std::fs::File::open(dir) {
+        let _ = folder.sync_all();
+    }
+    Ok(())
 }
 
 /// Writes `bytes` to a new file next to `path`, on disk when this returns.
 pub(crate) fn write_beside(path: &Path, bytes: &[u8], mode: u32) -> io::Result<PathBuf> {
     static COUNT: AtomicU64 = AtomicU64::new(0);
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    name.push(format!(".{}-{}.tmp", crate::host::instance(), COUNT.fetch_add(1, Ordering::Relaxed)));
-    let temporary = path.with_file_name(name);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
-    #[cfg(not(unix))]
-    let _ = mode;
-    let written = options.open(&temporary).and_then(|mut file| {
-        file.write_all(bytes)?;
+    let base_name = path.file_name().unwrap_or_default();
+    let mut attempt = 0;
+    let (temporary, mut file) = loop {
+        let mut name = base_name.to_owned();
+        name.push(format!(".{}-{}.tmp", crate::host::instance(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        let temporary = path.with_file_name(name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+        #[cfg(not(unix))]
+        let _ = mode;
+        match options.open(&temporary) {
+            Ok(file) => break (temporary, file),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && attempt < 16 => {
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    };
+    let written = file.write_all(bytes).and_then(|()| {
         // Without it a power cut can leave the new name on an empty file.
         file.sync_all()
     });
@@ -1495,7 +1578,8 @@ mod tests {
             drafts: Vec::new(),
         };
         let mut known = BTreeMap::from([(0, "old.png".to_owned())]);
-        write_async_job(&mut job, &mut known, &mut String::new()).unwrap_err();
+        let mut known_drafts = std::collections::BTreeSet::new();
+        write_async_job(&mut job, &mut known, &mut known_drafts, &mut String::new()).unwrap_err();
         assert!(images.join("old.png").exists());
 
         std::fs::remove_dir_all(dir.0.join("session.json")).expect("remove");
@@ -1586,5 +1670,57 @@ mod tests {
             Some(PathBuf::from("/home/alice").join(".local").join("state").join("tpui"))
         );
         assert_eq!(resolve_state_dir(false, Some(OsStr::new("relative")), None, None), None);
+    }
+
+    #[test]
+    fn two_windows_saving_sessions_preserve_each_others_drafts_and_images() {
+        let dir = TempDir::new("two-windows-session");
+        let ctx = egui::Context::default();
+        let img_a = PastedImage {
+            id: 1,
+            png_bytes: std::sync::Arc::from(b"png-a".as_slice()),
+            base64_png: String::new(),
+            width: 1,
+            height: 1,
+            uri: String::new(),
+        };
+        let img_b = PastedImage {
+            id: 2,
+            png_bytes: std::sync::Arc::from(b"png-b".as_slice()),
+            base64_png: String::new(),
+            width: 1,
+            height: 1,
+            uri: String::new(),
+        };
+
+        let mut s1 = state();
+        s1.drafts.insert(
+            "agent-a".into(),
+            ComposerDraft {
+                text: "draft from window 1".into(),
+                images: vec![img_a],
+            },
+        );
+        let mut s2 = state();
+        s2.drafts.insert(
+            "agent-b".into(),
+            ComposerDraft {
+                text: "draft from window 2".into(),
+                images: vec![img_b],
+            },
+        );
+
+        let mut k1 = SessionKeeper::new(dir.0.clone(), WindowView::default());
+        let mut k2 = SessionKeeper::new(dir.0.clone(), WindowView::default());
+        k1.save(&ctx, &s1);
+        k2.save(&ctx, &s2);
+
+        let saved: Session =
+            serde_json::from_slice(&std::fs::read(dir.0.join("session.json")).unwrap()).unwrap();
+        assert_eq!(saved.drafts["agent-a"].text, "draft from window 1");
+        assert_eq!(saved.drafts["agent-b"].text, "draft from window 2");
+        let imgs = image_dir(&dir.0);
+        assert!(imgs.join(&saved.drafts["agent-a"].images[0]).exists());
+        assert!(imgs.join(&saved.drafts["agent-b"].images[0]).exists());
     }
 }

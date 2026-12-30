@@ -201,6 +201,8 @@ pub struct SchedulesState {
     pub logs: HashMap<String, ScheduleLogsState>,
     pub pending_actions: HashSet<String>,
     pub editor: Option<ScheduleDraft>,
+    pub next_save_seq: u64,
+    pub saving_seq: Option<u64>,
 }
 
 /// The schedule open in the editor.
@@ -220,6 +222,7 @@ pub struct ScheduleDraft {
     pub cwd: String,
     pub provider: String,
     pub saving: bool,
+    pub save_seq: u64,
     pub error: Option<String>,
     /// Puts the cursor into the task once.
     pub wants_focus: bool,
@@ -2235,6 +2238,9 @@ pub struct NewWorkspaceDraft {
     /// The folder `branches` belongs to.
     #[serde(skip)]
     pub branches_cwd: String,
+    /// Stable client idempotency key reused across disconnect-retries of the same draft.
+    #[serde(skip)]
+    pub pending_idempotency_key: Option<String>,
 }
 
 impl NewWorkspaceDraft {
@@ -3189,6 +3195,9 @@ pub struct AppState {
     pub jump_hints: crate::navigate::JumpHints,
     pub switcher: Option<crate::navigate::Switcher>,
     pub sweep_later: crate::navigate::SweepLater,
+    /// Monotonic counter bumped whenever `sweep_later` or workspace visits change so the Sweep
+    /// queue cache never freezes when an expired snooze is pruned on insert.
+    pub sweep_version: u64,
     pub workspace_map: crate::ui::workspace_map::WorkspaceMap,
     pub sweep: crate::ui::sweep::Sweep,
     pub session_import: crate::session_import::SessionImport,
@@ -3438,6 +3447,40 @@ pub struct AppState {
     pub(crate) last_window_title: String,
     /// Reusable scratch buffer for formatting the window title without per-frame allocations.
     pub(crate) window_title_buf: String,
+    /// Optimistically dismissed permission requests kept until confirmed or rolled back.
+    pub(crate) pending_permission_responses: HashMap<(String, String), PendingPermissionResponse>,
+    /// Optimistically archived workspaces kept until daemon confirmation or rollback.
+    pub(crate) pending_workspace_archives: HashMap<String, WorkspaceArchiveSnapshot>,
+    /// Pre-mutation workspace pin state `(was_pinned_id, prev_pinned_at)` for rollback on error.
+    pub(crate) pending_workspace_pins: HashMap<String, (bool, Option<String>)>,
+    /// Last daemon-confirmed `DaemonConfig` for rollback on offline/disconnect/save failure.
+    pub(crate) confirmed_daemon_config: Option<DaemonConfig>,
+    /// Number of in-flight `SetDaemonConfig` saves awaiting daemon confirmation.
+    pub(crate) pending_daemon_config_saves: u32,
+    /// In-flight Daybreak toggles keyed by `agent_id` -> monotonic sequence number.
+    pub(crate) daybreak_in_flight: HashMap<String, u64>,
+    daybreak_seq: u64,
+    /// In-flight immediate provider switches keyed by `agent_id`.
+    pub(crate) in_flight_switches: HashMap<String, StagedProviderSwitch>,
+    /// In-flight project removals preventing duplicate `project.remove.request`.
+    pub(crate) pending_project_removals: HashSet<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PendingPermissionResponse {
+    pub request: AgentPermissionRequest,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct WorkspaceArchiveSnapshot {
+    pub workspace: Option<WorkspaceDescriptor>,
+    pub was_pinned: bool,
+    pub active_agent: Option<String>,
+    pub removed_agents: Vec<(String, AgentEntry)>,
+    pub open_tabs: Vec<String>,
+    pub tab_order: BTreeMap<String, Vec<String>>,
+    pub selected_workspace_id: Option<String>,
+    pub selected_agent_id: Option<String>,
 }
 
 /// What `paseo-yolo` answers about itself.
@@ -3739,6 +3782,16 @@ impl AppState {
             last_reported_browser_workspace: None,
             last_window_title: crate::ui::APP_TITLE.to_owned(),
             window_title_buf: String::new(),
+            sweep_version: 0,
+            pending_permission_responses: HashMap::new(),
+            pending_workspace_archives: HashMap::new(),
+            pending_workspace_pins: HashMap::new(),
+            confirmed_daemon_config: None,
+            pending_daemon_config_saves: 0,
+            daybreak_in_flight: HashMap::new(),
+            daybreak_seq: 0,
+            in_flight_switches: HashMap::new(),
+            pending_project_removals: HashSet::new(),
         }
     }
 
@@ -3963,12 +4016,18 @@ impl AppState {
     }
 
     pub(crate) fn set_daybreak(&mut self, agent_id: &str, value: Option<bool>, from_command: bool) {
+        if !from_command && self.daybreak_in_flight.contains_key(agent_id) {
+            return self.show_toast("Daybreak is already changing for this chat");
+        }
         let value = match self.daybreak_change(agent_id, value) {
             Ok(value) => value,
             Err(reason) => return self.show_toast(reason),
         };
         let command = from_command.then(|| std::mem::take(&mut self.composer_text));
-        self.ask(Ask::Daybreak { agent_id: agent_id.to_owned(), value, command });
+        self.daybreak_seq = self.daybreak_seq.wrapping_add(1);
+        let seq = self.daybreak_seq;
+        self.daybreak_in_flight.insert(agent_id.to_owned(), seq);
+        self.ask(Ask::Daybreak { agent_id: agent_id.to_owned(), value, command, seq });
         self.show_toast(if value { "Turning Daybreak on" } else { "Turning Daybreak off" });
     }
 
@@ -4870,10 +4929,18 @@ impl AppState {
         if let Some(change) = self.aliases.saving.take() {
             let verb = if change.text.is_some() { "saved" } else { "removed" };
             let error = format!("/{} was not {verb}: {reason}", change.name);
-            if let Some(command) = self.aliases.unsent.take()
-                && self.composer_text.is_empty()
-            {
-                self.composer_text = command;
+            if let Some((agent_id, command)) = self.aliases.unsent.take() {
+                if let Some(agent_id) = agent_id {
+                    self.restore_draft(
+                        &agent_id,
+                        ComposerDraft {
+                            text: command,
+                            images: Vec::new(),
+                        },
+                    );
+                } else if self.composer_text.is_empty() {
+                    self.composer_text = command;
+                }
             }
             if self.active_view != ActiveView::Aliases {
                 self.show_toast(error.clone());
@@ -6135,9 +6202,14 @@ impl AppState {
                         dock.ready = false;
                     }
                     self.pending_terminal_pane = None;
-                    self.terminal_tabs.creating = false;
+                    if std::mem::take(&mut self.terminal_tabs.creating) {
+                        self.terminal_tabs.error =
+                            Some("The connection dropped before the terminal started".into());
+                    }
                     self.terminal_tabs.listed = false;
                     self.quick_terminal.disconnect();
+                    self.yolo_approved.clear();
+                    self.in_flight_switches.clear();
 
                     self.cleanup.provider_failed += self.cleanup.provider_pending.len();
                     self.cleanup.provider_pending.clear();
@@ -6156,6 +6228,8 @@ impl AppState {
                     self.graph.disconnected();
                     // The answer to these is lost.
                     if std::mem::take(&mut self.creating) {
+                        self.new_workspace_sent_prompt = None;
+                        self.finish_creating();
                         self.show_toast("The connection dropped before the daemon answered");
                     }
                     if std::mem::take(&mut self.subscriptions_refreshing) {
@@ -6382,12 +6456,100 @@ impl AppState {
                     }
                 }
                 DaemonEvent::DaemonConfigLoaded(config) => {
-                    self.daemon_config = Some(config);
+                    self.confirmed_daemon_config = Some(config.clone());
+                    self.pending_daemon_config_saves =
+                        self.pending_daemon_config_saves.saturating_sub(1);
+                    if self.pending_daemon_config_saves == 0 {
+                        self.daemon_config = Some(config);
+                    }
                     if self.voice_models.loaded && !self.voice_models.loading {
                         self.voice_models.loading = true;
                         self.voice_models.last_poll = Some(Instant::now());
                         self.send_cmd(UiCommand::ListLocalSpeechModels);
                     }
+                }
+                DaemonEvent::DaemonConfigSaveFailed { error } => {
+                    self.pending_daemon_config_saves =
+                        self.pending_daemon_config_saves.saturating_sub(1);
+                    if self.pending_daemon_config_saves == 0
+                        && let Some(confirmed) = self.confirmed_daemon_config.clone()
+                    {
+                        self.daemon_config = Some(confirmed);
+                    }
+                    self.show_toast(format!("Settings not saved: {error}"));
+                }
+                DaemonEvent::PermissionRespondFailed {
+                    agent_id,
+                    request_id,
+                    error,
+                } => {
+                    self.yolo_approved.remove(&(agent_id.clone(), request_id.clone()));
+                    if let Some(saved) =
+                        self.pending_permission_responses.remove(&(agent_id.clone(), request_id))
+                    {
+                        let before_agent = self.agent_status(&agent_id);
+                        let ws_id = self
+                            .agents
+                            .get(&agent_id)
+                            .and_then(|e| e.snapshot.workspace_id.clone());
+                        let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
+                        if let Some(entry) = self.agents.get_mut(&agent_id) {
+                            let perms = entry
+                                .snapshot
+                                .pending_permissions
+                                .get_or_insert_with(Vec::new);
+                            if !perms.iter().any(|p| p.id == saved.request.id) {
+                                perms.push(saved.request);
+                            }
+                        }
+                        self.sidebar_tree.mark_dirty();
+                        self.note_agent_status_mutation(
+                            &agent_id,
+                            ws_id.as_deref(),
+                            before_agent,
+                            before_ws,
+                        );
+                    }
+                    self.show_toast(format!("Permission response failed: {error}"));
+                }
+                DaemonEvent::WorkspacePinFailed {
+                    workspace_id,
+                    pinned,
+                    error,
+                } => {
+                    if let Some((was_pinned, prev_pinned_at)) =
+                        self.pending_workspace_pins.remove(&workspace_id)
+                        && self.workspace_is_pinned(&workspace_id) == pinned
+                    {
+                        if was_pinned {
+                            self.pinned_ids.insert(workspace_id.clone());
+                        } else {
+                            self.pinned_ids.remove(&workspace_id);
+                        }
+                        if let Some(ws) = self.workspaces.get_mut(&workspace_id) {
+                            ws.pinned_at = prev_pinned_at;
+                        }
+                        self.rebuild_sorted_workspaces();
+                        self.sidebar_tree.mark_dirty();
+                    }
+                    self.show_toast(format!("Workspace pin failed: {error}"));
+                }
+                DaemonEvent::CancelAgentFailed { agent_id, error } => {
+                    if self.cancelling_closed_tabs.remove(&agent_id) {
+                        self.closed_tabs.remove(&agent_id);
+                        if self.agents.contains_key(&agent_id)
+                            && !self.open_tabs.contains(&agent_id)
+                        {
+                            self.open_tabs.push(agent_id);
+                        }
+                        self.changes.pane(crate::pane::Pane::Tabs);
+                        self.changes.pane(crate::pane::Pane::Sidebar);
+                    }
+                    self.show_toast(format!("Could not stop agent: {error}"));
+                }
+                DaemonEvent::SessionResumed => {
+                    self.spydr.on_listed();
+                    self.bug_reports.on_listed();
                 }
                 DaemonEvent::LocalSpeechModelsLoaded(result) => {
                     self.voice_models.loading = false;
@@ -6727,8 +6889,16 @@ impl AppState {
                                     ));
                                 }
                             }
-                            let entry = self.agent_entry(snap, existing_proj);
+                            let mut entry = self.agent_entry(snap, existing_proj);
                             let id = entry.snapshot.id.clone();
+                            // Do not re-show permission cards whose response is currently in flight.
+                            if let Some(perms) = &mut entry.snapshot.pending_permissions {
+                                perms.retain(|p| {
+                                    !self
+                                        .pending_permission_responses
+                                        .contains_key(&(id.clone(), p.id.clone()))
+                                });
+                            }
                             self.agents.insert(id.clone(), entry);
                             if let Some((aid, waiting_changed, running_changed)) = schedule_signal {
                                 self.maybe_refresh_schedules_for_agent(
@@ -6842,13 +7012,18 @@ impl AppState {
                     self.sidebar_tree.mark_dirty();
                     let on_page = self.finish_creating();
                     if let (Some(error), None) = (&error, &agent) {
-                        // Keep message on page and continue with a workspace agent.
+                        // Keep message on page and target the created workspace even if the user
+                        // briefly navigated away, so retrying never creates a duplicate workspace.
+                        self.new_workspace_sent_prompt = None;
+                        self.new_workspace.pending_idempotency_key = None;
+                        self.new_workspace.workspace_id = Some(ws_id.clone());
                         self.show_toast(format!("The workspace is there without an agent: {error}"));
                         if on_page {
                             self.open_new_agent_in_workspace(Some(ws_id));
                         }
                         continue;
                     }
+                    self.new_workspace.pending_idempotency_key = None;
                     let agent_id = agent.map(|snap| {
                         let id = self.accept_new_agent(snap, error);
                         self.active_agent_by_workspace.insert(ws_id.clone(), id.clone());
@@ -7173,13 +7348,29 @@ impl AppState {
                     }
                 }
                 DaemonEvent::PermissionRequested { agent_id, request } => {
-                    if self.yolo_mode
+                    if self
+                        .pending_permission_responses
+                        .contains_key(&(agent_id.clone(), request.id.clone()))
+                    {
+                        // Already responding to this permission request.
+                    } else if self.yolo_mode
+                        && !matches!(self.connection, ConnectionState::Disconnected(_))
                         && !self.bug_reports.is_kept_in(&agent_id)
                         && let Some(answer) = request.auto_approve_answer()
                     {
                         if self.yolo_approved.insert((agent_id.clone(), request.id.clone())) {
                             self.record_yolo_approval(&agent_id, &request, &answer);
-                            self.respond_permission(&agent_id, &request.id, answer);
+                            self.pending_permission_responses.insert(
+                                (agent_id.clone(), request.id.clone()),
+                                PendingPermissionResponse {
+                                    request: request.clone(),
+                                },
+                            );
+                            self.send_cmd(UiCommand::RespondPermission {
+                                agent_id,
+                                request_id: request.id,
+                                answer,
+                            });
                         }
                     } else if self.agents.contains_key(&agent_id) {
                         let before_agent = self.agent_status(&agent_id);
@@ -7204,6 +7395,8 @@ impl AppState {
                     request_id,
                 } => {
                     self.yolo_approved.remove(&(agent_id.clone(), request_id.clone()));
+                    self.pending_permission_responses
+                        .remove(&(agent_id.clone(), request_id.clone()));
                     let before_agent = self.agent_status(&agent_id);
                     let ws_id = self
                         .agents
@@ -7720,7 +7913,17 @@ impl AppState {
                         log::warn!("could not ask paseo-yolo for its state: {reason}");
                     } else if method == "yolo.disable" {
                         self.show_toast(format!("The paseo-yolo plugin is still on: {reason}"));
-                    } else if plugin_id == crate::accounts::PLUGIN && method != "subscriptions.agents.account" {
+                    } else if plugin_id == crate::accounts::PLUGIN && method == "subscriptions.agents.account" {
+                        self.account_changes.switching_agents.clear();
+                        self.show_toast(format!("Account switch failed: {reason}"));
+                        if matches!(self.connection, ConnectionState::Connected(_)) {
+                            self.send_cmd(UiCommand::PluginRpc {
+                                plugin_id: crate::accounts::PLUGIN.into(),
+                                method: "subscriptions.state".into(),
+                                input: json!({ "refreshUsage": false }),
+                            });
+                        }
+                    } else if plugin_id == crate::accounts::PLUGIN {
                         self.account_answered(&method, Err(&reason));
                     } else if method == "settings.aliases.read" {
                         // Every connection asks for them, also where the plugin is not installed.
@@ -7754,7 +7957,16 @@ impl AppState {
                     self.schedules.error = Some(err);
                 }
                 DaemonEvent::ScheduleSaved(Ok(schedule)) => {
-                    self.schedules.editor = None;
+                    let matches_open = self.schedules.saving_seq.is_none()
+                        || self
+                            .schedules
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| Some(e.save_seq) == self.schedules.saving_seq);
+                    self.schedules.saving_seq = None;
+                    if matches_open {
+                        self.schedules.editor = None;
+                    }
                     let existing = self.schedules.items.iter_mut().find(|s| s.id == schedule.id);
                     match existing {
                         Some(existing) => *existing = schedule,
@@ -7764,7 +7976,14 @@ impl AppState {
                     self.show_toast("Schedule saved");
                 }
                 DaemonEvent::ScheduleSaved(Err(reason)) => {
-                    if let Some(editor) = &mut self.schedules.editor {
+                    let matches_open = self.schedules.saving_seq.is_none()
+                        || self
+                            .schedules
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| Some(e.save_seq) == self.schedules.saving_seq);
+                    self.schedules.saving_seq = None;
+                    if matches_open && let Some(editor) = &mut self.schedules.editor {
                         editor.saving = false;
                         editor.error = Some(reason);
                     } else {
@@ -7888,6 +8107,7 @@ impl AppState {
                 } => {
                     let sent = self.unanswered.remove(&client_message_id);
                     if let Some(entry) = sent {
+                        self.in_flight_switches.remove(&entry.agent_id);
                         if let Some(error) = error {
                             self.take_back(
                                 &client_message_id,
@@ -8101,7 +8321,11 @@ impl AppState {
                 }
             }
             ("paseo-subscriptions", "subscriptions.state") => {
-                if let Ok(view) = serde_json::from_value::<SubscriptionsStateView>(output) {
+                // Skip overwriting optimistic account edits with a stale background poll
+                // that was in flight while an account mutation was submitted.
+                if self.account_changes.in_flight_mutations == 0
+                    && let Ok(view) = serde_json::from_value::<SubscriptionsStateView>(output)
+                {
                     self.subscriptions = view;
                     self.accounts_read();
                     self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
@@ -8110,6 +8334,36 @@ impl AppState {
                     self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
                     self.show_toast("Usage refreshed");
                 }
+            }
+            ("paseo-subscriptions", "subscriptions.agents.account") => {
+                self.account_changes.switching_agents.clear();
+                if let Some(failed) = output
+                    .get("failed")
+                    .and_then(serde_json::Value::as_array)
+                    .filter(|arr| !arr.is_empty())
+                {
+                    let detail = failed
+                        .first()
+                        .and_then(|item| item.get("error").and_then(serde_json::Value::as_str))
+                        .unwrap_or("account reload failed");
+                    self.show_toast(format!("Account switch failed: {detail}"));
+                } else if let Some(continued_id) = output
+                    .pointer("/continuedIn/agentId")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    self.show_toast(format!("Account switched (continued in chat {continued_id})"));
+                } else if output
+                    .get("deferred")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|arr| !arr.is_empty())
+                {
+                    self.show_toast("Account switch will apply after the running turn ends");
+                }
+                self.send_cmd(UiCommand::PluginRpc {
+                    plugin_id: "paseo-subscriptions".into(),
+                    method: "subscriptions.state".into(),
+                    input: json!({ "refreshUsage": false }),
+                });
             }
             ("paseo-subscriptions", _) => {
                 self.account_answered(method, Ok(&output));
@@ -8304,13 +8558,25 @@ impl AppState {
 
     pub fn request_set_model(&mut self, agent_id: &str, model_id: Option<String>) {
         let request_id = self.next_control_request_id("model");
-        let previous = self.agents.get_mut(agent_id).map(|entry| {
-            let prev = entry.snapshot.model.clone();
+        // Preserve the daemon-confirmed baseline from any earlier in-flight request so chained
+        // double-failures never revert to an unconfirmed intermediate model.
+        let inherited_previous = self
+            .pending_control_requests
+            .values()
+            .filter(|p| p.agent_id == agent_id)
+            .find_map(|p| match &p.change {
+                PendingControlChange::Model { previous, .. } => Some(previous.clone()),
+                _ => None,
+            });
+        let info = self.agents.get_mut(agent_id).map(|entry| {
+            let prev = inherited_previous.unwrap_or_else(|| entry.snapshot.model.clone());
             let ws = entry.snapshot.workspace_id.clone();
+            let provider = entry.snapshot.provider.clone();
             entry.snapshot.model = model_id.clone();
-            (prev, ws)
+            (prev, ws, provider)
         });
-        if let Some((previous, workspace)) = previous {
+        let expected_provider = info.as_ref().map(|(_, _, p)| p.clone());
+        if let Some((previous, workspace, _)) = info {
             self.pending_control_requests.insert(
                 request_id.clone(),
                 PendingControlRequest {
@@ -8328,18 +8594,29 @@ impl AppState {
             request_id,
             agent_id: agent_id.to_owned(),
             model_id,
+            expected_provider,
         });
     }
 
     pub fn request_set_mode(&mut self, agent_id: &str, mode_id: String) {
         let request_id = self.next_control_request_id("mode");
-        let previous = self.agents.get_mut(agent_id).map(|entry| {
-            let prev = entry.snapshot.current_mode_id.clone();
+        let inherited_previous = self
+            .pending_control_requests
+            .values()
+            .filter(|p| p.agent_id == agent_id)
+            .find_map(|p| match &p.change {
+                PendingControlChange::Mode { previous, .. } => Some(previous.clone()),
+                _ => None,
+            });
+        let info = self.agents.get_mut(agent_id).map(|entry| {
+            let prev = inherited_previous.unwrap_or_else(|| entry.snapshot.current_mode_id.clone());
             let ws = entry.snapshot.workspace_id.clone();
+            let provider = entry.snapshot.provider.clone();
             entry.snapshot.current_mode_id = Some(mode_id.clone());
-            (prev, ws)
+            (prev, ws, provider)
         });
-        if let Some((previous, workspace)) = previous {
+        let expected_provider = info.as_ref().map(|(_, _, p)| p.clone());
+        if let Some((previous, workspace, _)) = info {
             self.pending_control_requests.insert(
                 request_id.clone(),
                 PendingControlRequest {
@@ -8357,20 +8634,39 @@ impl AppState {
             request_id,
             agent_id: agent_id.to_owned(),
             mode_id,
+            expected_provider,
         });
     }
 
     pub fn request_set_thinking(&mut self, agent_id: &str, thinking_option_id: Option<String>) {
         let request_id = self.next_control_request_id("think");
-        let previous = self.agents.get_mut(agent_id).map(|entry| {
-            let prev = entry.snapshot.thinking_option_id.clone();
-            let prev_eff = entry.snapshot.effective_thinking_option_id.clone();
+        let inherited_previous = self
+            .pending_control_requests
+            .values()
+            .filter(|p| p.agent_id == agent_id)
+            .find_map(|p| match &p.change {
+                PendingControlChange::Thinking {
+                    previous,
+                    previous_effective,
+                    ..
+                } => Some((previous.clone(), previous_effective.clone())),
+                _ => None,
+            });
+        let info = self.agents.get_mut(agent_id).map(|entry| {
+            let (prev, prev_eff) = inherited_previous.unwrap_or_else(|| {
+                (
+                    entry.snapshot.thinking_option_id.clone(),
+                    entry.snapshot.effective_thinking_option_id.clone(),
+                )
+            });
             let ws = entry.snapshot.workspace_id.clone();
+            let provider = entry.snapshot.provider.clone();
             entry.snapshot.thinking_option_id = thinking_option_id.clone();
             entry.snapshot.effective_thinking_option_id = thinking_option_id.clone();
-            (prev, prev_eff, ws)
+            (prev, prev_eff, ws, provider)
         });
-        if let Some((previous, previous_effective, workspace)) = previous {
+        let expected_provider = info.as_ref().map(|(_, _, _, p)| p.clone());
+        if let Some((previous, previous_effective, workspace, _)) = info {
             self.pending_control_requests.insert(
                 request_id.clone(),
                 PendingControlRequest {
@@ -8389,6 +8685,7 @@ impl AppState {
             request_id,
             agent_id: agent_id.to_owned(),
             thinking_option_id,
+            expected_provider,
         });
     }
 
@@ -9103,6 +9400,7 @@ impl AppState {
 
     pub fn select_workspace(&mut self, workspace_id: String) {
         self.selected_workspace_id = Some(workspace_id.clone());
+        self.sweep_version = self.sweep_version.wrapping_add(1);
         self.active_view = ActiveView::Conversation;
         self.changes.pane(crate::pane::Pane::Sidebar);
         self.warm_workspace_timelines(&workspace_id);
@@ -9120,8 +9418,21 @@ impl AppState {
         }
     }
 
+    pub fn submit_daemon_config_patch(&mut self, patch: serde_json::Value) {
+        self.pending_daemon_config_saves = self.pending_daemon_config_saves.saturating_add(1);
+        self.send_cmd(UiCommand::SetDaemonConfig(patch));
+    }
+
     pub fn toggle_workspace_pin(&mut self, workspace_id: String) {
-        let now_pinned = !self.workspace_is_pinned(&workspace_id);
+        let was_pinned = self.workspace_is_pinned(&workspace_id);
+        let prev_pinned_at = self
+            .workspaces
+            .get(&workspace_id)
+            .and_then(|ws| ws.pinned_at.clone());
+        self.pending_workspace_pins
+            .entry(workspace_id.clone())
+            .or_insert((was_pinned, prev_pinned_at));
+        let now_pinned = !was_pinned;
         if now_pinned {
             self.pinned_ids.insert(workspace_id.clone());
         } else {
@@ -9140,22 +9451,41 @@ impl AppState {
     /// Archives a workspace at once. `force` says that the user agreed to what is lost with it.
     pub fn archive_workspace(&mut self, workspace_id: String, force: bool) {
         let page = self.active_view;
-        self.workspaces.remove(&workspace_id);
-        self.pinned_ids.remove(&workspace_id);
-        self.active_agent_by_workspace.remove(&workspace_id);
-        for command in self.arena.close_workspace(&workspace_id) {
-            self.send_cmd(command);
-        }
-        let removed_agents: Vec<String> = self
+        let snapshot_open_tabs = self.open_tabs.clone();
+        let snapshot_tab_order = self.tab_order.clone();
+        let snapshot_selected_ws = self.selected_workspace_id.clone();
+        let snapshot_selected_agent = self.selected_agent_id.clone();
+        let workspace = self.workspaces.remove(&workspace_id);
+        let was_pinned = self.pinned_ids.remove(&workspace_id);
+        let active_agent = self.active_agent_by_workspace.remove(&workspace_id);
+        // Defer `arena.close_workspace` until the daemon confirms the archive so a rejected
+        // archive never cancels live Arena runs.
+        let removed_agent_ids: Vec<String> = self
             .agents
             .iter()
             .filter(|(_, a)| a.snapshot.workspace_id.as_deref() == Some(&workspace_id))
             .map(|(id, _)| id.clone())
             .collect();
-        for aid in removed_agents {
-            self.agents.remove(&aid);
+        let mut removed_agents = Vec::with_capacity(removed_agent_ids.len());
+        for aid in removed_agent_ids {
+            if let Some(entry) = self.agents.remove(&aid) {
+                removed_agents.push((aid.clone(), entry));
+            }
             self.forget_tab(&aid);
         }
+        self.pending_workspace_archives.insert(
+            workspace_id.clone(),
+            WorkspaceArchiveSnapshot {
+                workspace,
+                was_pinned,
+                active_agent,
+                removed_agents,
+                open_tabs: snapshot_open_tabs,
+                tab_order: snapshot_tab_order,
+                selected_workspace_id: snapshot_selected_ws,
+                selected_agent_id: snapshot_selected_agent,
+            },
+        );
         if self.selected_workspace_id.as_deref() == Some(&workspace_id) {
             self.selected_workspace_id = None;
             self.selected_agent_id = None;
@@ -9174,6 +9504,41 @@ impl AppState {
         let several = self.tell_archived("Workspace") > 1;
         let can_undo = self.features().workspace_archive_undo && !several;
         self.toast_undo = Some(workspace_id).filter(|_| can_undo);
+    }
+
+    pub(crate) fn restore_failed_workspace_archive(&mut self, workspace_id: &str) {
+        let Some(snap) = self.pending_workspace_archives.remove(workspace_id) else {
+            return;
+        };
+        if let Some(ws) = snap.workspace {
+            self.workspaces.entry(workspace_id.to_owned()).or_insert(ws);
+        }
+        if snap.was_pinned {
+            self.pinned_ids.insert(workspace_id.to_owned());
+        }
+        if let Some(active) = snap.active_agent {
+            self.active_agent_by_workspace
+                .entry(workspace_id.to_owned())
+                .or_insert(active);
+        }
+        for (aid, entry) in snap.removed_agents {
+            self.agents.entry(aid).or_insert(entry);
+        }
+        for tab in snap.open_tabs {
+            if self.agents.contains_key(&tab) && !self.open_tabs.contains(&tab) {
+                self.open_tabs.push(tab);
+            }
+        }
+        for (ws_id, order) in snap.tab_order {
+            self.tab_order.entry(ws_id).or_insert(order);
+        }
+        if snap.selected_workspace_id.as_deref() == Some(workspace_id) {
+            self.selected_workspace_id = snap.selected_workspace_id;
+            self.selected_agent_id = snap.selected_agent_id;
+        }
+        self.rebuild_sorted_agents();
+        self.rebuild_sorted_workspaces();
+        self.sidebar_tree.mark_dirty();
     }
 
     /// Opens new-agent page for a workspace, or new-workspace page.
@@ -10024,6 +10389,29 @@ impl AppState {
     pub fn clear_host_state(&mut self) {
         self.arena.disconnected();
         self.spydr.disconnected();
+        self.bug_reports.disconnected();
+        self.unanswered.clear();
+        self.pending_control_requests.clear();
+        self.pending_archives.clear();
+        self.pending_detaches.clear();
+        self.pending_permission_responses.clear();
+        self.pending_workspace_archives.clear();
+        self.pending_workspace_pins.clear();
+        self.pending_project_removals.clear();
+        self.daybreak_in_flight.clear();
+        self.in_flight_switches.clear();
+        self.pinned_ids.clear();
+        self.toast_undo = None;
+        self.queue = Default::default();
+        self.stopping_work.clear();
+        self.background_work.clear();
+        self.confirmed_daemon_config = None;
+        self.pending_daemon_config_saves = 0;
+        self.daemon_db_compact.in_flight = false;
+        self.daemon_db_compact.mode = None;
+        self.daemon_db_compact.seq = self.daemon_db_compact.seq.wrapping_add(1);
+        self.account_changes.switching_agents.clear();
+        self.account_changes.in_flight_mutations = 0;
         self.rtt = None;
         self.rtt_history.clear();
         self.agent_data.reset_host();
@@ -12064,6 +12452,7 @@ impl AppState {
                 self.observe_terminal_slot(TerminalSlot::SplitPane(pid), None, 24, 80);
             }
             self.split_terminal_docks.clear();
+            self.pending_terminal_pane = None;
             self.quick_terminal.leave();
             if cwd.is_none() && self.terminal_tabs.listed {
                 self.send_cmd(UiCommand::WatchTerminals(None));
@@ -12958,12 +13347,14 @@ impl AppState {
         if trimmed.is_empty() {
             return;
         }
-        self.select_agent(agent_id);
-        let saved_text = std::mem::replace(&mut self.composer_text, trimmed);
-        let saved_images = std::mem::take(&mut self.pasted_images);
-        self.send_composer_message();
-        self.composer_text = saved_text;
-        self.pasted_images = saved_images;
+        self.select_agent(agent_id.clone());
+        self.dispatch_message_to_agent(
+            agent_id,
+            trimmed,
+            Vec::new(),
+            ComposerDraft::default(),
+            self.config.send_behavior,
+        );
         self.show_toast("Prompt sent");
     }
 
@@ -13067,7 +13458,10 @@ impl AppState {
             if let Some(error) = self.aliases.error.clone() {
                 return self.show_toast(error);
             }
-            self.aliases.unsent = Some(std::mem::take(&mut self.composer_text));
+            self.aliases.unsent = Some((
+                self.selected_agent_id.clone(),
+                std::mem::take(&mut self.composer_text),
+            ));
             return;
         }
 
@@ -13256,6 +13650,10 @@ impl AppState {
         if !self.supports_imperative_provider_switch() {
             return;
         }
+        if self.in_flight_switches.contains_key(agent_id) {
+            self.show_toast("Provider switch is already in progress for this chat");
+            return;
+        }
         let Some(agent) = self.agents.get(agent_id) else {
             return;
         };
@@ -13270,6 +13668,7 @@ impl AppState {
         else {
             return;
         };
+        self.in_flight_switches.insert(agent_id.to_owned(), sw.clone());
         let client_message_id = format!("ui-sw-{}", self.client_msg_seq);
         self.client_msg_seq += 1;
         self.unanswered.insert(
@@ -13468,8 +13867,19 @@ impl AppState {
             WorkspaceSource::Directory { path: cwd, project_id }
         };
         let title = filled(&draft.title);
+        let idempotency_key = Some(
+            self.new_workspace
+                .pending_idempotency_key
+                .get_or_insert_with(crate::browser::new_uuid_v4)
+                .clone(),
+        );
         let agent = Some(params);
-        self.send_cmd(UiCommand::CreateWorkspace(CreateWorkspaceParams { source, title, agent }));
+        self.send_cmd(UiCommand::CreateWorkspace(CreateWorkspaceParams {
+            source,
+            title,
+            agent,
+            idempotency_key,
+        }));
     }
 
     pub fn respond_permission(
@@ -13478,25 +13888,37 @@ impl AppState {
         request_id: &str,
         answer: PermissionAnswer,
     ) {
-        // Dismiss the permission card in the frame of the click, before the daemon answers.
+        let key = (agent_id.to_owned(), request_id.to_owned());
+        if self.pending_permission_responses.contains_key(&key) {
+            return;
+        }
+        if matches!(self.connection, ConnectionState::Disconnected(_)) {
+            self.show_toast("Not connected. Permission response was not sent.");
+            return;
+        }
+        // Dismiss the permission card in the frame of the click, keeping a copy so failure or
+        // disconnect restores both the card and any typed question answers.
         let before_agent = self.agent_status(agent_id);
         let ws_id = self
             .agents
             .get(agent_id)
             .and_then(|e| e.snapshot.workspace_id.clone());
         let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
-        let mut changed = false;
+        let mut removed = None;
         if let Some(entry) = self.agents.get_mut(agent_id)
             && let Some(perms) = &mut entry.snapshot.pending_permissions
+            && let Some(pos) = perms.iter().position(|p| p.id == request_id)
         {
-            let before = perms.len();
-            perms.retain(|p| p.id != request_id);
-            if perms.len() != before {
-                changed = true;
-                self.sidebar_tree.mark_dirty();
-            }
+            removed = Some(perms.remove(pos));
+            self.sidebar_tree.mark_dirty();
         }
-        if changed {
+        if let Some(req) = removed {
+            self.pending_permission_responses.insert(
+                key,
+                PendingPermissionResponse {
+                    request: req,
+                },
+            );
             self.note_agent_status_mutation(agent_id, ws_id.as_deref(), before_agent, before_ws);
         }
         self.send_cmd(UiCommand::RespondPermission {
@@ -13905,7 +14327,10 @@ impl AppState {
 
     fn auto_approve_agent_permissions(&mut self, agent_id: &str) -> usize {
         // An agent in a sandbox asks for what is outside of it. That is for a person to decide.
-        if !self.yolo_mode || self.bug_reports.is_kept_in(agent_id) {
+        if !self.yolo_mode
+            || matches!(self.connection, ConnectionState::Disconnected(_))
+            || self.bug_reports.is_kept_in(agent_id)
+        {
             return 0;
         }
         let before_agent = self.agent_status(agent_id);
@@ -13922,12 +14347,18 @@ impl AppState {
             let mut kept = Vec::with_capacity(perms.len());
             for req in perms.drain(..) {
                 let key = (agent_id.to_owned(), req.id.clone());
-                if self.yolo_approved.contains(&key) {
+                if self.yolo_approved.contains(&key) || self.pending_permission_responses.contains_key(&key) {
                     dismissed_any = true;
                     continue;
                 }
                 if let Some(answer) = req.auto_approve_answer() {
-                    self.yolo_approved.insert(key);
+                    self.yolo_approved.insert(key.clone());
+                    self.pending_permission_responses.insert(
+                        key,
+                        PendingPermissionResponse {
+                            request: req.clone(),
+                        },
+                    );
                     to_send.push((req, answer));
                     dismissed_any = true;
                 } else {
@@ -19553,5 +19984,281 @@ mod tests {
         }
         assert!(subscribed, "reconnect must re-subscribe open tabs");
         assert!(fetched_a1, "reconnect must refresh the selected agent timeline");
+    }
+
+    fn atomicity_harness() -> (
+        AppState,
+        tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+        crossbeam_channel::Sender<DaemonEvent>,
+    ) {
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::TextRendering::default(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        (state, cmd_rx, event_tx)
+    }
+
+    fn atomicity_agent(id: &str, ws_id: Option<&str>) -> AgentSnapshot {
+        AgentSnapshot {
+            id: id.into(),
+            workspace_id: ws_id.map(str::to_owned),
+            provider: "claude".into(),
+            status: "idle".into(),
+            ..AgentSnapshot::default()
+        }
+    }
+
+    fn atomicity_workspace(id: &str, name: &str) -> WorkspaceDescriptor {
+        WorkspaceDescriptor {
+            id: id.into(),
+            name: name.into(),
+            ..WorkspaceDescriptor::default()
+        }
+    }
+
+    #[test]
+    fn atomicity_permission_rollback_double_submit_and_yolo_disconnect_recovery() {
+        let ctx = egui::Context::default();
+        let (mut state, mut cmd_rx, event_tx) = atomicity_harness();
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        let perm: AgentPermissionRequest = serde_json::from_value(serde_json::json!({
+            "id": "perm-1",
+            "kind": "tool",
+            "title": "Run bash",
+            "description": "ls"
+        }))
+        .unwrap();
+        let mut agent = atomicity_agent("a1", Some("ws1"));
+        agent.pending_permissions = Some(vec![perm.clone()]);
+        let entry = state.agent_entry(agent, None);
+        state.agents.insert("a1".into(), entry);
+
+        // First click dismisses card and sends one RespondPermission; rapid second click is ignored.
+        let allow = PermissionAnswer::Allow { action_id: None, updated_input: None };
+        state.respond_permission("a1", "perm-1", allow.clone());
+        state.respond_permission("a1", "perm-1", allow);
+        assert!(state.agents["a1"].snapshot.pending_permissions.as_ref().unwrap().is_empty());
+        let mut sent = 0;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if matches!(cmd, UiCommand::RespondPermission { .. }) {
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, 1, "double-submit must be blocked while in flight");
+
+        // Failure restores the permission card cleanly.
+        event_tx
+            .send(DaemonEvent::PermissionRespondFailed {
+                agent_id: "a1".into(),
+                request_id: "perm-1".into(),
+                error: "connection dropped".into(),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(
+            state.agents["a1"].snapshot.pending_permissions.as_ref().unwrap().len(),
+            1,
+            "failed permission response must restore the card"
+        );
+
+        // YOLO mode: disconnect must clear yolo_approved so reconnect re-approves a still-pending card.
+        state.yolo_mode = true;
+        state.yolo_approved.insert(("a1".into(), "perm-1".into()));
+        event_tx
+            .send(DaemonEvent::Disconnected { reason: "drop".into() })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.yolo_approved.is_empty(), "disconnect must clear yolo_approved");
+
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        let mut snap = atomicity_agent("a1", Some("ws1"));
+        snap.pending_permissions = Some(vec![perm]);
+        event_tx.send(DaemonEvent::AgentUpsert(snap, None)).unwrap();
+        state.drain_daemon_events(&ctx);
+        let mut resent = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if matches!(cmd, UiCommand::RespondPermission { ref request_id, .. } if request_id == "perm-1") {
+                resent = true;
+            }
+        }
+        assert!(resent, "YOLO must re-send approval after reconnect rather than hiding the card");
+    }
+
+    #[test]
+    fn atomicity_workspace_pin_archive_cancel_and_control_double_failure_rollbacks() {
+        let ctx = egui::Context::default();
+        let (mut state, mut cmd_rx, event_tx) = atomicity_harness();
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        state.workspaces.insert("ws1".into(), atomicity_workspace("ws1", "One"));
+        let mut agent = atomicity_agent("a1", Some("ws1"));
+        agent.provider = "claude".into();
+        agent.model = Some("m1".into());
+        let entry = state.agent_entry(agent, None);
+        state.agents.insert("a1".into(), entry);
+        state.open_tabs.push("a1".into());
+        state.selected_workspace_id = Some("ws1".into());
+        state.selected_agent_id = Some("a1".into());
+
+        // 1. Workspace pin rollback on failure.
+        state.toggle_workspace_pin("ws1".into());
+        assert!(state.workspace_is_pinned("ws1"));
+        event_tx
+            .send(DaemonEvent::WorkspacePinFailed {
+                workspace_id: "ws1".into(),
+                pinned: true,
+                error: "disk full".into(),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.workspace_is_pinned("ws1"), "failed pin must revert");
+
+        // 2. Chained control double-failure (m1 -> m2 -> m3) must revert to confirmed m1, not m2,
+        //    and must carry expected_provider.
+        state.request_set_model("a1", Some("m2".into()));
+        state.request_set_model("a1", Some("m3".into()));
+        let mut ids = Vec::new();
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if let UiCommand::SetModel { request_id, expected_provider, .. } = cmd {
+                assert_eq!(expected_provider.as_deref(), Some("claude"));
+                ids.push(request_id);
+            }
+        }
+        assert_eq!(ids.len(), 2);
+        for req_id in ids {
+            event_tx
+                .send(DaemonEvent::AgentControlAnswered {
+                    request_id: req_id,
+                    error: Some("rejected".into()),
+                    notice: None,
+                })
+                .unwrap();
+        }
+        state.drain_daemon_events(&ctx);
+        assert_eq!(
+            state.agents["a1"].snapshot.model.as_deref(),
+            Some("m1"),
+            "double-failure must revert to daemon-confirmed m1, never unconfirmed m2"
+        );
+
+        // 3. Failed CancelAgent reopens a closed tab that was in cancelling_closed_tabs.
+        state.closed_tabs.insert("a1".into());
+        state.open_tabs.retain(|id| id != "a1");
+        state.cancelling_closed_tabs.insert("a1".into());
+        event_tx
+            .send(DaemonEvent::CancelAgentFailed {
+                agent_id: "a1".into(),
+                error: "cannot stop".into(),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.closed_tabs.contains("a1"));
+        assert!(state.open_tabs.contains(&"a1".to_owned()));
+
+        // 4. Failed workspace archive restores workspace, agents, and tabs cleanly.
+        state.archive_workspace("ws1".into(), false);
+        assert!(!state.workspaces.contains_key("ws1"));
+        assert!(!state.agents.contains_key("a1"));
+        event_tx
+            .send(DaemonEvent::Answered {
+                ask: crate::ask::Ask::ArchiveWorkspace {
+                    workspace_id: "ws1".into(),
+                    force: false,
+                },
+                output: Err("uncommitted changes".into()),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.workspaces.contains_key("ws1"), "failed archive must restore workspace");
+        assert!(state.agents.contains_key("a1"), "failed archive must restore agents");
+        assert!(state.open_tabs.contains(&"a1".to_owned()), "failed archive must restore open tabs");
+    }
+
+    #[test]
+    fn atomicity_edit_withdrawn_targets_named_agent_and_schedule_late_reply_preserves_new_editor() {
+        let ctx = egui::Context::default();
+        let (mut state, _cmd_rx, event_tx) = atomicity_harness();
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        let e1 = state.agent_entry(atomicity_agent("a1", None), None);
+        let e2 = state.agent_entry(atomicity_agent("a2", None), None);
+        state.agents.insert("a1".into(), e1);
+        state.agents.insert("a2".into(), e2);
+        state.selected_agent_id = Some("a2".into());
+        state.composer_text = "agent 2 draft".into();
+
+        // Withdrawing a queued message belonging to a1 while a2 is selected must land in a1's draft.
+        event_tx
+            .send(DaemonEvent::Answered {
+                ask: crate::ask::Ask::WithdrawQueued {
+                    agent_id: "a1".into(),
+                    message_id: "q1".into(),
+                    edit: true,
+                    fallback_text: Some("queued for a1".into()),
+                },
+                output: Ok(serde_json::json!({
+                    "withdrawn": true,
+                    "item": { "text": "queued for a1" }
+                })),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.composer_text, "agent 2 draft", "a2 composer must stay untouched");
+        assert_eq!(state.drafts["a1"].text, "queued for a1", "a1 draft must receive withdrawn text");
+
+        // Late ScheduleSaved reply must NOT close a newly opened schedule editor.
+        state.schedules.saving_seq = Some(1);
+        state.schedules.editor = Some(ScheduleDraft {
+            name: "New unsaved schedule".into(),
+            save_seq: 0,
+            ..ScheduleDraft::default()
+        });
+        let summary: crate::protocol::ScheduleSummary = serde_json::from_value(serde_json::json!({
+            "id": "s-old",
+            "prompt": "old",
+            "cadence": { "type": "every", "everyMs": 3600000 },
+            "target": { "type": "new-agent", "config": { "cwd": "/tmp", "provider": "claude" } }
+        }))
+        .unwrap();
+        event_tx.send(DaemonEvent::ScheduleSaved(Ok(summary))).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(
+            state.schedules.editor.is_some(),
+            "late reply for save_seq 1 must not close newly opened editor (save_seq 0)"
+        );
+    }
+
+    #[test]
+    fn atomicity_send_prompt_to_agent_does_not_broadcast_and_clear_host_state_clears_pending() {
+        let (mut state, mut cmd_rx, _event_tx) = atomicity_harness();
+        state.connection = ConnectionState::Connected(ServerInfo::default());
+        let e1 = state.agent_entry(atomicity_agent("a1", None), None);
+        let e2 = state.agent_entry(atomicity_agent("a2", None), None);
+        state.agents.insert("a1".into(), e1);
+        state.agents.insert("a2".into(), e2);
+        state.open_tabs = vec!["a1".into(), "a2".into()];
+        state.broadcast.active = true;
+        state.broadcast.targets = vec!["a1".into(), "a2".into()];
+
+        state.send_prompt_to_agent("a1".into(), "only for a1".into());
+        let mut recipients = Vec::new();
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if let UiCommand::SendMessage { agent_id, .. } = cmd {
+                recipients.push(agent_id);
+            }
+        }
+        assert_eq!(recipients, vec!["a1"], "single-agent prompt must never fan out to broadcast targets");
+
+        // clear_host_state must clear all host-scoped pending maps.
+        state.toast_undo = Some("ws-old".into());
+        state.daemon_db_compact.in_flight = true;
+        state.clear_host_state();
+        assert!(state.unanswered.is_empty());
+        assert!(state.toast_undo.is_none());
+        assert!(!state.daemon_db_compact.in_flight);
     }
 }

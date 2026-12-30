@@ -197,8 +197,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(setConfig, async (input, { paseo }) => {
-    const before = await store.load();
-    const after = await store.setConfig(input.patch);
+    const { before, after } = await store.setConfigWithDiff(input.patch);
     const binaryOrSocketChanged =
       before.config.customBinaryPath !== after.config.customBinaryPath ||
       before.config.customSocketPath !== after.config.customSocketPath;
@@ -206,7 +205,12 @@ export default function contribute(server: PluginServerContext) {
       driver.invalidateCache();
     }
     if (before.config.localControlEnabled && !after.config.localControlEnabled) {
-      await driver.stopLocal(after.config).catch(() => {});
+      const stopRes = await driver.stopLocal(after.config);
+      if (!stopRes.ok) {
+        throw new Error(
+          stopRes.message ?? "Local control was disabled, but stopping the local driver failed.",
+        );
+      }
     }
     return buildStatus(
       {
@@ -263,12 +267,13 @@ export default function contribute(server: PluginServerContext) {
       }
       case "take_control": {
         await store.setTakeover(true, account.label || account.id);
-        const [failures] = await Promise.all([
+        const [failures, local] = await Promise.all([
           privateDesktop.setPaused(true),
           driver.revokeAllSessions(state.config),
         ]);
+        if (local.error) failures.push(`This computer: ${local.error}`);
         result = failures.length
-          ? { ok: false, message: `An agent may still act on a desktop. ${failures.join("; ")}` }
+          ? { ok: false, message: `An agent may still act on a screen. ${failures.join("; ")}` }
           : { ok: true, message: null };
         break;
       }
@@ -415,9 +420,9 @@ export default function contribute(server: PluginServerContext) {
       !local.running &&
       !local.usingCustomSocket
     ) {
-      const started = await driver.startLocal(state.config);
+      const started = await driver.startLocal(async () => (await store.load()).config);
       if (started.ok) {
-        local = await driver.inspect(state.config, true);
+        local = await driver.inspect((await store.load()).config, true);
       }
     }
 
@@ -430,10 +435,19 @@ export default function contribute(server: PluginServerContext) {
       if (error) console.error("Computer use:", error);
     }
 
+    const latestState = await store.load();
+    const latestResolution = resolveTarget({
+      state: latestState,
+      agentId: request.agentId,
+      workspaceId: request.workspaceId,
+      local,
+      privateDesktop: desktop,
+    });
+
     return applySessionOpenCua({
       request,
-      state,
-      resolution,
+      state: latestState,
+      resolution: latestResolution,
       local,
       manifest: driver.getManifest(),
       privateDesktop: desktop,

@@ -1614,15 +1614,20 @@ fn save_disk_cache_if_dirty() {
     let Some(bytes) = payload else {
         return;
     };
+    if cfg!(test) {
+        return;
+    }
     let Some(parent) = path.parent() else {
         return;
     };
-    if fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    let tmp = path.with_file_name(format!(".skills-cache-{}.tmp", crate::host::instance()));
-    if fs::write(&tmp, bytes).is_err() || fs::rename(&tmp, &path).is_err() {
-        let _ = fs::remove_file(&tmp);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("skills-cache.json");
+    if crate::session::write_private(parent, name, &bytes).is_err() {
+        with_cache(|cache| {
+            cache.dirty = true;
+        });
     }
 }
 
@@ -1686,6 +1691,56 @@ fn exchange(_one: &Path, _other: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+fn remove_symlink_dir_or_file(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt as _;
+        if let Ok(md) = fs::symlink_metadata(path)
+            && md.file_type().is_symlink_dir()
+        {
+            return fs::remove_dir(path);
+        }
+    }
+    fs::remove_file(path)
+}
+
+/// Recovers any interrupted fallback skill consolidation (`.tpui-skill-*`) left behind by a crash
+/// between moving the skill directory aside and creating the symlink.
+fn recover_interrupted_consolidations(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with(".tpui-skill-") {
+            continue;
+        }
+        let staging = entry.path();
+        let meta_path = staging.join("origin.txt");
+        let backup = staging.join("original");
+        if let Ok(origin_name) = fs::read_to_string(&meta_path) {
+            let origin_name = origin_name.trim();
+            if !origin_name.is_empty()
+                && !origin_name.contains('/')
+                && !origin_name.contains('\\')
+                && origin_name != "."
+                && origin_name != ".."
+            {
+                let origin = root.join(origin_name);
+                if fs::symlink_metadata(&origin).is_err()
+                    && fs::symlink_metadata(&backup).is_ok_and(|md| md.is_dir())
+                    && fs::rename(&backup, &origin).is_ok()
+                {
+                    let _ = fs::remove_dir_all(&staging);
+                }
+            }
+        }
+    }
+}
+
 fn consolidate(copy: &Consolidation) -> io::Result<()> {
     if !can_consolidate(copy) {
         return Err(io::Error::other(
@@ -1701,14 +1756,22 @@ fn consolidate(copy: &Consolidation) -> io::Result<()> {
         nonce.as_nanos()
     ));
     fs::create_dir(&staging)?;
+    if let Some(origin_name) = copy.path.file_name().and_then(|n| n.to_str()) {
+        let _ = fs::write(staging.join("origin.txt"), origin_name);
+    }
     let backup = staging.join("original");
     // The link and the folder trade places, so that the skill is never missing. Not every system and
     // file system can do that.
-    let swapped = link_directory(&copy.target, &backup).and_then(|()| exchange(&copy.path, &backup)).is_ok();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let swapped = link_directory(&copy.target, &backup)
+        .and_then(|()| exchange(&copy.path, &backup))
+        .is_ok();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let swapped = false;
     if !swapped {
-        let _ = fs::remove_file(&backup);
+        let _ = remove_symlink_dir_or_file(&backup);
         if let Err(error) = fs::rename(&copy.path, &backup) {
-            let _ = fs::remove_dir(&staging);
+            let _ = fs::remove_dir_all(&staging);
             return Err(error);
         }
     }
@@ -1726,14 +1789,22 @@ fn consolidate(copy: &Consolidation) -> io::Result<()> {
     })();
     if let Err(error) = result {
         if swapped && exchange(&copy.path, &backup).is_ok() {
-            let _ = fs::remove_file(&backup);
-            let _ = fs::remove_dir(&staging);
+            let _ = remove_symlink_dir_or_file(&backup);
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+        if swapped
+            && fs::read_link(&copy.path).is_ok_and(|target| target == copy.target)
+            && remove_symlink_dir_or_file(&copy.path).is_ok()
+            && fs::rename(&backup, &copy.path).is_ok()
+        {
+            let _ = fs::remove_dir_all(&staging);
             return Err(error);
         }
         if fs::symlink_metadata(&copy.path).is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
             && fs::rename(&backup, &copy.path).is_ok()
         {
-            let _ = fs::remove_dir(&staging);
+            let _ = fs::remove_dir_all(&staging);
             return Err(error);
         }
         return Err(io::Error::other(format!(
@@ -1749,16 +1820,77 @@ fn consolidate(copy: &Consolidation) -> io::Result<()> {
     })
 }
 
+const UPDATE_CLI_TIMEOUT: Duration = Duration::from_secs(90);
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        let md = fs::symlink_metadata(&path)?;
+        if md.is_dir() {
+            copy_dir_recursive(&path, &target)?;
+        } else if md.is_file() {
+            fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn run_command_with_timeout(command: &mut Command, timeout: Duration) -> io::Result<std::process::Output> {
+    use std::io::Read as _;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = out_thread.join();
+            let _ = err_thread.join();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("timed out after {}s", timeout.as_secs()),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    Ok(std::process::Output { status, stdout, stderr })
+}
+
 fn run_update(update: &Update) -> String {
     let mut warnings = Vec::new();
-    let lock = read_lock(
-        &update.directory.join(if update.project {
-            "skills-lock.json"
-        } else {
-            ".agents/.skill-lock.json"
-        }),
-        &mut warnings,
-    );
+    let lock_path = update.directory.join(if update.project {
+        "skills-lock.json"
+    } else {
+        ".agents/.skill-lock.json"
+    });
+    let lock = read_lock(&lock_path, &mut warnings);
     if !lock
         .get(&update.name)
         .is_some_and(|source| *source == update.tracked)
@@ -1766,6 +1898,25 @@ fn run_update(update: &Update) -> String {
     {
         return "The tracked source changed. Rescan before updating.".into();
     }
+    let skill_dir = update.file.parent().map(Path::to_path_buf);
+    let backup_dir = skill_dir.as_ref().and_then(|dir| {
+        let parent = dir.parent()?;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        let backup = parent.join(format!(".tpui-update-bak-{}-{}", std::process::id(), nonce));
+        copy_dir_recursive(dir, &backup).ok()?;
+        Some(backup)
+    });
+    let restore_backup = |skill_dir: &Option<PathBuf>, backup_dir: &Option<PathBuf>| {
+        if let (Some(dir), Some(backup)) = (skill_dir, backup_dir)
+            && backup.is_dir()
+        {
+            let _ = fs::remove_dir_all(dir);
+            let _ = fs::rename(backup, dir);
+        }
+    };
     let scope = if update.project {
         "--project"
     } else {
@@ -1773,11 +1924,8 @@ fn run_update(update: &Update) -> String {
     };
     let args = ["update", scope, "--yes", "--json", &update.name];
     let run = |command: &mut Command| {
-        command
-            .args(args)
-            .current_dir(&update.directory)
-            .stdin(Stdio::null())
-            .output()
+        command.args(args).current_dir(&update.directory);
+        run_command_with_timeout(command, UPDATE_CLI_TIMEOUT)
     };
     let output = if crate::host::find("skills").is_some() {
         run(&mut crate::host::command("skills", &[]))
@@ -1789,7 +1937,7 @@ fn run_update(update: &Update) -> String {
         let package = format!("--package=skills@{CLI_VERSION}");
         run(crate::host::command(executable, &[]).args(["--yes", &package, "--", "skills"]))
     };
-    match output {
+    let result = match output {
         Ok(output) => {
             let report = serde_json::from_slice::<Vec<Value>>(&output.stdout).unwrap_or_default();
             let row = report
@@ -1797,9 +1945,20 @@ fn run_update(update: &Update) -> String {
                 .find(|row| row["name"].as_str() == Some(&update.name))
                 .or_else(|| report.first());
             match row.and_then(|row| row["status"].as_str()) {
-                Some("updated") => format!("Updated {}", update.name),
-                Some("up_to_date") => format!("{} is up to date", update.name),
+                Some("updated") => {
+                    if let Some(backup) = &backup_dir {
+                        let _ = fs::remove_dir_all(backup);
+                    }
+                    format!("Updated {}", update.name)
+                }
+                Some("up_to_date") => {
+                    if let Some(backup) = &backup_dir {
+                        let _ = fs::remove_dir_all(backup);
+                    }
+                    format!("{} is up to date", update.name)
+                }
                 _ => {
+                    restore_backup(&skill_dir, &backup_dir);
                     let detail = row
                         .and_then(|row| row["error"].as_str().or(row["reason"].as_str()))
                         .map(str::to_owned)
@@ -1816,8 +1975,17 @@ fn run_update(update: &Update) -> String {
                 }
             }
         }
-        Err(error) => format!("Couldn’t start the skills manager · {error}"),
+        Err(error) => {
+            restore_backup(&skill_dir, &backup_dir);
+            format!("Couldn’t start the skills manager · {error}")
+        }
+    };
+    if let Some(backup) = &backup_dir
+        && backup.exists()
+    {
+        let _ = fs::remove_dir_all(backup);
     }
+    result
 }
 
 fn read_limited(path: &Path, bytes: u64) -> io::Result<String> {
@@ -2458,6 +2626,9 @@ fn scan_inner(workspace: Option<&Path>, need_consolidations: bool) -> Inventory 
     if let Some(codex) = codex {
         roots.insert(codex.join("skills"), false);
         roots.insert(codex.join("skills/.system"), false);
+    }
+    for root in roots.keys() {
+        recover_interrupted_consolidations(root);
     }
     if let Some(config) = xdg_config {
         roots.insert(config.join("opencode/skills"), false);
@@ -4034,5 +4205,34 @@ mod tests {
     #[test]
     fn microagent_skills_root_is_registered() {
         assert!(ROOTS.contains(&".microagent/skills"));
+    }
+
+    #[test]
+    fn recover_interrupted_consolidations_restores_stranded_skill_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "tpui-skill-recover-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let staging = root.join(".tpui-skill-999-1");
+        let backup = staging.join("original");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(staging.join("origin.txt"), "my-skill").unwrap();
+        fs::write(backup.join("SKILL.md"), "# Recovered skill\n").unwrap();
+
+        recover_interrupted_consolidations(&root);
+        assert!(root.join("my-skill/SKILL.md").is_file());
+        assert!(!staging.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_with_timeout_kills_hung_process() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        let err = run_command_with_timeout(&mut cmd, Duration::from_millis(120))
+            .expect_err("hung process must time out");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 }

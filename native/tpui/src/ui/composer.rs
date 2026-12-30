@@ -723,6 +723,10 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     sw.provider_options.remove("account");
                 }
             }
+        } else if !matches!(state.connection, crate::state::ConnectionState::Connected(_)) {
+            state.show_toast("The daemon is not connected");
+        } else if !state.account_changes.switching_agents.insert(agent_id.clone()) {
+            state.show_toast("Account switch already in progress for this chat");
         } else {
             state.send_cmd(UiCommand::PluginRpc {
                 plugin_id: "paseo-subscriptions".into(),

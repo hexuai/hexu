@@ -713,10 +713,22 @@ fn compact_cache(path: &Path) -> rusqlite::Result<bool> {
     {
         let live: std::collections::HashSet<String> = rows.flatten().collect();
         let blobs_dir = crate::timeline_cache::cache_blobs_dir(path);
+        let now = std::time::SystemTime::now();
         if let Ok(entries) = std::fs::read_dir(&blobs_dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if !live.contains(&name) {
+                // Skip in-flight temp files and recently written blobs whose SQLite
+                // row may still be committing in another writer.
+                if name.ends_with(".tmp") || live.contains(&name) {
+                    continue;
+                }
+                let is_recent = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|mtime| now.duration_since(mtime).ok())
+                    .is_some_and(|age| age < Duration::from_secs(60));
+                if !is_recent {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
