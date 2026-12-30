@@ -33,6 +33,45 @@ pub const CODE_FONT_RANGE: std::ops::RangeInclusive<f32> = 9.0..=22.0;
 pub const DEFAULT_USER_BUBBLE_PERCENT: u8 = 60;
 pub const USER_BUBBLE_RANGE: std::ops::RangeInclusive<u8> = 40..=100;
 
+/// Default maximum UTF-8 clipboard sync payload size, in KiB.
+pub const DEFAULT_CLIPBOARD_SYNC_MAX_KIB: u32 = 256;
+pub const CLIPBOARD_SYNC_MAX_KIB_RANGE: std::ops::RangeInclusive<u32> = 16..=1024;
+pub const CLIPBOARD_SYNC_SIZE_PRESETS_KIB: [u32; 4] = [64, 256, 512, 1024];
+
+/// Opt-in cross-host clipboard synchronization settings (disabled by default for privacy).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ClipboardSyncConfig {
+    /// Whether copying text broadcasts to other opted-in clients on the connected Paseo daemon.
+    pub enabled: bool,
+    /// Maximum UTF-8 payload size to sync in KiB.
+    pub max_kib: u32,
+    /// Skip payloads that look like private keys, API tokens, or credentials.
+    pub exclude_sensitive: bool,
+}
+
+impl Default for ClipboardSyncConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_kib: DEFAULT_CLIPBOARD_SYNC_MAX_KIB,
+            exclude_sensitive: true,
+        }
+    }
+}
+
+impl ClipboardSyncConfig {
+    pub const fn max_bytes(&self) -> usize {
+        (self.max_kib as usize) * 1024
+    }
+
+    pub fn clamp(&mut self) {
+        self.max_kib = self
+            .max_kib
+            .clamp(*CLIPBOARD_SYNC_MAX_KIB_RANGE.start(), *CLIPBOARD_SYNC_MAX_KIB_RANGE.end());
+    }
+}
+
 /// How long Space must be held in an empty message box before dictation starts, in milliseconds.
 pub const DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS: u32 = 2000;
 pub const SPACE_HOLD_DICTATION_DELAY_MS_RANGE: std::ops::RangeInclusive<u32> = 200..=5000;
@@ -1146,6 +1185,9 @@ pub struct AppConfig {
     pub daemon_url: String,
     #[serde(default)]
     pub hosts: Vec<SavedHost>,
+    /// Opt-in cross-host clipboard sync (OFF by default).
+    #[serde(default)]
+    pub clipboard_sync: ClipboardSyncConfig,
     /// Owner's avatar preference for the Workspace Board (default JRPG, custom seed, or image).
     #[serde(default)]
     pub owner_avatar: OwnerAvatarConfig,
@@ -1288,6 +1330,7 @@ impl Default for AppConfig {
                 is_relay: false,
                 status: "local".into(),
             }],
+            clipboard_sync: ClipboardSyncConfig::default(),
             owner_avatar: OwnerAvatarConfig::Default,
         }
     }
@@ -1493,6 +1536,7 @@ impl AppConfig {
         self.better_paseo.details_zoom_percent =
             self.better_paseo.details_zoom_percent.clamp(60, 190);
         self.bug_reports.clamp();
+        self.clipboard_sync.clamp();
         if self.daemon_url.trim().is_empty() {
             self.daemon_url = DEFAULT_DAEMON_URL.to_owned();
         }
@@ -2675,5 +2719,28 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clipboard_sync_config_defaults_off_clamps_and_roundtrips() {
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.clipboard_sync.enabled);
+        assert_eq!(cfg.clipboard_sync.max_kib, DEFAULT_CLIPBOARD_SYNC_MAX_KIB);
+        assert!(cfg.clipboard_sync.exclude_sensitive);
+
+        // Missing field in legacy JSON stays OFF by default.
+        let legacy: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.clipboard_sync.enabled);
+        assert_eq!(legacy.clipboard_sync.max_kib, 256);
+
+        cfg.clipboard_sync.enabled = true;
+        cfg.clipboard_sync.max_kib = 99999;
+        cfg.clipboard_sync.exclude_sensitive = false;
+        cfg.clamp();
+        assert_eq!(cfg.clipboard_sync.max_kib, *CLIPBOARD_SYNC_MAX_KIB_RANGE.end());
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        let decoded: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.clipboard_sync, cfg.clipboard_sync);
     }
 }

@@ -231,6 +231,9 @@ pub struct SettingsAction {
     pub install_paseo_skills: bool,
     pub plugin_action: Option<PluginAction>,
     pub bug_report: Option<crate::bug_reports::Action>,
+    pub clipboard_sync_changed: bool,
+    pub clipboard_sync_toggle_pause: bool,
+    pub clipboard_sync_push_now: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -258,6 +261,9 @@ pub struct LanConnectionView<'a> {
     pub current_daemon_url: &'a str,
     pub relay_status: Option<&'a DaemonRelayStatus>,
     pub state: &'a mut LanPairingState,
+    pub clipboard_sync_supported: bool,
+    pub clipboard_sync_paused: bool,
+    pub clipboard_sync_summary: String,
 }
 
 /// The connection state shown in the Connection section.
@@ -2480,6 +2486,137 @@ fn show_connection_section(
             }
         });
         ui.add_space(2.0);
+    });
+
+    // Cross-host clipboard sync (opt-in, off by default for privacy)
+    section_gap(ui);
+    section_heading(
+        ui,
+        p,
+        "Clipboard sync",
+        "Opt-in text clipboard sharing across connected clients on the active Paseo daemon. Off by default for privacy.",
+    );
+    card(ui, p, |ui| {
+        let was_enabled = config.clipboard_sync.enabled;
+        setting_row(
+            ui,
+            p,
+            "Sync clipboard across hosts",
+            "When enabled, text copied on this machine syncs in memory to other opted-in clients on the same daemon. Origin and hash checks prevent copy loops.",
+            |ui| {
+                toggle_switch(
+                    ui,
+                    p,
+                    &mut config.clipboard_sync.enabled,
+                    "Sync clipboard across hosts",
+                );
+            },
+        );
+        if config.clipboard_sync.enabled != was_enabled {
+            action.config_changed = true;
+            action.clipboard_sync_changed = true;
+        }
+
+        if config.clipboard_sync.enabled {
+            if tone == ConnectionTone::Connected && !lan_view.clipboard_sync_supported {
+                ui.add_space(8.0);
+                crate::ui::widgets::notice(
+                    ui,
+                    p,
+                    Icon::TriangleAlert,
+                    Tone::Warning,
+                    "The connected daemon does not advertise clipboard sync yet. Upgrade the daemon to sync across hosts.",
+                );
+            }
+            row_rule(ui, p);
+            let status_color = if !lan_view.clipboard_sync_supported && tone == ConnectionTone::Connected {
+                p.dot_warning
+            } else if lan_view.clipboard_sync_paused {
+                p.dot_warning
+            } else {
+                p.dot_success
+            };
+            let status_title = if lan_view.clipboard_sync_paused {
+                "Paused"
+            } else {
+                "Status"
+            };
+            status_row(
+                ui,
+                p,
+                (status_title, &lan_view.clipboard_sync_summary, status_color),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let pause_label = if lan_view.clipboard_sync_paused {
+                        "Resume"
+                    } else {
+                        "Pause"
+                    };
+                    if TextButton::new(ButtonKind::Secondary, pause_label)
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        action.clipboard_sync_toggle_pause = true;
+                    }
+                    if !lan_view.clipboard_sync_paused
+                        && lan_view.clipboard_sync_supported
+                        && TextButton::new(ButtonKind::Secondary, "Sync now")
+                            .show(ui, p)
+                            .clicked()
+                    {
+                        action.clipboard_sync_push_now = true;
+                    }
+                },
+            );
+
+            row_rule(ui, p);
+            setting_row(
+                ui,
+                p,
+                "Maximum payload size",
+                "Oversized copies are skipped instead of truncated.",
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for kib in crate::config::CLIPBOARD_SYNC_SIZE_PRESETS_KIB.into_iter().rev() {
+                        let label = if kib >= 1024 {
+                            format!("{} MiB", kib / 1024)
+                        } else {
+                            format!("{kib} KiB")
+                        };
+                        let selected = config.clipboard_sync.max_kib == kib;
+                        let kind = if selected {
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Secondary
+                        };
+                        if TextButton::new(kind, &label).show(ui, p).clicked() && !selected {
+                            config.clipboard_sync.max_kib = kib;
+                            action.config_changed = true;
+                        }
+                    }
+                },
+            );
+
+            row_rule(ui, p);
+            let was_exclude = config.clipboard_sync.exclude_sensitive;
+            setting_row(
+                ui,
+                p,
+                "Exclude sensitive payloads",
+                "Skips private keys, bearer tokens, and common API credentials.",
+                |ui| {
+                    toggle_switch(
+                        ui,
+                        p,
+                        &mut config.clipboard_sync.exclude_sensitive,
+                        "Exclude sensitive payloads",
+                    );
+                },
+            );
+            if config.clipboard_sync.exclude_sensitive != was_exclude {
+                action.config_changed = true;
+            }
+        }
     });
 
     // 2. Local network discovery & encrypted PIN pairing

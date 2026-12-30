@@ -3394,11 +3394,35 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         }
     }
 
-    let host_right = if crate::alerts::SUPPORTED {
+    let mut host_right = if crate::alerts::SUPPORTED {
         alert_x - 16.0
     } else {
         bar.right() - ROW_INSET_X
     };
+    if state.config.clipboard_sync.enabled {
+        let clip_x = host_right - 14.0;
+        let supported = state.features().clipboard_sync;
+        let paused = state.clipboard_sync.paused;
+        let summary = state
+            .clipboard_sync
+            .summary_text(&state.config.clipboard_sync, supported);
+        let action_hint = if paused {
+            "Click to resume."
+        } else {
+            "Click to pause."
+        };
+        let tooltip = format!("Clipboard sync · {summary}. {action_hint}");
+        if IconButton::new(Icon::ClipboardPaste, &tooltip)
+            .small()
+            .accent(!paused && supported)
+            .active(paused)
+            .show_at(ui, p, Pos2::new(clip_x, host_y), id.with("clipboard_sync"))
+            .clicked()
+        {
+            state.toggle_clipboard_sync_paused();
+        }
+        host_right = clip_x - 16.0;
+    }
     let host = Rect::from_min_max(
         Pos2::new(bar.left() + ROW_INSET_X, host_y - ui_row(28.0) * 0.5),
         Pos2::new(host_right, host_y + ui_row(28.0) * 0.5),

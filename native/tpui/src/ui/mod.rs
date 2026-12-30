@@ -888,6 +888,20 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     if !ctx.will_discard() {
         sync_window_title(&ctx, state);
+        let copied_from_widgets: Vec<String> = ctx.output(|o| {
+            o.commands
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    egui::OutputCommand::CopyText(text) if !text.is_empty() => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        for text in copied_from_widgets {
+            state.on_local_clipboard_copy(&text);
+        }
+        let focused = ctx.input(|i| i.focused);
+        state.poll_clipboard_sync_frame(&ctx, focused);
     }
 
     if replay_active {
@@ -1292,6 +1306,9 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .values()
         .filter(|agent| !agent.snapshot.is_finished())
         .count();
+    let clipboard_sync_summary = state
+        .clipboard_sync
+        .summary_text(&state.config.clipboard_sync, features.clipboard_sync);
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -1336,6 +1353,9 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 .as_ref()
                 .and_then(|st| st.relay.as_ref()),
             state: &mut state.lan,
+            clipboard_sync_supported: features.clipboard_sync,
+            clipboard_sync_paused: state.clipboard_sync.paused,
+            clipboard_sync_summary,
         },
         paseo_skills_host,
         bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref(), features },
@@ -1476,6 +1496,18 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         if previous_alert_mode != state.config.alert_mode() {
             crate::config::AppConfig::flush_saves();
         }
+    }
+    if action.clipboard_sync_changed {
+        if state.config.clipboard_sync.enabled {
+            state.clipboard_sync.paused = false;
+        }
+        state.sync_clipboard_subscription();
+    }
+    if action.clipboard_sync_toggle_pause {
+        state.toggle_clipboard_sync_paused();
+    }
+    if action.clipboard_sync_push_now {
+        state.request_local_clipboard_sync_read(ui.ctx());
     }
     if let Some((url, password)) = action.reconnect {
         state.connect_to(url, password);
@@ -2296,10 +2328,11 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
 /// non-PNG formats and copied image files attach to the chat instead of being swallowed or pasted
 /// as HTML/URIs.
 fn handle_clipboard_events(ctx: &egui::Context, state: &mut AppState) {
-    handle_clipboard_events_with(
+    handle_clipboard_events_full(
         ctx,
         state,
         crate::clipboard::read_clipboard_for_chat,
+        crate::clipboard::read_clipboard_for_terminal,
         crate::clipboard::read_clipboard_text,
     );
 }
@@ -2307,7 +2340,24 @@ fn handle_clipboard_events(ctx: &egui::Context, state: &mut AppState) {
 fn handle_clipboard_events_with(
     ctx: &egui::Context,
     state: &mut AppState,
+    read_chat: impl FnMut(u64) -> Option<crate::clipboard::ClipboardPaste>,
+    read_text: impl FnMut() -> Option<String>,
+) {
+    let read_text = std::cell::RefCell::new(read_text);
+    handle_clipboard_events_full(
+        ctx,
+        state,
+        read_chat,
+        |_| (read_text.borrow_mut())().map(crate::clipboard::ClipboardTerminalPaste::Text),
+        || (read_text.borrow_mut())(),
+    );
+}
+
+fn handle_clipboard_events_full(
+    ctx: &egui::Context,
+    state: &mut AppState,
     mut read_chat: impl FnMut(u64) -> Option<crate::clipboard::ClipboardPaste>,
+    mut read_terminal: impl FnMut(u64) -> Option<crate::clipboard::ClipboardTerminalPaste>,
     mut read_text: impl FnMut() -> Option<String>,
 ) {
     let has_relevant = ctx.input(|i| {
@@ -2330,7 +2380,11 @@ fn handle_clipboard_events_with(
         return;
     }
 
-    let chat_image_target = !state.terminal_has_focus(ctx) && can_paste_image_to_chat(ctx, state);
+    let terminal_focused = state.terminal_has_focus(ctx);
+    let active_terminal = terminal_focused
+        .then(|| state.active_terminal_id(Some(ctx)))
+        .flatten();
+    let chat_image_target = !terminal_focused && can_paste_image_to_chat(ctx, state);
     let mut paste_count = 0usize;
     let mut pasted_color_images = Vec::new();
 
@@ -2339,7 +2393,7 @@ fn handle_clipboard_events_with(
         i.events.reserve(old.len());
         for ev in old {
             match ev {
-                egui::Event::PasteImage(img) if chat_image_target => {
+                egui::Event::PasteImage(img) if chat_image_target || active_terminal.is_some() => {
                     pasted_color_images.push(img);
                 }
                 egui::Event::Key {
@@ -2374,7 +2428,15 @@ fn handle_clipboard_events_with(
     for color_img in pasted_color_images {
         let next_id = state.next_pasted_image_id;
         if let Some(img) = crate::clipboard::pasted_image_from_color_image(next_id, &color_img) {
-            state.paste_images([img]);
+            if let Some(tid) = active_terminal.clone() {
+                state.next_pasted_image_id += 1;
+                state.handle_terminal_paste(
+                    tid,
+                    crate::clipboard::ClipboardTerminalPaste::Image(img),
+                );
+            } else {
+                state.paste_images([img]);
+            }
         }
     }
 
@@ -2385,8 +2447,25 @@ fn handle_clipboard_events_with(
                 Some(crate::clipboard::ClipboardPaste::Images(imgs)) => {
                     state.paste_images(imgs);
                 }
+                Some(crate::clipboard::ClipboardPaste::Files(paths)) => {
+                    state.handle_dropped_paths_for_target(&paths, None);
+                }
                 Some(crate::clipboard::ClipboardPaste::Text(text)) if !text.is_empty() => {
                     pasted_texts.push(text);
+                }
+                _ => {}
+            }
+        } else if let Some(tid) = active_terminal.clone() {
+            match read_terminal(state.next_pasted_image_id) {
+                Some(crate::clipboard::ClipboardTerminalPaste::Text(text)) if !text.is_empty() => {
+                    pasted_texts.push(text);
+                }
+                Some(other @ (crate::clipboard::ClipboardTerminalPaste::Image(_)
+                | crate::clipboard::ClipboardTerminalPaste::Files(_))) => {
+                    if matches!(other, crate::clipboard::ClipboardTerminalPaste::Image(_)) {
+                        state.next_pasted_image_id += 1;
+                    }
+                    state.handle_terminal_paste(tid, other);
                 }
                 _ => {}
             }
@@ -2888,10 +2967,34 @@ fn take_slash(input: &mut egui::InputState) -> bool {
 }
 
 fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
-    state.drain_wayland_dnd_events();
+    let terminal_target = state.active_terminal_id(Some(ctx));
+    state.drain_wayland_dnd_events(terminal_target.clone());
     let hovering = state.wayland_dnd_hovering || ctx.input(|i| !i.raw.hovered_files.is_empty());
     if hovering {
         let p = state.palette;
+        let is_remote = state.is_remote_host();
+        let (icon, title, subtitle) = match (terminal_target.is_some(), is_remote) {
+            (true, true) => (
+                Icon::SquareTerminal,
+                "Drop to upload to terminal",
+                "Files upload to the remote host and insert their path",
+            ),
+            (true, false) => (
+                Icon::SquareTerminal,
+                "Drop to insert path",
+                "Shell-escaped paths go into the active terminal",
+            ),
+            (false, true) => (
+                Icon::Image,
+                "Drop to upload and attach",
+                "Files upload to the remote host for this conversation",
+            ),
+            (false, false) => (
+                Icon::Image,
+                "Drop to attach",
+                "Images and files go to the message box",
+            ),
+        };
         let screen = ctx.viewport_rect();
         egui::Area::new(egui::Id::unique("paseo_drop_overlay"))
             .order(egui::Order::Tooltip)
@@ -2901,7 +3004,7 @@ fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
                 ui.painter()
                     .rect_filled(screen, 0.0, Color32::from_black_alpha(140));
                 let center = screen.center().round();
-                let rect = Rect::from_center_size(center, Vec2::new(340.0, 132.0));
+                let rect = Rect::from_center_size(center, Vec2::new(360.0, 132.0));
                 ui.painter().rect(
                     rect,
                     CornerRadius::same(12),
@@ -2910,18 +3013,18 @@ fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
                     StrokeKind::Inside,
                 );
                 let icon_at = Pos2::new(center.x, rect.top() + 40.0);
-                paint_icon(ui, Icon::Image, icon_at, 24.0, p.accent_bright);
+                paint_icon(ui, icon, icon_at, 24.0, p.accent_bright);
                 ui.painter().text(
                     Pos2::new(center.x, rect.top() + 76.0),
                     Align2::CENTER_CENTER,
-                    "Drop to attach",
+                    title,
                     ui_font(Weight::Medium, 14.0),
                     p.foreground,
                 );
                 ui.painter().text(
                     Pos2::new(center.x, rect.top() + 98.0),
                     Align2::CENTER_CENTER,
-                    "Images and files go to the message box",
+                    subtitle,
                     ui_font(Weight::Regular, 12.0),
                     p.foreground_muted,
                 );
@@ -2932,7 +3035,7 @@ fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
         let files = i.raw.dropped_files.iter();
         files.map(|f| f.path().to_owned()).collect()
     });
-    state.handle_dropped_paths(&dropped);
+    state.handle_dropped_paths_for_target(&dropped, terminal_target);
 }
 
 /// Shows the latest toast above `anchor`, fading in and out.
