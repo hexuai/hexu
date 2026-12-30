@@ -441,11 +441,16 @@ mod tests {
             ("agent shell", "Running agents", Expert),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),
             ("porffor aot", "Features", SettingsLevel::Experimental),
-            ("plugin catalog", "Features", SettingsLevel::Experimental),
+            ("daemon plugin catalog", "Features", SettingsLevel::Experimental),
             ("experimental", "Experimental", SettingsLevel::Experimental),
         ] {
             let item = search_settings(query).next().unwrap();
             assert_eq!((item.heading, item.level), (heading, level));
         }
+        assert!(search_settings("plugin catalog").any(|item| {
+            item.section == SettingsSection::Experimental
+                && item.heading == "Features"
+                && item.level == SettingsLevel::Experimental
+        }));
     }
 }
