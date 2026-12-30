@@ -6,9 +6,10 @@ mod stage;
 
 use crate::arena::fight::{Activity, Bout, Corner, Doing, Fight, Ruling, audio};
 use crate::arena::{self, ModelChoice, Participant, ROLES, Round, Stage, Theme};
+use crate::display::{model_name, provider_name};
 use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
 use crate::sound::effects::Effects;
-use crate::state::{ActiveView, AppState, model_name, provider_name};
+use crate::state::{ActiveView, AppState};
 
 use super::composer::{DISC, composer_frame, composer_text_well, fit_pills, send_disc, take_send_key};
 use super::new_workspace::{agent_pills, provider_menu};

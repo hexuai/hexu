@@ -1,10 +1,10 @@
 //! How the daemon runs agents. These settings apply to every window and phone connected to it.
 
+use crate::display::{plural, provider_entry_name};
 use crate::icons::{BrandIcon, Icon};
 use crate::protocol::{
     DaemonConfig, ProviderConfigField, ProviderSnapshotEntry, WorkspaceSandboxSettings, browser_tools_patch,
 };
-use crate::state::{plural, provider_entry_name};
 use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
 use crate::ui::widgets::{

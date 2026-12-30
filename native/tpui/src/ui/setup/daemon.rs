@@ -2,8 +2,9 @@
 //! Paseo left data on this computer.
 
 use super::speech::{Computer, language_of};
+use crate::display::{home_relative, plural};
 use crate::icons::Icon;
-use crate::state::{AppState, ConnectionState, home_relative, plural};
+use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::tp::{self, Local, Trouble};
 use crate::ui::settings::{setting_row, setting_row_with};

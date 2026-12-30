@@ -265,7 +265,7 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "doctor",
-    description: "Check the installation, launchers and selected daemon",
+    description: "Check the installation, launchers, selected daemon and what Computer Use needs",
     examples: ["tp doctor --home ~/.paseo-test"],
     effects: "read_only",
     args: [HOME],
@@ -280,6 +280,15 @@ export const COMMANDS: Command[] = [
       { name: "worker_executable", type: "string", nullable: true },
       { name: "listener", type: "string" },
       { name: "issues", type: "array", items: { type: "string" } },
+      { name: "computer_use", type: "array", description: "optional; a missing item is not an issue", items: { type: "object", fields: [
+        { name: "id", type: "string" },
+        { name: "target", type: "string", description: "this-computer or private-desktop" },
+        { name: "label", type: "string" },
+        { name: "state", type: "string", description: "ok, warning, missing or blocked" },
+        { name: "detail", type: "string" },
+        { name: "command", type: "string", nullable: true, description: "shell command that fixes it" },
+        { name: "action", type: "string", nullable: true, description: "action of the Computer Use plugin that fixes it" },
+      ] } },
     ] },
   },
   {

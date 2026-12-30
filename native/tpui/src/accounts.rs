@@ -2,8 +2,9 @@
 //! that is open for it.
 
 use crate::client::UiCommand;
+use crate::display::provider_label;
 use crate::plugins::{LoginView, SubscriptionAccount};
-use crate::state::{AppState, ConnectionState, provider_label};
+use crate::state::{AppState, ConnectionState};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
