@@ -10,8 +10,9 @@ Use the `paseo-plugin` skill for the project layout, server code, installation a
 ## Requirements
 
 - Linux. Other systems cannot load compiled plugins.
+- The Linux x64 release installed by `tp` includes precompiled client libraries. tpui checks the installed plugin files, ABI, platform and library checksum on load. A missing or incompatible library triggers a local build unless a matching local build is cached.
 - The plugin is installed on a daemon whose plugin folder this computer can read, normally the local one.
-- A TurboPaseo checkout with `make porffor-compiler` run once and `paseo/node_modules` installed (for `esbuild`), plus `node` and a C compiler. tpui looks for `scripts/build-porffor-plugin-so.mjs` in the folders above its executable, the tree it was built from and the current folder. An installed release does not contain it: start tpui with `TPUI_PLUGIN_COMPILER` set to the script in the checkout.
+- For local builds, a TurboPaseo checkout with `make porffor-compiler` run once and `paseo/node_modules` installed (for `esbuild`), plus `node` and a C compiler. tpui looks for `scripts/build-porffor-plugin-so.mjs` in the folders above its executable, the tree it was built from and the current folder. An installed release omits the script. Set `TPUI_PLUGIN_COMPILER` to the script in the checkout.
 
 The script is the reference for everything below. If it and this skill disagree, follow the script. To see whether tpui has a name, search the script for `export function NAME` or `export const NAME`. For methods of `client`, read `createPluginContext`, and for `usePaseo()`, read `__createPaseoApi`.
 

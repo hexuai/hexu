@@ -1,4 +1,5 @@
 mod bundle;
+pub(crate) use bundle::digest as plugin_digest;
 mod resources;
 mod surface;
 mod microvm;

@@ -5,7 +5,7 @@
  * with zero embedded JS engine.
  *
  * Usage:
- *   node scripts/build-porffor-plugin-so.mjs <plugin/index.client.tsx> <output.so>
+ *   node scripts/build-porffor-plugin-so.mjs <plugin/index.client.tsx> <output.so> [--portable]
  */
 
 import { execFileSync } from "node:child_process";
@@ -16,7 +16,7 @@ import path from "node:path";
 const startedAt = new Date();
 const [, , inputPath, outputPath] = process.argv;
 if (!inputPath || !outputPath) {
-  console.error("Usage: node scripts/build-porffor-plugin-so.mjs <input.tsx> <output.so>");
+  console.error("Usage: node scripts/build-porffor-plugin-so.mjs <input.tsx> <output.so> [--portable]");
   process.exit(1);
 }
 
@@ -3099,8 +3099,10 @@ void paseo_plugin_free(char* ptr) {
   fs.writeFileSync(wrappedC, cHeader + porfC + cFooter);
 
   // 4. Compile C -> shared library (.so). Use -O0 for very large generated C files to keep builds snappy.
-  const cc = process.env.CC || "cc";
-  const opt = process.env.PORFFOR_PLUGIN_OPT || (porfC.length > 2_000_000 ? "-O0" : "-O1");
+  // Porffor uses wrapping integer arithmetic. Zig checks signed overflow by default at -O0.
+  const portable = process.argv[4] === "--portable";
+  const cc = portable ? "zig" : process.env.CC || "cc";
+  const opt = portable ? "-O0" : process.env.PORFFOR_PLUGIN_OPT || (porfC.length > 2_000_000 ? "-O0" : "-O1");
   const absOut = path.resolve(outputPath);
   fs.mkdirSync(path.dirname(absOut), { recursive: true });
   const linkArgs = ["-Wl,--gc-sections", "-Wl,--no-undefined", "-Wl,--as-needed", "-lm"];
@@ -3113,6 +3115,7 @@ void paseo_plugin_free(char* ptr) {
   execFileSync(
     cc,
     [
+      ...(portable ? ["cc", "-target", "x86_64-linux-gnu.2.28", "-mcpu=baseline", "-fwrapv", "-fno-sanitize=all", "-g0", "-s"] : []),
       "-shared",
       "-fPIC",
       "-fvisibility=hidden",
