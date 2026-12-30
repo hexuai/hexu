@@ -814,7 +814,7 @@ fn show_prerequisite_detail(
         ui.label(muted(p, text));
         if pull.total > 0 {
             let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
-            paint_meter(ui, p, bar, pull.done as f32 / pull.total as f32, p.accent_bright);
+            paint_meter(ui, p, bar, pull.done as f32 / pull.total as f32, p.meter());
         }
         let line = wrapped_galley(ui, &pull.line, ui_mono(11.5), p.foreground_muted, ui.available_width());
         ui.label(line);

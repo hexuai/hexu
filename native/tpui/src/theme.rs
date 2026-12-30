@@ -755,15 +755,20 @@ impl Palette {
 
     /// The fill of a meter that is far from its limit: the accent, unless that reads as a warning.
     pub fn meter(&self) -> Color32 {
+        if self.is_accent_alarming() { self.foreground_muted } else { self.accent_bright }
+    }
+
+    /// The color of work in a chart that also marks failures: the accent, or blue where that reads as one.
+    pub fn work(&self) -> Color32 {
+        if self.is_accent_alarming() { self.dot_running } else { self.accent_bright }
+    }
+
+    fn is_accent_alarming(&self) -> bool {
         let close = |to: Color32| {
             let pairs = self.accent_bright.to_array().into_iter().zip(to.to_array());
             pairs.into_iter().all(|(a, b)| a.abs_diff(b) < 48)
         };
-        if close(self.dot_danger) || close(self.dot_warning) {
-            self.foreground_muted
-        } else {
-            self.accent_bright
-        }
+        close(self.dot_danger) || close(self.dot_warning)
     }
 
     /// Whether the interface is set in the font of old Windows versions, see [`fonts_of`].
@@ -1691,6 +1696,36 @@ fn apply_winxp_style(style: &mut egui::Style) {
     style.animation_time = 0.0;
 }
 
+/// Fails when two of the named fills look alike in a theme: the parts of a bar or the dots of a legend.
+#[cfg(test)]
+pub fn assert_apart(colors: impl Fn(&Palette) -> Vec<(&'static str, Color32)>) {
+    // Oklab, where equal distances look equal. Black and white are 1 apart.
+    let lab = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        let l = 0.412_22f32.mul_add(c.r(), 0.536_33f32.mul_add(c.g(), 0.051_45 * c.b())).cbrt();
+        let m = 0.211_90f32.mul_add(c.r(), 0.680_70f32.mul_add(c.g(), 0.107_40 * c.b())).cbrt();
+        let s = 0.088_30f32.mul_add(c.r(), 0.281_72f32.mul_add(c.g(), 0.629_98 * c.b())).cbrt();
+        [
+            0.210_45f32.mul_add(l, 0.793_62f32.mul_add(m, -0.004_07 * s)),
+            1.978_00f32.mul_add(l, (-2.428_59f32).mul_add(m, 0.450_59 * s)),
+            0.025_90f32.mul_add(l, 0.782_77f32.mul_add(m, -0.808_68 * s)),
+        ]
+    };
+    let mut alike = Vec::new();
+    for kind in ThemeKind::ALL {
+        let colors = colors(&Palette::for_theme(kind));
+        for (at, (name, color)) in colors.iter().enumerate() {
+            for (other, beside) in &colors[at + 1..] {
+                let apart = lab(*color).iter().zip(lab(*beside)).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt();
+                if apart < 0.08 {
+                    alike.push(format!("{kind:?}: {name} and {other}, {apart:.3} apart"));
+                }
+            }
+        }
+    }
+    assert!(alike.is_empty(), "{alike:#?}");
+}
+
 /// The WCAG contrast ratio of two opaque colours.
 pub fn contrast(a: Color32, b: Color32) -> f32 {
     let luminance = |c: Color32| {
@@ -1937,6 +1972,18 @@ mod tests {
                 assert!(apart >= Some(48), "{kind:?}: {apart:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_parts_of_a_timeline_have_colors_of_their_own() {
+        assert_apart(|p| {
+            vec![
+                ("work", p.work()),
+                ("reasoning", p.status_merged),
+                ("failed", p.status_danger),
+                ("messages", p.dot_idle),
+            ]
+        });
     }
 
     #[test]

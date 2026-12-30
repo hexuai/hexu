@@ -2802,7 +2802,7 @@ fn show_token_meters(
             track,
             &[
                 (cached as f64, p.status_success),
-                (input as f64, p.accent_bright),
+                (input as f64, p.dot_running),
                 (output as f64, p.status_merged),
             ],
             2.0,

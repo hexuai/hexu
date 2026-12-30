@@ -2359,7 +2359,7 @@ fn show_skills_section(
                     p,
                     "Let agents group open tabs, write plugins for TPUI, and tidy names and project icons.",
                 ));
-                skill_card_footer(ui, p, "This computer", p.accent_bright);
+                skill_card_footer(ui, p, "This computer", p.dot_success);
                 // The update above is the main action while there is one.
                 let kind = if skills::can_update(ui.ctx()) { ButtonKind::Secondary } else { ButtonKind::Primary };
                 action.install_tpui_skills |=

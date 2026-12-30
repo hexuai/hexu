@@ -20,7 +20,7 @@ enum State {
 impl State {
     fn style(self, p: &Palette) -> (&'static str, Icon, Color32) {
         match self {
-            Self::Running => ("Running", Icon::Zap, p.accent_bright),
+            Self::Running => ("Running", Icon::Zap, p.work()),
             Self::Reviewing => ("In review", Icon::Eye, p.status_merged),
             Self::Approval => ("Awaiting approval", Icon::Star, p.status_warning),
             Self::Completed => ("Completed", Icon::CircleCheck, p.status_success),
