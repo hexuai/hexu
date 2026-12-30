@@ -1,5 +1,9 @@
 use crate::client::UiCommand;
 use crate::config::{AgentStepsLevel, AppConfig, ContentWidthPreset, SendBehavior, SendShortcut};
+use crate::display::{
+    SUMMARY_LENGTH, format_compact_count, is_cloud_provider, plural, provider_entry_name,
+    provider_name, relative_time, single_line_summary,
+};
 use crate::icons::{BrandIcon, Icon};
 use crate::flow;
 use crate::motion;
@@ -9,10 +13,7 @@ use crate::protocol::{
     ScheduleTarget, TodoItem, thinking_label,
 };
 use crate::session::{kept_scroll, restore_focus};
-use crate::state::{
-    AppState, ConnectionState, ExplorerTab, ScheduleDerivedState, format_compact_count,
-    is_cloud_provider, plural, provider_entry_name, provider_name, relative_time,
-};
+use crate::state::{AppState, ConnectionState, ExplorerTab, ScheduleDerivedState};
 use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::{composer_light, frame_stats, overview, pull_request, queue, schedules, tab_drag};
@@ -20,7 +21,7 @@ use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, draggable_pill, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_SEPARATOR_HEIGHT, MenuRow, paint_win2k_icon, menu_row_height, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, confirm_removal, context_menu, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_SEPARATOR_HEIGHT, MenuRow, paint_win2k_icon, menu_row_height, ScrollKey, SelectStyle, Tone, confirm_removal, context_menu, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, text_tooltip, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use crate::win2k::{self, Edge, Win2kIcon};
@@ -1470,7 +1471,7 @@ fn show_status_pills(
         let open = state.cua_explorer_open() || cua_pane.is_some();
         let text = crate::ui::cua::cua_pane_title(state);
         let resp = draggable_pill(ui, state, p, &[(Mark::Icon(Icon::Monitor), text)], open);
-        let label = "Open CUA computer-use panel (drag or right-click to split)";
+        let label = "Open Computer Use (drag or right-click to split)";
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
         if resp.is_pointer_button_down_on()
             && ui.input(|i| i.pointer.primary_pressed())
@@ -3464,7 +3465,7 @@ pub fn show_alias_preview(ui: &mut Ui, p: &Palette, preview: &Result<String, Str
     };
     let cy = rect.center().y - 2.0;
     paint_icon(ui, icon, Pos2::new(rect.left() + 22.0, cy), 14.0, tint);
-    let line = crate::ui::widgets::single_line_summary(text, 400);
+    let line = crate::display::single_line_summary(text, 400);
     paint_truncated_text(
         ui.painter(),
         rect.left() + 36.0,
@@ -4739,7 +4740,7 @@ mod tests {
         assert!(!state.show_cua_composer_pill());
         let idle_texts = render_pills(&state);
         assert!(!idle_texts.iter().any(|t| t.starts_with("Sortie")), "{idle_texts:?}");
-        assert!(!idle_texts.iter().any(|t| t.starts_with("CUA")), "{idle_texts:?}");
+        assert!(!idle_texts.iter().any(|t| t.starts_with("Computer Use")), "{idle_texts:?}");
 
         // Sortie with 0 running or running in another workspace stays hidden.
         state.set_sortie_running(Some(("ws-1".into(), 0)));
@@ -4764,7 +4765,7 @@ mod tests {
         state.show_right_explorer = false;
         state.explorer.active_tab = ExplorerTab::Files;
 
-        // CUA with idle/off status stays hidden even if local driver binary is available.
+        // Computer Use with idle/off status stays hidden even if local driver binary is available.
         let mut status = CuaStatus::default();
         status.workspace_id = Some("ws-1".into());
         status.agent_id = Some("agent-0".into());
@@ -4773,9 +4774,9 @@ mod tests {
         status.private_desktop.state = PrivateDesktopState::Stopped;
         state.cua.status = Some(status.clone());
         assert!(!state.show_cua_composer_pill());
-        assert!(!render_pills(&state).iter().any(|t| t.starts_with("CUA")));
+        assert!(!render_pills(&state).iter().any(|t| t.starts_with("Computer Use")));
 
-        // Active CUA status for a different workspace or agent stays hidden.
+        // Active status for a different workspace or agent stays hidden.
         let mut other_ws = status.clone();
         other_ws.workspace_id = Some("ws-other".into());
         other_ws.resolution.effective = EffectiveTarget::ThisComputer;
@@ -4788,31 +4789,31 @@ mod tests {
         state.cua.status = Some(other_agent);
         assert!(!state.show_cua_composer_pill());
 
-        // CUA active via effective target (Local / Desktop), takeover pause, running driver/desktop,
-        // pending call, preview capture, open Explorer tab, or open split pane all show the pill.
+        // Active via effective target (Local / Desktop), takeover pause, running driver/desktop,
+        // pending call, open Explorer tab, or open split pane all show the pill.
         let mut local_active = status.clone();
         local_active.resolution.effective = EffectiveTarget::ThisComputer;
         state.cua.status = Some(local_active);
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA · Local"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use · Local"));
 
         let mut desktop_active = status.clone();
         desktop_active.resolution.effective = EffectiveTarget::PrivateDesktop;
         state.cua.status = Some(desktop_active);
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA · Desktop"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use · Desktop"));
 
         let mut paused = status.clone();
         paused.takeover.paused = true;
         state.cua.status = Some(paused);
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA · Paused"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use · Paused"));
 
         let mut local_running = status.clone();
         local_running.local.running = true;
         state.cua.status = Some(local_running);
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use"));
 
         let mut desktop_running = status.clone();
         desktop_running.private_desktop.state = PrivateDesktopState::Running;
@@ -4824,15 +4825,11 @@ mod tests {
         assert!(state.show_cua_composer_pill());
         state.cua.pending_call = None;
 
-        state.cua.preview.loading = true;
-        assert!(state.show_cua_composer_pill());
-        state.cua.preview.loading = false;
-
-        // Idle CUA shows while its Explorer tab is open (unless in focus mode).
+        // Idle Computer Use shows while its Explorer tab is open (unless in focus mode).
         state.show_right_explorer = true;
         state.explorer.active_tab = ExplorerTab::Cua;
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use"));
         state.focus_mode = true;
         assert!(!state.show_cua_composer_pill());
         state.focus_mode = false;
@@ -4840,10 +4837,10 @@ mod tests {
         state.explorer.active_tab = ExplorerTab::Files;
         assert!(!state.show_cua_composer_pill());
 
-        // Idle CUA shows while a CUA split pane is open.
+        // Idle Computer Use shows while its split pane is open.
         state.open_content_in_split(PaneContent::cua(Some("ws-1".into())), SplitAxis::Horizontal);
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use"));
     }
 
     fn make_heartbeat_schedule(

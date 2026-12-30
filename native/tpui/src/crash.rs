@@ -148,7 +148,7 @@ impl CrashLog {
 
     /// One line for a list.
     pub fn title(&self) -> String {
-        let message = crate::ui::widgets::single_line_summary(&self.message, 160);
+        let message = crate::display::single_line_summary(&self.message, 160);
         if message.is_empty() { "Crash without a message".to_owned() } else { message }
     }
 
@@ -190,7 +190,7 @@ impl CrashLog {
 
     fn environment(&self) -> String {
         // The log of the daemon does not say how long it had run.
-        let uptime = if self.is_of_daemon() { String::new() } else { crate::state::format_duration_secs(self.uptime.cast_signed()) };
+        let uptime = if self.is_of_daemon() { String::new() } else { crate::display::format_duration_secs(self.uptime.cast_signed()) };
         lines(&[
             ("Version", &self.version),
             ("Commit", &self.revision),

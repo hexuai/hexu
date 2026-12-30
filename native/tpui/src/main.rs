@@ -28,6 +28,7 @@ mod dictation;
 mod diff_cache;
 mod diff_highlight;
 mod diff_stream;
+mod display;
 mod file_dialog;
 #[cfg(target_os = "linux")]
 mod flatpak_portal;
@@ -50,6 +51,7 @@ mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
 mod mac_menu;
+mod manager;
 mod markdown;
 mod media;
 mod mermaid;
@@ -63,6 +65,7 @@ mod places;
 mod plugin_aot;
 mod plugin_facts;
 mod plugins;
+mod port_forward;
 mod processes;
 mod protocol;
 mod prompt_image;
@@ -89,6 +92,7 @@ mod skills;
 mod state;
 #[cfg(tpui_ghostty)]
 mod terminal;
+mod terminal_osc;
 mod subagents;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tabbar;

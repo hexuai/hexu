@@ -69,7 +69,7 @@ impl Cleaned {
     /// Such as "2 paths and 1 email".
     pub fn summary(&self) -> Option<String> {
         let parts: Vec<String> =
-            self.removed.iter().map(|(kind, count)| crate::state::plural(*count, kind.noun())).collect();
+            self.removed.iter().map(|(kind, count)| crate::display::plural(*count, kind.noun())).collect();
         let (last, others) = parts.split_last()?;
         Some(if others.is_empty() { last.clone() } else { format!("{} and {last}", others.join(", ")) })
     }

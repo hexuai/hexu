@@ -2,12 +2,13 @@
 //! repository, and what its agents left in scratch and cache folders.
 
 use crate::clipboard::write_clipboard_text;
+use crate::display::{home_relative, relative_time};
 use crate::folder_sizes::FolderSize;
 use crate::fs_stats::{WorktreeEntry, WorktreeLink};
 use crate::icons::{FileIcon, Icon};
 use crate::scratch::{self, Owner, PLACES, Place, Progress, Scratch};
 use crate::sidebar_tree::normalize_folder_path;
-use crate::state::{AppState, home_relative, relative_time};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::explorer::{MARGIN, show_loading, tab_scroll};
 use crate::ui::processes::format_memory;

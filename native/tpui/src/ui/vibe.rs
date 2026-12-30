@@ -11,6 +11,7 @@ pub use sky::set_target_format;
 
 use crate::band::{Band, Load, MAX_VOLUME, Mood, Note, Seat, SoundStyle, TURN, Tally, Touch};
 use crate::dictation::{DictationPhase, ListenMode};
+use crate::display::head;
 use crate::icons::Icon;
 use crate::motion;
 use crate::pane::{self, Pane};
@@ -22,7 +23,7 @@ use crate::theme::{Palette, identity_color, ui_font};
 use crate::ui::tabs;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
-    ButtonKind, IconButton, MenuRow, TextButton, context_menu, dialog_buttons, has_open_menu, head, menu_row,
+    ButtonKind, IconButton, MenuRow, TextButton, context_menu, dialog_buttons, has_open_menu, menu_row,
     menu_separator, paint_focus_ring, paint_hover, paint_icon, paint_status_indicator, pulse_phase, show_text_edit,
     toggle_switch, tooltip, truncated_galley, wrapped_galley,
 };

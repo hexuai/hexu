@@ -1,10 +1,11 @@
 //! Every workspace as a tile, project by project. A tile keeps its place while its size and mark
 //! change, so that it can be found by where it is.
 
+use crate::display::{plural, relative_time};
 use crate::markdown::InlineSpan;
 use crate::navigate::{DAY, WEEK};
 use crate::protocol::AgentStatus;
-use crate::state::{ActiveView, AppState, plural, relative_time};
+use crate::state::{ActiveView, AppState};
 use crate::sidebar_tree::identity_initial;
 use crate::theme::{Palette, contrast, identity_color, ui_font, ui_row};
 use crate::ui::widgets::{

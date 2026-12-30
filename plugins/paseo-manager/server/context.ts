@@ -1,0 +1,271 @@
+import { arch, freemem, hostname, loadavg, platform, totalmem, uptime } from "node:os";
+import type { PaseoApi } from "@getpaseo/client";
+import type { PluginServerHost } from "@getpaseo/plugin/server";
+import type { UiBridge } from "./actions";
+import { listSortieSessions, type CommandRunner } from "./sortie-bridge";
+import type { ManagerStore } from "./store";
+
+export interface ContextSnapshotOptions {
+  includeSortie?: boolean;
+  includeSchedules?: boolean;
+  includeTerminals?: boolean;
+  includeProcesses?: boolean;
+  memoryLimit?: number;
+  sortieRunner?: CommandRunner;
+  signal?: AbortSignal;
+}
+
+function settled<T>(result: PromiseSettledResult<T>, fallback: T): { value: T; error?: string } {
+  if (result.status === "fulfilled") return { value: result.value };
+  const message =
+    result.reason instanceof Error ? result.reason.message : String(result.reason ?? "unknown error");
+  return { value: fallback, error: message };
+}
+
+export async function buildContextSnapshot(
+  deps: {
+    paseo: PaseoApi;
+    host: PluginServerHost;
+    store: ManagerStore;
+    bridge: UiBridge;
+  },
+  options: ContextSnapshotOptions = {},
+): Promise<Record<string, unknown>> {
+  const includeSortie = options.includeSortie !== false;
+  const includeSchedules = options.includeSchedules !== false;
+  const includeTerminals = options.includeTerminals !== false;
+  const includeProcesses = options.includeProcesses !== false;
+  const memoryLimit = Math.max(0, Math.min(30, options.memoryLimit ?? 12));
+
+  const [
+    workspacesRes,
+    projectsRes,
+    agentsRes,
+    configRes,
+    providersRes,
+    terminalsRes,
+    schedulesRes,
+    sortieRes,
+    state,
+    memoriesRes,
+  ] = await Promise.allSettled([
+    deps.paseo.workspaces.list({ page: { limit: 100 } }),
+    deps.paseo.projects.list(),
+    deps.paseo.agents.list({ page: { limit: 150 } }),
+    deps.paseo.config.get(),
+    deps.paseo.providers.listAvailable(),
+    includeTerminals ? deps.paseo.terminals.list() : Promise.resolve(null),
+    includeSchedules ? deps.paseo.schedules.list() : Promise.resolve(null),
+    includeSortie
+      ? listSortieSessions({
+          runner: options.sortieRunner,
+          timeoutMs: 8_000,
+          signal: options.signal,
+        })
+      : Promise.resolve(null),
+    deps.store.loadState(),
+    memoryLimit > 0
+      ? deps.store.listMemories({ limit: memoryLimit })
+      : Promise.resolve({ entries: [], totalCount: 0 }),
+  ]);
+
+  const errors: Record<string, string> = {};
+
+  const wsData = settled(workspacesRes, { entries: [], pageInfo: { hasMore: false } } as never);
+  if (wsData.error) errors.workspaces = wsData.error;
+  const workspaces = ((wsData.value as { entries?: unknown[] })?.entries ?? []).map((raw) => {
+    const ws = raw as Record<string, unknown>;
+    return {
+      id: ws.id ?? "",
+      name: ws.name ?? ws.title ?? "",
+      projectId: ws.projectId ?? null,
+      projectDisplayName: ws.projectDisplayName ?? null,
+      branch: ws.branch ?? null,
+      kind: ws.kind ?? null,
+      directory: ws.workspaceDirectory ?? ws.directory ?? ws.cwd ?? "",
+      indicator: ws.indicator ?? ws.status ?? null,
+      pinnedAt: ws.pinnedAt ?? null,
+      parentWorkspaceId: ws.parentWorkspaceId ?? null,
+      diffStat: ws.diffStat ?? null,
+    };
+  });
+
+  const projData = settled(projectsRes, { entries: [] } as never);
+  if (projData.error) errors.projects = projData.error;
+  const rawProjects = Array.isArray(projData.value)
+    ? projData.value
+    : ((projData.value as { entries?: unknown[]; projects?: unknown[] })?.entries ??
+        (projData.value as { projects?: unknown[] })?.projects ??
+        []);
+  const projects = rawProjects.map((raw) => {
+    const p = raw as Record<string, unknown>;
+    return {
+      id: p.id ?? "",
+      displayName: p.displayName ?? p.name ?? "",
+      rootPath: p.rootPath ?? "",
+      kind: p.kind ?? null,
+    };
+  });
+
+  const agentsData = settled(agentsRes, { entries: [] } as never);
+  if (agentsData.error) errors.agents = agentsData.error;
+  const agents = ((agentsData.value as { entries?: unknown[] })?.entries ?? []).map((raw) => {
+    const a = raw as Record<string, unknown>;
+    const pendingPermissions = Array.isArray(a.pendingPermissions) ? a.pendingPermissions.length : 0;
+    const bgWork = a.backgroundWork as { count?: number } | undefined;
+    return {
+      id: a.id ?? "",
+      workspaceId: a.workspaceId ?? null,
+      parentAgentId: a.parentAgentId ?? null,
+      isSubagent: Boolean(a.parentAgentId),
+      title: a.title ?? null,
+      provider: a.provider ?? "",
+      model: a.model ?? null,
+      status: a.status ?? "unknown",
+      background: Boolean(a.background),
+      backgroundWorkCount: bgWork?.count ?? 0,
+      requiresAttention: Boolean(a.requiresAttention),
+      attentionReason: a.attentionReason ?? null,
+      currentModeId: a.currentModeId ?? null,
+      pendingPermissionsCount: pendingPermissions,
+      cwd: a.cwd ?? "",
+      lastActivityAt: a.lastActivityAt ?? null,
+    };
+  });
+  const subagents = agents.filter((a) => a.isSubagent);
+
+  const cfgData = settled(configRes, null as never);
+  if (cfgData.error) errors.config = cfgData.error;
+  const daemonConfig = (cfgData.value as { config?: Record<string, unknown> } | null)?.config ?? null;
+  const rawPlugins = (daemonConfig?.plugins as Record<string, Record<string, unknown>> | undefined) ?? {};
+  const plugins = Object.entries(rawPlugins)
+    .map(([id, entry]) => ({
+      id,
+      enabled: entry?.enabled !== false,
+      source: typeof entry?.source === "string" ? entry.source : "unknown",
+      path: typeof entry?.path === "string" ? entry.path : null,
+      required: entry?.required === true,
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  const provData = settled(providersRes, null as never);
+  if (provData.error) errors.providers = provData.error;
+  const providers = ((provData.value as { providers?: unknown[] } | null)?.providers ?? []).map(
+    (raw) => {
+      const p = raw as Record<string, unknown>;
+      return {
+        provider: p.provider ?? "",
+        available: Boolean(p.available),
+        error: p.error ?? null,
+      };
+    },
+  );
+
+  let terminals: unknown[] = [];
+  if (includeTerminals) {
+    const termData = settled(terminalsRes, null as never);
+    if (termData.error) errors.terminals = termData.error;
+    const list =
+      (termData.value as { terminals?: unknown[]; entries?: unknown[] } | null)?.terminals ??
+      (termData.value as { entries?: unknown[] } | null)?.entries ??
+      [];
+    terminals = list.map((raw) => {
+      const t = raw as Record<string, unknown>;
+      return {
+        id: t.id ?? "",
+        workspaceId: t.workspaceId ?? null,
+        title: t.title ?? t.name ?? "",
+        isScript: Boolean(t.isScript),
+        createdAt: t.createdAt ?? null,
+      };
+    });
+  }
+
+  let schedules: unknown[] = [];
+  if (includeSchedules) {
+    const schedData = settled(schedulesRes, null as never);
+    if (schedData.error) errors.schedules = schedData.error;
+    const list = Array.isArray(schedData.value) ? schedData.value : [];
+    schedules = list.map((raw) => {
+      const s = raw as Record<string, unknown>;
+      return {
+        id: s.id ?? "",
+        name: s.name ?? "",
+        paused: Boolean(s.paused),
+        cron: s.cron ?? s.schedule ?? null,
+        nextRunAt: s.nextRunAt ?? null,
+        lastRunStatus: s.lastRunStatus ?? null,
+      };
+    });
+  }
+
+  const sortieData = includeSortie ? settled(sortieRes, null) : { value: null };
+  const managerState = state.status === "fulfilled" ? state.value : null;
+  const memData = memoriesRes.status === "fulfilled" ? memoriesRes.value : { entries: [], totalCount: 0 };
+
+  const memUsage = includeProcesses ? process.memoryUsage() : null;
+  const hostInfo = {
+    id: deps.host.id,
+    label: deps.host.label,
+    hostname: hostname(),
+    platform: platform(),
+    arch: arch(),
+    osUptimeSeconds: Math.floor(uptime()),
+    loadavg: loadavg().map((n) => Math.round(n * 100) / 100),
+    memoryBytes: {
+      total: totalmem(),
+      free: freemem(),
+    },
+    ...(memUsage
+      ? {
+          pluginProcess: {
+            pid: process.pid,
+            uptimeSeconds: Math.floor(process.uptime()),
+            rssBytes: memUsage.rss,
+            heapUsedBytes: memUsage.heapUsed,
+          },
+        }
+      : {}),
+  };
+
+  return {
+    capturedAt: new Date().toISOString(),
+    host: hostInfo,
+    manager: {
+      agentId: managerState?.agentId ?? null,
+      workspaceId: managerState?.workspaceId ?? null,
+      pinned: managerState?.pinned ?? true,
+      provider: managerState?.provider ?? null,
+      model: managerState?.model ?? null,
+      memoryCount: memData.totalCount,
+    },
+    summary: {
+      projectCount: projects.length,
+      workspaceCount: workspaces.length,
+      agentCount: agents.length,
+      subagentCount: subagents.length,
+      runningAgentCount: agents.filter((a) => a.status === "running").length,
+      attentionAgentCount: agents.filter((a) => a.requiresAttention).length,
+      terminalCount: terminals.length,
+      scheduleCount: schedules.length,
+      pluginCount: plugins.length,
+      enabledPluginCount: plugins.filter((p) => p.enabled).length,
+      sortieSessionCount: sortieData.value?.sessions.length ?? 0,
+    },
+    uiState: deps.bridge.getUiState(),
+    projects,
+    workspaces,
+    agents,
+    subagents,
+    terminals,
+    schedules,
+    providers,
+    plugins: {
+      pluginsEnabled: daemonConfig?.pluginsEnabled ?? true,
+      entries: plugins,
+    },
+    sortie: sortieData.value,
+    memories: memData.entries,
+    ...(Object.keys(errors).length > 0 ? { partialErrors: errors } : {}),
+  };
+}

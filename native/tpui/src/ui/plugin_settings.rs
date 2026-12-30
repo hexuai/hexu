@@ -4,11 +4,12 @@ mod index;
 mod preview;
 
 use crate::config::{AppConfig, PluginUiMode};
+use crate::display::{home_relative, plural, single_line_summary};
 use crate::flow;
 use crate::icons::Icon;
 use crate::plugin_aot::{AotLoadStatus, AotPluginStatusView, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
-use crate::state::{ActiveView, home_relative, plural};
+use crate::state::ActiveView;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::format_memory;
@@ -19,7 +20,7 @@ use crate::ui::settings::{
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, card, confirm_removal, copy_button, hairline, muted,
     notice, paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_truncated_text, pointer_in,
-    search_field, segmented_control, single_line_summary, titled_block, toggle_switch, tool_chip, tooltip,
+    search_field, segmented_control, titled_block, toggle_switch, tool_chip, tooltip,
     wrapped_galley,
 };
 use egui::{
@@ -483,6 +484,7 @@ pub(super) fn show(
 ) {
     let key = ui.make_persistent_id("plugin_manager");
     let mut browse = ui.data(|data| data.get_temp::<Browse>(key)).unwrap_or_default();
+    super::ping::mark(ui, "settings.plugins", ui.max_rect());
     let gallery = view.gallery;
     let index = browse.index(view);
     let check = view.features.plugin_source_updates || view.features.plugin_registry;
@@ -733,6 +735,7 @@ fn show_row(
         (Icon::CirclePause, "Disabled", p.foreground_muted)
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(90.0)), Sense::click());
+    super::ping::mark(ui, &format!("settings.plugin.{}", entry.id), rect);
     if resp.clicked() {
         browse.open = Open {
             details: (!expanded).then(|| entry.id.to_owned()),

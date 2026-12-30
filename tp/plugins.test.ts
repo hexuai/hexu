@@ -360,6 +360,29 @@ describe("stageBundledPlugins", () => {
 
     expect(() => stageBundledPlugins(src, dest)).toThrow(/git submodule update --init/);
   });
+
+  test("stages repository bundled plugins including paseo-manager without test files and seeds enabled by default", () => {
+    const root = makeRoot();
+    const releaseDir = join(root, "release-repo");
+    const dest = join(releaseDir, "plugins");
+    const paseoHome = join(root, "paseo-home-repo");
+    const repoPluginsDir = resolve(import.meta.dir, "..", "plugins");
+    const staged = stageBundledPlugins(repoPluginsDir, dest);
+
+    expect(staged).toContain("paseo-manager");
+    expect(staged).toContain("sortie");
+    expect(staged).toContain("cua-driver");
+    expect(existsSync(join(dest, "paseo-manager", "paseo-plugin.json"))).toBe(true);
+    expect(existsSync(join(dest, "paseo-manager", "index.server.ts"))).toBe(true);
+    expect(existsSync(join(dest, "paseo-manager", "server", "store.ts"))).toBe(true);
+    expect(existsSync(join(dest, "paseo-manager", "server", "manager.test.ts"))).toBe(false);
+
+    const synced = syncBundledPlugins({ releaseDir, paseoHome, tag: "v0.23.0-tp-manager" });
+    expect(synced.seeded).toContain("paseo-manager");
+    const cfg = JSON.parse(readFileSync(join(paseoHome, "config.json"), "utf8"));
+    expect(cfg.pluginsEnabled).toBe(true);
+    expect(cfg.plugins["paseo-manager"].enabled).toBe(true);
+  }, 15_000);
 });
 
 describe("tp plugins sync CLI parsing", () => {
