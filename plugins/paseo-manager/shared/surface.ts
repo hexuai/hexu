@@ -273,6 +273,124 @@ export const viewsAction = defineRpc({
   }),
   output: surfaceResult,
 });
+export const statisticsGroupBy = z.enum(["project", "model", "effort", "agent", "provider", "day"]);
+export const statisticsRange = z.enum(["24h", "7d", "30d", "90d", "all"]);
+const statisticsTime = z.union([
+  z.string().trim().min(1).max(64),
+  z.number().finite().nonnegative(),
+]);
+const unavailableOrNumber = z.union([z.number(), z.literal("unavailable")]);
+const unavailableOrString = z.union([z.string(), z.literal("unavailable")]);
+const statisticsTokensSchema = z.object({
+  input: unavailableOrNumber,
+  output: unavailableOrNumber,
+  reasoning: unavailableOrNumber,
+  cacheRead: unavailableOrNumber,
+  cacheWrite: unavailableOrNumber,
+  cacheWriteHour: unavailableOrNumber,
+  cache: unavailableOrNumber,
+  total: unavailableOrNumber,
+});
+const statisticsCodeSchema = z.object({
+  linesAdded: unavailableOrNumber,
+  linesRemoved: unavailableOrNumber,
+  edits: unavailableOrNumber,
+});
+const statisticsCostSchema = z.object({
+  estimatedUsd: unavailableOrNumber,
+  reportedUsd: unavailableOrNumber,
+  savedUsd: unavailableOrNumber,
+  unpricedRequests: unavailableOrNumber,
+});
+const statisticsGroupRowSchema = z.object({
+  key: z.string(),
+  label: z.string().nullable(),
+  agentId: z.string().nullable().optional(),
+  tokens: statisticsTokensSchema,
+  cost: statisticsCostSchema,
+  requests: unavailableOrNumber,
+  searches: unavailableOrNumber,
+  code: statisticsCodeSchema,
+  sessions: unavailableOrNumber,
+  latestRecordedAt: unavailableOrString.nullable(),
+});
+const statisticsTableStatus = z.enum(["ok", "unavailable"]);
+export const statisticsResult = z.object({
+  ok: z.boolean(),
+  status: z.enum(["ok", "unavailable"]),
+  reason: z.string().nullable(),
+  dbPath: z.string().nullable(),
+  groupBy: statisticsGroupBy,
+  filters: z.object({
+    project: z.string().nullable(),
+    model: z.string().nullable(),
+    provider: z.string().nullable(),
+    effort: z.string().nullable(),
+    agent: z.string().nullable(),
+  }),
+  timestamps: z.object({
+    queriedAt: z.string(),
+    dbModifiedAt: unavailableOrString.nullable(),
+    earliestRecordedAt: unavailableOrString.nullable(),
+    latestRecordedAt: unavailableOrString.nullable(),
+    latestDbRecordedAt: unavailableOrString.nullable(),
+    window: z.object({
+      range: statisticsRange,
+      since: z.string().nullable(),
+      until: z.string().nullable(),
+      slotSeconds: z.number().int(),
+      timezone: z.literal("UTC"),
+    }),
+  }),
+  tables: z.object({
+    usage: statisticsTableStatus,
+    contexts: statisticsTableStatus,
+    agents: statisticsTableStatus,
+    projects: statisticsTableStatus,
+  }),
+  priceTable: z.object({
+    status: statisticsTableStatus,
+    source: z.string().nullable(),
+    date: z.string().nullable(),
+    reason: z.string().nullable(),
+  }),
+  totals: z.union([
+    z.literal("unavailable"),
+    z.object({
+      tokens: statisticsTokensSchema,
+      cost: statisticsCostSchema,
+      requests: unavailableOrNumber,
+      searches: unavailableOrNumber,
+      code: statisticsCodeSchema,
+      sessions: unavailableOrNumber,
+    }),
+  ]),
+  groups: z.array(statisticsGroupRowSchema),
+  total: z.number().int().min(0),
+  limit: z.number().int().min(1),
+  offset: z.number().int().min(0),
+  hasMore: z.boolean(),
+});
+export type StatisticsResult = z.infer<typeof statisticsResult>;
+
+export const statisticsQuery = defineRpc({
+  name: "manager.statistics.query",
+  input: z.strictObject({
+    range: statisticsRange.optional(),
+    since: statisticsTime.optional(),
+    until: statisticsTime.optional(),
+    groupBy: statisticsGroupBy.optional(),
+    project: z.string().trim().min(1).max(400).optional(),
+    model: z.string().trim().min(1).max(200).optional(),
+    provider: z.string().trim().min(1).max(120).optional(),
+    effort: z.string().trim().min(1).max(120).optional(),
+    agent: z.string().trim().min(1).max(200).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+    offset: index.optional(),
+  }),
+  output: statisticsResult,
+});
+
 export const scheduleInput = z.object({
   ...scope,
   ...agent,
