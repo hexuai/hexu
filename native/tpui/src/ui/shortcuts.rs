@@ -425,21 +425,44 @@ pub(super) fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     if state.terminal_find_focused_slot(ctx).is_some() {
-        ctx.input_mut(|i| {
+        enum TerminalFindFocusedKey {
+            Close,
+            Open,
+            Prev,
+            Next,
+        }
+        let find_key = ctx.input_mut(|i| {
             if i.consume_key(Modifiers::NONE, Key::Escape) {
-                state.close_terminal_find_if_focused(ctx);
+                Some(TerminalFindFocusedKey::Close)
             } else if i.consume_key(Modifiers::COMMAND, Key::F) {
-                state.open_terminal_find_for_focused(ctx);
+                Some(TerminalFindFocusedKey::Open)
             } else if i.consume_key(Modifiers::SHIFT, Key::F3)
                 || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
             {
-                state.step_terminal_find_for_focused(ctx, false);
+                Some(TerminalFindFocusedKey::Prev)
             } else if i.consume_key(Modifiers::NONE, Key::F3)
                 || i.consume_key(Modifiers::COMMAND, Key::G)
             {
-                state.step_terminal_find_for_focused(ctx, true);
+                Some(TerminalFindFocusedKey::Next)
+            } else {
+                None
             }
         });
+        match find_key {
+            Some(TerminalFindFocusedKey::Close) => {
+                state.close_terminal_find_if_focused(ctx);
+            }
+            Some(TerminalFindFocusedKey::Open) => {
+                state.open_terminal_find_for_focused(ctx);
+            }
+            Some(TerminalFindFocusedKey::Prev) => {
+                state.step_terminal_find_for_focused(ctx, false);
+            }
+            Some(TerminalFindFocusedKey::Next) => {
+                state.step_terminal_find_for_focused(ctx, true);
+            }
+            None => {}
+        }
         return;
     }
     let editing = ctx.text_edit_focused();
