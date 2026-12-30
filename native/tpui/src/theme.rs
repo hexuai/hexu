@@ -615,6 +615,7 @@ impl Palette {
                 accent_bright: WHITE,
                 surface_sidebar: winxp::SELECTION,
                 surface1: winxp::SELECTION,
+                surface2: Color32::from_rgb(0x1B, 0x49, 0xAE),
                 status_success: Color32::from_rgb(0xCE, 0xFC, 0xD4),
                 status_danger: Color32::from_rgb(0xFF, 0xEC, 0xEA),
                 status_warning: Color32::from_rgb(0xFF, 0xE8, 0xAD),
