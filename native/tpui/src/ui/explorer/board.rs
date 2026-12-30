@@ -19,6 +19,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, context_menu, copy_button,
     elided_galley, empty_state, growing_field_with_id, hairline, menu_row, menu_separator, muted,
     notice, paint_hover, paint_icon, paint_truncated_text, search_field, segmented_control,
+    tooltip,
 };
 use content::{ReferencePicker, attachment_chip, render_extras};
 use egui::{
@@ -870,7 +871,7 @@ fn owner_avatar_button(
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, "Customize owner avatar")
     });
-    resp.on_hover_text("Customize owner avatar")
+    tooltip(resp, p, "Customize owner avatar", None)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
@@ -1364,7 +1365,7 @@ fn composer(
             } else {
                 "Attachments require a local workspace folder"
             };
-            if attach.on_disabled_hover_text(hint).on_hover_text(hint).clicked()
+            if tooltip(attach.on_disabled_hover_text(hint), p, hint, None).clicked()
                 && let Some(cwd) = attachment_root
             {
                 draft.stage(ui.ctx(), cwd.to_owned(), || match crate::file_dialog::pick_board_files() {
@@ -2266,6 +2267,18 @@ mod tests {
 
         /// What the accessible parts say, and where they are.
         fn draw(&mut self, events: Vec<egui::Event>) -> Vec<(String, Pos2)> {
+            let tree = self.draw_tree(events);
+            let nodes = tree.nodes.iter().filter_map(|(_, node)| {
+                let (label, at) = (node.label().or(node.value())?, node.bounds()?);
+                Some((
+                    label.to_owned(),
+                    Pos2::new((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0),
+                ))
+            });
+            nodes.collect()
+        }
+
+        fn draw_tree(&mut self, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0));
             let input = egui::RawInput {
                 screen_rect: Some(screen),
@@ -2281,16 +2294,8 @@ mod tests {
                 .accesskit_update
                 .take()
                 .expect("an accessibility tree");
-            let nodes = tree.nodes.iter().filter_map(|(_, node)| {
-                let (label, at) = (node.label().or(node.value())?, node.bounds()?);
-                Some((
-                    label.to_owned(),
-                    Pos2::new((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0),
-                ))
-            });
-            let nodes = nodes.collect();
             out.drop_without_applying_deltas();
-            nodes
+            tree
         }
 
         fn settle(&mut self) -> Vec<(String, Pos2)> {
@@ -2530,6 +2535,38 @@ mod tests {
         page.settle();
         assert_eq!(page.state.board.detail, Some(2));
         assert_eq!(page.state.board.highlighted_post, Some(3));
+    }
+
+    #[test]
+    fn the_link_menu_has_rows_of_one_width_and_adds_what_is_picked() {
+        let mut page = Page::new(json!([post(1, 3, "The parser is done.")]));
+        for (id, name) in [("w", "Checkout"), ("sibling", "A sibling with quite a long name")] {
+            page.state.workspaces.insert(id.into(), crate::protocol::WorkspaceDescriptor {
+                id: id.into(),
+                name: name.into(),
+                project_id: Some("shop".into()),
+                ..Default::default()
+            });
+        }
+        page.click("Link");
+        page.settle();
+        let rows = |page: &mut Page| {
+            let out = page.draw_tree(Vec::new());
+            let row = |label: &str| {
+                let node = out.nodes.iter().find(|(_, node)| node.label() == Some(label));
+                node.unwrap_or_else(|| panic!("no row {label:?}")).1.bounds().unwrap()
+            };
+            ["Checkout", "A sibling with quite a long name", "#1 · The parser is done."].map(row)
+        };
+        let [short, long, message] = rows(&mut page);
+        assert_eq!((short.x0, short.x1), (long.x0, long.x1));
+        assert_eq!((short.x0, short.x1), (message.x0, message.x1));
+        page.click("A sibling with quite a long name");
+        let link = Reference::Board { workspace: "sibling".into(), post: None };
+        assert_eq!(
+            page.state.board.drafts["w"].text,
+            link.markdown("A sibling with quite a long name board"),
+        );
     }
 
     #[test]

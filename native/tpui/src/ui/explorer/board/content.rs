@@ -2,10 +2,11 @@ use crate::board::{Attachment, AttachmentKind, Extra, Post, Reference, append_ma
 use crate::icons::Icon;
 use crate::protocol::WorkspaceDescriptor;
 use crate::state::{AgentEntry, AgentTimeline, TimelineRowKind};
-use crate::theme::{Palette, ui_row};
+use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Toast;
-use crate::ui::widgets::{ButtonKind, TextButton, muted};
-use egui::{Id, Ui};
+use crate::ui::widgets::{ButtonKind, MenuRow, TextButton, menu_caption, menu_row, menu_separator, muted, tooltip, truncated_galley};
+use egui::{Color32, Id, Ui};
+use fastframe_fonts::Weight;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -40,17 +41,15 @@ pub(super) fn render_extras(ui: &mut Ui, p: &Palette, extras: &[Extra], root: Op
 }
 
 fn chip(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, enabled: bool) -> egui::Response {
-    let short = crate::display::head(label, (ui.available_width() / 8.0 - 5.0).max(4.0) as usize);
-    let response = TextButton::new(ButtonKind::Secondary, &short)
-        .icon(icon)
-        .enabled(enabled)
-        .show(ui, p);
+    let button = |label| TextButton::new(ButtonKind::Secondary, label).icon(icon).enabled(enabled);
+    let room = (ui.available_width() - button("").width(ui)).max(1.0);
+    let cut = truncated_galley(ui.painter(), label, ui_font(Weight::Medium, 13.0), Color32::PLACEHOLDER, room);
+    let response = button(cut.text()).show(ui, p);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, enabled && ui.is_enabled(), label)
     });
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label)
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cut.elided { tooltip(response, p, label, None) } else { response }
 }
 
 pub(super) fn attachment_chip(ui: &mut Ui, p: &Palette, file: &Attachment, root: Option<&str>) {
@@ -106,7 +105,7 @@ fn thumbnail(ui: &mut Ui, p: &Palette, root: &str, file: &Attachment) {
         match thumbnail_path(ui.ctx(), root, file, None).get() {
             Some(Ok(path)) => crate::media::show_board_thumbnail(ui, p, path, &file.name, bounds),
             Some(Err(error)) => {
-                ui.label(muted(p, "Image unavailable")).on_hover_text(error);
+                tooltip(ui.label(muted(p, "Image unavailable")), p, error, None);
             }
             None => {
                 ui.label(muted(p, "Loading image"));
@@ -225,16 +224,13 @@ pub(super) struct ReferencePicker<'a> {
 
 impl ReferencePicker<'_> {
     pub fn show(&self, ui: &mut Ui, p: &Palette, draft: &mut String) {
-        let trigger = TextButton::new(ButtonKind::Secondary, "Link…")
+        let trigger = TextButton::new(ButtonKind::Secondary, "Link")
             .icon(Icon::Link)
             .show(ui, p);
-        egui::Popup::menu(&trigger).width(ui_row(300.0)).show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height(ui_row(330.0))
-                .auto_shrink([true, true])
-                .show(ui, |ui| {
-                    self.choices(ui, p, draft);
-                });
+        egui::Popup::menu(&trigger).gap(4.0).show(|ui| {
+            ui.set_width(ui_row(300.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().max_height(ui_row(330.0)).show(ui, |ui| self.choices(ui, p, draft));
         });
     }
 
@@ -253,14 +249,15 @@ impl ReferencePicker<'_> {
                         }
                     })
         };
-        let pick = |ui: &mut Ui, draft: &mut String, icon, label: &str, target: Reference| {
-            if chip(ui, p, icon, label, true).clicked() {
+        // `shown` is the row, `label` the text of the link.
+        let pick = |ui: &mut Ui, draft: &mut String, icon, shown: &str, label: &str, target: Reference| {
+            if menu_row(ui, p, MenuRow { icon: Some(icon), label: shown, ..Default::default() }).clicked() {
                 append_markdown(draft, &target.markdown(label));
                 ui.close();
             }
         };
 
-        ui.label(muted(p, "Boards"));
+        menu_caption(ui, p, "Boards");
         let mut boards: Vec<_> = self
             .workspaces
             .iter()
@@ -268,12 +265,13 @@ impl ReferencePicker<'_> {
             .collect();
         boards.sort_by_key(|(id, ws)| (ws.title_across_projects(), id.as_str()));
         for (id, ws) in boards {
-            let label = format!("{} Board", ws.title_across_projects());
+            let title = ws.title_across_projects();
             pick(
                 ui,
                 draft,
                 Icon::SquareKanban,
-                &label,
+                title,
+                &format!("{title} board"),
                 Reference::Board {
                     workspace: id.clone(),
                     post: None,
@@ -282,7 +280,8 @@ impl ReferencePicker<'_> {
         }
 
         if !self.posts.is_empty() {
-            ui.label(muted(p, "Recent board messages"));
+            menu_separator(ui, p);
+            menu_caption(ui, p, "Recent posts");
             for post in self.posts.iter().rev().take(10) {
                 let label = format!(
                     "#{} · {}",
@@ -293,6 +292,7 @@ impl ReferencePicker<'_> {
                     ui,
                     draft,
                     Icon::Link,
+                    &label,
                     &label,
                     Reference::Board {
                         workspace: self.workspace.to_owned(),
@@ -315,7 +315,8 @@ impl ReferencePicker<'_> {
             .collect();
         agents.sort_by_key(|(id, agent)| (agent.snapshot.display_title(), id.as_str()));
         if !agents.is_empty() {
-            ui.label(muted(p, "Conversations"));
+            menu_separator(ui, p);
+            menu_caption(ui, p, "Conversations");
         }
         for (id, agent) in agents {
             let title = agent.snapshot.display_title();
@@ -323,6 +324,7 @@ impl ReferencePicker<'_> {
                 ui,
                 draft,
                 Icon::MessageSquare,
+                title,
                 title,
                 Reference::Conversation {
                     agent: id.clone(),
@@ -339,15 +341,13 @@ impl ReferencePicker<'_> {
                     Some((row.id, text))
                 });
                 for (row, text) in messages.take(2) {
-                    let label = format!(
-                        "{title} · {}",
-                        crate::display::single_line_summary(text, 40)
-                    );
+                    let summary = crate::display::single_line_summary(text, 40);
                     pick(
                         ui,
                         draft,
                         Icon::Link,
-                        &label,
+                        &summary,
+                        &format!("{title} · {summary}"),
                         Reference::Conversation {
                             agent: id.clone(),
                             row: Some(row),
