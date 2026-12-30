@@ -37,7 +37,7 @@ export class UiBridge {
     return this.request("settings", { ...input, action: "list" });
   }
 
-  setSetting(input: { key: string; value?: unknown; unset?: true; scope?: "tpui" | "daemon" }) {
+  setSetting(input: { key: string; value?: unknown; unset?: true; scope?: "tpui" | "daemon"; confirm?: boolean; dryRun?: boolean }) {
     return this.request("settings", { ...input, action: "set" });
   }
 

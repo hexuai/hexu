@@ -981,7 +981,7 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
         sessionId: "",
         profile: "shell",
         backend: "grok",
-        confirm: false,
+        confirm: true,
         confirmation: "",
       },
       {

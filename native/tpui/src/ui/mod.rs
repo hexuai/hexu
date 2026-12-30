@@ -17,7 +17,7 @@ pub mod curtain;
 pub(crate) mod detail_render;
 pub mod disk;
 pub mod explorer;
-mod execution_timeline;
+pub(crate) mod execution_timeline;
 pub mod find;
 mod fit;
 pub mod frame_stats;

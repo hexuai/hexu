@@ -15,6 +15,7 @@ mod history;
 mod index;
 mod permissions;
 mod plugins;
+pub(crate) use plugins::sortie_manager_link;
 mod profiles;
 mod resources;
 mod schedules;
