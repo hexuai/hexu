@@ -16,6 +16,7 @@ pub struct DiffRead {
     pub cwd: String,
     pub compare: DiffCompare,
     pub ignore_whitespace: bool,
+    pub epoch: u64,
     /// The number on the frames and the subscription they come from, once the daemon has told them.
     stream: Option<(u8, String)>,
     /// The daemon starts over with a higher one when a file changes while it reads.
@@ -48,12 +49,14 @@ impl DiffRead {
         cwd: String,
         compare: DiffCompare,
         ignore_whitespace: bool,
+        epoch: u64,
     ) -> Self {
         Self {
             request_id,
             cwd,
             compare,
             ignore_whitespace,
+            epoch,
             stream: None,
             revision: 0,
             committed: 0,
@@ -284,7 +287,7 @@ mod tests {
     use super::*;
 
     fn read() -> DiffRead {
-        let mut read = DiffRead::new("diff-1".into(), "/w".into(), DiffCompare::uncommitted(), false);
+        let mut read = DiffRead::new("diff-1".into(), "/w".into(), DiffCompare::uncommitted(), false, 1);
         read.started(7, "sub".into());
         read
     }
@@ -342,7 +345,7 @@ mod tests {
 
     #[test]
     fn frames_of_something_else_are_ignored() {
-        let mut early = DiffRead::new("diff-1".into(), "/w".into(), DiffCompare::uncommitted(), false);
+        let mut early = DiffRead::new("diff-1".into(), "/w".into(), DiffCompare::uncommitted(), false, 1);
         assert!(early.receive(&samples::begin()).is_none());
 
         let mut read = read();

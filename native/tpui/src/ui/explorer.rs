@@ -1789,7 +1789,12 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
     let files = &state.explorer.diff_files;
     let file = &files[file_idx];
     let path = file.path.clone();
-    let local_load = file.is_loading().then(|| (file.old_path.clone(), file.is_new));
+    let needs_local_load = file.is_loading()
+        || (file.status.is_none()
+            && !file.is_binary
+            && file.hunks.is_empty()
+            && (file.additions > 0 || file.deletions > 0));
+    let local_load = needs_local_load.then(|| (file.old_path.clone(), file.is_new));
 
     with_explorer_state(view_id(), |view| {
         ctx.input_mut(|i| {
@@ -3510,7 +3515,14 @@ mod tests {
         let answer = |state: &mut AppState, error: Option<&str>| {
             let (cwd, error) = ("/w".to_owned(), error.map(ToOwned::to_owned));
             let compare = crate::protocol::DiffCompare::uncommitted();
-            let answer = crate::client::DaemonEvent::DiffLoaded { cwd, compare, files: Vec::new(), error, complete: true };
+            let answer = crate::client::DaemonEvent::DiffLoaded {
+                cwd,
+                compare,
+                epoch: 0,
+                files: Vec::new(),
+                error,
+                complete: true,
+            };
             events.send(answer).unwrap();
             state.drain_daemon_events(&ctx);
         };
@@ -3826,6 +3838,266 @@ mod tests {
             shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "1/2 reviewed")),
             "tree view should show reviewed progress strip"
         );
+    }
+
+    #[test]
+    fn diff_modal_for_69_add_1_del_file_shows_hunks_across_lazy_load_and_summary_updates() {
+        use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
+        use crate::protocol::{CheckoutStatus, DiffCompare, DiffHunk, DiffLine, ParsedDiffFile, WorkspaceDescriptor};
+
+        let ctx = egui::Context::default();
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            crate::config::AppConfig::default(),
+        );
+        let ws: WorkspaceDescriptor =
+            serde_json::from_value(serde_json::json!({ "id": "ws", "workspaceDirectory": "/repo" }))
+                .unwrap();
+        state.workspaces.insert("ws".into(), ws);
+        state.selected_workspace_id = Some("ws".into());
+        state.checkout_statuses.insert(
+            "/repo".into(),
+            CheckoutStatus {
+                cwd: "/repo".into(),
+                is_git: true,
+                current_branch: Some("feature".into()),
+                is_dirty: Some(true),
+                base_ref: Some("main".into()),
+                comparison_base_ref: Some("origin/main".into()),
+                ahead: Some(2),
+                behind: Some(0),
+            },
+        );
+        state.show_right_explorer = true;
+        state.right_explorer_width = 520.0;
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::All;
+
+        state.sync_explorer_for_selected();
+        let cmp = DiffCompare::all("origin/main".into());
+        let epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { epoch, .. }) => epoch,
+            other => panic!("expected All FetchDiff, got {other:?}"),
+        };
+
+        let target_path = "src/Develop/Units/d3/d3_scan.c";
+        let make_files = |target_status: Option<&str>| -> Vec<ParsedDiffFile> {
+            let mut list = Vec::with_capacity(21);
+            for idx in 1..=21 {
+                if idx == 18 {
+                    list.push(ParsedDiffFile {
+                        path: target_path.into(),
+                        status: target_status.map(str::to_owned),
+                        additions: 69,
+                        deletions: 1,
+                        ..Default::default()
+                    });
+                } else {
+                    list.push(ParsedDiffFile {
+                        path: format!("src/Develop/Units/d3/file_{idx:02}.c"),
+                        status: Some(ParsedDiffFile::LOADING.into()),
+                        additions: 1,
+                        deletions: 0,
+                        ..Default::default()
+                    });
+                }
+            }
+            list
+        };
+        let mut lines = vec![
+            DiffLine {
+                kind: std::borrow::Cow::Borrowed("remove"),
+                content: "    return old_scan();".into(),
+                old_line_number: None,
+                new_line_number: None,
+            },
+        ];
+        for i in 0..69 {
+            lines.push(DiffLine {
+                kind: std::borrow::Cow::Borrowed("add"),
+                content: format!("    d3_scan_line({i});"),
+                old_line_number: None,
+                new_line_number: None,
+            });
+        }
+        let target_hunk = DiffHunk {
+            header: Some("@@ -10,1 +10,69 @@ int d3_scan(void)".into()),
+            old_start: Some(10),
+            new_start: Some(10),
+            lines,
+        };
+
+        // 1. BEGIN arrives with 21 loading files (target is 18/21 with +69 -1).
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: make_files(Some(ParsedDiffFile::LOADING)),
+                incremental: false,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        with_explorer_state(view_id(), |view| {
+            view.changes_layout = ChangesLayout::Tree;
+            view.selected_diff_file = Some(target_path.to_owned());
+            view.reviewed_files.clear();
+            view.changes_filter.clear();
+            view.changes_filter_open = false;
+            view.changes_status_filter = DiffStatusFilter::All;
+        });
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 640.0));
+        let run = |state: &mut AppState| -> Vec<String> {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show_right_explorer(ui, state);
+                show_diff_popup(ui.ctx(), state);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let _ = run(&mut state);
+        let texts = run(&mut state);
+        assert!(texts.iter().any(|t| t == "18/21"), "expected 18/21 counter: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("Loading changes")),
+            "loading file should show Loading changes, not No line changes: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+
+        // 2. Bodies arrive for d3_scan.c and revision completes -> modal shows actual hunks.
+        events
+            .send(DaemonEvent::DiffBodies {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                updates: vec![(target_path.into(), vec![target_hunk.clone()])],
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("d3_scan_line(0)")),
+            "modal should show actual diff lines: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+
+        // 3. Summary incremental update arrives while modal is open (d3_scan.c unchanged, body=false).
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: make_files(None),
+                incremental: true,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("d3_scan_line(0)")),
+            "modal must keep showing hunks after incremental summary update: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+
+        // 4. Desynced incremental summary (missing committed cache) shows Loading changes and resyncs,
+        // never "No line changes".
+        state.explorer.committed_diff_files.clear();
+        state.explorer.diff_files[17].hunks.clear();
+        state.explorer.diff_files[17].status = Some(ParsedDiffFile::LOADING.into());
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch,
+                files: make_files(None),
+                incremental: true,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("Loading changes")),
+            "desynced incremental file should fall back to Loading changes: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
+        let resync_epoch = match sent.try_recv() {
+            Ok(UiCommand::FetchDiff { force: true, epoch: next, .. }) => next,
+            other => panic!("expected forced resync FetchDiff, got {other:?}"),
+        };
+        events
+            .send(DaemonEvent::DiffListed {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch: resync_epoch,
+                files: make_files(Some(ParsedDiffFile::LOADING)),
+                incremental: false,
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffBodies {
+                cwd: "/repo".into(),
+                compare: cmp.clone(),
+                epoch: resync_epoch,
+                updates: vec![(target_path.into(), vec![target_hunk])],
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::DiffFinished {
+                cwd: "/repo".into(),
+                compare: cmp,
+                epoch: resync_epoch,
+                omitted: Vec::new(),
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let texts = run(&mut state);
+        assert!(
+            texts.iter().any(|t| t.contains("d3_scan_line(0)")),
+            "modal should show hunks once forced resync completes: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "No line changes"));
     }
 
     fn test_process(
