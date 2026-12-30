@@ -590,6 +590,7 @@ $(TPUI_GHOSTTY_SOURCE)/.ready:
 # The source is fetched only for a build.
 $(TPUI_GHOSTTY_BUILT):
 	$(MAKE) "$(TPUI_GHOSTTY_SOURCE)/.ready"
+	cd "$(TPUI_GHOSTTY_SOURCE)" && bash "$(ROOT)/native/ghostty/prefetch-arocc.sh" "$(ZIG)"
 	cd "$(TPUI_GHOSTTY_SOURCE)" && $(ZIG) build -Demit-lib-vt=true -Doptimize=ReleaseFast \
 	  $(addprefix -Dtarget=,$(TPUI_ZIG_TARGET)) --prefix "$(TPUI_GHOSTTY_PREFIX)"
 	rm -f "$(TPUI_GHOSTTY_PREFIX)"/.built-*
