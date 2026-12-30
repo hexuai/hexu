@@ -1753,7 +1753,7 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> Vec<egui::epaint::ClippedShape> {
         let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1320.0, 820.0))),
             time: Some(ctx.input(|i| i.time) + 1.0 / 60.0),
             events,
             ..Default::default()
@@ -1828,7 +1828,7 @@ mod tests {
         state.show_right_explorer = true;
         state.right_explorer_width = 400.0;
         state.explorer.active_tab = ExplorerTab::Cua;
-        let right_edge = Pos2::new(780.0, 400.0);
+        let right_edge = Pos2::new(820.0, 400.0);
 
         // 1-3 & 5 test dragging terminal tabs from the top tab bar (shown when libghostty-vt is built).
         #[cfg(tpui_ghostty)]
