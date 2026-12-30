@@ -1617,6 +1617,8 @@ mod tests {
                 let _ = ctrl.ingest_frame(synthetic_frame(0.6, 440.0), true);
             }
             assert!(ctrl.is_recording());
+            let id = ctrl.stream_id().unwrap().to_owned();
+            let _ = ctrl.on_ack(&id, -1);
             for _ in 0..=(HANDS_FREE_SILENCE_SECS as usize * FRAMES_PER_SECOND) {
                 let _ = ctrl.ingest_frame(heard.clone(), true);
             }
