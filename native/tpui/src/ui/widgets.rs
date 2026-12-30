@@ -2983,6 +2983,15 @@ pub fn menu_row_height() -> f32 {
 
 /// Full-width menu row (checkmark when selected).
 pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
+    menu_row_with_note(ui, p, row, || None)
+}
+
+fn menu_row_with_note(
+    ui: &mut Ui,
+    p: &Palette,
+    row: MenuRow<'_>,
+    extra_note: impl FnOnce() -> Option<String>,
+) -> Response {
     let p = &p.on_own_surface();
     let width = if ui.is_sizing_pass() { row.natural_width(ui) } else { ui.available_width() };
     let size = Vec2::new(width, menu_row_height());
@@ -3140,13 +3149,25 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     if resp.clicked() && !row.submenu {
         ui.close();
     }
-    if !resp.contains_pointer() || (!cut_off && row.usage_note.is_empty()) {
+    if !resp.contains_pointer() {
         return resp;
     }
-    let mut whole = format!("{} · {}", row.label, row.detail);
+    let extra_note = extra_note();
+    if !cut_off && row.usage_note.is_empty() && extra_note.is_none() {
+        return resp;
+    }
+    let mut whole = if row.detail.is_empty() {
+        row.label.to_owned()
+    } else {
+        format!("{} · {}", row.label, row.detail)
+    };
     if !row.usage_note.is_empty() {
         whole.push('\n');
         whole.push_str(row.usage_note);
+    }
+    if let Some(note) = extra_note {
+        whole.push('\n');
+        whole.push_str(&note);
     }
     text_tooltip(resp, p, &whole, ui_font(Weight::Regular, 12.0))
 }
@@ -3429,6 +3450,7 @@ pub fn model_menu(
     if filter.as_ref().map_or_else(|| menu_opened(ui), |filter| filter.opened || filter.changed) {
         area = area.vertical_scroll_offset(0.0);
     }
+    let bench_store = crate::benchmarks::current();
     ui.scope(|ui| {
         menu_scroll_bar(ui, p);
         area.show_rows(ui, row_h, found.len(), |ui, shown| {
@@ -3457,7 +3479,9 @@ pub fn model_menu(
                         selected: selected == Some(model.id.as_str()),
                         ..Default::default()
                     };
-                    if ui.push_id(&model.id, |ui| menu_row(ui, p, row)).inner.clicked() {
+                    if ui.push_id(&model.id, |ui| {
+                        menu_row_with_note(ui, p, row, || bench_store.picker_note(provider, &model.id, model.name()))
+                    }).inner.clicked() {
                         picked = Some(model.id.clone());
                     }
                 } else {

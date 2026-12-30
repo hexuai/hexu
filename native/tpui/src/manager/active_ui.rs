@@ -360,7 +360,7 @@ impl DictationContext {
             let text = end.map_or(selection, |at| &selection[..at]);
             let count = end.map_or_else(|| text.chars().count(), |_| SELECTION_LIMIT);
             let suffix = if end.is_some() { "+" } else { "" };
-            context.add(Attachment::Selection, format!("Selected chat text ({count}{suffix} chars)"),
+            context.add(Attachment::Selection, format!("Selected text · {count}{suffix} characters"),
                 json!({"text": text, "truncated": end.is_some(), "source": "untrusted user-selected chat text"}));
         }
         let tabs = ui

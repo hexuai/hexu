@@ -225,6 +225,8 @@ fn prefetch_caps_images_and_reuses_the_revision_and_viewport_key() {
     );
     assert!(sent.try_recv().is_err());
 
+    // Keep both new jobs pending even if the worker would finish before try_recv.
+    let _hold = media::hold_tab_image_worker();
     tick(&ctx, &mut state, Some(TAB), 1.60, 1400.0);
     assert_eq!(state.tab_prefetch.batches.len(), 2);
     assert!(

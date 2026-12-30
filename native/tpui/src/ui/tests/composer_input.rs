@@ -1,3 +1,5 @@
+mod space_dictation;
+
 use super::{key_press, press_with, raw_input, run_pass, test_ctx_and_state, tops_until_rest};
 use crate::client::UiCommand;
 use crate::protocol::AgentSnapshot;
@@ -790,7 +792,7 @@ fn manager_dictation_shortcut_auto_sends_with_attachments() {
             let update = frame(&mut state, 1.05, vec![shortcut(false)]).unwrap();
             assert!(state.dictation.is_recording());
             let (node, _) = update.nodes.iter()
-                .find(|(_, node)| node.label() == Some("Remove Selected chat text (16 chars)"))
+                .find(|(_, node)| node.label() == Some("Remove Selected text · 16 characters"))
                 .expect("recording overlay exposes a remove button for selected chat text");
             frame(&mut state, 1.10, vec![egui::Event::AccessKitActionRequest(
                 egui::accesskit::ActionRequest {

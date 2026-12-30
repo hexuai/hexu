@@ -241,7 +241,7 @@ fn url(listen: &str) -> Option<String> {
     };
     Some(format!("http://{host}:{port}/api/health"))
 }
-fn health(j: &Json) -> (&'static str, Option<u64>, Option<String>) {
+pub fn health(j: &Json, timeout: Duration) -> (&'static str, Option<u64>, Option<String>) {
     let Some(addr) = url(j.s("listen")) else {
         return match j.s("connectedDaemon") {
             "reachable" if !j["listen"].is_null() => ("healthy", None, None),
@@ -254,7 +254,7 @@ fn health(j: &Json) -> (&'static str, Option<u64>, Option<String>) {
     let start = Instant::now();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(None)
-        .timeout_global(Some(Duration::from_millis(250)))
+        .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .build()
         .into();
@@ -330,7 +330,7 @@ fn detail(j: &Json, version: Option<&str>) -> Json {
             .uptime
             .or_else(|| start.map(|s| ((Utc::now().timestamp_millis() - s) / 1000).max(0)));
         let sum = |a: Option<u64>, b: Option<u64>| a.or(b).map(|_| a.unwrap_or(0) + b.unwrap_or(0));
-        let (state, latency, err) = health(j);
+        let (state, latency, err) = health(j, Duration::from_millis(250));
         let providers = j["providers"].as_array();
         extra = json!({
             "status": state,

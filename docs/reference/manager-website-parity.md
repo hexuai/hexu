@@ -14,7 +14,7 @@ operator or UI reason for each entry.
 | Website section or scene | Fingerprint | Manager coverage |
 | --- | --- | --- |
 | Run your coding agents in one native window | 60e01b4f2f13 | Use `manager_agents_search`, `manager_layout_action {"action":"split_right"}` and `manager_terminal_action {"action":"list"}`. Installation and native performance claims describe the product and its distribution. |
-| Pinned Manager | 3fffe7056aaf | Use `manager_active_ui` for focus and layout, `manager_context_snapshot` for daemon identity and plugin state, and `manager_set_setting {"key":"managerPinned","value":true}` for placement. |
+| Pinned Manager | fc9fbe50d6c7 | Use `manager_active_ui` for focus and layout, `manager_context_snapshot` for daemon identity and plugin state, and `manager_set_setting {"key":"managerPinned","value":true}` for placement. |
 | Always in reach | 75e77ff7593d | Use `manager_active_ui`, `manager_system_action {"action":"plugins"}`, `manager_resource_action {"action":"summary"}` and `manager_spydr_list`. |
 | Control the workspace | 5bec028f3e1b | Use `manager_set_setting`, `manager_layout_action {"action":"split_right"}`, `manager_sortie_action {"action":"launch","workspaceId":"workspace-id","dryRun":true}`, `manager_views_action {"action":"timeline_open","agentId":"agent-id"}` and `manager_views_action {"action":"auto_optimize"}`. Use `manager_list_settings {"scope":"daemon","query":"ugit"}` for configured and effective Git settings. |
 | Edit what it remembers | 5845b62fc03b | Use `manager_memory_list`, `manager_memory_remember`, `manager_set_name`, and `manager_views_action {"action":"memory_compress","dryRun":true}`. |

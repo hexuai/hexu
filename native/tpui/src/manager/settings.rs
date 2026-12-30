@@ -217,7 +217,7 @@ fn local_rows(doc: &Value, plugin_themes: &[String], query: &str) -> Vec<Value> 
         .filter_map(|(section, key)| {
             let alias = match key.as_str() {
                 "spaceHoldDictationDelayMs" => "hold to dictate delay",
-                "reviewManagerDictationBeforeSend" => "review before sending manager dictation Ctrl+Space",
+                "reviewManagerDictationBeforeSend" => "review before sending dictation Manager Ctrl+Space chat hold Space release to send",
                 "animateInterface" => "motion",
                 "monoFont" => "terminal font code font",
                 _ => "",
@@ -881,7 +881,7 @@ mod tests {
         for key in doc.as_object().unwrap().keys() {
             if matches!(
                 key.as_str(),
-                "hosts" | "daemonUrl" | "setupPending" | "dismissSelfInstall" | "managerSeenOn"
+                "hosts" | "daemonUrl" | "setupPending" | "dismissSelfInstall" | "dismissedUpdates" | "managerSeenOn"
             ) {
                 continue;
             }
@@ -928,6 +928,9 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["value"], 400);
         assert_eq!(rows[0]["section"], "Voice");
+        let review = local_rows(&doc, &[], "review chat hold Space");
+        assert_eq!(review.len(), 1);
+        assert_eq!(review[0]["key"], "reviewManagerDictationBeforeSend");
         assert_eq!(local_rows(&doc, &[], "vibe")[0]["value"], true);
         assert_eq!(local_rows(&doc, &[], "keybindings")[0]["value"], json!({}));
         let daemon = [

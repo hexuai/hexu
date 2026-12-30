@@ -215,6 +215,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                 ui.max_rect().bottom() - footer_height,
             ),
         );
+        state.update_toast.sidebar = Some(list);
         let list = if p.win2k {
             let well = list.shrink2(Vec2::new(4.0, 0.0));
             crate::win2k::paint_bevel(ui.painter(), well, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);

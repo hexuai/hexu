@@ -227,8 +227,11 @@ struct Frame {
     stale: u16,
     /// The panes that asked for this pass. What a row measured may give it another height now.
     repeats: u16,
-    /// Nothing is kept, because a click or key may start what moves whole parts.
+    /// Direct paint for input that can move whole parts.
     plain: bool,
+    /// Before dispatching a primary press, the sidebar can still use its last picture.
+    press: bool,
+    used_sidebar: bool,
     /// What is painted is not stored.
     passing: bool,
     /// Typing in composer (other parts unchanged).
@@ -252,7 +255,7 @@ impl Frame {
 
 thread_local! {
     static FRAME: Cell<Frame> = const { Cell::new(Frame {
-        meshes: false, pass: 0, now: 0.0, scale: 1.0, atlas: (0, [0, 0]), all: true, stale: 0, repeats: 0, plain: true, passing: false, typed: false,
+        meshes: false, pass: 0, now: 0.0, scale: 1.0, atlas: (0, [0, 0]), all: true, stale: 0, repeats: 0, plain: true, press: false, used_sidebar: false, passing: false, typed: false,
         pointer: None, moved: false, scrolls: Vec2b::FALSE, hits_changed: false,
     }) };
     static KEPT: RefCell<IdMap<Rc<Kept>>> = RefCell::default();
@@ -334,7 +337,7 @@ pub fn wake_panes(ctx: &egui::Context, panes: &[Pane]) {
     WAKE_BITS.set(0);
 }
 
-/// Whether nothing is kept in this frame.
+/// Whether input requires direct painting of interactive parts.
 pub fn is_direct() -> bool {
     FRAME.get().plain
 }
@@ -342,7 +345,7 @@ pub fn is_direct() -> bool {
 /// Whether every part is painted as shapes in this frame, and none from the GPU.
 pub fn paints_whole() -> bool {
     let f = FRAME.get();
-    f.plain || f.passing
+    (f.plain || f.passing) && !f.used_sidebar
 }
 
 /// Oldest paint pass among retained parts.
@@ -421,7 +424,7 @@ pub fn changes_every_second() {
 /// Paints ordinary shapes so the caller can apply a transition to the whole region.
 pub fn paint_direct<R>(paint: impl FnOnce() -> R) -> R {
     let before = FRAME.get();
-    FRAME.set(Frame { plain: true, ..before });
+    FRAME.set(Frame { plain: true, press: false, ..before });
     let result = paint();
     FRAME.set(before);
     result
@@ -580,10 +583,11 @@ impl Panes {
         let moves = in_palette && !crate::ui::command_center::lists_themes();
         let writes = in_composer || in_palette;
         let options = ctx.tessellation_options(|options| *options);
-        let (now, pointer, wheel, typed, discrete, look) = ctx.input(|i| {
+        let (now, pointer, wheel, typed, discrete, press, look) = ctx.input(|i| {
             let mut typed = false;
             let mut expected = |event: &Event| match event {
                 Event::PointerMoved(_) | Event::MouseMoved(_) | Event::MouseWheel { .. } | Event::PointerGone => true,
+                Event::ModifiersChanged(m) => in_palette && *m == egui::Modifiers::NONE && i.modifiers == *m,
                 // Wayland answers each move of the text cursor with an `Ime` event.
                 Event::Text(_) | Event::Ime(_) => {
                     typed = true;
@@ -617,7 +621,13 @@ impl Panes {
                 minute: state.frame_now_secs / 60,
             };
             let turns = i.smooth_scroll_delta();
-            (i.time, i.pointer.hover_pos(), turns, typed, !only_expected || pressed || files, look)
+            let press = i.pointer.primary_pressed() && !files && !i.any_touches()
+                && i.pointer.press_origin() == i.pointer.hover_pos()
+                && i.events.iter().all(|event| matches!(event,
+                    Event::PointerMoved(_) | Event::MouseMoved(_)
+                    | Event::PointerButton { button: egui::PointerButton::Primary, pressed: true, .. }
+                ));
+            (i.time, i.pointer.hover_pos(), turns, typed, !only_expected || pressed || files, press, look)
         });
         let changed = self.look.replace(look) != Some(look);
         let busy = !*IS_ON
@@ -690,6 +700,10 @@ impl Panes {
             stale,
             repeats: if is_first { 0 } else { repeats },
             plain,
+            used_sidebar: false,
+            press: press && is_first && !busy && !changed && !work_done && !had_events
+                && !self.settles && (focused.is_none() || in_composer)
+                && !state.zen_panels.flying() && !motion::is_moving(),
             passing: self.whole > WHOLE,
             typed: typed && in_composer,
             pointer,
@@ -1532,6 +1546,16 @@ fn find(ui: &Ui, what: Part) -> Result<Rc<Kept>, Recording> {
     let is_direct = live || f.plain || f.passing || is_nested && (NOTES.with_borrow(Option::is_none) || flow::is_folding());
     let before = KEPT.with_borrow_mut(|kept| {
         let part = kept.get(&id)?;
+        // The sidebar runs before the tab rail and page. Consume its picture only on
+        // the press, so a selection made later in this pass cannot survive a retry.
+        if f.press && !live && !is_nested && what.pane == Pane::Sidebar
+            && !part.hot && part.shown.get() + 1 == f.pass
+            && f.pointer.is_some_and(|pos| pos.x > place.right() + ui.style().interaction.interact_radius)
+            && part.check(&Frame { all: false, ..f }, &what, clip).is_ok()
+        {
+            FRAME.set(Frame { used_sidebar: true, ..f });
+            return kept.remove(&id).map(Ok);
+        }
         let why = if is_direct { Err("direct") } else { part.check(&f, &what, clip) };
         #[cfg(feature = "bench")]
         if let Err(why) = why

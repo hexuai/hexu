@@ -13,6 +13,7 @@ mod ssh;
 mod status;
 mod term;
 mod updates;
+mod versions;
 mod ws;
 
 use cli::Cli;

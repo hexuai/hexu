@@ -711,14 +711,15 @@ chmod +x "$dir/paseo-tp""#,
     let was_previous = rows.iter().find(|r| r["rollback"] == true).unwrap();
     let back = f.data(&["rollback"]);
     assert_eq!(back["directory"], was_previous["directory"]);
+    assert_eq!(f.data(&["prune"])["changed"], false, "three may stay");
     assert_eq!(
-        f.data(&["prune", "--dry-run"])["items"]
+        f.data(&["prune", "--dry-run", "--keep", "1"])["items"]
             .as_array()
             .unwrap()
             .len(),
         1
     );
-    assert_eq!(f.data(&["prune"])["changed"], true);
+    assert_eq!(f.data(&["prune", "--keep", "1"])["changed"], true);
     assert_eq!(f.data(&["releases"])["items"].as_array().unwrap().len(), 2);
     assert_eq!(f.data(&["remove"])["changed"], true);
     assert_eq!(f.data(&["remove"])["changed"], false);

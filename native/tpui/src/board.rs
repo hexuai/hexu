@@ -345,6 +345,8 @@ pub struct Board {
     pub detail: Option<u64>,
     /// Whether the list stays at the newest post.
     pub follow: bool,
+    /// Whether the list was longer than its place in the last frame.
+    pub scrolls: bool,
     /// The last post that was read when the board was opened, or all of them on the first visit.
     /// Later ones are new.
     pub read: Option<u64>,
@@ -399,6 +401,7 @@ impl Default for Board {
             members_open: false,
             detail: None,
             follow: false,
+            scrolls: false,
             read: None,
             seen: 0,
             seen_by_workspace: HashMap::new(),

@@ -63,7 +63,7 @@ fn a_closed_client_restores_chat_and_terminal_rename_drafts() {
     state.send_composer_message();
     assert_eq!(state.composer_text, "Keep this text");
     assert_eq!(state.agents["agent"].snapshot.status, "idle");
-    assert!(state.timelines["agent"].rows.is_empty());
+    assert!(state.timelines.get("agent").is_none_or(|timeline| timeline.rows.is_empty()));
     assert!(state.unanswered.is_empty());
     assert_eq!(state.toast.as_ref().unwrap().kind, crate::toast::Kind::Failed);
 
@@ -320,6 +320,45 @@ fn an_update_of_a_workspace_that_is_not_open_concerns_only_its_row() {
         state.drain_daemon_events(&egui::Context::default());
         assert_eq!(state.changes, *expected, "the workspace {id}");
     }
+}
+
+#[test]
+fn preview_and_schedule_replies_invalidate_only_their_consumers() {
+    use crate::pane::{Changes, Pane};
+    let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:49328/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.explorer.preview_request = Some("current".into());
+    let ctx = egui::Context::default();
+    let mut check = |event, panes: &[Pane]| {
+        state.changes = Changes::default();
+        events.send(event).unwrap();
+        state.drain_daemon_events(&ctx);
+        let mut expected = Changes::default();
+        for pane in panes {
+            expected.pane(*pane);
+        }
+        assert_eq!(state.changes, expected);
+    };
+    let file = |id: &str| DaemonEvent::FileContentLoaded {
+        request_id: Some(id.into()), cwd: "/project".into(), path: "file".into(),
+        content: id.into(), error: None,
+    };
+    check(file("obsolete"), &[]);
+    check(file("current"), &[Pane::Explorer]);
+    check(DaemonEvent::ExplorerPrefetched { id: 123, result: None }, &[Pane::Explorer]);
+    check(DaemonEvent::SchedulesListed(Vec::new()), &[Pane::Sidebar, Pane::Composer]);
+    check(DaemonEvent::UploadedImageLoaded {
+        path: "img".into(), bytes: None, error: Some("missing".into()),
+    }, &[Pane::Conversation, Pane::Explorer]);
+    assert_eq!(state.explorer.preview_content, "current");
 }
 
 #[test]

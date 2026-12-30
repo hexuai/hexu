@@ -273,6 +273,7 @@ fn page_key(state: &AppState) -> u64 {
     std::mem::discriminant(&state.connection).hash(&mut h);
     state.yolo_mode.hash(&mut h);
     state.update_ready.hash(&mut h);
+    state.update_toast.revision.hash(&mut h);
     state.config.ui_font_size.to_bits().hash(&mut h);
     state.config.code_font_size.to_bits().hash(&mut h);
     state.config.content_font_size.to_bits().hash(&mut h);

@@ -4,6 +4,7 @@ paseo-plugin.json
 server/actions.ts
 server/agent-ops.ts
 server/agent-tools.ts
+server/benchmarks.ts
 server/context.ts
 server/guards.ts
 server/inbox.ts

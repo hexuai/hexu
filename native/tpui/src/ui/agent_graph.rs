@@ -353,7 +353,9 @@ pub struct View {
     card: Rect,
     texture: Option<skybox::Texture>,
     skybox: Option<skybox::Texture>,
-    drawing: Option<JoinHandle<Drawn>>,
+    drawing: Option<JoinHandle<Option<Drawn>>>,
+    /// Detached workers finish only while their view can still receive the textures.
+    owner: Arc<()>,
     /// Draws the picture on the GPU, if it can.
     press: Option<Arc<Press>>,
     /// The last two. The next one takes the memory of the older, as the newer may still be drawn.
@@ -392,6 +394,7 @@ impl Default for View {
             texture: None,
             skybox: None,
             drawing: None,
+            owner: Arc::new(()),
             press: None,
             pictures: Default::default(),
             mesh: Arc::default(),
@@ -418,21 +421,24 @@ impl View {
         if self.texture.is_none() {
             let done = self.drawing.take_if(|drawing| drawing.is_finished()).map(JoinHandle::join);
             let images = match done {
-                Some(Ok(image)) => Some(image),
+                Some(Ok(image)) => image,
                 Some(Err(_)) => return None,
                 None if self.drawing.is_some() => None,
                 None => {
                     let thread = std::thread::Builder::new().name("paseo-graph".into());
                     let limit = ctx.input(|input| input.max_texture_side) as u32;
                     let render = crate::pane::render_state();
+                    let owner = Arc::downgrade(&self.owner);
                     let draw = move || {
                         let render = render.as_ref();
-                        let sky = skybox::image(limit).map(|map| skybox::Loaded::new(map, true, render));
+                        let sky = skybox::image(limit);
+                        let atlas = atlas::draw(|| owner.strong_count() != 0)?;
+                        let sky = sky.map(|map| skybox::Loaded::new(map, true, render));
                         let press = render.and_then(|render| Press::new(render, &DUST));
-                        (skybox::Loaded::new(atlas::draw(), false, render), sky, press)
+                        Some((skybox::Loaded::new(atlas, false, render), sky, press))
                     };
                     self.drawing = thread.spawn(draw.clone()).ok();
-                    self.drawing.is_none().then(draw)
+                    self.drawing.is_none().then(draw).flatten()
                 }
             };
             if let Some((atlas, sky, press)) = images {

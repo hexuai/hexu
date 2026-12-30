@@ -4,6 +4,8 @@ use files::{list, tag};
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "../../../native/tpui/install/url_handlers.rs"]
 mod url_handlers;
+/// Why a release is skipped after `tp rollback`.
+pub const BY_HAND: &str = "left with tp rollback";
 pub const UI_MARK: &str = "X-Turbopaseo-Managed=true";
 pub fn release_bin(dir: &Path) -> Option<PathBuf> {
     ["paseo-tp", "paseo"]
@@ -317,21 +319,152 @@ impl Paths {
         if let Some(i) = rows
             .iter()
             .position(|j| !j.yes("active") && Some(j.s("directory")) == previous.as_deref())
+            .or_else(|| {
+                rows.iter().position(|j| {
+                    !j.yes("active") && !versions::is_skipped(self, versions::DAEMON, j.s("tag"))
+                })
+            })
             .or_else(|| rows.iter().position(|j| !j.yes("active")))
         {
             rows[i]["rollback"] = json!(true)
         }
         rows
     }
-}
-pub fn used_paths() -> Result<Vec<PathBuf>> {
-    if !cfg!(target_os = "linux") {
-        return Err(error(
-            "unsupported",
-            "release cleanup requires Linux process inspection",
-        ));
+    /// Whether the daemon has answered from the active release.
+    pub fn is_verified(&self) -> bool {
+        self.active().join(".tp-verified").is_file()
     }
+    pub fn mark_verified(&self) -> Result {
+        if self.is_verified() {
+            return Ok(());
+        }
+        private(
+            &self.active().join(".tp-verified"),
+            format!("{}\n", ws::now()),
+        )
+    }
+    /// The release to go back to if the active one does not start: the one that `running` belongs to,
+    /// or the one before it. A release that has worked here is not to blame for a failed start.
+    pub fn fallback(&self, running: Option<&Path>) -> Option<String> {
+        if self.is_verified() {
+            return None;
+        }
+        let current = self.current();
+        let usable = |dir: &String| {
+            Some(dir) != current.as_ref() && release_bin(&self.opt.join(dir)).is_some()
+        };
+        running
+            .and_then(|exe| daemon::release_of(self, exe))
+            .filter(usable)
+            .or_else(|| {
+                let rows = self.releases();
+                let row = rows.iter().find(|j| j.yes("rollback"))?;
+                Some(row.s("directory").to_owned()).filter(usable)
+            })
+    }
+    /// Makes `release` active again after the present one, which did not start. The desktop client is
+    /// updated apart from the daemon and stays.
+    pub fn go_back(&self, release: &str) -> Result {
+        if let Some(from) = self.release() {
+            carry_ui(&from, &self.opt.join(release))?
+        }
+        self.activate(release)?;
+        // The release that failed is not the one to go back to next.
+        match fs::remove_file(self.opt.join("previous")) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+}
+/// Copies the desktop client of the release `from` to `to`.
+pub fn carry_ui(from: &Path, to: &Path) -> Result {
+    let Some(exe) = ui_bin(from) else {
+        return Ok(());
+    };
+    let name = exe.file_name().unwrap();
+    let stage = tempfile::tempdir_in(to)?;
+    let staged = stage.path().join(name);
+    fs::copy(&exe, &staged)?;
+    files::replace(&staged, &to.join(name), false)?;
+    for file in [
+        ".tp-tpui-tag",
+        "tpui.desktop",
+        "turbopaseo.desktop",
+        "tpui.png",
+        "tpui-licenses.txt",
+    ] {
+        if let Ok(data) = fs::read(from.join(file)) {
+            private(&to.join(file), data)?
+        }
+    }
+    let other = to.join(if name == "tpui" {
+        "tpui.AppImage"
+    } else {
+        "tpui"
+    });
+    if !cfg!(windows) && other.is_file() {
+        fs::remove_file(other)?
+    }
+    Ok(())
+}
+/// Deletes the releases before the last `keep`, unless something runs from them. The one that a
+/// rollback goes to counts first.
+pub fn retain(p: &Paths, keep: usize, dry: bool) -> Result<Vec<Json>> {
+    for left in files::list(&p.opt) {
+        if !dry
+            && left
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(".removed-"))
+        {
+            let _ = fs::remove_dir_all(left);
+        }
+    }
+    let mut items = p.releases();
+    items.retain(|j| !j.yes("active"));
+    items.sort_by_key(|j| !j.yes("rollback"));
+    let mut items = items.split_off(keep.max(1).min(items.len()));
+    if items.is_empty() {
+        return Ok(items);
+    }
+    let used = used_paths()?;
+    let root = p.opt.canonicalize()?;
+    items.retain(|j| {
+        let dir = root.join(j.s("directory"));
+        !used.iter().any(|path| path.starts_with(&dir))
+            && !files::list(&dir).iter().any(|f| files::busy(f))
+    });
+    if !dry {
+        for j in &items {
+            // Half a release is never seen as one.
+            let gone = p.opt.join(format!(".removed-{}", j.s("directory")));
+            fs::rename(p.opt.join(j.s("directory")), &gone)?;
+            fs::remove_dir_all(gone)?
+        }
+    }
+    Ok(items)
+}
+#[cfg(not(target_os = "linux"))]
+pub fn used_paths() -> Result<Vec<PathBuf>> {
+    // Windows refuses to write to a program that runs, which `files::busy` notices.
+    if cfg!(windows) {
+        return Ok(vec![]);
+    }
+    let out = files::run(Command::new("ps").args(["-axo", "comm="]), 10)?;
+    if !out.status.success() {
+        return Err(error("unsupported", "ps could not list the processes"));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| PathBuf::from(l.trim()))
+        .filter(|f| f.is_absolute())
+        .map(|f| f.canonicalize().unwrap_or(f))
+        .collect())
+}
+#[cfg(target_os = "linux")]
+pub fn used_paths() -> Result<Vec<PathBuf>> {
     let mut paths = vec![];
+    // A process can hide its program, but not that the program is in use.
+    let reported = files::busy(&env::current_exe()?);
     for e in fs::read_dir("/proc")? {
         let e = e?;
         let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
@@ -341,8 +474,7 @@ pub fn used_paths() -> Result<Vec<PathBuf>> {
             paths.push(exe);
             continue;
         }
-        #[cfg(target_os = "linux")]
-        {
+        if !reported {
             use std::os::unix::fs::MetadataExt;
             let stat = e.path().join("stat");
             let uid = unsafe { libc::getuid() };
@@ -421,7 +553,7 @@ pub fn manage(c: &Cli, p: &Paths) -> Result {
             },
         );
     }
-    let mut items = p.releases();
+    let items = p.releases();
     if c.command == "releases" {
         let text = items
             .iter()
@@ -454,6 +586,11 @@ pub fn manage(c: &Cli, p: &Paths) -> Result {
         );
     }
     if c.command == "rollback" {
+        match c.get("only") {
+            Some("tp") => return updates::rollback_tp(c, p),
+            Some("tpui" | "ui") => return updates::rollback_ui(c, p),
+            _ => {}
+        }
         let mut j = match c.get("tag") {
             None => items.iter().find(|j| j.yes("rollback")),
             Some(t) => items
@@ -475,7 +612,13 @@ pub fn manage(c: &Cli, p: &Paths) -> Result {
         let changed = !j.yes("active");
         let label = j["tag"].as_str().unwrap_or(j.s("directory")).to_owned();
         if changed {
+            let left = p.tag();
             p.activate(j.s("directory"))?;
+            if versions::is_skipped(p, versions::DAEMON, &label) {
+                versions::unskip(p, versions::DAEMON)?
+            } else if let Some(left) = left.filter(|t| *t != label) {
+                versions::skip(p, versions::DAEMON, &left, Some(&label), BY_HAND)?
+            }
             plugins::auto(c, p, &label)?;
             c.note("switch a running daemon with tp restart")
         }
@@ -484,27 +627,21 @@ pub fn manage(c: &Cli, p: &Paths) -> Result {
         j["changed"] = json!(changed);
         return c.emit(j, format!("active release: {label}"));
     }
-    items.retain(|j| !j.yes("active") && !j.yes("rollback"));
-    if !items.is_empty() {
-        let used = used_paths()?;
-        let root = p.opt.canonicalize()?;
-        items.retain(|j| {
-            !used
-                .iter()
-                .any(|path| path.starts_with(root.join(j.s("directory"))))
+    let keep = c
+        .get("keep")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(versions::KEEP);
+    let items = retain(p, keep, dry)?;
+    let mut text = items
+        .iter()
+        .map(|j| {
+            format!(
+                "{} {}",
+                if dry { "would remove" } else { "removed" },
+                j.s("directory")
+            )
         })
-    }
-    let mut text = vec![];
-    for j in &items {
-        let dir = j.s("directory");
-        if !dry {
-            fs::remove_dir_all(p.opt.join(dir))?
-        }
-        text.push(format!(
-            "{} {dir}",
-            if dry { "would remove" } else { "removed" }
-        ))
-    }
+        .collect::<Vec<_>>();
     if text.is_empty() {
         text.push("no releases eligible for cleanup".into())
     }

@@ -27,7 +27,23 @@ Get TPUI at [Downloads](https://maci0.github.io/turbopaseo/#install); verify `.s
 
 Keeps existing `tp` in `~/.local/bin` (`$TP_PREFIX/bin`); SHA-256 checks downloads. Failed download keeps app; retry via **Retry tp CLI** when online. No `PATH` change needed. **Not now** hides for session; **Don't ask again** saves.
 
-Standalone builds check GitHub 10 s after launch and every 6 h, verify SHA-256, restart when idle (source builds never self-update). **Settings → Updates**: **Check for updates**, auto-update, [`tp` updates](daemon.md#updates-and-rollback), **Reload daemon** (confirms if running).
+### Updates
+
+TPUI looks for releases of itself, `tp` and `paseo-tp` shortly after launch and every 6 h. A notice at the bottom left names what is available or ready:
+
+- Click it to update and restart. Reloading a daemon asks first, because it can stop agents.
+- Its **Dismiss** button hides it until there is another version. **Settings → Updates** shows the same state.
+- Zen mode, Settings and open dialogs hide it.
+
+**Settings → Updates → Update and restart automatically** (on by default) installs new TPUI releases after a SHA-256 check and restarts after 3 s without input. `tp` and `paseo-tp` are never updated without a click. Source builds do not update themselves; their switch only covers the restart into a new build.
+
+#### When a new version does not start
+
+If a new TPUI ends before its window has been up for a second, the version before it is put back and started. A notice and **Settings → Updates** name the failed version. Automatic updates leave it out; **Try again** installs it once more.
+
+TPUI keeps its current version and the 3 before it: in [`versions/tpui`](daemon.md#earlier-versions-and-automatic-rollback) when `tp` installed it, otherwise under `$XDG_STATE_HOME/tpui/versions/` (`%LOCALAPPDATA%\tpui\versions\` on Windows).
+
+A version that hangs without a window is not ended. End it and start TPUI again to go back. Flatpaks and source builds have no automatic rollback; use `flatpak update --commit` for a Flatpak.
 
 [Source build](../../native/tpui) (Rust 1.98+, Zig 0.17+):
 1. `make tpui` (or `make tpui TPUI_PGO=1` for [two-pass PGO](../performance/performance.md#profile-guided-build)).
@@ -189,11 +205,11 @@ With `paseo-manager` on, the pinned row sits above the sidebar or vertical tabs.
 
 Hold `Ctrl+Space` and release to send your dictation after transcription. You can also tap to start recording and tap again to send after transcription. The overlay shows captured UI attachments, including selected chat text, while you record. Click **×** on an attachment to leave it out of the message. Press `Esc` to cancel before sending.
 
-Turn on **Review before sending** under **Settings → Voice → Dictation** to keep the transcript and attachments in a draft until you send it. See [recording limits](#budgets-and-voice).
+See [Review before sending and recording limits](#budgets-and-voice).
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 
-Manager can inspect current settings, open **Execution Timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `tp`, it can read `tp config` and set [experimental `ugit`](daemon.md#git-executable).
+Manager can inspect current settings, open **Execution timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `tp`, it can read `tp config` and set [experimental `ugit`](daemon.md#git-executable).
 
 Manager can list and read sanitized read-only summaries across plugins (including YOLO, Cleanup, Alias, Daybreak, Computer Use, Sortie, and Subscriptions) via `manager_plugin_summaries`. See [plugin summary contract](../reference/plugin-summaries.md).
 
@@ -314,13 +330,15 @@ Spydr opens alongside Chat and Arena in either tab layout. TPUI remembers the op
 2. Git repos create worktree from default branch (uncheck **Create a new worktree for this run** to stay in folder).
 3. [**Run options**](../images/screenshots/tpui-spydr-launch.webp): split depth (this run, default 3; **High workload** estimates tasks before retries). Concurrency, workers/task, task limits affect whole daemon.
 4. **Start** (`Ctrl+Enter` / `⌘ Enter` macOS). If worktree creation fails, the draft stays open and the run does not start. Sidebar counts active and awaiting-approval runs.
-5. Switch from **Activity** to **Execution Timeline** to compare nested tasks, worker attempts and reviews by start time and duration.
+5. Switch from **Activity** to **Execution timeline** to compare nested tasks, worker attempts and reviews by start time and duration.
 6. Select a task or use the arrows for results, reviews and chats. In **Web** view, press `Enter` with no selection to open the root task.
 7. Right-click a task to inspect it or open its associated agent chat when available. Approve a pending result or request changes with feedback. Press `N` to start a draft.
 
 Defaults: 4 agents total, 1 worker/task, 40 tasks/run. Multiple workers receive instructions to return answers without editing files. Finished chats archive unless **Keep chats** is on.
 
 Spydr settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Disable Spydr in **Settings → Plugins**.
+
+Spydr and the model picker share benchmark scores. TPUI refreshes scores weekly from `models.dev/models.json` without opening **Statistics** or sending usage data. TPUI saves the last valid snapshot to `model-benchmarks.json` in its state directory with user-only permissions. Spydr compares scores within the same benchmark and version. The built-in Artificial Analysis snapshot supplies fallback scores.
 
 **Reset this run** clears only the draft’s depth and split request. Reset icons restore individual defaults. In **Limits**, **Reset splitting and work** restores those two sections across runs and preserves review and model settings.
 
@@ -352,7 +370,11 @@ First scan reads all transcripts + Paseo history (minutes); refreshes every 5 mi
 
 ## Budgets and voice
 
-In chat and Manager, toggle dictation stays on through pauses until you stop it. TPUI shows a countdown in the last minute of a 30-minute recording, then stops and keeps the transcript as a draft. Vibe mode's hands-free setting sends after 10 seconds of silence.
+Hold `Space` in an empty chat composer and release to send after transcription. TPUI sends to the chat where you started recording and uses its usual Enter send behavior. If that chat's draft has text or attachments when transcription finishes, TPUI adds the transcript to the draft. Press `Esc` to cancel before sending. On the **New workspace** page, release inserts the transcript. In chat, `Ctrl+D` toggles recording and inserts the transcript for you to send.
+
+Turn on **Review before sending** under **Settings → Voice → Dictation** to keep chat hold-`Space` and Manager `Ctrl+Space` dictation in a draft until you send it. Manager keeps the remaining attachments with its draft.
+
+Toggle dictation stays on through pauses until you stop it. TPUI shows a countdown in the last minute of a 30-minute recording, then stops and keeps the transcript as a draft. Vibe mode's hands-free setting sends after 10 seconds of silence.
 
 **Settings → Budgets**: per-session token and USD limits (check [model prices/effort](model-usage.md)). **Reset to default** clears draft; **Apply budgets** saves. Warns or requests stop while connected (providers may omit/round/delay totals, so overrun is possible).
 

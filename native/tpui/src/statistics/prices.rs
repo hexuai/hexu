@@ -1,13 +1,15 @@
 //! What tokens cost at the list prices of the companies that sell them, per million tokens in US
 //! dollars. The table is an extract of <https://models.dev/api.json>, which can be read again.
 
+use crate::benchmarks::{resolve_alias, without_suffix};
 use crate::session::{state_dir, write_private};
 use crate::statistics::Amount;
-use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ops::AddAssign;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+pub use crate::benchmarks::is_refresh_due;
 
 /// To renew it, press **Update prices** in the app and take `vendors` from its [`FILE`].
 const BUNDLED: &str = include_str!("../../assets/prices/models.json");
@@ -16,8 +18,6 @@ pub const BUNDLED_DATE: &str = "2026-12-29";
 const FILE: &str = "model-prices.json";
 const ADDRESS: &str = "https://models.dev/api.json";
 const MAX_DOWNLOAD: u64 = 64 << 20;
-/// A list of this age is downloaded again while the statistics are shown.
-const MAX_AGE_DAYS: i32 = 7;
 /// Retry cooldown for automatic refresh if list remains stale.
 const RETRY: Duration = Duration::from_secs(60 * 60);
 /// Whoever makes a model is asked for its price before those who resell it.
@@ -26,8 +26,6 @@ const MAKERS: [&str; 14] = [
     "alibaba", "xiaomi", "meta", "stepfun", "nvidia",
 ];
 const RESELLERS: [&str; 3] = ["opencode", "opencode-go", "openrouter"];
-/// What an agent calls a model that its maker lists under another name.
-const ALIASES: [(&str, &str); 1] = [("gemini-4-helium", "gemini-helium")];
 /// Prompt sizes above which some prices change. Usage is kept by the number of them it exceeds.
 pub const STEPS: [u64; 7] =
     [32_000, 100_000, 128_000, 200_000, 256_000, 272_000, 512_000];
@@ -183,23 +181,6 @@ impl Price {
     }
 }
 
-/// `claude-opus-4-5-20251101` is `claude-opus-4-5`, and `claude-fable-5[1m]` is `claude-fable-5`.
-fn without_suffix(model: &str) -> &str {
-    let model = model.split_once('[').map_or(model, |(name, _)| name);
-    match model.rsplit_once(['-', '@']) {
-        Some((name, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => name,
-        _ => model,
-    }
-}
-
-/// Whether a list of the day `date` is to be downloaded without being asked for. `tried` is when
-/// that was done last. A date that cannot be read counts as old.
-pub fn is_refresh_due(date: &str, today: Date, tried: Option<Instant>, now: Instant) -> bool {
-    let age = date.parse::<Date>().ok().and_then(|date| date.until(today).ok());
-    age.is_none_or(|age| age.get_days() >= MAX_AGE_DAYS)
-        && tried.is_none_or(|tried| now.saturating_duration_since(tried) >= RETRY)
-}
-
 #[derive(Clone, Debug)]
 pub struct Prices {
     /// The day of the table, such as `2026-12-29`.
@@ -288,7 +269,7 @@ impl Prices {
     /// The price of `model` at `vendor`, or at whoever makes it when the vendor has none. Vendors
     /// that sell a subscription list some models as free, for which the maker is asked too.
     pub fn find(&self, vendor: &str, model: &str, fast: bool) -> Option<Price> {
-        let model = ALIASES.iter().find(|(alias, _)| *alias == model).map_or(model, |(_, name)| name);
+        let model = resolve_alias(model);
         let bare = model.rsplit_once('/').map_or(model, |(_, bare)| bare);
         let vendors = [vendor].into_iter().chain(MAKERS).chain(RESELLERS);
         let mut free = None;
@@ -327,6 +308,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9

@@ -238,6 +238,7 @@ pub(super) fn show_text(
                 "Message the agent".into()
             };
             if matches!(state.connection, ConnectionState::Connected(_))
+                && state.pasted_images.is_empty()
                 && !state.dictation.is_active()
                 && !state.vibe.active
                 && state.setup.is_none()

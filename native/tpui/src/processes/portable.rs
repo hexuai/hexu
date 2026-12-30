@@ -1,6 +1,6 @@
 use super::{
-    DiskUse, INTERVAL, Ids, Known, NetConnection, NetUse, ProcessInfo, ProcessPriority,
-    ProcessSnapshot, Stat, find_owners, parse_command,
+    DiskUse, Ids, Known, NetConnection, NetUse, ProcessInfo, ProcessPriority,
+    ProcessSnapshot, Stat, find_owners, parse_command, sampling_interval,
 };
 use crate::gpu::GpuSampler;
 use std::collections::HashMap;
@@ -15,6 +15,8 @@ pub(super) struct Sampler {
     disks: sysinfo::Disks,
     #[cfg(windows)]
     net: WindowsTcpNetSampler,
+    #[cfg(windows)]
+    detailed: bool,
     sampled_at: Option<Instant>,
 }
 
@@ -27,17 +29,19 @@ impl Sampler {
             disks: sysinfo::Disks::new(),
             #[cfg(windows)]
             net: WindowsTcpNetSampler::new(),
+            #[cfg(windows)]
+            detailed: false,
             sampled_at: None,
         }
     }
 
-    pub(super) fn is_warm(&self) -> bool {
-        self.sampled_at
-            .is_some_and(|at| at.elapsed() < INTERVAL * 2)
+    pub(super) fn is_warm(&self, detailed: bool) -> bool {
+        let interval = sampling_interval(detailed);
+        self.sampled_at.is_some_and(|at| at.elapsed() < interval * 2)
     }
 
-    pub(super) fn sample(&mut self) -> ProcessSnapshot {
-        let warm = self.is_warm();
+    pub(super) fn sample(&mut self, detailed: bool) -> ProcessSnapshot {
+        let warm = self.is_warm(detailed);
         let now = Instant::now();
         let elapsed = self
             .sampled_at
@@ -53,7 +57,7 @@ impl Sampler {
                 .with_disk_usage()
                 .with_cmd(UpdateKind::OnlyIfNotSet)
                 .with_environ(UpdateKind::OnlyIfNotSet)
-                .with_cwd(UpdateKind::Always),
+                .with_cwd(if detailed { UpdateKind::Always } else { UpdateKind::Never }),
         );
         let entries = self.system.processes();
         let known = entries
@@ -111,10 +115,15 @@ impl Sampler {
         let warm_elapsed = elapsed.filter(|_| warm);
         let gpu_snapshot = self.gpu.sample(&tracked, warm_elapsed);
         #[cfg(windows)]
-        let (mut ports, (has_net_io, net_by_pid, mut conns_by_pid)) = (
-            listening_ports(),
-            self.net.sample(&tracked, warm_elapsed),
-        );
+        let (mut ports, (has_net_io, net_by_pid, mut conns_by_pid)) = {
+            let elapsed = warm_elapsed.filter(|_| self.detailed);
+            self.detailed = detailed;
+            if detailed {
+                (listening_ports(), self.net.sample(&tracked, elapsed))
+            } else {
+                Default::default()
+            }
+        };
         #[cfg(not(windows))]
         let has_net_io = false;
 
@@ -126,28 +135,28 @@ impl Sampler {
             let gpu_use = gpu_snapshot.processes.get(&pid).copied().unwrap_or_default();
             #[cfg(target_os = "macos")]
             let (threads, open_fds, listening_ports, active_connections, open_scratch_paths) =
-                macos_inspect_pid(pid);
+                if detailed { macos_inspect_pid(pid) } else { Default::default() };
             #[cfg(target_os = "macos")]
             let net = NetUse::default();
             #[cfg(windows)]
             let (threads, open_fds, listening_ports, active_connections, open_scratch_paths, net) = (
                 0u32,
-                windows_handle_count(pid),
+                if detailed { windows_handle_count(pid) } else { 0 },
                 ports.remove(&pid).unwrap_or_default(),
                 conns_by_pid.remove(&pid).unwrap_or_default(),
                 Vec::new(),
                 net_by_pid.get(&pid).copied().unwrap_or_default(),
             );
             processes.push(ProcessInfo {
-                live_cwd: process
-                    .cwd()
-                    .map(|path| path.to_string_lossy().into_owned()),
+                live_cwd: detailed
+                    .then(|| process.cwd().map(|path| path.to_string_lossy().into_owned()))
+                    .flatten(),
                 pid,
                 parent: data.stat.parent,
                 started,
                 started_at: process.start_time() as i64,
                 name: data.name,
-                args: data.args,
+                args: if detailed { data.args } else { String::new() },
                 owner,
                 cpu: if warm { process.cpu_usage() } else { 0.0 },
                 memory: process.memory(),
@@ -170,9 +179,9 @@ impl Sampler {
         }
         processes.sort_by_key(|process| process.pid);
         #[cfg(target_os = "macos")]
-        let space = std::env::home_dir().as_deref().and_then(super::disk_space);
+        let space = detailed.then(std::env::home_dir).flatten().as_deref().and_then(super::disk_space);
         #[cfg(windows)]
-        let space = {
+        let space = if detailed {
             self.disks.refresh(true);
             std::env::home_dir().and_then(|home| {
                 self.disks
@@ -185,6 +194,8 @@ impl Sampler {
                         free: disk.available_space(),
                     })
             })
+        } else {
+            None
         };
         ProcessSnapshot {
             processes,

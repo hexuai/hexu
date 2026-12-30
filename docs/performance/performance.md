@@ -100,6 +100,223 @@ The shared host produced tour CPU p50 values of 2,484, 1,031 and 981 µs across 
 
 From `native/tpui`, run `cargo test --locked -j 16 --features bench -- bench tab_prefetch`. The Linux test run reports 16 passed, 0 failed, 2 ignored and 2,605 filtered out. Bypassing hover prefetch in the test process trips the first-frame image readiness assertion.
 
+### Interaction costs with targeted invalidation
+
+The first 120-round run at `6a9698b7` plus the fixture repair in `1b2857f7` ranked hover first paint (2,863 µs), cold first paint (2,598), palette jump (2,578), file content (2,384), palette open (2,230), highlight (2,165) and schedule content (1,864) highest by whole-frame p50. The new Explorer request ID was missing in both halves of the fixture's file exchange, so the merged revision did not compile with `bench`. Both builds echo the ID and use the same benchmark inputs and assertions.
+
+The tour's largest tails were Graph to Settings and Spydr to Resources at 12,726 and 8,683 µs p95. Their pointer-up frames alone took 26.69M and 19.44M instructions at p50. The input has 12 workspaces, 32 history items per conversation before previews, two images, 80 lines of Rust, 12 schedules, 36 processes and eight Spydr runs.
+
+- File, Explorer, image and schedule replies mark their consumers. Obsolete file replies leave panes alone. A primary press to the right of the sidebar may use the preceding clean sidebar picture once, before dispatch to the rail or page. Releases and retries repaint. Palette navigation accepts redundant empty modifier events.
+- Clipped theme cards keep their widget and layout. Drag readers share the press snapshot. The view comparison borrows the current selection.
+- The graph worker samples grain and eddies once per point across six 680 × 512 maps and the small discs. It stops atlas generation when its owning view is destroyed. Switching away with the view still alive keeps the worker. Repeated app teardown in this suite magnifies the benefit of cancellation.
+
+Use the [interaction benchmark](#ui-interaction-benchmark) build and environment above with `/usr/bin/time -v taskset -c 2,5,10,8 "$binary" --bench-interactions --bench-json`. A is `1b2857f7` and B is `f311515d` (subsequent changes affect only tests and docs). The fixture repair matches upstream `400dea10`. Both use Rust 1.101.0 on Linux with the same Ryzen 9 9950X, RX 7900 XTX and RADV Mesa 26.3.3-arch3.1 as the earlier baseline. Neither build has libghostty-vt. The six runs alternate ABABAB with fresh homes and 120 rounds apiece.
+
+The table reports whole-frame CPU preparation through queue submission, with GPU pass time separate. Triples give p50/p95/p99 in µs. Arrows run from A to B. Each value is the median of three runs except max, the worst frame across three. The p50 delta uses unrounded times. Instructions and cycles count user space on the calling thread. Allocation counts cover the process. All three counters are per-frame medians. First paint and press can report the same frame. The tour total pools its steps.
+
+**No transition reached a 99% latency cut.** Four of 44 rows had lower p50, four had lower p95 and eleven had lower p99. Only hover preparation separated the builds across all three runs at each percentile. Its p50 fell 56.8%, instructions 71.1%, cycles 58.2% and allocations 72.8%. Explorer expansion, conversation to split and Resources to Graph had lower p50 with overlapping ranges.
+
+The other 40 rows had higher p50. Hover and cold first paint took 12.1% and 13.8% longer despite 7.0% and 7.8% fewer instructions. Palette jump rose 32.8% with nearly unchanged instructions. Tour p99 rose 27.1%. The shared host's one-minute load ranged from 23 to 40 at run boundaries. All six processes ran on the normal scheduler at nice -4. The spread precludes a general speedup claim.
+
+All 360 hover samples per build had both dimensions ready at first paint, zero requests and decodes queued through first paint, and 0.0 pt row height change. On both cold paths, minimum readiness was 0/2, maximum requests and decodes were one each, and p50/p95/p99/max height changes were 80/108/108/108 pt.
+
+| Transition | CPU µs A | CPU µs B | p50 Δ | Max µs | GPU µs | Instructions | Cycles | Allocations |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `explorer.board` | 1637/4095/6026 | 1659/4500/6039 | 1.3% | 8097 → 9641 | 18/20/21 → 18/20/21 | 3808597 → 3816958 | 8262069 → 8183797 | 1968 → 1966 |
+| `explorer.changes` | 1486/3366/4834 | 1604/3736/4866 | 7.9% | 7544 → 8917 | 18/33/33 → 18/30/32 | 4704729 → 4713194 | 7425350 → 7809463 | 1841 → 1839 |
+| `explorer.diff` | 1670/3900/5449 | 1866/4447/5254 | 11.7% | 9456 → 16726 | 18/34/34 → 18/34/34 | 7056120 → 7063253 | 8392383 → 8503542 | 2351 → 2349 |
+| `explorer.diff_close` | 1309/3082/3588 | 1608/3425/4797 | 22.9% | 7698 → 6882 | 16/46/46 → 16/46/46 | 4205118 → 4200900 | 6689861 → 7839462 | 1850 → 1843 |
+| `explorer.expand` | 1789/4572/6560 | 1703/5082/6472 | -4.8% | 14635 → 13856 | 17/19/19 → 17/18/19 | 6934678 → 5780477 | 9159917 → 8548266 | 2260 → 2139 |
+| `explorer.file` | 1194/2586/3347 | 1354/2906/3898 | 13.4% | 9531 → 6576 | 18/18/19 → 16/18/19 | 3379465 → 3382808 | 6001370 → 6455794 | 1761 → 1768 |
+| `explorer.file_content` | 2755/5661/9087 | 3220/5948/7912 | 16.9% | 19247 → 11223 | 15/17/18 → 15/16/16 | 12548841 → 12550010 | 13933120 → 15300396 | 5478 → 5475 |
+| `explorer.files` | 1304/2694/3919 | 1377/3243/4514 | 5.6% | 5750 → 8524 | 19/33/33 → 16/33/33 | 3558057 → 3555955 | 6651817 → 6675358 | 1992 → 1990 |
+| `explorer.post` | 1366/4219/5812 | 1390/4559/6681 | 1.7% | 7999 → 16416 | 16/21/21 → 16/19/20 | 4107556 → 3130237 | 6898342 → 6865247 | 2014 → 1433 |
+| `lightbox.close` | 1039/2217/3174 | 1293/2554/3693 | 24.4% | 4553 → 5953 | 25/26/26 → 25/26/26 | 2703290 → 2700921 | 5184430 → 6096180 | 1434 → 1432 |
+| `lightbox.open` | 1660/3971/4903 | 1680/4396/5231 | 1.2% | 7906 → 10659 | 21/25/26 → 21/25/25 | 3255807 → 3257588 | 8117022 → 8207483 | 2164 → 2162 |
+| `palette.clear` | 1515/3132/4046 | 1793/3817/4902 | 18.3% | 10820 → 5940 | 28/29/29 → 28/29/29 | 3598133 → 3593066 | 7568069 → 8784098 | 1875 → 1873 |
+| `palette.destination` | 2025/4283/5017 | 2449/4589/5268 | 21.0% | 8159 → 7981 | 18/19/19 → 18/19/19 | 6859825 → 6856560 | 10382914 → 11284276 | 4309 → 4305 |
+| `palette.filter` | 1977/5400/6288 | 2465/5193/5841 | 24.7% | 12192 → 8860 | 26/26/26 → 26/26/26 | 5061516 → 5062930 | 9909687 → 11293447 | 3130 → 3128 |
+| `palette.filter_target` | 1421/3307/4126 | 1730/3351/5179 | 21.7% | 7072 → 6421 | 26/27/27 → 26/27/27 | 3334197 → 3338720 | 7302688 → 8462940 | 2008 → 2006 |
+| `palette.highlight` | 2580/4849/5499 | 3296/5789/7301 | 27.7% | 11705 → 9207 | 28/28/28 → 28/28/28 | 9757164 → 9759892 | 13008589 → 15610794 | 5479 → 5477 |
+| `palette.jump` | 3014/6826/9813 | 4002/7068/8546 | 32.8% | 12618 → 10100 | 18/18/19 → 18/18/18 | 10569918 → 10569444 | 15411600 → 18900821 | 6671 → 6667 |
+| `palette.open` | 2639/4541/5694 | 3344/5081/6046 | 26.7% | 14585 → 11901 | 20/20/20 → 20/20/20 | 8807461 → 8806492 | 13850501 → 16104272 | 4837 → 4835 |
+| `sidebar.agent` | 831/2909/4517 | 1041/2950/4976 | 25.2% | 10140 → 8412 | 17/20/20 → 17/20/20 | 2825050 → 2824887 | 4151955 → 4879916 | 1395 → 1393 |
+| `sidebar.inbox` | 1229/4212/6144 | 1382/4545/5981 | 12.5% | 12337 → 11197 | 17/20/20 → 18/20/20 | 2943818 → 2944166 | 6313790 → 6570291 | 1455 → 1453 |
+| `sidebar.workspace` | 1535/5356/6728 | 1781/5903/7611 | 16.0% | 13108 → 12777 | 17/20/20 → 17/20/20 | 3072118 → 3073268 | 7796283 → 8137430 | 1507 → 1505 |
+| `tab.cold.first_paint` | 3337/5913/7716 | 3797/6572/7419 | 13.8% | 9989 → 12048 | 17/17/17 → 17/17/17 | 6977324 → 6434166 | 15115965 → 15511718 | 4536 → 4071 |
+| `tab.cold.follow_up` | 466/2974/3903 | 491/2987/4517 | 5.3% | 7036 → 8253 | 18/19/19 → 18/19/19 | 839826 → 838598 | 2219862 → 2356700 | 352 → 350 |
+| `tab.cold.press` | 3337/5913/7716 | 3797/6572/7419 | 13.8% | 9989 → 12048 | 17/17/17 → 17/17/17 | 6977324 → 6434166 | 15115965 → 15511718 | 4536 → 4071 |
+| `tab.cold.release` | 1451/3389/4857 | 1790/4239/6644 | 23.4% | 5636 → 7977 | 20/20/20 → 20/20/20 | 3075736 → 3079177 | 6961003 → 8337027 | 1775 → 1768 |
+| `tab.hover.deadline` | 755/1477/2439 | 781/1397/2483 | 3.4% | 3558 → 2971 | 16/17/18 → 16/17/17 | 2075710 → 2079067 | 3245418 → 3662402 | 550 → 548 |
+| `tab.hover.enter` | 490/960/1466 | 566/1056/1364 | 15.5% | 3432 → 3006 | 18/18/19 → 18/19/19 | 916748 → 917691 | 2386152 → 2574524 | 480 → 478 |
+| `tab.hover.first_paint` | 3158/5805/6652 | 3541/5808/7616 | 12.1% | 10861 → 13718 | 20/20/20 → 20/20/21 | 7751134 → 7206204 | 15837095 → 16643232 | 4971 → 4516 |
+| `tab.hover.follow_up` | 415/1987/3029 | 415/2085/3518 | 0.1% | 7825 → 5634 | 18/19/19 → 18/19/19 | 546438 → 544353 | 1978025 → 2024475 | 209 → 207 |
+| `tab.hover.prepare` | 1421/3131/3684 | 614/1309/2052 | -56.8% | 5512 → 2589 | 16/18/18 → 16/18/18 | 2826519 → 817241 | 6913726 → 2887898 | 1996 → 543 |
+| `tab.hover.press` | 3158/5805/6652 | 3541/5808/7616 | 12.1% | 10861 → 13718 | 20/20/20 → 20/20/21 | 7751134 → 7206204 | 15837095 → 16643232 | 4971 → 4516 |
+| `tab.hover.release` | 1092/2038/2620 | 1331/3107/3491 | 21.9% | 5452 → 5775 | 20/21/21 → 20/21/21 | 2589531 → 2583004 | 5250584 → 6441949 | 1372 → 1366 |
+| `tab.hover.request` | 964/2420/3202 | 1068/2316/3531 | 10.8% | 4814 → 3952 | 16/18/18 → 16/18/18 | 1279770 → 1282027 | 4799629 → 5159921 | 970 → 968 |
+| `tools.expand` | 1153/2876/4386 | 1349/3395/4573 | 17.0% | 8333 → 7388 | 19/20/20 → 19/20/20 | 3041613 → 3029511 | 5829258 → 6472901 | 2494 → 2492 |
+| `tools.schedules` | 836/2882/3485 | 939/3454/4364 | 12.4% | 10532 → 9293 | 14/20/20 → 14/20/20 | 2613245 → 2611831 | 4093064 → 4506443 | 1390 → 1388 |
+| `tools.schedules_content` | 2201/4974/7286 | 2573/5635/6904 | 16.9% | 13302 → 11940 | 15/16/16 → 15/16/16 | 9582854 → 9411328 | 10926788 → 12517957 | 5121 → 4981 |
+| `tour.conversation_to_split` | 1323/6550/8448 | 1146/8129/12752 | -13.4% | 14550 → 27165 | 19/20/20 → 18/19/19 | 2670107 → 1800813 | 6039266 → 5642472 | 1417 → 862 |
+| `tour.conversation_to_spydr` | 1219/6728/11202 | 1354/9062/13219 | 11.0% | 19878 → 20827 | 17/20/20 → 17/20/20 | 2679471 → 2673150 | 5830298 → 6410352 | 1399 → 1397 |
+| `tour.graph_to_settings` | 1093/12674/17777 | 1099/13584/19695 | 0.6% | 31991 → 27911 | 21/21/22 → 21/21/22 | 1831844 → 1832472 | 5297791 → 5319301 | 984 → 983 |
+| `tour.overall` | 1293/8021/12651 | 1360/8685/16079 | 5.2% | 31991 → 29421 | 18/21/21 → 18/21/21 | 2679471 → 2656482 | 6312660 → 6476875 | 1425 → 1397 |
+| `tour.resources_to_graph` | 1392/5042/8675 | 1368/5347/10558 | -1.7% | 17263 → 15388 | 17/18/18 → 17/18/18 | 3691858 → 3690725 | 6648655 → 6618071 | 1666 → 1664 |
+| `tour.settings_to_conversation` | 1833/4086/5911 | 1948/4690/6549 | 6.2% | 9979 → 11521 | 20/20/21 → 20/20/21 | 3807872 → 3801932 | 8391745 → 9076598 | 2466 → 2418 |
+| `tour.split_to_conversation` | 1065/3694/4487 | 1086/4309/6630 | 1.9% | 7687 → 15006 | 17/18/18 → 18/19/19 | 3005837 → 2116360 | 5347922 → 5185791 | 1633 → 1052 |
+| `tour.spydr_to_resources` | 1112/9300/12634 | 1225/11701/20743 | 10.2% | 25414 → 29421 | 15/18/18 → 15/18/18 | 1969406 → 1966289 | 5320995 → 5984184 | 1069 → 1067 |
+
+<details>
+<summary>Run spread and calling-thread CPU time</summary>
+
+Each CPU p50 column lists the three runs in order. Tail deltas use whole-frame CPU time. Thread triples exclude time off CPU.
+
+| Transition | A p50 µs | B p50 µs | p95 Δ | p99 Δ | Thread µs | Instructions Δ | Cycles Δ | Allocations Δ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `explorer.board` | 2863/1043/1637 | 1683/1659/1427 | 9.9% | 0.2% | 1620/4069/5942 → 1621/4235/5221 | 0.2% | -0.9% | -0.1% |
+| `explorer.changes` | 2697/1032/1486 | 1763/1604/1196 | 11.0% | 0.7% | 1458/3340/4781 → 1569/3316/4321 | 0.2% | 5.2% | -0.1% |
+| `explorer.diff` | 3087/1249/1670 | 2061/1866/1385 | 14.0% | -3.6% | 1614/3794/5407 → 1765/4038/5173 | 0.1% | 1.3% | -0.1% |
+| `explorer.diff_close` | 2423/911/1309 | 1608/1609/1003 | 11.1% | 33.7% | 1298/2927/3400 → 1580/2754/3537 | -0.1% | 17.2% | -0.4% |
+| `explorer.expand` | 3037/1283/1789 | 1903/1703/1656 | 11.2% | -1.3% | 1769/4507/6028 → 1683/4994/6127 | -16.6% | -6.7% | -5.4% |
+| `explorer.file` | 2148/821/1194 | 1357/1354/924 | 12.4% | 16.4% | 1173/2400/3009 → 1339/2390/2796 | 0.1% | 7.6% | 0.4% |
+| `explorer.file_content` | 4349/1982/2755 | 3220/3260/2220 | 5.1% | -12.9% | 2646/5130/8608 → 3017/5517/7502 | 0.0% | 9.8% | -0.1% |
+| `explorer.files` | 2346/839/1304 | 1405/1377/980 | 20.4% | 15.2% | 1277/2630/3438 → 1358/2832/3512 | -0.1% | 0.4% | -0.1% |
+| `explorer.post` | 2838/1103/1366 | 1547/1390/1267 | 8.1% | 15.0% | 1349/4117/5399 → 1382/4531/6290 | -23.8% | -0.5% | -28.8% |
+| `lightbox.close` | 1937/765/1039 | 1343/1293/886 | 15.2% | 16.4% | 1035/2174/3142 → 1286/2361/2687 | -0.1% | 17.6% | -0.1% |
+| `lightbox.open` | 2873/1175/1660 | 1872/1680/1445 | 10.7% | 6.7% | 1622/3565/4726 → 1665/3987/5120 | 0.1% | 1.1% | -0.1% |
+| `palette.clear` | 2694/1049/1515 | 1937/1793/1276 | 21.9% | 21.1% | 1472/2985/4002 → 1786/3199/4798 | -0.1% | 16.1% | -0.1% |
+| `palette.destination` | 3291/1411/2025 | 2449/2469/1749 | 7.1% | 5.0% | 1988/4004/4883 → 2295/3811/4492 | -0.0% | 8.7% | -0.1% |
+| `palette.filter` | 3372/1430/1977 | 2549/2465/1947 | -3.8% | -7.1% | 1946/4873/6055 → 2276/5146/5770 | 0.0% | 14.0% | -0.1% |
+| `palette.filter_target` | 2619/993/1421 | 1950/1730/1218 | 1.3% | 25.5% | 1416/3247/3726 → 1699/3044/3906 | 0.1% | 15.9% | -0.1% |
+| `palette.highlight` | 4474/2021/2580 | 3457/3296/2428 | 19.4% | 32.8% | 2519/4822/5466 → 3079/5070/5886 | 0.0% | 20.0% | -0.0% |
+| `palette.jump` | 5375/2403/3014 | 4002/4241/2732 | 3.5% | -12.9% | 2945/6784/7847 → 3801/6512/7797 | -0.0% | 22.6% | -0.1% |
+| `palette.open` | 4548/2070/2639 | 3344/3502/2343 | 11.9% | 6.2% | 2623/4492/5663 → 3197/5039/5589 | -0.0% | 16.3% | -0.0% |
+| `sidebar.agent` | 1923/681/831 | 1153/1041/844 | 1.4% | 10.2% | 825/2636/3405 → 1036/2832/4024 | -0.0% | 17.5% | -0.1% |
+| `sidebar.inbox` | 2325/802/1229 | 1546/1382/1100 | 7.9% | -2.6% | 1222/4109/5856 → 1351/4345/5758 | 0.0% | 4.1% | -0.1% |
+| `sidebar.workspace` | 3001/1125/1535 | 1999/1781/1347 | 10.2% | 13.1% | 1523/5213/6673 → 1742/5223/6586 | 0.0% | 4.4% | -0.1% |
+| `tab.cold.first_paint` | 5309/2523/3337 | 3797/3826/2498 | 11.1% | -3.9% | 3015/5478/6197 → 3166/5330/5756 | -7.8% | 2.6% | -10.3% |
+| `tab.cold.follow_up` | 729/315/466 | 491/510/406 | 0.5% | 15.7% | 459/2884/3759 → 484/2922/3794 | -0.1% | 6.2% | -0.6% |
+| `tab.cold.press` | 5309/2523/3337 | 3797/3826/2498 | 11.1% | -3.9% | 3015/5478/6197 → 3166/5330/5756 | -7.8% | 2.6% | -10.3% |
+| `tab.cold.release` | 2541/1153/1451 | 1888/1790/1555 | 25.1% | 36.8% | 1399/2683/3076 → 1759/3181/4617 | 0.1% | 19.8% | -0.4% |
+| `tab.hover.deadline` | 1099/490/755 | 781/796/615 | -5.4% | 1.8% | 660/1275/1470 → 769/1285/1540 | 0.2% | 12.8% | -0.4% |
+| `tab.hover.enter` | 800/342/490 | 590/566/463 | 10.1% | -6.9% | 487/954/1454 → 556/1006/1288 | 0.1% | 7.9% | -0.4% |
+| `tab.hover.first_paint` | 5155/2262/3158 | 3720/3541/2720 | 0.1% | 14.5% | 3030/5676/6416 → 3399/5693/6289 | -7.0% | 5.1% | -9.2% |
+| `tab.hover.follow_up` | 649/300/415 | 415/468/401 | 4.9% | 16.1% | 409/1937/2658 → 407/2056/2803 | -0.4% | 2.3% | -1.0% |
+| `tab.hover.prepare` | 2209/926/1421 | 614/624/447 | -58.2% | -44.3% | 1383/2565/3190 → 612/1151/1466 | -71.1% | -58.2% | -72.8% |
+| `tab.hover.press` | 5155/2262/3158 | 3720/3541/2720 | 0.1% | 14.5% | 3030/5676/6416 → 3399/5693/6289 | -7.0% | 5.1% | -9.2% |
+| `tab.hover.release` | 1869/741/1092 | 1399/1331/968 | 52.5% | 33.2% | 1076/2025/2605 → 1319/2379/3086 | -0.3% | 22.7% | -0.4% |
+| `tab.hover.request` | 1483/615/964 | 1106/1068/827 | -4.3% | 10.3% | 940/1806/2626 → 1055/1907/2301 | 0.2% | 7.5% | -0.2% |
+| `tools.expand` | 2161/808/1153 | 1440/1349/1029 | 18.0% | 4.3% | 1141/2766/3758 → 1337/2913/3847 | -0.4% | 11.0% | -0.1% |
+| `tools.schedules` | 1600/602/836 | 1004/939/771 | 19.8% | 25.2% | 825/2729/3428 → 931/2878/3944 | -0.1% | 10.1% | -0.1% |
+| `tools.schedules_content` | 3954/1647/2201 | 2573/2763/1813 | 13.3% | -5.2% | 2148/4940/7226 → 2512/4914/6609 | -1.8% | 14.6% | -2.7% |
+| `tour.conversation_to_split` | 1918/886/1323 | 1127/1146/1305 | 24.1% | 50.9% | 1198/6271/7852 → 1124/6646/8447 | -32.6% | -6.6% | -39.2% |
+| `tour.conversation_to_spydr` | 2055/828/1219 | 1422/1354/1341 | 34.7% | 18.0% | 1180/5253/6715 → 1309/5868/7263 | -0.2% | 9.9% | -0.1% |
+| `tour.graph_to_settings` | 1567/639/1093 | 1094/1169/1099 | 7.2% | 10.8% | 1075/10033/12671 → 1063/10404/13239 | 0.0% | 0.4% | -0.1% |
+| `tour.overall` | 2147/893/1293 | 1370/1360/1261 | 8.3% | 27.1% | 1245/6351/9816 → 1331/7139/10119 | -0.9% | 2.6% | -2.0% |
+| `tour.resources_to_graph` | 2463/890/1392 | 1462/1368/1272 | 6.1% | 21.7% | 1288/4549/5988 → 1352/4437/5659 | -0.0% | -0.5% | -0.1% |
+| `tour.settings_to_conversation` | 2594/1251/1833 | 1948/2024/1478 | 14.8% | 10.8% | 1640/3744/4990 → 1860/3827/4382 | -0.2% | 8.2% | -1.9% |
+| `tour.split_to_conversation` | 2083/885/1065 | 1086/1086/1020 | 16.6% | 47.7% | 1051/3284/4091 → 1067/3803/4791 | -29.6% | -3.0% | -35.6% |
+| `tour.spydr_to_resources` | 1977/650/1112 | 1225/1333/1006 | 25.8% | 64.2% | 1085/8093/10156 → 1190/7909/9672 | -0.2% | 12.5% | -0.2% |
+
+</details>
+
+Total process times include workers and untimed setup. Peak RSS is in KiB.
+
+| Run | User s | System s | Peak RSS |
+|---|---:|---:|---:|
+| A7 | 138.05 | 6.91 | 380148 |
+| B7 | 60.15 | 4.55 | 335196 |
+| A8 | 82.80 | 2.20 | 374444 |
+| B8 | 53.55 | 2.64 | 333348 |
+| A9 | 99.57 | 2.73 | 421812 |
+| B9 | 54.47 | 3.02 | 333496 |
+
+No new workers or cross-frame caches were added. Two separate 12-round profiles (`perf record -e cycles:u -F 1999`) attributed 65.99% of 39.21B sampled cycles to `paseo-graph` on A and 23.06% of 23.66B on B. Image previews accounted for 0.37% and 0.73%, grammar for 0.18% and 0.36%. These are process profiles under different host loads. They identify worker costs outside the UI counters.
+
+Painting every pane directly increased work. In two alternating 12-round B trials with normal retention then `TPUI_PANES=0`, hover preparation went from 818,024 to 2,600,264 instructions and 543 to 1,413 allocations, then from 817,934 to 2,597,684 and 526 to 1,399. Tour p50 instructions rose from 2.65M and 2.66M to 2.94M. Wall times varied too widely to infer a speedup.
+
+<details>
+<summary>Excluded comparison under shifting host load</summary>
+
+An initial attempt switched scheduling class from normal on A to idle on B and stopped before B finished. A subsequent full ABABAB series stayed at normal priority but the shared host's one-minute load fell from 72 to 23. All 44 CPU medians fell, yet every row's A and B p50 ranges overlapped. For example, palette jump p50 ran at 6,905/6,449/1,664 µs on A and 6,611/2,067/2,953 µs on B with only 0.1% more instructions. These results use the same columns as the main comparison and do not establish speedups.
+
+| Transition | CPU µs A | CPU µs B | p50 Δ | Max µs | GPU µs | Instructions | Cycles | Allocations |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `explorer.board` | 3243/6342/7198 | 1478/5497/7113 | -54.4% | 8743 → 8954 | 19/20/21 → 18/20/21 | 3806483 → 3814608 | 13516764 → 7399778 | 1968 → 1966 |
+| `explorer.changes` | 3046/5314/6246 | 1271/3874/5147 | -58.3% | 6919 → 10716 | 18/33/33 → 18/30/31 | 4700272 → 4715533 | 13251953 → 6493659 | 1841 → 1839 |
+| `explorer.diff` | 3576/5896/7119 | 1521/4992/5946 | -57.5% | 10649 → 12169 | 18/34/34 → 18/34/34 | 7039986 → 7050524 | 15759297 → 7630135 | 2351 → 2349 |
+| `explorer.diff_close` | 2859/4725/5080 | 1143/3507/4360 | -60.0% | 6226 → 9454 | 16/46/46 → 16/46/46 | 4202662 → 4203058 | 12877316 → 5836936 | 1852 → 1843 |
+| `explorer.expand` | 3328/6269/7382 | 1578/5679/7776 | -52.6% | 11542 → 8912 | 18/19/19 → 17/18/19 | 6934064 → 5778768 | 14408750 → 7984249 | 2260 → 2139 |
+| `explorer.file` | 2497/4413/5064 | 958/2967/3550 | -61.7% | 6271 → 5546 | 18/19/19 → 16/18/19 | 3378101 → 3381054 | 11121188 → 4823680 | 1761 → 1768 |
+| `explorer.file_content` | 4771/7738/8837 | 2536/6288/8649 | -46.8% | 10522 → 11941 | 15/17/18 → 15/16/16 | 12548623 → 12552949 | 21793777 → 12847117 | 5478 → 5475 |
+| `explorer.files` | 2654/4690/5201 | 1072/3381/4171 | -59.6% | 9744 → 6807 | 19/33/33 → 16/33/33 | 3557295 → 3554122 | 12278122 → 5481379 | 1992 → 1990 |
+| `explorer.post` | 3523/6315/7314 | 1151/5439/7284 | -67.3% | 12985 → 9672 | 16/21/21 → 16/18/20 | 4104882 → 3130436 | 16206595 → 5774757 | 2014 → 1433 |
+| `lightbox.close` | 2275/4065/4536 | 953/2959/3775 | -58.1% | 5634 → 5118 | 25/26/26 → 25/26/26 | 2699944 → 2699287 | 9912733 → 4797382 | 1434 → 1432 |
+| `lightbox.open` | 3380/6108/6923 | 1383/4726/6795 | -59.1% | 10374 → 9045 | 21/25/26 → 21/25/25 | 3254583 → 3254775 | 14980124 → 7009607 | 2164 → 2162 |
+| `palette.clear` | 3034/4972/6042 | 1289/4268/4747 | -57.5% | 7210 → 6504 | 28/29/29 → 28/29/29 | 3591958 → 3593540 | 13818721 → 6429666 | 1875 → 1873 |
+| `palette.destination` | 3924/5921/7266 | 1752/5089/5577 | -55.3% | 10927 → 8106 | 19/19/19 → 18/19/19 | 6854009 → 6854175 | 17904037 → 9030522 | 4309 → 4305 |
+| `palette.filter` | 3847/6849/8132 | 1822/5814/7271 | -52.6% | 9690 → 8301 | 26/26/26 → 26/26/26 | 5058672 → 5060947 | 16541722 → 9342384 | 3130 → 3128 |
+| `palette.filter_target` | 3172/5245/5695 | 1286/3904/4614 | -59.5% | 7684 → 7560 | 26/27/27 → 26/27/27 | 3332700 → 3333154 | 13658897 → 6308698 | 2008 → 2006 |
+| `palette.highlight` | 4885/7037/7815 | 2424/6388/8377 | -50.4% | 9073 → 9147 | 28/28/28 → 28/28/28 | 9755039 → 9756606 | 22422030 → 12137750 | 5479 → 5477 |
+| `palette.jump` | 6449/8919/9639 | 2953/8353/9210 | -54.2% | 18807 → 11127 | 18/18/19 → 18/18/19 | 10559515 → 10565725 | 30190040 → 14981216 | 6671 → 6667 |
+| `palette.open` | 4596/6323/7309 | 2407/5800/6384 | -47.6% | 13514 → 8902 | 20/20/20 → 20/20/20 | 8807591 → 8808645 | 21779612 → 12125922 | 4837 → 4835 |
+| `sidebar.agent` | 2208/4977/6176 | 781/3134/5099 | -64.6% | 11397 → 7296 | 18/20/21 → 18/20/20 | 2821939 → 2821713 | 9938660 → 3892852 | 1395 → 1393 |
+| `sidebar.inbox` | 2500/6585/7734 | 1078/5508/6570 | -56.9% | 12889 → 8716 | 18/20/20 → 18/20/20 | 2940725 → 2941849 | 11120412 → 5414824 | 1455 → 1453 |
+| `sidebar.workspace` | 2892/7571/8985 | 1305/6637/8304 | -54.9% | 16659 → 11929 | 17/20/20 → 17/20/20 | 3069181 → 3069927 | 13153589 → 6611091 | 1507 → 1505 |
+| `tab.cold.first_paint` | 5637/7752/10600 | 2972/6830/9377 | -47.3% | 15326 → 10653 | 17/17/17 → 17/17/17 | 6970562 → 6436490 | 24847996 → 13695510 | 4537 → 4071 |
+| `tab.cold.follow_up` | 828/4606/5903 | 429/3383/4991 | -48.2% | 10071 → 8987 | 18/19/19 → 18/19/19 | 839735 → 838617 | 3851983 → 2086706 | 352 → 350 |
+| `tab.cold.press` | 5637/7752/10600 | 2972/6830/9377 | -47.3% | 15326 → 10653 | 17/17/17 → 17/17/17 | 6970562 → 6436490 | 24847996 → 13695510 | 4537 → 4071 |
+| `tab.cold.release` | 2786/4823/6778 | 1482/3516/4223 | -46.8% | 12121 → 6881 | 20/20/20 → 20/20/20 | 3067560 → 3086787 | 12328869 → 7377320 | 1772 → 1769 |
+| `tab.hover.deadline` | 1086/1992/2899 | 607/1617/2099 | -44.1% | 4077 → 4966 | 16/17/17 → 16/17/17 | 2077516 → 2079080 | 4984776 → 2953373 | 550 → 548 |
+| `tab.hover.enter` | 789/1332/2540 | 439/1204/1409 | -44.3% | 4169 → 4567 | 18/18/19 → 18/18/19 | 916937 → 917668 | 3749335 → 2028799 | 480 → 478 |
+| `tab.hover.first_paint` | 5365/7766/8818 | 2836/6740/8023 | -47.1% | 15349 → 12171 | 20/20/21 → 20/20/20 | 7728579 → 7207989 | 25489691 → 14257872 | 4970 → 4516 |
+| `tab.hover.follow_up` | 780/3599/4708 | 383/2185/3470 | -50.9% | 8768 → 6671 | 18/19/19 → 18/19/19 | 546583 → 544083 | 3592981 → 1872264 | 209 → 207 |
+| `tab.hover.prepare` | 2502/4015/5257 | 450/1412/3215 | -82.0% | 8038 → 4634 | 16/18/19 → 16/18/19 | 2822794 → 817869 | 10788503 → 2197917 | 1990 → 541 |
+| `tab.hover.press` | 5365/7766/8818 | 2836/6740/8023 | -47.1% | 15349 → 12171 | 20/20/21 → 20/20/20 | 7728579 → 7207989 | 25489691 → 14257872 | 4970 → 4516 |
+| `tab.hover.release` | 2066/3844/4544 | 1057/2644/2988 | -48.8% | 5181 → 6452 | 20/21/21 → 20/21/21 | 2584644 → 2584845 | 9216727 → 5196939 | 1372 → 1366 |
+| `tab.hover.request` | 1563/3609/4380 | 780/2233/3125 | -50.1% | 9285 → 5253 | 16/18/19 → 16/18/19 | 1280447 → 1282864 | 7440412 → 3876951 | 972 → 968 |
+| `tools.expand` | 2536/4969/6147 | 1042/3336/5131 | -58.9% | 10822 → 8493 | 19/20/21 → 19/20/20 | 3030885 → 3032822 | 11482370 → 5285643 | 2494 → 2492 |
+| `tools.schedules` | 1945/4948/5776 | 706/3421/4892 | -63.7% | 7731 → 8678 | 14/20/20 → 14/20/20 | 2610105 → 2608993 | 8864161 → 3592241 | 1390 → 1388 |
+| `tools.schedules_content` | 4245/6788/8792 | 2096/5558/7695 | -50.6% | 10464 → 9910 | 15/16/16 → 15/16/16 | 9581893 → 9407472 | 19616622 → 10689250 | 5121 → 4981 |
+| `tour.conversation_to_split` | 2530/9662/14707 | 1061/7490/9611 | -58.1% | 20376 → 25465 | 19/20/21 → 18/19/20 | 2666893 → 1801024 | 10536430 → 5072084 | 1417 → 862 |
+| `tour.conversation_to_spydr` | 2215/12607/15915 | 1211/6839/10715 | -45.3% | 19574 → 20607 | 17/20/21 → 17/20/20 | 2676413 → 2674561 | 9707491 → 6109362 | 1399 → 1397 |
+| `tour.graph_to_settings` | 2258/19432/28750 | 873/12054/16203 | -61.3% | 46675 → 35901 | 21/21/22 → 21/21/22 | 1831007 → 1830166 | 8817885 → 4341247 | 984 → 983 |
+| `tour.overall` | 2918/13363/21989 | 1094/7380/12054 | -62.5% | 46675 → 35901 | 18/21/21 → 18/21/21 | 2677616 → 2654009 | 11252249 → 5502821 | 1425 → 1397 |
+| `tour.resources_to_graph` | 3211/10320/12953 | 1094/5061/6972 | -65.9% | 16550 → 17832 | 17/18/18 → 17/18/18 | 3688949 → 3689221 | 12854751 → 5605234 | 1666 → 1664 |
+| `tour.settings_to_conversation` | 3521/7452/9807 | 1432/4136/5043 | -59.3% | 13533 → 11979 | 20/20/21 → 20/20/21 | 3801709 → 3803241 | 14614894 → 7159681 | 2466 → 2418 |
+| `tour.split_to_conversation` | 2516/6055/8321 | 867/3986/6146 | -65.6% | 14301 → 28597 | 17/18/18 → 17/19/19 | 3002825 → 2116169 | 11443525 → 4338044 | 1633 → 1052 |
+| `tour.spydr_to_resources` | 3159/19801/24879 | 1017/9130/12683 | -67.8% | 31838 → 29209 | 15/18/18 → 15/18/18 | 1969857 → 1967529 | 9738742 → 5108103 | 1069 → 1067 |
+
+Total process times include workers and untimed setup. Peak RSS is in KiB.
+
+| Run | User s | System s | Peak RSS |
+|---|---:|---:|---:|
+| A4 | 139.29 | 5.45 | 374728 |
+| B4 | 75.76 | 4.37 | 334164 |
+| A5 | 137.61 | 4.97 | 379232 |
+| B5 | 34.55 | 1.70 | 333184 |
+| A6 | 73.35 | 1.72 | 421676 |
+| B6 | 53.39 | 4.17 | 334276 |
+
+</details>
+
+Both `--bench-digest` outputs contain 1,363 identical lines (SHA-256 `2c578a7c100d251ceab16108095e32a6e63704b208192dcdc0818635a9a43c8a`). Use the same config path for comparisons because Settings displays it. Under Xvfb at 1440 × 960 with motion and the HUD disabled, an isolated disconnected window produced byte-identical kept and fresh PNGs at all four stops in each build. The corresponding PNGs also match across builds. The shots cover settled views. The press test compares shapes on the input frame.
+
+```sh
+TPUI_SCRIPT='warm=1,point.0.92.0.15=0.7,shot=6,view.Schedules=1,shot=6,view.Settings=1,shot=6,notch.0.65.0.66=1.3,shot=6' \
+  TPUI_SHOTS="$shots" "$binary" --url ws://127.0.0.1:49328/ws --no-builtin-plugins
+```
+
+Linux `cargo test --locked --features bench` in `native/tpui` with `ionice -c 2 -n 4` passed 2,641, failed 2 and ignored 12. Both failures also reproduce on A. The palette scroll test measures 4 pt instead of 11 pt of overhang and the refreshing subscriptions test expects spinner motion. Without an explicit starting I/O priority the priority restoration test also failed on A and B. Windows and macOS are unchecked.
+
+From `native/tpui`, the 64 focused tests passed both in parallel and serially (0 failed, 0 ignored, 2,591 filtered out). The viewport and revision prefetch test previously raced worker completion. A test-only barrier now holds both new jobs pending through the existing assertions. Seven planted faults each failed the corresponding check before restoration. They disabled sidebar reuse, rejected empty palette modifier notifications, invalidated all panes, deep-cloned the drag snapshot, painted clipped labels, ignored graph cancellation and perturbed the shared grain sample.
+
+```sh
+cargo test --locked --features bench -- bench::interactions pane::tests tab_prefetch \
+  drag_readers_share preview_and_schedule_replies an_abandoned_graph shared_surface_samples clipped_theme_cards
+```
+
 ## Measurement log
 
 Use the links in each row to compare changes to the same part of the system.
@@ -109,7 +326,7 @@ Use the links in each row to compare changes to the same part of the system.
 | Desktop scaling | [Tab groups, agent trees and Find](#tab-groups-agent-trees-and-find) · [Tab drawing and agent lists](#tab-drawing-and-agent-lists) · [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
 | Frame costs | [UI interactions](#ui-interaction-benchmark) · [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
-| Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
+| Diagnostics | [Process sampler](#process-sampler) · [Manager resource history](#manager-resource-history) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
 | Computer Use | [CUA desktop streaming and input](#cua-desktop-streaming-and-input) |
 | Ambient views | [Graph labels](#agent-graph-label-placement) · [Graph drawing](#agent-graph-drawing) · [Vibe sky](#sky-of-vibe-mode) · [Spoken words](#spoken-words-in-vibe-mode) |
 | Terminal | [Painting](#painting-a-full-terminal) · [Readiness](#native-terminal-readiness) · [Wire codec](#porffor-patches-2426-and-the-terminal-codec) |
@@ -1116,6 +1333,27 @@ Changes: palette-only paint on typing/non-theme arrows; `tracked.rs` dirty count
 ## Process sampler
 
 2026-12-29, daily use (1,750-2,030 procs), `release`, sequential 30-80 s `/proc` @ 2 s (CPU % of 1 core): `d45162f` (FDs+watches every sample; 76% perf FDs) **14.6%** → `cd20e2d` (idle FDs every 5th sample; 55% inotify `fdinfo`) **12.9%** → `4aee2cc` (idle watches every 15th) **6.2%**. Active FD openers read immediately; thread sleeps when unread (hidden window ~10% pre-`8f7cd84`).
+
+### Manager resource history
+
+The capture loop updates one of 512 fixed counters per measured frame. The process worker drains the counters and visits each tracked process once per history sample. The history storage test caps the ring and cells at 512 KiB and checks for zero recording allocations after initialization.
+
+On the Ryzen 9 9950X, an optimized isolated loop ran 22 million frame-stat updates per binary, alternating three baseline and three capture runs on CPU 6. Each tick took a frame duration from a repeating range of 512 values. The per-run median update cost was 4.67/4.67/5.11 ns before capture and 7.75/7.86/7.63 ns with capture. Median user-space instructions per tick rose from 148 to 194 and cycles rose from 24 to 41. This isolates the CPU recording path.
+
+The first variant sampled every two seconds even in the background. In three alternating optimized Vulkan software runs, scroll p95 frame time was 1,988/1,605/1,765 µs before history and 3,536/2,791/2,205 µs with that cadence. History-only turns now wait about eight seconds between readings.
+
+A separate Linux helper benchmark sent 45 requests per run with 235 tracked processes at the start. User plus kernel CPU time was 2.69/2.58/2.71 s for detailed readings and 1.48/1.58/12.84 s for history readings. The third history run also used 38,708 KiB of peak RSS, compared with 15,728 and 15,556 KiB in the first two. These helper runs include snapshot JSON encoding.
+
+The eight-second variant ran against the baseline in three alternating `release` runs on the same host and four logical CPUs. Xvfb used software Vulkan at 1050 × 780 with two llvmpipe threads. `TPUI_SCRIPT` selected Settings and replayed scroll and hover. The table uses the median of the three runs for each statistic. Times are p50/p95/p99 in µs. The render column includes presentation waits. GPU hardware time is unavailable in this fixture.
+
+| Input | Build | UI frame | UI thread CPU | Render thread | Instructions p50 | Cycles p50 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Scroll | Baseline | 337/2,067/3,062 | 154/326/430 | 419/909/1,225 | 639,444 | 468,965 |
+| Scroll | History | 316/1,833/2,512 | 161/268/351 | 425/750/1,044 | 639,973 | 498,856 |
+| Hover | Baseline | 931/2,119/3,062 | 163/269/363 | 523/2,017/2,622 | 651,960 | 504,363 |
+| Hover | History | 831/2,289/3,428 | 184/330/414 | 592/2,299/2,858 | 652,583 | 594,794 |
+
+Scroll frame p95 fell in all three pairs. Hover frame p95 changed by +137, +597, and -485 µs. UI-thread CPU p95 stayed below 500 µs in all six runs for these inputs. Whole-frame wall p95 exceeded 1 ms on both builds in this software fixture. All 1,363 frame digests matched with identical settings paths.
 
 ## Static Linux programs
 

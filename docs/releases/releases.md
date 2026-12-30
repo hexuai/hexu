@@ -17,7 +17,7 @@ Dedicated Windows CLI and TPUI releases cross-compile with cargo-xwin on Linux S
 
 ## How clients resolve updates
 
-- **TPUI updater** (`native/tpui/src/releases.rs`): queries `/repos/maci0/turbopaseo/releases?per_page=20` for newest non-draft, non-prerelease with platform TPUI asset (`tpui-v*` or legacy `v*-tp-*`); falls back to `/releases/latest` if API fails. `tpui-v*` sorts ahead (`v0.23.0-tp-12 -> tpui-v1.0.0 -> tpui-v1.0.1`).
+- **TPUI updater** (`native/tpui/src/releases.rs`): queries `/repos/maci0/turbopaseo/releases?per_page=20` for newest non-draft, non-prerelease with platform TPUI asset (`tpui-v*` or legacy `v*-tp-*`); falls back to `/releases/latest` if API fails. `tpui-v*` sorts ahead (`v0.23.0-tp-12 -> tpui-v1.0.0 -> tpui-v1.0.1`). A release that [did not start on a computer](../guides/tpui.md#when-a-new-version-does-not-start) is not installed there again without a click, so ship a fix under a new tag.
 - **[Launcher updates](../guides/daemon.md#updates-and-rollback)** use the [release selector](../../src/tp/src/updates.rs) to skip drafts and prereleases. The CLI uses standalone releases, the daemon uses full releases and TPUI uses dedicated or full releases. Missing standalone CLI assets never trigger a downgrade to the bundled CLI.
 - **`install.sh`:** prefers standalone CLI/UI for host; falls back to bundled if API fails or asset missing.
 - **Website** (`site/build.ts`): updates links post-release; CLI links use newest release with that host’s binary.

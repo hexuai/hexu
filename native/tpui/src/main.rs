@@ -8,6 +8,7 @@ mod answers;
 mod arena;
 mod ask;
 mod band;
+mod benchmarks;
 mod board;
 #[cfg(feature = "bench")]
 mod bench;
@@ -52,6 +53,7 @@ mod icons;
 mod io_throttle;
 mod jrpg_avatar;
 mod keybindings;
+mod known_good;
 mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
@@ -229,6 +231,7 @@ struct PaseoApp {
     shown_at: Option<f64>,
     redraw_started: f64,
     first_ui_finished: bool,
+    health: known_good::Health,
     #[cfg(feature = "bench")]
     script: Option<bench::Script>,
 }
@@ -333,8 +336,12 @@ impl PaseoApp {
             keeper
         });
         startup_perf::mark("after_session_restore");
-        if update::takeover() == Some(true) {
-            state.show_toast(Toast::done("Updated"));
+        match update::takeover() {
+            Some(update::Takeover::Update) => state.show_toast(Toast::done("Updated")),
+            Some(update::Takeover::Rollback) => {
+                state.show_toast(Toast::failed("The update did not start").detail("The earlier version is back"));
+            }
+            Some(update::Takeover::Restart) | None => {}
         }
         let uses_wgpu = cc.wgpu_render_state.is_some();
         pane::use_gpu(cc.wgpu_render_state.clone());
@@ -400,6 +407,7 @@ impl PaseoApp {
             shown_at: None,
             redraw_started: 0.0,
             first_ui_finished: false,
+            health: known_good::Health::default(),
             #[cfg(feature = "bench")]
             script: bench::Script::from_env(),
         }
@@ -417,8 +425,10 @@ impl PaseoApp {
             if !self.updater_started {
                 self.updater_started = true;
                 self.state.processes.recover_qos(&self.ctx);
+                self.state.processes.enable_diagnostics(&self.ctx);
                 icon_atlas::clear_preloaded_icons();
-                self.updater = Updater::spawn(self.state.config.download_updates, &self.ctx);
+                self.updater = Updater::spawn(self.state.config.updates_automatically(), &self.ctx);
+                self.state.managed_by_tp = releases::is_managed_by_tp();
                 perf::keep_in_memory();
             }
         }
@@ -432,8 +442,9 @@ impl PaseoApp {
         }
     }
 
-    /// Restarts into a new build when the user asked for it or has paused.
-    fn poll_update(&mut self) {
+    /// Takes the news of the threads that look for updates. Returns whether a new build is on disk
+    /// and the user has paused.
+    fn take_updates(&mut self) -> bool {
         let (update_changed, update_installed_cli) = self.state.tp_updates.poll(&self.ctx);
         let state = &mut self.state;
         let updates = &mut state.tp_updates;
@@ -453,26 +464,44 @@ impl PaseoApp {
         if refresh || update_installed_cli {
             state.daemon_control.cli_installed();
         }
-        let check_now = std::mem::take(&mut self.state.check_updates_requested);
-        let install_now = std::mem::take(&mut self.state.install_update_requested);
+        let check_now = std::mem::take(&mut state.check_updates_requested);
+        let install_now = std::mem::take(&mut state.install_update_requested);
         let Some(updater) = &mut self.updater else {
-            return;
+            return false;
         };
+        state.tp_updates.keep_checking(&self.ctx, Instant::now());
         let paused = updater.poll(&self.ctx);
-        self.state.update_ready = updater.available;
+        state.update_ready = updater.available;
+        if state.update_version != updater.version {
+            state.update_version.clone_from(&updater.version);
+        }
+        if state.update_skipped != updater.skipped {
+            state.update_skipped.clone_from(&updater.skipped);
+            state.changes.everything();
+        }
         if let Some(releases) = &mut updater.releases {
             if install_now {
                 releases.install_now();
             } else if check_now {
                 releases.check_now();
             }
-            releases.poll(self.state.config.download_updates);
-            self.state.updates_itself = true;
-            if self.state.update_status != releases.status {
-                self.state.update_status.clone_from(&releases.status);
+            releases.poll(state.config.updates_automatically());
+            state.updates_itself = true;
+            if state.update_status != releases.status {
+                state.update_status.clone_from(&releases.status);
             }
         }
-        if self.state.tp_updates.installer.progress.is_some() || !self.state.takes_restart(paused) {
+        paused
+    }
+
+    /// Restarts into a new build when the user asked for it or has paused.
+    fn poll_update(&mut self) {
+        let paused = self.take_updates();
+        ui::update_toast::poll(&self.ctx, &mut self.state);
+        let updates = &self.state.tp_updates;
+        // They run `tp`, which tells this process how it went.
+        let is_busy = updates.installer.progress.is_some() || updates.is_updating() || updates.is_restarting_daemon();
+        if self.updater.is_none() || is_busy || !self.state.takes_restart(paused) {
             return;
         }
         self.save_session();
@@ -482,7 +511,10 @@ impl PaseoApp {
         if let Some(updater) = &mut self.updater {
             let err = updater.restart(&state.daemon_url, password, &theme);
             log::warn!("could not restart: {err}");
+            state.update_ready = false;
+            state.update_wanted = false;
             state.show_toast(Toast::failed("Could not restart").detail("The old build keeps running"));
+            self.ctx.request_repaint();
         }
     }
 }
@@ -556,6 +588,9 @@ impl eframe::App for PaseoApp {
 
     /// The only callback `eframe` runs while minimized or occluded, when notifications matter most.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.bench_startup {
+            self.health.poll(ctx, self.first_ui_finished);
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(tabbar) = &self.tabbar {
             tabbar.poll(&mut self.state);
@@ -589,6 +624,11 @@ impl eframe::App for PaseoApp {
         if self.ctx.current_pass_index() == 0 {
             let now = self.redraw_started;
             let previous = frame.info().cpu_usage;
+            if let Some(seconds) = previous
+                && let Some(history) = self.state.processes.diagnostics()
+            {
+                history.record_frame(seconds);
+            }
             let stats = &mut self.state.frame_stats;
             stats.begin_frame(now, perf::cpu_time, previous, eframe::egui_wgpu::winit::thread_time());
         }
@@ -672,6 +712,7 @@ impl eframe::App for PaseoApp {
             startup_perf::report_once();
             return;
         }
+        self.health.close();
         self.save_session();
         crash::finish();
     }
@@ -1332,6 +1373,14 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == known_good::GUARD) {
+        env_logger::init();
+        if let Err(err) = known_good::run_guard(std::env::args_os().skip(2)) {
+            log::error!("could not go back to an earlier version: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     #[cfg(windows)]
     update::wait_for_previous();
     startup_perf::init_at_main();
@@ -1390,6 +1439,9 @@ fn main() -> eframe::Result {
         None
     };
 
+    if !args.bench_startup {
+        known_good::begin();
+    }
     if let Some(dir) = session::state_dir().filter(|_| config.builtin_plugin_uis.use_bug_reports()) {
         crash::install(&dir);
     }
