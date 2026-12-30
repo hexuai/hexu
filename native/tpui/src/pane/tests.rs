@@ -958,6 +958,42 @@ fn a_list_comes_to_rest_where_the_wheel_moved_it() {
 }
 
 #[test]
+fn a_press_outside_the_sidebar_consumes_only_a_clean_picture() {
+    for cause in ["outside", "inside", "near edge", "daemon", "stale", "changed key", "direct"] {
+        let mut window = Window::new();
+        let paints = Cell::new(0);
+        let key = Cell::new(0);
+        let body = |ui: &mut Ui| {
+            show_with_key(ui, Pane::Sidebar, key.get(), VIEW.with_max_x(100.0), |ui| {
+                paints.set(paints.get() + 1);
+                write(ui, pos2(10.0, 30.0), "sidebar");
+                0.0
+            });
+        };
+        window.settle(body);
+        let before = window.shapes.clone();
+        paints.set(0);
+        match cause {
+            "daemon" => window.changes.everything(),
+            "stale" => window.changes.pane(Pane::Sidebar),
+            "changed key" => key.set(1),
+            _ => {}
+        }
+        let x = match cause { "inside" => 50.0, "near edge" => 101.0, _ => 250.0 };
+        let pos = pos2(x, 40.0);
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        window.frame(vec![Event::PointerMoved(pos), button(true)], |ui| {
+            if cause == "direct" { paint_direct(|| body(ui)); } else { body(ui); }
+        });
+        assert_eq!(paints.get(), u32::from(cause != "outside"), "{cause}");
+        assert!(window.shapes == before, "{cause}");
+        paints.set(0);
+        window.frame(vec![button(false)], body);
+        assert_eq!(paints.get(), 1, "release after {cause}");
+    }
+}
+
+#[test]
 fn typing_paints_only_the_message_box_and_keeps_its_input_method() {
     let mut window = Window::new();
     let (sidebar, composer) = (Cell::new(0), Cell::new(0));
@@ -1023,6 +1059,7 @@ fn writing_and_moving_in_the_palette_paints_no_panel() {
         (vec![Event::Text("session".into())], "session", 0),
         (vec![key(egui::Key::ArrowDown)], "session", 1),
         (vec![key(egui::Key::ArrowUp)], "session", 0),
+        (vec![Event::ModifiersChanged(Modifiers::NONE), key(egui::Key::ArrowDown), Event::ModifiersChanged(Modifiers::NONE)], "session", 1),
     ] {
         painted.set(0);
         let what = format!("{events:?}");
