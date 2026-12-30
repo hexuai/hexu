@@ -322,12 +322,26 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             let entries = state.tab_groups.ordered_strip(&raw_tabs);
             let visual_tabs = state.tab_groups.visual_tabs(&raw_tabs);
             let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
-            let selected = state.selected_agent_tab();
-
             let density = state.config.density;
             ui.spacing_mut().item_spacing.y = 0.0;
             show_left_header(ui, state, &p, raw_tabs.len());
             ui.add_space(density.sidebar_section_gap());
+            if state.manager_row_visible() {
+                let row_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
+                let mut mgr_action = None;
+                ui.allocate_ui(Vec2::new(row_width, 0.0), |ui| {
+                    mgr_action = super::sidebar::show_pinned_manager_row(ui, state, &p, None, 0.0);
+                });
+                match mgr_action {
+                    Some(super::sidebar::PinnedManagerAction::Unpin) => state.set_manager_pinned(false),
+                    Some(super::sidebar::PinnedManagerAction::Rename) => state.open_manager_rename(),
+                    Some(super::sidebar::PinnedManagerAction::OpenBeside) => state.open_manager_beside(),
+                    Some(super::sidebar::PinnedManagerAction::Open) => state.open_manager_chat(),
+                    None => {}
+                }
+                ui.add_space(density.sidebar_section_gap());
+            }
+            let selected = state.selected_agent_tab();
             if entries.is_empty() {
                 let label = if state.tab_filter_query().is_some() && !state.workspace_tabs().is_empty() {
                     "No matching tabs"
@@ -3315,7 +3329,7 @@ mod tests {
     use super::*;
     use crate::config::DensityPreset;
     use crate::protocol::{AgentSnapshot, TimelineItem};
-    use crate::state::AgentTimeline;
+    use crate::state::{ActiveView, AgentTimeline};
 
     /// Two workspaces of a project with `count` agents each, all with an open tab.
     fn state_with_workspaces(count: usize) -> (egui::Context, AppState) {
@@ -3680,5 +3694,45 @@ mod tests {
         let running_snippet = latest_tab_snippet(&state, id).expect("running tool snippet");
         assert_eq!(running_snippet.tone, SnippetTone::Running);
         assert_eq!(running_snippet.prefix.as_deref(), Some("Running Shell"));
+    }
+
+    #[test]
+    fn left_tabs_rail_pins_manager_at_top_outside_scroll_even_with_zero_tabs() {
+        let (ctx, mut state) = state_with_workspaces(0);
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: crate::manager::PLUGIN.into(),
+            name: Some("Paseo Manager".into()),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        assert!(state.manager_row_visible());
+
+        for view in [ActiveView::Conversation, ActiveView::Settings, ActiveView::Processes] {
+            state.active_view = view;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_left_tabs(ui, &mut state);
+                },
+            );
+            out.textures_delta.clear();
+            let texts: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|t| t == "Manager"),
+                "side-tab view must render pinned Manager row in {view:?}: {texts:?}"
+            );
+        }
     }
 }

@@ -30,6 +30,7 @@ pub(super) enum QuickLaunch {
     VibeMode,
     Resources,
     Statistics,
+    Manager,
 }
 
 impl QuickLaunch {
@@ -40,10 +41,11 @@ impl QuickLaunch {
             Self::Arena => "Agent arena",
             Self::Browser => "Browser",
             Self::Sortie => "Sortie VMs",
-            Self::Cua => "Computer use",
+            Self::Cua => "Computer Use",
             Self::VibeMode => "Vibe mode",
             Self::Resources => "Resources",
             Self::Statistics => "Statistics",
+            Self::Manager => "Manager chat",
         }
     }
 
@@ -58,6 +60,7 @@ impl QuickLaunch {
             Self::VibeMode => Icon::Disc3,
             Self::Resources => Icon::Cpu,
             Self::Statistics => Icon::ChartColumn,
+            Self::Manager => Icon::Sparkles,
         }
     }
 
@@ -68,6 +71,7 @@ impl QuickLaunch {
             Self::Sortie | Self::Cua => Feature::ComputerUse,
             Self::VibeMode => Feature::VoiceVibe,
             Self::Resources | Self::Statistics => Feature::Observability,
+            Self::Manager => Feature::Manager,
         }
     }
 
@@ -82,6 +86,7 @@ impl QuickLaunch {
             Self::VibeMode => true,
             Self::Resources => state.config.builtin_plugin_uis.use_resources(),
             Self::Statistics => state.config.builtin_plugin_uis.use_statistics(),
+            Self::Manager => state.manager_available(),
         }
     }
 
@@ -106,6 +111,7 @@ impl QuickLaunch {
             }
             Self::Resources => state.open_view(ActiveView::Processes),
             Self::Statistics => state.open_view(ActiveView::Statistics),
+            Self::Manager => state.open_manager_chat(),
         }
     }
 }
@@ -128,6 +134,7 @@ const fn feature_launches(feature: Feature) -> &'static [QuickLaunch] {
         Feature::ComputerUse => &[QuickLaunch::Cua, QuickLaunch::Sortie],
         Feature::VoiceVibe => &[QuickLaunch::VibeMode],
         Feature::Observability => &[QuickLaunch::Resources, QuickLaunch::Statistics],
+        Feature::Manager => &[QuickLaunch::Manager],
     }
 }
 
@@ -260,12 +267,12 @@ fn beside(avail: f32) -> Option<Beside> {
 }
 
 /// Opens the wizard with the settings as they are.
-pub(super) fn open(state: &mut AppState) {
+pub(crate) fn open(state: &mut AppState) {
     state.setup = Some(Box::new(Wizard::new(&state.config)));
 }
 
 /// Opens the interactive feature tour directly at the Explore step.
-pub(super) fn open_tour(state: &mut AppState) {
+pub(crate) fn open_tour(state: &mut AppState) {
     state.setup = Some(Box::new(Wizard::new_tour(&state.config)));
 }
 
@@ -384,7 +391,15 @@ impl Wizard {
             } else if self.tour_only && i.key_pressed(Key::Escape) {
                 close = true;
             } else {
-                for (idx, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6]
+                for (idx, key) in [
+                    Key::Num1,
+                    Key::Num2,
+                    Key::Num3,
+                    Key::Num4,
+                    Key::Num5,
+                    Key::Num6,
+                    Key::Num7,
+                ]
                     .into_iter()
                     .enumerate()
                 {
@@ -537,14 +552,16 @@ impl Wizard {
         let mut close = false;
         let avail = ui.available_width();
         let cols: usize = if avail >= 440.0 { 2 } else { 1 };
-        let gap = 8.0;
+        let gap = 6.0;
         let left = |col: usize| ((avail + gap) * col as f32 / cols as f32).floor();
         ui.spacing_mut().item_spacing.y = 0.0;
         for row in Feature::ALL.chunks(cols) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
+                // A card alone in the last row is as wide as the row.
+                let span = if row.len() == 1 { cols } else { 1 };
                 for (col, &feature) in row.iter().enumerate() {
-                    let card_w = left(col + 1) - left(col) - gap;
+                    let card_w = left(col + span) - left(col) - gap;
                     let selected = self.feature == feature;
                     let queued = self.launch_after.is_some_and(|l| l.feature() == feature);
                     if feature_card(ui, p, feature, selected, queued, card_w).clicked() {
@@ -648,7 +665,7 @@ impl Wizard {
         ui.add_space(10.0);
         ui.label(muted(
             p,
-            "Arrow keys and 1 to 6 switch cards. Help and Settings open this tour again.",
+            "Arrow keys and 1 to 7 switch cards. Help and Settings open this tour again.",
         ));
         close
     }
@@ -913,7 +930,7 @@ fn feature_card(
     queued: bool,
     width: f32,
 ) -> egui::Response {
-    let height = ui_row(66.0);
+    let height = ui_row(48.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     crate::render_cache::record_widget(&resp);
     let hot = resp.hovered() || resp.has_focus();
@@ -937,7 +954,7 @@ fn feature_card(
 
     let icon_box = Rect::from_center_size(
         Pos2::new(rect.left() + 24.0, rect.center().y),
-        Vec2::splat(ui_row(28.0)),
+        Vec2::splat(ui_row(26.0)),
     );
     let icon_fill = if selected { p.accent_tint(0.18) } else { neutral_fill(p) };
     ui.painter().rect_filled(icon_box, 6, icon_fill);
@@ -1344,6 +1361,7 @@ mod tests {
             (Feature::ComputerUse, "Take over"),
             (Feature::VoiceVibe, "On this computer"),
             (Feature::Observability, "Cost per day"),
+            (Feature::Manager, "Terminal"),
         ] {
             let texts = preview_texts(|_| {}, Scene::Feature(feature));
             assert!(
@@ -1382,12 +1400,12 @@ mod tests {
 
         assert!(!send_key(&mut tour, &mut state, Key::ArrowRight));
         assert_eq!(tour.feature, Feature::SplitPanes);
-        assert!(!send_key(&mut tour, &mut state, Key::Num6));
-        assert_eq!(tour.feature, Feature::Observability);
+        assert!(!send_key(&mut tour, &mut state, Key::Num7));
+        assert_eq!(tour.feature, Feature::Manager);
         assert!(!send_key(&mut tour, &mut state, Key::ArrowRight));
         assert_eq!(tour.feature, Feature::Themes);
         assert!(!send_key(&mut tour, &mut state, Key::ArrowLeft));
-        assert_eq!(tour.feature, Feature::Observability);
+        assert_eq!(tour.feature, Feature::Manager);
 
         // Escape dismisses standalone tour mode without altering config.
         let before = state.config.clone();

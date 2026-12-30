@@ -1020,7 +1020,16 @@ pub fn compute_frame_key(
     for terminal in &state.terminal_tabs.entries {
         h = hash_opt_str(h, Some(&terminal.id));
         h = hash_opt_str(h, Some(terminal.title.as_deref().unwrap_or(&terminal.name)));
+        let (tag, code) = match state.terminal_command_status(&terminal.id) {
+            crate::terminal_osc::TerminalCommandStatus::Idle => (0u64, 0u64),
+            crate::terminal_osc::TerminalCommandStatus::Working => (1u64, 0u64),
+            crate::terminal_osc::TerminalCommandStatus::Done => (2u64, 0u64),
+            crate::terminal_osc::TerminalCommandStatus::Failed(c) => (3u64, c as u64),
+        };
+        h = hash_u64(h, tag);
+        h = hash_u64(h, code);
     }
+    h = hash_u64(h, state.port_forwards.version);
     h = hash_u64(h, u64::from(state.browser.handle.is_some()));
     for tab in &state.browser.tabs {
         h = hash_opt_str(h, Some(&tab.browser_id));

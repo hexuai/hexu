@@ -116,6 +116,27 @@ export const privateDesktopStateSchema = z.enum([
 ]);
 export type PrivateDesktopState = z.infer<typeof privateDesktopStateSchema>;
 
+/** Download of the desktop image. It stays after a failure, until the next attempt. */
+export const imagePullSchema = z.object({
+  active: z.boolean(),
+  /** Layers that are done, of those seen so far. */
+  done: z.number().int(),
+  total: z.number().int(),
+  line: z.string(),
+  error: z.string().nullable(),
+});
+export type ImagePull = z.infer<typeof imagePullSchema>;
+
+export const prerequisiteSchema = z.object({
+  id: z.enum(["driver", "display", "permissions", "runtime", "image"]),
+  target: z.enum(["this-computer", "private-desktop"]),
+  label: z.string(),
+  state: z.enum(["ok", "warning", "missing", "blocked"]),
+  detail: z.string(),
+  command: z.string().nullable(),
+  action: z.enum(["pull_image"]).nullable(),
+});
+
 export const privateDesktopStatusSchema = z.object({
   runtime: z.enum(["podman", "docker"]).nullable(),
   runtimeAvailable: z.boolean(),
@@ -128,6 +149,7 @@ export const privateDesktopStatusSchema = z.object({
   workspaceShare: workspaceShareModeSchema,
   error: z.string().nullable(),
   setupHint: z.string().nullable(),
+  pull: imagePullSchema.nullable().optional(),
 });
 export type PrivateDesktopStatus = z.infer<typeof privateDesktopStatusSchema>;
 
@@ -159,6 +181,7 @@ export const cuaStatusSchema = z.object({
   privateDesktop: privateDesktopStatusSchema,
   takeover: takeoverStateSchema,
   hints: z.array(z.string()),
+  prerequisites: z.array(prerequisiteSchema).optional(),
   updatedAt: z.string(),
 });
 export type CuaStatus = z.infer<typeof cuaStatusSchema>;
@@ -169,6 +192,7 @@ export const controlActions = [
   "start_private",
   "stop_private",
   "reset_private",
+  "pull_image",
   "take_control",
   "release_control",
   "refresh_diagnostics",
@@ -229,6 +253,11 @@ export const capturePreview = defineRpc({
   input: scopeQuerySchema.extend({
     target: z.enum(["auto", "this-computer", "private-desktop"]).optional(),
     maxDimension: z.number().int().min(160).max(2560).optional(),
+    /** `hash` of the picture that the caller has. With `waitMs`, the answer waits for another one. */
+    knownHash: z.string().max(128).optional(),
+    waitMs: z.number().int().min(0).max(10_000).optional(),
+    /** Pause between two captures while waiting. */
+    intervalMs: z.number().int().min(0).max(5_000).optional(),
   }),
   output: z.object({
     ok: z.boolean(),
@@ -239,6 +268,36 @@ export const capturePreview = defineRpc({
     height: z.number().int().nullable(),
     capturedAt: z.string().nullable(),
     error: z.string().nullable(),
+    hash: z.string().optional(),
+    /** The picture is still the one of `knownHash`, and `base64` is null. */
+    unchanged: z.boolean().optional(),
   }),
 });
 export type PreviewResult = z.infer<typeof capturePreview.output>;
+
+const coordinate = z.number().int().min(0).max(65_535);
+
+/** One input event, with the button mask and the key numbers (X11 keysyms) of the VNC protocol. */
+export const inputEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("pointer"),
+    x: coordinate,
+    y: coordinate,
+    buttons: z.number().int().min(0).max(255),
+  }),
+  z.object({
+    type: z.literal("key"),
+    keysym: z.number().int().min(1).max(0xffff_ffff),
+    down: z.boolean(),
+  }),
+]);
+export type InputEvent = z.infer<typeof inputEventSchema>;
+
+/** Mouse and keyboard for the agent's own desktop, while the user has control. */
+export const sendInput = defineRpc({
+  name: "send_input",
+  input: scopeQuerySchema.extend({
+    events: z.array(inputEventSchema).min(1).max(512),
+  }),
+  output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+});

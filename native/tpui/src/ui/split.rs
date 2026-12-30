@@ -799,6 +799,25 @@ fn render_pane_header(
     }
 
     // Left side: clickable content selector trigger (also draggable to move/swap/re-split pane)
+    let term_status = match content {
+        Some(PaneContent::Terminal { id, .. }) => id
+            .as_deref()
+            .or(state.terminal_tabs.selected.as_deref())
+            .map(|tid| state.terminal_command_status(tid))
+            .unwrap_or_default(),
+        _ => crate::terminal_osc::TerminalCommandStatus::Idle,
+    };
+    if term_status.failed_badge_text().is_some() && right - rect.left() >= 180.0 {
+        let used = super::workspace_tab::paint_failed_exit_badge(
+            ui,
+            p,
+            term_status,
+            right + 4.0,
+            cy,
+            fill,
+        );
+        right -= used;
+    }
     let left_pad = if group_color.is_some() { 8.0 } else { 6.0 };
     let (title_text, has_content) = pane_header_title(state, content);
     let weight = if is_active && has_content { Weight::Medium } else { Weight::Regular };
@@ -812,7 +831,11 @@ fn render_pane_header(
     );
     let picker_resp = ui.interact(picker_rect, id.with("picker"), Sense::click_and_drag());
     picker_resp.widget_info(|| {
-        WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), &title_text)
+        let spoken = match term_status.spoken_label() {
+            Some(st) => format!("{title_text}, {st}"),
+            None => title_text.clone(),
+        };
+        WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), spoken)
     });
     let popup_id = id.with("picker_popup");
     let grip_hit = |pos: Pos2| grip.is_pointer_button_down_on() && pos.x <= right;
@@ -892,7 +915,14 @@ fn render_pane_header(
             }
         }
         Some(PaneContent::Terminal { .. }) => {
-            paint_icon(ui, Icon::SquareTerminal, Pos2::new(x, cy), 14.0, icon_color);
+            super::workspace_tab::paint_terminal_status_mark(
+                ui,
+                p,
+                Pos2::new(x, cy),
+                term_status,
+                Icon::SquareTerminal,
+                icon_color,
+            );
         }
         Some(PaneContent::Browser { id }) => {
             let (_, loading) = crate::ui::browser::browser_title(state, id.as_deref());
@@ -1482,7 +1512,7 @@ mod tests {
         state.selected_workspace_id = Some("ws-1".into());
         state.plugins.push(PluginListItem {
             id: crate::cua::PLUGIN.into(),
-            name: Some("CUA Driver".into()),
+            name: Some("Computer Use".into()),
             enabled: true,
             status: "running".into(),
             ..Default::default()
@@ -1557,7 +1587,7 @@ mod tests {
         assert!(state.is_split_showing_cua());
         let mut names: Vec<String> = pane_names(&state).into_iter().map(|(_, name)| name).collect();
         names.remove(1);
-        assert_eq!(names, ["“Main Agent”", "“Frontend”", "“CUA”"], "the menus name the panes by what they show");
+        assert_eq!(names, ["“Main Agent”", "“Frontend”", "“Computer Use”"], "the menus name the panes by what they show");
 
         for (pane, tab) in [(0, Some("ag-0")), (1, None)] {
             let id = state.split_layout.as_ref().unwrap().pane_ids()[pane];
@@ -1753,7 +1783,7 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> Vec<egui::epaint::ClippedShape> {
         let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1350.0, 820.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 820.0))),
             time: Some(ctx.input(|i| i.time) + 1.0 / 60.0),
             events,
             ..Default::default()
@@ -1827,7 +1857,7 @@ mod tests {
         state.show_left_sidebar = false;
         state.show_right_explorer = true;
         // Wide enough for the names of the tabs.
-        state.right_explorer_width = 430.0;
+        state.right_explorer_width = 480.0;
         state.explorer.active_tab = ExplorerTab::Cua;
         let right_edge = Pos2::new(820.0, 400.0);
 
@@ -1866,7 +1896,7 @@ mod tests {
         state.unsplit_to_content(Some(PaneContent::browser(Some("br-1".into()))));
         assert_eq!(state.active_view, ActiveView::Browser);
         let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-        let cua_pos = find_tab_text_center(&state, &shapes, "CUA");
+        let cua_pos = find_tab_text_center(&state, &shapes, "Computer Use");
         simulate_drag(&ctx, &mut state, cua_pos, right_edge);
         assert!(state.is_split_visible());
         assert!(state.split_layout.as_ref().unwrap().pane_for_browser("br-1").is_some());
@@ -1889,7 +1919,7 @@ mod tests {
         // 6. From single Agent view ("Main Agent"), drag CUA tab onto right edge -> CUA + Agent.
         state.unsplit_all(Some("ag-0".into()));
         let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-        let cua_pos = find_tab_text_center(&state, &shapes, "CUA");
+        let cua_pos = find_tab_text_center(&state, &shapes, "Computer Use");
         simulate_drag(&ctx, &mut state, cua_pos, right_edge);
         assert!(state.is_split_visible());
         assert!(state.split_layout.as_ref().unwrap().pane_for_agent("ag-0").is_some());
@@ -2188,7 +2218,7 @@ mod tests {
         // 2. Drag CUA pane header onto itself -> clean no-op with no drop preview.
         let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
         let cua_pane_before = state.split_layout.as_ref().unwrap().pane_for_cua().unwrap();
-        let cua_hdr = find_pane_header_text_center(&state, &shapes, "CUA", 600.0);
+        let cua_hdr = find_pane_header_text_center(&state, &shapes, "Computer Use", 600.0);
         let cua_self = Pos2::new(cua_hdr.x + 80.0, cua_hdr.y + 120.0);
         let snapshot_before_self_drag = state.split_layout.clone();
         run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(cua_hdr)]);
@@ -2226,7 +2256,7 @@ mod tests {
         // 3. Drag CUA pane header onto Agent pane's Left edge -> moves CUA left of Agent,
         // collapses CUA's old bottom-row parent split cleanly, and never duplicates panes.
         let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
-        let cua_hdr = find_pane_header_text_center(&state, &shapes, "CUA", 600.0);
+        let cua_hdr = find_pane_header_text_center(&state, &shapes, "Computer Use", 600.0);
         let agent_hdr = find_pane_header_text_center(&state, &shapes, "Main Agent", 0.0);
         let agent_left_edge = Pos2::new(36.0, agent_hdr.y + 120.0);
         run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(cua_hdr)]);

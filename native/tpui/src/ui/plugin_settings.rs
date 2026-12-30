@@ -491,6 +491,7 @@ pub(super) fn show(
 ) {
     let key = ui.make_persistent_id("plugin_manager");
     let mut browse = ui.data(|data| data.get_temp::<Browse>(key)).unwrap_or_default();
+    super::ping::mark(ui, "settings.plugins", ui.max_rect());
     let gallery = view.gallery;
     let index = browse.index(view);
     let check = view.features.plugin_source_updates || view.features.plugin_registry;
@@ -741,6 +742,7 @@ fn show_row(
         (Icon::CirclePause, "Disabled", p.foreground_muted)
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(90.0)), Sense::click());
+    super::ping::mark(ui, &format!("settings.plugin.{}", entry.id), rect);
     if resp.clicked() {
         browse.open = Open {
             details: (!expanded).then(|| entry.id.to_owned()),

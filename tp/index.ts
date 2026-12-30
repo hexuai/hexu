@@ -20,11 +20,13 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { checkSetting, help, note, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
 import type { Invocation } from "./cli.ts";
+import { computerUsePrerequisites, computerUseText } from "./computer-use.ts";
 import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
 import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
-import { flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
+import { acquireLockFile, flushDir, flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
+import type { LockHandle } from "./files.ts";
 import { defaultMigrateContext, emitMigrateReport, runMigrate } from "./migrate.ts";
 import { syncBundledPlugins } from "./plugins.ts";
 import type { SyncBundledPluginsResult } from "./plugins.ts";
@@ -448,9 +450,11 @@ function activateRelease(release: string): void {
   if (previous && previousTag && !existsSync(join(OPT, previous, ".tp-tag"))) {
     replaceFile(join(OPT, previous, ".tp-tag"), `${previousTag}\n`);
   }
+  // Persist previous BEFORE flipping current so a crash right after the flip
+  // still leaves `tp rollback` knowing the prior release.
+  if (previous && previous !== release) replaceFile(join(OPT, "previous"), `${previous}\n`);
   if (IS_WIN) replaceFile(join(OPT, "current"), `${release}\n`);
   else replaceLink(release, join(OPT, "current"));
-  if (previous) replaceFile(join(OPT, "previous"), `${previous}\n`);
   const tag = readTag(join(OPT, release, ".tp-tag"));
   const record = join(OPT, "release");
   if (tag === undefined) rmSync(record, { force: true });
@@ -459,20 +463,8 @@ function activateRelease(release: string): void {
   linkUi();
 }
 
-function acquireInstallLock(): string {
-  const lock = join(PREFIX, "opt", ".turbopaseo.lock");
-  mkdirSync(dirname(lock), { recursive: true });
-  for (let attempt = 0; ; attempt++) {
-    try {
-      writeFileSync(lock, String(process.pid), { flag: "wx" });
-      return lock;
-    } catch (error) {
-      if ((error as { code?: string }).code !== "EEXIST") throw error;
-      const owner = Number(readFileSync(lock, "utf8"));
-      if (attempt > 0 || !Number.isSafeInteger(owner) || owner <= 0 || isRunning(owner)) fail("locked", `another tp (PID ${owner}) is changing ${OPT}`, "try again when it is done");
-      rmSync(lock, { force: true }); // left by a tp that was killed
-    }
-  }
+function acquireInstallLock(): LockHandle {
+  return acquireLockFile(join(PREFIX, "opt", ".turbopaseo.lock"), { label: OPT });
 }
 
 function lockedSync<T>(change: () => T): T {
@@ -480,7 +472,7 @@ function lockedSync<T>(change: () => T): T {
   try {
     return change();
   } finally {
-    rmSync(lock, { force: true });
+    lock.release();
   }
 }
 
@@ -490,17 +482,7 @@ async function locked<T>(change: () => Promise<T>): Promise<T> {
   try {
     return await change();
   } finally {
-    rmSync(lock, { force: true });
-  }
-}
-
-function isRunning(pid: number): boolean {
-  if (!(pid > 0)) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as { code?: string }).code === "EPERM";
+    lock.release();
   }
 }
 
@@ -549,13 +531,29 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
   }
   const target = macAppTarget(HOME_DIR, existing);
   const legacy = legacyMacAppPath(target, existing);
+  const targetDir = dirname(target);
+  // Recover an interrupted macOS .app swap if a previous run was killed after moving target aside.
+  if (!existsSync(target) && existsSync(targetDir)) {
+    const oldPrefix = `.${basename(target)}.`;
+    const leftovers = readdirSync(targetDir)
+      .filter((name) => name.startsWith(oldPrefix) && name.endsWith(".old"))
+      .sort();
+    if (leftovers.length > 0) {
+      const recovery = join(targetDir, leftovers[leftovers.length - 1]!);
+      try {
+        renameSync(recovery, target);
+        flushDir(targetDir);
+      } catch {
+        // Proceed with fresh install if backup recovery fails.
+      }
+    }
+  }
   if (existing?.kind === "macos-app" && existing.sha256 === expected && existsSync(target) && legacy === undefined) {
     return false;
   }
-  const stage = join(OPT, ".tpui-macos-stage");
+  const stage = join(OPT, `.tpui-macos-stage.${process.pid}`);
   const disk = join(stage, "disk");
   const dmg = join(stage, "tpui-macos.dmg");
-  const targetDir = dirname(target);
   const staged = join(targetDir, `.${basename(target)}.${process.pid}.new`);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(disk, { recursive: true });
@@ -577,6 +575,7 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
     if (ditto.status !== 0) fail("io", `ditto could not copy ${basename(sourceBundle)}`);
     spawnSync("hdiutil", ["detach", "-quiet", "-force", disk], { stdio: "ignore" });
     mounted = false;
+    flushTree(staged);
     const probe = spawnSync(join(staged, "Contents", "MacOS", MAC_APP_EXECUTABLE), ["--version"], { stdio: "ignore" });
     if (probe.status !== 0) fail("io", `downloaded ${basename(sourceBundle)} did not start`);
     const backup = join(targetDir, `.${basename(target)}.${process.pid}.old`);
@@ -584,8 +583,16 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
     if (existsSync(target)) renameSync(target, backup);
     try {
       renameSync(staged, target);
+      flushDir(targetDir);
     } catch (error) {
-      if (existsSync(backup) && !existsSync(target)) renameSync(backup, target);
+      if (existsSync(backup) && !existsSync(target)) {
+        try {
+          renameSync(backup, target);
+          flushDir(targetDir);
+        } catch {
+          // Keep the original error.
+        }
+      }
       throw error;
     }
     rmSync(backup, { recursive: true, force: true });
@@ -620,14 +627,17 @@ async function updateUiOnly(tag: string, appImageFlag: boolean): Promise<boolean
   if (existing?.kind === "standalone-appimage" && !appImageFlag) {
     if (existing.sha256 === expected) return false;
     const bytes = await download(tag, spec.asset, expected);
-    const staged = join(dirname(existing.path), `.${basename(existing.path)}.new`);
-    writeFileSync(staged, bytes);
-    chmodSync(staged, 0o755);
-    if (!runLinuxUiHelper(staged, ["--version"], true)) {
+    const staged = join(dirname(existing.path), `.${basename(existing.path)}.${process.pid}.new`);
+    try {
+      writeFileSync(staged, bytes);
+      chmodSync(staged, 0o755);
+      if (!runLinuxUiHelper(staged, ["--version"], true)) {
+        fail("io", `downloaded ${spec.asset} did not start`);
+      }
+      replaceExecutable(existing.path, staged);
+    } finally {
       rmSync(staged, { force: true });
-      fail("io", `downloaded ${spec.asset} did not start`);
     }
-    replaceExecutable(existing.path, staged);
     return true;
   }
 
@@ -642,28 +652,33 @@ async function updateUiOnly(tag: string, appImageFlag: boolean): Promise<boolean
   }
 
   const bytes = await download(tag, spec.asset, expected);
-  const staged = join(targetDir, `.${spec.storedName}.new`);
-  writeFileSync(staged, bytes);
-  if (spec.isWindowsExe) {
-    if (spawnSync(staged, ["--version"], { stdio: "ignore" }).status !== 0) {
-      rmSync(staged, { force: true });
-      fail("io", `downloaded ${spec.asset} did not start`);
+  const staged = join(targetDir, `.${spec.storedName}.${process.pid}.new`);
+  try {
+    writeFileSync(staged, bytes);
+    if (spec.isWindowsExe) {
+      if (spawnSync(staged, ["--version"], { stdio: "ignore" }).status !== 0) {
+        fail("io", `downloaded ${spec.asset} did not start`);
+      }
+    } else {
+      chmodSync(staged, 0o755);
+      if (!runLinuxUiHelper(staged, ["--version"], spec.isAppImage)) {
+        fail("io", `downloaded ${spec.asset} did not start (needs glibc 2.28 or newer)`);
+      }
     }
-  } else {
-    chmodSync(staged, 0o755);
-    if (!runLinuxUiHelper(staged, ["desktop-files", targetDir], spec.isAppImage)) {
-      rmSync(staged, { force: true });
-      fail("io", `downloaded ${spec.asset} did not start (needs glibc 2.28 or newer)`);
+    replaceExecutable(target, staged);
+    if (!spec.isWindowsExe) {
+      runLinuxUiHelper(target, ["desktop-files", targetDir], spec.isAppImage);
     }
+  } finally {
+    rmSync(staged, { force: true });
   }
-  replaceExecutable(target, staged);
-  // If switching between raw binary and AppImage inside the same dir, remove the previous flavor.
+  replaceFile(join(targetDir, ".tp-tpui-tag"), `${tag}\n`);
+  // Relink bin/tpui BEFORE removing the old flavor so bin/tpui never dangles.
+  linkUi();
   if (!IS_WIN) {
     const other = join(targetDir, spec.isAppImage ? "tpui" : "tpui.AppImage");
     if (existsSync(other)) rmSync(other, { force: true });
   }
-  replaceFile(join(targetDir, ".tp-tpui-tag"), `${tag}\n`);
-  linkUi();
   return true;
 }
 
@@ -745,23 +760,29 @@ async function updateTp(tag: string): Promise<boolean> {
   const expected = await fetchSha256(tag, name);
   if (expected === sha256(readFileSync(self))) return false;
   const bytes = await download(tag, name, expected);
-  writeFileSync(`${self}.new`, bytes);
-  flushFile(`${self}.new`);
-  if (!IS_WIN) {
-    chmodSync(`${self}.new`, 0o755);
-    renameSync(`${self}.new`, self);
-    return true;
-  }
-  const old = `${self}.old`;
-  rmSync(old, { force: true });
-  renameSync(self, old);
+  const staged = `${self}.${process.pid}.new`;
   try {
-    renameSync(`${self}.new`, self);
-  } catch (error) {
-    renameSync(old, self);
-    throw error;
+    writeFileSync(staged, bytes);
+    flushFile(staged);
+    if (!IS_WIN) {
+      chmodSync(staged, 0o755);
+      renameSync(staged, self);
+      flushDir(dirname(self));
+      return true;
+    }
+    const old = `${self}.old`;
+    rmSync(old, { force: true });
+    renameSync(self, old);
+    try {
+      renameSync(staged, self);
+    } catch (error) {
+      if (existsSync(old) && !existsSync(self)) renameSync(old, self);
+      throw error;
+    }
+    return true;
+  } finally {
+    rmSync(staged, { force: true });
   }
-  return true;
 }
 
 /** Deletes the installation. Returns false if absent. */
@@ -903,12 +924,13 @@ function doctor(home: string, flags: string[]): void {
     issues.push("workspace-sandbox is set to cgroup, but the running daemon has no delegated workspaces cgroup; run tp restart");
   }
   const tag = binary === undefined ? null : installedTag() ?? null;
-  result({ prefix: PREFIX, tag, home, endpoint, configured_endpoint: config.endpoint, daemon, executable, worker_executable, listener, issues }, [
+  const computerUse = computerUsePrerequisites();
+  result({ prefix: PREFIX, tag, home, endpoint, configured_endpoint: config.endpoint, daemon, executable, worker_executable, listener, issues, computer_use: computerUse }, [
     `prefix: ${PREFIX}`, `release: ${tag ?? currentRelease() ?? "none"}`, `home: ${home}`,
     `configured endpoint: ${config.endpoint}`, `target endpoint: ${endpoint}`,
     `listener ownership: ${listener}`, `daemon executable: ${executable ?? "unknown"}`,
     ...(worker_executable ? [`worker executable: ${worker_executable}`] : []),
-    ...(daemon ? [daemonText(daemon)] : []), ...issues,
+    ...(daemon ? [daemonText(daemon)] : []), ...issues, ...computerUseText(computerUse),
   ].join("\n"));
 }
 
@@ -1132,8 +1154,11 @@ async function run({ command, args, words }: Invocation): Promise<void> {
             }
             const optReal = existsSync(OPT) ? realpathSync(OPT) : null;
             const runningSupervisorRelease = exe && optReal ? executableRelease(exe, optReal) : undefined;
-            if (runningSupervisorRelease && runningSupervisorRelease !== currentRelease()) {
-              restart(binary, home, () => {});
+            const needsFullRestart =
+              (runningSupervisorRelease !== undefined && runningSupervisorRelease !== currentRelease()) ||
+              (paseoChanged && runningSupervisorRelease === undefined);
+            if (needsFullRestart) {
+              restart(binary, home, () => {}, { previousBinary: exe ?? undefined });
             } else {
               reload(binary, home, () => {});
             }
@@ -1208,6 +1233,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         if (!item) fail("not_found", args.tag ? `no retained release matches ${args.tag}` : "no previous release", "see: tp releases");
         if (!item.active) {
           activateRelease(item.directory);
+          syncActiveReleasePlugins(directory, item.tag ?? item.directory);
           note("switch a running daemon with tp restart");
         }
         return result({ ...item, active: true, rollback: false, changed: !item.active }, `active release: ${item.tag ?? item.directory}`);

@@ -41,7 +41,7 @@ Open via **Settings → Local daemon**, sidebar host switcher, **Settings → Co
 
 **+** opens a libghostty-vt terminal or embedded browser tab. Clients on one daemon (incl. mobile and stock 0.23.0) share terminals; size/colors follow last-active client.
 
-Agent, terminal, browser, and CUA tabs split identically: drag to viewport/pane edge or center, right-click (**Split right/down**, **Show in place of** another pane's tab, **Close pane**), or use pane header selector; supports multiple side-by-side terminals/browsers, shortcuts (`Ctrl+\`, `Ctrl+Shift+\`, `Ctrl+[`, `Ctrl+]`, `Ctrl+Shift+W`, `Ctrl+Alt+\`), and palette split actions.
+Agent, terminal, browser, and Computer Use tabs split identically: drag to viewport/pane edge or center, right-click (**Split right/down**, **Show in place of** another pane's tab, **Close pane**), or use pane header selector; supports multiple side-by-side terminals/browsers, shortcuts (`Ctrl+\`, `Ctrl+Shift+\`, `Ctrl+[`, `Ctrl+]`, `Ctrl+Shift+W`, `Ctrl+Alt+\`), and palette split actions.
 
 ![Agent conversation with an inline diff split alongside an embedded browser and a terminal](../images/screenshots/tpui-split.png)
 
@@ -73,13 +73,15 @@ Reload agent skills after install.
 
 ![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](../images/screenshots/tpui-board.png)
 
-### Computer use (CUA)
+### Computer Use
 
-[CUA driver plugin](../../plugins/cua-driver/README.md) on daemon host adds right-pane **CUA** tab, active-use composer **CUA** pill, and palette **Explorer: CUA computer use** / **Split with CUA computer use** (splittable):
-- Modes (per-agent or workspace default): **Off**, **Let it choose**, **This computer** (host `cua-driver`; **Enable local control** defaults off; **Take control** pauses agent input, **Hand back** resumes), **Its own desktop** (Podman/Docker Linux container, **Shared**/**Per-agent**, optional RO/RW workspace mount, confirmed **Reset desktop**).
-- **Screen preview** takes on-demand screenshots; **Diagnostics** checks health, permissions, custom socket override.
+The [Computer Use plugin](../../plugins/cua-driver/README.md) on the daemon host adds the right-pane tab **Computer Use**, the same page under **Tools → Plugins** (with compiled plugins on), a composer pill while an agent uses it, and the palette commands **Explorer: Computer Use** / **Split with Computer Use** (splittable):
+- **Where this agent works** (per agent or workspace default) has four tiles: **Off**, **Let it choose**, **This computer**, and **Its own desktop** (Podman/Docker container). The last two show their screen live while it is in view.
+- **Take control** pauses the agent; **Hand back** resumes it. With its own desktop, the panel then shows that desktop in full, and a click on it sends it your mouse and keyboard. **Open Computer Use in split pane**, at the top of the tab, puts the panel beside the conversation.
+- **Setup** lists what each place needs on the daemon host, with **Copy command**, **Pull desktop image**, and **Recheck**. `tp doctor` prints the same list.
+- **Diagnostics** checks driver health and permissions, and sets a custom socket.
 
-![CUA panel showing local driver controls, isolated desktop status and a live screen preview beside an active agent](../images/screenshots/tpui-cua.png)
+![Computer Use panel with four places to work in a grid, two of them showing a live screen, beside an agent](../images/screenshots/tpui-cua.png)
 
 ### Finding a workspace
 

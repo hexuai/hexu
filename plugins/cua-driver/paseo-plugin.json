@@ -1,6 +1,6 @@
 {
   "id": "cua-driver",
-  "name": "CUA Driver",
-  "description": "Configure computer-use targets (this computer or private desktop) via @trycua/cua-driver.",
+  "name": "Computer Use",
+  "description": "Let agents use this computer or a desktop of their own, watch their screen and take control.",
   "requirements": { "paseo": ">=0.23.0" }
 }

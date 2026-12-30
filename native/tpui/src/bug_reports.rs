@@ -381,6 +381,8 @@ pub struct Case {
     target: String,
     branch: String,
     pushed: String,
+    /// Preserved commit timestamp for idempotent PR publish retries after a push succeeds.
+    pull_commit_time: i64,
     pub history: Vec<Event>,
 }
 
@@ -844,6 +846,15 @@ impl Desk {
         let root = self.settings.folder();
         let wishes = self.settings.instructions.trim();
         let place = prepare_checkout_dir(&root, case, !wishes.is_empty()).map_err(text)?;
+        struct CleanupDir(Option<PathBuf>);
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                if let Some(path) = self.0.take() {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+            }
+        }
+        let mut cleanup_place = CleanupDir(Some(place.clone()));
         let write = |name: &str, bytes: &[u8]| {
             let path = place.join(name);
             std::fs::create_dir_all(path.parent().unwrap_or(&place)).and_then(|()| std::fs::write(&path, bytes)).map_err(text)
@@ -866,6 +877,7 @@ impl Desk {
         let has_daemon = case.of_daemon && github::add_daemon_source(&place.join("source"));
         let sandbox = self.sandbox(case, &place);
         self.go_on()?;
+        cleanup_place.0 = None;
         let facts = Facts {
             repository: repository.name,
             branch,
@@ -937,7 +949,8 @@ impl Desk {
         let _ = std::fs::create_dir_all(self.settings.folder());
         std::fs::create_dir(case.place.join(prompts::out_folder(case.attempt))).map_err(failed)?;
         if let Some(text) = text {
-            std::fs::write(case.place.join("follow-up.md"), self.rules.clean(&text).text).map_err(failed)?;
+            crate::session::write_private(&case.place, "follow-up.md", self.rules.clean(&text).text.as_bytes())
+                .map_err(failed)?;
         }
         let (confined, refused) = case.run.as_ref().map_or((false, false), |run| (run.confined, run.alone));
         let task = Task {
@@ -989,7 +1002,8 @@ impl Desk {
         let body = self.final_text(case, &case.pull, &fixes)?;
         let who = github::account(self.settings.own_address)?;
         let summary = case.fix.as_ref().map(|fix| self.draft("", &fix.summary).body).unwrap_or_default();
-        let commit = repository.commit(change, &who, &[&case.pull.title, &summary], case.updated)?;
+        let commit_time = if case.pull_commit_time != 0 { case.pull_commit_time } else { case.updated };
+        let commit = repository.commit(change, &who, &[&case.pull.title, &summary], commit_time)?;
         let target = if case.target.is_empty() { repository.place_for_branch()? } else { case.target.clone() };
         self.go_on()?;
         let before = Some(case.pushed.as_str()).filter(|commit| !commit.is_empty());
@@ -1101,7 +1115,11 @@ fn known_text(found: &Result<Found, String>) -> String {
 fn take_lock(dir: &Path) -> Option<std::fs::File> {
     let open = || {
         std::fs::create_dir_all(dir)?;
-        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("lock"))
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        opts.open(dir.join("lock"))
     };
     let file = open().inspect_err(|error| log::warn!("the bug reports cannot be locked: {error}")).ok()?;
     file.try_lock().ok().map(|()| file)
@@ -1615,6 +1633,9 @@ impl BugReports {
                 if case.branch.is_empty() {
                     case.branch = format!("fix-{}-{}", case.id, case.attempt);
                 }
+                if case.pull_commit_time == 0 {
+                    case.pull_commit_time = case.updated;
+                }
                 let case = case.clone();
                 self.save();
                 self.job(id, settings, ctx, move |desk| Outcome::Pull(desk.open_pull(&case)));
@@ -1792,6 +1813,7 @@ impl BugReports {
                         let is_fixed = fix.fixed;
                         let summary = fix.summary.clone();
                         (case.fix, case.pull, case.change) = (Some(fix), draft, change);
+                        case.pull_commit_time = 0;
                         if !is_fixed {
                             return failed(self, &format!("No fix: {summary}"));
                         }
@@ -1824,6 +1846,7 @@ impl BugReports {
                 let is_draft = if case.is_update() { case.is_draft() } else { settings.drafts };
                 case.status = is_draft.then(|| PullStatus { draft: true, ..PullStatus::default() });
                 (case.target, case.branch, case.pushed) = (target, branch, commit);
+                case.pull_commit_time = 0;
                 (case.pull_link, case.checked) = (Some(link), 0);
                 self.go_on(&id, Step::Pull, settings, state, ctx);
             }
@@ -2190,8 +2213,10 @@ impl BugReports {
                     case.stop("The chat of the agent is gone");
                     changed = true;
                 } else if self.requested.insert(run.agent.clone()) {
-                    // The connection was lost before the answer. The same ID gives the same agent.
-                    self.outbox.push(create(&case.title, &case.place, case.workspace_id.as_deref(), run, Vec::new()));
+                    // The connection was lost before the answer. Reload persisted pictures so the
+                    // retried create request matches the original fingerprint in CreationService.
+                    let images = load_case_pictures(&case.place, case.pictures);
+                    self.outbox.push(create(&case.title, &case.place, case.workspace_id.as_deref(), run, images));
                 }
                 continue;
             };
@@ -2569,6 +2594,20 @@ fn new_run(step: Step, choice: AgentChoice, confined: bool, settings: &Settings,
     let usual = || provider.and_then(|provider| needs::choose_mode(chosen, provider, alone));
     let mode = if confined { Some(sandbox::MODE.to_owned()) } else { usual() };
     Run { agent: crate::browser::new_uuid_v4(), choice, mode, confined, alone, step, begun: now(), ..Run::default() }
+}
+
+fn load_case_pictures(place: &Path, count: u32) -> Vec<(String, String)> {
+    use base64::Engine as _;
+    let mut images = Vec::new();
+    for at in 1..=count {
+        if let Ok(picture) = std::fs::read(place.join(format!("pictures/{at}.png"))) {
+            images.push((
+                base64::engine::general_purpose::STANDARD.encode(&picture),
+                "image/png".to_owned(),
+            ));
+        }
+    }
+    images
 }
 
 fn create(title: &str, place: &Path, workspace_id: Option<&str>, run: &Run, images: Vec<(String, String)>) -> UiCommand {

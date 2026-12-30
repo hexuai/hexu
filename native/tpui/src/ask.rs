@@ -47,11 +47,11 @@ pub enum Ask {
     UpdatePlugin { id: String, proposal: Value },
     InstallPlugin(String),
     /// Keep a typed command locally until the plugin answers.
-    Daybreak { agent_id: String, value: bool, command: Option<String> },
+    Daybreak { agent_id: String, value: bool, command: Option<String>, seq: u64 },
     /// The messages waiting for an agent, and every change of them from now on.
     Queue { agent_id: String },
     /// Takes a waiting message back, into the message box if it is to be edited.
-    WithdrawQueued { agent_id: String, message_id: String, edit: bool },
+    WithdrawQueued { agent_id: String, message_id: String, edit: bool, fallback_text: Option<String> },
     /// Sends a waiting message now.
     PromoteQueued { agent_id: String, message_id: String, interrupt: bool },
     Commands(CommandTarget),
@@ -88,6 +88,8 @@ pub enum Ask {
     BugTriageCreateWorkspace { case_id: String, project_id: String, path: String, title: String },
     /// Updates the title of an existing Bug Reports workspace when triage or issue filing refines it.
     BugTriageRenameWorkspace { workspace_id: String, title: String },
+    /// Requests a short-lived ticket to open a multiplexed TCP network tunnel to the daemon.
+    NetworkTunnelTicket,
 }
 
 impl Ask {
@@ -230,6 +232,9 @@ impl Ask {
                 "type": "workspace.title.set.request",
                 "workspaceId": workspace_id,
                 "title": title,
+            }),
+            Self::NetworkTunnelTicket => json!({
+                "type": "network.tunnel.create_ticket.request",
             }),
         };
         message["requestId"] = json!(request_id);
@@ -422,6 +427,17 @@ mod tests {
                 "requestId": "r1",
                 "workspaceId": "wks_1",
                 "title": "#42 Tab strip jumps",
+            })
+        );
+    }
+
+    #[test]
+    fn network_tunnel_ticket_request_serializes_wire_type() {
+        assert_eq!(
+            sent(&Ask::NetworkTunnelTicket),
+            json!({
+                "type": "network.tunnel.create_ticket.request",
+                "requestId": "r1",
             })
         );
     }

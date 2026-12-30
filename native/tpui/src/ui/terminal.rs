@@ -396,6 +396,7 @@ fn show_session_in_slot(
             dock.typed_at = now;
         }
     }
+    let gained_focus_now = pressed || response.gained_focus();
     let claim = dock.ready && std::mem::take(&mut dock.claim);
     let resize = dock.ready
         && (claim
@@ -627,6 +628,9 @@ fn show_session_in_slot(
             terminal_id: id.clone(),
             data,
         });
+    }
+    if gained_focus_now {
+        state.focus_terminal_tab(&id);
     }
 }
 
@@ -1378,8 +1382,12 @@ pub(crate) fn terminal_title(state: &AppState, terminal_id: Option<&str>) -> Str
 }
 
 pub fn rail(ui: &Ui, state: &AppState, available: f32, others: impl FnOnce() -> f32) -> Rail {
-    let titles = visible_tabs(state).map(|terminal| short_title(full_title(terminal)));
-    Rail::new(ui, titles, false, available, others)
+    let items = visible_tabs(state).map(|terminal| {
+        let status = state.terminal_command_status(&terminal.id);
+        let extra = super::workspace_tab::terminal_status_badge_width(ui, status);
+        (short_title(full_title(terminal)), extra)
+    });
+    Rail::new_with_extras(ui, items, false, available, others)
 }
 
 pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {
@@ -1403,18 +1411,21 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
                 .split_layout
                 .as_ref()
                 .is_some_and(|layout| Some(layout.active_pane) == split_pane_id);
+        let command_status = state.terminal_command_status(&terminal.id);
+        let base_title = full_title(terminal);
         Tab {
             id: &terminal.id,
-            title: short_title(full_title(terminal)),
-            tooltip: full_title(terminal),
+            title: short_title(base_title),
+            tooltip: base_title,
             icon: Icon::SquareTerminal,
             selected: (state.active_view == ActiveView::Terminal
                 && state.terminal_tabs.selected.as_ref() == Some(&terminal.id))
                 || active_in_split,
             loading: false,
+            command_status,
             pinned: false,
             close_label: "Close terminal",
-            name: Some(full_title(terminal)),
+            name: Some(base_title),
             split_content: Some(PaneContent::terminal(
                 Some(terminal.id.clone()),
                 workspace.clone(),
@@ -1444,8 +1455,9 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
                 if state.terminal_dock.error.is_some() {
                     state.observe_terminal(false, None, 24, 80);
                 }
-                state.terminal_tabs.selected = Some(id);
+                state.terminal_tabs.selected = Some(id.clone());
                 state.active_view = ActiveView::Terminal;
+                state.focus_terminal_tab(&id);
             }
         }
         Some((id, Action::Split(axis))) => {

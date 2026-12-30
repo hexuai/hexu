@@ -286,7 +286,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 85] = [
+    const ALL: [Self; 86] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -340,6 +340,7 @@ impl Command {
         Self::ExplorerTab(ExplorerTab::Board),
         Self::ExplorerTab(ExplorerTab::Sortie),
         Self::ExplorerTab(ExplorerTab::Cua),
+        Self::ExplorerTab(ExplorerTab::Memory),
         Self::TerminalTabs,
         Self::ToggleQuickTerminal,
         Self::BrowserTabs,
@@ -408,6 +409,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Board) => state.features().workspace_board,
             Self::ExplorerTab(ExplorerTab::Sortie) => state.sortie_available(),
             Self::ExplorerTab(ExplorerTab::Cua) => state.cua_available(),
+            Self::ExplorerTab(ExplorerTab::Memory) => state.manager_available(),
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
             Self::ToggleQuickTerminal => super::quick_terminal::is_usable(state),
             Self::Stroll => !state.config.zen_mode,
@@ -497,7 +499,7 @@ impl Command {
             Self::SplitVertical => "Split down",
             Self::SplitWithTerminal => "Split with terminal",
             Self::SplitWithBrowser => "Split with browser",
-            Self::SplitWithCua => "Split with CUA computer use",
+            Self::SplitWithCua => "Split with Computer Use",
             Self::CloseSplitPane => "Close pane",
             Self::UnsplitAll => "Show only this pane",
             Self::NextSplitPane => "Next pane",
@@ -535,7 +537,8 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Subagents) => "Explorer: subagents",
             Self::ExplorerTab(ExplorerTab::Board) => "Explorer: messaging board",
             Self::ExplorerTab(ExplorerTab::Sortie) => "Explorer: Sortie sessions",
-            Self::ExplorerTab(ExplorerTab::Cua) => "Explorer: CUA computer use",
+            Self::ExplorerTab(ExplorerTab::Cua) => "Explorer: Computer Use",
+            Self::ExplorerTab(ExplorerTab::Memory) => "Explorer: Manager memory",
             Self::TerminalTabs => "Workspace terminals",
             Self::ToggleQuickTerminal => "Quick terminal",
             Self::BrowserTabs => "Workspace browsers",
@@ -642,6 +645,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Board) => "workspace agents swarm coordination posts mentions",
             Self::ExplorerTab(ExplorerTab::Sortie) => "workspace sortie vm shell session logs",
             Self::ExplorerTab(ExplorerTab::Cua) => "cua computer use desktop screen control driver private",
+            Self::ExplorerTab(ExplorerTab::Memory) => "manager memory facts preferences notes compress",
             Self::TerminalTabs => "shell console bash",
             Self::ToggleQuickTerminal => "shell console bash quake drop down slide",
             Self::BrowserTabs => "web browser tab preview url page",
@@ -736,6 +740,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Board) => Icon::MessageSquare,
             Self::ExplorerTab(ExplorerTab::Sortie) => Icon::Server,
             Self::ExplorerTab(ExplorerTab::Cua) => Icon::Monitor,
+            Self::ExplorerTab(ExplorerTab::Memory) => Icon::Brain,
             Self::TerminalTabs | Self::ToggleQuickTerminal => Icon::SquareTerminal,
             Self::BrowserTabs => Icon::Globe,
             Self::NextAttention => Icon::Bell,

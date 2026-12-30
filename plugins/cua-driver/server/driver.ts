@@ -320,7 +320,7 @@ export function parsePermissionsOutput(
         : `Accessibility: ${accessibility}, Screen Recording: ${screenRecording}`,
       actionHint: granted
         ? null
-        : "Run `cua-driver permissions grant` or enable Accessibility and Screen Recording in System Settings.",
+        : "Enable Accessibility and Screen Recording for Cua Driver in System Settings.",
     };
   }
 
@@ -347,10 +347,10 @@ export function parsePermissionsOutput(
   let actionHint: string | null = null;
   if (isWayland && isKde) {
     actionHint =
-      "On KDE Plasma Wayland, run `cua-driver kwin-capture on` for exact window capture.";
+      "On KDE Plasma Wayland, exact window capture needs the command: cua-driver kwin-capture on";
   } else if (x11Probe && x11Probe.status !== "ok" && isWayland) {
     actionHint =
-      "Running under Wayland without full X11 access. Use Private Desktop for isolated Linux control or check `cua-driver doctor`.";
+      "Running under Wayland without full X11 access. Use its own desktop for isolated control, or see Diagnostics.";
   }
 
   return {
@@ -492,6 +492,16 @@ export class CuaDriverManager {
 
   private managedChild: ChildProcess | null = null;
   private managedSocket: string | null = null;
+  private lifecycleQueue: Promise<unknown> = Promise.resolve();
+
+  private orderedLifecycle<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.lifecycleQueue.then(run, run);
+    this.lifecycleQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
   private cachedManifest: { binaryPath: string; manifest: CuaManifest } | null = null;
   private cachedDiagnostics: {
     key: string;
@@ -597,7 +607,7 @@ export class CuaDriverManager {
         permissions: parsePermissionsOutput(null, [], this.platform),
         lastCheckedAt: new Date(checkedAt).toISOString(),
         error:
-          "cua-driver binary not found. Install @trycua/cua-driver or set a custom binary path.",
+          "cua-driver binary not found. The setup list has the command that installs it.",
       };
       this.cachedDiagnostics = { key: cacheKey, checkedAt, status };
       return status;
@@ -688,132 +698,221 @@ export class CuaDriverManager {
     return status;
   }
 
-  async startLocal(config: CuaConfig): Promise<{ ok: boolean; message: string | null }> {
-    if (!config.localControlEnabled) {
-      return {
-        ok: false,
-        message: "Enable local control before starting the local cua-driver daemon.",
-      };
-    }
-    const { socketPath, usingCustomSocket } = effectiveSocketPath(
-      config,
-      this.dataDir,
-      this.platform,
-      this.tempDir,
-    );
-    if (usingCustomSocket) {
-      const status = await this.inspect(config, true);
-      return status.running
-        ? { ok: true, message: `Connected to custom socket ${socketPath}.` }
-        : {
-            ok: false,
-            message: `Custom socket ${socketPath} is externally managed and not responding.`,
-          };
-    }
-
-    const current = await this.inspect(config, false);
-    if (!current.available || !current.binaryPath) {
-      return {
-        ok: false,
-        message: "cua-driver binary not found on this host.",
-      };
-    }
-    if (this.isManagedAlive(socketPath) || current.running) {
-      return { ok: true, message: "Local cua-driver daemon is already running." };
-    }
-
-    await mkdir(this.dataDir, { recursive: true, mode: 0o700 });
-    const pidFile = path.join(this.dataDir, "cua-driver.pid");
-    const args = buildServeArgs(config, socketPath, pidFile, this.getManifest());
-    const child = this.spawn(current.binaryPath, args, {
-      stdio: "ignore",
-      env: { ...this.env, CUA_DRIVER_EMBEDDED: "1" },
-    });
-    this.managedChild = child;
-    this.managedSocket = socketPath;
-    child.once("exit", () => {
-      if (this.managedChild === child) {
-        this.managedChild = null;
-        this.managedSocket = null;
-        this.invalidateCache();
+  async startLocal(
+    configOrGetter: CuaConfig | (() => Promise<CuaConfig>),
+  ): Promise<{ ok: boolean; message: string | null }> {
+    return this.orderedLifecycle(async () => {
+      const config =
+        typeof configOrGetter === "function"
+          ? await configOrGetter()
+          : configOrGetter;
+      if (!config.localControlEnabled) {
+        return {
+          ok: false,
+          message: "Enable local control before starting the local cua-driver daemon.",
+        };
       }
-    });
+      const { socketPath, usingCustomSocket } = effectiveSocketPath(
+        config,
+        this.dataDir,
+        this.platform,
+        this.tempDir,
+      );
+      if (usingCustomSocket) {
+        const status = await this.inspect(config, true);
+        return status.running
+          ? { ok: true, message: `Connected to custom socket ${socketPath}.` }
+          : {
+              ok: false,
+              message: `Custom socket ${socketPath} is externally managed and not responding.`,
+            };
+      }
 
-    // Wait briefly for the daemon socket or immediate startup failure.
-    for (let attempt = 0; attempt < 25; attempt++) {
-      if (child.exitCode !== null || child.signalCode !== null) {
+      const current = await this.inspect(config, false);
+      if (!current.available || !current.binaryPath) {
+        return {
+          ok: false,
+          message: "cua-driver binary not found on this host.",
+        };
+      }
+      if (this.isManagedAlive(socketPath) || current.running) {
+        return { ok: true, message: "Local cua-driver daemon is already running." };
+      }
+
+      await mkdir(this.dataDir, { recursive: true, mode: 0o700 });
+      const pidFile = path.join(this.dataDir, "cua-driver.pid");
+      const args = buildServeArgs(config, socketPath, pidFile, this.getManifest());
+      const child = this.spawn(current.binaryPath, args, {
+        stdio: "ignore",
+        env: { ...this.env, CUA_DRIVER_EMBEDDED: "1" },
+      });
+      this.managedChild = child;
+      this.managedSocket = socketPath;
+      child.once("exit", () => {
+        if (this.managedChild === child) {
+          this.managedChild = null;
+          this.managedSocket = null;
+          this.invalidateCache();
+        }
+      });
+
+      // Wait briefly for the daemon socket or immediate startup failure.
+      let ready = this.platform === "win32";
+      for (let attempt = 0; attempt < 25; attempt++) {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          this.invalidateCache();
+          return {
+            ok: false,
+            message: `cua-driver exited during startup (code ${child.exitCode ?? "signal"}).`,
+          };
+        }
+        if (this.platform !== "win32" && existsSync(socketPath)) {
+          ready = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (!ready) {
+        await this.terminate(child, "SIGTERM").catch(() => {});
+        if (this.managedChild === child) {
+          this.managedChild = null;
+          this.managedSocket = null;
+        }
         this.invalidateCache();
         return {
           ok: false,
-          message: `cua-driver exited during startup (code ${child.exitCode ?? "signal"}).`,
+          message: "Timed out waiting for local cua-driver socket to become ready.",
         };
       }
-      if (this.platform !== "win32" && existsSync(socketPath)) {
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    this.invalidateCache();
-    return { ok: true, message: "Local cua-driver daemon started." };
+      this.invalidateCache();
+      return { ok: true, message: "Local cua-driver daemon started." };
+    });
   }
 
   async stopLocal(config: CuaConfig): Promise<{ ok: boolean; message: string | null }> {
-    const { socketPath, usingCustomSocket } = effectiveSocketPath(
-      config,
-      this.dataDir,
-      this.platform,
-      this.tempDir,
-    );
-    if (usingCustomSocket) {
-      return {
-        ok: false,
-        message: "Cannot stop an externally managed custom socket daemon.",
-      };
-    }
-    const discovered = discoverCuaDriver(config, {
-      platform: this.platform,
-      env: this.env,
-      homeDir: this.homeDir,
-      isExecutable: this.isExecutable,
-    });
-    const child = this.managedChild;
-    const pid = child?.pid;
-
-    if (discovered) {
-      const stopArgs = ["stop", "--socket", socketPath];
-      if (pid) stopArgs.push("--expected-pid", String(pid));
-      await this.exec(discovered.path, stopArgs, { timeout: 5_000, env: this.env }).catch(
-        () => {},
+    return this.orderedLifecycle(async () => {
+      const { socketPath, usingCustomSocket } = effectiveSocketPath(
+        config,
+        this.dataDir,
+        this.platform,
+        this.tempDir,
       );
-    }
+      if (usingCustomSocket) {
+        return {
+          ok: false,
+          message: "Cannot stop an externally managed custom socket daemon.",
+        };
+      }
+      const discovered = discoverCuaDriver(config, {
+        platform: this.platform,
+        env: this.env,
+        homeDir: this.homeDir,
+        isExecutable: this.isExecutable,
+      });
+      const child = this.managedChild;
+      const pid = child?.pid;
+      let stopError: string | null = null;
 
-    if (child && child.exitCode === null && child.signalCode === null) {
-      await this.terminate(child, "SIGTERM").catch(() => {});
-    }
-    this.managedChild = null;
-    this.managedSocket = null;
-    this.invalidateCache();
-    return { ok: true, message: "Local cua-driver daemon stopped." };
+      if (discovered) {
+        const stopArgs = ["stop", "--socket", socketPath];
+        if (pid) stopArgs.push("--expected-pid", String(pid));
+        const res = await this.exec(discovered.path, stopArgs, {
+          timeout: 5_000,
+          env: this.env,
+        }).catch((err: unknown) => ({
+          stdout: "",
+          stderr: err instanceof Error ? err.message : String(err),
+          exitCode: 1,
+        }));
+        if (res.exitCode !== 0 && !/not running|no such file|enoent/i.test(res.stderr)) {
+          stopError = res.stderr.trim() || res.stdout.trim() || `stop exited with code ${res.exitCode}`;
+        }
+      }
+
+      if (child && child.exitCode === null && child.signalCode === null) {
+        try {
+          await this.terminate(child, "SIGTERM");
+        } catch (err) {
+          stopError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      const stillAlive = Boolean(child && child.exitCode === null && child.signalCode === null);
+      if (!stillAlive) {
+        this.managedChild = null;
+        this.managedSocket = null;
+      }
+      this.invalidateCache();
+
+      if (stillAlive) {
+        return {
+          ok: false,
+          message: stopError ?? "Local cua-driver process is still running after stop.",
+        };
+      }
+      if (stopError) {
+        const post = await this.inspect(config, true);
+        if (post.running) {
+          return {
+            ok: false,
+            message: `Failed to stop local cua-driver daemon: ${stopError}`,
+          };
+        }
+      }
+      return { ok: true, message: "Local cua-driver daemon stopped." };
+    });
   }
 
-  async revokeAllSessions(config: CuaConfig): Promise<void> {
+  async revokeAllSessions(
+    config: CuaConfig,
+  ): Promise<{ ok: boolean; error: string | null }> {
     const discovered = discoverCuaDriver(config, {
       platform: this.platform,
       env: this.env,
       homeDir: this.homeDir,
       isExecutable: this.isExecutable,
     });
-    if (!discovered) return;
+    const status = await this.inspect(config, true);
+    if (!status.running) {
+      return { ok: true, error: null };
+    }
+    if (!discovered) {
+      return {
+        ok: false,
+        error: "cua-driver binary not found to revoke live local sessions.",
+      };
+    }
     const { socketPath } = effectiveSocketPath(
       config,
       this.dataDir,
       this.platform,
       this.tempDir,
     );
-    await this.exec(discovered.path, ["revoke", "--all", "--socket", socketPath], {
-      timeout: 5_000,
-      env: this.env,
-    }).catch(() => {});
+    try {
+      const res = await this.exec(
+        discovered.path,
+        ["revoke", "--all", "--socket", socketPath],
+        {
+          timeout: 5_000,
+          env: this.env,
+        },
+      );
+      if (res.exitCode !== 0) {
+        return {
+          ok: false,
+          error:
+            res.stderr.trim() ||
+            res.stdout.trim() ||
+            `cua-driver revoke exited with code ${res.exitCode}`,
+        };
+      }
+      return { ok: true, error: null };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   async captureLocalPreview(
@@ -918,10 +1017,12 @@ export class CuaDriverManager {
   }
 
   async dispose(): Promise<void> {
-    if (this.managedChild && this.managedChild.exitCode === null) {
-      await this.terminate(this.managedChild, "SIGTERM").catch(() => {});
-    }
-    this.managedChild = null;
-    this.managedSocket = null;
+    return this.orderedLifecycle(async () => {
+      if (this.managedChild && this.managedChild.exitCode === null) {
+        await this.terminate(this.managedChild, "SIGTERM").catch(() => {});
+      }
+      this.managedChild = null;
+      this.managedSocket = null;
+    });
   }
 }

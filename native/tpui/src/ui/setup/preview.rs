@@ -34,16 +34,18 @@ pub(super) enum Feature {
     ComputerUse,
     VoiceVibe,
     Observability,
+    Manager,
 }
 
 impl Feature {
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::Themes,
         Self::SplitPanes,
         Self::Orchestration,
         Self::ComputerUse,
         Self::VoiceVibe,
         Self::Observability,
+        Self::Manager,
     ];
 
     pub(super) const fn index(self) -> usize {
@@ -54,6 +56,7 @@ impl Feature {
             Self::ComputerUse => 3,
             Self::VoiceVibe => 4,
             Self::Observability => 5,
+            Self::Manager => 6,
         }
     }
 
@@ -71,6 +74,7 @@ impl Feature {
             Self::ComputerUse => Icon::Monitor,
             Self::VoiceVibe => Icon::MicVocal,
             Self::Observability => Icon::Gauge,
+            Self::Manager => Icon::Sparkles,
         }
     }
 
@@ -79,9 +83,10 @@ impl Feature {
             Self::Themes => "Themes",
             Self::SplitPanes => "Split panes",
             Self::Orchestration => "Several agents",
-            Self::ComputerUse => "Computer use and Sortie VMs",
+            Self::ComputerUse => "Computer Use and Sortie VMs",
             Self::VoiceVibe => "Dictation and Vibe mode",
             Self::Observability => "Resources and statistics",
+            Self::Manager => "Manager",
         }
     }
 
@@ -93,17 +98,19 @@ impl Feature {
             Self::ComputerUse => "A desktop or a cloud VM for your agents",
             Self::VoiceVibe => "Speak your prompts and watch agents play",
             Self::Observability => "What agents use and what they cost",
+            Self::Manager => "Runs the app for you when you ask",
         }
     }
 
     pub(super) const fn description(self) -> &'static str {
         match self {
             Self::Themes => "Each theme changes the whole window, title bar included. The preview shows the one you pick.",
-            Self::SplitPanes => "Conversations, terminals, the browser and computer use can share the window in any layout.",
+            Self::SplitPanes => "Conversations, terminals, the browser and Computer Use can share the window in any layout.",
             Self::Orchestration => "Split a large task among agents, compare their answers and follow what they tell each other.",
             Self::ComputerUse => "Agents can click and type in a desktop of their own or in a Sortie cloud VM while you watch.",
             Self::VoiceVibe => "Press Ctrl+D or the microphone and speak. Your words go into the message box.",
             Self::Observability => "Two pages under Tools show the load on this computer and the use of your accounts.",
+            Self::Manager => "A chat at the top of the sidebar that knows the app and remembers what you prefer.",
         }
     }
 
@@ -131,6 +138,11 @@ impl Feature {
             Self::Observability => &[
                 "Resources has the CPU, memory, disk and network use of each agent",
                 "Statistics counts tokens and cost from the transcripts on this computer",
+            ],
+            Self::Manager => &[
+                "Ask for a setting, a past conversation or a plugin, and it goes there",
+                "Hold Alt+Space (Cmd+Space on macOS) anywhere to speak to it",
+                "Shift-click it to open it beside your conversation",
             ],
         }
     }
@@ -630,6 +642,7 @@ fn paint_feature(ui: &mut Ui, p: &Palette, d: &AppConfig, feature: Feature, rect
         Feature::ComputerUse => paint_computer_use(painter, p, area, time),
         Feature::VoiceVibe => paint_dictation(painter, p, area, time),
         Feature::Observability => paint_resources(painter, p, area),
+        Feature::Manager => paint_manager(painter, p, area),
     }
 }
 
@@ -940,5 +953,36 @@ fn paint_resources(painter: &Painter, p: &Palette, area: Rect) {
         let end = (bars.left() + (i + 1) as f32 * step).round() - GAP;
         let top = bars.bottom() - (bars.height() * day).round().max(1.0);
         painter.rect_filled(Rect::from_min_max(Pos2::new(x, top), Pos2::new(end, bars.bottom())), 1, p.meter());
+    }
+}
+
+/// A question to the Manager, and the setting that it opened.
+fn paint_manager(painter: &Painter, p: &Palette, area: Rect) {
+    let left = area.with_max_x((area.center().x - PANEL_GAP * 0.5).round());
+    let right = area.with_min_x(left.right() + PANEL_GAP);
+
+    let body = paint_titled_panel(painter, p, left, Icon::Sparkles, "Manager");
+    let y = paint_sent(painter, p, body.right(), body.top() + 10.0, "Make the terminal text larger") + 12.0;
+    let answer = "I opened the setting. It is 13 now, and I can change it for you.";
+    wrapped(painter, Pos2::new(body.left(), y), body.width(), answer, p.foreground);
+    let field = body.with_min_y(body.bottom() - ui_row(24.0));
+    paint_field(painter, p, field, "Ask the Manager");
+
+    let body = paint_titled_panel(painter, p, right, Icon::Settings, "Text size");
+    let line = ui_row(24.0);
+    let rows = [("Interface", "14"), ("Conversation", "15"), ("Code", "12"), ("Terminal", "13")];
+    for (i, (name, size)) in rows.into_iter().enumerate() {
+        let row = Rect::from_min_size(
+            Pos2::new(body.left(), body.top() + 8.0 + i as f32 * line),
+            Vec2::new(body.width(), line),
+        );
+        let found = i + 1 == rows.len();
+        let color = if found { p.foreground } else { p.foreground_muted };
+        text(painter, row.left() + 6.0, row.center().y, row.width() * 0.6, name, Weight::Regular, color);
+        text_right(painter, row.right() - 6.0, row.center().y, size, color);
+        if found {
+            let ring = row.shrink2(Vec2::new(0.0, 3.0));
+            crate::ui::ping::paint_radar_ping(painter, p, ring, 0.0, None, false);
+        }
     }
 }
