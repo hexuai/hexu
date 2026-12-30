@@ -6,7 +6,12 @@ on:
     branches: [main]
     paths: &paths
       - 'native/tpui/**'
+      - '!native/tpui/mobile/**'
+      - 'native/tpui/mobile/src/connection.rs'
+      - 'native/tpui/mobile/src/relay.rs'
+      - 'native/ghostty/**'
       - 'scripts/ci-source-times.sh'
+      - '.github/actions/cargo-cache/**'
       - '.github/workflows/tpui-check-macos.yml'
   pull_request:
     paths: *paths
@@ -15,10 +20,9 @@ on:
 permissions:
   contents: read
 
-# A run on main ends, so that main gets a result and a cache. The newest push waits for it.
 concurrency:
-  group: tpui-check-macos-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: tpui-check-macos-${{ github.ref_type == 'tag' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   # Nothing reads them here, and they are most of a build.
@@ -32,31 +36,34 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: tpui
+          lock-hash: ${{ hashFiles('native/tpui/Cargo.lock') }}
       - name: Name the cached build
         id: key
         shell: bash
         # One a day, as the repository has 10 GB for caches.
         run: |
           compiler=$(rustc -vV | git hash-object --stdin | cut -c1-12)
-          printf 'prefix=tpui-check-%s-%s-%s-\n' "$RUNNER_OS" "$compiler" \
-            '${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}' >> "$GITHUB_OUTPUT"
-          printf 'day=%s\n' "$(date -u +%F)" >> "$GITHUB_OUTPUT"
+          {
+            printf 'any=tpui-check-%s-%s-\n' "$RUNNER_OS" "$compiler"
+            printf 'prefix=tpui-check-%s-%s-%s-\n' "$RUNNER_OS" "$compiler" \
+              '${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}'
+            printf 'day=%s\n' "$(date -u +%F)"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
         with:
           path: &cached |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/src
-            ~/.cargo/git
             native/tpui/target
           key: ${{ steps.key.outputs.prefix }}${{ steps.key.outputs.day }}
-          restore-keys: ${{ steps.key.outputs.prefix }}
+          restore-keys: |
+            ${{ steps.key.outputs.prefix }}
+            ${{ steps.key.outputs.any }}
       - name: Keep what is built already
         shell: bash
         run: scripts/ci-source-times.sh restore native/tpui/target native/tpui
-      - name: Check tpui (--locked)
-        working-directory: native/tpui
-        run: cargo check --locked --tests
       - name: Run GPU sampler tests on macOS
         working-directory: native/tpui
         run: |

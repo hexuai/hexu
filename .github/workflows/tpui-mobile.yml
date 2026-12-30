@@ -5,6 +5,7 @@ on:
   pull_request:
     paths: &paths
       - '.github/workflows/tpui-mobile.yml'
+      - '.github/actions/cargo-cache/**'
       - 'native/tpui/mobile/**'
       - 'native/tpui/src/protocol.rs'
       - 'native/tpui/src/turbopaseo.rs'
@@ -25,6 +26,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: mobile
+          lock-hash: ${{ hashFiles('native/tpui/mobile/Cargo.lock') }}
       - name: Test the mobile client
         working-directory: native/tpui/mobile
         run: |

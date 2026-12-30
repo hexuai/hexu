@@ -15,13 +15,11 @@ on:
 permissions:
   contents: read
 
-# A new run replaces the one that waits in its group. Runs that follow a release workflow without
-# a tag publish nothing, so they get a group of their own and cannot replace a waiting publish.
+# Give each release-triggered refresh its own group so branch pushes cannot cancel it.
 concurrency:
   group: >-
-    pages-${{ github.event_name == 'pull_request' && github.ref
-    || github.event_name == 'workflow_run' && !startsWith(github.event.workflow_run.head_branch, 'v') && !startsWith(github.event.workflow_run.head_branch, 'tpui-v') && !startsWith(github.event.workflow_run.head_branch, 'tp-v') && github.run_id
-    || 'publish' }}
+    pages-${{ github.event_name == 'workflow_run' && github.run_id || github.ref_type == 'tag' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_run' && github.ref_type != 'tag' }}
 
 jobs:
   build:
@@ -55,6 +53,7 @@ jobs:
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
+    concurrency: pages-deploy
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
