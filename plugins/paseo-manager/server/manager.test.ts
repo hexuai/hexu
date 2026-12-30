@@ -416,10 +416,22 @@ describe("Manager agent persistence and UI bridge", () => {
       workspaces: [{ id: "ws-1", name: "main", workspaceDirectory: "/repo/main", projectKind: "git" }],
     });
 
+    await store.updateState((draft) => {
+      draft.workspaceId = "ws-1";
+    });
     const first = await ensureManagerAgent(fake.paseo, store, bridge, {});
     expect(first.created).toBe(true);
     expect(first.agentId).toBe("agent-mgr-1");
-    expect(first.workspaceId).toBe("ws-1");
+    expect(first.workspaceId).toBeNull();
+    const managerDir = path.join(dir, "manager");
+    expect(fake.createdAgents[0]).toMatchObject({
+      workspaceId: null,
+      opts: { cwd: managerDir, labels: { role: "paseo-manager" } },
+    });
+    expect(statSync(managerDir).isDirectory()).toBe(true);
+    if (process.platform !== "win32") {
+      expect(statSync(managerDir).mode & 0o777).toBe(0o700);
+    }
     expect(first.provider).toBe("claude");
     expect(first.pinned).toBe(true);
 

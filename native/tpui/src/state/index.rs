@@ -291,7 +291,9 @@ impl AppState {
         if before_agent != after_agent {
             self.update_attention_row_after_mutation(agent_id, after_agent);
         }
-        if let Some(ws_id) = ws_id
+        let manager = self.pinned_manager_agent();
+        if manager != Some(agent_id)
+            && let Some(ws_id) = ws_id
             && let Some(slot) = self.workspace_index.get(ws_id)
         {
             let best = if slot.all_agent_count == slot.top_level_agents.len() {
@@ -308,7 +310,7 @@ impl AppState {
                 // Workspace has subagents; update conservatively via full agent scan for this workspace.
                 let mut best = None;
                 for (id, entry) in &self.agents {
-                    if entry.snapshot.workspace_id.as_deref() == Some(ws_id) {
+                    if manager != Some(id.as_str()) && entry.snapshot.workspace_id.as_deref() == Some(ws_id) {
                         let st = self.agent_status(id);
                         best = Some(match best {
                             Some(prev) => AgentStatus::min(prev, st),
@@ -594,7 +596,8 @@ impl AppState {
         else {
             return Err((snap, proj));
         };
-        let ws_ctx = if let Some(ws_id) = snap.workspace_id.as_deref()
+        let ws_ctx = if self.pinned_manager_agent() != Some(snap.id.as_str())
+            && let Some(ws_id) = snap.workspace_id.as_deref()
             && self.workspaces.contains_key(ws_id)
         {
             if self.sorted_workspace_ids.len() != self.workspaces.len() {
@@ -886,7 +889,11 @@ impl AppState {
             slot.waiting_on = 0;
         }
         ws_index.reserve(self.workspaces.len().saturating_sub(ws_index.len()));
+        let manager = self.pinned_manager_agent();
         for (id, entry) in &self.agents {
+            if manager == Some(id.as_str()) {
+                continue;
+            }
             let Some(ws_id) = entry.snapshot.workspace_id.as_deref() else {
                 continue;
             };

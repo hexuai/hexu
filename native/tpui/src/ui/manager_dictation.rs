@@ -12,7 +12,7 @@ use egui::{Id, Key, Modifiers, Pos2, RichText, Role, Ui, WidgetInfo};
 use fastframe_fonts::Weight;
 
 /// Hold duration beyond which releasing the shortcut auto-finalizes and sends to Manager.
-/// A quick tap shorter than this keeps the overlay open for typing or editing before Enter.
+/// A quick tap opens the Manager chat.
 pub const HOLD_TO_SEND_THRESHOLD_SECS: f64 = 0.16;
 
 /// Shortcut label shown in tooltips, Settings, and the Onboarding Wizard.

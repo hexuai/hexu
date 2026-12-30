@@ -1,7 +1,7 @@
 import { listRawAgents } from "./agent-ops";
 import { UiRequests } from "./ui-request";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
+import { chmod, mkdir } from "node:fs/promises";
 import type { PaseoApi } from "./context";
 import {
   MANAGER_PLUGIN_ID,
@@ -245,8 +245,6 @@ export async function ensureManagerAgent(
   input: {
     provider?: string;
     model?: string;
-    cwd?: string;
-    workspaceId?: string;
     forceNew?: boolean;
   } = {},
 ): Promise<{
@@ -311,38 +309,9 @@ export async function ensureManagerAgent(
   }
   const providerSpec = model ? `${provider}/${model}` : provider;
 
-  let workspaceId: string | null = input.workspaceId?.trim() || state.workspaceId || null;
-  let cwd = input.cwd?.trim() || "";
-
-  if (workspaceId) {
-    try {
-      const ws = await paseo.workspaces.ref(workspaceId).refresh();
-      if (ws?.workspaceDirectory) {
-        cwd = cwd || ws.workspaceDirectory;
-      } else {
-        workspaceId = null;
-      }
-    } catch {
-      workspaceId = null;
-    }
-  }
-
-  if (!cwd) {
-    try {
-      const list = await paseo.workspaces.list({ page: { limit: 1 } });
-      const first = list.entries?.[0];
-      if (first) {
-        workspaceId = workspaceId ?? first.id;
-        cwd = first.workspaceDirectory || "";
-      }
-    } catch {
-      // Fall back to user home.
-    }
-  }
-
-  if (!cwd) {
-    cwd = homedir() || "/";
-  }
+  const cwd = store.agentDirectory;
+  await mkdir(cwd, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") await chmod(cwd, 0o700);
 
   const createOptions = {
     config: {
@@ -361,12 +330,10 @@ export async function ensureManagerAgent(
     },
   };
 
-  const handle = workspaceId
-    ? await paseo.workspaces.ref(workspaceId).agents.create(createOptions)
-    : await paseo.agents.create(createOptions);
+  const handle = await paseo.agents.create(createOptions);
 
   const snapshot = (await handle.refresh().catch(() => null))?.agent;
-  const resolvedWorkspaceId = snapshot?.workspaceId ?? workspaceId;
+  const resolvedWorkspaceId = snapshot?.workspaceId ?? null;
   const resolvedProvider = snapshot?.provider ?? provider;
   const resolvedModel = snapshot?.model ?? model;
 

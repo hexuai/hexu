@@ -1430,6 +1430,25 @@ impl AppState {
         self.manager_available() && self.config.manager_pinned
     }
 
+    pub(crate) fn pinned_manager_agent(&self) -> Option<&str> {
+        self.manager.agent_id.as_deref().filter(|_| self.config.manager_pinned)
+    }
+
+    fn refresh_manager_placement(&mut self) {
+        self.rebuild_sorted_agents();
+        self.rebuild_sorted_workspaces();
+        self.changes.everything();
+    }
+
+    fn set_manager_agent_id(&mut self, agent_id: Option<String>) {
+        if self.manager.agent_id != agent_id {
+            self.manager.agent_id = agent_id;
+            if self.config.manager_pinned {
+                self.refresh_manager_placement();
+            }
+        }
+    }
+
     pub(crate) fn is_manager_chat_selected(&self) -> bool {
         self.active_view == ActiveView::Conversation
             && self.manager.agent_id.is_some()
@@ -1447,7 +1466,7 @@ impl AppState {
         }
         self.config.manager_pinned = pinned;
         self.config.save();
-        self.changes.pane(Pane::Sidebar);
+        self.refresh_manager_placement();
         if self.manager_available() {
             let call = self.manager.next_call();
             self.send_cmd(UiCommand::PluginCall {
@@ -1560,14 +1579,10 @@ impl AppState {
             let call = self.manager.next_call();
             self.manager.ensuring = true;
             self.manager.ensure_call = Some(call);
-            let mut input = serde_json::Map::new();
-            if let Some(ws_id) = self.selected_workspace_id.as_deref() {
-                input.insert("workspaceId".into(), Value::String(ws_id.to_owned()));
-            }
             self.send_cmd(UiCommand::PluginCall {
                 plugin_id: PLUGIN.into(),
                 method: "manager.ensure_agent".into(),
-                input: Value::Object(input),
+                input: json!({}),
                 call,
             });
         }
@@ -1611,12 +1626,7 @@ impl AppState {
         if let Some(agent_id) = self.manager.agent_id.clone()
             && self.agents.contains_key(&agent_id)
         {
-            self.active_view = ActiveView::Conversation;
-            if beside && self.selected_agent_id.is_some() {
-                self.split_active(SplitAxis::Horizontal, Some(agent_id));
-            } else {
-                self.select_agent(agent_id);
-            }
+            self.show_manager_chat(agent_id, beside);
             self.changes.pane(Pane::Sidebar);
             return;
         }
@@ -1636,17 +1646,24 @@ impl AppState {
         self.manager.open_on_ready = true;
         self.manager.open_beside_on_ready = beside;
         self.manager.ensure_call = Some(call);
-        let mut input = serde_json::Map::new();
-        if let Some(ws_id) = self.selected_workspace_id.as_deref() {
-            input.insert("workspaceId".into(), Value::String(ws_id.to_owned()));
-        }
         self.send_cmd(UiCommand::PluginCall {
             plugin_id: PLUGIN.into(),
             method: "manager.ensure_agent".into(),
-            input: Value::Object(input),
+            input: json!({}),
             call,
         });
         self.changes.pane(Pane::Sidebar);
+    }
+
+    fn show_manager_chat(&mut self, agent_id: String, beside: bool) {
+        self.active_view = ActiveView::Conversation;
+        if beside && self.selected_agent_id.is_some() && !self.is_manager_chat_selected() {
+            if let Err(error) = self.manager_request_chat_split(&agent_id, None, SplitAxis::Horizontal, None) {
+                self.show_toast(error);
+            }
+        } else {
+            self.select_agent(agent_id);
+        }
     }
 
     /// Keeps the `paseo-manager` subscription alive, publishes UI state diffs (debounced, zero
@@ -1759,7 +1776,7 @@ impl AppState {
                     Ok(val) => match serde_json::from_value::<ManagerEnsureReply>(val) {
                         Ok(reply) if !reply.agent_id.is_empty() => {
                             self.manager.error = None;
-                            self.manager.agent_id = Some(reply.agent_id.clone());
+                            self.set_manager_agent_id(Some(reply.agent_id.clone()));
                             self.manager.workspace_id = reply.workspace_id;
                             self.manager.provider = reply.provider;
                             self.manager.model = reply.model;
@@ -1771,12 +1788,7 @@ impl AppState {
                                 self.dispatch_manager_message(ctx, reply.agent_id.clone(), prompt);
                             }
                             if open {
-                                self.active_view = ActiveView::Conversation;
-                                if beside && self.selected_agent_id.is_some() {
-                                    self.split_active(SplitAxis::Horizontal, Some(reply.agent_id));
-                                } else {
-                                    self.select_agent(reply.agent_id);
-                                }
+                                self.show_manager_chat(reply.agent_id, beside);
                             }
                         }
                         Ok(_) => {
@@ -1925,7 +1937,7 @@ impl AppState {
     }
 
     fn apply_manager_status(&mut self, status: ManagerStatusReply) {
-        self.manager.agent_id = status.agent_id;
+        self.set_manager_agent_id(status.agent_id);
         self.manager.workspace_id = status.workspace_id;
         self.manager.provider = status.provider;
         self.manager.model = status.model;
@@ -4361,14 +4373,15 @@ mod tests {
     #[test]
     fn open_manager_chat_ensures_and_selects_agent_and_recovers_on_error() {
         let (mut state, mut rx) = connected_state_with_manager();
+        state.selected_workspace_id = Some("project".into());
         state.open_manager_chat();
         assert!(state.manager.ensuring);
         let call = state.manager.ensure_call().expect("ensure call tracked");
         let cmd = rx.try_recv().expect("expected ensure_agent call");
         assert!(matches!(
             cmd,
-            UiCommand::PluginCall { plugin_id, method, .. }
-                if plugin_id == PLUGIN && method == "manager.ensure_agent"
+            UiCommand::PluginCall { plugin_id, method, input, .. }
+                if plugin_id == PLUGIN && method == "manager.ensure_agent" && input == json!({})
         ));
 
         // Failure resets ensuring flag and records error cleanly.
@@ -5876,6 +5889,85 @@ mod tests {
     }
 
     #[test]
+    fn open_manager_beside_waits_for_a_new_agent_snapshot() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        let insert_agent = |state: &mut AppState, id: &str| {
+            let agent = AgentSnapshot { id: id.into(), ..Default::default() };
+            state.agents.insert(id.into(), crate::state::AgentEntry::from_snapshot(agent, None));
+        };
+        insert_agent(&mut state, "project-chat");
+        state.select_agent("project-chat".into());
+        state.open_manager_beside();
+        let call = state.manager.ensure_call().unwrap();
+        state.handle_manager_call_answered(
+            &ctx,
+            "manager.ensure_agent",
+            call,
+            Ok(json!({"agentId": "manager", "created": true})),
+        );
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|cmd|
+            matches!(cmd, UiCommand::FetchAgent { agent_id } if agent_id == "manager")
+        ));
+        assert!(state.split_layout.is_none());
+
+        insert_agent(&mut state, "manager");
+        state.finish_manager_chat_split(&ctx);
+        assert!(state.is_manager_chat_selected());
+        assert_eq!(state.split_visible_agents(), ["project-chat", "manager"]);
+    }
+
+    #[test]
+    fn pinned_manager_stays_out_of_project_tabs_and_agent_counts() {
+        let (mut state, _) = connected_state_with_manager();
+        for (id, workspace) in [("manager", "legacy"), ("legacy-chat", "legacy"), ("project-chat", "project")] {
+            let agent = AgentSnapshot {
+                id: id.into(),
+                workspace_id: Some(workspace.into()),
+                ..Default::default()
+            };
+            state.agents.insert(id.into(), crate::state::AgentEntry::from_snapshot(agent, None));
+            state.open_tabs.push(id.into());
+        }
+        for id in ["legacy", "project"] {
+            state.workspaces.insert(id.into(), crate::protocol::WorkspaceDescriptor {
+                id: id.into(),
+                name: id.into(),
+                ..Default::default()
+            });
+        }
+        state.config.sidebar_show_agents = true;
+        state.set_manager_agent_id(Some("manager".into()));
+        assert_eq!(state.workspace_agents("legacy"), ["legacy-chat"]);
+        let mut tree = crate::sidebar_tree::SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+        use crate::sidebar_tree::SidebarRowKind;
+        assert!(tree.rows().iter().any(|row| matches!(&row.kind,
+            SidebarRowKind::Workspace { workspace_id, agent_count: 1, .. } if workspace_id == "legacy"
+        )));
+        assert!(!tree.rows().iter().any(|row| matches!(&row.kind,
+            SidebarRowKind::Agent { agent_id, .. } if agent_id == "manager"
+        )));
+        state.select_agent("project-chat".into());
+
+        state.open_manager_chat();
+        assert!(state.is_manager_chat_selected());
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("project"));
+        assert_eq!(state.visual_workspace_tabs(), ["project-chat"]);
+
+        state.select_agent("legacy-chat".into());
+        state.open_manager_beside();
+        assert!(state.is_manager_chat_selected());
+        assert_eq!(state.split_visible_agents(), ["legacy-chat", "manager"]);
+        assert_eq!(state.visual_workspace_tabs(), ["legacy-chat"]);
+        assert_eq!(state.agent_for_workspace("legacy").as_deref(), Some("legacy-chat"));
+
+        state.set_manager_pinned(false);
+        assert_eq!(state.workspace_agents("legacy").len(), 2);
+        assert_eq!(state.visual_workspace_tabs().len(), 2);
+    }
+
+    #[test]
     fn manager_split_actions_open_a_closed_chat_beside_manager() {
         let ctx = egui::Context::default();
         for (kind, payload, axis) in [
@@ -5894,8 +5986,10 @@ mod tests {
                 state.agents.insert(id.into(), crate::state::AgentEntry::from_snapshot(agent, None));
             }
             state.workspaces.insert("shop".into(), Default::default());
-            state.manager.agent_id = Some("manager".into());
-            state.select_agent("manager".into());
+            state.set_manager_agent_id(Some("manager".into()));
+            state.selected_workspace_id = Some("shop".into());
+            state.open_manager_chat();
+            assert_eq!(state.selected_workspace_id.as_deref(), Some("shop"));
             state.closed_tabs.insert("checkout".into());
             let action = ManagerUiAction { id: "split".into(), kind: kind.into(), payload };
             assert!(state.apply_manager_action(&ctx, &action));
@@ -5907,6 +6001,7 @@ mod tests {
             assert!(layout.pane_for_agent("checkout").is_some());
             assert_eq!(state.selected_agent_id.as_deref(), Some("checkout"));
             assert!(!state.closed_tabs.contains("checkout"));
+            assert_eq!(state.visual_workspace_tabs(), ["checkout"]);
 
             assert!(state.apply_manager_action(&ctx, &action));
             assert_eq!(state.split_layout.as_ref().unwrap().pane_ids().len(), 2);

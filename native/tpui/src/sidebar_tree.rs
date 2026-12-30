@@ -1173,8 +1173,9 @@ impl SidebarTree {
             String::new()
         };
 
+        let manager = state.pinned_manager_agent();
         let matches_filter = |entry: &AgentEntry| -> bool {
-            !has_filter || entry.matches(&filter_lower)
+            manager != Some(entry.snapshot.id.as_str()) && (!has_filter || entry.matches(&filter_lower))
         };
 
         match state.sidebar_grouping {
