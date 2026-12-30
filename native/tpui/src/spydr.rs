@@ -481,8 +481,12 @@ impl Spydr {
         &self.saved.tasks
     }
 
-    pub fn roots(&self) -> &[TaskId] {
-        &self.roots
+    pub fn roots(&self) -> impl DoubleEndedIterator<Item = TaskId> + ExactSizeIterator + '_ {
+        self.roots.iter().copied()
+    }
+
+    pub fn awaiting(&self) -> usize {
+        self.badge().awaiting
     }
 
     /// The agents at work on a task.

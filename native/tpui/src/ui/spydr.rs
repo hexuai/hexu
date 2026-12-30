@@ -238,7 +238,7 @@ impl Page<'_> {
         }
         let tasks = spydr.tasks();
         self.view.selected = self.view.selected.filter(|id| tasks.contains_key(id));
-        self.view.run = self.view.run.filter(|id| tasks.contains_key(id)).or_else(|| spydr.roots().last().copied());
+        self.view.run = self.view.run.filter(|id| tasks.contains_key(id)).or_else(|| spydr.roots().next_back());
         if self.view.screen == Screen::Settings {
             return self.show_settings(ui);
         }
@@ -500,8 +500,7 @@ impl Page<'_> {
                     let roots = spydr.roots();
                     let row = super::widgets::menu_row_height();
                     egui::ScrollArea::vertical().show_rows(ui, row, roots.len(), |ui, shown| {
-                        for index in shown {
-                            let id = roots[roots.len() - 1 - index];
+                        for id in roots.rev().skip(shown.start).take(shown.len()) {
                             let task = &spydr.tasks()[&id];
                             let progress = self.progress(id, task);
                             let row = MenuRow {
@@ -2328,7 +2327,7 @@ mod tests {
         app.escape();
         app.press(Key::N);
         assert_eq!(app.state.spydr.view.screen, Screen::New);
-        assert_eq!(app.state.spydr.roots(), &[root]);
+        assert!(app.state.spydr.roots().eq([root]));
     }
 
     #[test]
