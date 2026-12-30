@@ -1258,9 +1258,7 @@ impl ToolGroups {
         if self.last == Some(group) {
             return self.open;
         }
-        if self.last.replace(group).is_some() {
-            ui.add_space(6.0);
-        }
+        self.last = Some(group);
         let (key, title) = match group {
             ToolGroup::Work => ("tools/work/closed", "Tasks & runs"),
             ToolGroup::Setup => ("tools/setup/closed", "Skills & shortcuts"),
