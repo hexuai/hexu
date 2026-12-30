@@ -63,6 +63,11 @@ const GROUPS: &[Destination] = &[
     ),
     group(Sidebar, "Manager", "pin chat assistant name dictation shortcut tabs rail"),
     group(
+        Keybindings,
+        "Keyboard shortcuts",
+        "keybindings shortcuts hotkeys chords remap bindings conflicts reset split maximize",
+    ),
+    group(
         Chat,
         "Composer",
         "send with shortcut enter ctrl cmd newline while agent running steer queue interrupt behavior",

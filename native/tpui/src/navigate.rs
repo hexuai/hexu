@@ -178,7 +178,7 @@ pub fn memory_terms(query: &str) -> Vec<String> {
     telling
 }
 
-/// Ctrl was held long enough to show the numbers of the first workspaces.
+/// Cmd (macOS) or Ctrl (Linux/Windows) held long enough to show 1-9 workspace jump badges.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JumpHints {
     held_since: Option<f64>,
@@ -186,16 +186,32 @@ pub struct JumpHints {
 }
 
 impl JumpHints {
-    /// Long enough that Ctrl+C does not flash them.
-    const HOLD: f64 = 0.35;
+    /// Hold duration (150 ms) before revealing workspace shortcut badges.
+    pub const HOLD: f64 = 0.15;
 
-    /// Returns whether they came or went, and the seconds until they come.
+    /// Returns whether visibility changed, and remaining seconds until badges appear.
     pub fn update(&mut self, held: bool, now: f64) -> (bool, Option<f64>) {
         self.held_since = held.then(|| self.held_since.unwrap_or(now));
         let left = self.held_since.map(|since| since + Self::HOLD - now);
         let shown = left.is_some_and(|left| left <= 0.0);
         let changed = std::mem::replace(&mut self.shown, shown) != shown;
         (changed, left.filter(|left| *left > 0.0))
+    }
+
+    /// Immediately clears hold state and hides badges (e.g. on modifier release or window blur).
+    pub fn clear(&mut self) -> bool {
+        self.held_since = None;
+        std::mem::replace(&mut self.shown, false)
+    }
+
+    /// Seconds remaining until the 150 ms hold threshold elapses, or `None` when idle or shown.
+    pub fn remaining(&self, now: f64) -> Option<f64> {
+        if self.shown {
+            return None;
+        }
+        let since = self.held_since?;
+        let left = since + Self::HOLD - now;
+        (left > 0.0).then_some(left)
     }
 }
 
@@ -535,13 +551,31 @@ mod tests {
     #[test]
     fn the_numbers_wait_until_ctrl_was_held() {
         let mut hints = JumpHints::default();
-        assert!(matches!(hints.update(true, 1.0), (false, Some(_))));
+        let (changed, wait) = hints.update(true, 1.0);
+        assert!(!changed);
+        assert!((wait.unwrap() - JumpHints::HOLD).abs() < 1e-6);
+        // Before 150 ms elapsed, still hidden with remaining deadline.
+        let (changed, wait) = hints.update(true, 1.10);
+        assert!(!changed);
+        assert!(!hints.shown);
+        assert!((wait.unwrap() - 0.05).abs() < 1e-6);
+        assert!((hints.remaining(1.10).unwrap() - 0.05).abs() < 1e-6);
         // Ctrl+C starts the wait anew.
         hints.update(false, 1.2);
         assert!(!hints.update(true, 1.4).0);
-        assert_eq!(hints.update(true, 2.0), (true, None));
+        // At 150 ms elapsed (1.55), badges appear and no further wait is scheduled.
+        assert_eq!(hints.update(true, 1.55), (true, None));
         assert!(hints.shown);
+        assert_eq!(hints.remaining(1.55), None);
+        // Modifier release clears immediately.
         assert_eq!(hints.update(false, 2.1), (true, None));
         assert!(!hints.shown);
+        // Window blur clears immediately even after being shown.
+        hints.update(true, 3.0);
+        assert_eq!(hints.update(true, 3.16), (true, None));
+        assert!(hints.shown);
+        assert!(hints.clear());
+        assert!(!hints.shown);
+        assert_eq!(hints.remaining(3.16), None);
     }
 }

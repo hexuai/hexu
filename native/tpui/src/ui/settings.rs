@@ -21,6 +21,7 @@ use crate::config::{
     SPACE_HOLD_DICTATION_DELAY_STEP_MS,
 };
 use crate::icons::Icon;
+use crate::keybindings::{KeyChord, KeyStroke, ShortcutAction, ShortcutRecorder};
 use crate::mono_font;
 use crate::plugin_aot::{AotPluginHost, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
@@ -71,6 +72,7 @@ enum SettingsSection {
     Notifications,
     BetterPaseo,
     Sidebar,
+    Keybindings,
     Agents,
     Voice,
     Skills,
@@ -86,10 +88,11 @@ enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::Appearance,
         Self::Typography,
         Self::Sidebar,
+        Self::Keybindings,
         Self::Chat,
         Self::BetterPaseo,
         Self::Voice,
@@ -110,7 +113,7 @@ impl SettingsSection {
     // Controls inherit their section's minimum unless a group requires a higher level.
     const fn minimum(self) -> SettingsLevel {
         match self {
-            Self::Appearance | Self::Typography | Self::Chat | Self::Notifications
+            Self::Appearance | Self::Typography | Self::Keybindings | Self::Chat | Self::Notifications
             | Self::Connection | Self::LocalDaemon | Self::Budgets
             | Self::Updates => SettingsLevel::Simple,
             Self::Sidebar | Self::BetterPaseo | Self::Voice | Self::Agents
@@ -126,7 +129,7 @@ impl SettingsSection {
 
     const fn category(self) -> (&'static str, &'static str) {
         match self {
-            Self::Appearance | Self::Typography | Self::Sidebar => ("settings/layout/closed", "Display"),
+            Self::Appearance | Self::Typography | Self::Sidebar | Self::Keybindings => ("settings/layout/closed", "Display"),
             Self::Chat | Self::BetterPaseo | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
             Self::Agents | Self::Budgets | Self::Skills | Self::Git => ("settings/work/closed", "Agent workflow"),
             Self::BugReports | Self::Plugins | Self::Connection | Self::LocalDaemon
@@ -142,6 +145,7 @@ impl SettingsSection {
             Self::Notifications => "Notifications",
             Self::BetterPaseo => "Better Paseo",
             Self::Sidebar => "Sidebar",
+            Self::Keybindings => "Keyboard shortcuts",
             Self::Agents => "Agents",
             Self::Voice => "Voice",
             Self::Skills => "Skills",
@@ -165,6 +169,7 @@ impl SettingsSection {
             Self::Notifications => Icon::Bell,
             Self::BetterPaseo => Icon::Sparkles,
             Self::Sidebar => Icon::PanelLeft,
+            Self::Keybindings => Icon::KeyRound,
             Self::Agents => Icon::Bot,
             Self::Voice => Icon::MicVocal,
             Self::Skills => Icon::Blocks,
@@ -476,6 +481,7 @@ pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool 
             | "settings.sidebar"
             | "settings.manager_pinned"
             | "settings.manager_name" => SettingsSection::Sidebar,
+            "settings.keybindings" | "settings.shortcuts" => SettingsSection::Keybindings,
             "settings.chat" | "settings.send_shortcut" => SettingsSection::Chat,
             "settings.notifications" => SettingsSection::Notifications,
             "settings.voice" => SettingsSection::Voice,
@@ -520,6 +526,7 @@ pub fn open_section_by_name(name: &str, level: &mut SettingsLevel) -> bool {
         "notifications" | "alerts" => SettingsSection::Notifications,
         "better_paseo" | "better-paseo" => SettingsSection::BetterPaseo,
         "sidebar" => SettingsSection::Sidebar,
+        "keybindings" | "shortcuts" | "keyboard" => SettingsSection::Keybindings,
         "agents" | "providers" => SettingsSection::Agents,
         "voice" | "dictation" => SettingsSection::Voice,
         "skills" => SettingsSection::Skills,
@@ -572,6 +579,7 @@ pub fn show_settings_screen(
     bug_reports: super::bug_reports::SettingsView<'_>,
     daemon_control: &mut daemon_control::DaemonControlState,
     local_agents: LocalAgents,
+    keybinding_recorder: &mut Option<ShortcutRecorder>,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
     let p = *palette;
@@ -637,6 +645,9 @@ pub fn show_settings_screen(
         if section.minimum() > level {
             section = SettingsSection::Appearance;
         }
+        if section != SettingsSection::Keybindings {
+            *keybinding_recorder = None;
+        }
         let signs = NavStatus {
             update: updates::available(build, tp_updates),
             warning: doctor::warning(ui),
@@ -663,6 +674,7 @@ pub fn show_settings_screen(
                 bug_reports,
                 daemon_control,
                 local_agents,
+                keybinding_recorder,
                 &mut section,
                 &mut action,
             );
@@ -716,6 +728,7 @@ pub fn show_settings_screen(
                 bug_reports,
                 daemon_control,
                 local_agents,
+                keybinding_recorder,
                 &mut section,
                 &mut action,
             );
@@ -728,6 +741,10 @@ pub fn show_settings_screen(
             action.config_changed = true;
         }
         section = SettingsSection::Experimental;
+    }
+
+    if section != SettingsSection::Keybindings {
+        *keybinding_recorder = None;
     }
 
     remember(SECTION_KEY, section);
@@ -884,6 +901,7 @@ fn show_section_body(
     bug_view: super::bug_reports::SettingsView<'_>,
     daemon_control_state: &mut daemon_control::DaemonControlState,
     local_agents: LocalAgents,
+    keybinding_recorder: &mut Option<ShortcutRecorder>,
     active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
@@ -916,6 +934,9 @@ fn show_section_body(
         SettingsSection::Notifications => show_notifications_section(ui, config, p, action),
         SettingsSection::BetterPaseo => show_better_paseo_section(ui, config, p, action),
         SettingsSection::Sidebar => show_sidebar_section(ui, config, p, action),
+        SettingsSection::Keybindings => {
+            show_keybindings_section(ui, config, p, keybinding_recorder, action)
+        }
         SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon, config.settings_level),
         SettingsSection::Voice => {
             show_voice_shortcuts_section(ui, config, p, action);
@@ -3652,6 +3673,367 @@ pub(super) fn status_row_with(
     ui.painter().circle_filled(at, 4.0, dot_color);
 }
 
+fn show_keybindings_section(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    recorder: &mut Option<ShortcutRecorder>,
+    action: &mut SettingsAction,
+) {
+    // Capture raw keystrokes while recording a shortcut or two-key chord.
+    if let Some(rec) = recorder.as_mut() {
+        let mut commit: Option<KeyChord> = None;
+        let mut cancel = false;
+        ui.ctx().input_mut(|input| {
+            let old = std::mem::take(&mut input.events);
+            input.events.reserve(old.len());
+            let mut i = 0;
+            while i < old.len() {
+                if let egui::Event::Key {
+                    key,
+                    physical_key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                } = &old[i]
+                {
+                    if *key == egui::Key::Escape && !modifiers.any() {
+                        cancel = true;
+                        i += 1;
+                        continue;
+                    }
+                    if matches!(key, egui::Key::Backspace | egui::Key::Delete)
+                        && !modifiers.any()
+                        && rec.strokes.is_empty()
+                    {
+                        commit = Some(KeyChord::unbound());
+                        i += 1;
+                        continue;
+                    }
+                    if *key == egui::Key::Enter && !modifiers.any() && rec.strokes.len() == 1 {
+                        commit = Some(KeyChord::single(rec.strokes[0]));
+                        i += 1;
+                        continue;
+                    }
+                    if let Some(stroke) = KeyStroke::from_egui_event(*key, *physical_key, *modifiers) {
+                        if rec.strokes.is_empty() {
+                            if stroke.is_recordable() {
+                                rec.strokes.push(stroke);
+                            }
+                        } else if rec.strokes.len() == 1 {
+                            commit = Some(KeyChord::two(rec.strokes[0], stroke));
+                        }
+                        if matches!(old.get(i + 1), Some(egui::Event::Text(_))) {
+                            i += 2;
+                        } else {
+                            i += 1;
+                        }
+                        continue;
+                    }
+                }
+                input.events.push(old[i].clone());
+                i += 1;
+            }
+        });
+        if let Some(chord) = commit {
+            let target = rec.action;
+            config.keybindings.set_binding(target, chord);
+            action.config_changed = true;
+            *recorder = None;
+        } else if cancel {
+            *recorder = None;
+        }
+    }
+
+    ping_row(ui, "settings.keybindings", |ui| {
+        section_heading(
+            ui,
+            p,
+            "Keyboard shortcuts",
+            "Click any binding to record a single shortcut or two-key chord. Custom bindings also forward past focused terminals.",
+        );
+    });
+
+    let filter_id = egui::Id::unique("settings_keybindings_filter");
+    let mut filter = ui.data(|d| d.get_temp::<String>(filter_id).unwrap_or_default());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let reset_enabled = !config.keybindings.overrides.is_empty();
+        let field_w = (ui.available_width() - 140.0).max(160.0);
+        text_field(
+            ui,
+            p,
+            "settings_keybindings_filter_field",
+            &mut filter,
+            "Filter shortcuts",
+            field_w,
+            FieldStyle::default(),
+        );
+        ui.add_enabled_ui(reset_enabled, |ui| {
+            if TextButton::new(ButtonKind::Secondary, "Reset all")
+                .icon(Icon::RotateCcw)
+                .show(ui, p)
+                .clicked()
+            {
+                config.keybindings.reset_all();
+                *recorder = None;
+                action.config_changed = true;
+            }
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(filter_id, filter.clone()));
+    ui.add_space(12.0);
+
+    let all_conflicts = config.keybindings.conflicts();
+    if !all_conflicts.is_empty() {
+        let msg = if all_conflicts.len() == 1 {
+            format!(
+                "1 shortcut conflict: {} and {}.",
+                all_conflicts[0].0.label(),
+                all_conflicts[0].1.label()
+            )
+        } else {
+            format!(
+                "{} shortcut conflicts detected. Rebind or reset conflicting shortcuts below.",
+                all_conflicts.len()
+            )
+        };
+        notice(ui, p, Icon::TriangleAlert, Tone::Warning, &msg);
+        ui.add_space(12.0);
+    }
+
+    let query = filter.trim().to_ascii_lowercase();
+    let categories = [
+        "Navigation & tabs",
+        "Split panes & groups",
+        "Panels, modes & tools",
+    ];
+    let mut rendered_any_group = false;
+
+    for category in categories {
+        let items: Vec<ShortcutAction> = ShortcutAction::ALL
+            .into_iter()
+            .filter(|a| a.category() == category)
+            .filter(|a| {
+                query.is_empty()
+                    || a.label().to_ascii_lowercase().contains(&query)
+                    || config
+                        .keybindings
+                        .display_for(*a)
+                        .to_ascii_lowercase()
+                        .contains(&query)
+            })
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        if rendered_any_group {
+            section_gap(ui);
+        }
+        rendered_any_group = true;
+        ui.label(
+            RichText::new(category)
+                .font(ui_font(Weight::SemiBold, 12.5))
+                .color(p.foreground_muted),
+        );
+        ui.add_space(8.0);
+        card(ui, p, |ui| {
+            for (idx, item) in items.iter().copied().enumerate() {
+                if idx > 0 {
+                    row_rule(ui, p);
+                }
+                let conflicts = config.keybindings.conflicts_for(item);
+                let is_recording = recorder.as_ref().is_some_and(|r| r.action == item);
+                let is_overridden = config.keybindings.is_overridden(item);
+                let current_display = config.keybindings.display_for(item);
+                let default_display = item.default_binding().display_label();
+
+                let (subtitle, subtitle_color) = if is_recording {
+                    let count = recorder.as_ref().map_or(0, |r| r.strokes.len());
+                    if count == 0 {
+                        (
+                            "Press shortcut (Esc cancels, Backspace clears)".to_owned(),
+                            p.accent_bright,
+                        )
+                    } else {
+                        (
+                            "Press 2nd key for chord, Enter to save, Esc to cancel".to_owned(),
+                            p.accent_bright,
+                        )
+                    }
+                } else if !conflicts.is_empty() {
+                    let names = conflicts
+                        .iter()
+                        .map(|c| c.label())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    (format!("Conflict with {names}"), p.status_warning)
+                } else if is_overridden {
+                    (format!("Default: {default_display}"), p.foreground_muted)
+                } else {
+                    (String::new(), p.foreground_muted)
+                };
+
+                setting_row_with(ui, p, (item.label(), &subtitle, subtitle_color), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if is_recording {
+                        if TextButton::new(ButtonKind::Secondary, "Cancel")
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            *recorder = None;
+                            return;
+                        }
+                        if let Some(rec) = recorder.as_ref()
+                            && rec.strokes.len() == 1
+                            && TextButton::new(ButtonKind::Primary, "Save")
+                                .show(ui, p)
+                                .clicked()
+                        {
+                            let chord = KeyChord::single(rec.strokes[0]);
+                            config.keybindings.set_binding(item, chord);
+                            action.config_changed = true;
+                            *recorder = None;
+                            return;
+                        }
+                        let preview = recorder.as_ref().map_or_else(
+                            || "Listening...".to_owned(),
+                            |r| {
+                                if r.strokes.is_empty() {
+                                    "Press keys...".to_owned()
+                                } else {
+                                    format!("{}, ...", r.strokes[0].display_label())
+                                }
+                            },
+                        );
+                        let font = ui_font(Weight::Medium, 12.0);
+                        let galley = super::widgets::cached_no_wrap_galley(
+                            ui.painter(),
+                            &preview,
+                            font,
+                            p.accent_bright,
+                        );
+                        let size = Vec2::new((galley.size().x + 18.0).max(96.0), ui_row(26.0));
+                        let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+                        ui.painter().rect(
+                            rect,
+                            CornerRadius::same(6),
+                            p.surface2.blend(Tone::Accent.badge_fill(p)),
+                            Stroke::new(1.5, p.border_focus),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().galley(
+                            rect.center() - galley.size() * 0.5,
+                            galley,
+                            p.accent_bright,
+                        );
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                ui.is_enabled(),
+                                format!("Recording shortcut for {}: {}", item.label(), preview),
+                            )
+                        });
+                    } else {
+                        if is_overridden {
+                            let reset_id = ui.scope_id().with(("kb_reset", item.id()));
+                            let (r_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(ui_row(24.0)), Sense::hover());
+                            if IconButton::new(Icon::RotateCcw, "Reset to default")
+                                .tiny()
+                                .show_at(ui, p, r_rect.center(), reset_id)
+                                .clicked()
+                            {
+                                config.keybindings.reset_binding(item);
+                                action.config_changed = true;
+                            }
+                        }
+                        if !conflicts.is_empty() {
+                            let (w_rect, w_resp) =
+                                ui.allocate_exact_size(Vec2::splat(ui_row(20.0)), Sense::hover());
+                            paint_icon(
+                                ui,
+                                Icon::TriangleAlert,
+                                w_rect.center(),
+                                14.0,
+                                p.status_warning,
+                            );
+                            let tip = format!("Conflict: {}", subtitle);
+                            tooltip(w_resp, p, &tip, None);
+                        }
+                        let cap_text = if current_display.is_empty() {
+                            "Unbound"
+                        } else {
+                            current_display.as_str()
+                        };
+                        let font = ui_font(Weight::Medium, 12.0);
+                        let fg = if !conflicts.is_empty() {
+                            p.status_warning
+                        } else if current_display.is_empty() {
+                            p.foreground_extra_muted
+                        } else {
+                            p.foreground
+                        };
+                        let galley = super::widgets::cached_no_wrap_galley(
+                            ui.painter(),
+                            cap_text,
+                            font,
+                            fg,
+                        );
+                        let size = Vec2::new((galley.size().x + 18.0).max(68.0), ui_row(26.0));
+                        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                        let hot = resp.hovered() || resp.has_focus();
+                        let bg = if hot {
+                            p.surface2.blend(super::widgets::hover_fill(p))
+                        } else {
+                            p.surface2
+                        };
+                        let border = if resp.has_focus() {
+                            p.border_focus
+                        } else if !conflicts.is_empty() {
+                            p.status_warning.gamma_multiply(0.75)
+                        } else if hot {
+                            p.border_accent
+                        } else {
+                            p.border
+                        };
+                        ui.painter().rect(
+                            rect,
+                            CornerRadius::same(6),
+                            bg,
+                            Stroke::new(if resp.has_focus() { 1.5 } else { 1.0 }, border),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().galley(rect.center() - galley.size() * 0.5, galley, fg);
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                ui.is_enabled(),
+                                format!(
+                                    "{}, current shortcut: {}. Click to change.",
+                                    item.label(),
+                                    cap_text
+                                ),
+                            )
+                        });
+                        if tooltip(resp, p, "Click to record a new shortcut or chord", None)
+                            .clicked()
+                        {
+                            *recorder = Some(ShortcutRecorder::new(item));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    if !rendered_any_group {
+        card(ui, p, |ui| {
+            ui.label(muted(p, "No shortcuts match this filter."));
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3777,6 +4159,79 @@ mod tests {
                 preset.label()
             );
         }
+    }
+
+    #[test]
+    fn keybindings_section_renders_conflicts_and_records_two_key_chords() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::PaseoDark);
+        let mut config = AppConfig::default();
+        config.keybindings.set_binding(
+            ShortcutAction::FocusMode,
+            KeyChord::parse("Ctrl+B").unwrap(),
+        );
+        let mut recorder = Some(ShortcutRecorder::new(ShortcutAction::OpenSettings));
+        let mut action = SettingsAction::default();
+
+        // Stroke 1: Ctrl+K arms the chord recorder.
+        let input1 = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 2000.0))),
+            events: vec![egui::Event::Key {
+                key: egui::Key::K,
+                physical_key: Some(egui::Key::K),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let mut out1 = ctx.run_ui(input1, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                show_keybindings_section(ui, &mut config, &p, &mut recorder, &mut action);
+            });
+        });
+        out1.textures_delta.clear();
+        assert_eq!(recorder.as_ref().map(|r| r.strokes.len()), Some(1));
+        let has_text = |out: &egui::FullOutput, needle: &str| {
+            fn find(shape: &egui::Shape, needle: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => text.galley.text().contains(needle),
+                    egui::Shape::Vec(shapes) => shapes.iter().any(|s| find(s, needle)),
+                    _ => false,
+                }
+            }
+            out.shapes.iter().any(|c| find(&c.shape, needle))
+        };
+        assert!(has_text(&out1, "Keyboard shortcuts"));
+        assert!(has_text(&out1, "shortcut conflict"));
+
+        // Stroke 2: Ctrl+S commits the two-key chord.
+        let input2 = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 2000.0))),
+            events: vec![egui::Event::Key {
+                key: egui::Key::S,
+                physical_key: Some(egui::Key::S),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let mut out2 = ctx.run_ui(input2, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                show_keybindings_section(ui, &mut config, &p, &mut recorder, &mut action);
+            });
+        });
+        out2.textures_delta.clear();
+        assert!(recorder.is_none());
+        assert!(action.config_changed);
+        assert_eq!(
+            config
+                .keybindings
+                .binding(ShortcutAction::OpenSettings)
+                .to_config_string(),
+            "Ctrl+K, Ctrl+S"
+        );
     }
 
     #[test]

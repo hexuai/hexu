@@ -1231,6 +1231,9 @@ pub struct AppConfig {
     /// Owner's avatar preference for the Workspace Board (default JRPG, custom seed, or image).
     #[serde(default)]
     pub owner_avatar: OwnerAvatarConfig,
+    /// User-customized keyboard shortcuts and multi-key chords.
+    #[serde(default)]
+    pub keybindings: crate::keybindings::KeybindingsConfig,
 }
 
 /// Persisted Owner avatar configuration for the Workspace Board.
@@ -1373,6 +1376,7 @@ impl Default for AppConfig {
             }],
             clipboard_sync: ClipboardSyncConfig::default(),
             owner_avatar: OwnerAvatarConfig::Default,
+            keybindings: crate::keybindings::KeybindingsConfig::default(),
         }
     }
 }
