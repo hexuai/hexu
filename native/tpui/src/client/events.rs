@@ -521,6 +521,12 @@ pub enum DaemonEvent {
         label: String,
     },
     ErrorBanner(String),
+    DaemonGitFailure {
+        operation: String,
+        git_operation: bool,
+        context: String,
+        error: String,
+    },
 }
 
 pub(super) fn emit_uploaded_image_result(

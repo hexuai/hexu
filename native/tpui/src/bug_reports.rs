@@ -18,6 +18,8 @@ pub mod workspace;
 
 pub use workspace::{TRIAGE_PROJECT_NAME, WorkspaceCatalog};
 
+mod ugit;
+
 use crate::alerts::AlertTarget;
 use crate::ask::Ask;
 use crate::client::UiCommand;
@@ -137,7 +139,7 @@ pub struct Settings {
     /// Whether the agent is kept in a sandbox where that is possible, and begins without the user only
     /// there.
     pub sandbox: bool,
-    /// Whether crashes of the Paseo daemon count too.
+    /// Whether Paseo daemon crashes and ugit failures count too.
     pub daemon: bool,
     pub repository: String,
     /// Where checkouts go. Empty for a folder in the home folder.
@@ -153,7 +155,7 @@ pub struct Settings {
     pub own_address: bool,
     /// Whether GitHub is asked for the Bug ID before the user is.
     pub look_up: bool,
-    /// How many crashes are analyzed on a day without the user.
+    /// How many failures are analyzed per day without the user.
     pub daily: u32,
     /// How long an agent may work on a step, in minutes.
     pub minutes: u32,
@@ -401,6 +403,10 @@ fn case_component<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<C
 }
 
 impl Case {
+    pub fn is_ugit_failure(&self) -> bool {
+        self.id.starts_with(ugit::ID_PREFIX)
+    }
+
     pub fn is_daemon(&self) -> bool {
         self.component == Component::Paseo
     }
@@ -688,14 +694,16 @@ pub struct BugReports {
     pub open_case: Option<String>,
     saved: Saved,
     crashes: HashMap<String, CrashLog>,
+    /// Failures collected while the report store opens or waits for its lock.
+    ugit_failures: Vec<Case>,
     checks: Vec<Check>,
     /// Whether this computer can make a sandbox. `None` while that is not known.
     sandbox: Option<Check>,
     used: Vec<AgentChoice>,
     rules: Rules,
-    /// Crashes that the user is asked about, one after the other.
+    /// Failures that the user is asked about, one after the other.
     questions: VecDeque<String>,
-    /// Crashes to ask about once GitHub has answered for all of them.
+    /// Failures to ask about once GitHub has answered for all of them.
     found: Vec<String>,
     /// The lines of changes that were looked at.
     diffs: HashMap<String, Result<Vec<String>, String>>,
@@ -904,6 +912,7 @@ impl Desk {
             base: base.clone(),
             revision: log.map_or(crash::REVISION, |log| &log.revision).to_owned(),
             is_crash: case.is_crash,
+            is_ugit_failure: case.is_ugit_failure(),
             pictures: images.len(),
             has_wishes: !wishes.is_empty(),
             alone: case.alone,
@@ -939,12 +948,14 @@ impl Desk {
                 let whose = case.component.label();
                 format!("# Crash of {whose}\n\nBug ID: {}\n\n{}\n", case.id, github::quoted(&clean(&log.report())))
             }
-            None => format!(
-                "# Bug that the user reported\n\nBug ID: {}\n\n{}\n\n## App\n\n{}\n",
-                case.id,
-                github::quoted(&clean(&case.report)),
-                github::quoted(&clean(&crash::environment()))
-            ),
+            None => {
+                let title = if case.is_ugit_failure() { "ugit failure reported by the Paseo daemon" } else { "Bug that the user reported" };
+                format!("# {title}\n\nBug ID: {}\n\n{}\n\n## App\n\n{}\n",
+                    case.id,
+                    github::quoted(&clean(&case.report)),
+                    github::quoted(&clean(&crash::environment()))
+                )
+            }
         }
     }
 
@@ -1532,10 +1543,11 @@ impl BugReports {
         }
     }
 
-    /// Decides whether the user is asked about a crash, now that it is known what GitHub has.
+    /// Decides whether to ask the user after checking what GitHub has.
     fn on_known(&mut self, id: &str, found: Result<Found, String>, settings: &Settings, state: &AppState, ctx: &egui::Context) {
         let count = self.crashes.get(id).map_or(0, |log| log.count);
         let Some(case) = self.case_mut(id) else { return };
+        let count = count.max(u32::from(case.is_ugit_failure()));
         if case.muted {
             return;
         }
@@ -1543,7 +1555,11 @@ impl BugReports {
         let found = found.unwrap_or_default();
         link_found(case, &found);
         let ended = match (&found.pull, found.has_fix) {
-            (Some(pull), _) if pull.state == LinkState::Open => Some("A pull request for this crash is open"),
+            (Some(pull), _) if pull.state == LinkState::Open => Some("A pull request for this report is open"),
+            (Some(pull), _) if pull.state == LinkState::Merged && case.is_ugit_failure() => {
+                case.note = "A pull request for this failure was merged. Check for newer versions of Paseo and ugit".into();
+                None
+            }
             // Whether the daemon has the change is not known.
             (Some(pull), _) if pull.state == LinkState::Merged && case.is_daemon() => {
                 case.note = "A pull request for this crash was merged, so an update of the Paseo daemon may help".into();
@@ -1586,7 +1602,7 @@ impl BugReports {
         }
     }
 
-    /// Asks about the crashes that were looked up, the latest first.
+    /// Asks about the failures that were looked up, newest first.
     fn ask_about_found(&mut self) {
         let is_new = |id: &String| self.case(id).is_some_and(|case| case.stage == Stage::New && !case.muted);
         if self.found.is_empty() || self.jobs.keys().any(is_new) {
@@ -1594,7 +1610,9 @@ impl BugReports {
         }
         let mut found = self.found.clone();
         found.retain(is_new);
-        found.sort_by_key(|id| std::cmp::Reverse(self.crashes.get(id).map(CrashLog::last)));
+        found.sort_by_key(|id| std::cmp::Reverse(
+            self.crashes.get(id).map(CrashLog::last).or_else(|| self.case(id).map(|case| case.updated)),
+        ));
         self.found.clear();
         self.questions.extend(found);
         self.touch();
@@ -1780,6 +1798,11 @@ impl BugReports {
                 if self.lock.is_some() {
                     self.resume();
                     self.take_crashes(crashes, settings, state, ctx);
+                    if settings.daemon && settings.cause != Consent::Off {
+                        self.found.extend(self.saved.cases.iter().filter(|case| {
+                            case.is_ugit_failure() && case.stage == Stage::New && !case.muted && case.asked == 0
+                        }).map(|case| case.id.clone()));
+                    }
                 } else {
                     self.crashes = crashes.into_iter().collect();
                 }
@@ -1983,7 +2006,7 @@ impl BugReports {
         state: &AppState,
     ) {
         let Some(case) = self.saved.cases.iter_mut().find(|case| case.id == id) else { return };
-        let is_talk = !case.is_crash && case.step == Step::Cause;
+        let is_talk = !case.is_crash && !case.is_ugit_failure() && case.step == Step::Cause;
         let Some(run) = &mut case.run else { return };
         let is_there = state.agents.contains_key(&run.agent);
         run.sandbox = sandbox.or_else(|| run.sandbox.take());
@@ -2358,7 +2381,7 @@ impl BugReports {
                 self.questions.retain(|other| *other != id);
                 let count = count(self, &id);
                 if let Some(case) = self.case_mut(&id) {
-                    case.asked = count;
+                    case.asked = count.max(u32::from(case.is_ugit_failure()));
                     case.muted |= mute;
                     case.updated = now();
                 }
@@ -2513,7 +2536,7 @@ impl BugReports {
             return if is_busy || self.working > 0 { Ok(()) } else { Err(None) };
         }
         let has_resumed = self.listed && !self.resuming.is_empty();
-        let looks = self.look_at_daemon && self.lock.is_some();
+        let looks = (self.look_at_daemon || !self.ugit_failures.is_empty()) && self.lock.is_some();
         if !self.opened || self.working > 0 || looks || !self.todo.is_empty() || !self.outbox.is_empty() || has_resumed {
             return Ok(());
         }
@@ -2720,6 +2743,9 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
             reports.jobs.remove(&answer.id);
         }
         reports.apply(answer, &settings, state, ctx);
+    }
+    if is_on && reports.lock.is_some() {
+        reports.take_ugit_failures(&settings, state, ctx);
     }
     reports.ask_about_found();
     if is_on && reports.lock.is_some() {

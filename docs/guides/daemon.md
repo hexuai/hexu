@@ -265,7 +265,9 @@ Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_CACHE_HOME=%h/.cache npm_config_c
 
 ## Git executable
 
-**Settings → Git → Use ugit**, or `tp config set ugit true|false|auto` (`false`=Git, `auto`=default; `unset` resets).
+The daemon uses Git by default. To opt in to experimental ugit, turn on **Settings → Git → Use ugit** or run `tp config set ugit true`. ugit has not been fully tested and may cause unexpected Git issues.
+
+Run `tp config set ugit false` to select Git explicitly. Run `tp config unset ugit` or `tp config set ugit auto` to clear the override and use the daemon default. The `PASEO_GIT_USE_UGIT` environment variable takes precedence over this setting.
 
 ## Workspace folders
 
