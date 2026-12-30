@@ -124,13 +124,20 @@ fn load(library: &[u8]) -> std::io::Result<std::fs::File> {
 /// Writes what a desktop's menu needs, and the licenses, into `folder`. `tp` installs with it.
 #[cfg(target_os = "linux")]
 pub fn write_desktop_files(folder: &Path) -> std::io::Result<()> {
-    std::fs::write(folder.join("tpui.desktop"), include_bytes!("../assets/tpui.desktop"))?;
-    std::fs::write(folder.join("tpui.png"), include_bytes!("../assets/icons/512x512/tpui.png"))?;
+    let write_atomic = |name: &str, bytes: &[u8]| -> std::io::Result<()> {
+        let target = folder.join(name);
+        let temporary = crate::session::write_beside(&target, bytes, 0o644)?;
+        std::fs::rename(&temporary, &target).inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })
+    };
+    write_atomic("tpui.desktop", include_bytes!("../assets/tpui.desktop"))?;
+    write_atomic("tpui.png", include_bytes!("../assets/icons/512x512/tpui.png"))?;
     let licenses = include_str!(concat!(env!("OUT_DIR"), "/licenses.txt"));
     if licenses.is_empty() {
         return Ok(()); // not a release build
     }
-    std::fs::write(folder.join("tpui-licenses.txt"), licenses)
+    write_atomic("tpui-licenses.txt", licenses.as_bytes())
 }
 
 /// `program` of the computer, with `envs` set for it. They show up in its process list.

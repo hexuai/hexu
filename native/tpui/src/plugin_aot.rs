@@ -3886,6 +3886,12 @@ impl AotPluginHost {
         let stamp = jiff::Timestamp::now().as_millisecond();
         let out_name = format!("{}-{}-{}.so", sanitize_id(&plugin_id), stamp, self.build_seq);
         let out_path = cache_dir.join(out_name);
+        let tmp_path = cache_dir.join(format!(
+            ".{}-{}-{}.so.tmp",
+            sanitize_id(&plugin_id),
+            stamp,
+            self.build_seq
+        ));
         let tx = self.compile_tx.clone();
         let id = plugin_id.clone();
 
@@ -3896,10 +3902,21 @@ impl AotPluginHost {
                 let output = Command::new("node")
                     .arg(&script)
                     .arg(&entry_path)
-                    .arg(&out_path)
+                    .arg(&tmp_path)
                     .output();
                 let result = match output {
-                    Ok(out) if out.status.success() && out_path.is_file() => Ok(out_path),
+                    Ok(out) if out.status.success() && tmp_path.is_file() => {
+                        if let Ok(file) = std::fs::File::open(&tmp_path) {
+                            let _ = file.sync_all();
+                        }
+                        match std::fs::rename(&tmp_path, &out_path) {
+                            Ok(()) => Ok(out_path),
+                            Err(err) => {
+                                let _ = std::fs::remove_file(&tmp_path);
+                                Err(format!("could not publish compiled plugin: {err}"))
+                            }
+                        }
+                    }
                     Ok(out) => {
                         let stderr = String::from_utf8_lossy(&out.stderr);
                         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -3913,10 +3930,13 @@ impl AotPluginHost {
                             .or_else(|| lines().find(|line| line.starts_with("Plugin build failed:")))
                             .map(str::to_owned)
                             .unwrap_or_else(|| format!("compiler finished with {}", out.status));
-                        let _ = std::fs::remove_file(&out_path);
+                        let _ = std::fs::remove_file(&tmp_path);
                         Err(detail)
                     }
-                    Err(e) => Err(format!("node did not start: {e}")),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        Err(format!("node did not start: {e}"))
+                    }
                 };
                 let _ = tx.send(CompileResult {
                     plugin_id: id,

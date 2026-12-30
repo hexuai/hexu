@@ -2685,12 +2685,15 @@ fn prepare_html_preview_file(html_source: &str, file_path: Option<&str>) -> Opti
         return Some(PathBuf::from(fp));
     }
     let hash = hash_bytes(html_source.as_bytes());
-    let tmp = std::env::temp_dir().join(format!("paseo-html-preview-{hash:016x}.html"));
-    if let Err(err) = std::fs::write(&tmp, html_source) {
+    let name = format!("paseo-html-preview-{hash:016x}.html");
+    let dir = crate::session::state_dir()
+        .map(|d| d.join("html-previews"))
+        .unwrap_or_else(std::env::temp_dir);
+    if let Err(err) = crate::session::write_private(&dir, &name, html_source.as_bytes()) {
         log::warn!("failed to write temporary HTML preview: {err}");
         return None;
     }
-    Some(tmp)
+    Some(dir.join(name))
 }
 
 fn open_html_in_browser(html_source: &str, file_path: Option<&str>) {

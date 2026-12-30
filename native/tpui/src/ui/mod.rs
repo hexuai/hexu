@@ -1168,7 +1168,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
 
 fn dispatch_settings(state: &mut AppState, patch: Option<serde_json::Value>, voice: Option<voice_settings::VoiceAction>) {
     if let Some(patch) = patch {
-        state.send_cmd(UiCommand::SetDaemonConfig(patch));
+        state.submit_daemon_config_patch(patch);
     }
     if let Some(va) = voice {
         match va {

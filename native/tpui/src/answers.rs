@@ -113,15 +113,23 @@ impl AppState {
                     }
                 }
             }
-            Ask::Daybreak { agent_id, command, .. } => match output {
-                Ok(_) => self.show_toast("Daybreak updated"),
-                Err(reason) => {
-                    if let Some(text) = command {
-                        self.restore_draft(&agent_id, crate::state::ComposerDraft { text, ..Default::default() });
-                    }
-                    self.show_toast(reason);
+            Ask::Daybreak { agent_id, command, seq, .. } => {
+                if self.daybreak_in_flight.get(&agent_id) == Some(&seq) {
+                    self.daybreak_in_flight.remove(&agent_id);
+                } else if self.daybreak_in_flight.contains_key(&agent_id) {
+                    // Superseded by a newer toggle request.
+                    return;
                 }
-            },
+                match output {
+                    Ok(_) => self.show_toast("Daybreak updated"),
+                    Err(reason) => {
+                        if let Some(text) = command {
+                            self.restore_draft(&agent_id, crate::state::ComposerDraft { text, ..Default::default() });
+                        }
+                        self.show_toast(reason);
+                    }
+                }
+            }
             Ask::Queue { agent_id } => {
                 if self.selected_agent_id.as_deref() != Some(&agent_id) {
                     return;
@@ -133,23 +141,48 @@ impl AppState {
                     Err(reason) => log::warn!("the message queue could not be read: {reason}"),
                 }
             }
-            Ask::WithdrawQueued { message_id, edit, .. } => {
+            Ask::WithdrawQueued { agent_id, message_id, edit, fallback_text } => {
                 self.queue.busy.retain(|id| *id != message_id);
                 match output {
                     Ok(answer) if answer.get("withdrawn") == Some(&Value::Bool(true)) => {
                         self.queue.items.retain(|item| item.id != message_id);
                         if edit {
-                            self.edit_withdrawn(&answer["item"]);
+                            self.edit_withdrawn(&agent_id, &answer["item"]);
                         }
                     }
                     Ok(_) => self.show_toast("The message is being sent already"),
-                    Err(reason) => self.show_toast(format!("The message stays: {reason}")),
+                    Err(reason) => {
+                        // On connection drop after daemon may have withdrawn, restore fallback text
+                        // into the originating agent's draft so the user never loses it.
+                        if edit && reason == crate::client::CONNECTION_DROPPED
+                            && let Some(text) = fallback_text
+                            && !text.trim().is_empty()
+                        {
+                            self.restore_draft(
+                                &agent_id,
+                                crate::state::ComposerDraft {
+                                    text,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        self.show_toast(format!("The message stays: {reason}"));
+                    }
                 }
             }
             Ask::PromoteQueued { message_id, .. } => {
                 self.queue.busy.retain(|id| *id != message_id);
-                if let Err(reason) = output {
-                    self.show_toast(format!("Message not sent: {reason}"));
+                match output {
+                    Ok(answer) if answer.get("promoted") == Some(&Value::Bool(false)) => {
+                        let reason = answer
+                            .get("reason")
+                            .or_else(|| answer.get("error"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("the message could not be promoted");
+                        self.show_toast(format!("Message not sent: {reason}"));
+                    }
+                    Ok(_) => {}
+                    Err(reason) => self.show_toast(format!("Message not sent: {reason}")),
                 }
             }
             Ask::Commands(target) => match output {
@@ -177,16 +210,45 @@ impl AppState {
                 self.command_center.conversation_search.answer(agent_id, query, generation, output);
             }
             Ask::InspectArchive { removal, workspace_ids } => self.take_inspection(&removal, &workspace_ids, output),
-            Ask::ArchiveWorkspace { .. } => match output {
+            Ask::ArchiveWorkspace { workspace_id, .. } => match output {
                 Ok(answer) => {
-                    if let Some(path) = answer.get("directoryLeftBehind").and_then(Value::as_str) {
-                        let path = home_relative(Path::new(path));
-                        self.show_toast(format!("Workspace archived. Its folder is still there: {path}"));
+                    self.pending_workspace_archives.remove(&workspace_id);
+                    for command in self.arena.close_workspace(&workspace_id) {
+                        self.send_cmd(command);
+                    }
+                    if let Some(left) = answer.get("directoryLeftBehind") {
+                        let (path, reason) = match left {
+                            Value::String(path) => (Some(path.as_str()), None),
+                            Value::Object(map) => (
+                                map.get("path").and_then(Value::as_str),
+                                map.get("reason").and_then(Value::as_str),
+                            ),
+                            _ => (None, None),
+                        };
+                        if let Some(path) = path {
+                            let path = home_relative(Path::new(path));
+                            match reason.filter(|r| !r.is_empty()) {
+                                Some(reason) => self.show_toast(format!(
+                                    "Workspace archived. Its folder is still there ({path}): {reason}"
+                                )),
+                                None => self.show_toast(format!(
+                                    "Workspace archived. Its folder is still there: {path}"
+                                )),
+                            }
+                        }
                     }
                 }
                 Err(reason) => {
-                    self.send_cmd(UiCommand::RefreshAll);
-                    self.show_toast(format!("Workspace not archived: {reason}"));
+                    if self.toast_undo.as_deref() == Some(workspace_id.as_str()) {
+                        self.toast_undo = None;
+                    }
+                    self.restore_failed_workspace_archive(&workspace_id);
+                    if matches!(self.connection, ConnectionState::Connected(_)) {
+                        self.send_cmd(UiCommand::RefreshAll);
+                    }
+                    if !reason.contains("archive was undone") {
+                        self.show_toast(format!("Workspace not archived: {reason}"));
+                    }
                 }
             },
             Ask::UndoArchive { workspace_id } => {
@@ -199,9 +261,12 @@ impl AppState {
                     self.show_toast(format!("Workspace not restored: {reason}"));
                 }
             }
-            Ask::RemoveProject { .. } => {
+            Ask::RemoveProject { project_id, .. } => {
+                self.pending_project_removals.remove(&project_id);
                 // It may have archived some workspaces before it stopped.
-                self.send_cmd(UiCommand::RefreshAll);
+                if matches!(self.connection, ConnectionState::Connected(_)) {
+                    self.send_cmd(UiCommand::RefreshAll);
+                }
                 match output {
                     Ok(_) => self.show_toast("Project removed"),
                     Err(reason) => self.show_toast(format!("Project not removed: {reason}")),
@@ -289,7 +354,12 @@ impl AppState {
         self.stopping_work.clear();
         self.closing_tabs.clear();
         self.cancelling_closed_tabs.clear();
-        self.loss_question = None;
+        self.daybreak_in_flight.clear();
+        self.pending_project_removals.clear();
+        self.toast_undo = None;
+        if self.loss_question.take().is_some_and(|q| q.checking.is_some()) {
+            self.show_toast("The connection dropped before the archive check finished");
+        }
         if self.session_import.is_importing() {
             self.show_toast("The import stopped: the connection dropped");
         }
@@ -325,6 +395,9 @@ impl AppState {
 
     /// Sends a waiting message now.
     pub fn send_queued(&mut self, message_id: &str) {
+        if self.queue.busy.iter().any(|id| id == message_id) {
+            return;
+        }
         self.queue.busy.push(message_id.to_owned());
         self.ask(Ask::PromoteQueued {
             agent_id: self.queue.agent_id.clone(),
@@ -335,34 +408,54 @@ impl AppState {
 
     /// Takes a waiting message back, to edit it in the message box or to drop it.
     pub fn withdraw_queued(&mut self, message_id: &str, edit: bool) {
+        if self.queue.busy.iter().any(|id| id == message_id) {
+            return;
+        }
+        let fallback_text = edit
+            .then(|| {
+                self.queue
+                    .items
+                    .iter()
+                    .find(|item| item.id == message_id)
+                    .map(|item| item.text.clone())
+            })
+            .flatten();
         self.queue.busy.push(message_id.to_owned());
         self.ask(Ask::WithdrawQueued {
             agent_id: self.queue.agent_id.clone(),
             message_id: message_id.to_owned(),
             edit,
+            fallback_text,
         });
     }
 
-    fn edit_withdrawn(&mut self, item: &Value) {
-        let text = item.get("text").and_then(Value::as_str).unwrap_or_default();
-        if !self.composer_text.trim().is_empty() {
-            self.composer_text.insert_str(0, "\n\n");
+    fn edit_withdrawn(&mut self, agent_id: &str, item: &Value) {
+        let text = item.get("text").and_then(Value::as_str).unwrap_or_default().to_owned();
+        if !text.is_empty() {
+            self.restore_draft(
+                agent_id,
+                crate::state::ComposerDraft {
+                    text,
+                    images: Vec::new(),
+                },
+            );
         }
-        self.composer_text.insert_str(0, text);
-        self.focus_composer = true;
-        self.cursor_to_end = true;
+        if self.selected_agent_id.as_deref() == Some(agent_id) {
+            self.focus_composer = true;
+            self.cursor_to_end = true;
+        }
         let setting = |key: &str| {
             let value = item.pointer("/providerSwitch")?.get(key)?.as_str()?;
             Some(value.to_owned())
         };
-        if let (Some(provider), Some(agent_id)) = (setting("provider"), self.selected_agent_id.clone()) {
+        if let Some(provider) = setting("provider") {
             let provider_options = item
                 .pointer("/providerSwitch/providerOptions")
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
             self.staged_switches.insert(
-                agent_id,
+                agent_id.to_owned(),
                 StagedProviderSwitch {
                     provider,
                     model: setting("model"),
@@ -377,9 +470,13 @@ impl AppState {
     /// Drops the row of a message that waits in the queue. It comes back once the agent gets it.
     pub(crate) fn unsend_row(&mut self, agent_id: &str, client_message_id: &str) {
         if let Some(tl) = self.timelines.get_mut(agent_id) {
+            let before = tl.rows.len();
             tl.rows.retain(|row| {
                 !matches!(&row.kind, TimelineRowKind::User { sent: Some(id), .. } if id == client_message_id)
             });
+            if tl.rows.len() != before {
+                tl.rebuild_indices();
+            }
         }
     }
 

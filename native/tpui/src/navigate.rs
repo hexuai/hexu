@@ -464,6 +464,7 @@ impl AppState {
         let now = self.frame_now_secs;
         self.sweep_later.retain(|_, until| *until > now);
         self.sweep_later.insert(id, now + secs);
+        self.sweep_version = self.sweep_version.wrapping_add(1);
     }
 }
 

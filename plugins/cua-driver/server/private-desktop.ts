@@ -61,12 +61,19 @@ export function buildContainerRunArgs(input: {
     "paseo.cua=1",
     "--label",
     `paseo.cua.isolation=${input.isolation}`,
+    "--label",
+    `paseo.cua.image=${input.image}`,
+    "--label",
+    `paseo.cua.workspace-share=${input.workspaceShare}`,
   ];
   if (input.workspaceId) {
     args.push("--label", `paseo.cua.workspace=${input.workspaceId}`);
   }
   if (input.agentId && input.isolation === "per-agent") {
     args.push("--label", `paseo.cua.agent=${input.agentId}`);
+  }
+  if (input.workspaceShare !== "off" && input.workspaceCwd?.trim()) {
+    args.push("--label", `paseo.cua.workspace-cwd=${input.workspaceCwd.trim()}`);
   }
   args.push("--shm-size=2g", "-e", "CUA_DRIVER_EMBEDDED=1");
   if (input.workspaceShare !== "off" && input.workspaceCwd?.trim()) {
@@ -118,11 +125,28 @@ export class PrivateDesktopManager {
   private readonly platform: NodeJS.Platform;
   private readonly exec: ExecRunner;
   private readonly now: () => number;
+  private readonly containerQueues = new Map<string, Promise<unknown>>();
 
   constructor(deps: PrivateDesktopDependencies = {}) {
     this.platform = deps.platform ?? process.platform;
     this.exec = deps.exec ?? defaultExecRunner;
     this.now = deps.now ?? Date.now;
+  }
+
+  private withContainerLock<T>(containerName: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.containerQueues.get(containerName) ?? Promise.resolve();
+    const next = previous.then(run, run);
+    const settled = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.containerQueues.set(containerName, settled);
+    void settled.then(() => {
+      if (this.containerQueues.get(containerName) === settled) {
+        this.containerQueues.delete(containerName);
+      }
+    });
+    return next;
   }
 
   private candidateRuntimes(preference: CuaConfig["privateDesktopRuntime"]): ContainerRuntime[] {
@@ -306,114 +330,209 @@ export class PrivateDesktopManager {
     config: CuaConfig,
     scope: PrivateDesktopScope = {},
   ): Promise<{ ok: boolean; message: string | null }> {
-    const status = await this.inspect(config, scope);
-    if (status.state === "running") {
-      return { ok: true, message: "Private desktop is already running." };
-    }
-    if (!status.runtime || !status.runtimeReady) {
-      return {
-        ok: false,
-        message: status.setupHint ?? "No container runtime is running.",
-      };
-    }
-    if (!status.imageReady) {
-      return {
-        ok: false,
-        message:
-          status.setupHint ??
-          `Desktop image ${config.privateDesktopImage} is not pulled yet.`,
-      };
-    }
-
-    const inspectRes = await this.exec(
-      status.runtime,
-      buildContainerInspectArgs(status.containerName),
-      { timeout: 8_000 },
+    const containerName = containerNameFor(
+      config.privateDesktopIsolation,
+      scope.workspaceId,
+      scope.agentId,
     );
-    if (inspectRes.exitCode === 0) {
-      const startRes = await this.exec(
-        status.runtime,
-        buildContainerStartArgs(status.containerName),
-        { timeout: 25_000 },
-      );
-      if (startRes.exitCode !== 0) {
+    return this.withContainerLock(containerName, async () => {
+      const status = await this.inspect(config, scope);
+      if (status.state === "running") {
+        return { ok: true, message: "Private desktop is already running." };
+      }
+      if (!status.runtime || !status.runtimeReady) {
+        return {
+          ok: false,
+          message: status.setupHint ?? "No container runtime is running.",
+        };
+      }
+      if (!status.imageReady) {
         return {
           ok: false,
           message:
-            startRes.stderr.trim() ||
-            `Failed to start container ${status.containerName}.`,
+            status.setupHint ??
+            `Desktop image ${config.privateDesktopImage} is not pulled yet.`,
         };
       }
-      return { ok: true, message: `Started private desktop (${status.containerName}).` };
-    }
 
-    const runArgs = buildContainerRunArgs({
-      containerName: status.containerName,
-      image: config.privateDesktopImage,
-      isolation: config.privateDesktopIsolation,
-      workspaceShare: config.privateDesktopShareWorkspace,
-      workspaceCwd: scope.workspaceCwd,
-      workspaceId: scope.workspaceId,
-      agentId: scope.agentId,
+      const inspectRes = await this.exec(
+        status.runtime,
+        buildContainerInspectArgs(status.containerName),
+        { timeout: 8_000 },
+      );
+      if (inspectRes.exitCode === 0) {
+        const labelRes = await this.exec(
+          status.runtime,
+          [
+            "inspect",
+            "--format",
+            "{{index .Config.Labels \"paseo.cua.image\"}}|{{index .Config.Labels \"paseo.cua.workspace-share\"}}|{{index .Config.Labels \"paseo.cua.workspace-cwd\"}}",
+            status.containerName,
+          ],
+          { timeout: 8_000 },
+        );
+        if (labelRes.exitCode === 0 && labelRes.stdout.includes("|")) {
+          const [recordedImage, recordedShare, recordedCwd] = labelRes.stdout
+            .trim()
+            .split("|");
+          const expectedCwd =
+            config.privateDesktopShareWorkspace !== "off"
+              ? (scope.workspaceCwd?.trim() ?? "")
+              : "";
+          const imageMismatch =
+            Boolean(recordedImage) && recordedImage !== config.privateDesktopImage;
+          const shareMismatch =
+            Boolean(recordedShare) &&
+            recordedShare !== config.privateDesktopShareWorkspace;
+          const cwdMismatch =
+            Boolean(recordedShare) &&
+            config.privateDesktopShareWorkspace !== "off" &&
+            (recordedCwd ?? "") !== expectedCwd;
+          if (imageMismatch || shareMismatch || cwdMismatch) {
+            return {
+              ok: false,
+              message:
+                "Private desktop settings changed (image or workspace sharing). Reset the desktop to recreate it with the updated settings.",
+            };
+          }
+        }
+        const startRes = await this.exec(
+          status.runtime,
+          buildContainerStartArgs(status.containerName),
+          { timeout: 25_000 },
+        );
+        if (startRes.exitCode !== 0) {
+          return {
+            ok: false,
+            message:
+              startRes.stderr.trim() ||
+              `Failed to start container ${status.containerName}.`,
+          };
+        }
+        return { ok: true, message: `Started private desktop (${status.containerName}).` };
+      }
+
+      const runArgs = buildContainerRunArgs({
+        containerName: status.containerName,
+        image: config.privateDesktopImage,
+        isolation: config.privateDesktopIsolation,
+        workspaceShare: config.privateDesktopShareWorkspace,
+        workspaceCwd: scope.workspaceCwd,
+        workspaceId: scope.workspaceId,
+        agentId: scope.agentId,
+      });
+      const runRes = await this.exec(status.runtime, runArgs, { timeout: 30_000 });
+      if (runRes.exitCode !== 0) {
+        return {
+          ok: false,
+          message:
+            runRes.stderr.trim() ||
+            `Failed to create container ${status.containerName}.`,
+        };
+      }
+      return { ok: true, message: `Created and started private desktop (${status.containerName}).` };
     });
-    const runRes = await this.exec(status.runtime, runArgs, { timeout: 30_000 });
-    if (runRes.exitCode !== 0) {
-      return {
-        ok: false,
-        message:
-          runRes.stderr.trim() ||
-          `Failed to create container ${status.containerName}.`,
-      };
-    }
-    return { ok: true, message: `Created and started private desktop (${status.containerName}).` };
   }
 
   async stop(
     config: CuaConfig,
     scope: PrivateDesktopScope = {},
   ): Promise<{ ok: boolean; message: string | null }> {
-    const status = await this.inspect(config, scope);
-    if (!status.runtime || !status.runtimeReady) {
-      return { ok: false, message: status.setupHint ?? "No container runtime is running." };
-    }
-    if (status.state !== "running") {
-      return { ok: true, message: "Private desktop is already stopped." };
-    }
-    const res = await this.exec(status.runtime, buildContainerStopArgs(status.containerName), {
-      timeout: 20_000,
+    const containerName = containerNameFor(
+      config.privateDesktopIsolation,
+      scope.workspaceId,
+      scope.agentId,
+    );
+    return this.withContainerLock(containerName, async () => {
+      const status = await this.inspect(config, scope);
+      if (!status.runtime || !status.runtimeReady) {
+        return { ok: false, message: status.setupHint ?? "No container runtime is running." };
+      }
+      if (status.state !== "running") {
+        return { ok: true, message: "Private desktop is already stopped." };
+      }
+      const res = await this.exec(status.runtime, buildContainerStopArgs(status.containerName), {
+        timeout: 20_000,
+      });
+      if (res.exitCode !== 0) {
+        return {
+          ok: false,
+          message: res.stderr.trim() || `Failed to stop container ${status.containerName}.`,
+        };
+      }
+      return { ok: true, message: `Stopped private desktop (${status.containerName}).` };
     });
-    if (res.exitCode !== 0) {
-      return {
-        ok: false,
-        message: res.stderr.trim() || `Failed to stop container ${status.containerName}.`,
-      };
-    }
-    return { ok: true, message: `Stopped private desktop (${status.containerName}).` };
   }
 
   async reset(
     config: CuaConfig,
     scope: PrivateDesktopScope = {},
   ): Promise<{ ok: boolean; message: string | null }> {
-    const status = await this.inspect(config, scope);
-    if (!status.runtime || !status.runtimeReady) {
-      return { ok: false, message: status.setupHint ?? "No container runtime is running." };
-    }
-    const rmRes = await this.exec(
-      status.runtime,
-      buildContainerRemoveArgs(status.containerName),
-      { timeout: 20_000 },
+    const containerName = containerNameFor(
+      config.privateDesktopIsolation,
+      scope.workspaceId,
+      scope.agentId,
     );
-    if (rmRes.exitCode !== 0 && !/no such container/i.test(rmRes.stderr)) {
+    return this.withContainerLock(containerName, async () => {
+      const status = await this.inspect(config, scope);
+      if (!status.runtime || !status.runtimeReady) {
+        return { ok: false, message: status.setupHint ?? "No container runtime is running." };
+      }
+      const rmRes = await this.exec(
+        status.runtime,
+        buildContainerRemoveArgs(status.containerName),
+        { timeout: 20_000 },
+      );
+      if (rmRes.exitCode !== 0 && !/no such container/i.test(rmRes.stderr)) {
+        return {
+          ok: false,
+          message: rmRes.stderr.trim() || `Failed to remove container ${status.containerName}.`,
+        };
+      }
       return {
-        ok: false,
-        message: rmRes.stderr.trim() || `Failed to remove container ${status.containerName}.`,
+        ok: true,
+        message: `Reset private desktop (${status.containerName}). Start it again for a clean container.`,
       };
-    }
-    return {
-      ok: true,
-      message: `Reset private desktop (${status.containerName}). Start it again for a clean container.`,
-    };
+    });
+  }
+
+  async revokeAllSessions(
+    config: CuaConfig,
+    scope: PrivateDesktopScope = {},
+  ): Promise<{ ok: boolean; error: string | null }> {
+    const containerName = containerNameFor(
+      config.privateDesktopIsolation,
+      scope.workspaceId,
+      scope.agentId,
+    );
+    return this.withContainerLock(containerName, async () => {
+      const status = await this.inspect(config, scope);
+      if (status.state !== "running" || !status.runtime) {
+        return { ok: true, error: null };
+      }
+      try {
+        const res = await this.exec(
+          status.runtime,
+          ["exec", status.containerName, "cua-driver", "revoke", "--all"],
+          { timeout: 5_000 },
+        );
+        if (res.exitCode !== 0) {
+          return {
+            ok: false,
+            error:
+              res.stderr.trim() ||
+              res.stdout.trim() ||
+              `Failed to revoke private desktop sessions in ${status.containerName}.`,
+          };
+        }
+        return { ok: true, error: null };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    });
   }
 
   async capturePreview(

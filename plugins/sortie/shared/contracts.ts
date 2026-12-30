@@ -99,6 +99,7 @@ export const startTerminal = defineRpc({
     profile: z.string(),
     backend: z.string(),
     confirmation: z.string(),
+    requestId: z.string().optional(),
   }),
   output: z.object({ title: z.string(), error: failure.nullable() }),
 });
