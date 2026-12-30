@@ -498,7 +498,7 @@ fn render_node(
                 let layer = LayerId::new(Order::Tooltip, Id::unique("tpui_split_ratio_badge"));
                 let painter = ui.ctx().layer_painter(layer);
                 let font = ui_font(Weight::Medium, 11.5);
-                let text_color = if snapped { p.accent_bright } else { p.foreground };
+                let text_color = if snapped { p.accent_text() } else { p.foreground };
                 let galley = cached_no_wrap_galley(&painter, &label, font, text_color);
                 let badge_size = galley.size() + Vec2::new(14.0, 8.0);
                 let offset = match axis {

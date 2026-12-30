@@ -312,11 +312,12 @@ pub(in crate::ui) fn option_toggle_pill(
         }
     }
     let cy = rect.center().y;
-    let tint = pill.tint.unwrap_or(if active || hot {
-        p.foreground
-    } else {
-        p.foreground_muted
-    });
+    let tint = match pill.tint {
+        Some(tint) if active => p.status_text(tint, p.surface1.blend(tint.gamma_multiply(0.16))),
+        Some(tint) => p.status_text(tint, p.surface1),
+        None if active || hot => p.foreground,
+        None => p.foreground_muted,
+    };
     let icon_x = if label.is_empty() {
         rect.center().x
     } else {

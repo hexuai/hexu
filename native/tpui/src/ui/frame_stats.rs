@@ -738,10 +738,10 @@ fn show_wire_strip(ui: &mut Ui, state: &AppState, width: f32, span: &str) {
     };
     let (badge_label, dot_color, badge_fg) = match &state.connection {
         ConnectionState::Connected(_) if tp_ver >= 3 => {
-            (format!("TP3 · {transport_tag}"), p.accent_bright, p.accent_bright)
+            (format!("TP3 · {transport_tag}"), p.accent_bright, p.accent_text())
         }
         ConnectionState::Connected(_) if is_tp => {
-            (format!("TP1 · {transport_tag}"), p.accent_bright, p.accent_bright)
+            (format!("TP1 · {transport_tag}"), p.accent_bright, p.accent_text())
         }
         ConnectionState::Connected(_) => ("Legacy JSON".to_owned(), p.foreground_muted, p.foreground_muted),
         ConnectionState::Connecting(_) => ("Connecting".to_owned(), p.foreground_muted, p.foreground_muted),
@@ -1126,7 +1126,7 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
         let y = rect.top() + row * ((i / 2) as f32 + 0.5);
         label(x, y, name);
         let value_color = if *name == tp_label && is_tp && wire.rx_messages > 0 {
-            p.accent_bright
+            p.accent_text()
         } else {
             p.foreground
         };

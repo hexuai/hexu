@@ -1,3 +1,6 @@
+pub mod shm;
+pub mod vnc;
+
 use crate::client::UiCommand;
 use crate::state::{AppState, ConnectionState, ExplorerTab};
 use base64::Engine as _;
@@ -5,6 +8,36 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
+
+/// Parameters to open a live VNC/SHM stream for the private desktop.
+#[derive(Clone)]
+pub struct CuaStreamSpec {
+    pub stream_id: String,
+    pub workspace_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub mode: vnc::RfbMode,
+    pub prefer_shm: bool,
+    pub mailbox: vnc::VncMailbox,
+}
+
+impl std::fmt::Debug for CuaStreamSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CuaStreamSpec")
+            .field("stream_id", &self.stream_id)
+            .field("workspace_id", &self.workspace_id)
+            .field("agent_id", &self.agent_id)
+            .field("mode", &self.mode)
+            .finish()
+    }
+}
+
+/// Last painted geometry of the active interactive desktop canvas, used to forward hover pointer
+/// moves and paint the zero-lag remote cursor without invalidating retained panes.
+#[derive(Clone, Copy, Debug)]
+pub struct ActiveCanvas {
+    pub rect: egui::Rect,
+    pub full: egui::Vec2,
+}
 
 pub const PLUGIN: &str = "cua-driver";
 
@@ -457,20 +490,135 @@ pub struct CuaPreview {
     hash: Option<String>,
     pending: Option<egui::ColorImage>,
     texture: Option<egui::TextureHandle>,
+    /// Active zero-copy `Bgra8Unorm` GPU surface when local Linux MIT-SHM 1.2 is attached.
+    shm_surface: Option<shm::ShmSurfaceState>,
+    /// 1x1 sentinel texture nudged via `set_partial` to notify wgpu damage tracking without
+    /// reallocating textures, recreating bind groups, or repainting any retained pane.
+    shm_damage_sentinel: Option<egui::TextureHandle>,
+    /// Remote cursor sprite decoded from RFB `Cursor` (`-239`) or XFixes, uploaded on shape change.
+    pub cursor_texture: Option<egui::TextureHandle>,
+    pub cursor_hotspot: [u16; 2],
+    pub cursor_hidden: bool,
+    pub has_remote_cursor: bool,
 }
 
 impl CuaPreview {
     pub fn texture(&mut self, ctx: &egui::Context) -> Option<&egui::TextureHandle> {
         if let Some(image) = self.pending.take() {
-            match &mut self.texture {
-                Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
-                None => {
-                    self.texture =
-                        Some(ctx.load_texture("computer-use-screen", image, egui::TextureOptions::LINEAR));
+            self.upload_full(ctx, image);
+        }
+        self.texture.as_ref()
+    }
+
+    /// Returns `(TextureId, resolution)` from the zero-copy SHM GPU surface when active, else
+    /// falls back to the managed egui `TextureHandle`.
+    pub fn display_texture(&mut self, ctx: &egui::Context) -> Option<(egui::TextureId, egui::Vec2)> {
+        if let Some((id, [w, h])) =
+            self.shm_surface.as_ref().and_then(shm::ShmSurfaceState::texture_info)
+        {
+            return Some((id, egui::Vec2::new(w as f32, h as f32)));
+        }
+        self.texture(ctx).map(|t| (t.id(), t.resolution_vec2()))
+    }
+
+    /// Marks the window surface dirty via a 4-byte `set_partial` on a 1x1 sentinel so `egui-wgpu`
+    /// presents the freshly written `Bgra8Unorm` texture without stalling or repainting panes.
+    pub fn touch_shm_damage(&mut self, ctx: &egui::Context) {
+        let pixel = egui::ColorImage::new([1, 1], vec![egui::Color32::TRANSPARENT]);
+        match &mut self.shm_damage_sentinel {
+            Some(tex) => tex.set_partial([0, 0], pixel, egui::TextureOptions::NEAREST),
+            None => {
+                self.shm_damage_sentinel = Some(ctx.load_texture(
+                    "cua-shm-damage",
+                    pixel,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+        }
+    }
+
+    /// Uploads a full image, reusing the existing GPU texture in-place via `set_partial` when
+    /// dimensions match (avoids `wgpu::Texture`/`BindGroup` recreation and render-thread stalls).
+    /// Returns `true` if the texture was newly created or resized.
+    fn upload_full(&mut self, ctx: &egui::Context, image: egui::ColorImage) -> bool {
+        match &mut self.texture {
+            Some(texture) if texture.resolution() == image.resolution() => {
+                texture.set_partial([0, 0], image, egui::TextureOptions::LINEAR);
+                false
+            }
+            Some(texture) => {
+                texture.set(image, egui::TextureOptions::LINEAR);
+                true
+            }
+            None => {
+                self.texture = Some(ctx.load_texture(
+                    "computer-use-screen",
+                    image,
+                    egui::TextureOptions::LINEAR,
+                ));
+                true
+            }
+        }
+    }
+
+    /// Applies drained VNC mailbox updates directly to GPU textures.
+    /// Returns `true` ONLY when pane layout/chrome needs repainting (initial frame, resize, or
+    /// error transition); steady-state 60 FPS dirty-rect updates return `false` so all retained
+    /// panels stay on the GPU without layout or tessellation.
+    pub fn apply_vnc(&mut self, ctx: &egui::Context, drained: vnc::DrainedVncFrame) -> bool {
+        let mut needs_layout = false;
+        if let Some(err) = drained.error {
+            if self.error.as_deref() != Some(err.as_str()) {
+                self.error = Some(err);
+                needs_layout = true;
+            }
+            return needs_layout;
+        }
+        if self.error.take().is_some() {
+            needs_layout = true;
+        }
+        if let Some(full) = drained.full_frame {
+            if self.upload_full(ctx, full) {
+                needs_layout = true;
+            }
+        } else if !drained.patches.is_empty()
+            && let Some(texture) = &mut self.texture
+        {
+            let [tw, th] = texture.resolution();
+            for patch in drained.patches {
+                let psize = patch.image.resolution();
+                if patch.pos[0] + psize[0] <= tw && patch.pos[1] + psize[1] <= th {
+                    texture.set_partial(patch.pos, patch.image, egui::TextureOptions::LINEAR);
                 }
             }
         }
-        self.texture.as_ref()
+        if let Some(cursor) = drained.cursor {
+            self.has_remote_cursor = true;
+            self.cursor_hotspot = cursor.hotspot;
+            match cursor.image {
+                None => {
+                    self.cursor_hidden = true;
+                    self.cursor_texture = None;
+                }
+                Some(img) => {
+                    self.cursor_hidden = false;
+                    match &mut self.cursor_texture {
+                        Some(tex) if tex.resolution() == img.resolution() => {
+                            tex.set_partial([0, 0], img, egui::TextureOptions::LINEAR);
+                        }
+                        Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                        None => {
+                            self.cursor_texture = Some(ctx.load_texture(
+                                "computer-use-cursor",
+                                img,
+                                egui::TextureOptions::LINEAR,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        needs_layout
     }
 }
 
@@ -489,22 +637,36 @@ pub enum InputEvent {
     Key { keysym: u32, down: bool },
 }
 
-/// Input on its way to the desktop. One request is out at a time, which keeps the events in order.
+/// Input on its way to the desktop. Uses pipelined binary wire RPC when a VNC stream is active,
+/// falling back to one-at-a-time JSON `send_input` on older daemons.
 #[derive(Default)]
 pub struct DesktopControl {
     queue: Vec<InputEvent>,
     call: Option<u64>,
+    /// Unacknowledged pipelined binary `desktop_wire` RPCs in flight.
+    wire_in_flight: u32,
     pub error: Option<String>,
     /// Mouse buttons that are down.
     pub buttons: u8,
     pub wheel: egui::Vec2,
     /// The widget that shows the desktop.
     pub focus: Option<egui::Id>,
+    /// Active desktop canvas geometry from the most recent painted pass.
+    pub canvas: Option<ActiveCanvas>,
+    /// Flow pass number on which live hover pointer motion was already forwarded by `app_frame`.
+    pub hover_handled_pass: Option<u64>,
 }
 
 impl DesktopControl {
     /// Most that the plugin takes in one request.
     const BATCH: usize = 512;
+    /// Maximum unacked pipelined wire writes before coalescing pure pointer moves.
+    const WIRE_WINDOW: u32 = 8;
+
+    fn only_moves(&self) -> bool {
+        !self.queue.is_empty()
+            && self.queue.iter().all(|ev| matches!(ev, InputEvent::Pointer { moved: true, .. }))
+    }
 
     pub fn push(&mut self, event: InputEvent) {
         if let InputEvent::Pointer { moved: true, .. } = event
@@ -622,6 +784,17 @@ pub struct CuaState {
     watch: u64,
     asked_at: Option<Instant>,
     call: u64,
+    /// Active VNC binary stream for [`Screen::OwnDesktop`].
+    stream_gen: u64,
+    stream_id: Option<String>,
+    stream_mode: Option<vnc::RfbMode>,
+    stream_target: Option<CuaWatchTarget>,
+    stream_mailbox: Option<vnc::VncMailbox>,
+    stream_live: bool,
+    /// Active local Linux zero-copy MIT-SHM 1.2 connection (1,000+ FPS, zero network).
+    shm_conn: Option<shm::ShmConnection>,
+    /// Set when the connected daemon/plugin does not support `stream_desktop`; falls back to `capture_preview`.
+    pub stream_fallback: bool,
 }
 
 /// Set in the number of each request for a picture of this app. The compiled page of the plugin asks for
@@ -678,6 +851,7 @@ impl CuaState {
             self.confirm_reset_private = false;
             self.previews = Default::default();
             self.control = Default::default();
+            self.clear_stream_state(false);
             if next.as_ref().and_then(|w| w.agent_id.as_ref()).is_some() {
                 self.edit_scope = TargetScope::Agent;
             } else if next.as_ref().and_then(|w| w.workspace_id.as_ref()).is_some() {
@@ -697,6 +871,127 @@ impl CuaState {
         }
         self.previews = Default::default();
         self.control = Default::default();
+        self.clear_stream_state(true);
+    }
+
+    fn clear_stream_state(&mut self, reset_fallback: bool) {
+        self.stream_gen += 1;
+        self.stream_id = None;
+        self.stream_mode = None;
+        self.stream_target = None;
+        self.stream_mailbox = None;
+        self.stream_live = false;
+        self.shm_conn = None;
+        self.previews[Screen::OwnDesktop as usize].shm_surface = None;
+        if reset_fallback {
+            self.stream_fallback = false;
+        }
+    }
+
+    pub fn has_live_control_stream(&self) -> bool {
+        self.stream_live
+            && self.stream_mode == Some(vnc::RfbMode::Control)
+            && self.stream_id.is_some()
+    }
+
+    /// Starts or switches the live VNC/SHM stream for [`Screen::OwnDesktop`].
+    pub fn ensure_stream(&mut self, control: bool, prefer_shm: bool) -> Option<UiCommand> {
+        if self.stream_fallback {
+            return None;
+        }
+        let mode = if control { vnc::RfbMode::Control } else { vnc::RfbMode::Preview };
+        if self.stream_id.is_some()
+            && self.stream_mode == Some(mode)
+            && self.stream_target == self.watched
+        {
+            return None;
+        }
+        self.stream_gen += 1;
+        let generation = self.stream_gen;
+        let stream_id = format!("cua-s-{generation}");
+        let mailbox = vnc::VncMailbox::new();
+        self.stream_id = Some(stream_id.clone());
+        self.stream_mode = Some(mode);
+        self.stream_target = self.watched.clone();
+        self.stream_mailbox = Some(mailbox.clone());
+        self.stream_live = false;
+        self.shm_conn = None;
+        self.control.wire_in_flight = 0;
+        let preview = self.preview(Screen::OwnDesktop);
+        preview.error = None;
+        preview.shm_surface = None;
+        if !control {
+            preview.has_remote_cursor = false;
+            preview.cursor_texture = None;
+        }
+        Some(UiCommand::StreamCuaDesktop(Some((
+            generation,
+            CuaStreamSpec {
+                stream_id,
+                workspace_id: self.watched.as_ref().and_then(|w| w.workspace_id.clone()),
+                agent_id: self.watched.as_ref().and_then(|w| w.agent_id.clone()),
+                mode,
+                prefer_shm,
+                mailbox,
+            },
+        ))))
+    }
+
+    /// Stops any active VNC binary stream.
+    pub fn stop_stream(&mut self) -> Option<UiCommand> {
+        if self.stream_id.is_none() {
+            return None;
+        }
+        self.clear_stream_state(false);
+        Some(UiCommand::StreamCuaDesktop(None))
+    }
+
+    /// Handles stream open/error/fallback notifications from the connection task.
+    /// Returns `true` if UI state changed and needs a pane repaint.
+    pub fn stream_status(
+        &mut self,
+        generation: u64,
+        ready: bool,
+        error: Option<String>,
+        fallback: bool,
+    ) -> bool {
+        if generation != self.stream_gen {
+            return false;
+        }
+        if ready {
+            self.stream_live = true;
+            self.preview(Screen::OwnDesktop).error = None;
+            return true;
+        }
+        self.stream_live = false;
+        if fallback {
+            self.stream_fallback = true;
+            self.stream_id = None;
+            self.stream_mode = None;
+            self.stream_mailbox = None;
+            self.control.wire_in_flight = 0;
+            // Clear any transient error so capture_preview fallback takes over cleanly.
+            self.preview(Screen::OwnDesktop).error = None;
+            return true;
+        }
+        if let Some(err) = error {
+            self.preview(Screen::OwnDesktop).error = Some(err);
+            return true;
+        }
+        false
+    }
+
+    /// Applies pending dirty-rect patches from the active VNC mailbox.
+    /// Returns `true` only if pane layout/chrome needs repainting.
+    pub fn apply_stream_frame(&mut self, ctx: &egui::Context, generation: u64) -> bool {
+        if generation != self.stream_gen {
+            return false;
+        }
+        let Some(mailbox) = self.stream_mailbox.clone() else {
+            return false;
+        };
+        let drained = mailbox.drain();
+        self.preview(Screen::OwnDesktop).apply_vnc(ctx, drained)
     }
 
     pub fn receive(&mut self, watch: u64, result: Result<CuaStatus, String>) {
@@ -801,9 +1096,84 @@ impl CuaState {
         true
     }
 
-    /// Sends waiting input, unless a request is out.
+    /// Attaches a local Linux zero-copy SHM connection when advertised by `stream_desktop`.
+    pub fn attach_shm(&mut self, generation: u64, endpoint: shm::ShmEndpoint, ctx: &egui::Context) {
+        if generation != self.stream_gen {
+            return;
+        }
+        let Some(mailbox) = self.stream_mailbox.clone() else {
+            return;
+        };
+        let wake_ctx = ctx.clone();
+        if let Ok(conn) = shm::ShmConnection::attach(endpoint, generation, mailbox, move |_| {
+            crate::pane::wake_for_events(&wake_ctx);
+        }) {
+            self.previews[Screen::OwnDesktop as usize].shm_surface = Some(conn.surface.clone());
+            self.shm_conn = Some(conn);
+        }
+    }
+
+    /// Polls the active zero-copy SHM surface on the UI thread (O(1) flag check).
+    /// Returns `true` ONLY when pane layout needs repainting (initial resize or error).
+    pub fn poll_shm(&mut self, ctx: &egui::Context) -> bool {
+        let Some(conn) = &self.shm_conn else {
+            return false;
+        };
+        let (dirty, resized) = conn.surface.take_dirty();
+        let mut needs_layout = resized;
+        if dirty {
+            self.previews[Screen::OwnDesktop as usize].touch_shm_damage(ctx);
+        }
+        if let Some(mailbox) = self.stream_mailbox.clone() {
+            let drained = mailbox.drain();
+            if (drained.full_frame.is_some()
+                || !drained.patches.is_empty()
+                || drained.cursor.is_some()
+                || drained.error.is_some())
+                && self.preview(Screen::OwnDesktop).apply_vnc(ctx, drained)
+            {
+                needs_layout = true;
+            }
+        }
+        needs_layout
+    }
+
+    /// Sends waiting input directly over the local SHM Unix socket (~20 µs), or over pipelined
+    /// binary VNC wire when streaming remotely, or JSON `send_input` on older daemons.
     pub fn send_input(&mut self) -> Option<UiCommand> {
-        if self.control.call.is_some() || self.control.queue.is_empty() {
+        if self.control.queue.is_empty() {
+            return None;
+        }
+        if self.stream_mode == Some(vnc::RfbMode::Control)
+            && let Some(shm) = &self.shm_conn
+        {
+            let count = self.control.queue.len().min(DesktopControl::BATCH);
+            let events: Vec<_> = self.control.queue.drain(..count).collect();
+            if shm.send_input(&events) {
+                self.control.error = None;
+                return None;
+            }
+            // If SHM input was gated or unavailable, drop through to wire fallback.
+        }
+        if self.has_live_control_stream()
+            && let Some(stream_id) = self.stream_id.clone()
+        {
+            // Keep pure pointer moves bounded under WAN latency; never delay clicks/keys/scrolls.
+            if self.control.wire_in_flight >= DesktopControl::WIRE_WINDOW
+                && self.control.only_moves()
+            {
+                return None;
+            }
+            let count = self.control.queue.len().min(DesktopControl::BATCH);
+            let events: Vec<_> = self.control.queue.drain(..count).collect();
+            let mut rfb = Vec::with_capacity(events.len() * 8);
+            vnc::encode_rfb_input_events(&events, &mut rfb);
+            let payload = vnc::encode_wire_packet(&stream_id, &rfb)?;
+            self.call += 1;
+            self.control.wire_in_flight = self.control.wire_in_flight.saturating_add(1);
+            return Some(UiCommand::CuaDesktopWire { call: self.call, payload });
+        }
+        if self.control.call.is_some() {
             return None;
         }
         let count = self.control.queue.len().min(DesktopControl::BATCH);
@@ -820,6 +1190,19 @@ impl CuaState {
             input,
             call: self.call,
         })
+    }
+
+    /// Handles an acknowledgement/error from a pipelined binary `desktop_wire` RPC.
+    pub fn wire_answered(&mut self, error: Option<String>) -> Option<UiCommand> {
+        self.control.wire_in_flight = self.control.wire_in_flight.saturating_sub(1);
+        if let Some(err) = error {
+            self.control.queue.clear();
+            self.control.buttons = 0;
+            self.control.error = Some(err);
+            return None;
+        }
+        self.control.error = None;
+        self.send_input()
     }
 
     /// Returns the next request. After an error the rest is dropped: it was meant for a state of the
@@ -1016,10 +1399,62 @@ impl AppState {
             && self.selected_aot_screen.as_ref().is_some_and(|(plugin_id, _)| plugin_id == PLUGIN)
     }
 
+    pub(crate) fn receive_cua_stream_frame(&mut self, ctx: &egui::Context, generation: u64) {
+        if self.cua.apply_stream_frame(ctx, generation) {
+            self.changes.pane(crate::pane::Pane::Explorer);
+            if self.is_split_showing_cua() || self.cua_page_open() {
+                self.changes.pane(crate::pane::Pane::Conversation);
+            }
+        }
+    }
+
+    pub(crate) fn poll_cua_shm(&mut self, ctx: &egui::Context) -> bool {
+        if self.cua.poll_shm(ctx) {
+            self.changes.pane(crate::pane::Pane::Explorer);
+            if self.is_split_showing_cua() || self.cua_page_open() {
+                self.changes.pane(crate::pane::Pane::Conversation);
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn receive_cua_stream_status(
+        &mut self,
+        ctx: &egui::Context,
+        generation: u64,
+        ready: bool,
+        shm: Option<shm::ShmEndpoint>,
+        error: Option<String>,
+        fallback: bool,
+    ) {
+        if let Some(endpoint) = shm {
+            self.cua.attach_shm(generation, endpoint, ctx);
+        }
+        if self.cua.stream_status(generation, ready, error, fallback) {
+            if ready && let Some(cmd) = self.cua.send_input() {
+                self.send_cmd(cmd);
+            }
+            self.changes.pane(crate::pane::Pane::Explorer);
+            if self.is_split_showing_cua() || self.cua_page_open() {
+                self.changes.pane(crate::pane::Pane::Conversation);
+            }
+        }
+    }
+
+    pub(crate) fn cua_prefer_shm(&self) -> bool {
+        cfg!(unix) && shm::is_local_daemon_url(&self.daemon_url)
+    }
+
+    pub(crate) fn cua_stream_supported(&self) -> bool {
+        self.features().plugin_subscriptions && !self.cua.stream_fallback
+    }
+
     pub fn sync_cua(&mut self, explorer_visible: bool) {
         let in_explorer = explorer_visible && self.explorer.active_tab == ExplorerTab::Cua;
         let in_split = self.active_view == crate::state::ActiveView::Conversation
             && self.is_split_showing_cua();
+        let surface_open = in_explorer || in_split || self.cua_page_open();
         let target = || {
             let split_ws = in_split
                 .then(|| self.split_cua_workspace_id().map(str::to_owned))
@@ -1030,7 +1465,7 @@ impl AppState {
             }
         };
         let next = if self.cua_available() {
-            if in_explorer || in_split || self.cua_page_open() {
+            if surface_open {
                 Some(target())
             } else if self.active_view == crate::state::ActiveView::Conversation
                 && self.cua.is_active()
@@ -1043,8 +1478,24 @@ impl AppState {
         } else {
             None
         };
+        let desktop_running = self
+            .cua
+            .status
+            .as_ref()
+            .is_some_and(|s| s.has_picture(Screen::OwnDesktop));
+        if (!surface_open || !desktop_running || next.is_none())
+            && let Some(stop) = self.cua.stop_stream()
+        {
+            self.send_cmd(stop);
+        }
+        if !surface_open {
+            self.cua.control.canvas = None;
+        }
         if !self.cua.refresh && self.cua.watched == next {
             return;
+        }
+        if let Some(stop) = self.cua.stop_stream() {
+            self.send_cmd(stop);
         }
         let cmd = self.cua.select(next);
         self.send_cmd(cmd);
@@ -1346,5 +1797,87 @@ mod tests {
             keys,
             [(0xffe3, true), (0xffe1, true), (0x74, true), (0x74, false), (0xffe1, false), (0xffe3, false)]
         );
+    }
+
+    #[test]
+    fn pipelined_binary_wire_input_sends_immediately_without_waiting_on_acks() {
+        let mut cua = watching();
+        let Some(UiCommand::StreamCuaDesktop(Some((generation, spec)))) =
+            cua.ensure_stream(true, false)
+        else {
+            panic!("expected StreamCuaDesktop");
+        };
+        assert_eq!(spec.mode, vnc::RfbMode::Control);
+        assert!(cua.stream_status(generation, true, None, false));
+        assert!(cua.has_live_control_stream());
+
+        // Consecutive mouse moves in separate frames pipeline immediately without waiting for acks.
+        for x in 10..15u16 {
+            cua.control.push(InputEvent::Pointer { x, y: 20, buttons: 0, moved: true });
+            let Some(UiCommand::CuaDesktopWire { payload, .. }) = cua.send_input() else {
+                panic!("expected pipelined CuaDesktopWire at x={x}");
+            };
+            let id_len = payload[0] as usize;
+            assert_eq!(&payload[1..1 + id_len], spec.stream_id.as_bytes());
+            assert_eq!(&payload[1 + id_len..], &[5, 0, 0, x as u8, 0, 20]);
+        }
+
+        // Fill remaining window up to WIRE_WINDOW (8); pure moves pause while clicks still fire immediately!
+        for x in 15..18u16 {
+            cua.control.push(InputEvent::Pointer { x, y: 20, buttons: 0, moved: true });
+            assert!(matches!(cua.send_input(), Some(UiCommand::CuaDesktopWire { .. })));
+        }
+        cua.control.push(InputEvent::Pointer { x: 99, y: 20, buttons: 0, moved: true });
+        assert!(cua.send_input().is_none(), "pure moves coalesce once window is full");
+
+        // A click must NEVER be delayed by the move window.
+        cua.control.push(InputEvent::Pointer { x: 99, y: 20, buttons: 1, moved: false });
+        assert!(matches!(cua.send_input(), Some(UiCommand::CuaDesktopWire { .. })));
+
+        // Fallback on unsupported daemon clears stream state and switches cleanly to capture_preview.
+        assert!(cua.stream_status(generation, false, Some("unknown method".into()), true));
+        assert!(cua.stream_fallback);
+        assert!(cua.ensure_stream(true, false).is_none());
+        assert!(matches!(cua.poll(Screen::OwnDesktop, true, Instant::now()), Poll::Ask(_)));
+    }
+
+    #[test]
+    fn vnc_dirty_patches_update_gpu_texture_in_place_without_pane_relayout() {
+        let mut cua = watching();
+        let Some(UiCommand::StreamCuaDesktop(Some((generation, spec)))) =
+            cua.ensure_stream(true, false)
+        else {
+            panic!("expected StreamCuaDesktop");
+        };
+        let ctx = egui::Context::default();
+
+        // First full frame creates the texture and requires layout.
+        spec.mailbox
+            .publish_full(egui::ColorImage::new([16, 16], vec![egui::Color32::BLACK; 256]));
+        assert!(cua.apply_stream_frame(&ctx, generation));
+        let tex_id = cua.preview(Screen::OwnDesktop).texture(&ctx).unwrap().id();
+
+        // Incremental dirty-rect patch updates the SAME texture in-place and requires NO pane layout!
+        spec.mailbox.publish_patches(
+            [16, 16],
+            vec![vnc::FramePatch {
+                pos: [4, 4],
+                image: egui::ColorImage::new([4, 4], vec![egui::Color32::RED; 16]),
+            }],
+            || unreachable!("should not fall back to full frame"),
+        );
+        assert!(!cua.apply_stream_frame(&ctx, generation), "steady-state patch must not dirty pane");
+        assert_eq!(cua.preview(Screen::OwnDesktop).texture(&ctx).unwrap().id(), tex_id);
+
+        // Remote cursor sprite updates cleanly without triggering pane relayout.
+        spec.mailbox.publish_cursor(vnc::RemoteCursor {
+            hotspot: [2, 3],
+            image: Some(egui::ColorImage::new([8, 8], vec![egui::Color32::WHITE; 64])),
+        });
+        assert!(!cua.apply_stream_frame(&ctx, generation));
+        let preview = cua.preview(Screen::OwnDesktop);
+        assert!(preview.has_remote_cursor);
+        assert_eq!(preview.cursor_hotspot, [2, 3]);
+        assert!(preview.cursor_texture.is_some());
     }
 }

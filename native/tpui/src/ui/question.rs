@@ -468,7 +468,7 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
         let digit = (b'1' + index as u8) as char;
         let mut buf = [0u8; 4];
         let cap_color = if picked {
-            p.accent_bright
+            p.accent_text()
         } else if hot {
             p.foreground
         } else {

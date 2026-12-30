@@ -1782,7 +1782,7 @@ mod tests {
                     assert!(!state.submit_manager_dictation(&ctx));
                 }
             } else if manager {
-                state.finish_and_send_manager_dictation(&ctx);
+                state.release_manager_dictation_hold(&ctx, true);
                 assert!(state.manager.dictation.auto_send_on_final);
             } else {
                 state.finish_dictation(&ctx);

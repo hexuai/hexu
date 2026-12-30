@@ -147,7 +147,7 @@ impl SettingsSection {
     const fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
-            Self::Animations => "Animations & Effects",
+            Self::Animations => "Animations & effects",
             Self::Typography => "Text and layout",
             Self::Chat => "Chat",
             Self::Notifications => "Notifications",
@@ -982,9 +982,11 @@ fn show_section_body(
                 action.config_changed = true;
             }
             section_gap(ui);
+            let review_before = config.review_manager_dictation_before_send;
             let outcome = voice_settings::show(
                 ui,
                 p,
+                &mut config.review_manager_dictation_before_send,
                 VoiceView {
                     connected: daemon.connected,
                     supported: voice.supported,
@@ -993,6 +995,7 @@ fn show_section_body(
                     drafts: voice.drafts,
                 },
             );
+            action.config_changed |= review_before != config.review_manager_dictation_before_send;
             action.daemon_patch = outcome.daemon_patch;
             action.voice_action = outcome.action;
         }

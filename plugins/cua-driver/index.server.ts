@@ -12,15 +12,20 @@ import { CuaDriverManager } from "./server/driver";
 import { DesktopInput } from "./server/desktop-input";
 import { containerNameFor, PrivateDesktopManager } from "./server/private-desktop";
 import { applySessionOpenCua, resolveTarget } from "./server/resolve";
+import { ShmBridgeManager } from "./server/shm-bridge";
 import { CuaStore } from "./server/store";
 import { registerStatus } from "./server/status";
+import { desktopWire, streamDesktop } from "./server/stream-contracts";
+import { decodeWirePacket, VncStreamManager } from "./server/vnc-stream";
 import { resolveWorkspaceCwd } from "./server/workspace";
 
 export default function contribute(server: PluginServerContext) {
   const store = new CuaStore(server.dataDir);
   const driver = new CuaDriverManager(server.dataDir);
-  const privateDesktop = new PrivateDesktopManager();
+  const shmBridges = new ShmBridgeManager();
+  const privateDesktop = new PrivateDesktopManager({ shmDir: shmBridges.hostDir() });
   const desktopInput = new DesktopInput();
+  const vncStreams = new VncStreamManager();
   const { buildStatus, inspectTargets, notifyWatchers, puller, disposeStatus } =
     registerStatus(server, store, driver, privateDesktop);
 
@@ -89,10 +94,14 @@ export default function contribute(server: PluginServerContext) {
         break;
       case "stop_private":
         desktopInput.close(desktopName);
+        vncStreams.closeByContainer(desktopName);
+        shmBridges.close(desktopName);
         result = await privateDesktop.stop(state.config, scope);
         break;
       case "reset_private":
         desktopInput.close(desktopName);
+        vncStreams.closeByContainer(desktopName);
+        shmBridges.close(desktopName);
         result = await privateDesktop.reset(state.config, scope);
         break;
       case "pull_image": {
@@ -105,6 +114,7 @@ export default function contribute(server: PluginServerContext) {
       }
       case "take_control": {
         await store.setTakeover(true, account.label || account.id);
+        shmBridges.setControlAllowed(true);
         const [failures, local] = await Promise.all([
           privateDesktop.setPaused(true),
           driver.revokeAllSessions(state.config),
@@ -117,6 +127,8 @@ export default function contribute(server: PluginServerContext) {
       }
       case "release_control": {
         desktopInput.close();
+        vncStreams.closeControlStreams();
+        shmBridges.setControlAllowed(false);
         await store.setTakeover(false, null);
         const failures = await privateDesktop.setPaused(false);
         result = failures.length
@@ -126,6 +138,7 @@ export default function contribute(server: PluginServerContext) {
       }
       case "refresh_diagnostics":
         driver.invalidateCache();
+        privateDesktop.invalidateRuntimeCache();
         result = { ok: true, message: "Diagnostics refreshed." };
         break;
     }
@@ -189,10 +202,83 @@ export default function contribute(server: PluginServerContext) {
     }
   });
 
+  server.handle(streamDesktop, async (input, { push, signal }) => {
+    const state = await store.load();
+    const mode = input.mode ?? "preview";
+    if (mode === "control" && !state.takeover.paused) {
+      await push({
+        type: "error",
+        message: "Take control before you use the agent's desktop.",
+      });
+      return () => {};
+    }
+    const desktop = await privateDesktop.inspect(state.config, input);
+    if (signal.aborted) return () => {};
+    if (!desktop.runtime || desktop.state !== "running") {
+      await push({
+        type: "error",
+        message: "Its own desktop is not running. Start it to see its screen.",
+      });
+      return () => {};
+    }
+    if (input.preferShm) {
+      const shm = await shmBridges.acquire({
+        runtime: desktop.runtime,
+        containerName: desktop.containerName,
+        controlAllowed: mode === "control" && state.takeover.paused,
+      });
+      if (signal.aborted) {
+        shm?.release();
+        return () => {};
+      }
+      if (shm) {
+        await push({
+          type: "ready",
+          containerName: desktop.containerName,
+          shm: shm.endpoint,
+        });
+        const onAbort = () => shm.release();
+        signal.addEventListener("abort", onAbort, { once: true });
+        return () => {
+          signal.removeEventListener("abort", onAbort);
+          shm.release();
+        };
+      }
+    }
+    return vncStreams.open({
+      streamId: input.streamId,
+      runtime: desktop.runtime,
+      containerName: desktop.containerName,
+      mode,
+      push,
+      signal,
+    });
+  });
+
+  server.handle(desktopWire, async (packet) => {
+    const decoded = decodeWirePacket(packet);
+    if (!decoded) {
+      return { ok: false, error: "Invalid desktop wire packet." };
+    }
+    let paused = store.isPausedCached();
+    if (paused === null) {
+      paused = (await store.load()).takeover.paused;
+    }
+    const error = vncStreams.write(decoded.streamId, decoded.payload, () => {
+      const live = store.isPausedCached();
+      return live !== null ? live : paused;
+    });
+    return { ok: error === null, error };
+  });
+
   // One after the other, so that events arrive in order and a desktop gets one connection.
   let inputQueue: Promise<unknown> = Promise.resolve();
   server.handle(sendInput, (input) => {
     const sent = inputQueue.then(async () => {
+      const paused = store.isPausedCached();
+      if (paused === false) {
+        return { ok: false, error: "Take control before you use the agent's desktop." };
+      }
       const state = await store.load();
       if (!state.takeover.paused) {
         return { ok: false, error: "Take control before you use the agent's desktop." };
@@ -280,6 +366,8 @@ export default function contribute(server: PluginServerContext) {
     removeHook();
     disposeStatus();
     desktopInput.close();
+    vncStreams.closeAll();
+    shmBridges.closeAll();
     void puller.dispose();
     void driver.dispose();
   };

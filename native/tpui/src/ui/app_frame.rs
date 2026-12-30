@@ -104,6 +104,20 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     ping::begin_frame(&ctx, input_snap.now_time);
 
+    // Give Escape priority over a transcript or Manager reply queued for this frame.
+    let cancel_manager_dictation = state.manager.dictation.open
+        && ctx.input_mut(|input| {
+            let before = input.events.len();
+            input.events.retain(|event| !matches!(
+                event,
+                egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }
+            ));
+            input.events.len() != before
+        });
+    if cancel_manager_dictation {
+        state.cancel_manager_dictation(&ctx);
+    }
+
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
     let mut had_events = if input_snap.has_user_input {
         state.drain_daemon_events_budgeted(&ctx, Duration::from_micros(250), 4)
@@ -124,7 +138,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending()
         || state.manager.resources.sampling() || state.manager.resources.confirming();
-    handle_space_hold(&ctx, state, input_snap.now_time);
+    if !cancel_manager_dictation {
+        handle_space_hold(&ctx, state, input_snap.now_time);
+    }
 
     if state.vibe.tick_audio(input_snap.now_time) {
         state.changes.pane(Pane::Sidebar);
@@ -229,6 +245,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
 
+    // Poll zero-copy local SHM before `try_replay`: in-place VRAM dirty rects touch the 1x1
+    // sentinel texture so `egui-wgpu` presents without invalidating `try_replay`; resizes or
+    // cursor/fallback updates set `had_events` so the pane lays out with the new texture.
+    if state.poll_cua_shm(&ctx) {
+        had_events = true;
+    }
+
     // 2c. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
     let poll_plugins = state.config.experimental_aot_plugins || state.aot_plugins.compiling() > 0;
     if !phone
@@ -239,6 +262,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         && let Some(has_any_running) =
             crate::render_cache::try_replay(ui, state, input_snap, had_events)
     {
+        super::cua::handle_live_hover_and_cursor(&ctx, state);
         state.frame_stats.record_pass(frame_start.elapsed(), true);
         if has_any_running {
             motion::next_frame(&ctx);
@@ -625,6 +649,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         ctx.request_discard("the view changed");
     }
     state.panes.end(&ctx);
+    super::cua::handle_live_hover_and_cursor(&ctx, state);
 
     if win2k || winxp || macos9 {
         win2k::dress(&ctx);
@@ -664,7 +689,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         );
     }
     frame_stats::show_frame_counter(&ctx, state);
-    let own_motion = [crate::render_cache::hud_layer_id(), quick_terminal::layer_id()];
+    let own_motion = [
+        crate::render_cache::hud_layer_id(),
+        quick_terminal::layer_id(),
+        super::cua::cursor_layer_id(),
+    ];
     motion::pop_in(&ctx, &own_motion);
     flow::end_pass(&ctx, &own_motion);
     if state.next_look.is_some() {

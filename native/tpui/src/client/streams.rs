@@ -50,6 +50,16 @@ pub(super) fn handle_inbound_frame(
         }
         return None;
     }
+    if frame.first() == Some(&crate::cua::vnc::PLUGIN_OPCODE_EVENT)
+        && let Some((sub_id, payload)) = crate::cua::vnc::decode_plugin_event_frame(frame)
+    {
+        if let Some(stream) = &requests.cua_stream
+            && stream.subscription_id.as_deref() == Some(sub_id)
+        {
+            let _ = stream.decoder_tx.send(payload.to_vec());
+        }
+        return None;
+    }
     let read = requests.diff.as_mut()?;
     match read.receive(frame)? {
         DiffProgress::Listed { files, incremental } => {

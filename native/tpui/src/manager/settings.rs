@@ -9,7 +9,7 @@ const SECTIONS: &[(&str, &str)] = &[
         "Appearance",
         "theme activePluginTheme titlebarStyle zenMode animateInterface animateHome arenaVisualizations vsync maxFps showFpsHud splitPaneGap",
     ),
-    ("Animations & Effects", "animationEffects.*"),
+    ("Animations & effects", "animationEffects.*"),
     (
         "Fonts",
         "uiFontSize contentFontSize codeFontSize terminalFontSize monoFont",
@@ -27,7 +27,7 @@ const SECTIONS: &[(&str, &str)] = &[
     ("Agent Graph", "agentGraphMode"),
     (
         "Voice",
-        "spaceHoldDictationDelayMs muteOutputWhileDictating",
+        "spaceHoldDictationDelayMs muteOutputWhileDictating reviewManagerDictationBeforeSend",
     ),
     (
         "Notifications",
@@ -217,6 +217,7 @@ fn local_rows(doc: &Value, plugin_themes: &[String], query: &str) -> Vec<Value> 
         .filter_map(|(section, key)| {
             let alias = match key.as_str() {
                 "spaceHoldDictationDelayMs" => "hold to dictate delay",
+                "reviewManagerDictationBeforeSend" => "review before sending manager dictation Ctrl+Space",
                 "animateInterface" => "motion",
                 "monoFont" => "terminal font code font",
                 _ => "",

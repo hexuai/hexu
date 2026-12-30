@@ -496,7 +496,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                             .color(p.foreground),
                                     );
                                     if board.highlighted_post == Some(root_id) {
-                                        ui.label(RichText::new("Linked message").color(p.accent_bright));
+                                        ui.label(RichText::new("Linked message").color(p.accent_text()));
                                     }
                                     if is_pinned {
                                         pin_badge(ui, p);
@@ -583,7 +583,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                         ui.label(muted(p, format!("{day} {}  ·  #{}", reply.clock, reply.display_number())));
                                         copy_post_link(ui, p, &workspace, reply);
                                         if board.highlighted_post == Some(reply.id) {
-                                            ui.label(RichText::new("Linked message").color(p.accent_bright));
+                                            ui.label(RichText::new("Linked message").color(p.accent_text()));
                                         }
                                     });
                                     render_post_markdown(
@@ -862,7 +862,7 @@ fn owner_avatar_button(
         ui.painter().rect_stroke(
             rect.expand(1.5),
             CornerRadius::same(6),
-            Stroke::new(1.5, p.accent_bright),
+            Stroke::new(1.5, p.accent_text()),
             StrokeKind::Outside,
         );
     }
@@ -962,7 +962,7 @@ fn owner_avatar_picker(
 
 fn pin_badge(ui: &mut Ui, p: &Palette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
-    paint_icon(ui, Icon::Pin, rect.center(), 11.0, p.accent_bright);
+    paint_icon(ui, Icon::Pin, rect.center(), 11.0, p.accent_text());
 }
 
 fn show_swarm_header(
@@ -983,7 +983,7 @@ fn show_swarm_header(
                 .unwrap_or("Antigravity Swarm");
             ui.horizontal(|ui| {
                 let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                paint_icon(ui, Icon::Waypoints, icon_rect.center(), 12.5, p.accent_bright);
+                paint_icon(ui, Icon::Waypoints, icon_rect.center(), 12.5, p.accent_text());
                 ui.label(
                     RichText::new(heading)
                         .font(ui_font(Weight::SemiBold, 12.5))
@@ -1020,20 +1020,20 @@ fn show_swarm_header(
 
 fn swarm_filter_pill(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> bool {
     let font = ui_font(if selected { Weight::SemiBold } else { Weight::Medium }, 11.0);
-    let color = if selected { p.accent_bright } else { p.foreground_muted };
+    let color = if selected { p.accent_text() } else { p.foreground_muted };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
     let size = Vec2::new(galley.size().x + 14.0, ui_row(20.0));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
     let fill = if selected {
-        p.accent_bright.gamma_multiply(0.14)
+        p.accent_text().gamma_multiply(0.14)
     } else if hot {
         p.surface2
     } else {
         p.surface0
     };
     let border = if selected || resp.has_focus() {
-        p.accent_bright
+        p.accent_text()
     } else {
         p.border
     };
@@ -1084,7 +1084,7 @@ fn show_pinned_strip(
                 Icon::Pin,
                 Pos2::new(hdr_rect.left() + 10.0, hdr_rect.center().y),
                 12.0,
-                p.accent_bright,
+                p.accent_text(),
             );
             paint_truncated_text(
                 ui.painter(),
@@ -1127,7 +1127,7 @@ fn show_pinned_strip(
                         fill,
                         Stroke::new(
                             1.0,
-                            if resp.has_focus() { p.accent_bright } else { p.border },
+                            if resp.has_focus() { p.accent_text() } else { p.border },
                         ),
                         StrokeKind::Inside,
                     );
@@ -1271,7 +1271,7 @@ fn render_post_markdown(
         ui.label(
             RichText::new(address)
                 .font(ui_font(Weight::Medium, 14.0))
-                .color(p.accent_bright),
+                .color(p.accent_text()),
         );
     }
     let body = post.rich_body.as_deref().map_or(body, |(text, _)| text.trim());
@@ -1614,7 +1614,7 @@ fn post_list(
                     Row::Day(day) => {
                         divider(ui, p, rect, &day_label(*day, today), p.foreground_muted, true)
                     }
-                    Row::New => divider(ui, p, rect, "New", p.accent_bright, true),
+                    Row::New => divider(ui, p, rect, "New", p.accent_text(), true),
                     Row::Post { index, is_first } => {
                         let post = board.feed.as_ref().unwrap().posts[*index].clone();
                         let members = board.feed.as_ref().unwrap().members.clone();
@@ -1729,7 +1729,7 @@ fn divider(ui: &Ui, p: &Palette, rect: Rect, text: &str, color: Color32, has_rul
     if has_rule {
         let stroke = egui::Stroke::new(
             1.0,
-            if color == p.accent_bright {
+            if color == p.accent_text() {
                 color.gamma_multiply(0.5)
             } else {
                 p.border
@@ -1837,7 +1837,7 @@ fn post_row(
                 Icon::Pin,
                 Pos2::new(stamp.left() - 10.0, cy),
                 11.0,
-                p.accent_bright,
+                p.accent_text(),
             );
             room = (room - 16.0).max(20.0);
         }
@@ -1996,7 +1996,7 @@ fn post_row(
             (bar_rect.right() - x - 6.0).max(20.0),
             &reply_label,
             ui_font(Weight::Medium, 11.5),
-            p.accent_bright,
+            p.accent_text(),
         );
         bar_resp.widget_info(|| {
             egui::WidgetInfo::labeled(

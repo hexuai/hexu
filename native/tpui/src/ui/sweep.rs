@@ -372,16 +372,6 @@ fn workspace(ui: &mut Ui, state: &AppState, id: &str, action: &mut Option<Action
         tooltip(slot, p, ws.title_across_projects(), None);
 
         ui.add_space(4.0);
-        if let Some(branch) = ws.branch.as_deref().filter(|branch| !branch.is_empty()) {
-            let font = ui_font(Weight::Medium, 12.0);
-            let galley = super::widgets::cached_no_wrap_galley(ui.painter(), branch, font.clone(), p.foreground);
-            let size = Vec2::new((galley.size().x + 36.0).ceil().min(ui.available_width()), ui_row(24.0));
-            let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-            ui.painter().rect_filled(rect, 5, Tone::Neutral.badge_fill(p));
-            paint_icon(ui, Icon::GitBranch, rect.left_center() + Vec2::new(14.0, 0.0), 14.0, p.foreground_muted);
-            paint_truncated_text(ui.painter(), rect.left() + 26.0, rect.center().y, rect.width() - 34.0, branch, font, p.foreground);
-            tooltip(resp, p, branch, None);
-        }
         let (line, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(21.0)), Sense::hover());
         paint_icon(ui, Icon::Folder, line.left_center() + Vec2::new(8.0, 0.0), 14.0, p.foreground_muted);
         let host = match &state.connection {
@@ -397,6 +387,26 @@ fn workspace(ui: &mut Ui, state: &AppState, id: &str, action: &mut Option<Action
         let start = line.left() + w + 32.0;
         paint_path(ui.painter(), start, line.center().y, line.right() - start, ws.directory(), text, p.foreground_muted);
         tooltip(resp, p, ws.directory(), None);
+        ui.horizontal_wrapped(|ui| {
+            if let Some(branch) = ws.branch.as_deref().filter(|branch| !branch.is_empty()) {
+                let font = ui_font(Weight::Medium, 12.0);
+                let galley = super::widgets::cached_no_wrap_galley(ui.painter(), branch, font.clone(), p.foreground);
+                let size = Vec2::new((galley.size().x + 36.0).ceil().min(ui.available_width()), ui_row(24.0));
+                let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+                ui.painter().rect_filled(rect, 5, Tone::Neutral.badge_fill(p));
+                paint_icon(ui, Icon::GitBranch, rect.left_center() + Vec2::new(14.0, 0.0), 14.0, p.foreground_muted);
+                paint_truncated_text(ui.painter(), rect.left() + 26.0, rect.center().y, rect.width() - 34.0, branch, font, p.foreground);
+                tooltip(resp, p, branch, None);
+            }
+            let (status, tone, _) = git_status(ws);
+            badge(ui, p, tone, status);
+            if let Some(stat) = ws.diff_stat.filter(|s| s.additions > 0 || s.deletions > 0) {
+                ui.add_space(4.0);
+                ui.label(muted(p, "Diff"));
+                ui.label(ui_text(format!("+{}", stat.additions), 13.0, p.diff_add_text).strong());
+                ui.label(ui_text(format!("−{}", stat.deletions), 13.0, p.diff_del_text).strong());
+            }
+        });
         ui.add_space(6.0);
         hairline(ui, p);
         ui.add_space(6.0);
@@ -408,23 +418,18 @@ fn workspace(ui: &mut Ui, state: &AppState, id: &str, action: &mut Option<Action
     });
 }
 
-fn signals(ui: &mut Ui, state: &AppState, ws: &WorkspaceDescriptor) {
-    let p = &state.palette;
-    let changes = dirty(ws);
-    let (status, tone, icon) = match changes {
+fn git_status(ws: &WorkspaceDescriptor) -> (&'static str, Tone, Icon) {
+    match dirty(ws) {
         Some(true) => ("Uncommitted changes", Tone::Warning, Icon::TriangleAlert),
         Some(false) => ("Clean working tree", Tone::Success, Icon::CircleCheck),
         None => ("Git status unknown", Tone::Neutral, Icon::CircleQuestionMark),
-    };
-    ui.horizontal_wrapped(|ui| {
-        badge(ui, p, tone, status);
-        if let Some(stat) = ws.diff_stat.filter(|s| s.additions > 0 || s.deletions > 0) {
-            ui.add_space(4.0);
-            ui.label(muted(p, "Diff"));
-            ui.label(ui_text(format!("+{}", stat.additions), 13.0, p.diff_add_text).strong());
-            ui.label(ui_text(format!("−{}", stat.deletions), 13.0, p.diff_del_text).strong());
-        }
-    });
+    }
+}
+
+fn signals(ui: &mut Ui, state: &AppState, ws: &WorkspaceDescriptor) {
+    let p = &state.palette;
+    let changes = dirty(ws);
+    let (_, tone, icon) = git_status(ws);
     let owned = ws.git_runtime.as_ref().and_then(|v| v["isPaseoOwnedWorktree"].as_bool()).unwrap_or(ws.is_worktree());
     let ahead = ws.git_runtime.as_ref().and_then(|v| v["aheadBehind"]["ahead"].as_u64());
     let message = match (owned, changes, ahead) {
