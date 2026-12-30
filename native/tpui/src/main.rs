@@ -417,6 +417,7 @@ impl PaseoApp {
             if !self.updater_started {
                 self.updater_started = true;
                 self.state.processes.recover_qos(&self.ctx);
+                self.state.processes.enable_diagnostics(&self.ctx);
                 icon_atlas::clear_preloaded_icons();
                 self.updater = Updater::spawn(self.state.config.download_updates, &self.ctx);
                 perf::keep_in_memory();
@@ -589,6 +590,11 @@ impl eframe::App for PaseoApp {
         if self.ctx.current_pass_index() == 0 {
             let now = self.redraw_started;
             let previous = frame.info().cpu_usage;
+            if let Some(seconds) = previous
+                && let Some(history) = self.state.processes.diagnostics()
+            {
+                history.record_frame(seconds);
+            }
             let stats = &mut self.state.frame_stats;
             stats.begin_frame(now, perf::cpu_time, previous, eframe::egui_wgpu::winit::thread_time());
         }

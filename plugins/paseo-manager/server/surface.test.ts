@@ -526,6 +526,21 @@ describe("views, diagnostics and subscriptions", () => {
 });
 
 describe("Resources", () => {
+  test("reads history without confirmation and validates its bounds", async () => {
+    const { api, bridge, events } = setup();
+    const tool = surfaceTools(bridge).find((t) => t.name === "manager_resource_action")!;
+    const args = { action: "history", since: 1798653600, windowSec: 900, limit: 50 };
+    expect(tool.input).toBe(resourceAction.input);
+    const input = resourceAction.input.parse(args);
+    expect((await resources(api, bridge, input)).data).toEqual({ ...args, domain: "resources" });
+    expect((await resources(api, bridge, { action: "history" })).ok).toBe(true);
+    expect(events.length).toBe(2);
+    for (const bad of [{ since: -1 }, { since: 1.5 }, { since: "yesterday" },
+      { windowSec: 0 }, { windowSec: 901 }, { windowSec: 1.5 }, { limit: 51 }]) {
+      expect(resourceAction.input.safeParse({ action: "history", ...bad }).success).toBe(false);
+    }
+  });
+
   test("validates controls and forwards the same live request and reply", async () => {
     const { api, bridge, events } = setup();
     const tool = surfaceTools(bridge).find((t) => t.name === "manager_resource_action")!;

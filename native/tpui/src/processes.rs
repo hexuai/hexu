@@ -12,13 +12,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 mod net_io;
 #[cfg(any(target_os = "macos", windows))]
 mod portable;
+pub mod history;
 pub mod qos;
 
 /// History samples for live Resources graphs (~2 min at 2 s).
@@ -711,6 +712,8 @@ struct Sampler {
     gpu: GpuSampler,
     #[cfg(target_os = "linux")]
     net: net_io::NetSampler,
+    #[cfg(target_os = "linux")]
+    detailed: bool,
     known: HashMap<u32, Known>,
     /// The open files of the processes with an owner, and when each process started.
     open_files: HashMap<u32, (u64, TrackedFdMeta)>,
@@ -745,6 +748,8 @@ impl Sampler {
             gpu,
             #[cfg(target_os = "linux")]
             net: net_io::NetSampler::new(),
+            #[cfg(target_os = "linux")]
+            detailed: false,
             known: HashMap::new(),
             open_files: HashMap::new(),
             samples: 0,
@@ -754,7 +759,7 @@ impl Sampler {
     }
 
     /// Reads every process. The first call reports no CPU use.
-    fn sample(&mut self) -> ProcessSnapshot {
+    fn sample(&mut self, detailed: bool) -> ProcessSnapshot {
         let mut current = HashMap::new();
         let entries = std::fs::read_dir(&self.root).into_iter().flatten().flatten();
         for entry in entries {
@@ -775,8 +780,10 @@ impl Sampler {
         let now = Instant::now();
         let elapsed = self.sampled_at.map(|at| now - at);
         self.sampled_at = Some(now);
-        let mut snapshot = self.advance(current, &owners, elapsed);
-        snapshot.cpu_limits = self.cpu_limits(&snapshot.processes);
+        let mut snapshot = self.advance(current, &owners, elapsed, detailed);
+        if detailed {
+            snapshot.cpu_limits = self.cpu_limits(&snapshot.processes);
+        }
         snapshot
     }
 
@@ -842,6 +849,7 @@ impl Sampler {
         current: HashMap<u32, Known>,
         owners: &HashMap<u32, Option<Owner>>,
         elapsed: Option<Duration>,
+        detailed: bool,
     ) -> ProcessSnapshot {
         let previous = std::mem::replace(&mut self.known, current);
         let ended = |pid: u32| {
@@ -871,16 +879,21 @@ impl Sampler {
             .collect();
         let gpu_snapshot = self.gpu.sample(&tracked, elapsed);
         #[cfg(target_os = "linux")]
-        let net_sample = if self.root == Path::new("/proc") {
-            self.net.sample(elapsed)
-        } else {
-            net_io::NetSample::default()
+        let net_sample = {
+            // Net deltas need two consecutive detailed samples.
+            let elapsed = elapsed.filter(|_| self.detailed);
+            self.detailed = detailed;
+            if detailed && self.root == Path::new("/proc") {
+                self.net.sample(elapsed)
+            } else {
+                net_io::NetSample::default()
+            }
         };
         #[cfg(target_os = "linux")]
         let has_net_io = net_sample.available;
         #[cfg(not(target_os = "linux"))]
         let has_net_io = false;
-        let listen_inodes = read_listening_tcp_inodes(&self.root);
+        let listen_inodes = if detailed { read_listening_tcp_inodes(&self.root) } else { HashMap::new() };
         let mut read_before = std::mem::take(&mut self.open_files);
         let mut open_files = HashMap::with_capacity(read_before.len());
         self.samples = self.samples.wrapping_add(1);
@@ -888,7 +901,7 @@ impl Sampler {
         let mut total_inotify_watches = 0u64;
         let mut saw_disk_io = false;
         #[cfg(target_os = "linux")]
-        let mut pid_inodes: Vec<(u32, u32, Vec<u64>)> = Vec::with_capacity(tracked.len());
+        let mut pid_inodes: Vec<(u32, u32, Vec<u64>)> = Vec::with_capacity(if detailed { tracked.len() } else { 0 });
         let mut processes: Vec<ProcessInfo> = self
             .known
             .iter()
@@ -924,23 +937,28 @@ impl Sampler {
                     100.0 * used as f64 / self.ticks_per_second / seconds
                 });
                 let gpu_use = gpu_snapshot.processes.get(pid).copied().unwrap_or_default();
-                let turn = pid.wrapping_add(self.samples);
-                let before = read_before.remove(pid).filter(|(started, _)| *started == now.stat.started);
-                let fd_meta = match before {
-                    Some((_, before)) if used == 0 && !turn.is_multiple_of(OPEN_FILES_EVERY) => before,
-                    before => {
-                        let counted = before.filter(|_| !turn.is_multiple_of(WATCHES_EVERY));
-                        let counted = counted.map(|(_, before)| (before.inotify_instances, before.inotify_watches));
-                        inspect_tracked_pid_fds(&self.root, *pid, &listen_inodes, counted)
+                let fd_meta = if detailed {
+                    let turn = pid.wrapping_add(self.samples);
+                    let before = read_before.remove(pid).filter(|(started, _)| *started == now.stat.started);
+                    let fd = match before {
+                        Some((_, before)) if used == 0 && !turn.is_multiple_of(OPEN_FILES_EVERY) => before,
+                        before => {
+                            let counted = before.filter(|_| !turn.is_multiple_of(WATCHES_EVERY));
+                            let counted = counted.map(|(_, before)| (before.inotify_instances, before.inotify_watches));
+                            inspect_tracked_pid_fds(&self.root, *pid, &listen_inodes, counted)
+                        }
+                    };
+                    #[cfg(target_os = "linux")]
+                    if !fd.socket_inodes.is_empty() {
+                        pid_inodes.push((*pid, now.stat.parent, fd.socket_inodes.clone()));
                     }
+                    open_files.insert(*pid, (now.stat.started, fd.clone()));
+                    total_inotify_instances = total_inotify_instances.saturating_add(fd.inotify_instances);
+                    total_inotify_watches = total_inotify_watches.saturating_add(fd.inotify_watches);
+                    fd
+                } else {
+                    TrackedFdMeta::default()
                 };
-                #[cfg(target_os = "linux")]
-                if !fd_meta.socket_inodes.is_empty() {
-                    pid_inodes.push((*pid, now.stat.parent, fd_meta.socket_inodes.clone()));
-                }
-                open_files.insert(*pid, (now.stat.started, fd_meta.clone()));
-                total_inotify_instances = total_inotify_instances.saturating_add(fd_meta.inotify_instances);
-                total_inotify_watches = total_inotify_watches.saturating_add(fd_meta.inotify_watches);
                 Some(ProcessInfo {
                     live_cwd: fd_meta.live_cwd,
                     pid: *pid,
@@ -950,7 +968,7 @@ impl Sampler {
                         .booted_at
                         .map_or(0, |at| at + (now.stat.started as f64 / self.ticks_per_second) as i64),
                     name: now.name.clone(),
-                    args: now.args.clone(),
+                    args: if detailed { now.args.clone() } else { String::new() },
                     owner,
                     cpu: (cpu * 10.0).round() as f32 / 10.0,
                     memory: now.stat.resident_pages * self.page_size,
@@ -985,14 +1003,18 @@ impl Sampler {
         self.open_files = open_files;
         processes.sort_by_key(|p| p.pid);
         #[cfg(target_os = "linux")]
-        let workspace_cgroups = collect_linux_workspace_cgroups(&self.root, &processes);
+        let workspace_cgroups = if detailed {
+            collect_linux_workspace_cgroups(&self.root, &processes)
+        } else {
+            Vec::new()
+        };
         #[cfg(not(target_os = "linux"))]
         let workspace_cgroups = Vec::new();
         ProcessSnapshot {
             processes,
             cores: self.cores,
             total_memory: self.total_memory,
-            space: self.home.as_deref().and_then(disk_space),
+            space: self.home.as_deref().filter(|_| detailed).and_then(disk_space),
             gpus: gpu_snapshot.gpus,
             has_net_io,
             has_disk_io: elapsed.is_some().then_some(saw_disk_io),
@@ -1334,6 +1356,7 @@ struct SamplingState {
 
 #[derive(Default)]
 struct Signal {
+    history: OnceLock<history::History>,
     report: Mutex<Option<qos::Report>>,
     report_pending: AtomicBool,
     /// Set when a Flatpak could not get at the processes of the computer.
@@ -1342,7 +1365,7 @@ struct Signal {
     changed: Condvar,
 }
 
-/// Background process sampler active while displayed.
+/// Background sampler for live process views, QoS, and Manager diagnostics.
 pub struct ProcessMonitor {
     pub snapshot: ProcessSnapshot,
     /// Fixed-capacity 2-minute ring buffer (60 × 2s) of recent totals for live performance graphs.
@@ -1525,6 +1548,19 @@ impl ProcessMonitor {
         if !active {
             self.clear();
         }
+    }
+
+    pub fn enable_diagnostics(&mut self, ctx: &egui::Context) {
+        let state = self.signal.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.signal.history.get_or_init(history::History::default);
+        drop(state);
+        self.signal.changed.notify_one();
+        self.start_sampler(ctx);
+    }
+
+    #[inline]
+    pub fn diagnostics(&self) -> Option<&history::History> {
+        self.signal.history.get()
     }
 
     fn start_sampler(&mut self, ctx: &egui::Context) {
@@ -1901,8 +1937,8 @@ pub fn serve_samples() {
     let mut sampler = Sampler::new(PathBuf::from("/proc"));
     let mut out = io::stdout().lock();
     for line in io::stdin().lines() {
-        let reading: Reading = (sampler.is_warm(), sampler.sample());
-        let written = line.and_then(|_| {
+        let written = line.and_then(|line| {
+            let reading: Reading = (sampler.is_warm(), sampler.sample(line != "history"));
             serde_json::to_writer(&mut out, &reading)?;
             writeln!(out)?;
             out.flush()
@@ -1934,8 +1970,8 @@ impl HostSampler {
         Ok(Self { outside, ask, answers: io::BufReader::new(answers) })
     }
 
-    fn read(&mut self) -> io::Result<Reading> {
-        self.ask.write_all(b"\n")?;
+    fn read(&mut self, detailed: bool) -> io::Result<Reading> {
+        self.ask.write_all(if detailed { b"\n" } else { b"history\n" })?;
         let mut line = String::new();
         self.answers.read_line(&mut line)?;
         Ok(serde_json::from_str(&line)?)
@@ -1953,11 +1989,15 @@ fn run_sampler(signal: &Signal, samples: &Sender<ProcessSnapshot>, ctx: &egui::C
     crate::perf::lower_worker_thread_priority();
     if let Some(tpui) = crate::host::tpui() {
         let ran = HostSampler::start(tpui)
-            .and_then(|mut outside| sample_while_active(signal, samples, ctx, || outside.read()));
+            .and_then(|mut outside| sample_while_active(signal, samples, ctx, |detailed| outside.read(detailed)));
         if let Err(error) = ran {
             log::warn!("cannot see the processes outside the Flatpak: {error}");
             signal.hidden.store(true, Ordering::Relaxed);
             ctx.request_repaint();
+            // TPUI frame timings remain available if the host process reader fails.
+            let _ = sample_while_active(signal, samples, ctx, |_| {
+                Ok((false, ProcessSnapshot::default()))
+            });
         }
         return;
     }
@@ -1965,7 +2005,9 @@ fn run_sampler(signal: &Signal, samples: &Sender<ProcessSnapshot>, ctx: &egui::C
     let mut sampler = portable::Sampler::new();
     #[cfg(not(any(target_os = "macos", windows)))]
     let mut sampler = Sampler::new(PathBuf::from("/proc"));
-    let _ = sample_while_active(signal, samples, ctx, || Ok((sampler.is_warm(), sampler.sample())));
+    let _ = sample_while_active(signal, samples, ctx, |detailed| {
+        Ok((sampler.is_warm(), sampler.sample(detailed)))
+    });
 }
 
 /// Sends samples until the window is gone or `read` fails.
@@ -1973,8 +2015,9 @@ fn sample_while_active(
     signal: &Signal,
     samples: &Sender<ProcessSnapshot>,
     ctx: &egui::Context,
-    mut read: impl FnMut() -> io::Result<Reading>,
+    mut read: impl FnMut(bool) -> io::Result<Reading>,
 ) -> io::Result<()> {
+    let mut last_diagnostic = None;
     let mut sent = ProcessSnapshot::default();
     let mut engine = qos::Engine::default();
     let mut last = qos::Report::default();
@@ -1993,7 +2036,10 @@ fn sample_while_active(
         let paused = !state.active;
         let mut state = signal
             .changed
-            .wait_while(state, |s| !s.active && !s.prefetch && s.policy.is_none() && s.restore.is_none() && !s.shutdown)
+            .wait_while(state, |s| {
+                !s.active && !s.prefetch && s.policy.is_none() && s.restore.is_none()
+                    && !s.shutdown && signal.history.get().is_none()
+            })
             .unwrap_or_else(PoisonError::into_inner);
         let shutdown = state.shutdown;
         if let Some(reason) = shutdown.then_some("TPUI closed").or_else(|| state.restore.take()) {
@@ -2007,12 +2053,16 @@ fn sample_while_active(
         let prefetch = state.prefetch;
         let active = state.active;
         let collect_history = state.collect_history;
+        let detailed = active || prefetch || state.policy.is_some();
         drop(state);
         if paused {
             // The window dropped its copy when it paused, so send the next sample even if equal.
             sent = ProcessSnapshot::default();
         }
-        let (warm, snapshot) = read()?;
+        let (warm, snapshot) = read(detailed)?;
+        if let Some(history) = signal.history.get() {
+            history.sample(Instant::now(), &mut last_diagnostic, warm, &snapshot);
+        }
         let policy = {
             let mut state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.restore.is_some() || state.shutdown { continue; }
@@ -2021,7 +2071,7 @@ fn sample_while_active(
             }
             state.policy.clone()
         };
-        if warm && let Some(policy) = policy {
+        if warm && detailed && let Some(policy) = policy {
             engine.sample(&snapshot, &policy, collect_history);
             publish(&engine.report);
         }
@@ -2032,11 +2082,16 @@ fn sample_while_active(
             ctx.request_repaint();
         }
         let state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let pause = if warm { INTERVAL } else { WARM_UP };
+        let pause = if warm || signal.hidden.load(Ordering::Relaxed) { INTERVAL } else { WARM_UP };
         drop(
             signal
                 .changed
-                .wait_timeout_while(state, pause, |s| (s.active || s.prefetch || s.policy.is_some()) && !s.refresh && !s.shutdown && s.restore.is_none())
+                .wait_timeout_while(state, pause, |s| {
+                    (s.active || s.prefetch || s.policy.is_some() || signal.history.get().is_some())
+                        && (active || !s.active)
+                        && (prefetch || !s.prefetch)
+                        && !s.refresh && !s.shutdown && s.restore.is_none()
+                })
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }
@@ -2045,6 +2100,34 @@ fn sample_while_active(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostics_record_while_the_live_sampler_has_no_subscribers() {
+        let signal = Signal::default();
+        let history = signal.history.get_or_init(history::History::default);
+        history.record_frame(0.003);
+        let (ready, recorded) = crossbeam_channel::bounded(1);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        std::thread::scope(|scope| {
+            let sampler = scope.spawn(|| {
+                sample_while_active(&signal, &tx, &egui::Context::default(), |detailed| {
+                    assert!(!detailed);
+                    let _ = ready.try_send(());
+                    Ok((true, ProcessSnapshot::default()))
+                })
+            });
+            let recorded = recorded.recv_timeout(Duration::from_secs(5));
+            signal.state.lock().unwrap().shutdown = true;
+            signal.changed.notify_one();
+            sampler.join().unwrap().unwrap();
+            recorded.expect("an inactive live view must still record history");
+        });
+        let now = jiff::Timestamp::now().as_second();
+        let data = history::History::report(Some(history), now, history::WINDOW_SEC, None, 5);
+        assert_eq!(data["sampleCount"], 1);
+        assert_eq!(data["peaks"]["frameTime"]["value"], 3.0);
+        assert!(rx.is_empty());
+    }
 
     #[test]
     fn recurring_background_qos_reports_do_not_show_toasts() {
@@ -2249,12 +2332,12 @@ mod tests {
         seconds: Option<u64>,
     ) -> ProcessSnapshot {
         let owners = find_owners(&current);
-        sampler.advance(current, &owners, seconds.map(Duration::from_secs))
+        sampler.advance(current, &owners, seconds.map(Duration::from_secs), true)
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_open_files_of_idle_processes_are_read_in_turns() {
+    fn live_samples_read_idle_files_in_turns_and_history_skips_them() {
         let root = std::env::temp_dir().join(format!("tpui-open-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let watch = |pid: u32, fd: u32| {
@@ -2276,6 +2359,16 @@ mod tests {
         watch(10, 4);
         let seen: Vec<u64> = (0..OPEN_FILES_EVERY).map(|_| sample(6)).collect();
         assert_eq!(seen, [3, 3, 4, 4, 4], "an idle one when its turn comes");
+        sampler.ticks_per_second = 100.0;
+        let next = HashMap::from([
+            (10, process(1, 105, 0, "PASEO_AGENT_ID=a", "claude")),
+            (11, process(1, 106, 0, "PASEO_AGENT_ID=a", "claude")),
+        ]);
+        let owners = find_owners(&next);
+        let history = sampler.advance(next.clone(), &owners, Some(Duration::from_secs(2)), false);
+        assert_eq!(history.inotify_instances, 0);
+        assert_eq!(history.processes[0].cpu, 50.0);
+        assert_eq!(advance(&mut sampler, next, Some(2)).inotify_instances, 4);
         std::fs::remove_dir_all(&root).expect("the folder goes");
     }
 
@@ -2475,7 +2568,7 @@ mod tests {
         // environment.
         let deadline = Instant::now() + Duration::from_secs(5);
         let found = loop {
-            monitor.snapshot = Sampler::new(PathBuf::from("/proc")).sample();
+            monitor.snapshot = Sampler::new(PathBuf::from("/proc")).sample(true);
             let found = monitor
                 .snapshot
                 .processes

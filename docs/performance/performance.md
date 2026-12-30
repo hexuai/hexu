@@ -109,7 +109,7 @@ Use the links in each row to compare changes to the same part of the system.
 | Desktop scaling | [Tab groups, agent trees and Find](#tab-groups-agent-trees-and-find) · [Tab drawing and agent lists](#tab-drawing-and-agent-lists) · [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
 | Frame costs | [UI interactions](#ui-interaction-benchmark) · [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
-| Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
+| Diagnostics | [Process sampler](#process-sampler) · [Manager resource history](#manager-resource-history) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
 | Computer Use | [CUA desktop streaming and input](#cua-desktop-streaming-and-input) |
 | Ambient views | [Graph labels](#agent-graph-label-placement) · [Graph drawing](#agent-graph-drawing) · [Vibe sky](#sky-of-vibe-mode) · [Spoken words](#spoken-words-in-vibe-mode) |
 | Terminal | [Painting](#painting-a-full-terminal) · [Readiness](#native-terminal-readiness) · [Wire codec](#porffor-patches-2426-and-the-terminal-codec) |
@@ -1116,6 +1116,13 @@ Changes: palette-only paint on typing/non-theme arrows; `tracked.rs` dirty count
 ## Process sampler
 
 2026-12-29, daily use (1,750-2,030 procs), `release`, sequential 30-80 s `/proc` @ 2 s (CPU % of 1 core): `d45162f` (FDs+watches every sample; 76% perf FDs) **14.6%** → `cd20e2d` (idle FDs every 5th sample; 55% inotify `fdinfo`) **12.9%** → `4aee2cc` (idle watches every 15th) **6.2%**. Active FD openers read immediately; thread sleeps when unread (hidden window ~10% pre-`8f7cd84`).
+
+### Manager resource history
+
+The capture loop runs once per measured frame. It updates one of 512 fixed timestamp-free counter cells. The process worker drains the cells and visits each tracked process once per history sample, about every two seconds. The history storage test caps the ring and cells at 512 KiB and checks for zero recording allocations after initialization.
+
+On the Ryzen 9 9950X, an optimized isolated loop ran 22 million frame-stat updates per binary, alternating three baseline and three capture runs on CPU 6. Each tick took a frame duration from a repeating range of 512 values. The per-run median update cost was 4.67/4.67/5.11 ns before capture and 7.75/7.86/7.63 ns with capture. Median user-space instructions per tick rose from 148 to 194 and cycles rose from 24 to 41. This isolates the CPU recording path.
+
 
 ## Static Linux programs
 
