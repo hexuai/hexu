@@ -176,11 +176,12 @@ fn show_context(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         for (item, label, _) in context.items() {
-            ui.push_id(item, |ui| match context_pill(ui, p, item, label, *preview == Some(item)) {
+            // In a child `Ui` they would never wrap, and widen the dialog.
+            match context_pill(ui, p, item, label, *preview == Some(item)) {
                 Some(ContextAction::Preview) => *preview = (*preview != Some(item)).then_some(item),
                 Some(ContextAction::Remove) => remove = Some(item),
                 None => {}
-            });
+            }
         }
     });
     ui.add_space(4.0);
@@ -261,6 +262,23 @@ pub fn show_rename_dialog(ctx: &egui::Context, state: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_that_is_too_wide_goes_on_in_the_next_row() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        let mut context = DictationContext::capture(&state, Some("highlighted text"));
+        let out = ctx.run_ui(Default::default(), |ui| {
+            ui.set_max_width(260.0);
+            show_context(ui, &state.palette, &mut context, &mut None);
+            assert!(ui.min_rect().width() <= 260.0, "{:?}", ui.min_rect());
+        });
+        let nodes = out.platform_output.accesskit_update.as_ref().unwrap().nodes.iter();
+        let removes = nodes.filter(|(_, node)| node.label().is_some_and(|label| label.starts_with("Remove ")));
+        let rows: std::collections::BTreeSet<_> = removes.filter_map(|(_, node)| Some(node.bounds()?.y0 as i32)).collect();
+        out.drop_without_applying_deltas();
+        assert!(rows.len() > 1, "{rows:?}");
+    }
 
     #[test]
     fn manager_dictation_removes_an_individual_attachment_through_the_overlay() {
