@@ -11,11 +11,12 @@ use crate::ui::input::{
     is_preview_modal_open, restore_preview_wheel,
 };
 use crate::ui::notifications::{show_chord_indicator, show_toast};
-use crate::ui::page::{paint_card_edge, show_active_view, show_sheet};
+use crate::ui::page::{paint_card_edge, paint_card_fill, show_active_view, show_sheet};
 #[cfg(target_os = "ios")]
 use crate::ui::phone;
 use crate::ui::shortcuts::{handle_shortcuts, navigate_frame};
-use crate::ui::tab_rail::show_tab_rail;
+use crate::ui::sidebar::BAR_HEIGHT;
+use crate::ui::tab_rail::{chrome_rail_key, show_tab_rail};
 use crate::ui::{
     CARD_MARGIN, CARD_RADIUS, accounts, across, add_project, arena, browser, bug_reports,
     command_center, curtain, explorer, frame_stats, glass, link_card, manager_dictation, ping,
@@ -24,7 +25,7 @@ use crate::ui::{
 };
 use crate::win2k;
 use crate::{flow, media, mermaid, winxp};
-use egui::{Color32, Ui, Vec2};
+use egui::{Color32, Rect, Ui, Vec2};
 use std::time::{Duration, Instant};
 
 pub fn render_app(ui: &mut Ui, state: &mut AppState) {
@@ -408,6 +409,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             }
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let panels = u64::from(sidebar_available || left_tabs_available) | u64::from(explorer_available) << 1;
             let rail_from = motion::mark(ui);
             let tabs_from = if phone {
                 #[cfg(target_os = "ios")]
@@ -420,7 +422,27 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                 }
                 rail_from
             } else {
-                show_tab_rail(ui, state, &p, tabs_on_left, shell_right)
+                let bar_id = ui.scope_id();
+                let sidebar_hidden = !state.show_left_sidebar || state.focus_mode || state.zen_panels.in_zen();
+                let retain_rail = !state.zen_panels.flying()
+                    && !motion::is_settling(egui::Id::unique("paseo_card"), panels)
+                    && !(state.yolo_mode && sidebar_hidden)
+                    && !(state.vibe.shows_dock_orb() && sidebar_hidden)
+                    && !egui::Popup::is_id_open(ui.ctx(), bar_id.with("new_tab_menu"));
+                if retain_rail {
+                    let bar = Rect::from_min_size(
+                        ui.cursor().min,
+                        Vec2::new(ui.available_width(), BAR_HEIGHT),
+                    );
+                    let key = chrome_rail_key(state, tabs_on_left, bar.width(), chrome, shell_right);
+                    pane::show_with_key(ui, Pane::Chrome, key, bar, |ui| {
+                        show_tab_rail(ui, state, &p, tabs_on_left, shell_right, bar_id);
+                        0.0
+                    });
+                    rail_from
+                } else {
+                    show_tab_rail(ui, state, &p, tabs_on_left, shell_right, bar_id)
+                }
             };
             let rail_to = motion::mark(ui);
             ui.spacing_mut().item_spacing = spacing;
@@ -432,7 +454,6 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             let left_visibility = if sidebar_available || left_tabs_available { chrome } else { 0.0 };
             card.min.x += (CARD_MARGIN * (1.0 - left_visibility)).round();
             // Where the card is on its way after a panel at its side opened or closed.
-            let panels = u64::from(sidebar_available || left_tabs_available) | u64::from(explorer_available) << 1;
             let shown = motion::settle(egui::Id::unique("paseo_card"), panels, card);
             let window = ui.ctx().viewport_rect();
             let mut painter = ui.painter().clone();
@@ -442,7 +463,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             if let Some(g) = p.glass {
                 glass::paint_frosted_card_bg(&painter, shown, CARD_RADIUS, &p, g);
             } else {
-                painter.rect_filled(shown, CARD_RADIUS, p.surface0);
+                paint_card_fill(&painter, shown, p.surface0);
             }
             let page_from = motion::mark(ui);
             let mut page = card;
@@ -506,9 +527,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
     state.confirm_manager_resource_action(&ctx);
+    let sortie_modal = state.confirm_sortie(&ctx);
     show_loss_question(&ctx, state);
     accounts::show_account_dialog(&ctx, state);
-    let is_covered = state.loss_question.is_some()
+    let is_covered = sortie_modal
+        || state.loss_question.is_some()
         || state.manager.resources.confirming()
         || state.account_dialog.is_some()
         || state.yolo_confirm_open

@@ -244,6 +244,54 @@ impl WidgetRects {
         }
     }
 
+    /// Inserts a batch of widgets into the same `layer_id` with default [`InteractOptions`],
+    /// looking up the layer's vector once instead of per widget.
+    pub fn insert_batch(
+        &mut self,
+        layer_id: LayerId,
+        widgets: impl Iterator<Item = WidgetRect>,
+        mut on_each: impl FnMut(&WidgetRect),
+    ) {
+        let Self {
+            by_layer,
+            by_id,
+            infos: _,
+        } = self;
+        let layer_widgets = by_layer.entry(layer_id).or_default();
+        let hint = widgets.size_hint().0;
+        if hint > 0 {
+            layer_widgets.reserve(hint);
+            by_id.reserve(hint);
+        }
+        for widget_rect in widgets {
+            debug_assert!(!widget_rect.rect.any_nan(), "widget rect is NaN: {:?}", widget_rect.rect);
+            match by_id.entry(widget_rect.id) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let idx_in_layer = layer_widgets.len();
+                    entry.insert((idx_in_layer, widget_rect));
+                    layer_widgets.push(widget_rect);
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    let (idx_in_layer, existing) = entry.get_mut();
+                    existing.rect = widget_rect.rect;
+                    existing.interact_rect = widget_rect.interact_rect;
+                    existing.sense |= widget_rect.sense;
+                    existing.enabled |= widget_rect.enabled;
+                    existing.visible |= widget_rect.visible;
+                    if existing.layer_id == widget_rect.layer_id {
+                        layer_widgets[*idx_in_layer] = *existing;
+                    } else if cfg!(debug_assertions) {
+                        panic!(
+                            "DEBUG ASSERT: Widget {:?} changed layer_id during the frame from {:?} to {:?}",
+                            widget_rect.id, existing.layer_id, widget_rect.layer_id
+                        );
+                    }
+                }
+            }
+            on_each(&widget_rect);
+        }
+    }
+
     pub fn set_info(&mut self, id: Id, info: WidgetInfo) {
         self.infos.insert(id, info);
     }

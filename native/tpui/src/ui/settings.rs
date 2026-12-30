@@ -460,6 +460,10 @@ fn take_focus_links_setting(ctx: &egui::Context) -> bool {
     .unwrap_or(false)
 }
 
+pub fn open_plugins_section() {
+    remember(SECTION_KEY, SettingsSection::Plugins);
+}
+
 /// Makes the Connection section the one the Settings screen opens on.
 pub fn open_connection_section() {
     remember(SECTION_KEY, SettingsSection::Connection);

@@ -24,6 +24,60 @@ pub(super) fn paint_fade(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
+/// Computes a retention key for [`Pane::Chrome`] covering every state read by `show_tab_rail`.
+pub(super) fn chrome_rail_key(
+    state: &AppState,
+    tabs_on_left: bool,
+    width: f32,
+    chrome: f32,
+    shell_right: f32,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = widgets::FxHasher::default();
+    std::mem::discriminant(&state.active_view).hash(&mut h);
+    state.selected_agent_id.hash(&mut h);
+    state.selected_workspace_id.hash(&mut h);
+    state.show_left_sidebar.hash(&mut h);
+    state.show_right_explorer.hash(&mut h);
+    state.focus_mode.hash(&mut h);
+    tabs_on_left.hash(&mut h);
+    state.is_split().hash(&mut h);
+    state.block_details.is_some().hash(&mut h);
+    overview::is_open(state).hash(&mut h);
+    state.update_ready.hash(&mut h);
+    state.yolo_mode.hash(&mut h);
+    state.vibe.is_running().hash(&mut h);
+    state.config.zen_mode.hash(&mut h);
+    state.command_center.open.hash(&mut h);
+    state.browser.handle.is_some().hash(&mut h);
+    state.browser.tabs.len().hash(&mut h);
+    state.browser.selected_tab_id.hash(&mut h);
+    for tab in &state.browser.tabs {
+        tab.browser_id.hash(&mut h);
+        tab.title.hash(&mut h);
+        tab.url.hash(&mut h);
+    }
+    state.terminal_tabs.entries.len().hash(&mut h);
+    state.terminal_tabs.selected.hash(&mut h);
+    state.terminal_tabs.creating.hash(&mut h);
+    for entry in &state.terminal_tabs.entries {
+        entry.id.hash(&mut h);
+        entry.name.hash(&mut h);
+    }
+    state.config.builtin_plugin_uis.use_agent_arena().hash(&mut h);
+    state
+        .arena
+        .is_pinned_for_active(state.selected_workspace_id.as_deref())
+        .hash(&mut h);
+    matches!(state.connection, ConnectionState::Connected(_)).hash(&mut h);
+    state.selected_directory().hash(&mut h);
+    state.open_tabs.len().hash(&mut h);
+    width.to_bits().hash(&mut h);
+    chrome.to_bits().hash(&mut h);
+    shell_right.to_bits().hash(&mut h);
+    h.finish()
+}
+
 /// Paint-order index where tabs start (after buttons).
 pub(super) fn show_tab_rail(
     ui: &mut Ui,
@@ -31,6 +85,7 @@ pub(super) fn show_tab_rail(
     p: &Palette,
     tabs_on_left: bool,
     shell_right: f32,
+    id: egui::Id,
 ) -> egui::layers::ShapeIdx {
     let chrome = state.zen_panels.tabs();
     let flying = state.zen_panels.flying();
@@ -38,7 +93,6 @@ pub(super) fn show_tab_rail(
     let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = bar_center(ui, bar);
-    let id = ui.scope_id();
     let mut left = bar.left() + 8.0;
     let panel_controls = (chrome < 1.0).then(|| motion::mark(ui));
     let sidebar_hidden = !state.show_left_sidebar || state.focus_mode || in_zen;

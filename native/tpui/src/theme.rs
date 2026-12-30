@@ -302,34 +302,6 @@ pub struct GlassMaterial {
 }
 
 impl GlassMaterial {
-    pub fn desaturated(self, amount: f32) -> Self {
-        if amount == 0.0 {
-            return self;
-        }
-        let gray = |color: Color32| {
-            let luma = (0.299 * f32::from(color.r())
-                + 0.587 * f32::from(color.g())
-                + 0.114 * f32::from(color.b())).round() as u8;
-            let channel = |c: u8| egui::lerp(f32::from(c)..=f32::from(luma), amount).round() as u8;
-            Color32::from_rgba_premultiplied(channel(color.r()), channel(color.g()), channel(color.b()), color.a())
-        };
-        Self {
-            aurora_base: gray(self.aurora_base),
-            aurora_teal: gray(self.aurora_teal),
-            aurora_cyan: gray(self.aurora_cyan),
-            aurora_emerald: gray(self.aurora_emerald),
-            sheen_top: gray(self.sheen_top),
-            sheen_mid: gray(self.sheen_mid),
-            rim_top: gray(self.rim_top),
-            rim_bottom: gray(self.rim_bottom),
-            bevel_outer: gray(self.bevel_outer),
-            tint_top: gray(self.tint_top),
-            tint_bottom: gray(self.tint_bottom),
-            glow_accent: gray(self.glow_accent),
-            ..self
-        }
-    }
-
     pub const fn vista_aero() -> Self {
         Self {
             kind: GlassKind::VistaAero,

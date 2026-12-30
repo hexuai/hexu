@@ -48,6 +48,7 @@ function LoadChart({
         padding: 10,
         borderWidth: 1,
         borderColor: colors.border,
+        backgroundColor: colors.surface1,
         borderRadius: 8,
       }}
     >
@@ -56,7 +57,7 @@ function LoadChart({
         numberOfLines={1}
         style={{
           color: colors.foreground,
-          fontSize: theme.fontSize?.lg ?? 17,
+          fontSize: (theme.fontSize?.lg ?? 17) + 3,
           fontWeight: "600",
         }}
       >
@@ -202,8 +203,9 @@ export function LoadOverview({
           borderRadius: 8,
         }}
       >
+        <SectionTitle theme={theme}>Live resources</SectionTitle>
         <Note theme={theme}>
-          {`Live CPU, memory, disk and network of ${some}. Measuring connects over SSH and wakes sleeping machines.`}
+          {`Connect over SSH to measure ${some}. This wakes sleeping machines.`}
         </Note>
         <View style={{ flexDirection: "row" }}>
           <Button
@@ -227,7 +229,7 @@ export function LoadOverview({
   const peak = Math.max(1, ...traffic.map((point) => point ?? 0));
   const share = (part: number, whole: number) =>
     `${whole ? Math.round((part / whole) * 100) : 0}%`;
-  const charts = load && machines.length
+  const charts = !failure && load && machines.length
     ? [
         <LoadChart
           key="cpu"
@@ -285,6 +287,7 @@ export function LoadOverview({
       onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
       style={{ gap: 8 }}
     >
+      <SectionTitle theme={theme}>Resources · Last 2 min</SectionTitle>
       {rows.map((row, index) => (
         <View
           key={index}
@@ -297,7 +300,7 @@ export function LoadOverview({
         <View style={{ flex: 1 }}>
           <Note theme={theme}>{status}</Note>
         </View>
-        <Button theme={theme} title="Stop" onPress={() => onLive(false)} />
+        <Button theme={theme} title="Stop stats" onPress={() => onLive(false)} />
       </View>
     </View>
   );

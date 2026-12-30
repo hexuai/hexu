@@ -1580,7 +1580,12 @@ fn a_picture_is_made_again_for_another_scale_atlas_or_place_to_store() {
         atlas: (0, [64, 64]),
         options: ctx.tessellation_options(|options| *options),
     };
-    let picture = Rc::new(Picture { pieces: Vec::new(), folded: OnceCell::new() });
+    let picture = Rc::new(Picture {
+        pieces: Vec::new(),
+        folded: OnceCell::new(),
+        static_cb: OnceCell::new(),
+        shows: Cell::new(0),
+    });
     let made = Made { pass: 0, shapes: vec![nothing()], parts: Vec::new(), around, picture };
     let is_same = |around: Surroundings| made.is_from(&[nothing()], &[], &around);
     assert!(is_same(around));
@@ -1728,4 +1733,73 @@ fn a_fading_fill_takes_over_only_the_picture_of_the_same_one() {
     // Pictures are made without one that is over.
     assert_eq!(frame(1.0, Color32::RED), (0, None), "it is over");
     assert_eq!(frame(0.0, Color32::RED), (0, first), "the pointer left again");
+}
+
+#[test]
+fn coalesce_cpu_meshes_merges_disjoint_and_keeps_overlapping_order() {
+    let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 400.0));
+    let rect_prim = |tex: TextureId, rects: &[Rect]| {
+        let mut mesh = egui::Mesh::with_texture(tex);
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        for &r in rects {
+            mesh.add_rect_with_uv(r, uv, Color32::WHITE);
+        }
+        egui::ClippedPrimitive { clip_rect: clip, primitive: Primitive::Mesh(mesh) }
+    };
+    let mut input = Vec::new();
+    for row in 0..6 {
+        let y = row as f32 * 40.0;
+        input.push(rect_prim(TextureId::Managed(0), &[Rect::from_min_max(pos2(0.0, y), pos2(300.0, y + 36.0))]));
+        input.push(rect_prim(TextureId::Managed(1), &[Rect::from_min_max(pos2(8.0, y + 10.0), pos2(24.0, y + 26.0))]));
+        input.push(rect_prim(TextureId::Managed(0), &[
+            Rect::from_min_max(pos2(36.0, y + 8.0), pos2(280.0, y + 28.0)),
+            Rect::from_min_max(pos2(0.0, y + 34.0), pos2(300.0, y + 36.0)),
+        ]));
+    }
+    let coalesced = super::coalesce_cpu_meshes(input);
+    assert_eq!(coalesced.len(), 2, "6 interleaved cards should coalesce to 2 meshes");
+
+    let mut with_overlap = coalesced;
+    with_overlap.push(rect_prim(TextureId::Managed(0), &[Rect::from_min_max(pos2(12.0, 12.0), pos2(22.0, 22.0))]));
+    let kept = super::coalesce_cpu_meshes(with_overlap);
+    assert_eq!(kept.len(), 3, "overlapping badge must remain in a 3rd mesh after icons");
+}
+
+#[test]
+fn pane_chrome_and_titlebar_retain_and_invalidate_on_key_change() {
+    let mut window = Window::new();
+    let chrome_paints = Cell::new(0);
+    let titlebar_paints = Cell::new(0);
+    let chrome_key = Cell::new(1u64);
+    let titlebar_key = Cell::new(1u64);
+    let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 32.0));
+    let rail = Rect::from_min_size(pos2(0.0, 32.0), vec2(400.0, 36.0));
+    let body = |ui: &mut Ui| {
+        show_with_key(ui, Pane::Titlebar, titlebar_key.get(), bar, |ui| {
+            titlebar_paints.set(titlebar_paints.get() + 1);
+            write(ui, pos2(12.0, 8.0), "Title");
+            0.0
+        });
+        show_with_key(ui, Pane::Chrome, chrome_key.get(), rail, |ui| {
+            chrome_paints.set(chrome_paints.get() + 1);
+            write(ui, pos2(12.0, 40.0), "Tabs");
+            0.0
+        });
+    };
+    window.settle(body);
+    let (c0, t0) = (chrome_paints.get(), titlebar_paints.get());
+    for _ in 0..4 {
+        window.frame(Vec::new(), body);
+    }
+    assert_eq!(chrome_paints.get(), c0, "Pane::Chrome must stay retained on idle frames");
+    assert_eq!(titlebar_paints.get(), t0, "Pane::Titlebar must stay retained on idle frames");
+
+    chrome_key.set(2);
+    window.frame(Vec::new(), body);
+    assert_eq!(chrome_paints.get(), c0 + 1, "changing Chrome key must repaint Chrome");
+    assert_eq!(titlebar_paints.get(), t0, "changing Chrome key must not repaint Titlebar");
+
+    titlebar_key.set(2);
+    window.frame(Vec::new(), body);
+    assert_eq!(titlebar_paints.get(), t0 + 1, "changing Titlebar key must repaint Titlebar");
 }

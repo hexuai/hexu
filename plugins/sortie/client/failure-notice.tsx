@@ -30,6 +30,7 @@ export function FailureNotice({
         padding: 12,
         borderWidth: 1,
         borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface1,
         borderRadius: 8,
       }}
     >
@@ -39,7 +40,7 @@ export function FailureNotice({
           size={16}
           color={theme.colors.statusWarning}
         />
-        <Text accessibilityRole="alert" style={{ color, flex: 1 }}>
+        <Text accessibilityRole="alert" style={{ color, flex: 1, fontWeight: "600" }}>
           {failure.summary}
         </Text>
       </View>

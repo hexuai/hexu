@@ -30,7 +30,8 @@ pub(super) fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on
     paint_sheet(ui.painter(), p, sheet, winxp::WINDOW);
     let spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    show_tab_rail(ui, state, p, tabs_on_left, shell_right);
+    let bar_id = ui.scope_id();
+    show_tab_rail(ui, state, p, tabs_on_left, shell_right, bar_id);
     ui.spacing_mut().item_spacing = spacing;
 
     let page = sheet.shrink(PAD);
@@ -67,13 +68,88 @@ pub(super) fn paint_sheet(painter: &egui::Painter, p: &Palette, sheet: Rect, top
     }
 }
 
-/// Rounds the corners of what was drawn in `card` by covering them with `outside`, and outlines it.
-pub(super) fn paint_card_edge(painter: &egui::Painter, card: Rect, outside: Color32, border: Color32) {
-    type Key = ([u32; 4], Color32);
+/// Paints the rounded card fill using a GPU-retained cached mesh when wgpu retention is active,
+/// falling back to `Shape::rect_filled` on CPU/OpenGL and headless tests.
+pub(super) fn paint_card_fill(painter: &egui::Painter, card: Rect, fill: Color32) {
+    if !pane::is_gpu_used() {
+        painter.rect_filled(card, CARD_RADIUS, fill);
+        return;
+    }
+    type Key = ([u32; 4], Color32, u32, bool);
     thread_local! {
         static CACHE: std::cell::RefCell<Option<(Key, std::sync::Arc<egui::Mesh>)>> =
             const { std::cell::RefCell::new(None) };
     }
+    let ctx = painter.ctx();
+    let feathering = ctx.tessellation_options(|o| o.feathering);
+    let key: Key = (
+        [
+            card.min.x.to_bits(),
+            card.min.y.to_bits(),
+            card.max.x.to_bits(),
+            card.max.y.to_bits(),
+        ],
+        fill,
+        ctx.pixels_per_point().to_bits(),
+        feathering,
+    );
+    let mesh = CACHE.with(|c| {
+        let mut guard = c.borrow_mut();
+        if let Some((k, m)) = guard.as_ref()
+            && *k == key
+        {
+            return std::sync::Arc::clone(m);
+        }
+        let arc = std::sync::Arc::new(widgets::tessellated(
+            ctx,
+            egui::Shape::rect_filled(card, CARD_RADIUS, fill),
+        ));
+        *guard = Some((key, std::sync::Arc::clone(&arc)));
+        arc
+    });
+    use std::hash::{Hash, Hasher};
+    let mut hasher = widgets::FxHasher::default();
+    0x4649_4c4cu32.hash(&mut hasher);
+    key.hash(&mut hasher);
+    pane::paint_cached_mesh(painter, hasher.finish(), painter.clip_rect(), mesh);
+}
+
+/// Rounds the corners of what was drawn in `card` by covering them with `outside`, and outlines it.
+pub(super) fn paint_card_edge(painter: &egui::Painter, card: Rect, outside: Color32, border: Color32) {
+    if !pane::is_gpu_used() {
+        const STEPS: u32 = 8;
+        let mut mesh = egui::Mesh::default();
+        for (i, corner) in [card.right_bottom(), card.left_bottom(), card.left_top(), card.right_top()]
+            .into_iter()
+            .enumerate()
+        {
+            let center = corner
+                + Vec2::new(
+                    (card.center().x - corner.x).signum(),
+                    (card.center().y - corner.y).signum(),
+                ) * CARD_RADIUS;
+            let first = mesh.vertices.len() as u32;
+            mesh.colored_vertex(corner, outside);
+            for step in 0..=STEPS {
+                let quarter = i as f32 + step as f32 / STEPS as f32;
+                let on_arc = Vec2::angled(quarter * std::f32::consts::FRAC_PI_2) * CARD_RADIUS;
+                mesh.colored_vertex(center + on_arc, outside);
+            }
+            for step in 1..=STEPS {
+                mesh.add_triangle(first, first + step, first + step + 1);
+            }
+        }
+        painter.add(egui::Shape::mesh(mesh));
+        painter.rect_stroke(card, CARD_RADIUS, Stroke::new(1.0, border), StrokeKind::Inside);
+        return;
+    }
+    type Key = ([u32; 4], Color32, Color32, u32, bool);
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(Key, std::sync::Arc<egui::Mesh>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let ctx = painter.ctx();
+    let feathering = ctx.tessellation_options(|o| o.feathering);
     let key: Key = (
         [
             card.min.x.to_bits(),
@@ -82,6 +158,9 @@ pub(super) fn paint_card_edge(painter: &egui::Painter, card: Rect, outside: Colo
             card.max.y.to_bits(),
         ],
         outside,
+        border,
+        ctx.pixels_per_point().to_bits(),
+        feathering,
     );
     let mesh = CACHE.with(|c| {
         let mut guard = c.borrow_mut();
@@ -112,13 +191,21 @@ pub(super) fn paint_card_edge(painter: &egui::Painter, card: Rect, outside: Colo
                 mesh.add_triangle(first, first + step, first + step + 1);
             }
         }
+        let stroke = Stroke::new(1.0, border);
+        let stroke_mesh = widgets::tessellated(
+            ctx,
+            egui::Shape::rect_stroke(card, CARD_RADIUS, stroke, StrokeKind::Inside),
+        );
+        mesh.append(stroke_mesh);
         let arc = std::sync::Arc::new(mesh);
         *guard = Some((key, std::sync::Arc::clone(&arc)));
         arc
     });
-    painter.add(egui::Shape::Mesh(mesh));
-    let stroke = Stroke::new(1.0, border);
-    painter.rect_stroke(card, CARD_RADIUS, stroke, StrokeKind::Inside);
+    use std::hash::{Hash, Hasher};
+    let mut hasher = widgets::FxHasher::default();
+    0x4544_4745u32.hash(&mut hasher);
+    key.hash(&mut hasher);
+    pane::paint_cached_mesh(painter, hasher.finish(), painter.clip_rect(), mesh);
 }
 
 /// From where the page now open slides in: from the side of its tab, else from the side of its row in
@@ -156,6 +243,46 @@ fn page_direction(state: &AppState, before: &PageAt) -> Vec2 {
     side(from, to).map_or(below, |y| Vec2::new(0.0, y))
 }
 
+/// Computes a retention key for [`Pane::Page`] covering view selection and background revisions.
+fn page_key(state: &AppState) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = widgets::FxHasher::default();
+    (state.active_view as u8).hash(&mut h);
+    state.selected_workspace_id.hash(&mut h);
+    state.selected_agent_id.hash(&mut h);
+    state.workspaces_version.hash(&mut h);
+    state.agents_version.hash(&mut h);
+    state.provider_subagents_version.hash(&mut h);
+    state.project_icons_version.hash(&mut h);
+    state.sweep_version.hash(&mut h);
+    state.subscriptions_revision.hash(&mut h);
+    state.statistics.revision.hash(&mut h);
+    if state.active_view == ActiveView::Statistics {
+        state.statistics_page.view_key().hash(&mut h);
+    }
+    state.processes.revision.hash(&mut h);
+    state.bug_reports.revision.hash(&mut h);
+    state.session_import.generation.hash(&mut h);
+    state.explorer.diff_version.hash(&mut h);
+    state.browser.selected_tab_id.hash(&mut h);
+    state.browser.tabs.len().hash(&mut h);
+    state.terminal_tabs.selected.hash(&mut h);
+    state.terminal_tabs.entries.len().hash(&mut h);
+    std::mem::discriminant(&state.connection).hash(&mut h);
+    state.yolo_mode.hash(&mut h);
+    state.update_ready.hash(&mut h);
+    state.config.ui_font_size.to_bits().hash(&mut h);
+    state.config.code_font_size.to_bits().hash(&mut h);
+    state.config.content_font_size.to_bits().hash(&mut h);
+    (state.config.density as u8).hash(&mut h);
+    state.config.zen_mode.hash(&mut h);
+    state.zen_panels.page_is_zen().hash(&mut h);
+    state.config.show_fps_hud.hash(&mut h);
+    state.config.show_cpu_use.hash(&mut h);
+    state.config.vsync.hash(&mut h);
+    h.finish()
+}
+
 /// Draws the current view into `bounds` and returns where a toast sits: the middle of the content,
 /// above the composer when there is one.
 pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect) -> Pos2 {
@@ -183,35 +310,13 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
         arena::release(ui.ctx());
     }
     match state.active_view {
-        ActiveView::Browser => browser::show_browser_tab(ui, state),
+        ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
+        ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
+        ActiveView::Arena => arena::show(ui, state),
+        ActiveView::Spydr => spydr::show(ui, state),
         ActiveView::NewWorkspace => {
             toast_anchor.y = new_workspace::show_new_workspace(ui, state) - 12.0;
         }
-        ActiveView::BetterPaseoTasks => {
-            if state.config.use_better_paseo_kanban() {
-                better_paseo::show_kanban_tasks_board(ui, state);
-            } else {
-                plugins::show_better_paseo_tasks_board(ui, state);
-            }
-        }
-        ActiveView::Schedules => schedules::show_schedules_screen(ui, state),
-        ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
-        ActiveView::Arena => arena::show(ui, state),
-        ActiveView::Spydr => spydr::show(ui, state),
-        ActiveView::Terminal => terminal::show(ui, state),
-        ActiveView::Processes => processes::show_processes_screen(ui, state),
-        ActiveView::Skills => skills::show(ui, state),
-        ActiveView::Subscriptions => plugins::show_subscriptions_screen(ui, state),
-        ActiveView::Aliases => plugins::show_aliases_screen(ui, state),
-        ActiveView::Cleanup => plugins::show_cleanup_screen(ui, state),
-        ActiveView::Yolo => plugins::show_yolo_screen(ui, state),
-        ActiveView::Statistics => statistics::show(ui, state),
-        ActiveView::Map => workspace_map::show(ui, state),
-        ActiveView::Sweep => sweep::show(ui, state),
-        ActiveView::ImportSessions => session_import::show(ui, state),
-        ActiveView::BugReports => bug_reports::show(ui, state),
-        ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
-        ActiveView::Settings => show_settings(ui, state, p),
         ActiveView::Conversation => {
             let (from, right) = (motion::mark(ui), ui.available_rect_before_wrap().right());
             better_paseo::show_block_details_panel(ui, state);
@@ -309,6 +414,45 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
             }
             let travel = Vec2::new(right - page.right(), 0.0);
             flow::drawer(ui, egui::Id::unique("details_drawer"), details, travel, false);
+        }
+        view => {
+            let key = page_key(state);
+            let default_y = toast_anchor.y;
+            toast_anchor.y = pane::show_with_key(ui, Pane::Page, key, ui.max_rect(), |ui| {
+                match view {
+                    ActiveView::Browser => browser::show_browser_tab(ui, state),
+                    ActiveView::BetterPaseoTasks => {
+                        if state.config.use_better_paseo_kanban() {
+                            better_paseo::show_kanban_tasks_board(ui, state);
+                        } else {
+                            plugins::show_better_paseo_tasks_board(ui, state);
+                        }
+                    }
+                    ActiveView::Schedules => schedules::show_schedules_screen(ui, state),
+                    ActiveView::Terminal => terminal::show(ui, state),
+                    ActiveView::Processes => processes::show_processes_screen(ui, state),
+                    ActiveView::Skills => skills::show(ui, state),
+                    ActiveView::Subscriptions => plugins::show_subscriptions_screen(ui, state),
+                    ActiveView::Aliases => plugins::show_aliases_screen(ui, state),
+                    ActiveView::Cleanup => plugins::show_cleanup_screen(ui, state),
+                    ActiveView::Yolo => plugins::show_yolo_screen(ui, state),
+                    ActiveView::Statistics => statistics::show(ui, state),
+                    ActiveView::Map => workspace_map::show(ui, state),
+                    ActiveView::Sweep => sweep::show(ui, state),
+                    ActiveView::ImportSessions => session_import::show(ui, state),
+                    ActiveView::BugReports => bug_reports::show(ui, state),
+                    ActiveView::Settings => show_settings(ui, state, p),
+                    ActiveView::AgentGraph
+                    | ActiveView::AotPlugin
+                    | ActiveView::Arena
+                    | ActiveView::Spydr
+                    | ActiveView::NewWorkspace
+                    | ActiveView::Conversation => {
+                        unreachable!()
+                    }
+                }
+                default_y
+            });
         }
     }
     // Between conversations the message box stays where it is.
