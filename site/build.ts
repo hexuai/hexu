@@ -115,6 +115,8 @@ function checkDemo(name: string): asserts name is Demo {
   }
 }
 
+const fullscreenIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></svg>`;
+
 export function demo(name: string, inTour = false) {
   checkDemo(name);
   const path = `demos/${name}`;
@@ -125,7 +127,7 @@ export function demo(name: string, inTour = false) {
     <div class="controls">
       <button type="button" aria-label="Play demo" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg></button>
       <progress value="0" max="1" aria-hidden="true"></progress>
-      <a href="${path}.webm" aria-label="Open video. ${label}" title="Open full-size video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></svg></a>
+      <a href="${path}.webm" aria-label="Open video. ${label}" title="Open full-size video">${fullscreenIcon}</a>
     </div>
   </div>`;
 }
@@ -376,6 +378,7 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   html = await replaceAsync(html, /\{\{demo ([^}]+)\}\}/g, name => demo(name));
   html = await replaceAsync(html, /"doc:([^"]+)"/g, (target) => `"${docUrl(target)}"`);
   html = html
+    .replace("{{fullscreen-icon}}", fullscreenIcon)
     .replace("{{benchmarks}}", () => benchmarks(readme))
     .replace("{{downloads}}", () => downloads(daemonRelease, uiRelease, cliReleases))
     .replace("{{theme-note}}", () => themeNote(uiRelease))

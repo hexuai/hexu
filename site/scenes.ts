@@ -3,6 +3,7 @@ export const demos = {
   vibe: "A glowing record spins against a night sky, shrinks to the footer orb and returns",
   cua: "Take control of an isolated desktop, check the cart total and hand control back",
   split: "Drag the shipping tests tab to split the checkout chat and swap the two panes",
+  "quick-terminal": "Run bun test in Quick Terminal, find three shipping checks and return to two side-by-side chats",
   timeline: "A checkout chat shows a subagent review overlapping two tests, with a crosshair to inspect timings",
   ports: "A terminal shows the test exit status as forward and reverse tunnels reconnect",
   upload: "Drop a CSV file into a remote terminal, see the quoted remote path and enable clipboard sync",
