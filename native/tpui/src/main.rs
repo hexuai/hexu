@@ -105,6 +105,7 @@ mod update;
 mod win_resource;
 mod wayland_dnd;
 mod win2k;
+mod winxp;
 mod worktrees;
 #[cfg(target_os = "ios")]
 #[path = "../mobile/ios/host.rs"]
@@ -1231,8 +1232,8 @@ fn main() -> eframe::Result {
         .with_min_inner_size([640.0, 440.0])
         .with_maximized(args.size.is_none() && window.maximized)
         .with_fullscreen(args.size.is_none() && window.fullscreen)
-        // This theme draws its own caption.
-        .with_decorations(theme != ThemeKind::Windows2000)
+        // Classic Windows themes draw their own titlebar and frame.
+        .with_decorations(!matches!(theme, ThemeKind::Windows2000 | ThemeKind::WinXp))
         // A restart does not take the keyboard from another window.
         .with_active(update::takeover().is_none() || window.focused);
     // Wayland ignores client-supplied window icons (`winit` uses `.desktop` `app_id`).

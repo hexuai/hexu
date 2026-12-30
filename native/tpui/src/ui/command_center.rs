@@ -2090,6 +2090,8 @@ fn matching_sections_with_hint(
                 "dark theme windows vista aero glass aurora"
             } else if kind == ThemeKind::LiquidGlass {
                 "light theme macos liquid glass tahoe frosted"
+            } else if kind == ThemeKind::WinXp {
+                "light theme windows xp luna bliss classic"
             } else if kind.is_dark() {
                 "dark theme"
             } else {

@@ -923,6 +923,9 @@ fn paint_theme_preview(painter: &egui::Painter, rect: Rect, t: &Palette) {
     if t.win2k {
         return paint_win2k_preview(painter, rect);
     }
+    if t.winxp {
+        return crate::winxp::paint_preview(painter, rect);
+    }
     let top = CornerRadius {
         nw: 8,
         ne: 8,

@@ -7,6 +7,7 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{paint_icon_at, paint_spinner, paint_status_indicator, paint_win2k_icon, truncated_galley};
 use crate::ui::{composer_light, home};
 use crate::win2k::{self, Edge, Win2kIcon};
+use crate::winxp;
 use crate::{flow, motion};
 use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CornerRadius, Id, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -96,6 +97,28 @@ fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
     let parts = Parts::of(d, scene);
     let is_home = scene == Scene::Home;
     let painter = &ui.painter().clone();
+    let mut rect = rect;
+    if p.winxp {
+        let title_h = ui_row(18.0);
+        let titlebar = rect.with_max_y(rect.top() + title_h);
+        winxp::paint_titlebar(painter, titlebar, true, true);
+        let btn_s = 11.0;
+        let close = Rect::from_min_size(
+            Pos2::new(titlebar.right() - btn_s - 5.0, (titlebar.center().y - btn_s * 0.5).round()),
+            Vec2::splat(btn_s),
+        );
+        let max = close.translate(Vec2::new(-(btn_s + 2.0), 0.0));
+        let min = max.translate(Vec2::new(-(btn_s + 2.0), 0.0));
+        for (btn, kind) in [
+            (min, winxp::CaptionKind::Minimize),
+            (max, winxp::CaptionKind::Maximize),
+            (close, winxp::CaptionKind::Close),
+        ] {
+            winxp::paint_caption_button(painter, btn, kind, true, false, false, false);
+        }
+        text(painter, titlebar.left() + 9.0, titlebar.center().y, (min.left() - titlebar.left() - 14.0).max(20.0), "TurboPaseo", Weight::Bold, Color32::WHITE);
+        rect.min.y = titlebar.bottom();
+    }
     let bar = ui_row(26.0);
     let side = (rect.width() * 0.35).clamp(172.0, 184.0).min(rect.width() * 0.4).round();
     let split = rect.left() + side;
@@ -110,16 +133,22 @@ fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
     let behind = painter.add(egui::Shape::Noop);
     let width = text(painter, split + 7.0, middle, main.width() - 14.0, name, Weight::Medium, p.foreground);
     let tab = Rect::from_center_size(Pos2::new(split + 7.0 + width * 0.5, middle), Vec2::new(width + 14.0, ui_row(18.0)));
-    painter.set(behind, egui::Shape::rect_filled(tab.round_to_pixels(ui.pixels_per_point()), 4, p.surface3));
-    // The Windows 2000 theme has the message box below the conversation instead of in it.
-    let below = if p.win2k { 0.0 } else { 10.0 };
+    if p.winxp {
+        winxp::paint_tab(painter, tab.with_max_y(main.top()), true, false);
+        text(painter, split + 7.0, middle, main.width() - 14.0, name, Weight::Medium, p.foreground);
+    } else {
+        painter.set(behind, egui::Shape::rect_filled(tab.round_to_pixels(ui.pixels_per_point()), 4, p.surface3));
+    }
+    // Classic Windows themes put the message box below the conversation instead of inside it.
+    let below = if p.win2k || p.winxp { 0.0 } else { 10.0 };
     let composer = Rect::from_min_max(
         Pos2::new(main.left() + 10.0, main.bottom() - below - ui_row(42.0)),
         main.max - Vec2::new(10.0, below),
     );
-    let page = if p.win2k { main.with_max_y(composer.top() - 5.0) } else { main };
+    let page = if p.win2k || p.winxp { main.with_max_y(composer.top() - 5.0) } else { main };
     if !(p.win2k && is_home) {
-        painter.rect(page, 7, p.surface0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        let radius = if p.winxp { 2 } else { 7 };
+        painter.rect(page, radius, p.surface0, Stroke::new(1.0, p.border), StrokeKind::Inside);
     }
     let above = Rect::from_min_max(main.min + Vec2::new(10.0, 10.0), Pos2::new(composer.right(), page.bottom().min(composer.top()) - 6.0));
     if is_home {
@@ -241,8 +270,11 @@ fn paint_sidebar(painter: &Painter, p: &Palette, d: &AppConfig, parts: &Parts, s
     if p.win2k {
         let tree = Rect::from_min_max(Pos2::new(area.left() + 5.0, y - 3.0), area.max - Vec2::new(5.0, 6.0));
         win2k::paint_bevel(painter, tree, win2k::WINDOW, Edge::Sunken);
+    } else if p.winxp {
+        let tree = Rect::from_min_max(Pos2::new(area.left() + 5.0, y - 3.0), area.max - Vec2::new(5.0, 6.0));
+        winxp::paint_well(painter, tree);
     }
-    let inset = if p.win2k { 7.0 } else { 5.0 };
+    let inset = if p.win2k || p.winxp { 7.0 } else { 5.0 };
     let height = scaled("row", d.density.sidebar_row_height());
     let gap = scaled("gap", d.density.sidebar_row_spacing());
     let group = scaled("group", d.density.sidebar_group_gap());
@@ -355,6 +387,16 @@ fn paint_composer(painter: &Painter, p: &Palette, d: &AppConfig, scene: Scene, a
         win2k::paint_bevel(painter, button, win2k::FACE, Edge::Raised);
         paint_win2k_icon(painter, Win2kIcon::Send, button.center(), 16.0, 255);
         text(painter, area.left() + 2.0, button.center().y, area.width() - 28.0, &how, Weight::Regular, p.foreground);
+        return;
+    }
+    if p.winxp {
+        let field = area.with_max_y(area.top() + ui_row(20.0));
+        winxp::paint_field_frame(painter, field, false, false);
+        text(painter, field.left() + 7.0, field.center().y, field.width() - 14.0, "Message the agent", Weight::Regular, p.foreground_muted);
+        let button = Rect::from_min_size(area.max - Vec2::new(26.0, 19.0), Vec2::new(26.0, 19.0));
+        winxp::paint_button(painter, button, winxp::XpButtonKind::Primary, false, false, false, false);
+        icon(painter, Icon::ArrowUp, button.center(), 10.0, Color32::WHITE);
+        text(painter, area.left() + 2.0, button.center().y, area.width() - 32.0, &how, Weight::Regular, p.foreground);
         return;
     }
     painter.rect(area, 7, p.surface1, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
