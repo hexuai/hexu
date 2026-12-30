@@ -1346,7 +1346,8 @@ fn show_schedule_row(
     let painter = ui.painter_at(rect.with_max_x(right.max(left)));
     let shown_w = paint_truncated_text(&painter, left, cy - line, title_w, &title, font, p.foreground);
     // A schedule without a name is titled by its prompt, which the details then need not repeat.
-    let prompt_shown = title == schedule.prompt.trim() && shown_w < title_w - 1.0;
+    let prompt = schedule.prompt.trim();
+    let prompt_shown = title == prompt.strip_suffix('.').unwrap_or(prompt) && shown_w < title_w - 1.0;
     let badge_row = Rect::from_x_y_ranges(left + shown_w + 8.0..=right, cy - line - 14.0..=cy - line + 14.0);
     let badge_row = UiBuilder::new().max_rect(badge_row).layout(Layout::left_to_right(Align::Center));
     let mut badge_row = ui.new_child(badge_row);
@@ -1371,7 +1372,8 @@ fn show_schedule_row(
     if let Some(ws) = ws_label {
         about.push(ws.to_owned());
     }
-    if !row.target.label.is_empty() && ws_label != Some(row.target.label.as_str()) {
+    let is_named = |ws: &WorkspaceInfo| [&ws.label, &ws.workspace_name].contains(&&row.target.label);
+    if !row.target.label.is_empty() && !row.workspace.as_ref().is_some_and(is_named) {
         about.push(row.target.label.clone());
     }
     let last = schedule.last_run_at.as_deref().and_then(|at| format_ago(at, now));
@@ -1547,6 +1549,8 @@ fn show_workspace_fact(
         let btn_w = (pad_x * 2.0 + icon_size + icon_gap + galley.size().x)
             .ceil()
             .min(val_max_w);
+        // Its fill reaches past the other values, not its content.
+        let val_left = val_left - pad_x;
         let btn_rect = Rect::from_min_size(Pos2::new(val_left, line.top()), Vec2::new(btn_w, row_h));
         let resp = ui.interact(
             btn_rect,
@@ -2569,6 +2573,32 @@ mod tests {
                     "{other} overlaps {text} at {width}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_agent_named_like_its_workspace_is_named_once() {
+        reset_schedule_view_memory();
+        let (ctx, mut state) = test_ctx_and_state();
+        let workspace = make_workspace("ws", "acme-web", "Redesign", "/work/acme-web", false);
+        state.workspaces.insert("ws".into(), workspace);
+        for (id, title) in [("same", "Redesign"), ("other", "Reviewer")] {
+            state.agents.insert(id.into(), make_agent_entry(id, title, Some("ws"), "/work/acme-web"));
+            state.schedules.items.push(
+                serde_json::from_value(json!({
+                    "id": id, "name": id, "prompt": "Look.", "status": "active",
+                    "cadence": { "type": "every", "everyMs": 900_000 },
+                    "target": { "type": "agent", "agentId": id },
+                    "createdAt": "2026-12-28T10:00:00Z", "updatedAt": "2026-12-28T10:00:00Z",
+                }))
+                .unwrap(),
+            );
+        }
+        state.schedules.loaded = true;
+        state.schedules.last_fetched = Some(std::time::Instant::now());
+        let shown = texts(&mut state, &ctx, 1000.0);
+        for about in ["Every 15 minutes · acme-web/Redesign · Never run", "Every 15 minutes · acme-web/Redesign · Reviewer · Never run"] {
+            assert!(shown.iter().any(|(text, _)| text == about), "{about:?} is missing: {shown:?}");
         }
     }
 
