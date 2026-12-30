@@ -10556,8 +10556,19 @@ impl AppState {
             .as_mut()
             .is_some_and(|layout| layout.move_pane(source_pane, target_pane, zone));
         if changed {
+            if zone == SplitDropZone::Center {
+                let a = self.browser.pane_url_drafts.remove(&source_pane);
+                let b = self.browser.pane_url_drafts.remove(&target_pane);
+                if let Some(draft) = b {
+                    self.browser.pane_url_drafts.insert(source_pane, draft);
+                }
+                if let Some(draft) = a {
+                    self.browser.pane_url_drafts.insert(target_pane, draft);
+                }
+            }
             self.sync_selection_to_active_pane();
             self.subscribe_timelines();
+            self.changes.everything();
         }
     }
 

@@ -537,6 +537,10 @@ fn paint_drop_preview(
     );
 
     let label = match (source, target.zone, is_split) {
+        (DragSource::SplitPane { .. }, SplitDropZone::Left, _) => "Move left",
+        (DragSource::SplitPane { .. }, SplitDropZone::Right, _) => "Move right",
+        (DragSource::SplitPane { .. }, SplitDropZone::Top, _) => "Move top",
+        (DragSource::SplitPane { .. }, SplitDropZone::Bottom, _) => "Move bottom",
         (_, SplitDropZone::Left, _) => "Split left",
         (_, SplitDropZone::Right, _) => "Split right",
         (_, SplitDropZone::Top, _) => "Split top",
