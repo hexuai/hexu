@@ -64,19 +64,39 @@ export const uiActionKindSchema = z.enum([
   "open_explorer_tab",
   "ping_target",
   "pin_workspace",
+  "rename_workspace",
+  "archive_workspace",
+  "open_new_workspace",
+  "rename_agent",
+  "detach_subagents",
+  "archive_agents",
+  "cancel_agents",
   "set_sidebar_section",
   "set_theme",
   "set_titlebar_style",
   "set_terminal_font_size",
   "set_terminal_font",
+  "set_setting",
   "toggle_focus_mode",
   "toggle_zen_mode",
   "toggle_yolo_mode",
   "toggle_vibe_mode",
   "toggle_sidebar",
   "toggle_explorer",
+  "toggle_tabs_position",
+  "toggle_quick_terminal",
+  "open_terminal_tab",
+  "open_browser_url",
   "split_pane",
   "close_split",
+  "swap_split_panes",
+  "focus_split_pane",
+  "equalize_splits",
+  "close_tab",
+  "reopen_tabs",
+  "port_forward",
+  "cua_action",
+  "schedule_action",
   "open_feature_tour",
   "open_setup_wizard",
   "set_plugin_enabled",
@@ -429,6 +449,192 @@ export const sortieAction = defineRpc({
     title: z.string(),
     command: z.string(),
     requiresConfirmation: z.boolean().default(false),
+    message: z.string(),
+  }),
+});
+
+export const workspaceCandidateSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  projectDisplayName: z.string().nullable(),
+  branch: z.string().nullable(),
+  directory: z.string(),
+  displayLabel: z.string(),
+});
+export type WorkspaceCandidate = z.infer<typeof workspaceCandidateSchema>;
+
+export const agentTargetSummarySchema = z.object({
+  agentId: z.string(),
+  title: z.string().nullable(),
+  workspaceId: z.string().nullable(),
+  workspaceName: z.string().nullable(),
+  parentAgentId: z.string().nullable(),
+  status: z.string(),
+  provider: z.string(),
+});
+export type AgentTargetSummary = z.infer<typeof agentTargetSummarySchema>;
+
+export const agentActionFailureSchema = agentTargetSummarySchema.extend({
+  error: z.string(),
+});
+export type AgentActionFailure = z.infer<typeof agentActionFailureSchema>;
+
+export const agentActionSkipSchema = z.object({
+  agentId: z.string(),
+  title: z.string().nullable(),
+  reason: z.string(),
+});
+export type AgentActionSkip = z.infer<typeof agentActionSkipSchema>;
+
+export const bulkAgentOpResultSchema = z.object({
+  ok: z.boolean(),
+  action: z.enum(["detach", "archive", "cancel"]),
+  dryRun: z.boolean(),
+  workspace: workspaceCandidateSchema.nullable(),
+  ambiguousWorkspaces: z.array(workspaceCandidateSchema).default([]),
+  ambiguousAgents: z.array(agentTargetSummarySchema).default([]),
+  targets: z.array(agentTargetSummarySchema),
+  succeeded: z.array(agentTargetSummarySchema),
+  failed: z.array(agentActionFailureSchema),
+  skipped: z.array(agentActionSkipSchema),
+  dispatchedToUi: z.boolean().default(false),
+  message: z.string(),
+});
+export type BulkAgentOpResult = z.infer<typeof bulkAgentOpResultSchema>;
+
+export const agentsDetach = defineRpc({
+  name: "manager.agents.detach",
+  input: z
+    .object({
+      agentId: z.string().optional(),
+      agentIds: z.array(z.string().min(1)).max(200).optional(),
+      query: z.string().max(300).optional(),
+      workspace: z.string().max(300).optional(),
+      workspaceId: z.string().optional(),
+      parentAgentId: z.string().optional(),
+      dryRun: z.boolean().default(false),
+    })
+    .default({}),
+  output: bulkAgentOpResultSchema,
+});
+
+export const bulkAgentActionKindSchema = z.enum(["detach", "archive", "cancel"]);
+export type BulkAgentActionKind = z.infer<typeof bulkAgentActionKindSchema>;
+
+export const agentsBulkAction = defineRpc({
+  name: "manager.agents.bulk_action",
+  input: z.object({
+    action: bulkAgentActionKindSchema,
+    workspace: z.string().max(300).optional(),
+    workspaceId: z.string().optional(),
+    parentAgentId: z.string().optional(),
+    agentId: z.string().optional(),
+    agentIds: z.array(z.string().min(1)).max(200).optional(),
+    query: z.string().max(300).optional(),
+    onlySubagents: z.boolean().default(false),
+    includeRunning: z.boolean().default(false),
+    dryRun: z.boolean().default(false),
+  }),
+  output: bulkAgentOpResultSchema,
+});
+
+export const workspaceActionKindSchema = z.enum([
+  "select",
+  "pin",
+  "unpin",
+  "rename",
+  "archive",
+  "create",
+  "create_agent",
+]);
+export type WorkspaceActionKind = z.infer<typeof workspaceActionKindSchema>;
+
+export const workspaceAction = defineRpc({
+  name: "manager.workspaces.action",
+  input: z.object({
+    action: workspaceActionKindSchema,
+    workspace: z.string().max(300).optional(),
+    workspaceId: z.string().optional(),
+    name: z.string().max(160).optional(),
+    projectId: z.string().optional(),
+    directory: z.string().max(1000).optional(),
+    provider: z.string().max(160).optional(),
+    title: z.string().max(160).optional(),
+    prompt: z.string().max(16000).optional(),
+    confirm: z.boolean().default(false),
+    force: z.boolean().default(false),
+    dryRun: z.boolean().default(false),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    action: workspaceActionKindSchema,
+    dryRun: z.boolean().default(false),
+    requiresConfirmation: z.boolean().default(false),
+    workspace: workspaceCandidateSchema.nullable(),
+    ambiguousWorkspaces: z.array(workspaceCandidateSchema).default([]),
+    createdAgentId: z.string().nullable().default(null),
+    message: z.string(),
+  }),
+});
+
+export const agentManageKindSchema = z.enum([
+  "focus",
+  "rename",
+  "detach",
+  "cancel",
+  "archive",
+]);
+export type AgentManageKind = z.infer<typeof agentManageKindSchema>;
+
+export const agentManage = defineRpc({
+  name: "manager.agents.manage",
+  input: z.object({
+    action: agentManageKindSchema,
+    agentId: z.string().optional(),
+    query: z.string().max(300).optional(),
+    workspace: z.string().max(300).optional(),
+    workspaceId: z.string().optional(),
+    title: z.string().max(160).optional(),
+    openBeside: z.boolean().default(false),
+    includeRunning: z.boolean().default(false),
+    dryRun: z.boolean().default(false),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    action: agentManageKindSchema,
+    dryRun: z.boolean().default(false),
+    agent: agentTargetSummarySchema.nullable(),
+    ambiguousWorkspaces: z.array(workspaceCandidateSchema).default([]),
+    ambiguousAgents: z.array(agentTargetSummarySchema).default([]),
+    message: z.string(),
+  }),
+});
+
+export const scheduleActionKindSchema = z.enum([
+  "pause",
+  "resume",
+  "run_once",
+  "delete",
+]);
+export type ScheduleActionKind = z.infer<typeof scheduleActionKindSchema>;
+
+export const scheduleAction = defineRpc({
+  name: "manager.schedules.action",
+  input: z.object({
+    action: scheduleActionKindSchema,
+    scheduleId: z.string().optional(),
+    query: z.string().max(200).optional(),
+    confirm: z.boolean().default(false),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    action: scheduleActionKindSchema,
+    scheduleId: z.string().nullable(),
+    scheduleName: z.string().nullable(),
+    requiresConfirmation: z.boolean().default(false),
+    ambiguousSchedules: z
+      .array(z.object({ id: z.string(), name: z.string(), status: z.string().nullable() }))
+      .default([]),
     message: z.string(),
   }),
 });
