@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, mkdir } from "node:fs/promises";
 import type { PaseoApi } from "./context";
 import {
+  agentSelectionSchema,
   MANAGER_PLUGIN_ID,
   uiStateSnapshotSchema,
   type AgentSearchMatch,
@@ -45,12 +46,12 @@ export class UiBridge {
   private readonly actions: UiAction[] = [];
   private readonly subscribers = new Set<UiSubscriber>();
 
-  getUiState(): UiStateSnapshot | null {
+  getUiState(includeSpydr = true): UiStateSnapshot | null {
     return this.uiState
       ? {
           ...this.uiState,
           openTabs: [...this.uiState.openTabs],
-          spydr: this.uiState.spydr ? structuredClone(this.uiState.spydr) : null,
+          spydr: includeSpydr && this.uiState.spydr ? structuredClone(this.uiState.spydr) : null,
         }
       : null;
   }
@@ -504,6 +505,7 @@ export async function searchAgentsAction(
 ): Promise<{
   matches: AgentSearchMatch[];
   totalScanned: number;
+  uiSelection: "live" | "cached" | "unavailable";
   openedAgentId: string | null;
 }> {
   const [agents, workspacesRes] = await Promise.all([
@@ -536,7 +538,7 @@ export async function searchAgentsAction(
       ? nowMs() - input.daysAgo * 86_400_000
       : null;
 
-  const scored: AgentSearchMatch[] = [];
+  const scored: Omit<AgentSearchMatch, "selected" | "openInTab">[] = [];
 
   for (const agent of agents) {
     if (agent.archivedAt) continue;
@@ -626,7 +628,18 @@ export async function searchAgentsAction(
   });
 
   const limit = Math.max(1, Math.min(30, input.limit ?? 10));
-  const matches = scored.slice(0, limit);
+  const topMatches = scored.slice(0, limit);
+  const live = topMatches.length > 0
+    ? await bridge.request("ui", { action: "agent_selection", agentIds: topMatches.map((row) => row.agentId) })
+    : null;
+  const selection = live?.ok ? agentSelectionSchema.safeParse(live.data) : null;
+  const cached = selection?.success ? null : bridge.getUiState(false);
+  const selectedId = selection?.success ? selection.data.selectedAgentId
+    : cached?.activeView === "conversation" ? cached.selectedAgentId : null;
+  const openTabs = new Set(selection?.success ? selection.data.openTabs : cached?.openTabs);
+  const matches = topMatches.map((row) => ({
+    ...row, selected: row.agentId === selectedId, openInTab: openTabs.has(row.agentId),
+  }));
 
   let openedAgentId: string | null = null;
   if ((input.openTopMatch || input.openBeside) && matches.length > 0) {
@@ -649,6 +662,7 @@ export async function searchAgentsAction(
   return {
     matches,
     totalScanned: agents.length,
+    uiSelection: selection?.success ? "live" : cached ? "cached" : "unavailable",
     openedAgentId,
   };
 }

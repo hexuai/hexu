@@ -124,6 +124,8 @@ pub(super) struct Requests {
     pub(super) had_workspaces_snapshot: bool,
     /// Non-journaled bootstrap replies already received on this host connection.
     pub(super) aux_bootstrap_done: u8,
+    /// Effective Git executable in the daemon's last config response.
+    pub(super) use_ugit: bool,
     pub(super) cached_directory: CachedDirectory,
     /// Project icon revisions already loaded into the UI (`project_id` -> revision key).
     pub(super) project_icon_revisions: HashMap<String, String>,
@@ -326,6 +328,7 @@ impl Requests {
             had_workspaces_snapshot: self.had_workspaces_snapshot,
             // Plugin availability can change while the directory journal is disconnected.
             aux_bootstrap_done: self.aux_bootstrap_done & !super::bootstrap::PLUGIN_BOOTSTRAP,
+            use_ugit: self.use_ugit,
             cached_directory: self.cached_directory.clone(),
             project_icon_revisions: std::mem::take(&mut self.project_icon_revisions),
             ..Self::default()
@@ -342,6 +345,7 @@ impl Requests {
         self.had_agents_snapshot = false;
         self.had_workspaces_snapshot = false;
         self.aux_bootstrap_done = 0;
+        self.use_ugit = false;
         self.cached_directory = CachedDirectory::default();
         self.project_icon_revisions.clear();
         self.pending_project_icon_revisions.clear();

@@ -1626,6 +1626,11 @@ fn show_config_row(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState, set
             }
         }
     }
+    if name == "ugit" {
+        super::show_ugit_warning(
+            ui, p, state.find_setting_mut(name).is_some_and(|setting| setting.value == "true"),
+        );
+    }
     if let Some(err) = state.config_errors.get(name) {
         ui.add_space(6.0);
         notice(ui, p, Icon::CircleAlert, Tone::Danger, err);

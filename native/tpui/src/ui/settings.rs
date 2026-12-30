@@ -2114,8 +2114,17 @@ fn show_voice_shortcuts_section(
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 // The row runs right to left. The reset slot stays reserved so the slider never shifts.
+                let fmt_delay = |ms: u32| -> String {
+                    if ms < 1000 {
+                        format!("{ms} ms")
+                    } else if ms % 100 == 0 {
+                        format!("{:.1} s", f64::from(ms) / 1000.0)
+                    } else {
+                        format!("{:.2} s", f64::from(ms) / 1000.0)
+                    }
+                };
                 ui.add_enabled_ui(delay_ms != default_ms, |ui| {
-                    let tip = format!("Reset to {:.1} s", f64::from(default_ms) / 1000.0);
+                    let tip = format!("Reset to {}", fmt_delay(default_ms));
                     if IconButton::new(Icon::Undo2, &tip)
                         .small()
                         .show(ui, p)
@@ -2134,11 +2143,11 @@ fn show_voice_shortcuts_section(
                     }
                 });
                 let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(ui_row(48.0), 24.0), Sense::hover());
+                    ui.allocate_exact_size(Vec2::new(ui_row(52.0), 24.0), Sense::hover());
                 ui.painter().text(
                     rect.center(),
                     Align2::CENTER_CENTER,
-                    format!("{:.1} s", f64::from(delay_ms) / 1000.0),
+                    fmt_delay(delay_ms),
                     ui_font(Weight::Medium, 12.0),
                     p.foreground,
                 );
@@ -2801,7 +2810,7 @@ fn show_sidebar_section(
     group_heading(ui, p, Icon::Pin, "Manager", "Your pinned assistant in the sidebar and side tabs.");
     card(ui, p, |ui| {
         let mgr_hint = format!(
-            "Hold {} anywhere to dictate to Manager.",
+            "Press {} anywhere to dictate to Manager.",
             super::manager_dictation::shortcut_label()
         );
         ping_row(ui, "settings.manager_pinned", |ui| {
@@ -3500,6 +3509,20 @@ fn show_connection_section(
     });
 }
 
+pub(crate) const UGIT_WARNING: &str =
+    "ugit is experimental and has not been fully tested. It may cause unexpected Git issues.";
+
+fn show_ugit_warning(ui: &mut Ui, p: &Palette, enabled: bool) {
+    if enabled {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(ui_row(16.0)), Sense::hover());
+            paint_icon(ui, Icon::TriangleAlert, rect.center(), ui_row(16.0), Tone::Warning.color(p));
+            ui.add(egui::Label::new(RichText::new(UGIT_WARNING).color(p.foreground)).wrap());
+        });
+    }
+}
+
 pub(crate) fn use_ugit_patch(enabled: bool) -> Value {
     json!({ "git": { "useUgit": enabled } })
 }
@@ -3533,6 +3556,7 @@ fn show_git_section(
                 }
             });
         });
+        show_ugit_warning(ui, p, *use_ugit);
         if let Some(git) = &daemon.git
             && let Some(patch) = daemon_settings::git_limits(ui, p, git, drafts, saving)
         {
@@ -3752,6 +3776,35 @@ pub(super) fn status_row_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ugit_warning_is_accessible_when_the_git_toggle_is_enabled() {
+        for enabled in [None, Some(false), Some(true)] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut config = crate::protocol::DaemonConfig {
+                git: Some(crate::protocol::GitSettings { use_ugit: enabled, ..Default::default() }),
+                ..Default::default()
+            };
+            let mut drafts = daemon_settings::Drafts::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(680.0, 800.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let view = DaemonView {
+                    features: Default::default(), saving: false, connected: true, supports_profiles: false,
+                    profile_controls: None, config: Some(&mut config), providers: &mut [], drafts: &mut drafts,
+                };
+                show_git_section(ui, &Palette::for_theme(ThemeKind::Light), "", view, &mut SettingsAction::default());
+            });
+            let tree = output.platform_output.accesskit_update.take().unwrap();
+            output.drop_without_applying_deltas();
+            assert_eq!(tree.nodes.iter().any(|(_, node)| {
+                node.label() == Some(UGIT_WARNING) || node.value() == Some(UGIT_WARNING)
+            }), enabled == Some(true));
+        }
+    }
 
     #[test]
     fn preview_privacy_is_available_at_simple_level() {

@@ -4,6 +4,8 @@
 use crate::protocol::{DiffCompare, DiffHunk, DiffLine, ParsedDiffFile, build_release_subscription};
 use std::borrow::Cow;
 
+pub const MALFORMED_DIFF: &str = "The daemon sent changes that cannot be read";
+
 const BEGIN: u8 = 0x40;
 const BODIES: u8 = 0x41;
 const END: u8 = 0x42;
@@ -83,7 +85,7 @@ impl DiffRead {
         }
         let progress = if version == VERSION { self.read(opcode, Reader(rest)) } else { None };
         progress.unwrap_or_else(|| {
-            let error = "The daemon sent changes that cannot be read".to_owned();
+            let error = MALFORMED_DIFF.to_owned();
             Some(DiffProgress::Finished {
                 omitted: Vec::new(),
                 error: Some(error),

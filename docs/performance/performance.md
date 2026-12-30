@@ -22,7 +22,7 @@ Use the links in each row to compare changes to the same part of the system.
 
 | Area | Measurements |
 | --- | --- |
-| Desktop scaling | [Tab drawing and agent lists](#tab-drawing-and-agent-lists) · [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
+| Desktop scaling | [Tab groups, agent trees and Find](#tab-groups-agent-trees-and-find) · [Tab drawing and agent lists](#tab-drawing-and-agent-lists) · [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
 | Frame costs | [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
 | Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
@@ -32,6 +32,166 @@ Use the links in each row to compare changes to the same part of the system.
 | Earlier comparisons | [v0.22.4-8](#paseo-v0224-8) · [Alpha 28](#paseo-v0224-on-porffor-alpha-28) · [v0.20.0](#paseo-v0200) · [Paseo Bun](#paseo-bun-performance-port) |
 
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.
+
+## Tab groups, agent trees and Find
+
+The [tab strip](../../native/tpui/src/ui/tabs.rs) borrows IDs and the member slices of unfiltered groups. Pinned and filtered members still follow the original ordering rules. Header actions and drag reordering can change membership during a frame, so those paths take an owned snapshot.
+
+The [subagent index](../../native/tpui/src/subagents.rs) stores sibling IDs in contiguous ranges and shares one root name across descendants. [Find](../../native/tpui/src/ui/find.rs) streams character and byte offsets, uses `memchr2` for sparse ASCII candidates and compacts matching rows as the query grows. The x86-64 binary includes SSE2 and AVX2 implementations of the scan. For queries over 32 characters in non-ASCII text, Knuth–Morris–Pratt matching bounds the work on repeated prefixes.
+
+### Whole frames and memory
+
+The baseline is [#254](https://github.com/maci0/turbopaseo/pull/254) at `d000bdce`. Locked release builds use the `bench` feature. Arrows show baseline → optimized, using the median of each build’s runs. The shared host has a Ryzen 9 7950X with a Radeon RX 7900 XTX, Mesa 26.3.2 and Linux 7.3.10. Benchmark processes use at most 3 GiB each with swap disabled.
+
+The [render cases](../../native/tpui/src/bench/render.rs) run on four logical CPUs at 1280×820, with 40 warmup frames followed by 360 measured frames. There are four pairs, two starting with each build. The four CPUs were selected by sampling idle time before the run. Triples give p50/p95/p99. CPU includes layout through submission. GPU covers the render pass.
+
+| Scene | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
+| --- | ---: | ---: | ---: | ---: |
+| GroupedTabs | 548/756/920 → 417/565/625 | 33/33/34 → 33/33/34 | 6.34/6.75/6.92 → 4.56/4.97/5.14 | 2.67/3.66/4.39 → 2.02/2.69/2.89 |
+| OpenTabs | 445/633/723 → 410/489/607 | 33/33/34 → 33/33/34 | 4.18/4.59/4.75 → 4.02/4.43/4.59 | 2.16/3.06/3.46 → 1.99/2.31/2.65 |
+| LongFind | 588/813/905 → 563/733/824 | 43/44/45 → 43/44/45 | 5.14/5.23/5.23 → 5.13/5.21/5.22 | 2.88/3.93/4.23 → 2.77/3.31/3.60 |
+| DenseFind | 824/1,033/1,183 → 773/1,167/1,619 | 51/52/53 → 51/52/53 | 8.47/8.49/8.50 → 8.24/8.26/8.27 | 4.06/5.06/5.70 → 3.83/5.64/7.53 |
+| LongChat | 675/949/1,079 → 672/870/1,121 | 35/36/37 → 35/36/37 | 6.10/6.57/6.74 → 6.10/6.55/6.73 | 3.24/4.41/5.10 → 3.24/4.12/5.18 |
+| Sidebar | 130/211/261 → 124/199/235 | 28/28/29 → 28/28/29 | 0.57/0.99/1.17 → 0.57/0.99/1.17 | 0.56/0.96/1.18 → 0.54/0.93/1.09 |
+| Conversation | 159/245/312 → 144/210/238 | 35/35/36 → 35/35/36 | 0.64/1.17/1.21 → 0.64/1.17/1.22 | 0.69/1.11/1.35 → 0.65/0.98/1.08 |
+
+The 2,000-tab scene with 1,999 tabs in a collapsed group went from 2,404/2,537/2,706 to 404/537/705 allocation calls per frame. The scene with 500 ungrouped tabs went from 1,450/1,616/1,752 to 950/1,083/1,251. Peak RSS over the seven scenes was 185,166 → 185,712 KiB. Both tab scenes improved at all three CPU percentiles. DenseFind improved at p50 but regressed at p95 and p99. LongChat p99 also rose.
+
+All 1,363 frame digests matched #254. The task board and palette screenshots matched byte for byte across builds and between retained and fresh draws under Xvfb/glow at the same cursor phase. One baseline pair differed only by the 1×20-pixel blinking cursor. X11 logged two BadWindow messages on exit in each session.
+
+### Calling-thread measurements
+
+The [scale cases](../../native/tpui/src/bench.rs) use one logical CPU. The 10K sweep uses the same four pairs as rendering. The 100K measurements use three additional alternating pairs, starting with #254.
+
+Allocation traffic counts bytes across the process, including reallocations. The fixtures use synthetic tabs, agents, workspaces and history rows. Typing and hover costs are per key or frame.
+
+| Case | Size | CPU µs | Instructions (M) | Cycles (M) | Cache misses | Allocated bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sort.agents` | 10K | 5,460.83 → 4,301.09 | 25.89 → 24.81 | 27.83 → 22.13 | 282,802 → 272,411 | 272,000 → 272,000 |
+| `sort.sidebar` | 10K | 10,565.21 → 6,993.99 | 45.96 → 31.32 | 53.89 → 35.90 | 450,699 → 318,685 | 820,970 → 1,082,730 |
+| `subagents.chain` | 10K | 7,501.36 → 1,677.14 | 57.92 → 16.90 | 36.80 → 8.58 | 356,374 → 177,088 | 5,756,838 → 2,749,280 |
+| `tabs.grouped` | 10K | 1,994.89 → 1,368.09 | 23.68 → 18.37 | 10.06 → 6.90 | 78,910 → 64,052 | 1,186,235 → 946,261 |
+| `tabs.broadcast` | 10K | 981.53 → 679.09 | 12.44 → 9.84 | 4.85 → 3.41 | 62,136 → 62,547 | 775,252 → 765,252 |
+| `sort.one_workspace` | 10K | 2,808.59 → 2,492.74 | 29.04 → 24.37 | 14.12 → 12.71 | 288,972 → 196,926 | 272,000 → 272,000 |
+| `find.type` | 10K | 18,430.92 → 15,639.26 | 167.05 → 166.91 | 90.08 → 78.52 | 500,241 → 482,890 | 39,487,157 → 39,376,762 |
+| `subagents.chain` | 100K | 170,344.75 → 75,981.80 | 559.11 → 170.90 | 850.86 → 351.22 | 5,432,858 → 2,868,175 | 47,935,254 → 24,314,016 |
+| `tabs.grouped` | 100K | 48,452.27 → 36,399.07 | 227.32 → 177.13 | 249.99 → 189.75 | 1,433,947 → 1,181,347 | 10,845,627 → 8,445,653 |
+| `tabs.broadcast` | 100K | 25,274.73 → 25,443.49 | 121.53 → 98.14 | 130.84 → 128.49 | 705,131 → 722,007 | 7,657,444 → 7,557,444 |
+| `sort.one_workspace` | 100K | 92,643.61 → 84,308.22 | 346.53 → 278.32 | 477.11 → 430.92 | 4,663,057 → 1,771,184 | 2,720,000 → 2,720,000 |
+
+- Building the 100K subagent chain used 600,058 → 200,023 allocation calls. Peak extra heap for that operation was 30,233,086 → 20,119,840 bytes. Median peak RSS for the 100K sweep was 352,528 → 434,728 KiB.
+- [Sorting](../../native/tpui/src/state/index.rs) in the single-workspace path compares packed timestamps through seconds, then full strings on ties. Any irregular prefix triggers full comparisons for that sort. The six-byte prefix fits in the padding of the existing 24-byte record on 64-bit targets. [Sidebar grouping](../../native/tpui/src/sidebar_tree.rs) carries workspace references through bundling and row construction. Its 10K peak extra heap was 60,661 → 191,733 bytes.
+- Sorting 100K agents in one workspace reduced cache misses by 62% while requesting the same 2.72 MB. Multi-send setup at that size took 0.7% more CPU time. Find typing varied across sweeps with little change in instruction count.
+
+The mixed 100K sweep increased median peak RSS by 23%. Individual peaks were 351,904 / 360,040 / 352,528 KiB before and 352,936 / 435,224 / 434,728 KiB after. To separate the operations, three more alternating pairs per case ran in fresh processes, optimized first. Every isolated median fell, but the mixed-run increase remains unexplained.
+
+| 100K case | Peak process RSS (KiB) |
+| --- | ---: |
+| Build subagent chain | 292,996 → 275,896 |
+| Order grouped tabs | 323,760 → 321,552 |
+| Set multi-send targets | 351,012 → 349,268 |
+| Sort one workspace | 323,520 → 320,648 |
+
+### Narrowing the timestamp optimization
+
+Packing for every workspace slowed the 10K cross-workspace sort in six of eight extra pairs. It took 12.84 → 13.63 ms and 62.21 → 66.83M cycles despite fewer instructions (25.91 → 22.69M). The single-workspace sort took 12.12 → 12.57 ms and 59.42 → 61.08M cycles in the same pairs and improved in five. Only the path that sorts the same records twice keeps packing.
+
+<details>
+<summary>Measurements before removing packing from the cross-workspace sort</summary>
+
+A separate 100K sweep on this build under load measured 338.12 → 123.99 ms for the chain, 115.42 → 58.65 ms for tab ordering, 65.28 → 59.76 ms for multi-send and 220.33 → 124.16 ms for the single-workspace sort. Process RSS peaked at 339,716 → 339,484 KiB.
+
+The 960-frame runs started with a one-minute host load of 20 and finished at 40. The launcher paused between pairs when available memory fell below 6 GiB and resumed at 12 GiB. Peak RSS was 181,780 → 180,972 KiB. A second comparison used four less busy cores and 480 measured frames with 185,618 → 184,690 KiB peak RSS. Each build ran first twice across four pairs at each length.
+
+| Scene | Frames | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GroupedTabs | 960 | 1,016/1,418/1,750 → 908/1,888/3,973 | 33/34/34 → 33/34/35 | 6.34/6.75/6.92 → 4.56/4.98/5.14 | 4.84/6.74/7.95 → 4.13/7.89/10.73 |
+| OpenTabs | 960 | 836/1,224/1,948 → 923/1,892/6,099 | 33/34/34 → 33/34/34 | 4.17/4.59/4.75 → 4.02/4.43/4.60 | 3.89/5.31/6.95 → 4.15/6.71/9.56 |
+| LongFind | 960 | 1,679/2,605/3,223 → 1,810/2,825/4,598 | 43/45/45 → 43/45/45 | 4.71/5.18/5.23 → 4.70/5.17/5.22 | 8.02/12.24/14.89 → 8.21/11.72/14.10 |
+| DenseFind | 960 | 1,766/2,571/3,738 → 1,977/5,668/10,394 | 51/53/53 → 52/53/53 | 8.46/8.48/8.49 → 8.22/8.25/8.27 | 8.20/10.52/12.50 → 9.08/12.40/13.80 |
+| LongChat | 960 | 2,284/3,834/7,262 → 2,122/4,187/15,771 | 35/37/37 → 35/37/37 | 5.39/6.43/6.62 → 5.38/6.40/6.62 | 10.38/14.81/16.48 → 9.65/15.61/18.64 |
+| Sidebar | 960 | 209/501/909 → 216/560/951 | 28/28/29 → 28/28/29 | 0.57/0.98/1.17 → 0.57/0.98/1.17 | 0.81/1.80/2.34 → 0.82/1.82/2.23 |
+| Conversation | 960 | 216/524/895 → 232/726/1,884 | 35/35/36 → 35/36/36 | 0.58/1.13/1.21 → 0.58/1.13/1.21 | 0.85/1.98/2.59 → 0.90/2.17/3.00 |
+| GroupedTabs | 480 | 512/577/692 → 403/472/532 | 33/34/34 → 33/34/34 | 6.34/6.75/6.92 → 4.56/4.97/5.14 | 2.54/2.85/3.11 → 1.99/2.33/2.53 |
+| OpenTabs | 480 | 420/506/655 → 405/473/534 | 33/34/34 → 33/34/34 | 4.17/4.59/4.75 → 4.02/4.43/4.59 | 2.07/2.42/3.09 → 2.00/2.31/2.51 |
+| LongFind | 480 | 528/596/717 → 530/578/641 | 43/44/45 → 43/44/45 | 4.76/5.21/5.23 → 4.76/5.20/5.22 | 2.62/2.87/3.46 → 2.64/2.86/3.06 |
+| DenseFind | 480 | 757/791/908 → 761/852/978 | 51/52/53 → 51/53/53 | 8.46/8.49/8.49 → 8.23/8.25/8.27 | 3.82/3.92/4.21 → 3.84/4.21/4.78 |
+| LongChat | 480 | 585/700/874 → 580/663/714 | 35/36/37 → 35/37/37 | 5.94/6.51/6.64 → 5.93/6.50/6.63 | 2.88/3.24/4.17 → 2.85/3.09/3.21 |
+| Sidebar | 480 | 124/197/240 → 123/194/230 | 28/28/29 → 28/29/30 | 0.57/0.99/1.17 → 0.57/0.99/1.17 | 0.54/0.92/1.05 → 0.54/0.91/1.03 |
+| Conversation | 480 | 135/206/222 → 137/205/219 | 35/36/36 → 35/36/36 | 0.59/1.17/1.21 → 0.59/1.17/1.21 | 0.59/0.95/1.02 → 0.61/0.95/1.02 |
+
+Under load, grouped tabs used fewer instructions and improved at p50, but p95 rose from 1,418 to 1,888 µs. The 500 open tabs and both Find scenes also had higher tail latency. On less busy cores, grouped and open tab p95 fell. DenseFind p95 remained higher at 791 → 852 µs.
+
+</details>
+
+Run the large cases with the [instrumented release build](#whole-frames).
+
+```sh
+native/tpui/target/release/tpui --bench-scale tabs.grouped=100000,tabs.broadcast=100000,sort.one_workspace=100000,subagents.chain=100000
+TPUI_FRAMES=360 TPUI_SCENES=GroupedTabs,OpenTabs,Conversation,LongChat,LongFind,DenseFind,Sidebar native/tpui/target/release/tpui --bench-render
+```
+
+### Earlier comparisons
+
+A first version used an eight-byte timestamp key and deferred reading hidden command-palette metadata. The extra key grew every sort record from 24 to 32 bytes. In four balanced 10K pairs the agent sort rose from 4.20 to 4.35 ms and palette typing rose from 2.89 to 3.12 ms. The final build packs the key into six bytes and restores the original palette matcher.
+
+The isolated 10K sort model took 0.74 → 0.78 ms with bytewise comparison of compact keys and 0.74 → 0.50 ms with a numeric comparison. Interleaving key construction with the initial lookup took 0.79 ms with bytewise comparison. A 100K model with two sorts took 34.7 → 24.1 ms with the numeric key. This measures sorting padded records, excluding workspace rebuilds. The complete app measurements above include those rebuilds.
+
+<details>
+<summary>Earlier frame measurements and controls</summary>
+
+The first tests under load used three alternating pairs of 360 frames per scene. One-minute host load was about 22–30. This build still retried long Unicode matches at each candidate and reserved one extra root slot. Three subsequent pairs used 480 frames after those two changes. The last four pairs used 960 frames, with each build going first twice. All three comparisons use #254 as the baseline. Timing varied even on controls with similar instruction counts.
+
+| Scene | Frames | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GroupedTabs | 360 | 554/704/822 → 422/563/636 | 33/33/34 → 33/34/34 | 6.34/6.75/6.92 → 4.56/4.97/5.14 | 2.73/3.49/4.12 → 2.05/2.74/3.12 |
+| OpenTabs | 360 | 456/640/832 → 417/614/672 | 33/34/34 → 33/34/34 | 4.18/4.59/4.75 → 4.03/4.44/4.60 | 2.21/3.10/3.47 → 2.04/3.02/3.31 |
+| LongFind | 360 | 646/942/1,469 → 626/1,069/1,352 | 43/45/45 → 43/44/45 | 5.14/5.22/5.23 → 5.13/5.22/5.23 | 3.20/4.52/7.26 → 3.10/5.31/6.67 |
+| DenseFind | 360 | 839/1,259/1,573 → 822/1,132/1,487 | 51/53/53 → 51/53/53 | 8.47/8.49/8.49 → 8.21/8.26/8.27 | 4.18/5.60/6.26 → 4.10/5.55/7.36 |
+| LongChat | 360 | 1,133/3,083/3,501 → 751/1,244/1,588 | 35/37/37 → 35/37/37 | 6.10/6.57/6.74 → 6.10/6.56/6.73 | 5.46/15.28/16.85 → 3.63/5.92/7.81 |
+| Sidebar | 360 | 149/238/270 → 137/226/260 | 28/29/29 → 28/28/30 | 0.57/0.99/1.17 → 0.57/0.99/1.17 | 0.63/1.07/1.26 → 0.60/1.05/1.21 |
+| Conversation | 360 | 168/271/387 → 153/233/270 | 35/35/36 → 35/36/36 | 0.64/1.17/1.22 → 0.64/1.17/1.21 | 0.75/1.24/1.78 → 0.67/1.06/1.30 |
+| GroupedTabs | 480 | 504/575/704 → 397/512/614 | 33/34/34 → 33/34/34 | 6.34/6.75/6.92 → 4.56/4.97/5.14 | 2.59/2.89/3.17 → 2.03/2.48/2.84 |
+| OpenTabs | 480 | 410/479/611 → 390/482/685 | 33/34/34 → 33/34/34 | 4.18/4.59/4.75 → 4.00/4.41/4.57 | 2.10/2.39/2.79 → 2.00/2.41/2.86 |
+| LongFind | 480 | 539/657/978 → 537/618/776 | 43/45/45 → 43/44/45 | 4.77/5.21/5.23 → 4.76/5.21/5.23 | 2.77/3.24/3.63 → 2.75/3.12/3.51 |
+| DenseFind | 480 | 749/791/896 → 728/836/1,046 | 51/53/53 → 51/53/53 | 8.48/8.51/8.51 → 8.19/8.25/8.26 | 3.89/4.10/4.41 → 3.80/4.04/4.76 |
+| LongChat | 480 | 576/669/754 → 588/702/864 | 35/37/37 → 35/36/37 | 5.94/6.51/6.64 → 5.94/6.51/6.64 | 2.92/3.27/3.51 → 2.98/3.33/3.88 |
+| GroupedTabs | 960 | 496/571/666 → 390/464/538 | 33/33/34 → 33/33/34 | 6.34/6.75/6.92 → 4.56/4.97/5.14 | 2.57/2.90/3.20 → 2.00/2.37/2.71 |
+| OpenTabs | 960 | 405/472/587 → 390/467/553 | 33/33/34 → 33/33/34 | 4.17/4.59/4.75 → 4.00/4.41/4.57 | 2.09/2.43/2.79 → 2.00/2.40/2.69 |
+| DenseFind | 960 | 732/780/869 → 723/851/1,025 | 51/52/53 → 51/52/53 | 8.46/8.51/8.51 → 8.21/8.26/8.28 | 3.85/4.05/4.46 → 3.79/4.06/4.45 |
+| LongChat | 960 | 542/660/855 → 550/649/769 | 35/36/37 → 35/36/37 | 5.39/6.42/6.62 → 5.39/6.42/6.62 | 2.76/3.14/3.82 → 2.78/3.16/3.44 |
+
+The earlier 100K sweep under load took 332.75 → 148.13 ms for the subagent chain, 115.91 → 82.88 ms for tab ordering, 66.99 → 61.35 ms for multi-send and 220.46 → 112.13 ms for sorting within a workspace. After sizing links exactly, a lighter-load run took 131.49 → 62.68 ms, 33.71 → 32.54 ms, 21.50 → 20.11 ms and 75.17 → 72.54 ms respectively.
+
+</details>
+
+### Isolated work and rejected variants
+
+These Linux `rustc -O` probes exercise extracted routines or simplified data models on one logical CPU. They exclude rendering, I/O and command delivery. Times are medians of three alternating pairs unless noted.
+
+| Operation | Synthetic input | #254 → optimized |
+| --- | --- | ---: |
+| [Build strip entries](../../native/tpui/src/tabs_layout.rs) from existing tab IDs | 100K tabs, 99,999 in one group | 11.76 → 5.03 ms |
+| [Set up multi-send](../../native/tpui/src/state/tabs.rs), including target count and subscription IDs | 100K targets in reverse order | 66.98 → 27.74 ms |
+| Reopen active tabs, two pairs | 10K open and 10K closed | 120–139 → 2.55–2.96 ms |
+| [Prepare work card and select edits](../../native/tpui/src/ui/timeline/work_card.rs) | 10K rows, one expanded file | 9,289 → 41 µs |
+| Same, three expanded files | 10K rows | 14,287 → 178 µs |
+| Same, three collapsed files | 10K rows | 149 → 68 µs |
+| Find sparse matches in ASCII | 1 MB with 1,000 matches | 727 → 32 µs |
+| Find an absent ASCII query | 1 MB | 24.1 → 25.4 µs |
+| Find `te` in mixed-script text | 10K repetitions of `test: Grüße 東京` | 1,378 → 464 µs |
+| Find 1,000 `é` characters followed by `x` | 50K repetitions of `É` | 2,262 → 362 µs |
+| Find 100 consecutive `é` characters | Same text | 339 → 390 µs |
+| Find `éx` | Same text | 445 → 656 µs |
+
+- Strip construction used 100,005 → 5 allocation calls and requested 6,565,963 → 3,277,099 bytes. Each process dropped one warmup sample and took the median of five runs. The full `tabs.grouped` command also assembles the workspace tab list and returns an owned order.
+- Multi-send validates targets once and deduplicates by the stable address of each agent during the immutable borrow. Later subscriptions recheck membership. A separate standard hash set of borrowed strings took 10.5–12.4 ms for validation alone versus 7.3–7.8 ms before. Bulk reopening moves IDs out of the closed set, filters the batch against existing tabs and keeps pending cancellations closed.
+- Work cards borrow paths and edit rows. They collect detail IDs on clicks. If row IDs repeat, the expanded diff still includes every matching row in the original order.
+- Scanning short file names with a scalar loop slowed two runs from 303/356 to 404/457 µs. Keeping extra title prefixes cut a three-query lookup model from 856 to 353 µs but retained another 100 KB per 10K agents and required additional invalidation. The final version omits both variants.
+- A 32-byte scalar chunk scan slowed dense Find matches from 490 to 646 µs and short matches from 18 to 25 ns.
+- An intermediate streaming search retried prefixes on every near miss. For the 1,001-character query above, replacing it with Knuth–Morris–Pratt reduced the number of character folds from 49,549,500 to 50,000 and time from 275,879 to 321 µs. Dense 100-character matches took 276 → 347 µs in this separate comparison. The prefix table uses one temporary machine word per query character.
+- The first agent index reserved space only for children, forcing a reallocation for the root. Reserving one more slot reduced requested bytes from 3,549,160 to 2,749,280 in the 10K chain model. With 100K children under two roots that slot was still insufficient. Sizing after discovery cut the retained array from 200,002 to 100,002 slots (8,000,080 → 4,000,080 bytes).
+- Differential probes matched 100,000 Find cases, 100,000 timestamp comparisons, 10,000 trees with cycles and missing parents and 4,950 edit selections with repeated IDs. Deliberately restoring extra copies, over-allocation, repeated folding, incorrect offsets or a truncated time key failed the corresponding guards.
 
 ## Tab drawing and agent lists
 
@@ -733,6 +893,63 @@ Ins +1-2%, frame >1 ms & noisy. Rotation test: immediate hide 40 blinks → last
 ### On the GPU
 
 2026-12-29 (`b3b9a09`): UI writes 64 B/primitive; [`graph.wgsl`](../../native/tpui/src/ui/agent_graph/graph.wgsl) emits triangles. Times in [second pass](#second-pass-b3b9a09) (320 agents, 3840×2160); draw thread p50 `0.74→0.30 ms` (GPU unmeasured); OpenGL/fading stay CPU. Software 6-view test: mean diff `0.0003-0.0012`/255, <=93/4.2M >3; fails on +7% link width or ±4% glow; notes missing Vulkan.
+
+### Classic graph surfaces and rings
+
+Each rotating map has 680×512 texels per turn, up from 256×128 (10.625×). The existing graph worker bakes the atlas once before warmup. Its RGBA storage grows from 3 to 16 MiB. No new worker runs per frame. Small planets use lit discs and split ring sprites. The work test gives 100 distant ringed planets 400 marks in one draw and zero marks outside the view.
+
+On 2026-12-30 both releases used `c9cd55f` with the same benchmark fixture, before integrating the live graph controls. Build in `native/tpui` with `cargo build --locked --release --features bench -j 16` on Linux (16 cores, 32 threads, Mesa 26.3.3) without `ghostty-vt`. Run `TPUI_SCENES=GraphOrbit,GraphNear TPUI_FRAMES=600 target/release/tpui --bench-render`. The Vulkan target is 1280×820 with 320 agents, one per workspace, and 160 talks. After texture loading, the pointer sweeps in 16 ms steps of simulated time for 360 warm and 600 measured frames. Near zooms 1.9× during warmup.
+
+Whole-frame CPU prep covers layout through tessellation, upload, encoding and submission. Counters cover user space on the calling thread. GPU timestamps bracket the full render pass. Readback follows the timed work. Before editing, the per-frame layout dominated at 487/591 µs p50 (Orbit/Near), followed by rendering and submission, then tessellation at 71/104 µs. The initial release sample and each series below show p50/p95/p99. For each ABABAB series take the median of three runs at each percentile.
+
+| Series | View | Build | CPU µs | GPU µs | Instructions M | Cycles M |
+| --- | --- | --- | --- | --- | --- | --- |
+| Initial | Orbit | Before | 938/2676/5115 | 44.2/45.1/45.4 | 2.711/2.762/2.776 | 4.269/8.354/10.348 |
+| Initial | Near | Before | 1096/2960/4844 | 51.9/52.9/53.3 | 3.870/3.955/3.967 | 4.931/9.934/11.093 |
+| Unpinned | Orbit | Before | 495.2/1266.3/1643.9 | 44.4/45.3/45.7 | 2.711/2.759/2.776 | 2.371/5.935/7.435 |
+| Unpinned | Orbit | After | 436.3/1053.3/1314.1 | 32.3/33.2/33.4 | 1.737/1.750/1.753 | 1.951/4.494/5.528 |
+| Unpinned | Near | Before | 613.7/1516.5/2172.3 | 52.0/53.1/53.6 | 3.869/3.953/3.968 | 3.061/6.984/8.558 |
+| Unpinned | Near | After | 455.5/1015.0/1286.7 | 41.2/42.0/42.4 | 2.622/2.682/2.699 | 2.244/4.794/6.262 |
+| Pinned | Orbit | Before | 301.2/414.6/449.6 | 44.3/45.0/45.3 | 2.710/2.758/2.774 | 1.456/2.001/2.156 |
+| Pinned | Orbit | After | 228.6/357.0/399.0 | 32.3/32.7/33.2 | 1.737/1.750/1.753 | 1.089/1.688/1.840 |
+| Pinned | Near | Before | 377.9/614.4/664.8 | 51.9/52.8/53.1 | 3.868/3.952/3.967 | 1.865/3.010/3.218 |
+| Pinned | Near | After | 256.5/337.3/482.1 | 41.1/41.7/42.1 | 2.620/2.682/2.702 | 1.255/1.648/2.119 |
+
+The unpinned series ran under high load (one-minute average 96 to 86). Peak RSS in run order was 196.8, 207.9, 198.0, 199.1, 198.7 and 196.9 MiB. The repeat used `taskset -c 8-11` (load 37 to 34). Peak RSS was 199.9, 200.2, 201.2, 200.8, 201.4 and 200.7 MiB.
+
+Neither series reached 2×. Pinned p50 improved 1.32×/1.47× on CPU and 1.37×/1.26× on GPU (Orbit/Near). Only the pinned series met 1 ms at both p50 and p95. Unpinned CPU p95 still reached 1.053/1.015 ms. Load and affinity both changed between series.
+
+Orbit and Near reduce median allocations from 337 to 309 and 343 to 322. Median egui mesh bytes fall from 192,940 to 138,300 and 303,044 to 179,892. These counts exclude the graph callback's instance bytes. The first variant kept the unindexed sky grid, repeated extent calculation and grainier textures. Its single 600-frame run measured 798/1440 µs CPU, 32.3/41.2 µs GPU and 1.786/2.655 M instructions at p50 (Orbit/Near). Rejected for grain and extra work. The unpaired timings do not isolate those changes.
+
+All 943 non-graph frames in `--bench-digest` matched. All 420 graph frames changed with the artwork and labels. Inspect `TPUI_SHOTS` with motion off and `TPUI_SCRIPT=warm=0.6,graph.16=4,shot=18`. Insert `click.0.393.0.450=2,` before `shot` for selection. The overview, selection and Zen captures showed no visible seams. The six-view GPU comparison differed by more than 3 in at most 93 of 4,198,400 channel values. Deliberately skipping uniform refresh after the first upload failed the cache test on field 0 and broke pixel parity.
+
+### Live graph views
+
+Guild Hall, Platinum, Sortie and Spydr keep the visible page in `Pane::Page`. The family index changes on a graph rebuild, workspace or agent revision, or filter change. Labels are built on first display. The cache test fails with the history invalidation skipped. A floating tooltip kept the page live for 1,143 of 1,150 Guild Hall frames under a stationary pointer (20 agents, Xvfb). The footer shows the same details on hover.
+
+2026-12-30, Linux, headless KWin, 1280×840, 320 agents, 48 history entries each. Two alternating `bench-fast` pairs compare floating tooltips and animated dots with the footer and GPU activity rings. Each cell lists both runs of the 3 s hover sweep after 4 s on the graph and 3 s idle. Instruction and cycle counts cover the UI thread. The draw thread and GPU run separately. Peak process RSS across views was 138 to 143 MiB before and 137 to 144 MiB after.
+
+| View | Whole frame p50/p95/p99 µs, before | After | p50 instructions k, before to after | p50 cycles k, before to after |
+| --- | --- | --- | --- | --- |
+| Guild Hall | 396/967/1186, 742/1226/1906 | 478/861/1501, 708/1024/2484 | 299,298 to 278,279 | 2228,4261 to 2531,3971 |
+| Platinum | 815/1402/1789, 526/768/1499 | 604/927/1956, 786/984/2336 | 339,339 to 286,284 | 4493,2928 to 3459,4361 |
+| Sortie | 623/1027/1293, 588/958/1472 | 474/849/1616, 696/1038/2513 | 299,299 to 280,280 | 3578,3221 to 2833,3882 |
+| Spydr | 465/2647/6775, 703/950/1049 | 618/857/1010, 591/771/888 | 341,340 to 280,280 | 2708,3828 to 3618,3183 |
+
+Cycle counts vary in both directions. Frames that rebuild the graph during history reads can exceed 1 ms. Guild Hall rebuilt its page 37 times in one 3 s idle sample (2,690 µs p95) and zero times in the other (861 µs p95).
+
+The release run allows 12 s for histories, then measures 4 s idle and 4 s hover. Timings are p50/p95/p99 in µs. Layout is part of the UI frame. Draw includes the render thread’s waits through presentation. GPU time was unmeasured. These pointer-only measurements use the build from before the keyboard routing fix.
+
+| View | Frames | Whole UI frame | Layout | Draw | p50 ins k | p50 cycles k | Peak MiB |
+| --- | ---: | --- | --- | --- | ---: | ---: | ---: |
+| Guild Hall idle | 202 | 600/835/926 | 324/499/554 | 710/934/1057 | 265 | 3336 | 155 |
+| Guild Hall hover | 230 | 615/936/1712 | 325/556/1456 | 740/1039/1116 | 275 | 3447 | 155 |
+| Platinum idle | 237 | 616/818/952 | 335/472/581 | 763/970/1107 | 271 | 3327 | 152 |
+| Platinum hover | 237 | 614/795/1815 | 322/469/1618 | 749/960/1102 | 282 | 3385 | 152 |
+| Sortie idle | 234 | 531/741/927 | 291/420/536 | 636/820/955 | 264 | 3080 | 145 |
+| Sortie hover | 237 | 558/869/1782 | 295/467/1502 | 626/881/1048 | 275 | 3161 | 145 |
+| Spydr idle | 225 | 431/589/692 | 235/339/413 | 528/684/717 | 265 | 2402 | 144 |
+| Spydr hover | 234 | 446/676/770 | 231/377/446 | 523/663/937 | 277 | 2444 | 144 |
 
 ## Sky of Vibe Mode
 

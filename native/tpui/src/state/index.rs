@@ -85,6 +85,43 @@ fn write_id(ids: &mut Vec<String>, at: usize, id: &String) {
     }
 }
 
+/// On 64-bit targets, fourteen decimal digits fit in the six padding bytes beside the pin flag and status.
+type TimestampPrefix = [u8; 6];
+
+fn timestamp_prefix(stamp: Option<&str>) -> Option<TimestampPrefix> {
+    let Some(stamp) = stamp else { return Some([0; 6]) };
+    let &[a, b, c, d, b'-', e, f, b'-', g, h, b'T', i, j, b':', k, l, b':', m, n, ..] = stamp.as_bytes() else {
+        return None;
+    };
+    let digits = [a, b, c, d, e, f, g, h, i, j, k, l, m, n];
+    digits.iter().all(u8::is_ascii_digit).then(|| {
+        let value = digits.into_iter().fold(0u64, |value, digit| value * 10 + u64::from(digit - b'0'));
+        value.to_le_bytes()[..6].try_into().unwrap()
+    })
+}
+
+type AgentRank<'a> = (bool, AgentStatus, &'a AgentEntry, &'a String, TimestampPrefix);
+
+/// Fall back for the entire sort if even one timestamp has a different shape.
+fn timestamp_keys(ranks: &mut [AgentRank<'_>], field: impl Fn(&AgentSnapshot) -> Option<&str>) -> bool {
+    ranks.iter_mut().all(|(_, _, entry, _, key)| {
+        let Some(prefix) = timestamp_prefix(field(&entry.snapshot)) else { return false };
+        *key = prefix;
+        true
+    })
+}
+
+fn compare_timestamps(
+    keyed: bool,
+    a: TimestampPrefix,
+    b: TimestampPrefix,
+    full: impl FnOnce() -> std::cmp::Ordering,
+) -> std::cmp::Ordering {
+    // Ties need the original strings for fractions, offsets and the distinction between None and zero.
+    let number = |[a, b, c, d, e, f]: TimestampPrefix| u64::from_le_bytes([a, b, c, d, e, f, 0, 0]);
+    if keyed && number(a) != number(b) { number(a).cmp(&number(b)) } else { full() }
+}
+
 /// Same as `a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())`, without allocations.
 fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
     for (&x, &y) in a.as_bytes().iter().zip(b.as_bytes()) {
@@ -429,10 +466,8 @@ impl AppState {
         let (Some(ws_a), Some(ws_b)) = (self.workspaces.get(id_a), self.workspaces.get(id_b)) else {
             return id_a.cmp(id_b);
         };
-        let unpinned_a = !self.workspace_is_pinned(id_a);
-        let unpinned_b = !self.workspace_is_pinned(id_b);
-        unpinned_a
-            .cmp(&unpinned_b)
+        self.workspace_pin_sort_key(id_a, ws_a)
+            .cmp(&self.workspace_pin_sort_key(id_b, ws_b))
             .then_with(|| match self.config.sidebar_sort {
                 SidebarSort::StatusPriority => self
                     .workspace_status(id_a)
@@ -864,7 +899,7 @@ impl AppState {
                     _ => "",
                 };
                 (
-                    !self.workspace_is_pinned(id),
+                    self.workspace_pin_sort_key(id, ws),
                     sort_status,
                     self.workspace_updated_secs(id),
                     name,
@@ -874,10 +909,9 @@ impl AppState {
             })
             .collect();
         keyed.sort_unstable_by(|a, b| {
-            let (unpinned_a, status_a, updated_a, name_a, created_a, id_a) = a;
-            let (unpinned_b, status_b, updated_b, name_b, created_b, id_b) = b;
-            unpinned_a
-                .cmp(unpinned_b)
+            let (pin_a, status_a, updated_a, name_a, created_a, id_a) = a;
+            let (pin_b, status_b, updated_b, name_b, created_b, id_b) = b;
+            pin_a.cmp(pin_b)
                 .then_with(|| match sort_mode {
                     SidebarSort::StatusPriority => {
                         status_a.cmp(status_b).then_with(|| updated_b.cmp(updated_a))
@@ -927,16 +961,18 @@ impl AppState {
         let sort_mode = self.config.sidebar_sort;
         let mut keyed: Vec<_> = self.agents.iter().map(|(id, entry)| {
             let status = self.status_with_subagents(id, entry.snapshot.agent_status());
-            (!self.pinned_ids.contains(id), status, entry, id)
+            (!self.pinned_ids.contains(id), status, entry, id, [0; 6])
         }).collect();
         // With one large workspace, use the same scratch space for both orders.
         let by_creation = self.workspaces.len() <= 1 && keyed.len() >= 16;
+        let creation_keys = by_creation && timestamp_keys(&mut keyed, |s| s.created_at.as_deref());
         if by_creation {
-            keyed.sort_unstable_by(|(_, _, a, id_a), (_, _, b, id_b)| {
-                a.snapshot.created_at.cmp(&b.snapshot.created_at).then_with(|| id_a.cmp(id_b))
+            keyed.sort_unstable_by(|(_, _, a, id_a, ka), (_, _, b, id_b, kb)| {
+                compare_timestamps(creation_keys, *ka, *kb, || a.snapshot.created_at.cmp(&b.snapshot.created_at))
+                    .then_with(|| id_a.cmp(id_b))
             });
         }
-        for &(_, status, entry, id) in &keyed {
+        for &(_, status, entry, id, _) in &keyed {
             if manager == Some(id.as_str()) {
                 continue;
             }
@@ -990,16 +1026,27 @@ impl AppState {
         }
         self.workspace_index = ws_index;
 
+        // Only the two-sort path benefits from packing times. Across many workspaces,
+        // avoid a second pass over the agent records for the single sidebar sort.
+        let time_keys = by_creation && match sort_mode {
+            SidebarSort::StatusPriority | SidebarSort::UpdatedAt => timestamp_keys(&mut keyed, |s| s.updated_at.as_deref()),
+            SidebarSort::CreatedAt => creation_keys,
+            SidebarSort::AlphabeticalAsc | SidebarSort::AlphabeticalDesc => false,
+        };
         keyed.sort_unstable_by(
-            |(unpinned_a, status_a, a, id_a), (unpinned_b, status_b, b, id_b)| {
+            |(unpinned_a, status_a, a, id_a, ka), (unpinned_b, status_b, b, id_b, kb)| {
                 unpinned_a
                     .cmp(unpinned_b)
                     .then_with(|| match sort_mode {
-                        SidebarSort::StatusPriority => status_a
-                            .cmp(status_b)
-                            .then_with(|| b.snapshot.updated_at.cmp(&a.snapshot.updated_at)),
-                        SidebarSort::UpdatedAt => b.snapshot.updated_at.cmp(&a.snapshot.updated_at),
-                        SidebarSort::CreatedAt => b.snapshot.created_at.cmp(&a.snapshot.created_at),
+                        SidebarSort::StatusPriority | SidebarSort::UpdatedAt => {
+                            if sort_mode == SidebarSort::StatusPriority && status_a != status_b {
+                                return status_a.cmp(status_b);
+                            }
+                            compare_timestamps(time_keys, *kb, *ka, || b.snapshot.updated_at.cmp(&a.snapshot.updated_at))
+                        }
+                        SidebarSort::CreatedAt => {
+                            compare_timestamps(time_keys, *kb, *ka, || b.snapshot.created_at.cmp(&a.snapshot.created_at))
+                        }
                         SidebarSort::AlphabeticalAsc => a.title_lower.cmp(&b.title_lower),
                         SidebarSort::AlphabeticalDesc => b.title_lower.cmp(&a.title_lower),
                     })
@@ -1015,7 +1062,7 @@ impl AppState {
         let mut listed_len = 0usize;
         let mut non_idle_agents = 0usize;
         let mut running = 0;
-        for (i, (_, status, entry, id)) in keyed.into_iter().enumerate() {
+        for (i, (_, status, entry, id, _)) in keyed.into_iter().enumerate() {
             if entry.snapshot.is_running() {
                 write_id(&mut self.running_agent_ids, running, id);
                 running += 1;

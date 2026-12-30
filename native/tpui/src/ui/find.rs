@@ -114,59 +114,126 @@ pub struct Find {
 
 /// The number of times `needle`, folded by [`fold`], is in `text`.
 pub fn count(text: &str, needle: &[char]) -> usize {
-    if text.is_ascii() {
-        count_ascii(text.as_bytes(), needle)
-    } else if let [c] = needle {
-        text.chars().filter(|&ch| lower(ch) == *c).count()
-    } else {
-        matches(text.chars(), needle).len()
+    if let [c] = needle {
+        if !text.is_ascii() {
+            return text.chars().filter(|&ch| lower(ch) == *c).count();
+        }
+        if !c.is_ascii() {
+            return 0;
+        }
+        let lo = *c as u8;
+        let hi = lo.to_ascii_uppercase();
+        if text.len() >= 128 {
+            let lower = memchr::memchr_iter(lo, text.as_bytes()).count();
+            return if lo == hi { lower } else { lower + memchr::memchr_iter(hi, text.as_bytes()).count() };
+        }
+        return text.bytes().filter(|&b| b == lo || b == hi).count();
     }
+    scan(text, needle, |_, _| {})
 }
 
-/// As many as [`matches`] finds, without a folded copy of the text.
-fn count_ascii(text: &[u8], needle: &[char]) -> usize {
-    let Some(&first_ch) = needle.first() else {
+/// Reports non-overlapping matches in character and byte coordinates without a copy of the text.
+fn scan(text: &str, needle: &[char], mut hit: impl FnMut(usize, usize)) -> usize {
+    let Some((&first, tail)) = needle.split_first() else {
         return 0;
     };
-    if !first_ch.is_ascii() {
-        return 0;
-    }
-    let first_lo = first_ch as u8;
-    let first_hi = first_lo.to_ascii_uppercase();
     let nlen = needle.len();
     if nlen > text.len() {
         return 0;
     }
-    if nlen == 1 {
-        if text.len() >= 128 {
-            let lower = memchr::memchr_iter(first_lo, text).count();
-            return if first_lo == first_hi { lower } else { lower + memchr::memchr_iter(first_hi, text).count() };
+    let mut found = 0;
+    if !text.is_ascii() {
+        if nlen > 32 {
+            return scan_long_unicode(text, needle, hit);
         }
-        return text.iter().filter(|&&b| b == first_lo || b == first_hi).count();
+        let mut chars = text.char_indices();
+        let mut pos = 0;
+        while let Some((byte, c)) = chars.next() {
+            if lower(c) == first {
+                let mut after = chars.clone();
+                if tail.iter().all(|&want| after.next().is_some_and(|(_, ch)| lower(ch) == want)) {
+                    hit(pos, byte);
+                    found += 1;
+                    chars = after;
+                    pos += nlen;
+                    continue;
+                }
+            }
+            pos += 1;
+        }
+        return found;
     }
-    let mut found = 0usize;
+    if !first.is_ascii() {
+        return 0;
+    }
+    let text = text.as_bytes();
+    let lo = first as u8;
+    let hi = lo.to_ascii_uppercase();
     let limit = text.len() - nlen;
-    // Skip a long unmatched prefix once. Dense matches can then advance in place.
-    let mut i = if limit >= 128 {
-        let Some(first) = memchr::memchr2(first_lo, first_hi, &text[..=limit]) else {
-            return 0;
-        };
-        first
-    } else {
-        0
+    let matches_tail = |i: usize| match tail {
+        [] => true,
+        &[c] => char::from(text[i + 1].to_ascii_lowercase()) == c,
+        _ => text[i + 1..i + nlen]
+            .iter()
+            .zip(tail)
+            .all(|(&byte, &c)| char::from(byte.to_ascii_lowercase()) == c),
     };
-    while i <= limit {
-        let b = text[i];
-        if (b == first_lo || b == first_hi)
-            && text[i + 1..i + nlen]
-                .iter()
-                .zip(&needle[1..])
-                .all(|(&byte, &c)| char::from(byte.to_ascii_lowercase()) == c)
-        {
+    // Skip sparse candidates in long text. Switch to scalar checks when candidates cluster.
+    let mut i = 0;
+    while i + 128 <= limit {
+        let Some(distance) = memchr::memchr2(lo, hi, &text[i..=limit]) else {
+            return found;
+        };
+        if i > 0 && distance < 8 {
+            break;
+        }
+        i += distance;
+        if matches_tail(i) {
+            hit(i, i);
             found += 1;
             i += nlen;
         } else {
             i += 1;
+        }
+    }
+    while i <= limit {
+        let b = text[i];
+        if (b == lo || b == hi) && matches_tail(i) {
+            hit(i, i);
+            found += 1;
+            i += nlen;
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+/// KMP keeps a long near-match from folding the same characters repeatedly.
+fn scan_long_unicode(text: &str, needle: &[char], mut hit: impl FnMut(usize, usize)) -> usize {
+    let advance = |prefix: &[usize], mut len: usize, c: char| {
+        while len > 0 && needle[len] != c {
+            len = prefix[len - 1];
+        }
+        len + usize::from(needle[len] == c)
+    };
+    let mut prefix = Vec::with_capacity(needle.len());
+    prefix.push(0);
+    for i in 1..needle.len() {
+        prefix.push(advance(&prefix, prefix[i - 1], needle[i]));
+    }
+
+    let mut matched = 0;
+    let mut found = 0;
+    for (pos, (byte, c)) in text.char_indices().enumerate() {
+        matched = advance(&prefix, matched, lower(c));
+        if matched == needle.len() {
+            // Only complete, disjoint matches need their original byte offset.
+            let end = byte + c.len_utf8();
+            let start = text[..end].char_indices().rev().nth(matched - 1).expect("matched characters").0;
+            hit(pos + 1 - matched, start);
+            found += 1;
+            matched = 0;
         }
     }
     found
@@ -178,45 +245,17 @@ pub fn fold(query: &str) -> Vec<char> {
 
 /// One character for one, so that places in the folded text are those of the text.
 fn lower(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
+    #[cfg(test)]
+    FOLD_COUNT.set(FOLD_COUNT.get() + 1);
+    if c.is_ascii() { c.to_ascii_lowercase() } else { c.to_lowercase().next().unwrap_or(c) }
 }
 
-/// The character positions at which `needle` starts in `text`, without overlaps.
-/// Avoids allocating a `Vec<char>` when `text` is ASCII.
-fn matches_str(text: &str, needle: &[char]) -> Vec<usize> {
-    if !text.is_ascii() {
-        return matches(text.chars(), needle);
-    }
-    let Some(first) = needle.first() else {
-        return Vec::new();
-    };
-    let is = |byte: &u8, c: &char| char::from(byte.to_ascii_lowercase()) == *c;
-    let bytes = text.as_bytes();
-    let mut found = Vec::new();
-    let mut offset = 0;
-    while offset + needle.len() <= bytes.len() {
-        let Some(rel) = bytes[offset..].iter().position(|b| is(b, first)) else {
-            break;
-        };
-        offset += rel;
-        if offset + needle.len() > bytes.len() {
-            break;
-        }
-        if bytes[offset..offset + needle.len()]
-            .iter()
-            .zip(needle)
-            .all(|(b, c)| is(b, c))
-        {
-            found.push(offset);
-            offset += needle.len();
-        } else {
-            offset += 1;
-        }
-    }
-    found
+#[cfg(test)]
+thread_local! {
+    static FOLD_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The characters at which `needle` starts, without overlaps.
+#[cfg(test)]
 fn matches(text: impl Iterator<Item = char>, needle: &[char]) -> Vec<usize> {
     let text: Vec<char> = text.map(lower).collect();
     let mut found = Vec::new();
@@ -235,10 +274,10 @@ fn matches(text: impl Iterator<Item = char>, needle: &[char]) -> Vec<usize> {
 fn hits_in(
     rows: &mut [TimelineRow],
     needle: &[char],
-    narrow: Option<&Hits>,
+    narrow: Option<Hits>,
 ) -> Hits {
-    let mut hits = Hits::default();
     let mut scratch = String::new();
+    let mut end = 0;
     let mut visit = |idx: usize, row: &mut TimelineRow| {
         let found = match &mut row.kind {
             TimelineRowKind::User { text, .. } if crate::markdown::may_have_code_markup(text) => {
@@ -249,22 +288,25 @@ fn hits_in(
             TimelineRowKind::Assistant { md, .. } => md.count_matches_with(needle, &mut scratch),
             _ => 0,
         };
-        if found > 0 {
-            hits.0.push(RowHits { index: idx, row: row.id, end: hits.len() + found });
-        }
+        end += found;
+        (found > 0).then_some(RowHits { index: idx, row: row.id, end })
     };
-    if let Some(indices) = narrow {
-        for hit in &indices.0 {
-            if let Some(row) = rows.get_mut(hit.index) {
-                visit(hit.index, row);
-            }
+    if let Some(mut hits) = narrow {
+        // Each candidate yields at most one row, so prefix extensions can compact in place.
+        hits.0.retain_mut(|hit| {
+            let Some(next) = rows.get_mut(hit.index).and_then(|row| visit(hit.index, row)) else {
+                return false;
+            };
+            *hit = next;
+            true
+        });
+        if hits.0.capacity() > 4 * hits.0.len().max(256) {
+            hits.0.shrink_to_fit();
         }
+        hits
     } else {
-        for (idx, row) in rows.iter_mut().enumerate() {
-            visit(idx, row);
-        }
+        Hits(rows.iter_mut().enumerate().filter_map(|(idx, row)| visit(idx, row)).collect())
     }
-    hits
 }
 
 impl Find {
@@ -329,7 +371,7 @@ impl Find {
         self.hits = hits_in(
             &mut tl.rows,
             &fold(&self.query),
-            can_narrow.then_some(&self.hits),
+            can_narrow.then(|| std::mem::take(&mut self.hits)),
         );
         self.searched = Some((now, Instant::now()));
         if let Some(at) = current.and_then(|hit| self.hits.position(hit)) {
@@ -480,12 +522,8 @@ pub fn mark(ui: &Ui, slot: Option<ShapeIdx>, origin: Pos2, galley: &Galley) {
         let mut shapes = Vec::new();
         let mut covered = Vec::new();
         let mut rows = RowCursor::new(galley);
-        let mut chars = galley.text().char_indices();
-        let mut next = 0;
         let mut sections = galley.job.sections.as_slice();
-        for start in matches_str(galley.text(), &m.needle) {
-            let byte = chars.nth(start - next).expect("match in galley text").0;
-            next = start + 1;
+        scan(galley.text(), &m.needle, |start, byte| {
             while sections.first().is_some_and(|s| s.byte_range.end.0 <= byte) {
                 sections = &sections[1..];
             }
@@ -510,7 +548,7 @@ pub fn mark(ui: &Ui, slot: Option<ShapeIdx>, origin: Pos2, galley: &Galley) {
                     shapes.push(Shape::rect_filled(rect, CornerRadius::same(2), fill));
                 }
             }
-        }
+        });
         if !shapes.is_empty() || !covered.is_empty() {
             ui.painter().set(slot, Shape::Vec(shapes));
             show_covered(ui, origin, galley, &covered, m.needle.len());
@@ -878,11 +916,27 @@ mod tests {
         assert_eq!(all.get(99_999), Some(Hit { row: 1, nth: 99_999 }));
         assert_eq!(all.get(100_000), Some(Hit { row: 3, nth: 0 }));
         assert_eq!(all.get(all.len()), None);
-        let narrowed = hits_in(&mut rows, &fold("Ab"), Some(&all));
+        let storage = all.0.as_ptr();
+        let narrowed = hits_in(&mut rows, &fold("Ab"), Some(all));
+        assert_eq!(narrowed.0.as_ptr(), storage);
         assert_eq!(narrowed.len(), 100_001);
         assert_eq!(narrowed.position(Hit { row: 3, nth: 0 }), Some(100_000));
         assert_eq!(narrowed.position(Hit { row: 1, nth: 100_000 }), None);
         assert_eq!(narrowed.position(Hit { row: 3, nth: 1 }), None);
+    }
+
+    #[test]
+    fn narrowing_discards_nonmatching_rows_and_releases_excess_storage() {
+        let mut rows: Vec<_> = (0..2048).map(|i| user(i, if i % 1024 == 0 { "Ab AB" } else { "a" })).collect();
+        let all = hits_in(&mut rows, &fold("a"), None);
+        let narrowed = hits_in(&mut rows, &fold("ab"), Some(all));
+        let fresh = hits_in(&mut rows, &fold("ab"), None);
+        assert!(narrowed.0.capacity() <= 1024);
+        assert_eq!(narrowed.len(), 4);
+        assert_eq!(narrowed.len(), fresh.len());
+        for i in 0..fresh.len() {
+            assert_eq!(narrowed.get(i), fresh.get(i));
+        }
     }
 
     #[test]
@@ -891,13 +945,57 @@ mod tests {
             for text in ["Aa.".repeat(n), "KİiK".repeat(n), "x".repeat(n)] {
                 for query in ["a", "Aa", ".", "i", "K", "x", "xx", "ø"] {
                     let needle = fold(query);
-                    assert_eq!(count(&text, &needle), matches_str(&text, &needle).len());
+                    let mut marks = 0;
+                    scan(&text, &needle, |_, _| marks += 1);
+                    assert_eq!(count(&text, &needle), marks);
+                    assert_eq!(marks, matches(text.chars(), &needle).len());
                 }
             }
         }
         let at_end = format!("{}TeST", "x".repeat(512));
         assert_eq!(count(&at_end, &fold("test")), 1);
         assert_eq!(count(&at_end, &fold("tests")), 0);
+    }
+
+    #[test]
+    fn long_unicode_near_misses_fold_each_character_once() {
+        let text = "É".repeat(50_000);
+        let needle = fold(&format!("{}x", "é".repeat(1_000)));
+        FOLD_COUNT.set(0);
+        assert_eq!(count(&text, &needle), 0);
+        assert_eq!(FOLD_COUNT.get(), 50_000);
+
+        let text = format!("東京{}X{}İ", "É".repeat(1_005), "kK".repeat(79));
+        for query in ["Kk".repeat(16), "Kk".repeat(17), "É".repeat(33), "é".repeat(50) + "x", "k".repeat(40) + "i"] {
+            let needle = fold(&query);
+            let mut positions = Vec::new();
+            scan(&text, &needle, |at, byte| {
+                assert_eq!(text[..byte].chars().count(), at);
+                positions.push(at);
+            });
+            assert_eq!(positions, matches(text.chars(), &needle));
+        }
+    }
+
+    #[test]
+    fn sparse_and_dense_matches_preserve_byte_and_character_offsets() {
+        for text in [
+            format!("Test{}TeStTest{}test", ".".repeat(500), " ".repeat(300)),
+            format!("{}TeSttest", "t.".repeat(256)),
+            "KİiK ÜberÜBER üÜü aaaa 東京".repeat(40),
+        ] {
+            for query in ["", "k", "ki", "i", "İ", "ü", "über", "üü", "aa", "東京", "test", "t", ".", " "] {
+                let needle = fold(query);
+                let expected = matches(text.chars(), &needle);
+                let mut actual = Vec::new();
+                let count = scan(&text, &needle, |at, byte| {
+                    assert_eq!(text[..byte].chars().count(), at);
+                    actual.push(at);
+                });
+                assert_eq!(actual, expected);
+                assert_eq!(count, expected.len());
+            }
+        }
     }
 
     #[test]

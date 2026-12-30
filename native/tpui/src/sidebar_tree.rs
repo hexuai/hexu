@@ -129,6 +129,13 @@ enum Naming {
     Project,
 }
 
+/// Keep the sorted ID even if its descriptor is missing. It still counts toward section sizes.
+type WorkspaceRef<'a> = (&'a String, Option<&'a WorkspaceDescriptor>);
+
+fn workspace_ref_is_pinned(state: &AppState, (id, ws): WorkspaceRef<'_>) -> bool {
+    state.pinned_ids.contains(id) || ws.is_some_and(WorkspaceDescriptor::is_pinned)
+}
+
 /// Reuse the search buffers for one pass over the workspaces.
 struct WorkspaceFilter<'a> {
     words: Vec<&'a str>,
@@ -179,6 +186,8 @@ pub struct SidebarLayout {
     pub row_tops: Vec<f32>,
     pub row_bottoms: Vec<f32>,
     pub total: f32,
+    pub pinned_workspace_rows: Vec<usize>,
+    pub pinned_section_bottom: f32,
 }
 
 /// Location of a workspace row inside a contiguous sorted slice of `SidebarTree::rows`.
@@ -205,6 +214,7 @@ pub struct SidebarTree {
     ws_group_ranges: HashMap<String, (Range<usize>, Naming)>,
     /// Cached vertical row layout for O(log R) viewport binary search.
     layout: Option<SidebarLayout>,
+    pinned_section: Range<usize>,
 }
 
 impl SidebarTree {
@@ -265,11 +275,16 @@ impl SidebarTree {
                 row_bottoms.push(y + h);
                 y += h + row_spacing;
             }
+            let pinned_section_bottom = row_bottoms[..self.pinned_section.end].last().copied().unwrap_or(0.0);
             self.layout = Some(SidebarLayout {
                 key,
                 row_tops,
                 row_bottoms,
                 total: y + tail_pad,
+                pinned_workspace_rows: self.pinned_section.clone()
+                    .filter(|&i| matches!(self.rows[i].kind, SidebarRowKind::Workspace { .. }))
+                    .collect(),
+                pinned_section_bottom,
             });
         }
         self.layout.as_ref().expect("layout initialized")
@@ -555,6 +570,7 @@ impl SidebarTree {
 
     fn rebuild(&mut self, state: &AppState, nested: bool) {
         self.rows.clear();
+        self.pinned_section = 0..0;
         self.project_parents.clear();
         self.ws_group_ranges.clear();
         self.layout = None;
@@ -584,40 +600,36 @@ impl SidebarTree {
         // A search looks beyond the focus set.
         let focus = state.active_focus_set().filter(|_| !has_filter);
         let mut filter = WorkspaceFilter::new(&filter_lower);
-        let mut matches_ws = |ws_id: &str| -> bool {
-            if !has_filter {
-                return focus.is_none_or(|set| state.workspaces.get(ws_id).is_some_and(|ws| set.holds(ws)));
-            }
-            let Some(ws) = state.workspaces.get(ws_id) else {
-                return false;
+        let visible = state.sorted_workspace_ids.iter().filter_map(|id| {
+            let ws = state.workspaces.get(id);
+            let matches = if has_filter {
+                ws.is_some_and(|ws| filter.accepts(state, id, ws))
+            } else {
+                focus.is_none_or(|set| ws.is_some_and(|ws| set.holds(ws)))
             };
-            filter.accepts(state, ws_id, ws)
-        };
+            matches.then_some((id, ws))
+        });
+        let is_pinned = |row: &WorkspaceRef<'_>| workspace_ref_is_pinned(state, *row);
 
         match state.sidebar_grouping {
             SidebarGrouping::Flat => {
-                let ids: Vec<&String> = state
-                    .sorted_workspace_ids
-                    .iter()
-                    .filter(|id| matches_ws(id))
-                    .collect();
+                let ids: Vec<_> = visible.collect();
                 self.push_group(state, "", &ids, Naming::Own, 0, None, None);
             }
             SidebarGrouping::ByActivity => {
-                let ids = state.sorted_workspace_ids.iter().filter(|id| matches_ws(id));
-                let (pinned, rest): (Vec<&String>, Vec<&String>) = ids.partition(|id| state.workspace_is_pinned(id));
+                let (pinned, rest): (Vec<_>, Vec<_>) = visible.partition(is_pinned);
                 self.push_section(state, "Pinned", &pinned, false, Some(true));
                 let mut sections = Recency::ALL.map(|recency| (recency, Vec::new()));
-                for id in rest {
+                for (id, ws) in rest {
                     let recency = state.workspace_recency(id);
                     if let Some((_, ids)) = sections.iter_mut().find(|(section, _)| *section == recency) {
                         // By the user's own visits, since the agents' updates would keep moving the rows.
-                        ids.push((state.workspace_status(id), std::cmp::Reverse(state.workspace_touched_secs(id)), id));
+                        ids.push((state.workspace_status(id), std::cmp::Reverse(state.workspace_touched_secs(id)), (id, ws)));
                     }
                 }
                 for (recency, mut ids) in sections {
                     ids.sort_by_key(|&(status, touched, _)| (status, touched));
-                    let ids: Vec<&String> = ids.into_iter().map(|(_, _, id)| id).collect();
+                    let ids: Vec<_> = ids.into_iter().map(|(_, _, row)| row).collect();
                     // Its key is kept while it is open.
                     let folded = recency == Recency::Quiet && !has_filter && !state.collapsed_groups.contains("Quiet")
                         || recency != Recency::Quiet && is_folded(state, recency.label());
@@ -626,11 +638,9 @@ impl SidebarTree {
             }
             SidebarGrouping::ByStatus => {
                 let labels = ["Needs attention", "Running", "Idle"];
-                let mut buckets: [Vec<&String>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-                for id in &state.sorted_workspace_ids {
-                    if matches_ws(id) {
-                        buckets[usize::from(status_bucket(state.workspace_status(id)))].push(id);
-                    }
+                let mut buckets: [Vec<_>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+                for (id, ws) in visible {
+                    buckets[usize::from(status_bucket(state.workspace_status(id)))].push((id, ws));
                 }
                 let mut first_section = true;
                 for (label, bucket_ids) in labels.into_iter().zip(buckets) {
@@ -659,13 +669,16 @@ impl SidebarTree {
             SidebarGrouping::ByProject => {
                 let mut first_section = true;
 
-                // 1. Pinned workspaces first
-                let mut pinned_ids: Vec<&String> = Vec::new();
-                for id in &state.sorted_workspace_ids {
-                    if state.workspace_is_pinned(id) && matches_ws(id) {
-                        pinned_ids.push(id);
+                let mut pinned_ids = Vec::new();
+                let unpinned = visible.filter_map(|row| {
+                    if is_pinned(&row) {
+                        pinned_ids.push(row);
+                        None
+                    } else {
+                        Some((row.1?, row))
                     }
-                }
+                });
+                let projects = Self::group_workspaces(state, unpinned, !has_filter, nested);
                 if !pinned_ids.is_empty() {
                     let collapsed = is_folded(state, "Pinned");
                     self.rows.push(SidebarRow {
@@ -686,8 +699,7 @@ impl SidebarTree {
                     }
                 }
 
-                // 2. Group remaining unpinned workspaces by real project
-                self.build_workspace_projects(state, matches_ws, has_filter, nested, first_section);
+                self.build_workspace_projects(state, projects, first_section);
             }
         }
     }
@@ -697,18 +709,27 @@ impl SidebarTree {
         mut matches_ws: impl FnMut(&str) -> bool,
         include_empty: bool,
         nested: bool,
-    ) -> WorkspaceProjects<'a> {
-        let mut group_map: HashMap<String, usize> = HashMap::new();
-        let mut projects: Vec<ProjectGroup<'_>> = Vec::new();
-        let mut unowned: Vec<&String> = Vec::new();
-
-        for id in &state.sorted_workspace_ids {
+    ) -> WorkspaceProjects<&'a String> {
+        let visible = state.sorted_workspace_ids.iter().filter_map(|id| {
             if state.workspace_is_pinned(id) || !matches_ws(id) {
-                continue;
+                return None;
             }
-            let Some(ws) = state.workspaces.get(id) else {
-                continue;
-            };
+            Some((state.workspaces.get(id)?, id))
+        });
+        Self::group_workspaces(state, visible, include_empty, nested)
+    }
+
+    fn group_workspaces<'a, T>(
+        state: &AppState,
+        visible: impl Iterator<Item = (&'a WorkspaceDescriptor, T)>,
+        include_empty: bool,
+        nested: bool,
+    ) -> WorkspaceProjects<T> {
+        let mut group_map: HashMap<String, usize> = HashMap::new();
+        let mut projects: Vec<ProjectGroup<T>> = Vec::new();
+        let mut unowned = Vec::new();
+
+        for (ws, id) in visible {
             let pid = ws.project_id.as_deref().filter(|p| !p.is_empty());
             let root = ws.project_root_path.as_deref().filter(|p| !p.is_empty());
             if pid.is_none() && root.is_none() {
@@ -796,13 +817,10 @@ impl SidebarTree {
     fn build_workspace_projects(
         &mut self,
         state: &AppState,
-        matches_ws: impl FnMut(&str) -> bool,
-        has_filter: bool,
-        nested: bool,
+        groups: WorkspaceProjects<WorkspaceRef<'_>>,
         mut first_section: bool,
     ) {
-        let WorkspaceProjects { projects, ordered_nodes, unowned } =
-            Self::workspace_projects(state, matches_ws, !has_filter, nested);
+        let WorkspaceProjects { projects, ordered_nodes, unowned } = groups;
 
         // Roll up workspace counts (and parent links for folded CPU aggregation) without cloning IDs.
         let mut subtree_counts: Vec<usize> = projects.iter().map(|p| p.item_ids.len()).collect();
@@ -919,7 +937,7 @@ impl SidebarTree {
     }
 
     /// A header without a project and the workspaces below it.
-    fn push_section(&mut self, state: &AppState, label: &str, ids: &[&String], collapsed: bool, pinned: Option<bool>) {
+    fn push_section(&mut self, state: &AppState, label: &str, ids: &[WorkspaceRef<'_>], collapsed: bool, pinned: Option<bool>) {
         if ids.is_empty() {
             return;
         }
@@ -953,17 +971,28 @@ impl SidebarTree {
         &mut self,
         state: &AppState,
         key: &str,
-        ids: &[&String],
+        ids: &[WorkspaceRef<'_>],
         naming: Naming,
         guide_depth: u8,
         known_pinned: Option<bool>,
         group_identity: Option<(Color32, char)>,
     ) {
+        let start = self.rows.len();
+        let pin_count = match known_pinned {
+            Some(true) => ids.len(),
+            Some(false) => 0,
+            None => ids.partition_point(|&row| workspace_ref_is_pinned(state, row)),
+        };
+        let (pins, ids) = ids.split_at(pin_count);
+        self.push_workspace_rows(state, pins, naming, guide_depth, Some(true), group_identity);
+        if known_pinned == Some(true) || state.sidebar_grouping == SidebarGrouping::Flat {
+            self.pinned_section = start..self.rows.len();
+        }
         let bundled = if state.config.bundle_workspaces && state.sidebar_filter.trim().is_empty() {
             let names: Vec<(&str, &str)> = ids
                 .iter()
-                .map(|id| {
-                    state.workspaces.get(*id).map_or(("", ""), |ws| {
+                .map(|(_, ws)| {
+                    ws.map_or(("", ""), |ws| {
                         (ws.effective_project_name(), ws.sidebar_name(state.config.workspace_names))
                     })
                 })
@@ -973,7 +1002,6 @@ impl SidebarTree {
             Vec::new()
         };
         if bundled.is_empty() {
-            let start = self.rows.len();
             self.push_workspace_rows(state, ids, naming, guide_depth, known_pinned, group_identity);
             return self.keep_range(state, key, start, naming);
         }
@@ -991,14 +1019,14 @@ impl SidebarTree {
             let Some(bundle) = next.next_if(|bundle| bundle.members[0] == at) else {
                 continue;
             };
-            let members: Vec<&String> = bundle.members.iter().map(|&at| ids[at]).collect();
+            let members: Vec<_> = bundle.members.iter().map(|&at| ids[at]).collect();
             let collapse_key = format!("bundle:{key}:{}", bundle.label);
             let collapsed = !state.collapsed_groups.contains(&collapse_key);
             self.rows.push(SidebarRow {
                 kind: SidebarRowKind::Bundle {
                     collapse_key,
                     label: bundle.label.clone(),
-                    members: members.iter().map(|id| (*id).clone()).collect(),
+                    members: members.iter().map(|(id, _)| (*id).clone()).collect(),
                     collapsed,
                     guide_depth,
                 },
@@ -1033,7 +1061,7 @@ impl SidebarTree {
     fn push_workspace_rows(
         &mut self,
         state: &AppState,
-        ids: &[&String],
+        ids: &[WorkspaceRef<'_>],
         naming: Naming,
         guide_depth: u8,
         known_pinned: Option<bool>,
@@ -1042,13 +1070,13 @@ impl SidebarTree {
         let show_agents = state.config.sidebar_show_agents;
         let show_subagents = state.lists_subagents();
         self.rows.reserve(ids.len());
-        for &ws_id in ids {
-            let Some(ws) = state.workspaces.get(ws_id) else {
+        for &(ws_id, ws) in ids {
+            let Some(ws) = ws else {
                 continue;
             };
             let agents = state.agents_in(ws_id);
             let agent_count = agents.len();
-            let inline_agent = state.agent_in_row(ws, agents);
+            let inline_agent = if show_agents { state.agent_in_row(ws, agents) } else { None };
             let below: &[String] = if show_agents {
                 state.agents_below(ws, agents, show_subagents)
             } else {
@@ -1074,7 +1102,7 @@ impl SidebarTree {
                     (identity_color(project_name), identity_initial(project_name))
                 }
             };
-            let pinned = known_pinned.unwrap_or_else(|| state.workspace_is_pinned(ws_id));
+            let pinned = known_pinned.unwrap_or_else(|| workspace_ref_is_pinned(state, (ws_id, Some(ws))));
 
             self.rows.push(SidebarRow {
                 kind: SidebarRowKind::Workspace {
@@ -1346,7 +1374,7 @@ impl SidebarTree {
         F: Fn(&AgentEntry) -> bool,
     {
         let mut group_map: HashMap<(String, String), usize> = HashMap::new();
-        let mut projects: Vec<ProjectGroup<'_>> = Vec::new();
+        let mut projects: Vec<ProjectGroup<&String>> = Vec::new();
 
         for id in &state.listed_agent_ids {
             if state.pinned_ids.contains(id) {
@@ -1674,20 +1702,20 @@ fn is_folded(state: &AppState, key: &str) -> bool {
     state.sidebar_filter.trim().is_empty() && state.collapsed_groups.contains(key)
 }
 
-pub(crate) struct ProjectGroup<'a> {
+pub(crate) struct ProjectGroup<T> {
     label: String,
     /// The folder of the repository that this folder is a worktree of (fallback mode only).
     main_dir: Option<String>,
     scope: String,
     norm_dir: String,
     collapse_key: String,
-    pub(crate) item_ids: Vec<&'a String>,
+    pub(crate) item_ids: Vec<T>,
 }
 
-pub(crate) struct WorkspaceProjects<'a> {
-    pub(crate) projects: Vec<ProjectGroup<'a>>,
+pub(crate) struct WorkspaceProjects<T> {
+    pub(crate) projects: Vec<ProjectGroup<T>>,
     pub(crate) ordered_nodes: Vec<(usize, u8)>,
-    pub(crate) unowned: Vec<&'a String>,
+    pub(crate) unowned: Vec<T>,
 }
 
 /// Pinned and filtered workspaces also disqualify an empty project. Index them once,
@@ -1712,7 +1740,7 @@ fn occupied_projects<'a>(
 }
 
 /// Depth-first directory containment nesting matching the Paseo `nested-workspaces` plugin.
-fn nest_projects(projects: &[ProjectGroup<'_>]) -> Vec<(usize, u8)> {
+fn nest_projects<T>(projects: &[ProjectGroup<T>]) -> Vec<(usize, u8)> {
     let mut scopes: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
     for (idx, proj) in projects.iter().enumerate() {
         if proj.norm_dir.is_empty() {
@@ -2244,6 +2272,29 @@ mod tests {
     }
 
     #[test]
+    fn project_rows_and_bundles_reuse_the_descriptors_from_grouping() {
+        let mut state = make_named_state(&[
+            ("Data", "Films: Flora"), ("Data", "Films: Look"), ("Data", "Films: Shore"), ("Data", "Music"),
+        ]);
+        // Only the grouping pass can look up a descriptor.
+        let workspaces = std::mem::take(&mut state.workspaces);
+        let visits = std::cell::Cell::new(0);
+        let visible = state.sorted_workspace_ids.iter().map(|id| {
+            visits.set(visits.get() + 1);
+            let ws = &workspaces[id];
+            (ws, (id, Some(ws)))
+        });
+        let groups = SidebarTree::group_workspaces(&state, visible, false, true);
+        let mut tree = SidebarTree::default();
+        tree.build_workspace_projects(&state, groups, true);
+        assert_eq!(visits.get(), 4);
+        assert_eq!(tree.rows().len(), 3);
+        assert!(matches!(&tree.rows()[1].kind, SidebarRowKind::Bundle { label, members, .. }
+            if label == "Films" && members.len() == 3));
+        assert!(matches!(&tree.rows()[2].kind, SidebarRowKind::Workspace { title, .. } if title == "Music"));
+    }
+
+    #[test]
     fn related_workspaces_share_a_row_until_it_is_opened() {
         let mut state = make_named_state(&[
             ("Data", "Films: Flora"), ("Data", "Films: Look"), ("Data", "Films: Shore"), ("Data", "Music"),
@@ -2426,6 +2477,33 @@ mod tests {
             })
             .collect();
         assert_eq!(headers, [("App", "2"), ("Empty", "0")]);
+    }
+
+    #[test]
+    fn sidebar_modes_keep_custom_pinned_rows_in_order_even_with_bundling() {
+        let mut state = make_named_state(&[
+            ("Data", "Films: Flora"), ("Data", "Films: Look"),
+            ("Data", "Films: Shore"), ("Data", "Music"),
+        ]);
+        let ids = ["Data/Films: Flora", "Data/Films: Look", "Data/Films: Shore"];
+        for id in ids {
+            state.toggle_workspace_pin(id.into());
+        }
+        assert!(state.reorder_pinned_workspace(ids[2], ids[0], false));
+
+        for grouping in [
+            SidebarGrouping::ByProject, SidebarGrouping::ByActivity,
+            SidebarGrouping::Flat, SidebarGrouping::ByStatus,
+        ] {
+            state.sidebar_grouping = grouping;
+            let mut tree = SidebarTree::default();
+            tree.ensure_fresh(&state, true);
+            let pins: Vec<_> = tree.rows().iter().filter_map(|row| match &row.kind {
+                SidebarRowKind::Workspace { workspace_id, pinned: true, .. } => Some(workspace_id.as_str()),
+                _ => None,
+            }).collect();
+            assert_eq!(pins, [ids[2], ids[0], ids[1]], "{}", grouping.label());
+        }
     }
 
     #[test]

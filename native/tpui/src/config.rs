@@ -75,9 +75,9 @@ impl ClipboardSyncConfig {
 }
 
 /// How long Space must be held in an empty message box before dictation starts, in milliseconds.
-pub const DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS: u32 = 200;
-pub const SPACE_HOLD_DICTATION_DELAY_MS_RANGE: std::ops::RangeInclusive<u32> = 200..=5000;
-pub const SPACE_HOLD_DICTATION_DELAY_STEP_MS: u32 = 100;
+pub const DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS: u32 = 50;
+pub const SPACE_HOLD_DICTATION_DELAY_MS_RANGE: std::ops::RangeInclusive<u32> = 0..=5000;
+pub const SPACE_HOLD_DICTATION_DELAY_STEP_MS: u32 = 25;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1088,6 +1088,18 @@ impl TitlebarStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GraphMode {
+    Guild,
+    Platinum,
+    Sortie,
+    Spydr,
+    #[default]
+    #[serde(other)]
+    Classic,
+}
+
 /// Persistent tpui configuration stored at `$XDG_CONFIG_HOME/tpui/config.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -1096,6 +1108,8 @@ pub struct AppConfig {
     pub setup_pending: bool,
     pub dismiss_self_install: bool,
     pub theme: ThemeKind,
+    #[serde(default)]
+    pub agent_graph_mode: GraphMode,
     /// Window titlebar and frame decoration style.
     #[serde(default)]
     pub titlebar_style: TitlebarStyle,
@@ -1382,6 +1396,7 @@ impl Default for AppConfig {
             show_fps_hud: true,
             show_overview: true,
             zen_mode: false,
+            agent_graph_mode: GraphMode::default(),
             animate_interface: true,
             animate_home: true,
             arena_visualizations: true,
@@ -2483,10 +2498,10 @@ mod tests {
     #[test]
     fn space_hold_dictation_delay_defaults_roundtrips_and_clamps() {
         let default = AppConfig::default();
-        assert_eq!(default.space_hold_dictation_delay_ms, 200);
+        assert_eq!(default.space_hold_dictation_delay_ms, 50);
         assert_eq!(
             default.space_hold_dictation_delay(),
-            std::time::Duration::from_millis(200)
+            std::time::Duration::from_millis(50)
         );
 
         let custom = AppConfig {
@@ -2503,8 +2518,8 @@ mod tests {
         );
 
         for (stored, expected) in [
-            (0, 200),
-            (199, 200),
+            (0, 0),
+            (50, 50),
             (200, 200),
             (1500, 1500),
             (5000, 5000),

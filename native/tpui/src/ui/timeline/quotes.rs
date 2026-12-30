@@ -11,6 +11,8 @@ pub(super) struct AssistantQuote {
     press: Option<Pos2>,
     made_selection: bool,
     pointer_row: Option<egui::Id>,
+    pointer_agent: Option<Arc<str>>,
+    agent: Option<Arc<str>>,
     row_rendered: bool,
     quote_held: bool,
 }
@@ -24,15 +26,19 @@ impl AssistantQuote {
         ui.make_persistent_id(("assistant_quote", agent_id, row_id))
     }
 
-    pub(super) fn observe_row(ui: &Ui, row: egui::Id, body: Rect) {
+    pub(super) fn observe_row(ui: &Ui, row: egui::Id, body: Rect, agent: &str) {
         let ctx = ui.ctx();
         let id = Self::id(ctx);
         // Only counts in a frame with a click, which paints everything.
         let under_pointer = crate::pane::aside(|| ui.rect_contains_pointer(body));
+        let starting = under_pointer && ui.input(|input| input.pointer.any_pressed());
         let active = ui.data_mut(|data| {
             let selection = data.get_temp_mut_or_default::<Self>(id);
             if under_pointer {
                 selection.pointer_row = Some(row);
+                if starting {
+                    selection.pointer_agent = Some(Arc::from(agent));
+                }
             }
             let active = selection.row == Some(row);
             selection.row_rendered |= active;
@@ -87,6 +93,21 @@ impl AssistantQuote {
             .clicked()
             .then(|| selected.as_deref().unwrap_or(source).to_owned());
         (quote, text)
+    }
+}
+
+pub(in crate::ui) fn active_label_selection(
+    ctx: &egui::Context,
+    is_agent_visible: impl FnOnce(&str) -> bool,
+) -> Option<Arc<str>> {
+    let selection = ctx.data(|data| data.get_temp::<AssistantQuote>(AssistantQuote::id(ctx)))?;
+    if selection.row.is_some() && is_agent_visible(selection.agent.as_deref()?)
+        && ctx.with_plugin(|state: &mut egui::text_selection::LabelSelectionState| state.has_selection())
+            .unwrap_or(false)
+    {
+        selection.text
+    } else {
+        None
     }
 }
 
@@ -171,6 +192,7 @@ impl egui::Plugin for AssistantQuoteSelection {
         let waiting_for_selection = ui.data_mut(|data| {
             let selection = data.get_temp_mut_or_default::<AssistantQuote>(id);
             let pointer_row = selection.pointer_row.take();
+            let pointer_agent = selection.pointer_agent.take();
             let row_rendered = std::mem::take(&mut selection.row_rendered);
             // Pressing quote deselects the label before release.
             if std::mem::take(&mut selection.quote_held) {
@@ -183,6 +205,7 @@ impl egui::Plugin for AssistantQuoteSelection {
                 } else {
                     pointer_row
                 };
+                selection.agent = pointer_agent;
                 selection.press = pos.filter(|_| down);
                 selection.made_selection = shift && down;
             } else if !row_rendered {
@@ -230,7 +253,7 @@ mod tests {
     use egui::{Shape, Vec2};
 
     #[test]
-    fn assistant_quote_uses_the_dragged_text_and_falls_back_to_the_row_source() {
+    fn manager_reads_label_selection_without_changing_quote_behavior() {
         let ctx = egui::Context::default();
         ctx.add_plugin(AssistantQuoteSelection);
         let palette = Palette::for_theme(crate::theme::ThemeKind::Light);
@@ -261,7 +284,7 @@ mod tests {
                     let body = ui
                         .add(egui::Label::new(Arc::clone(&galley)).selectable(true))
                         .rect;
-                    AssistantQuote::observe_row(ui, row, body);
+                    AssistantQuote::observe_row(ui, row, body, "assistant_quote_test");
                     let (button, quote) = AssistantQuote::show_button(ui, &palette, row, source);
                     if i == 0 {
                         let at = |index| {
@@ -295,6 +318,9 @@ mod tests {
         frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
         frame(vec![egui::Event::PointerMoved(end)]);
         frame(vec![button(end, false)]);
+        frame(vec![]);
+        assert_eq!(active_label_selection(&ctx, |agent| agent == "assistant_quote_test").as_deref(), Some("selected"));
+        assert!(active_label_selection(&ctx, |_| false).is_none());
         frame(vec![
             egui::Event::PointerMoved(first_quote),
             button(first_quote, true),
@@ -376,8 +402,8 @@ mod tests {
                 md.render(ui, &palette, style, None);
                 let body = Rect::from_min_max(top, Pos2::new(top.x + width, ui.cursor().top()));
                 let row = AssistantQuote::row_id(ui, "md_quote_test", 1);
-                AssistantQuote::observe_row(ui, row, body);
-                if let Some(selected) = md.active_selection_text(ui) {
+                AssistantQuote::observe_row(ui, row, body, "md_quote_test");
+                if let Some(selected) = md.active_selection_text(ui, "md_quote_test") {
                     AssistantQuote::set_markdown_selection(ui, row, selected);
                 }
                 let (button, text) = AssistantQuote::show_button(ui, &palette, row, &md.source);

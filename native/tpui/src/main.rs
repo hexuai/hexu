@@ -1272,7 +1272,18 @@ fn main() -> eframe::Result {
         }
         Some("desktop-files") => {
             let folder = std::env::args_os().nth(2).unwrap_or_else(|| ".".into());
-            if let Err(error) = host::write_desktop_files(std::path::Path::new(&folder)) {
+            let mut args = std::env::args_os().skip(3);
+            let result = host::write_desktop_files(std::path::Path::new(&folder)).and_then(|()| {
+                if let (Some(executable), Some(share)) = (args.next(), args.next()) {
+                    self_install::register_linux_desktop(
+                        std::path::Path::new(&executable),
+                        std::path::Path::new(&share),
+                        true,
+                    )?;
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
                 eprintln!("tpui: {}: {error}", folder.display());
                 std::process::exit(1);
             }
@@ -1402,6 +1413,10 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         viewport,
+        #[cfg(windows)]
+        window_builder: (args.size.is_none() && window.size.is_none() && window.position.is_none()
+            && !window.maximized && !window.fullscreen)
+            .then(|| Box::new(host::fit_initial_window) as eframe::WindowBuilderHook),
         clipboard_shortcuts: false,
         ..Default::default()
     };
@@ -1466,17 +1481,17 @@ mod vsync_tests {
 
     #[test]
     fn cli_parses_positional_and_flag_deep_links() {
-        let positional = super::parse_args_from(["paseo://agent/ag-1".to_owned()]);
-        assert_eq!(positional.deep_link.as_deref(), Some("paseo://agent/ag-1"));
+        for scheme in ["TurboPaseo", "paseo", "TP"] {
+            let link = format!("{scheme}://agent/ag-1");
+            let positional = super::parse_args_from([link.clone()]);
+            assert_eq!(positional.deep_link.as_deref(), Some(link.as_str()));
 
-        let flagged = super::parse_args_from([
-            "--open-url".to_owned(),
-            "paseo://workspace/ws-2".to_owned(),
-        ]);
-        assert_eq!(flagged.deep_link.as_deref(), Some("paseo://workspace/ws-2"));
+            let flagged = super::parse_args_from(["--open-url".to_owned(), link.clone()]);
+            assert_eq!(flagged.deep_link.as_deref(), Some(link.as_str()));
+        }
 
-        let non_paseo = super::parse_args_from(["https://example.com".to_owned()]);
-        assert_eq!(non_paseo.deep_link, None);
+        let unrelated = super::parse_args_from(["https://example.com".to_owned()]);
+        assert_eq!(unrelated.deep_link, None);
     }
 
     #[test]

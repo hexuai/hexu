@@ -309,6 +309,8 @@ pub struct Session {
     spydr_tabs: BTreeSet<String>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     tab_order: BTreeMap<String, Vec<String>>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
+    pinned_workspace_order: crate::host_layout::PinnedWorkspaceOrder,
     closed_tabs: Vec<String>,
     #[serde(deserialize_with = "lenient")]
     tab_groups: TabGroupsState,
@@ -567,6 +569,7 @@ impl Session {
             },
             tabs: layout.tabs,
             spydr_tabs: layout.spydr_tabs,
+            pinned_workspace_order: layout.pinned_workspace_order,
             tab_order: layout.tab_order,
             closed_tabs: layout.closed_tabs,
             tab_groups: layout.tab_groups,
@@ -653,6 +656,7 @@ impl Session {
             HostLayout {
                 tabs: self.tabs,
                 spydr_tabs: self.spydr_tabs,
+                pinned_workspace_order: self.pinned_workspace_order,
                 tab_order: self.tab_order,
                 closed_tabs: self.closed_tabs,
                 tab_groups: self.tab_groups,
@@ -1320,6 +1324,47 @@ mod tests {
             .write_to(&mut png, image::ImageFormat::Png)
             .expect("png");
         png.into_inner()
+    }
+
+    #[test]
+    fn pinned_workspace_order_round_trips_for_each_daemon() {
+        let dir = TempDir::new("pinned-workspace-order");
+        let ctx = egui::Context::default();
+        let mut before = state();
+        let local = before.daemon_url.clone();
+        let remote = "ws://another-host:6767/ws";
+        let local_order = [("same-id".into(), (1, Some("local-pin".into())))].into();
+        let remote_order = [("same-id".into(), (0, Some("remote-pin".into())))].into();
+        before.pinned_workspace_order = local_order;
+        before.host_layouts.insert(host_key(remote), HostLayout {
+            pinned_workspace_order: remote_order,
+            ..HostLayout::default()
+        });
+        SessionKeeper::new(dir.0.clone(), WindowView::default()).save(&ctx, &before);
+
+        let mut after = state();
+        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        assert_eq!(after.pinned_workspace_order, before.pinned_workspace_order);
+        after.keep_layout();
+        after.clear_host_state();
+        after.daemon_url = remote.into();
+        after.restore_layout();
+        assert_eq!(after.pinned_workspace_order, before.host_layouts[&host_key(remote)].pinned_workspace_order);
+        assert_eq!(after.host_layouts[&host_key(&local)].pinned_workspace_order, before.pinned_workspace_order);
+
+        let legacy: Session = serde_json::from_value(serde_json::json!({
+            "daemonUrl": local,
+            "hostLayouts": { (host_key(remote)): { "tabs": ["a"] } },
+            "unknownFutureField": 1
+        })).unwrap();
+        assert!(legacy.pinned_workspace_order.is_empty());
+        assert!(legacy.host_layouts[&host_key(remote)].pinned_workspace_order.is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.0.join("session.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]

@@ -168,6 +168,46 @@ pub fn without_console(command: &mut Command) {
     let _ = command;
 }
 
+#[cfg(windows)]
+pub(crate) fn fit_initial_window(mut viewport: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETWORKAREA, SystemParametersInfoW, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    };
+
+    let Some(desired) = viewport.inner_size else { return viewport };
+    let mut work = RECT::default();
+    // SAFETY: SPI_GETWORKAREA writes a RECT to a valid output pointer.
+    if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0) } == 0 {
+        return viewport;
+    }
+    // SAFETY: This query has no arguments or side effects on the window.
+    let dpi = unsafe { GetDpiForSystem() };
+    let style = if viewport.decorations == Some(false) { WS_POPUP } else { WS_OVERLAPPEDWINDOW };
+    let mut frame = RECT::default();
+    // SAFETY: The function updates the initialized RECT for the given styles and DPI.
+    if dpi == 0 || unsafe { AdjustWindowRectExForDpi(&mut frame, style, 0, 0, dpi) } == 0 {
+        return viewport;
+    }
+    let scale = dpi as f32 / 96.0;
+    let frame_size = egui::vec2((frame.right - frame.left) as f32, (frame.bottom - frame.top) as f32);
+    let work_size = egui::vec2((work.right - work.left) as f32, (work.bottom - work.top) as f32);
+    let available = (work_size - frame_size) / scale;
+    if available.x < 1.0 || available.y < 1.0 {
+        return viewport;
+    }
+    let size = desired.min(available.floor());
+    let margin = ((work_size - size * scale - frame_size) * 0.5).floor();
+    viewport = viewport
+        .with_inner_size(size)
+        .with_position([(work.left as f32 + margin.x) / scale, (work.top as f32 + margin.y) / scale]);
+    if let Some(minimum) = viewport.min_inner_size {
+        viewport = viewport.with_min_inner_size(minimum.min(size));
+    }
+    viewport
+}
+
 /// `command` as the computer runs it, with its folder, arguments and variables. The variables show up
 /// in its process list.
 pub fn on_computer(command: &Command) -> Command {

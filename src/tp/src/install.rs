@@ -1,5 +1,9 @@
 use super::*;
 use files::{list, tag};
+
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "../../../native/tpui/install/url_handlers.rs"]
+mod url_handlers;
 pub const UI_MARK: &str = "X-Turbopaseo-Managed=true";
 pub fn release_bin(dir: &Path) -> Option<PathBuf> {
     ["paseo-tp", "paseo"]
@@ -33,7 +37,7 @@ pub fn desktop_exec(link: &Path) -> String {
         }
         escaped.push(ch)
     }
-    format!("Exec=\"{escaped}\"")
+    format!("Exec=\"{}\"", escaped.replace('\\', "\\\\"))
 }
 pub fn launcher(target: &Path, path: &Path) -> Result {
     #[cfg(unix)]
@@ -203,7 +207,7 @@ impl Paths {
         {
             let raw = fs::read_to_string(src)?;
 
-            let exec = desktop_exec(&link);
+            let exec = format!("{} %u", desktop_exec(&link));
             let icon = format!("Icon={}", dir.join("tpui.png").display());
             let mut body = raw
                 .lines()
@@ -233,6 +237,16 @@ impl Paths {
                 fs::remove_file(legacy)?;
                 changed = true
             }
+            #[cfg(target_os = "linux")]
+            if (old.is_none() || old.as_ref().is_some_and(|v| v.contains(UI_MARK)))
+                && raw.contains("x-scheme-handler/turbopaseo;")
+            {
+                url_handlers::register(dest.parent().unwrap());
+            }
+        }
+        #[cfg(windows)]
+        if let Err(err) = url_handlers::register(&target) {
+            warn(err);
         }
         Ok(changed)
     }

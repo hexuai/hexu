@@ -1,3 +1,6 @@
+mod content;
+pub(crate) use content::{Attachment, AttachmentKind, Extra, Reference};
+
 use crate::client::UiCommand;
 use crate::markdown::CachedMarkdown;
 use crate::state::AppState;
@@ -35,10 +38,19 @@ pub struct Post {
     /// The local hour and minute of `time`.
     #[serde(skip)]
     pub clock: String,
+    #[serde(skip)]
+    pub rich_body: Option<std::sync::Arc<(String, Vec<Extra>)>>,
 }
 
 impl Post {
     pub(crate) fn read_time(&mut self) {
+        let (_, body) = self.split_address_and_body();
+        self.rich_body = if body.contains("paseo://") || body.contains("tpui-attachment:") {
+            let parsed = content::split(body);
+            (!parsed.1.is_empty()).then(|| std::sync::Arc::new(parsed))
+        } else {
+            None
+        };
         let time = self.time.parse::<jiff::Timestamp>().ok();
         let Some(time) = time else { return };
         let local = time.to_zoned_datetime(jiff::tz::TimeZone::system());
@@ -141,8 +153,106 @@ pub struct Feed {
 #[derive(Default)]
 pub struct Draft {
     pub text: String,
+    pub attachments: Vec<Attachment>,
+    pub staging: Option<crossbeam_channel::Receiver<Vec<Result<Attachment, String>>>>,
     pub pending: Option<u64>,
     pub error: Option<String>,
+}
+
+/// Maximum post length accepted by the plugin, in UTF-16 units.
+pub const LONGEST_POST: usize = 4000;
+const MAX_ATTACHMENTS: usize = 8;
+
+impl Draft {
+    fn attachment_lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.attachments.iter().map(Attachment::markdown)
+    }
+
+    pub fn length(&self) -> usize {
+        let length = self.text.trim().encode_utf16().count();
+        length + self.attachment_lines().map(|line| line.encode_utf16().count() + 2).sum::<usize>()
+            - usize::from(length == 0 && !self.attachments.is_empty()) * 2
+    }
+
+    fn message(&self) -> String {
+        let mut text = self.text.trim().to_owned();
+        for line in self.attachment_lines() {
+            append_markdown(&mut text, &line);
+        }
+        text
+    }
+
+    pub fn stage(
+        &mut self,
+        ctx: &egui::Context,
+        cwd: String,
+        sources: impl FnOnce() -> Vec<Result<AttachmentSource, String>> + Send + 'static,
+    ) {
+        if self.pending.is_some() || self.staging.is_some() {
+            self.error = Some("Wait for the current board operation to finish.".into());
+            return;
+        }
+        let remaining = MAX_ATTACHMENTS.saturating_sub(self.attachments.len());
+        if remaining == 0 {
+            self.error = Some("A post can have up to eight attachments.".into());
+            return;
+        }
+        let (send, receive) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        self.error = None;
+        match std::thread::Builder::new().name("board attachments".into()).spawn(move || {
+            let sources = sources();
+            let too_many = sources.len() > remaining;
+            let mut results: Vec<_> = sources.into_iter().take(remaining).map(|source| {
+                match source? {
+                    AttachmentSource::Path(path) => Attachment::stage_path(&cwd, &path),
+                    AttachmentSource::Bytes(name, bytes) => Attachment::stage(&cwd, &name, &bytes),
+                }
+            }).collect();
+            if too_many {
+                results.push(Err("A post can have up to eight attachments.".into()));
+            }
+            let _ = send.send(results);
+            crate::media::wake_preview_panes(&ctx);
+        }) {
+            Ok(_) => self.staging = Some(receive),
+            Err(error) => self.error = Some(format!("Could not start attachment worker: {error}")),
+        }
+    }
+
+    pub fn receive_attachments(&mut self) {
+        let Some(staging) = &self.staging else { return };
+        let results = match staging.try_recv() {
+            Ok(results) => results,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                vec![Err("Attachment worker stopped.".into())]
+            }
+        };
+        self.staging = None;
+        let mut errors = Vec::new();
+        for result in results {
+            match result {
+                Ok(file) if !self.attachments.contains(&file) => self.attachments.push(file),
+                Ok(_) => {}
+                Err(reason) => errors.push(reason),
+            }
+        }
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+    }
+}
+
+pub enum AttachmentSource {
+    Path(std::path::PathBuf),
+    Bytes(String, std::sync::Arc<[u8]>),
+}
+
+pub fn append_markdown(text: &mut String, markdown: &str) {
+    text.truncate(text.trim_end().len());
+    if !text.is_empty() {
+        text.push_str("\n\n");
+    }
+    text.push_str(markdown);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -247,6 +357,8 @@ pub struct Board {
     pub jump: bool,
     /// The next frame scrolls to this specific post ID (e.g. from clicking a pinned topic).
     pub jump_to_post: Option<u64>,
+    pub reference_post: Option<u64>,
+    pub highlighted_post: Option<u64>,
     /// Monotonic revision bumped whenever the Owner avatar changes.
     pub owner_avatar_rev: u64,
     /// Error message shown in the Owner avatar picker when an import fails.
@@ -288,6 +400,8 @@ impl Default for Board {
             md_cache: BoardMdCache::default(),
             jump: false,
             jump_to_post: None,
+            reference_post: None,
+            highlighted_post: None,
             owner_avatar_rev: 0,
             avatar_error: None,
             avatar_picker_open: false,
@@ -399,6 +513,8 @@ impl Board {
             self.expanded.clear();
             self.active_swarm_thread = None;
             self.jump_to_post = None;
+            self.reference_post = None;
+            self.highlighted_post = None;
             self.pin_error = None;
             self.pin_pending = None;
             self.server_pins_known = false;
@@ -563,8 +679,9 @@ impl Board {
     pub fn submit(&mut self) -> Option<UiCommand> {
         let workspace = self.workspace.as_ref()?.clone();
         let draft = self.drafts.get_mut(&workspace)?;
-        let text = draft.text.trim();
-        if draft.pending.is_some() || text.is_empty() || self.error.is_some() || self.feed.is_none()
+        let text = draft.message();
+        if draft.pending.is_some() || draft.staging.is_some() || text.is_empty()
+            || text.encode_utf16().count() > LONGEST_POST || self.error.is_some() || self.feed.is_none()
         {
             return None;
         }
@@ -586,9 +703,16 @@ impl Board {
     ) -> Option<UiCommand> {
         let workspace = self.workspace.as_ref()?.clone();
         let draft = self.thread_drafts.get_mut(&(workspace.clone(), parent_id))?;
-        let text = draft.text.trim();
-        if draft.pending.is_some() || text.is_empty() || self.error.is_some() || self.feed.is_none()
+        let text = draft.message();
+        if draft.pending.is_some() || draft.staging.is_some() || text.is_empty()
+            || text.encode_utf16().count() > LONGEST_POST || self.error.is_some() || self.feed.is_none()
         {
+            return None;
+        }
+        if !supports_server_threads
+            && text.encode_utf16().count() + format!("[reply to #{parent_id}] ").len() > LONGEST_POST
+        {
+            draft.error = Some("The reply is too long for this daemon.".into());
             return None;
         }
         self.call += 1;
@@ -687,6 +811,7 @@ impl Board {
             Err(reason) => draft.error = Some(reason),
             Ok(value) => {
                 draft.text.clear();
+                draft.attachments.clear();
                 // Who posts has read the board up to there.
                 if self.workspace.as_ref() == Some(&workspace)
                     && let Some(id) = value.pointer("/post/id").and_then(Value::as_u64)
@@ -707,6 +832,41 @@ impl Board {
 }
 
 impl AppState {
+    pub fn open_board_reference(&mut self, target: Reference) -> Result<(), &'static str> {
+        match target {
+            Reference::Conversation { agent, row } => {
+                if !self.agents.contains_key(&agent) {
+                    return Err("That conversation is unavailable on this host.");
+                }
+                self.pending_timeline_jump = None;
+                self.select_agent(agent.clone());
+                if let Some(row) = row {
+                    self.jump_to_timeline_row(&agent, row);
+                }
+            }
+            Reference::Board { workspace, post } => {
+                if !self.workspaces.contains_key(&workspace)
+                    && self.board.workspace.as_deref() != Some(&workspace)
+                {
+                    return Err("That workspace is unavailable on this host.");
+                }
+                self.focus_mode = false;
+                self.show_right_explorer = true;
+                self.explorer.active_tab = crate::state::ExplorerTab::Board;
+                if self.explorer_workspace_id() != Some(&workspace) {
+                    self.select_workspace(workspace);
+                }
+                self.sync_board(true);
+                self.board.members_open = false;
+                self.board.detail = None;
+                self.board.highlighted_post = None;
+                self.board.reference_post = post;
+                self.changes.pane(crate::pane::Pane::Explorer);
+            }
+        }
+        Ok(())
+    }
+
     pub fn sync_board(&mut self, visible: bool) {
         let workspace = if visible && self.features().workspace_board {
             self.explorer_workspace_id()
@@ -721,9 +881,117 @@ impl AppState {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct ComposerTarget {
+    pub workspace: String,
+    pub thread: Option<u64>,
+    pub field: egui::Id,
+    pub rect: egui::Rect,
+}
+
+pub(crate) fn composer_target_key() -> egui::Id {
+    egui::Id::unique("board attachment target")
+}
+
+impl AppState {
+    pub(crate) fn board_attachment_root(&self, workspace: &str) -> Option<&str> {
+        if self.is_remote_host() {
+            return None;
+        }
+        self.workspaces.get(workspace)
+            .map(crate::protocol::WorkspaceDescriptor::directory)
+            .filter(|cwd| !cwd.is_empty() && std::path::Path::new(cwd).is_absolute())
+    }
+
+    pub(crate) fn board_attachment_target(
+        &self,
+        ctx: &egui::Context,
+        focused: bool,
+    ) -> Option<ComposerTarget> {
+        if !self.show_right_explorer || self.focus_mode
+            || self.explorer.active_tab != crate::state::ExplorerTab::Board
+            || self.active_view != crate::state::ActiveView::Conversation
+            || self.board.feed.is_none() || self.board.error.is_some()
+        {
+            return None;
+        }
+        let target = ctx.data(|data| data.get_temp::<ComposerTarget>(composer_target_key()))?;
+        if self.explorer_workspace_id() != Some(&target.workspace)
+            || self.board.workspace.as_deref() != Some(&target.workspace)
+            || self.board_attachment_root(&target.workspace).is_none()
+            || target.thread != self.board.detail.filter(|_| !self.board.members_open)
+        {
+            return None;
+        }
+        let matches = if focused {
+            ctx.memory(|memory| memory.has_focus(target.field))
+        } else {
+            ctx.input(|input| input.pointer.latest_pos().is_some_and(|pos| target.rect.contains(pos)))
+        };
+        matches.then_some(target)
+    }
+
+    pub(crate) fn stage_board_attachments(
+        &mut self,
+        ctx: &egui::Context,
+        target: ComposerTarget,
+        sources: impl FnOnce() -> Vec<Result<AttachmentSource, String>> + Send + 'static,
+    ) {
+        let Some(cwd) = self.board_attachment_root(&target.workspace).map(str::to_owned) else { return };
+        let draft = if let Some(thread) = target.thread {
+            self.board.thread_drafts.entry((target.workspace, thread)).or_default()
+        } else {
+            self.board.drafts.entry(target.workspace).or_default()
+        };
+        draft.stage(ctx, cwd, sources);
+        self.changes.pane(crate::pane::Pane::Explorer);
+    }
+}
+
+fn pending_reference_key() -> egui::Id {
+    egui::Id::unique("board reference clicked")
+}
+
+pub(crate) fn request_reference(ctx: &egui::Context, reference: Reference) {
+    ctx.data_mut(|data| data.insert_temp(pending_reference_key(), Some(reference)));
+    ctx.request_repaint();
+}
+
+pub(crate) fn take_pending_reference(ctx: &egui::Context) -> Option<Reference> {
+    ctx.data_mut(|data| data.remove_temp::<Option<Reference>>(pending_reference_key())).flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn board_attachment_post_uses_existing_payload_and_keeps_draft_on_failure() {
+        let mut board = Board::default();
+        board.select(Some("a".into()));
+        board.receive(board.watch(), Ok(Feed::default()));
+        let file = Attachment::stage("/unused", "report.pdf", b"report").unwrap();
+        let draft = board.drafts.entry("a".into()).or_default();
+        draft.text = "@tests Review this.".into();
+        draft.attachments.push(file.clone());
+        let UiCommand::PluginCall { method, input, call, .. } = board.submit().unwrap() else {
+            panic!("expected board plugin call");
+        };
+        assert_eq!(method, "post");
+        assert_eq!(input, json!({
+            "workspaceId": "a",
+            "text": format!("@tests Review this.\n\n{}", file.markdown()),
+        }));
+
+        board.answered(call, Err("Disconnected".into()));
+        assert_eq!(board.drafts["a"].text, "@tests Review this.");
+        assert_eq!(board.drafts["a"].attachments, [file]);
+        let UiCommand::PluginCall { call, .. } = board.submit().unwrap() else {
+            panic!("expected board plugin call");
+        };
+        board.answered(call, Ok(json!({ "post": { "id": 1 } })));
+        assert!(board.drafts["a"].attachments.is_empty());
+    }
 
     #[test]
     fn switching_boards_ignores_stale_posts_and_preserves_unsent_drafts() {

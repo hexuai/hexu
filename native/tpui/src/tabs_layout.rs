@@ -2,6 +2,7 @@
 
 use egui::Color32;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
@@ -95,15 +96,25 @@ pub struct TabGroup {
 
 /// Ordered items rendered in the tab strip after folding grouped tabs beside their group chip.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StripEntry {
-    Tab(String),
+pub enum StripEntry<'a> {
+    Tab(Cow<'a, String>),
     Group {
         group_id: String,
-        members: Vec<String>,
+        members: Cow<'a, [String]>,
     },
 }
 
-impl StripEntry {
+impl StripEntry<'_> {
+    pub fn into_owned(self) -> StripEntry<'static> {
+        match self {
+            Self::Tab(id) => StripEntry::Tab(Cow::Owned(id.into_owned())),
+            Self::Group { group_id, members } => StripEntry::Group {
+                group_id,
+                members: Cow::Owned(members.into_owned()),
+            },
+        }
+    }
+
     /// The tab order includes members of collapsed groups.
     pub fn tabs(&self) -> &[String] {
         match self {
@@ -302,39 +313,47 @@ impl TabGroupsState {
 
     /// Places pinned tabs first, then groups the remaining tabs by their first visible member.
     #[cfg(test)]
-    pub fn ordered_strip(&self, raw_tabs: &[String]) -> Vec<StripEntry> {
+    pub fn ordered_strip<'a>(&'a self, raw_tabs: &'a [String]) -> Vec<StripEntry<'a>> {
         self.strip_with_pins(raw_tabs).0
     }
 
     /// Also returns how many leading entries are pinned, for measuring and painting the strip.
     pub fn strip_with_pins<'a>(
-        &self,
+        &'a self,
         raw_tabs: impl IntoIterator<Item = &'a String, IntoIter: ExactSizeIterator + Clone>,
-    ) -> (Vec<StripEntry>, usize) {
+    ) -> (Vec<StripEntry<'a>>, usize) {
         let raw_tabs = raw_tabs.into_iter();
         let count = raw_tabs.len();
         if count == 0 || (self.groups.is_empty() && self.pinned.is_empty()) {
-            return (raw_tabs.cloned().map(StripEntry::Tab).collect(), 0);
+            return (raw_tabs.map(|id| StripEntry::Tab(Cow::Borrowed(id))).collect(), 0);
         }
-        enum Placement<'a> {
+        enum Placement {
             Free,
             Pinned,
-            Group(&'a TabGroup),
+            Group(usize),
         }
         let mut places: HashMap<_, _> = raw_tabs.clone().map(|id| (id, Placement::Free)).collect();
         let mut out = Vec::with_capacity(if self.groups.is_empty() { raw_tabs.len() } else { 0 });
         for id in &self.pinned {
             if let Some(place) = places.get_mut(id) {
                 *place = Placement::Pinned;
-                out.push(StripEntry::Tab(id.clone()));
+                out.push(StripEntry::Tab(Cow::Borrowed(id)));
             }
         }
         let pinned = out.len();
-        // The first membership wins, as in group_of. Pins always take precedence.
-        for group in &self.groups {
+        // A group can borrow its original member slice only if every member is visible and unpinned.
+        #[derive(Clone, Copy, Default)]
+        struct GroupState {
+            filtered: bool,
+            visited: bool,
+        }
+        let mut groups = vec![GroupState::default(); self.groups.len()];
+        for (index, group) in self.groups.iter().enumerate() {
             for id in &group.members {
-                if let Some(place @ Placement::Free) = places.get_mut(id) {
-                    *place = Placement::Group(group);
+                match places.get_mut(id) {
+                    Some(place @ Placement::Free) => *place = Placement::Group(index),
+                    Some(Placement::Group(_)) => {}
+                    _ => groups[index].filtered = true,
                 }
             }
         }
@@ -342,15 +361,28 @@ impl TabGroupsState {
         for tab in raw_tabs {
             match places[tab] {
                 Placement::Pinned => {}
-                Placement::Free => out.push(StripEntry::Tab(tab.clone())),
-                Placement::Group(group) if emitted.insert(group.id.as_str()) => {
-                    let mut members = Vec::with_capacity(group.members.len().min(count));
-                    members.extend(group.members.iter()
-                        .filter(|&id| matches!(places.get(id), Some(Placement::Group(_))))
-                        .cloned());
+                Placement::Free => out.push(StripEntry::Tab(Cow::Borrowed(tab))),
+                Placement::Group(index) => {
+                    let flags = &mut groups[index];
+                    if flags.visited {
+                        continue;
+                    }
+                    flags.visited = true;
+                    let group = &self.groups[index];
+                    if !emitted.insert(group.id.as_str()) {
+                        continue;
+                    }
+                    let members = if flags.filtered {
+                        let mut visible = Vec::with_capacity(group.members.len().min(count));
+                        visible.extend(group.members.iter()
+                            .filter(|&id| matches!(places.get(id), Some(Placement::Group(_))))
+                            .cloned());
+                        Cow::Owned(visible)
+                    } else {
+                        Cow::Borrowed(group.members.as_slice())
+                    };
                     out.push(StripEntry::Group { group_id: group.id.clone(), members });
                 }
-                Placement::Group(_) => {}
             }
         }
         (out, pinned)
@@ -358,7 +390,7 @@ impl TabGroupsState {
 
     /// Visual tab order matching `ordered_strip`, used for Ctrl+Tab and Alt+1..9.
     pub fn visual_tabs<'a>(
-        &self,
+        &'a self,
         raw_tabs: impl IntoIterator<Item = &'a String, IntoIter: ExactSizeIterator + Clone>,
     ) -> Vec<String> {
         let raw_tabs = raw_tabs.into_iter();
@@ -368,8 +400,11 @@ impl TabGroupsState {
         let mut out = Vec::with_capacity(raw_tabs.len());
         for entry in self.strip_with_pins(raw_tabs).0 {
             match entry {
-                StripEntry::Tab(id) => out.push(id),
-                StripEntry::Group { members, .. } => out.extend(members),
+                StripEntry::Tab(id) => out.push(id.into_owned()),
+                StripEntry::Group { members, .. } => match members {
+                    Cow::Borrowed(ids) => out.extend_from_slice(ids),
+                    Cow::Owned(ids) => out.extend(ids),
+                },
             }
         }
         out
@@ -1582,10 +1617,15 @@ impl BroadcastState {
         }
     }
 
+    #[cfg(test)]
     pub fn set_targets(&mut self, mut targets: Vec<String>) {
         let mut seen = HashSet::with_capacity(targets.len());
         let mut keep = targets.iter().map(|id| seen.insert(id)).collect::<Vec<_>>().into_iter();
         targets.retain(|_| keep.next().unwrap());
+        self.set_unique_targets(targets);
+    }
+
+    pub(crate) fn set_unique_targets(&mut self, targets: Vec<String>) {
         self.active = !targets.is_empty();
         self.targets = targets;
     }
@@ -1663,6 +1703,24 @@ mod tests {
     }
 
     #[test]
+    fn complete_groups_borrow_members_and_detached_strips_survive_mutation() {
+        let raw = ["a", "b", "c"].map(String::from);
+        let mut groups = TabGroupsState::default();
+        let group = groups.create_group(Some("c".into()), None);
+        groups.add_tab("b", &group);
+        let (strip, _) = groups.strip_with_pins(&raw);
+        let [StripEntry::Tab(Cow::Borrowed(id)), StripEntry::Group { members: Cow::Borrowed(ids), .. }] =
+            strip.as_slice() else { panic!("unfiltered strip copied strings") };
+        assert!(std::ptr::eq(*id, &raw[0]));
+        assert!(std::ptr::eq(*ids, groups.groups[0].members.as_slice()));
+        let snapshot: Vec<_> = strip.into_iter().map(StripEntry::into_owned).collect();
+        groups.remove_tab("c");
+        groups.toggle_pin("b");
+        assert_eq!(snapshot[1].tabs(), ["c", "b"]);
+        assert_eq!(groups.visual_tabs(&raw), ["b", "a", "c"]);
+    }
+
+    #[test]
     fn ordering_large_groups_does_not_scan_membership_per_tab() {
         let raw: Vec<_> = (0..4096).map(|i| format!("tab-{i:04}")).collect();
         let mut groups = TabGroupsState::default();
@@ -1694,7 +1752,7 @@ mod tests {
             groups.groups[0].members = subset(bits >> 8);
             groups.groups[1].members = vec!["d".into(), "b".into(), "a".into()];
             let mut expected: Vec<_> = groups.pinned.iter()
-                .filter(|id| raw.contains(id)).cloned().map(StripEntry::Tab).collect();
+                .filter(|id| raw.contains(id)).map(|id| StripEntry::Tab(Cow::Borrowed(id))).collect();
             let pins = expected.len();
             let mut emitted = HashSet::new();
             for id in raw.iter().filter(|id| !groups.is_pinned(id)) {
@@ -1702,10 +1760,10 @@ mod tests {
                     if emitted.insert(&group.id) {
                         let members = group.members.iter()
                             .filter(|m| raw.contains(m) && !groups.is_pinned(m)).cloned().collect();
-                        expected.push(StripEntry::Group { group_id: group.id.clone(), members });
+                        expected.push(StripEntry::Group { group_id: group.id.clone(), members: Cow::Owned(members) });
                     }
                 } else {
-                    expected.push(StripEntry::Tab(id.clone()));
+                    expected.push(StripEntry::Tab(Cow::Borrowed(id)));
                 }
             }
             assert_eq!(groups.strip_with_pins(&raw), (expected, pins), "case {bits}");
@@ -1746,12 +1804,12 @@ mod tests {
         assert_eq!(
             strip,
             vec![
-                StripEntry::Tab("a".into()),
+                StripEntry::Tab(Cow::Owned("a".into())),
                 StripEntry::Group {
                     group_id: g1.clone(),
-                    members: vec!["b".into(), "d".into()],
+                    members: Cow::Owned(vec!["b".into(), "d".into()]),
                 },
-                StripEntry::Tab("c".into()),
+                StripEntry::Tab(Cow::Owned("c".into())),
             ]
         );
         assert_eq!(groups.visual_tabs(&raw), vec!["a", "b", "d", "c"]);

@@ -523,7 +523,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         Some(BroadcastAction::Clear) => state.clear_broadcast(),
         None => {}
     }
-    if let Some(behavior) = trigger_send {
+    if trigger_send.is_some() && state.dictation.is_recording() {
+        state.finish_dictation(ui.ctx());
+    } else if let Some(behavior) = trigger_send
+        && !state.dictation.is_transcribing()
+    {
         let has_text = !state.composer_text.trim().is_empty() && !state.composer_text.trim_start().starts_with('/');
         state.send_composer_message_as(behavior);
         if advance && has_text && state.composer_text.is_empty() {
