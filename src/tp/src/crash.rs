@@ -225,9 +225,13 @@ mod tests {
         report.save(&dir, 10).unwrap();
         report.payload = "assertion failed: https://me:password@example.org ghp_SECRET";
         report.save(&dir, 13).unwrap();
-        let paths = files::list(&dir);
+        let paths: Vec<_> = files::list(&dir)
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
+            .collect();
         assert_eq!(paths.len(), 1);
         let path = &paths[0];
+        assert!(fs::read(path.with_extension("lock")).unwrap().is_empty());
         assert_eq!(path.file_name().unwrap(), "tpui-2be6ff8eea3a23ea.json");
         let raw = read(path).unwrap();
         for secret in ["hunter2", "password", "ghp_", "alice", "example.org"] {

@@ -444,3 +444,20 @@ fn repinned_workspaces_follow_the_custom_order_with_new_pins() {
     assert!(state.reorder_pinned_workspace("d", "a", false));
     assert!(!state.pinned_workspace_order.contains_key("b"));
 }
+
+
+#[test]
+fn pin_acknowledgement_and_failed_unpin_preserve_custom_order() {
+    let mut state = pinned_workspace_state();
+    state.toggle_workspace_pin("unpinned".into());
+    assert!(state.reorder_pinned_workspace("unpinned", "a", false));
+    let confirmed_at = Some("2026-12-02T00:00:00Z".to_owned());
+    state.finish_workspace_pin("unpinned", Some((true, confirmed_at.clone())));
+    assert_eq!(state.pinned_workspace_order["unpinned"].1, confirmed_at);
+    assert_eq!(state.sorted_workspace_ids[0], "unpinned");
+
+    state.toggle_workspace_pin("unpinned".into());
+    state.finish_workspace_pin("unpinned", None);
+    assert_eq!(state.workspaces["unpinned"].pinned_at, confirmed_at);
+    assert_eq!(state.sorted_workspace_ids[0], "unpinned");
+}

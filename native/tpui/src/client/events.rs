@@ -417,6 +417,11 @@ pub enum DaemonEvent {
         request_id: String,
         error: String,
     },
+    WorkspacePinned {
+        workspace_id: String,
+        pinned: bool,
+        pinned_at: Option<String>,
+    },
     WorkspacePinFailed {
         workspace_id: String,
         pinned: bool,

@@ -865,7 +865,7 @@ impl Plan {
             }
         }
         let stage = p.opt.join(".stage");
-        if stage.exists() && !p.prefix.join("opt/.turbopaseo.lock").exists() {
+        if stage.exists() && !Lock::is_held(&p.prefix.join("opt/.turbopaseo.lock")) {
             self.finding(
                 "cleanup.opt_stage",
                 "warning",

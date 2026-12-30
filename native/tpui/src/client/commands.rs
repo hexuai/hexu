@@ -471,6 +471,9 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
             result: Err(error()),
         },
         UiCommand::ListLocalSpeechModels => DaemonEvent::LocalSpeechModelsLoaded(Err(error())),
+        UiCommand::DownloadLocalSpeechModel { .. } | UiCommand::DeleteLocalSpeechModel { .. } => {
+            DaemonEvent::LocalSpeechModelActionFailed(error())
+        }
         UiCommand::DictationStreamStart { dictation_id, .. }
         | UiCommand::DictationStreamFinish { dictation_id, .. } => {
             DaemonEvent::DictationError { dictation_id, error: error(), retryable: false }
@@ -522,8 +525,6 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         | UiCommand::PluginReload { .. }
         | UiCommand::PluginRemove { .. }
         | UiCommand::PluginLogsGet { .. }
-        | UiCommand::DownloadLocalSpeechModel { .. }
-        | UiCommand::DeleteLocalSpeechModel { .. }
         | UiCommand::ReconcileAgentSkills => DaemonEvent::ErrorBanner(error()),
         // A new connection asks for these again, or they have no use without one. An error for
         // `ListProviderSubagents` would make the window ask again in each frame.
@@ -576,7 +577,7 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
     })
 }
 
-/// `send_id` is the request ID of a message.
+/// `send_id` correlates messages and tracked mutations with daemon replies.
 pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
     match cmd {
         UiCommand::SubscribeTimelines { agent_ids } => {
@@ -736,7 +737,7 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         }
         UiCommand::CloseTerminal { terminal_id } => Some(crate::protocol::wrap_session(json!({
             "type": "kill_terminal_request",
-            "requestId": next_req_id("terminal_close"),
+            "requestId": send_id,
             "terminalId": terminal_id,
         }))),
         UiCommand::ResizeTerminal { terminal_id, rows, cols, claim } => {
@@ -750,16 +751,16 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         }
         UiCommand::PluginList => Some(build_plugin_list(&next_req_id("plist"))),
         UiCommand::PluginEnable { plugin_id } => {
-            Some(build_plugin_enable(&next_req_id("pen"), &plugin_id))
+            Some(build_plugin_enable(send_id, &plugin_id))
         }
         UiCommand::PluginDisable { plugin_id } => {
-            Some(build_plugin_disable(&next_req_id("pdis"), &plugin_id))
+            Some(build_plugin_disable(send_id, &plugin_id))
         }
         UiCommand::PluginReload { plugin_id } => {
-            Some(build_plugin_reload(&next_req_id("prel"), &plugin_id))
+            Some(build_plugin_reload(send_id, &plugin_id))
         }
         UiCommand::PluginRemove { plugin_id } => {
-            Some(build_plugin_remove(&next_req_id("prem"), &plugin_id))
+            Some(build_plugin_remove(send_id, &plugin_id))
         }
         UiCommand::PluginLogsGet { plugin_id } => {
             Some(build_plugin_logs_get(&next_req_id("plogs"), &plugin_id))
@@ -767,7 +768,7 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         UiCommand::PluginCatalogGet => Some(build_plugin_catalog_get(&next_req_id("pcat"))),
         UiCommand::ReconcileAgentSkills => Some(crate::protocol::wrap_session(json!({
             "type": "agent.skills.reconcile.request",
-            "requestId": next_req_id("skills-install"),
+            "requestId": send_id,
         }))),
         UiCommand::SetDaemonConfig(patch) => {
             Some(build_set_daemon_config(&next_req_id("dcfgset"), &patch))
@@ -776,10 +777,10 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             Some(build_speech_local_models_list(&next_req_id("slmlist")))
         }
         UiCommand::DownloadLocalSpeechModel { model_id } => {
-            Some(build_speech_local_models_download(&next_req_id("slmdown"), &model_id))
+            Some(build_speech_local_models_download(send_id, &model_id))
         }
         UiCommand::DeleteLocalSpeechModel { model_id } => {
-            Some(build_speech_local_models_delete(&next_req_id("slmdel"), &model_id))
+            Some(build_speech_local_models_delete(send_id, &model_id))
         }
         UiCommand::ListProviderSubagents { parent_agent_id } => {
             Some(build_list_provider_subagents(&next_req_id("pslist"), &parent_agent_id))

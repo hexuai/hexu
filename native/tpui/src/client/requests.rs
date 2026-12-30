@@ -167,6 +167,7 @@ pub(super) struct Requests {
     pub(super) connected_server_id: Option<String>,
     /// Set when any optimistic/tracked mutation dropped during disconnect so reconnect fetches full lists
     /// instead of relying solely on TP3 delta-resume.
+    pub(super) mutations: HashMap<String, super::UiCommand>,
     pub(super) needs_full_refresh_on_reconnect: bool,
 }
 
