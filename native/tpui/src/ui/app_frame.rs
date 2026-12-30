@@ -523,9 +523,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
     state.confirm_manager_resource_action(&ctx);
+    let sortie_modal = state.confirm_sortie(&ctx);
     show_loss_question(&ctx, state);
     accounts::show_account_dialog(&ctx, state);
-    let is_covered = state.loss_question.is_some()
+    let is_covered = sortie_modal
+        || state.loss_question.is_some()
         || state.manager.resources.confirming()
         || state.account_dialog.is_some()
         || state.yolo_confirm_open

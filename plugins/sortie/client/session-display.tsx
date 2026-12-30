@@ -58,6 +58,44 @@ function stateColor(state: string, theme: Theme) {
   return theme.colors.foregroundMuted;
 }
 
+function Meter({
+  theme,
+  label,
+  value,
+}: {
+  theme: Theme;
+  label: string;
+  value: number;
+}) {
+  const { colors } = theme;
+  const percent = Math.max(0, Math.min(100, Math.round(value)));
+  return (
+    <View style={{ flex: 1, gap: 5 }}>
+      <Text
+        style={{
+          color: colors.foreground,
+          fontSize: small(theme),
+          fontWeight: "600",
+        }}
+      >
+        {label + " " + percent + "%"}
+      </Text>
+      <View
+        style={{ height: 5, backgroundColor: colors.border, borderRadius: 3 }}
+      >
+        <View
+          style={{
+            height: 5,
+            width: `${percent}%`,
+            backgroundColor: colors.accent,
+            borderRadius: 3,
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
 export function SessionRow({
   theme,
   session,
@@ -85,52 +123,77 @@ export function SessionRow({
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
-        gap: 10,
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        backgroundColor: pressed ? colors.surface2 : "transparent",
+        gap: 8,
+        padding: 12,
+        borderWidth: 1,
+        borderRadius: 9,
+        borderColor: pressed ? colors.accent : colors.border,
+        backgroundColor: pressed ? colors.surface2 : colors.surface1,
       })}
     >
-      <Icon
-        name={machineIcons[session.machine] ?? "MessageCircleQuestionMark"}
-        size={16}
-        color={stateColor(session.machine, theme)}
-      />
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text
-          numberOfLines={1}
-          style={{
-            color: colors.foreground,
-            fontSize: theme.fontSize?.base ?? 14,
-            fontWeight: "500",
-          }}
-        >
-          {session.name || session.id}
-        </Text>
-        <Text
-          numberOfLines={1}
-          style={{ color: colors.foregroundMuted, fontSize: small(theme) }}
-        >
-          {[
-            machineLabel(session.machine),
-            session.backend,
-            session.profile,
-            showRepo ? session.repo : "",
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </Text>
-      </View>
-      <View style={{ alignItems: "flex-end", gap: 2 }}>
-        <Note theme={theme}>{age(session.created)}</Note>
+      <View style={{ flex: 1, gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text
+            numberOfLines={1}
+            style={{
+              flex: 1,
+              color: colors.foreground,
+              fontSize: theme.fontSize?.base ?? 14,
+              fontWeight: "600",
+            }}
+          >
+            {session.name || session.id}
+          </Text>
+          <Icon
+            name={machineIcons[session.machine] ?? "MessageCircleQuestionMark"}
+            size={15}
+            color={stateColor(session.machine, theme)}
+          />
+          <Text
+            style={{
+              color: colors.foreground,
+              fontSize: small(theme),
+              fontWeight: "600",
+            }}
+          >
+            {machineLabel(session.machine)}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text
+            numberOfLines={1}
+            style={{
+              flex: 1,
+              color: colors.foregroundMuted,
+              fontSize: small(theme),
+            }}
+          >
+            {[session.backend, session.profile].filter(Boolean).join(" · ")}
+          </Text>
+          <Note theme={theme}>{age(session.created)}</Note>
+        </View>
+        {showRepo && session.repo ? (
+          <Text
+            numberOfLines={1}
+            style={{ color: colors.foregroundMuted, fontSize: small(theme) }}
+          >
+            {[session.repo, session.branch].filter(Boolean).join(" · ")}
+          </Text>
+        ) : null}
         {load ? (
-          <Note theme={theme}>
-            {`CPU ${Math.round(load.cpu)}% · RAM ${Math.round(
-              (load.memoryUsed / load.memoryTotal) * 100
-            )}%`}
-          </Note>
+          <View style={{ flexDirection: "row", gap: 12 }}>
+            <Meter theme={theme} label="CPU" value={load.cpu} />
+            {load.memoryTotal > 0 ? (
+              <Meter
+                theme={theme}
+                label="RAM"
+                value={(100 * load.memoryUsed) / load.memoryTotal}
+              />
+            ) : null}
+          </View>
         ) : null}
       </View>
+      <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
     </Pressable>
   );
 }
@@ -286,7 +349,16 @@ export function SessionDetails({
 
   return (
     <View style={{ gap: 18 }}>
-      <View style={{ gap: 8 }}>
+      <View
+        style={{
+          gap: 12,
+          padding: 12,
+          backgroundColor: theme.colors.surface1,
+          borderRadius: 9,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
+        }}
+      >
         {removed ? (
           <Note theme={theme}>
             This session is no longer in the list. These are its last known
@@ -323,6 +395,7 @@ export function SessionDetails({
       </View>
       {overview}
       <View style={{ gap: 6 }}>
+        <SectionTitle theme={theme}>Machine details</SectionTitle>
         <RowGroup
           theme={theme}
           rows={[

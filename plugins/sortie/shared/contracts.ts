@@ -122,6 +122,8 @@ export const launchProfiles = defineRpc({
 
 export const terminalActions = [
   "attach",
+  "shell",
+  "sync",
   "follow",
   "launch",
   "stop",

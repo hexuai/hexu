@@ -36,6 +36,8 @@ export async function loadProfiles() {
 
 const sessionCommands = {
   attach: { title: "Attach", args: ["attach"] },
+  shell: { title: "Shell", args: ["ssh"] },
+  sync: { title: "Sync", args: ["sync"] },
   follow: {
     title: "Follow logs",
     args: ["logs", "--follow=true", "--tail=100"],
@@ -112,6 +114,7 @@ export async function openSortieTerminal(
         }
         const command = sessionCommands[input.action];
         args = [...command.args, session.id];
+        if (input.action === "sync") args.push(".", "~/sortie-sync");
         title = `Sortie · ${command.title} · ${session.name || session.id}`;
       }
       try {

@@ -18,7 +18,7 @@ Running sessions sort first. Header shows list age; failed refreshes keep the pr
 
 ## Live stats
 
-**Show live stats** graphs CPU, memory, disk, and network (last 2 min) for running machines on the current page (and in details) using one `sortie stats` SSH stream per machine (wakes sleeping machines; stops 15 s after last panel closes; persists until **Stop** or app close in native clients).
+**Show live stats** graphs CPU, memory, disk, and network (last 2 min) for running machines on the current page (and in details) using one `sortie stats` SSH stream per machine (wakes sleeping machines; stops 15 s after last panel closes; persists until **Stop stats** or app close in native clients).
 
 ## Sortie Manager
 
@@ -34,6 +34,7 @@ On-demand preview (<=200 lines, 16,000 chars) reads local saved log only (never 
 
 ## Workspace terminals
 
-- **Open terminal:** attaches from workspace. **Follow logs:** live tail in a separate terminal (close to stop).
+- **Sync** uploads the selected workspace to `~/sortie-sync` on a running machine. Check for secrets first. Matching files are overwritten and remote-only files remain.
+- **Open shell** starts SSH. **Attach** reconnects to the workload. **Follow logs** streams output in a separate terminal. Close it to stop following.
 - **Launch session:** detached Git workspace run (review repo, branch, backend, profile; may incur charges; progress/errors in terminal).
 - **Stop workload:** keeps machine. **Resume machine:** Grok/RunPod only. **Release machine:** requires exact name (or ID if unnamed) and runs Sortie's removal checks. Refresh list after command finishes.
