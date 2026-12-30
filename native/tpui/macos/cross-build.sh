@@ -58,7 +58,8 @@ download apple_stubs.py 94b668bc4099ca90b2be365b273643d971f72ec9d9d3489c280946c5
 download include/assert.h a9756802e5eb04f7873e26ad031a834206035a3e7637932741b4b67f646d6b52
 download include/string.h f435df8bae793efd6cfd6b85d55ffca7d0fb0b24bdff06f13fe8bebaf5261051
 
-cargo fetch --locked --target "$target" --manifest-path "$manifest"
+host=$(rustc -vV | sed -n 's/^host: //p')
+cargo fetch --locked --target "$target" --target "$host" --manifest-path "$manifest"
 if [[ "$product" == tpui ]]; then
     if [[ -z "${TPUI_GHOSTTY_PREFIX:-}" ]]; then
         make tpui-ghostty TPUI_GHOSTTY_DIR="ghostty-vt-$cpu" TPUI_ZIG_TARGET="$ZIG_TARGET"
