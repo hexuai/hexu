@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { anchors, benchmarks, copyBadges, docUrl, downloads, themeNote, validateTour, type Release } from "./build.ts";
 import { tour } from "./tour.ts";
 
@@ -63,6 +63,33 @@ test("the themes are marked as unreleased only for releases without them", () =>
 test("headings get the anchors of GitHub", () => {
   const found = anchors("# A `tp` & [link](x.md)\n## Same\n## Same\n```sh\n# comment\n```\n");
   expect([...found]).toEqual(["a-tp--link", "same", "same-1"]);
+});
+
+test("the quickstart and documentation index resolve to different READMEs", () => {
+  expect(docUrl("README.md#quickstart")).toEndWith("/blob/main/README.md#quickstart");
+  expect(docUrl("docs/README.md#using-tpui")).toEndWith("/blob/main/docs/README.md#using-tpui");
+});
+
+test("the documentation index links every page and local links resolve", () => {
+  const root = resolve(import.meta.dir, "..");
+  const index = join(root, "docs/README.md");
+  const pages = [...new Bun.Glob("docs/**/*.md").scanSync({ cwd: root, absolute: true })];
+  const indexed = new Set<string>();
+  for (const page of [join(root, "README.md"), ...pages]) {
+    const html = Bun.markdown.html(readFileSync(page, "utf8"));
+    for (const [, url] of html.matchAll(/ (?:href|src|srcset)="([^"]+)"/g)) {
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) continue;
+      const [path, fragment] = url.split("#");
+      const file = path ? resolve(dirname(page), decodeURIComponent(path.split("?")[0])) : page;
+      const context = page + " links to " + url;
+      expect(existsSync(file), context).toBe(true);
+      if (fragment) expect(anchors(readFileSync(file, "utf8")), context).toContain(decodeURIComponent(fragment));
+      if (page === index) indexed.add(file);
+    }
+  }
+  for (const page of pages) {
+    if (page !== index) expect(indexed, "Missing from docs/README.md").toContain(page);
+  }
 });
 
 test("a missing guide or heading fails", () => {
