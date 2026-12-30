@@ -214,7 +214,7 @@ fn show_summary(ui: &mut Ui, p: &Palette, view: View, period: UsagePeriod, stats
 }
 
 /// The local day, such as "Dec 24, 2026".
-fn day(at: i64) -> String {
+pub(super) fn day(at: i64) -> String {
     let Ok(at) = jiff::Timestamp::from_second(at) else { return String::new() };
     at.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%b %-d, %Y").to_string()
 }

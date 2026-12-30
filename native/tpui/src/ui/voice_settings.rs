@@ -12,7 +12,7 @@ use crate::ui::settings::{
 };
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, badge, card, menu_row, muted,
-    notice, paint_hover, paint_icon, paint_truncated_text, segmented_control, select, text_field,
+    notice, paint_hover, paint_radio, paint_truncated_text, segmented_control, select, text_field,
     toggle_switch, wrapped_galley,
 };
 use egui::{Align, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
@@ -323,7 +323,7 @@ pub fn show_audio_settings(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> 
             ui,
             p,
             "Mute system audio while dictating",
-            "Temporarily mutes system speakers during recording and restores the previous mute state when dictation stops.",
+            "Mute the speakers while recording and restore them afterwards.",
             |ui| {
                 changed |= toggle_switch(
                     ui,
@@ -1154,12 +1154,7 @@ fn show_local_model_row(
         }
     }
     let cy = title_row.center().y;
-    let (icon, icon_color) = if selected {
-        (Icon::CircleCheck, p.accent_bright)
-    } else {
-        (Icon::Circle, p.foreground_muted)
-    };
-    paint_icon(ui, icon, Pos2::new(rect.left() + 8.0, cy), 16.0, icon_color);
+    paint_radio(ui, p, Pos2::new(rect.left() + 7.0, cy), selected);
     let left = rect.left() + INDENT;
     let right = if stacked { rect.right() } else { controls.left() - 12.0 };
     let weight = if selected { Weight::SemiBold } else { Weight::Medium };

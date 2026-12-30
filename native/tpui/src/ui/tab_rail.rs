@@ -1,14 +1,14 @@
 use crate::flow;
 use crate::icons::Icon;
 use crate::keybindings::ShortcutAction;
-use crate::motion;
+use crate::motion::{self, ZenControl};
 use crate::pane::{self, Pane};
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{Palette, ui_row};
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::widgets::{ButtonKind, IconButton, TextButton, pulse_phase, tooltip};
 use crate::ui::{
-    CARD_MARGIN, across, arena, browser, overview, palette_keys, tabs, terminal, vibe, widgets,
+    CARD_MARGIN, across, arena, browser, overview, palette_keys, spydr, tabs, terminal, vibe, widgets,
 };
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
@@ -24,21 +24,79 @@ pub(super) fn paint_fade(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
+/// Computes a retention key for [`Pane::Chrome`] covering every state read by `show_tab_rail`.
+pub(super) fn chrome_rail_key(
+    state: &AppState,
+    tabs_on_left: bool,
+    width: f32,
+    chrome: f32,
+    shell_right: f32,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = widgets::FxHasher::default();
+    std::mem::discriminant(&state.active_view).hash(&mut h);
+    state.selected_agent_id.hash(&mut h);
+    state.selected_workspace_id.hash(&mut h);
+    state.show_left_sidebar.hash(&mut h);
+    state.show_right_explorer.hash(&mut h);
+    state.focus_mode.hash(&mut h);
+    tabs_on_left.hash(&mut h);
+    state.is_split().hash(&mut h);
+    state.block_details.is_some().hash(&mut h);
+    overview::is_open(state).hash(&mut h);
+    state.update_ready.hash(&mut h);
+    state.yolo_mode.hash(&mut h);
+    state.vibe.is_running().hash(&mut h);
+    state.config.zen_mode.hash(&mut h);
+    state.command_center.open.hash(&mut h);
+    state.browser.handle.is_some().hash(&mut h);
+    state.browser.tabs.len().hash(&mut h);
+    state.browser.selected_tab_id.hash(&mut h);
+    for tab in &state.browser.tabs {
+        tab.browser_id.hash(&mut h);
+        tab.title.hash(&mut h);
+        tab.url.hash(&mut h);
+    }
+    state.terminal_tabs.entries.len().hash(&mut h);
+    state.terminal_tabs.selected.hash(&mut h);
+    state.terminal_tabs.creating.hash(&mut h);
+    for entry in &state.terminal_tabs.entries {
+        entry.id.hash(&mut h);
+        entry.name.hash(&mut h);
+    }
+    state.config.builtin_plugin_uis.use_agent_arena().hash(&mut h);
+    state
+        .arena
+        .is_pinned_for_active(state.selected_workspace_id.as_deref())
+        .hash(&mut h);
+    state.has_spydr_tab().hash(&mut h);
+    matches!(state.connection, ConnectionState::Connected(_)).hash(&mut h);
+    state.selected_directory().hash(&mut h);
+    state.open_tabs.len().hash(&mut h);
+    width.to_bits().hash(&mut h);
+    chrome.to_bits().hash(&mut h);
+    shell_right.to_bits().hash(&mut h);
+    h.finish()
+}
+
 /// Paint-order index where tabs start (after buttons).
 pub(super) fn show_tab_rail(
     ui: &mut Ui,
     state: &mut AppState,
     p: &Palette,
     tabs_on_left: bool,
-    chrome: f32,
+    shell_right: f32,
+    id: egui::Id,
 ) -> egui::layers::ShapeIdx {
+    let chrome = state.zen_panels.tabs();
+    let flying = state.zen_panels.flying();
+    let in_zen = state.zen_panels.in_zen();
     let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = bar_center(ui, bar);
-    let id = ui.scope_id();
     let mut left = bar.left() + 8.0;
     let panel_controls = (chrome < 1.0).then(|| motion::mark(ui));
-    let sidebar_hidden = !state.show_left_sidebar || state.focus_mode || chrome == 0.0;
+    let sidebar_hidden = !state.show_left_sidebar || state.focus_mode || in_zen;
     if sidebar_hidden && chrome > 0.0 {
         let sidebar_key = state.config.keybindings.display_for(ShortcutAction::ToggleSidebar);
         let show = IconButton::new(Icon::PanelLeft, "Show sidebar").shortcut(&sidebar_key);
@@ -96,6 +154,22 @@ pub(super) fn show_tab_rail(
         flow::fade_since(ui, from, chrome);
     }
     right -= 30.0;
+    let zen_right = shell_right - 8.0 - 14.0 - 30.0;
+    let zen_bar = Rect::from_center_size(
+        Pos2::new(zen_right - 45.0, cy),
+        Vec2::new(120.0, 28.0),
+    );
+    if flying || in_zen {
+        ui.painter().rect_filled(zen_bar, 8.0, p.surface1.gamma_multiply(state.zen_panels.bar()));
+    }
+    if !flying && !in_zen && sidebar_hidden {
+        state.zen_panels.record_home(ZenControl::Vibe, Pos2::new(right - 30.0, cy));
+        state.zen_panels.record_home(ZenControl::Zen, Pos2::new(right - 60.0, cy));
+        state.zen_panels.record_home(ZenControl::Search, Pos2::new(right - 90.0, cy));
+    }
+    if in_zen {
+        right = zen_right;
+    }
     let focus = if state.focus_mode {
         IconButton::new(Icon::Minimize2, "Leave focus mode").active(true)
     } else {
@@ -109,7 +183,7 @@ pub(super) fn show_tab_rail(
     {
         state.focus_mode = !state.focus_mode;
     }
-    if sidebar_hidden {
+    if !flying && sidebar_hidden {
         right -= 30.0;
         if state.vibe.shows_dock_orb() {
             vibe::show_dock_orb(ui, state, p, Pos2::new(right, cy), id.with("vibe"));
@@ -153,6 +227,55 @@ pub(super) fn show_tab_rail(
             state.command_center.open_with_scope(CommandScope::All);
         }
     }
+
+    if flying {
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("zen_control_flight"));
+        let painter = ui.ctx().layer_painter(layer);
+        let normal_focus = if state.show_right_explorer && !state.focus_mode {
+            zen_right - state.right_explorer_width
+        } else {
+            zen_right
+        };
+        for (index, (control, icon)) in [
+            (ZenControl::Vibe, Icon::Disc3),
+            (ZenControl::Zen, Icon::Leaf),
+            (ZenControl::Search, Icon::Search),
+        ].into_iter().enumerate() {
+            let beside_focus = (index + 1) as f32 * 30.0;
+            let slot = Pos2::new(zen_right - beside_focus, cy);
+            let fallback = Pos2::new(normal_focus - beside_focus, cy);
+            let home = state.zen_panels.home(control, fallback);
+            let flight = state.zen_panels.flight(control);
+            let center = motion::zen_control_position(home, slot, flight);
+            let mut painter = painter.clone();
+            painter.set_opacity(motion::zen_control_opacity(home, slot, flight));
+            let small_home = matches!(control, ZenControl::Vibe | ZenControl::Zen)
+                && state.show_left_sidebar && !state.focus_mode;
+            let size = if small_home { 16.0 - 2.0 * flight } else { 16.0 };
+            if matches!(control, ZenControl::Vibe) && state.vibe.is_minimized() {
+                vibe::paint_dock_orb_in_zen_flight(&painter, state, p, center);
+            } else {
+                let tint = match control {
+                    ZenControl::Search if state.command_center.open => p.foreground,
+                    ZenControl::Zen => p.foreground.lerp_to_gamma(p.foreground_muted, flight),
+                    _ => p.foreground_muted,
+                };
+                if matches!(control, ZenControl::Zen) && !p.win2k && !p.winxp {
+                    let mut ground = painter.clone();
+                    ground.multiply_opacity(state.zen_panels.bar());
+                    let rect = Rect::from_center_size(center, Vec2::splat(28.0));
+                    widgets::paint_latched(&ground, p, rect, 6, widgets::selected_fill(p));
+                }
+                widgets::paint_icon_at(ui.ctx(), &painter, icon, center, size, tint);
+            }
+        }
+    }
+    if flying && sidebar_hidden {
+        right -= 90.0;
+    }
+    // Without a sidebar the room for three controls is there already.
+    let aside = if flying && !sidebar_hidden { 90.0 * state.zen_panels.room() } else { 0.0 };
+    right -= aside;
 
     let in_conversation =
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
@@ -199,8 +322,10 @@ pub(super) fn show_tab_rail(
     }
 
     right -= 14.0 + 8.0;
+    // In the classic themes the icons are below the middle of the bar.
+    let beside_icons = |right: f32| Rect::from_x_y_ranges(bar.left()..=right, cy - BAR_HEIGHT * 0.5..=cy + BAR_HEIGHT * 0.5);
     if state.active_view == ActiveView::Conversation && state.is_split() {
-        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let area = beside_icons(right);
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
         let button = TextButton::new(ButtonKind::Secondary, "Unsplit").icon(Icon::SquareMinus);
@@ -214,7 +339,7 @@ pub(super) fn show_tab_rail(
     }
     // The sidebar has a button for it too.
     if state.update_ready && sidebar_hidden {
-        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let area = beside_icons(right);
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
         let button = TextButton::new(ButtonKind::Primary, "Restart to update");
@@ -226,7 +351,7 @@ pub(super) fn show_tab_rail(
     if state.yolo_mode && sidebar_hidden {
         crate::render_cache::mark_dynamic_animation();
         let phase = pulse_phase(ui.input(|i| i.time));
-        let area = Rect::from_min_max(bar.min, Pos2::new(right, bar.bottom() - 1.0));
+        let area = beside_icons(right);
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(layout));
         let button = TextButton::new(ButtonKind::Danger, "YOLO");
@@ -249,6 +374,8 @@ pub(super) fn show_tab_rail(
         }
     }
 
+    // The tabs keep the room that they have at rest while they fade.
+    right += aside;
     let tabs_from = motion::mark(ui);
     if chrome == 0.0 {
         return tabs_from;
@@ -256,16 +383,24 @@ pub(super) fn show_tab_rail(
     const NEW_TAB_WIDTH: f32 = 32.0;
     let room = (right - left - NEW_TAB_WIDTH).max(0.0);
     let arenas = arena::rail(ui, state, room);
+    let spydrs = if tabs_on_left {
+        Default::default()
+    } else {
+        spydr::rail(ui, state, room - arenas.width)
+    };
+    let tools_width = arenas.width + spydrs.width;
     let agents = || if tabs_on_left { 0.0 } else { tabs::whole_width(ui, state, p) };
     let agents_and_terminals = || agents() + terminal::rail(ui, state, f32::INFINITY, || 0.0).width;
-    let browsers = browser::rail(ui, state, room - arenas.width, agents_and_terminals);
-    let terminals = terminal::rail(ui, state, room - arenas.width - browsers.width, agents);
+    let browsers = browser::rail(ui, state, room - tools_width, agents_and_terminals);
+    let terminals = terminal::rail(ui, state, room - tools_width - browsers.width, agents);
     let reserve = terminals.width + browsers.width;
     let arena_right = arena::show_rail(ui, state, p, left, &arenas, cy);
+    spydr::show_rail(ui, state, p, arena_right, &spydrs, cy);
+    let tools_right = arena_right + spydrs.width;
     let agent_right = if tabs_on_left {
-        arena_right
+        tools_right
     } else {
-        let span = arena_right..=right - NEW_TAB_WIDTH - reserve;
+        let span = tools_right..=right - NEW_TAB_WIDTH - reserve;
         if chrome < 1.0 {
             pane::paint_direct(|| tabs::show_tabs(ui, state, p, bar, span, cy))
         } else {

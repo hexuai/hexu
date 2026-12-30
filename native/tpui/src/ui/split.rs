@@ -1127,10 +1127,14 @@ fn show_pane_content_picker(
     actions: &mut Vec<SplitAction>,
 ) {
     let workspace_tabs = state.visual_workspace_tabs();
+    let open = (workspace_tabs.len() > 16).then(|| workspace_tabs.iter().collect::<std::collections::HashSet<_>>());
     let other_agents: Vec<String> = state
         .listed_agent_ids
         .iter()
-        .filter(|id| !workspace_tabs.contains(id) && state.agents.contains_key(*id))
+        .filter(|&id| {
+            let in_workspace = open.as_ref().map_or_else(|| workspace_tabs.contains(id), |ids| ids.contains(id));
+            !in_workspace && state.agents.contains_key(id)
+        })
         .take(30)
         .cloned()
         .collect();

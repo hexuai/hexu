@@ -385,11 +385,11 @@ install_newer_linux_ui() {
     rm -f "$staged_ui"
     return 0
   }
-  "$current_dir/tpui" desktop-files "$current_dir" </dev/null >/dev/null 2>&1 || true
   printf '%s\n' "$ui_tag" > "$current_dir/.tp-tpui-tag"
   if [ ! -e "$BIN_DIR/tpui" ] || [ -L "$BIN_DIR/tpui" ]; then
     ln -sf "$current_dir/tpui" "$BIN_DIR/tpui"
   fi
+  "$current_dir/tpui" desktop-files "$current_dir" "$current_dir/tpui" "$PREFIX/share" </dev/null >/dev/null 2>&1 || true
   printf 'Installed TPUI %s\n' "$ui_tag"
 }
 

@@ -857,7 +857,7 @@ impl Wizard {
                     "Appearance",
                     format!(
                         "{} · {} · Motion {} · Tabs {}",
-                        d.active_plugin_theme.as_deref().unwrap_or(d.theme.name()),
+                        theme_name(d.theme, d.active_plugin_theme.as_deref()),
                         d.density.label(),
                         on_off(d.animate_interface),
                         if d.tabs_on_left { "on the left" } else { "on top" }
@@ -1085,6 +1085,16 @@ fn paint_progress(ui: &mut Ui, p: &Palette, index: usize, count: usize) {
     }
 }
 
+/// The name of a theme, short enough for its card.
+fn theme_name(kind: ThemeKind, plugin: Option<&str>) -> &'static str {
+    match kind {
+        _ if plugin.is_some() => "Plugin theme",
+        ThemeKind::LiquidGlass => "Liquid Glass",
+        ThemeKind::VistaAero => "Vista Aero",
+        _ => kind.name(),
+    }
+}
+
 fn theme(ui: &mut Ui, p: &Palette, d: &mut AppConfig, state: &AppState) {
     let light = Palette::for_theme(ThemeKind::Light);
     let dark = Palette::for_theme(ThemeKind::PaseoDark);
@@ -1108,12 +1118,7 @@ fn theme(ui: &mut Ui, p: &Palette, d: &mut AppConfig, state: &AppState) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         for (kind, plugin, colors) in themes {
-            let name = match kind {
-                _ if plugin.is_some() => "Plugin theme",
-                ThemeKind::LiquidGlass => "Liquid Glass",
-                ThemeKind::VistaAero => "Vista Aero",
-                _ => kind.name(),
-            };
+            let name = theme_name(kind, plugin.as_deref());
             let selected = d.active_plugin_theme == plugin && (plugin.is_some() || d.theme == kind);
             if theme_card(ui, name, &colors, selected, width, p).clicked() {
                 (d.theme, d.active_plugin_theme) = (kind, plugin);

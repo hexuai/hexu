@@ -15,6 +15,7 @@ mod history;
 mod index;
 mod permissions;
 mod plugins;
+pub(crate) use plugins::sortie_manager_link;
 mod profiles;
 mod resources;
 mod schedules;
@@ -284,6 +285,8 @@ pub struct AppState {
     /// Last hostname reported by the active daemon URL, kept across transient reconnects
     /// so the sidebar layout does not jump when the connection flickers.
     last_connected_hostname: Option<String>,
+    pub(crate) reconnecting: bool,
+    pub(crate) host_presence: HashMap<String, crate::protocol::HostStatus>,
     pub rtt: Option<Duration>,
     subscriptions_asked: Option<Instant>,
     /// Recent round trips, oldest first.
@@ -364,6 +367,7 @@ pub struct AppState {
     provider_subagent_rate_limited: HashSet<(String, String)>,
     pub viewing_provider_subagent: Option<(String, String)>,
     pub pinned_ids: HashSet<String>,
+    pub(crate) pinned_workspace_order: crate::host_layout::PinnedWorkspaceOrder,
     pub sidebar_grouping: SidebarGrouping,
     pub collapsed_groups: HashSet<String>,
     pub sidebar_filter: String,
@@ -401,6 +405,7 @@ pub struct AppState {
     pub tab_order: BTreeMap<String, Vec<String>>,
     /// Agent tabs explicitly closed by the user; cleared when the agent is re-selected.
     pub closed_tabs: HashSet<String>,
+    pub(crate) spydr_tabs: BTreeSet<String>,
     pub tab_groups: TabGroupsState,
     pub split_layout: Option<SplitLayout>,
     /// The layouts of the daemons that are not shown, by `host_key`.
@@ -564,6 +569,7 @@ pub struct AppState {
     aot_feed: AotFeed,
     sortie_running: Option<(String, usize)>,
     /// Requests of the compiled plugins that the daemon has not answered. Two plugins can use the same number.
+    sortie_confirmation: Option<(u64, serde_json::Value)>,
     aot_calls: BTreeSet<(String, u64)>,
     /// Answers for the next run of each plugin.
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
@@ -661,7 +667,7 @@ pub struct AppState {
     /// Optimistically archived workspaces kept until daemon confirmation or rollback.
     pub(crate) pending_workspace_archives: HashMap<String, WorkspaceArchiveSnapshot>,
     /// Pre-mutation workspace pin state `(was_pinned_id, prev_pinned_at)` for rollback on error.
-    pub(crate) pending_workspace_pins: HashMap<String, (bool, Option<String>)>,
+    pub(crate) pending_workspace_pins: HashMap<String, (bool, Option<String>, usize)>,
     /// Last daemon-confirmed `DaemonConfig` for rollback on offline/disconnect/save failure.
     pub(crate) confirmed_daemon_config: Option<DaemonConfig>,
     /// Number of in-flight `SetDaemonConfig` saves awaiting daemon confirmation.
@@ -701,6 +707,8 @@ impl AppState {
             settings_password_draft: daemon_password.clone().unwrap_or_default(),
             connection: ConnectionState::Connecting(daemon_url.clone()),
             last_connected_hostname: None,
+            reconnecting: false,
+            host_presence: HashMap::new(),
             daemon_url,
             daemon_password,
             rtt: None,
@@ -762,6 +770,7 @@ impl AppState {
             provider_subagent_rate_limited: HashSet::new(),
             viewing_provider_subagent: None,
             pinned_ids: HashSet::new(),
+            pinned_workspace_order: Default::default(),
             sidebar_grouping: SidebarGrouping::ByProject,
             collapsed_groups: HashSet::new(),
             sidebar_filter: String::new(),
@@ -788,6 +797,7 @@ impl AppState {
             open_tabs: Vec::new(),
             tab_order: BTreeMap::new(),
             closed_tabs: HashSet::new(),
+            spydr_tabs: BTreeSet::new(),
             tab_groups: TabGroupsState::default(),
             split_layout: None,
             host_layouts: BTreeMap::new(),
@@ -909,6 +919,7 @@ impl AppState {
             aot_viewport_width: 1000.0,
             aot_feed: AotFeed::default(),
             sortie_running: None,
+            sortie_confirmation: None,
             aot_calls: BTreeSet::new(),
             aot_answers: BTreeMap::new(),
             aot_subs: BTreeSet::new(),
@@ -996,6 +1007,7 @@ impl AppState {
             self.show_toast("Refreshing");
         } else {
             let (url, password) = (self.daemon_url.clone(), self.daemon_password.clone());
+            self.reconnecting = false;
             self.connection = ConnectionState::Connecting(url.clone());
             self.send_cmd(UiCommand::Reconnect { url, password });
         }
@@ -1203,10 +1215,35 @@ impl AppState {
     }
 
     fn connect_to_inner(&mut self, url: String, password: Option<String>) {
+        let unanswered = std::mem::take(&mut self.unanswered);
+        if url == self.daemon_url {
+            let switching = std::mem::take(&mut self.in_flight_switches);
+            self.reconnect_with_layout(url, password);
+            self.unanswered = unanswered;
+            self.in_flight_switches = switching;
+        } else {
+            let mut messages: Vec<_> = unanswered.into_iter().collect();
+            messages.sort_unstable_by_key(|(id, _)| {
+                std::cmp::Reverse(
+                    id.rsplit('-')
+                        .next()
+                        .and_then(|seq| seq.parse::<u64>().ok()),
+                )
+            });
+            for (_, entry) in messages {
+                self.restore_draft(&entry.agent_id, entry.draft);
+            }
+            self.reconnect_with_layout(url, password);
+        }
+    }
+
+    fn reconnect_with_layout(&mut self, url: String, password: Option<String>) {
         self.keep_layout();
         let shown = self.selected_agent_id.clone();
         self.swap_draft(shown.as_deref(), None);
         self.clear_host_state();
+        self.reconnecting = false;
+        self.host_presence.clear();
         self.lan.peers.clear();
         self.lan.incoming.clear();
         self.lan.starting_discovery_id = None;
@@ -1264,6 +1301,20 @@ impl AppState {
         self.statistics = statistics;
     }
 
+    pub(crate) fn has_spydr_tab(&self) -> bool {
+        self.config.builtin_plugin_uis.use_spydr()
+            && self.selected_workspace_id.as_ref().is_some_and(|id| self.spydr_tabs.contains(id))
+    }
+
+    pub(crate) fn close_spydr_tab(&mut self) {
+        if let Some(id) = &self.selected_workspace_id {
+            self.spydr_tabs.remove(id);
+        }
+        if self.active_view == ActiveView::Spydr {
+            self.open_view(ActiveView::Conversation);
+        }
+    }
+
     /// Opens a screen and requests its data.
     pub fn open_view(&mut self, view: ActiveView) {
         self.active_view = view;
@@ -1274,8 +1325,14 @@ impl AppState {
         }
         let (plugin_id, method, input) = match self.active_view {
             ActiveView::Spydr => {
-                self.spydr.view.clear_workspace();
-                self.spydr.view.pending_workspace = None;
+                let already_open = self.has_spydr_tab();
+                if let Some(id) = &self.selected_workspace_id {
+                    self.spydr_tabs.insert(id.clone());
+                }
+                if !already_open {
+                    self.spydr.view.clear_workspace();
+                    self.spydr.view.pending_workspace = None;
+                }
                 return;
             }
             ActiveView::Arena => {
@@ -1433,6 +1490,7 @@ impl AppState {
         self.daemon_status = None;
         self.arena.disconnected();
         self.spydr.disconnected();
+        self.spydr_tabs.clear();
         self.bug_reports.disconnected();
         self.unanswered.clear();
         self.pending_control_requests.clear();
@@ -1450,6 +1508,7 @@ impl AppState {
         self.daybreak_in_flight.clear();
         self.in_flight_switches.clear();
         self.pinned_ids.clear();
+        self.pinned_workspace_order.clear();
         self.toast_undo = None;
         self.queue = Default::default();
         self.stopping_work.clear();

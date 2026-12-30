@@ -1,6 +1,6 @@
 use super::details::has_diff;
 use super::scroll::scrolling_body;
-use super::{RowContext, has_known_detail, show_markdown, show_tool_detail};
+use super::{RowContext, has_known_detail, show_tool_detail};
 use crate::icons::Icon;
 use crate::protocol::{AgentPermissionRequest, PermissionAction, PermissionAnswer};
 use crate::state::{TimelineRow, TimelineRowKind};
@@ -121,7 +121,7 @@ pub(super) fn show_permission(
             }
             if let Some(plan) = request.plan() {
                 ui.add_space(8.0);
-                show_markdown(ui, p, plan, ctx.md_style(), ctx.cwd);
+                crate::ui::detail_render::show_markdown_block(ui, plan, ctx.detail_style());
             } else if let Some(detail) = request.detail.as_ref().filter(|detail| !has_diff(detail))
                 && has_known_detail(Some(detail), None)
             {

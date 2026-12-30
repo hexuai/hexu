@@ -849,10 +849,57 @@ fn socket_in(home: &std::path::Path, url: &str) -> Option<String> {
     (port(lock.get("listen")?.as_str()?)? == asked && sock.exists()).then(|| sock.to_str().map(str::to_owned))?
 }
 
+/// A socket read can contain several frames. Leave the unread suffix in place until refill.
+struct FrameBuffer {
+    bytes: Vec<u8>,
+    start: usize,
+}
+
+impl FrameBuffer {
+    fn new() -> Self {
+        Self { bytes: Vec::with_capacity(8192), start: 0 }
+    }
+
+    fn append(&mut self, chunk: &[u8]) {
+        if self.start != 0 {
+            self.bytes.drain(..self.start);
+            self.start = 0;
+        }
+        self.bytes.extend_from_slice(chunk);
+    }
+
+    fn take(
+        &mut self,
+        dst: &mut Vec<u8>,
+        binary_only: bool,
+        too_large: &'static str,
+    ) -> Option<Result<u8, Error>> {
+        let unread = &self.bytes[self.start..];
+        let &[kind, a, b, c, d, ..] = unread else { return None };
+        if binary_only && !matches!(kind, TP3_UNIX_FRAME_BINARY | TP3_UNIX_FRAME_RAW_BIN) {
+            return None;
+        }
+        let len = u32::from_le_bytes([a, b, c, d]) as usize;
+        if len > TP3_UNIX_MAX_FRAME_BYTES {
+            return Some(Err(wire_error(too_large)));
+        }
+        let payload = unread.get(5..5 + len)?;
+        dst.clear();
+        dst.extend_from_slice(payload);
+        if unread.len() == 5 + len {
+            self.bytes.clear();
+            self.start = 0;
+        } else {
+            self.start += 5 + len;
+        }
+        Some(Ok(kind))
+    }
+}
+
 #[cfg(unix)]
 struct UnixTransport {
     stream: tokio::net::UnixStream,
-    rx_buf: Vec<u8>,
+    rx_buf: FrameBuffer,
 }
 
 #[cfg(unix)]
@@ -863,7 +910,7 @@ impl UnixTransport {
             .map_err(|e| format!("Unix TP3 connect failed ({path}): {e}"))?;
         Ok(Self {
             stream,
-            rx_buf: Vec::with_capacity(8192),
+            rx_buf: FrameBuffer::new(),
         })
     }
 
@@ -946,51 +993,16 @@ impl UnixTransport {
         }
     }
 
+    const TOO_LARGE: &'static str = "Unix TP3 frame exceeds limit";
+
     fn try_next_binary_into(&mut self, dst: &mut Vec<u8>) -> Option<Result<(), Error>> {
-        if self.rx_buf.len() < 5 {
-            return None;
-        }
-        let kind = self.rx_buf[0];
-        if kind != TP3_UNIX_FRAME_BINARY && kind != TP3_UNIX_FRAME_RAW_BIN {
-            return None;
-        }
-        let len = u32::from_le_bytes([
-            self.rx_buf[1],
-            self.rx_buf[2],
-            self.rx_buf[3],
-            self.rx_buf[4],
-        ]) as usize;
-        if len > TP3_UNIX_MAX_FRAME_BYTES {
-            return Some(Err(wire_error("Unix TP3 frame exceeds limit")));
-        }
-        if self.rx_buf.len() < 5 + len {
-            return None;
-        }
-        dst.clear();
-        dst.extend_from_slice(&self.rx_buf[5..5 + len]);
-        self.rx_buf.drain(..5 + len);
-        Some(Ok(()))
+        self.rx_buf.take(dst, true, Self::TOO_LARGE).map(|result| result.map(|_| ()))
     }
 
     async fn next_frame_into(&mut self, dst: &mut Vec<u8>) -> Option<Result<u8, Error>> {
         loop {
-            if self.rx_buf.len() >= 5 {
-                let kind = self.rx_buf[0];
-                let len = u32::from_le_bytes([
-                    self.rx_buf[1],
-                    self.rx_buf[2],
-                    self.rx_buf[3],
-                    self.rx_buf[4],
-                ]) as usize;
-                if len > TP3_UNIX_MAX_FRAME_BYTES {
-                    return Some(Err(wire_error("Unix TP3 frame exceeds limit")));
-                }
-                if self.rx_buf.len() >= 5 + len {
-                    dst.clear();
-                    dst.extend_from_slice(&self.rx_buf[5..5 + len]);
-                    self.rx_buf.drain(..5 + len);
-                    return Some(Ok(kind));
-                }
+            if let Some(frame) = self.rx_buf.take(dst, false, Self::TOO_LARGE) {
+                return Some(frame);
             }
             if let Err(e) = self.stream.readable().await {
                 return Some(Err(Error::Io(e)));
@@ -998,7 +1010,7 @@ impl UnixTransport {
             let mut tmp = [0u8; 8192];
             match self.stream.try_read(&mut tmp) {
                 Ok(0) => return None,
-                Ok(n) => self.rx_buf.extend_from_slice(&tmp[..n]),
+                Ok(n) => self.rx_buf.append(&tmp[..n]),
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                 Err(e) => return Some(Err(Error::Io(e))),
             }
@@ -1036,7 +1048,7 @@ pub enum InboundMsg {
 /// and vectored writes (zero WebSocket framing/masking overhead on LAN/VPC/Tailscale links).
 struct TcpTransport {
     stream: tokio::net::TcpStream,
-    rx_buf: Vec<u8>,
+    rx_buf: FrameBuffer,
 }
 
 impl TcpTransport {
@@ -1047,7 +1059,7 @@ impl TcpTransport {
         let _ = stream.set_nodelay(true);
         Ok(Self {
             stream,
-            rx_buf: Vec::with_capacity(8192),
+            rx_buf: FrameBuffer::new(),
         })
     }
 
@@ -1129,51 +1141,16 @@ impl TcpTransport {
         }
     }
 
+    const TOO_LARGE: &'static str = "TCP TP3 frame exceeds limit";
+
     fn try_next_binary_into(&mut self, dst: &mut Vec<u8>) -> Option<Result<(), Error>> {
-        if self.rx_buf.len() < 5 {
-            return None;
-        }
-        let kind = self.rx_buf[0];
-        if kind != TP3_UNIX_FRAME_BINARY && kind != TP3_UNIX_FRAME_RAW_BIN {
-            return None;
-        }
-        let len = u32::from_le_bytes([
-            self.rx_buf[1],
-            self.rx_buf[2],
-            self.rx_buf[3],
-            self.rx_buf[4],
-        ]) as usize;
-        if len > TP3_UNIX_MAX_FRAME_BYTES {
-            return Some(Err(wire_error("TCP TP3 frame exceeds limit")));
-        }
-        if self.rx_buf.len() < 5 + len {
-            return None;
-        }
-        dst.clear();
-        dst.extend_from_slice(&self.rx_buf[5..5 + len]);
-        self.rx_buf.drain(..5 + len);
-        Some(Ok(()))
+        self.rx_buf.take(dst, true, Self::TOO_LARGE).map(|result| result.map(|_| ()))
     }
 
     async fn next_frame_into(&mut self, dst: &mut Vec<u8>) -> Option<Result<u8, Error>> {
         loop {
-            if self.rx_buf.len() >= 5 {
-                let kind = self.rx_buf[0];
-                let len = u32::from_le_bytes([
-                    self.rx_buf[1],
-                    self.rx_buf[2],
-                    self.rx_buf[3],
-                    self.rx_buf[4],
-                ]) as usize;
-                if len > TP3_UNIX_MAX_FRAME_BYTES {
-                    return Some(Err(wire_error("TCP TP3 frame exceeds limit")));
-                }
-                if self.rx_buf.len() >= 5 + len {
-                    dst.clear();
-                    dst.extend_from_slice(&self.rx_buf[5..5 + len]);
-                    self.rx_buf.drain(..5 + len);
-                    return Some(Ok(kind));
-                }
+            if let Some(frame) = self.rx_buf.take(dst, false, Self::TOO_LARGE) {
+                return Some(frame);
             }
             if let Err(e) = self.stream.readable().await {
                 return Some(Err(Error::Io(e)));
@@ -1181,7 +1158,7 @@ impl TcpTransport {
             let mut tmp = [0u8; 8192];
             match self.stream.try_read(&mut tmp) {
                 Ok(0) => return None,
-                Ok(n) => self.rx_buf.extend_from_slice(&tmp[..n]),
+                Ok(n) => self.rx_buf.append(&tmp[..n]),
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                 Err(e) => return Some(Err(Error::Io(e))),
             }
@@ -1765,6 +1742,81 @@ fn decode_zstd_ruzstd(
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[test]
+    fn buffered_burst_advances_without_moving_the_tail() {
+        let mut frames = FrameBuffer::new();
+        let mut dst = Vec::new();
+        let mut wire = Vec::new();
+        for i in 0..128u8 {
+            wire.extend_from_slice(&[TP3_UNIX_FRAME_BINARY, 59, 0, 0, 0]);
+            wire.extend_from_slice(&[i; 59]);
+        }
+        frames.append(&wire);
+        for i in 0..128u8 {
+            assert_eq!(frames.start, usize::from(i) * 64);
+            assert_eq!(frames.bytes.len(), wire.len());
+            let kind = frames.take(&mut dst, true, TcpTransport::TOO_LARGE).unwrap().unwrap();
+            assert_eq!(kind, TP3_UNIX_FRAME_BINARY);
+            assert_eq!(dst, [i; 59]);
+        }
+        assert!(frames.bytes.is_empty());
+    }
+
+    #[test]
+    fn partial_frames_and_nonbinary_probes_preserve_order_and_scratch() {
+        let wire = [
+            TP3_UNIX_FRAME_BINARY, 1, 0, 0, 0, 42,
+            TP3_UNIX_FRAME_TEXT, 2, 0, 0, 0, b'o', b'k',
+            TP3_UNIX_FRAME_RAW_BIN, 1, 0, 0, 0, 99,
+            TP3_UNIX_FRAME_CLOSE, 0, 0, 0, 0,
+        ];
+        for split in 6..13 {
+            let mut frames = FrameBuffer::new();
+            let mut dst = Vec::new();
+            frames.append(&wire[..split]);
+            let take = |frames: &mut FrameBuffer, dst: &mut Vec<u8>, binary| {
+                frames.take(dst, binary, TcpTransport::TOO_LARGE).transpose().unwrap()
+            };
+            assert_eq!(take(&mut frames, &mut dst, true), Some(TP3_UNIX_FRAME_BINARY));
+            assert_eq!(take(&mut frames, &mut dst, false), None);
+            assert_eq!(dst, [42]);
+            frames.append(&wire[split..]);
+            assert_eq!(take(&mut frames, &mut dst, true), None);
+            assert_eq!(dst, [42]);
+            assert_eq!(take(&mut frames, &mut dst, false), Some(TP3_UNIX_FRAME_TEXT));
+            assert_eq!(dst, b"ok");
+            assert_eq!(take(&mut frames, &mut dst, true), Some(TP3_UNIX_FRAME_RAW_BIN));
+            assert_eq!(take(&mut frames, &mut dst, true), None);
+            assert_eq!(dst, [99]);
+            assert_eq!(take(&mut frames, &mut dst, false), Some(TP3_UNIX_FRAME_CLOSE));
+            assert!(dst.is_empty());
+        }
+    }
+
+    #[test]
+    fn oversize_headers_fail_before_payload_and_stay_buffered() {
+        for kind in [TP3_UNIX_FRAME_BINARY, TP3_UNIX_FRAME_TEXT] {
+            let mut frames = FrameBuffer::new();
+            let mut dst = vec![1];
+            frames.append(&[kind]);
+            frames.append(&(TP3_UNIX_MAX_FRAME_BYTES as u32 + 1).to_le_bytes());
+            let probe = frames.take(&mut dst, true, TcpTransport::TOO_LARGE);
+            if kind == TP3_UNIX_FRAME_BINARY {
+                assert!(matches!(probe, Some(Err(_))));
+            } else {
+                assert!(probe.is_none());
+            }
+            let err = frames.take(&mut dst, false, TcpTransport::TOO_LARGE).unwrap().unwrap_err();
+            assert_eq!(err.to_string(), wire_error(TcpTransport::TOO_LARGE).to_string());
+            assert_eq!(dst, [1]);
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

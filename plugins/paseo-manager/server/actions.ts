@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, mkdir } from "node:fs/promises";
 import type { PaseoApi } from "./context";
 import {
+  agentSelectionSchema,
   MANAGER_PLUGIN_ID,
   uiStateSnapshotSchema,
   type AgentSearchMatch,
@@ -32,17 +33,25 @@ export class UiBridge {
   request(domain: string, payload: Record<string, unknown>) {
     return this.requests.request(this.subscribers, domain, payload);
   }
+  listSettings(input: { query?: string; scope?: "tpui" | "daemon" }) {
+    return this.request("settings", { ...input, action: "list" });
+  }
+
+  setSetting(input: { key: string; value?: unknown; unset?: true; scope?: "tpui" | "daemon"; confirm?: boolean; dryRun?: boolean }) {
+    return this.request("settings", { ...input, action: "set" });
+  }
+
   private uiState: UiStateSnapshot | null = null;
   private uiStateUpdatedAt: string | null = null;
   private readonly actions: UiAction[] = [];
   private readonly subscribers = new Set<UiSubscriber>();
 
-  getUiState(): UiStateSnapshot | null {
+  getUiState(includeSpydr = true): UiStateSnapshot | null {
     return this.uiState
       ? {
           ...this.uiState,
           openTabs: [...this.uiState.openTabs],
-          spydr: this.uiState.spydr ? structuredClone(this.uiState.spydr) : null,
+          spydr: includeSpydr && this.uiState.spydr ? structuredClone(this.uiState.spydr) : null,
         }
       : null;
   }
@@ -238,15 +247,33 @@ async function pickProvider(
   );
 }
 
-export async function ensureManagerAgent(
+type ManagerAgentInput = { provider?: string; model?: string; forceNew?: boolean };
+
+const pendingManagerAgents = new WeakMap<ManagerStore, ReturnType<typeof ensureManagerAgentInner>>();
+
+export function ensureManagerAgent(
   paseo: PaseoApi,
   store: ManagerStore,
   bridge: UiBridge,
-  input: {
-    provider?: string;
-    model?: string;
-    forceNew?: boolean;
-  } = {},
+  input: ManagerAgentInput = {},
+): ReturnType<typeof ensureManagerAgentInner> {
+  const pending = pendingManagerAgents.get(store);
+  if (pending && !input.forceNew) return pending;
+  const run = () => ensureManagerAgentInner(paseo, store, bridge, input);
+  const next = pending ? pending.then(run, run) : run();
+  pendingManagerAgents.set(store, next);
+  const clear = () => {
+    if (pendingManagerAgents.get(store) === next) pendingManagerAgents.delete(store);
+  };
+  void next.then(clear, clear);
+  return next;
+}
+
+async function ensureManagerAgentInner(
+  paseo: PaseoApi,
+  store: ManagerStore,
+  bridge: UiBridge,
+  input: ManagerAgentInput,
 ): Promise<{
   name: string;
   agentId: string;
@@ -259,28 +286,37 @@ export async function ensureManagerAgent(
   const state = await store.loadState();
   const displayName = normalizeManagerName(state.name);
 
-  if (state.agentId && !input.forceNew) {
-    try {
-      const existing = (await paseo.agents.ref(state.agentId).refresh())?.agent;
-      if (existing && existing.status !== "closed") {
-        const updated = await store.updateState((draft) => {
-          draft.agentId = existing.id;
-          draft.workspaceId = existing.workspaceId ?? draft.workspaceId;
-          draft.provider = existing.provider ?? draft.provider;
-          draft.model = existing.model ?? draft.model;
-        });
-        return {
-          name: normalizeManagerName(updated.name),
-          agentId: existing.id,
-          workspaceId: updated.workspaceId,
-          created: false,
-          provider: updated.provider || existing.provider || "claude",
-          model: updated.model,
-          pinned: updated.pinned,
-        };
-      }
-    } catch {
-      // Previous agent may have been archived or deleted; recreate below.
+  if (!input.forceNew) {
+    let existing = state.agentId
+      ? (await paseo.agents.ref(state.agentId).refresh())?.agent
+      : undefined;
+    if (!existing || existing.status === "closed" || existing.archivedAt) {
+      const candidates = await listRawAgents(paseo);
+      const candidate = candidates.find((agent) =>
+        agent.cwd === store.agentDirectory &&
+        agent.status !== "closed" && !agent.archivedAt &&
+        (agent.labels as Record<string, unknown> | undefined)?.role === MANAGER_PLUGIN_ID
+      );
+      existing = typeof candidate?.id === "string"
+        ? (await paseo.agents.ref(candidate.id).refresh())?.agent
+        : undefined;
+    }
+    if (existing && existing.status !== "closed" && !existing.archivedAt) {
+      const updated = await store.updateState((draft) => {
+        draft.agentId = existing.id;
+        draft.workspaceId = existing.workspaceId ?? draft.workspaceId;
+        draft.provider = existing.provider ?? draft.provider;
+        draft.model = existing.model ?? draft.model;
+      });
+      return {
+        name: normalizeManagerName(updated.name),
+        agentId: existing.id,
+        workspaceId: updated.workspaceId,
+        created: false,
+        provider: updated.provider || existing.provider || "claude",
+        model: updated.model,
+        pinned: updated.pinned,
+      };
     }
   }
 
@@ -469,6 +505,7 @@ export async function searchAgentsAction(
 ): Promise<{
   matches: AgentSearchMatch[];
   totalScanned: number;
+  uiSelection: "live" | "cached" | "unavailable";
   openedAgentId: string | null;
 }> {
   const [agents, workspacesRes] = await Promise.all([
@@ -501,7 +538,7 @@ export async function searchAgentsAction(
       ? nowMs() - input.daysAgo * 86_400_000
       : null;
 
-  const scored: AgentSearchMatch[] = [];
+  const scored: Omit<AgentSearchMatch, "selected" | "openInTab">[] = [];
 
   for (const agent of agents) {
     if (agent.archivedAt) continue;
@@ -591,7 +628,18 @@ export async function searchAgentsAction(
   });
 
   const limit = Math.max(1, Math.min(30, input.limit ?? 10));
-  const matches = scored.slice(0, limit);
+  const topMatches = scored.slice(0, limit);
+  const live = topMatches.length > 0
+    ? await bridge.request("ui", { action: "agent_selection", agentIds: topMatches.map((row) => row.agentId) })
+    : null;
+  const selection = live?.ok ? agentSelectionSchema.safeParse(live.data) : null;
+  const cached = selection?.success ? null : bridge.getUiState(false);
+  const selectedId = selection?.success ? selection.data.selectedAgentId
+    : cached?.activeView === "conversation" ? cached.selectedAgentId : null;
+  const openTabs = new Set(selection?.success ? selection.data.openTabs : cached?.openTabs);
+  const matches = topMatches.map((row) => ({
+    ...row, selected: row.agentId === selectedId, openInTab: openTabs.has(row.agentId),
+  }));
 
   let openedAgentId: string | null = null;
   if ((input.openTopMatch || input.openBeside) && matches.length > 0) {
@@ -614,6 +662,7 @@ export async function searchAgentsAction(
   return {
     matches,
     totalScanned: agents.length,
+    uiSelection: selection?.success ? "live" : cached ? "cached" : "unavailable",
     openedAgentId,
   };
 }

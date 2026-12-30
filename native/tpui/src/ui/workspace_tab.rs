@@ -295,7 +295,7 @@ pub(crate) fn paint_failed_exit_badge(
 }
 
 impl Tab<'_> {
-    fn show(&self, ui: &mut Ui, state: &AppState, palette: &Palette, width: f32) -> Option<Action> {
+    pub(super) fn show(&self, ui: &mut Ui, state: &AppState, palette: &Palette, width: f32) -> Option<Action> {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(HEIGHT)), Sense::hover());
         let id = ui.scope_id().with(self.id);
         let sense = if self.split_content.is_some() {
@@ -345,6 +345,8 @@ impl Tab<'_> {
         let hot = self.selected || lit;
         let fill = if palette.win2k {
             crate::win2k::FACE
+        } else if palette.macos9 {
+            if lit { palette.surface_hover } else if self.selected { palette.surface1 } else { palette.surface3 }
         } else if palette.winxp {
             if self.selected { crate::winxp::WINDOW } else { crate::winxp::FACE }
         } else if self.selected {
@@ -352,7 +354,7 @@ impl Tab<'_> {
         } else {
             hover_fill(palette)
         };
-        if palette.win2k || palette.winxp {
+        if palette.classic_controls() {
             super::tabs::paint_classic_tab(ui, palette, rect, self.selected, lit, crate::winxp::WINDOW);
         } else if hot {
             if let Some(g) = palette.glass {

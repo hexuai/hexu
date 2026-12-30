@@ -186,27 +186,24 @@ fn home_overrides_and_logs() {
         "custom/config.json",
         r#"{"daemon":{"listen":"127.0.0.1:23827"}}"#,
     );
+    let expected_home = |rel: &str| {
+        let p = f.path(rel);
+        #[cfg(target_os = "macos")]
+        {
+            p.canonicalize().unwrap_or(p)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            p
+        }
+    };
     let j = f.data(&["status", "--home", "custom"]);
-    assert_eq!(
-        j["home"],
-        json!(
-            f.path("custom")
-                .canonicalize()
-                .unwrap_or_else(|_| f.path("custom"))
-        )
-    );
+    assert_eq!(j["home"], json!(expected_home("custom")));
     assert_eq!(j["configured_endpoint"], "127.0.0.1:23827");
     let j = f.data(&["logs", "--home", "custom", "--lines", "2"]);
     assert_eq!(j["text"], "line2\nline3\n");
     let j = f.data(&["status"]);
-    assert_eq!(
-        j["home"],
-        json!(
-            f.path("test home")
-                .canonicalize()
-                .unwrap_or_else(|_| f.path("test home"))
-        )
-    );
+    assert_eq!(j["home"], json!(expected_home("test home")));
     assert!(j["daemon"].is_null());
     let j = data(
         f.cmd(&["status"])
@@ -836,8 +833,10 @@ fn panic_hook_counts_failures_and_ignores_normal_exits() {
     let entries = fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .collect::<Vec<_>>();
     assert_eq!(entries.len(), 1);
+    assert!(fs::read(entries[0].with_extension("lock")).unwrap().is_empty());
     private(&entries[0]);
     let body = read(&entries[0]);
     assert!(!body.contains("example-secret"));

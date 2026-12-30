@@ -64,7 +64,7 @@ struct Look {
     clear_color: [f32; 4],
     size: [u32; 2],
     pixels_per_point: f32,
-    greyscale: bool,
+    greyscale: f32,
 }
 
 /// A frame that changes more than this share of the window is drawn whole. With half of it, as when a
@@ -965,7 +965,7 @@ impl Painter {
             clear_color,
             size: screen_descriptor.size_in_pixels,
             pixels_per_point,
-            greyscale: renderer::is_greyscale(),
+            greyscale: renderer::greyscale(),
         };
         // Glyphs are added to the atlas where nothing was. Any other change of a texture may show
         // in places that are otherwise the same.

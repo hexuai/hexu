@@ -414,6 +414,11 @@ fn a_plugin_opens_only_web_pages_in_the_built_in_browser() {
     state.apply_aot_effects("sortie", open(link), &ctx);
     assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx).as_deref(), Some(link));
     assert!(state.toast.is_none());
+    for invalid in ["http://127.0.0.1:7777@evil.test/login#secret", "http://127.0.0.1:65536/login#secret",
+                    "https://example.org/login#secret", "http://127.0.0.1:7777/login#"] {
+        state.apply_aot_effects("sortie", open(invalid), &ctx);
+        assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx), None);
+    }
     state.apply_aot_effects("sortie", open("file:///etc/passwd#secret"), &ctx);
     assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx), None);
     assert!(state.toast.as_ref().is_some_and(|toast| !toast.0.contains("secret")));
@@ -1037,4 +1042,30 @@ fn a_failed_background_read_of_the_accounts_keeps_them_and_stays_quiet() {
         toast_after_failure(&mut state, "subscriptions.accounts.priority").as_deref(),
         Some("timed out")
     );
+}
+
+#[test]
+fn sortie_requires_confirmation_and_cancels_when_the_page_closes() {
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(), None, AppConfig::default(),
+    );
+    state.connection = ConnectionState::Connected(Default::default());
+    let ctx = egui::Context::default();
+    for action in ["stop", "release", "sync"] {
+        let input = json!({"action": action, "sessionId": "worker"});
+        let request = crate::plugin_aot::PluginEffect::Rpc {
+            method: "terminals.start".into(),
+            input: input.clone(),
+            call: Some(1),
+        };
+        state.apply_aot_effects("sortie", vec![request], &ctx);
+        assert_eq!(state.sortie_confirmation, Some((1, input)));
+        assert!(state.aot_calls.is_empty());
+        state.confirm_sortie(&ctx);
+        assert!(state.sortie_confirmation.is_none());
+        assert!(state.aot_calls.is_empty());
+        assert_eq!(state.aot_answers.remove("sortie").unwrap(), vec![
+            json!({"call": 1, "output": {"title": "", "error": null}})
+        ]);
+    }
 }

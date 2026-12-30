@@ -360,6 +360,7 @@ pub struct AgentGraph {
 impl AgentGraph {
     /// Drops the agents of a daemon, but not what is kept about them.
     pub fn reset_host(&mut self) {
+        self.view.invalidate_roster();
         *self = Self { view: std::mem::take(&mut self.view), ..Self::default() };
     }
 
@@ -599,23 +600,27 @@ impl AgentGraph {
         self.sync_when_due_with_subagents(agents, &ProviderSubagents::default(), project_color);
     }
 
-    /// Waits longer after an expensive sync, including provider subagents and swarm workers.
+    /// Returns the remaining delay when an expensive sync postpones a change.
     pub fn sync_when_due_with_subagents(
         &mut self,
         agents: &Agents,
         provider_subagents: &ProviderSubagents,
         project_color: impl Fn(&AgentEntry) -> Color32,
-    ) {
+    ) -> Option<Duration> {
         let source = |graph: &Self| (graph.source(agents), provider_subagents.revision());
         if self.synced_from == Some(source(self)) {
-            return;
+            return None;
         }
-        if self.synced.is_none_or(|(at, took)| at.elapsed() >= took * 20) {
-            let start = Instant::now();
-            self.sync_with_colors(agents, provider_subagents, project_color);
-            self.synced = Some((Instant::now(), start.elapsed()));
-            self.synced_from = Some(source(self));
+        if let Some((at, took)) = self.synced
+            && let Some(delay) = (took * 20).checked_sub(at.elapsed())
+        {
+            return Some(delay);
         }
+        let start = Instant::now();
+        self.sync_with_colors(agents, provider_subagents, project_color);
+        self.synced = Some((Instant::now(), start.elapsed()));
+        self.synced_from = Some(source(self));
+        None
     }
 
     #[cfg(test)]
@@ -658,6 +663,7 @@ impl AgentGraph {
                 project_color,
             );
             self.galaxy.mark = Some(mark);
+            self.view.invalidate_roster();
         }
         for (from, to) in std::mem::take(&mut self.arrivals) {
             self.galaxy.fly(&from, &to);
@@ -726,7 +732,7 @@ pub struct Body {
     pub tasks: usize,
     pub seed: u32,
     /// Generations from the root agent.
-    depth: u8,
+    pub depth: u8,
     /// Layout offset from the system center.
     place: Vec3,
     /// Where it is drawn. Follows `place`.
@@ -861,6 +867,59 @@ struct Names {
     all: HashMap<String, Option<usize>>,
 }
 
+#[derive(Clone, Copy)]
+struct Disc {
+    place: Vec3,
+    size: f32,
+}
+
+const LANES: usize = 8;
+
+/// Separate arrays let the compiler test eight distances at once.
+#[derive(Clone, Default)]
+struct Batch {
+    x: [f32; LANES],
+    z: [f32; LANES],
+    size: [f32; LANES],
+}
+
+impl Batch {
+    /// Skip only a whole collision-free batch. A push can change all subsequent tests.
+    fn push(&mut self, a: &mut Disc, len: usize, overlap: &mut f32) -> bool {
+        let mut any = false;
+        for i in 0..LANES {
+            let x = self.x[i] - a.place.x;
+            let z = self.z[i] - a.place.z;
+            let gap = self.size[i] + a.size + 9.0;
+            any |= x * x + z * z < gap * gap;
+        }
+        if any {
+            for i in 0..len {
+                self.separate(a, i, overlap);
+            }
+        }
+        any
+    }
+
+    fn separate(&mut self, a: &mut Disc, i: usize, overlap: &mut f32) {
+        let gap = a.size + self.size[i] + 9.0;
+        let way = Vec3::new(self.x[i] - a.place.x, 0.0, self.z[i] - a.place.z);
+        let far_sq = way.x * way.x + way.z * way.z;
+        if far_sq < gap * gap {
+            let far = far_sq.sqrt();
+            *overlap = overlap.max(gap - far);
+            let way = if far > 0.01 { way * (1.0 / far) } else { Vec3::new(1.0, 0.0, 0.0) };
+            // The larger one gives way less.
+            let share = self.size[i] / (a.size + self.size[i]);
+            let push = (gap - far) * 0.6;
+            a.place = a.place - way * (push * share);
+            let delta = way * (push * (1.0 - share));
+            self.x[i] += delta.x;
+            self.z[i] += delta.z;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Galaxy {
     pub systems: Vec<System>,
@@ -876,6 +935,7 @@ pub struct Galaxy {
     /// Reusable scratch buffers for `settle()` physics ticks (avoids per-frame heap allocations).
     settle_sizes: Vec<f32>,
     settle_members: Vec<Vec<usize>>,
+    batches: Vec<Batch>,
     /// Entries per time bucket relative to the busiest bucket.
     pub activity: Vec<f32>,
     /// The first agent and now, in Unix seconds.
@@ -1506,25 +1566,34 @@ impl Galaxy {
         for (at, body) in self.bodies.iter().enumerate() {
             members[body.system].push(at);
         }
+        let batches = &mut self.batches;
         for (system, sys_members) in self.systems.iter_mut().zip(&members[..sys_len]) {
-            for (i, &a) in sys_members.iter().enumerate() {
-                for &b in &sys_members[i + 1..] {
-                    let gap = sizes[a] + sizes[b] + 9.0;
-                    let way = flat(self.bodies[b].place - self.bodies[a].place);
-                    let far_sq = way.x * way.x + way.z * way.z;
-                    if far_sq < gap * gap {
-                        let far = far_sq.sqrt();
-                        overlap = overlap.max(gap - far);
-                        let way = if far > 0.01 { way * (1.0 / far) } else { Vec3::new(1.0, 0.0, 0.0) };
-                        // The larger one gives way less.
-                        let share = sizes[b] / (sizes[a] + sizes[b]);
-                        let push = (gap - far) * 0.6;
-                        self.bodies[a].place = self.bodies[a].place - way * (push * share);
-                        self.bodies[b].place = self.bodies[b].place + way * (push * (1.0 - share));
-                    }
+            let n = sys_members.len();
+            batches.clear();
+            batches.resize_with(n.div_ceil(LANES), Batch::default);
+            for (batch, indices) in batches.iter_mut().zip(sys_members.chunks(LANES)) {
+                for (i, &at) in indices.iter().enumerate() {
+                    batch.x[i] = self.bodies[at].place.x;
+                    batch.z[i] = self.bodies[at].place.z;
+                    batch.size[i] = sizes[at];
                 }
             }
-            let reach = sys_members.iter().map(|at| self.bodies[*at].reach()).fold(10.0, f32::max) + 12.0;
+            let mut reach = 10.0_f32;
+            for (index, &at) in sys_members.iter().enumerate() {
+                let cur = index / LANES;
+                let i = index % LANES;
+                let mut a = Disc { place: Vec3::new(batches[cur].x[i], 0.0, batches[cur].z[i]), size: sizes[at] };
+                for k in i + 1..LANES.min(n - cur * LANES) {
+                    batches[cur].separate(&mut a, k, &mut overlap);
+                }
+                for (block, batch) in batches.iter_mut().enumerate().skip(cur + 1) {
+                    batch.push(&mut a, LANES.min(n - block * LANES), &mut overlap);
+                }
+                // Later pairs no longer touch this body. Height follows the system's final reach.
+                self.bodies[at].place = a.place;
+                reach = reach.max(flat(a.place).length() + a.size);
+            }
+            let reach = reach + 12.0;
             system.reach = if sys_members.is_empty() {
                 0.0
             } else if self.energy > 0.0 {
@@ -2170,6 +2239,26 @@ mod tests {
         let (a, b, c) = (galaxy.find("a").unwrap(), galaxy.find("b").unwrap(), galaxy.find("c").unwrap());
         let seen = comets(galaxy, first, &[30, 50, 65, 80, 90]);
         assert_eq!(seen, HashMap::from([((Some(b), a), 3), ((Some(a), c), 1)]));
+    }
+
+    #[test]
+    fn a_batch_skips_distant_pairs_and_resolves_contacts_in_order() {
+        let mut batch = Batch { x: [200.0; LANES], z: [0.0; LANES], size: [8.0; LANES] };
+        let mut a = Disc { place: Vec3::default(), size: 9.0 };
+        let mut overlap = 0.0;
+        assert!(!batch.push(&mut a, LANES, &mut overlap));
+        // The first push moves the disc into range of the second. Ignore the unused tail.
+        batch.x[0] = 2.0;
+        batch.x[1] = -27.0;
+        batch.x[2] = 0.0;
+        let mut expected = batch.clone();
+        let mut scalar = a;
+        let mut peak = 0.0;
+        for i in 0..2 {
+            expected.separate(&mut scalar, i, &mut peak);
+        }
+        assert!(batch.push(&mut a, 2, &mut overlap));
+        assert_eq!((a.place, batch.x, batch.z, overlap), (scalar.place, expected.x, expected.z, peak));
     }
 
     #[test]

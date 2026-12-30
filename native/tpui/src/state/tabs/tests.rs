@@ -181,6 +181,110 @@ fn closing_workspace_tabs_updates_strip_and_selects_neighbour() {
 }
 
 #[test]
+fn closing_many_tabs_preserves_pins_groups_broadcast_and_split_order() {
+    let setup = || {
+        let mut state = AppState::new(
+            String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(), None, AppConfig::default(),
+        );
+        state.open_tabs = (0..128).map(|i| format!("a{i}")).collect();
+        let id = state.tab_groups.create_group(None, None);
+        state.tab_groups.get_mut(&id).unwrap().members = state.open_tabs.clone();
+        for tab in state.open_tabs.iter().step_by(5) {
+            state.tab_groups.toggle_pin(tab);
+        }
+        state.broadcast.set_targets(state.open_tabs.iter().rev().cloned().collect());
+        state.selected_agent_id = Some("a0".into());
+        state.split_active(SplitAxis::Horizontal, Some("a4".into()));
+        state.split_active(SplitAxis::Vertical, Some("a9".into()));
+        state
+    };
+    let mut bulk = setup();
+    let mut single = setup();
+    let close: Vec<_> = bulk.open_tabs.iter().rev().step_by(2).cloned().collect();
+    for id in &close {
+        single.drop_tab(id);
+    }
+    let first = close[0].as_ptr();
+    bulk.drop_tabs(close);
+    assert_eq!(bulk.closed_tabs.get("a127").unwrap().as_ptr(), first);
+    assert_eq!(bulk.tab_groups, single.tab_groups);
+    assert_eq!(bulk.broadcast, single.broadcast);
+    assert_eq!(bulk.closed_tabs, single.closed_tabs);
+    assert_eq!(bulk.open_tabs, single.open_tabs);
+    assert_eq!(bulk.split_visible_agents(), single.split_visible_agents());
+    bulk.set_workspace_tab_order(vec!["a8".into(), "missing".into(), "a8".into(), "a0".into()]);
+    assert_eq!(&bulk.open_tabs[..4], ["a8", "a0", "a2", "a4"]);
+}
+
+#[test]
+fn bulk_close_only_forgets_newly_closed_tabs() {
+    use crate::session::{forget, recall, remember};
+    use super::reading_key;
+
+    for prior in [false, true] {
+        let mut state = AppState::new(
+            String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(), None, AppConfig::default(),
+        );
+        state.open_tabs = vec!["stay".into(), "long-name".into(), "x".into()];
+        if prior {
+            state.closed_tabs.insert("old".into());
+            state.tab_groups.toggle_pin("old");
+        }
+        state.tab_groups.toggle_pin("x");
+        for id in &state.open_tabs {
+            remember(&reading_key(id), true);
+        }
+        state.drop_tabs(vec!["long-name".into(), "x".into()]);
+        assert_eq!(state.open_tabs, ["stay"]);
+        assert_eq!(state.closed_tabs.contains("old"), prior);
+        assert_eq!(state.tab_groups.is_pinned("old"), prior);
+        assert!(!state.tab_groups.is_pinned("x"));
+        for id in ["long-name", "x"] {
+            assert!(state.closed_tabs.contains(id));
+            assert_eq!(recall::<bool>(&reading_key(id)), None);
+        }
+        assert_eq!(recall(&reading_key("stay")), Some(true));
+        forget(&reading_key("stay"));
+    }
+}
+
+#[test]
+fn palette_tab_count_agrees_with_open_tabs_after_selection_filtering_and_grouping() {
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(), None, AppConfig::default(),
+    );
+    for id in ["a", "b", "c", "other"] {
+        let snapshot = AgentSnapshot {
+            id: id.into(),
+            workspace_id: Some(if id == "other" { "away" } else { "ws" }.into()),
+            ..Default::default()
+        };
+        state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+        state.open_tabs.push(id.into());
+    }
+    state.rebuild_sorted_agents();
+    let group = state.tab_groups.create_group(Some("c".into()), None);
+    state.tab_groups.add_tab("a", &group);
+    state.tab_groups.toggle_collapsed(&group);
+    state.tab_groups.toggle_pin("b");
+    state.tab_order.insert("ws".into(), vec!["b".into(), "missing".into(), "a".into()]);
+    for workspace in [Some("ws"), Some("away"), None] {
+        state.selected_workspace_id = workspace.map(String::from);
+        for selected in [Some("other"), Some("b"), None] {
+            state.selected_agent_id = selected.map(String::from);
+            for bits in 0..16 {
+                state.closed_tabs = state.open_tabs.iter().enumerate()
+                    .filter(|(index, _)| bits & (1 << index) != 0)
+                    .map(|(_, id)| id.clone()).collect();
+                let count = state.workspace_tab_count_up_to_two();
+                assert_eq!(count, state.workspace_tabs().len().min(2));
+                assert_eq!(count > 0, !state.visual_workspace_tabs().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn bulk_tab_close_keeps_running_tabs_open() {
     let mut state = AppState::new(
         String::new(),
@@ -288,6 +392,66 @@ fn closed_tab_reopens_when_agent_is_running_or_starts_running() {
     state.drain_daemon_events(&ctx);
     assert!(!state.closed_tabs.contains("swarm"));
     assert!(state.workspace_tabs().iter().any(|id| id == "swarm"));
+}
+
+#[test]
+fn reopening_a_batch_moves_working_ids_in_order_and_keeps_cancellations() {
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(), None, AppConfig::default(),
+    );
+    for i in 0..128 {
+        let id = format!("a{i}");
+        let snapshot = AgentSnapshot {
+            id: id.clone(),
+            status: if i == 1 { "idle" } else { "running" }.into(),
+            ..Default::default()
+        };
+        state.agents.insert(id.clone(), AgentEntry::from_snapshot(snapshot, None));
+        state.closed_tabs.insert(id);
+    }
+    state.open_tabs = vec!["before".into(), "a0".into()];
+    state.cancelling_closed_tabs.extend(["a1".into(), "a2".into()]);
+    let mut expected = state.open_tabs.clone();
+    expected.extend(state.closed_tabs.iter().filter(|id| !matches!(id.as_str(), "a0" | "a1" | "a2")).cloned());
+    let moved = state.closed_tabs.get("a3").unwrap().as_ptr();
+    state.reopen_working_tabs();
+    assert_eq!(state.open_tabs, expected);
+    assert_eq!(state.open_tabs.iter().find(|id| *id == "a3").unwrap().as_ptr(), moved);
+    assert_eq!(state.closed_tabs, HashSet::from(["a1".into(), "a2".into()]));
+    assert_eq!(state.cancelling_closed_tabs, HashSet::from(["a2".into()]));
+}
+
+#[test]
+fn broadcast_filters_once_and_later_subscriptions_recheck_removed_agents() {
+    let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+    let (_events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }), AppConfig::default(),
+    );
+    let ids: Vec<_> = (0..128).map(|i| format!("a{i}")).collect();
+    for id in &ids {
+        let snapshot = AgentSnapshot { id: id.clone(), ..Default::default() };
+        state.agents.insert(id.clone(), AgentEntry::from_snapshot(snapshot, None));
+    }
+    state.open_tabs = vec!["a3".into(), "a3".into(), "absent".into()];
+    let mut picks: Vec<_> = ids.iter().rev().chain(&ids).cloned().collect();
+    let first = picks[0].as_ptr();
+    picks.insert(0, "missing".into());
+    state.set_broadcast_targets(picks);
+    assert!(state.broadcast.targets.iter().eq(ids.iter().rev()));
+    assert_eq!(state.broadcast.targets[0].as_ptr(), first);
+    let mut expected = state.open_tabs.clone();
+    expected.extend(ids.iter().rev().filter(|id| *id != "a3").cloned());
+    let mut subscription = || match commands.try_recv().unwrap() {
+        UiCommand::SubscribeTimelines { agent_ids } => agent_ids,
+        _ => panic!("expected a timeline subscription"),
+    };
+    assert_eq!(subscription(), expected);
+    state.agents.remove("a90");
+    expected.retain(|id| id != "a90");
+    state.subscribe_timelines();
+    assert_eq!(subscription(), expected);
 }
 
 #[test]

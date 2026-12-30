@@ -3,6 +3,9 @@
 
 mod benchmarks;
 mod look;
+mod role_style;
+mod task_menu;
+mod timeline;
 mod web;
 
 use crate::arena::{ModelChoice, available};
@@ -14,12 +17,12 @@ use crate::session::{recall, remember};
 use crate::spydr::{
     AGENTS, MAX_DESCRIPTION, MAX_TITLE, TIMEOUT_MINUTES, Call, Depth, Draft, Event, Merge, Place, Role, Settings, Spydr, Status, TASKS, Task, TaskId, WORKERS, What,
 };
-use crate::state::{AppState, ConnectionState};
+use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
-    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, label_at, lines_tooltip, menu_message, menu_row, model_menu,
+    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, fold_row, growing_field, hairline, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
     segmented_control, select, stepper, stepper_size, text_field, toggle_switch, truncated_galley, wrapped_galley,
 };
@@ -65,6 +68,7 @@ enum SettingsTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asking {
     Reject,
+    Stop,
     Delete,
 }
 
@@ -121,6 +125,8 @@ pub struct View {
     /// Selected run (defaults to newest).
     run: Option<TaskId>,
     selected: Option<TaskId>,
+    timeline: bool,
+    timeline_projection: timeline::Projection,
     folded: HashSet<TaskId>,
     stage: Stage,
     asking: Option<Asking>,
@@ -150,9 +156,13 @@ impl View {
         self.asking.take().is_some()
             || std::mem::take(&mut self.screen) != Screen::Run
             || self.selected.take().is_some()
+            || std::mem::take(&mut self.timeline)
     }
 
     fn select(&mut self, id: Option<TaskId>) {
+        if id.is_some() {
+            self.timeline = false;
+        }
         if self.selected != id {
             self.selected = id;
             self.asking = None;
@@ -176,6 +186,15 @@ impl View {
         self.select(None);
         self.stage.reset();
         self.screen = Screen::Run;
+    }
+
+    pub(crate) fn open_timeline(&mut self, run: TaskId) {
+        self.open_run(Some(run));
+        self.timeline = true;
+    }
+
+    pub(crate) fn timeline_open(&self) -> bool {
+        self.screen == Screen::Run && self.timeline
     }
 
     pub(crate) const fn screen_key(&self) -> &'static str {
@@ -264,6 +283,7 @@ pub(crate) fn set_view_mode(view: &mut View, mode_name: &str) -> bool {
 pub(crate) fn set_activity_open(view: &mut View, open: bool) {
     remember(ACTIVITY_KEY, open);
     if open {
+        view.timeline = false;
         view.select(None);
     }
 }
@@ -367,6 +387,8 @@ pub(crate) fn apply_model_preset(
 /// What the user asked for in a frame.
 enum Action {
     RetrySave,
+    Inspect(TaskId, Option<Asking>),
+    Stop(TaskId),
     Open(String),
     Start(Box<Settings>),
     Set(Box<Settings>),
@@ -377,6 +399,62 @@ enum Action {
     Delete(TaskId),
 }
 
+const TAB_TITLE: &str = "Spydr";
+const TAB_ID: &str = "workspace_spydr_tab";
+
+fn workspace_tab(state: &AppState) -> super::workspace_tab::Tab<'static> {
+    super::workspace_tab::Tab {
+        id: TAB_ID,
+        title: TAB_TITLE,
+        tooltip: TAB_TITLE,
+        icon: Icon::GitFork,
+        selected: state.active_view == ActiveView::Spydr,
+        loading: false,
+        command_status: Default::default(),
+        pinned: true,
+        close_label: "Close Spydr",
+        name: None,
+        split_content: None,
+        split_pane_id: None,
+    }
+}
+
+fn apply_tab_action(state: &mut AppState, action: Option<super::workspace_tab::Action>) {
+    use super::workspace_tab::Action;
+    match action {
+        Some(Action::Select) => state.open_view(ActiveView::Spydr),
+        Some(Action::Close) => state.close_spydr_tab(),
+        _ => {}
+    }
+}
+
+pub(super) fn rail(ui: &Ui, state: &AppState, available: f32) -> super::workspace_tab::Rail {
+    let titles = state.has_spydr_tab().then_some(TAB_TITLE).into_iter();
+    super::workspace_tab::Rail::new(ui, titles, true, available, || available)
+}
+
+pub(super) fn show_rail(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    left: f32,
+    rail: &super::workspace_tab::Rail,
+    cy: f32,
+) {
+    if rail.width > 0.0 {
+        let tab = workspace_tab(state);
+        let action = rail.show(ui, state, p, TAB_ID, (left, cy), std::iter::once(tab));
+        apply_tab_action(state, action.map(|(_, action)| action));
+    }
+}
+
+pub(super) fn show_left_tab(ui: &mut Ui, state: &mut AppState, p: &Palette, width: f32) {
+    if state.has_spydr_tab() {
+        let action = workspace_tab(state).show(ui, state, p, width);
+        apply_tab_action(state, action);
+    }
+}
+
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let texture = state.graph.view.texture(ui.ctx());
     let mut view = std::mem::take(&mut state.spydr.view);
@@ -385,6 +463,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let spydr = &mut state.spydr;
     match action {
         None => {}
+        Some(Action::Inspect(id, asking)) => {
+            view.go_to(id, spydr.tasks());
+            view.asking = asking;
+            ui.ctx().request_repaint();
+        }
+        Some(Action::Stop(id)) => {
+            spydr.stop(id);
+        }
         Some(Action::RetrySave) => spydr.retry_save(),
         Some(Action::Set(settings)) => spydr.set_settings(*settings),
         Some(Action::Pause(id, paused)) => spydr.set_paused(id, paused),
@@ -556,8 +642,27 @@ impl Page<'_> {
         let spydr = &self.state.spydr;
         let is_narrow = view.width() < SPLIT_WIDTH;
         let activity = recall::<bool>(ACTIVITY_KEY).unwrap_or(view.width() >= ROOMY_WIDTH);
-        let has_panel = self.view.selected.is_some() || activity;
         let bar = Rect::from_min_size(view.min + Vec2::splat(MARGIN), Vec2::new(view.width() - 2.0 * MARGIN, ui_row(32.0)));
+        if self.view.timeline {
+            let icon = self.progress(run, &spydr.tasks()[&run]).icon;
+            self.show_bar(ui, bar, run, icon, false);
+            if self.view.timeline && self.view.screen == Screen::Run {
+                let bounds = view.shrink(MARGIN).with_min_y(bar.bottom() + 10.0);
+                plate(ui.painter(), &self.p, bounds, self.p.border_accent);
+                let content = bounds.shrink(12.0);
+                let (picked, action) = ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+                    ui.set_clip_rect(ui.clip_rect().intersect(content));
+                    timeline::show(ui, self.state, &self.look, run, &mut self.view.timeline_projection)
+                }).inner;
+                if let Some(id) = picked {
+                    self.view.go_to(id, spydr.tasks());
+                    ui.ctx().request_repaint();
+                }
+                return action;
+            }
+            return None;
+        }
+        let has_panel = self.view.selected.is_some() || activity;
         let panel = if is_narrow {
             view.shrink(MARGIN).with_min_y(bar.bottom() + 10.0)
         } else {
@@ -592,7 +697,8 @@ impl Page<'_> {
             view,
             free,
         };
-        if let Some(clicked) = stage.show(ui, &scene, &self.view.folded) {
+        let (clicked, mut action) = stage.show(ui, &scene, &self.view.folded, self.state);
+        if let Some(clicked) = clicked {
             match clicked.task {
                 Some(id) if clicked.is_double && !spydr.tasks()[&id].children.is_empty() => self.fold(id),
                 task => self.view.select(task),
@@ -604,11 +710,13 @@ impl Page<'_> {
         }
         self.view.stage = stage;
 
-        self.show_bar(ui, bar, run, &cards, activity);
+        self.show_bar(ui, bar, run, cards[&run].icon, activity);
+        if self.view.timeline {
+            return None;
+        }
         self.show_chips(ui, bar, run, &cards, right);
-        let mut action = None;
         if !(is_narrow && has_panel) {
-            action = self.show_controls(ui, view, free, mode);
+            action = self.show_controls(ui, view, free, mode).or(action);
             if let Some(banner) = banner {
                 action = self.show_banner(ui, free, &banner).or(action);
             }
@@ -625,10 +733,7 @@ impl Page<'_> {
             ui.set_clip_rect(ui.clip_rect().intersect(panel.shrink(1.0)));
             match self.view.selected {
                 Some(id) => self.show_details(ui, id),
-                None => {
-                    self.show_activity(ui, run);
-                    None
-                }
+                None => self.show_activity(ui, run),
             }
         })
         .inner
@@ -728,7 +833,17 @@ impl Page<'_> {
             };
             let is_closed = |id: &&TaskId| spydr.tasks()[id].status == Status::Closed;
             let share = || task.children.iter().filter(is_closed).count() as f32 / task.children.len() as f32;
+            let mut queued_role = None;
+            let spiders: Vec<_> = spydr.calls(id).filter_map(|call| {
+                if call.is_queued() {
+                    queued_role.get_or_insert(call.role);
+                    None
+                } else {
+                    Some(spider(call))
+                }
+            }).collect();
             Card {
+                role: role_style::task_role(task, spiders.first().map(|spider| spider.role).or(queued_role)),
                 icon: progress.icon,
                 group: progress.group,
                 tint: progress.tint,
@@ -738,7 +853,7 @@ impl Page<'_> {
                 done: (!task.children.is_empty()).then(share),
                 hidden: if self.view.folded.contains(&id) { task.descendants } else { 0 },
                 is_paused: spydr.is_held(id),
-                spiders: spydr.calls(id).filter(|call| !call.is_queued()).map(spider).collect(),
+                spiders,
             }
         };
         order.into_iter().map(|id| (id, card(id))).collect()
@@ -752,7 +867,7 @@ impl Page<'_> {
         secs.map(format_duration_secs).unwrap_or_default()
     }
 
-    fn show_bar(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, cards: &BTreeMap<TaskId, Card>, activity: bool) {
+    fn show_bar(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, icon: Icon, activity: bool) {
         let p = self.p;
         let spydr = &self.state.spydr;
         let is_tight = bar.width() < 520.0;
@@ -766,15 +881,22 @@ impl Page<'_> {
             if IconButton::new(Icon::Settings, "Spydr settings").show(ui, &p).clicked() {
                 self.view.open_settings();
             }
-            let is_open = activity && self.view.selected.is_none();
+            if IconButton::new(Icon::ChartColumn, "Timeline").active(self.view.timeline).show(ui, &p).clicked() {
+                self.view.timeline = !self.view.timeline;
+                self.view.select(None);
+                ui.ctx().request_repaint();
+            }
+            let is_open = activity && self.view.selected.is_none() && !self.view.timeline;
             if IconButton::new(Icon::ListOrdered, "Activity").active(is_open).show(ui, &p).clicked() {
                 remember(ACTIVITY_KEY, !is_open);
+                self.view.timeline = false;
                 self.view.select(None);
+                ui.ctx().request_repaint();
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let title = &spydr.tasks()[&run].title;
                 let style = SelectStyle {
-                    icon: Some(cards[&run].icon),
+                    icon: Some(icon),
                     inner_scroll: true,
                     tooltip: "Runs",
                     max_text_width: (ui.available_width() - 60.0).max(40.0),
@@ -1047,11 +1169,12 @@ impl Page<'_> {
 
     // -- Activity --------------------------------------------------------------------------------
 
-    fn show_activity(&mut self, ui: &mut Ui, run: TaskId) {
+    fn show_activity(&mut self, ui: &mut Ui, run: TaskId) -> Option<Action> {
         let p = self.p;
         let spydr = &self.state.spydr;
         let events = spydr.activity(run);
         let mut picked = None;
+        let mut action = None;
         egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 6, top: 14, bottom: 6 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(heading_text(&p, "Activity"));
@@ -1073,7 +1196,9 @@ impl Page<'_> {
             area.show_rows(ui, row, events.len(), |ui, shown| {
                 for &index in &events[shown] {
                     let event = &spydr.log()[index];
-                    if self.show_event(ui, event, row) {
+                    let (clicked, menu) = self.show_event(ui, event, index, row);
+                    action = menu.or(action.take());
+                    if clicked {
                         picked = Some(event.task);
                     }
                 }
@@ -1082,13 +1207,16 @@ impl Page<'_> {
         if let Some(id) = picked {
             self.view.go_to(id, spydr.tasks());
         }
+        action
     }
 
-    fn show_event(&self, ui: &mut Ui, event: &Event, height: f32) -> bool {
+    fn show_event(&self, ui: &mut Ui, event: &Event, index: usize, height: f32) -> (bool, Option<Action>) {
         let p = &self.p;
         let title = &self.spydr().tasks()[&event.task].title;
         let (icon, tint, text) = tell(&self.look, event);
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, height), Sense::click());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, height), Sense::hover());
+        let id = ui.scope_id().with(("activity_task", event.task, index));
+        let resp = ui.interact(rect, id, Sense::click());
         if resp.hovered() || resp.has_focus() {
             ui.painter().rect_filled(rect.expand2(Vec2::new(8.0, 0.0)), 6.0, p.foreground.gamma_multiply(0.07));
         }
@@ -1110,7 +1238,8 @@ impl Page<'_> {
         } else {
             resp
         };
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+        let action = task_menu::show(ui, &resp, self.state, event.task, task_menu::ChatTarget::Task);
+        (resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked(), action)
     }
 
     // -- One task --------------------------------------------------------------------------------
@@ -1132,12 +1261,21 @@ impl Page<'_> {
         let spydr = &state.spydr;
         let task = &spydr.tasks()[&id];
         let progress = self.progress(id, task);
-        let mut action = None;
-
         let width = ui.available_width();
         let title = wrapped_galley(ui, &task.title, ui_font(Weight::SemiBold, 15.0), p.foreground, width - 36.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, title.size().y.max(24.0)), Sense::hover());
-        label_at(ui, rect.min, title);
+        let header = ui.interact(rect.with_max_x(rect.right() - 32.0), ui.scope_id().with("task_title"), Sense::click());
+        header.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("Inspect {}", task.title)));
+        if header.contains_pointer() || header.has_focus() {
+            ui.painter().rect_filled(header.rect, 4.0, p.foreground.gamma_multiply(0.07));
+        }
+        if header.clicked() {
+            self.view.go_to(id, spydr.tasks());
+        }
+        let title_bounds = Rect::from_min_size(rect.min, title.size());
+        let mut title_ui = ui.new_child(UiBuilder::new().max_rect(title_bounds));
+        let title = title_ui.add(egui::Label::new(title).selectable(true));
+        let mut action = task_menu::show(ui, &header.union(title), state, id, task_menu::ChatTarget::Task);
         let corner = Pos2::new(rect.right() - 12.0, rect.top() + 12.0);
         let close = IconButton::new(Icon::X, "Close").small();
         if close.show_at(ui, &p, corner, ui.scope_id().with("close")).clicked() {
@@ -1145,6 +1283,11 @@ impl Page<'_> {
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
+            let role = role_style::task_role(task, spydr.calls(id).min_by_key(|call| call.is_queued()).map(|call| call.role));
+            let style = self.look.task_role(role);
+            let text = style.badge_text(ui.painter(), role.label(), 1.0);
+            let (badge, _) = ui.allocate_exact_size(Vec2::new(text.size().x + 26.0, ui_row(20.0)), Sense::hover());
+            style.badge(ui, ui.painter(), p.surface1, badge, text, 1.0);
             pill(ui, &self.look, progress.tint, &progress.text);
             let time = self.time_of(id, task);
             if !time.is_empty() {
@@ -1252,6 +1395,16 @@ impl Page<'_> {
                         })
                     })
                     .inner;
+            }
+            Some(Asking::Stop) if task.status.is_terminal() || task.status == Status::AwaitingApproval => {
+                self.view.asking = None;
+            }
+            Some(Asking::Stop) => {
+                ui.label(muted(&p, "This cancels agents for this task and its subtasks. You can resume the task later."));
+                ui.add_space(8.0);
+                let answer = ui.horizontal(|ui| confirm_removal(ui, &p, "Stop")).inner?;
+                self.view.asking = None;
+                return answer.then_some(Action::Stop(id));
             }
             Some(Asking::Delete) => {
                 let below = task.descendants;
@@ -1385,18 +1538,17 @@ impl Page<'_> {
                     self.view.open_settings();
                 }
             });
-            ui.add_space(16.0);
+            ui.add_space(8.0);
             let size = if column < 480.0 { 21.0 } else { 26.0 };
             let headline = egui::RichText::new("What should be done?").font(ui_font(Weight::SemiBold, size)).color(p.foreground);
             ui.label(headline);
-            ui.add_space(2.0);
             let text = "Spydr splits work across agents, reviews subtasks and combines their results.";
             let right = ui.available_width() - if column < 480.0 { 0.0 } else { 110.0 };
             ui.scope(|ui| {
                 ui.set_max_width(right.max(180.0));
                 ui.label(egui::RichText::new(text).font(ui_font(Weight::Regular, 14.0)).color(p.foreground_muted));
             });
-            ui.add_space(16.0);
+            ui.add_space(8.0);
             if self.show_save_error(ui, &p) {
                 action = Some(Action::RetrySave);
             }
@@ -1404,7 +1556,7 @@ impl Page<'_> {
                 .fill(p.surface1)
                 .stroke(Stroke::new(1.0, p.border_accent))
                 .corner_radius(12)
-                .inner_margin(egui::Margin::same(if column < 480.0 { 12 } else { 20 }));
+                .inner_margin(egui::Margin::symmetric(if column < 480.0 { 12 } else { 20 }, 12));
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 action = self.show_fields(ui, &mut draft, &mut settings).or(action.take());
@@ -1422,12 +1574,17 @@ impl Page<'_> {
         let state = self.state;
         let width = ui.available_width();
         let label = |ui: &mut Ui, text: &str| super::settings::field_label(ui, &p, text);
+        let divider = |ui: &mut Ui| {
+            ui.add_space(6.0);
+            hairline(ui, &p);
+            ui.add_space(6.0);
+        };
         label(ui, "Task");
         text_field(ui, &p, "spydr_title", &mut draft.title, "Write a migration guide", width, FieldStyle::default());
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         label(ui, "Description (optional)");
         growing_field(ui, &p, "spydr_description", &mut draft.description, "Goals, constraints and expected output", width);
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         label(ui, "Workspace");
         if super::workspace_picker::show(ui, state, &p, "spydr_workspace", width, &mut draft.workspace, None) {
             self.view.in_place = false;
@@ -1450,7 +1607,7 @@ impl Page<'_> {
         if let Some(error) = &self.view.worktree_error {
             notice(ui, &p, Icon::CircleAlert, Tone::Danger, error);
         }
-        ui.add_space(12.0);
+        ui.add_space(8.0);
         model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model, &label);
         let overrides = settings.role_models.iter().flatten().count();
         if overrides > 0 {
@@ -1461,22 +1618,17 @@ impl Page<'_> {
                 self.view.open_settings();
             }
         }
-        ui.add_space(14.0);
-        row_rule(ui, &p);
-        let expanded = self.view.options;
-        let icon = if expanded { Icon::ChevronUp } else { Icon::ChevronDown };
+        ui.add_space(8.0);
+        divider(ui);
         let defaults = Settings::default();
-        ui.horizontal_wrapped(|ui| {
-            if TextButton::new(ButtonKind::Ghost, "Run options").icon(icon).show(ui, &p).clicked() {
-                self.view.options = !expanded;
-            }
+        fold_row(ui, &p, "Run options", &mut self.view.options, |ui| {
             if reset_defaults(ui, &p, settings, &defaults, draft.depth.is_some() || draft.force_split) {
                 draft.depth = None;
                 draft.force_split = false;
             }
         });
         if self.view.options {
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             label(ui, "Split depth for this run");
             let default = format!("Default · {}", depth_label(settings.max_depth));
             let depth = draft.depth.map(levels_of);
@@ -1490,14 +1642,14 @@ impl Page<'_> {
                 reset(ui, &p, "Split depth for this run", &mut draft.depth, None, depth_label(settings.max_depth));
             });
             if draft.depth.map(levels_of).unwrap_or(settings.max_depth) != Some(0) {
-                ui.add_space(8.0);
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     let name = "Request a split even for a small task";
                     checkbox(ui, &p, &mut draft.force_split, name);
                     reset(ui, &p, name, &mut draft.force_split, false, "Off");
                 });
             }
-            ui.add_space(12.0);
+            ui.add_space(8.0);
             ui.label(muted(&p, "These limits also affect running tasks on this daemon."));
             ui.add_space(6.0);
             self.show_numbers(ui, width, settings, &defaults);
@@ -1513,8 +1665,8 @@ impl Page<'_> {
             ui.add_space(6.0);
             ui.label(muted(&p, "Multiple workers are instructed to return answers without editing files."));
         }
-        ui.add_space(10.0);
-        row_rule(ui, &p);
+        ui.add_space(6.0);
+        divider(ui);
         show_scale_warning(ui, &p, settings, draft.depth.map(levels_of).unwrap_or(settings.max_depth));
         let reason = self.start_error(draft, settings);
         let mut start = false;
@@ -2324,7 +2476,6 @@ mod tests {
     use super::*;
     use crate::ask::Ask;
     use crate::client::{DaemonClientHandle, UiCommand};
-    use crate::state::ActiveView;
     use egui::{Event, PointerButton, Shape, pos2, vec2};
 
     type Texts = Vec<(String, Rect)>;
@@ -2382,6 +2533,10 @@ mod tests {
         }
 
         fn reset_button(&mut self, label: &str, enabled: bool) -> Pos2 {
+            self.button_bounds(label, enabled).center()
+        }
+
+        fn button_bounds(&mut self, label: &str, enabled: bool) -> Rect {
             self.ctx.enable_accesskit();
             let mut out = self.render(Vec::new());
             let tree = out.platform_output.accesskit_update.take().unwrap();
@@ -2391,7 +2546,7 @@ mod tests {
             assert_eq!(!button.is_disabled(), enabled, "{label}");
             let rect = button.bounds().unwrap();
             assert!(rect.x0 >= 0.0 && rect.x1 <= f64::from(self.size.x), "{label} at {rect:?}");
-            pos2((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5)
+            Rect::from_min_max(pos2(rect.x0 as f32, rect.y0 as f32), pos2(rect.x1 as f32, rect.y1 as f32))
         }
 
         fn reset(&mut self, label: &str) {
@@ -2427,16 +2582,19 @@ mod tests {
         }
 
         fn click_at(&mut self, pos: Pos2) -> Texts {
-            let press = |pressed| Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
+            self.click_with(pos, PointerButton::Primary)
+        }
+
+        fn click_with(&mut self, pos: Pos2, button: PointerButton) -> Texts {
+            self.pointer_click(pos, button);
+            self.settle()
+        }
+
+        fn pointer_click(&mut self, pos: Pos2, button: PointerButton) -> egui::FullOutput {
+            let press = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
             self.frame(vec![Event::PointerMoved(pos)]);
             self.frame(vec![press(true)]);
-            self.frame(vec![press(false)]);
-            self.settle()
+            self.render(vec![press(false)])
         }
 
         fn escape(&mut self) {
@@ -2458,6 +2616,219 @@ mod tests {
 
     fn find(texts: &Texts, text: &str) -> Option<Rect> {
         texts.iter().rev().find(|(shown, _)| shown == text).map(|(_, rect)| *rect)
+    }
+
+    #[test]
+    fn spydr_task_menus_inspect_and_confirm_stop_in_web_and_tree() {
+        for mode in ["web", "tree"] {
+            let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+            let task = app.state.spydr.tasks()[&root].children[0];
+            set_view_mode(&mut app.state.spydr.view, mode);
+            let node = find(&app.settle(), "Install").unwrap().center();
+            let menu = app.click_with(node, PointerButton::Secondary);
+            for item in ["Inspect task", "Stop task", "Copy task title", "Copy task ID"] {
+                assert!(find(&menu, item).is_some(), "{mode}: {item}");
+            }
+            for item in ["Open agent chat", "Approve", "Retry run", "Resume task"] {
+                assert!(find(&menu, item).is_none(), "{mode}: {item}");
+            }
+            let copy = find(&menu, "Copy task ID").unwrap().center();
+            let output = app.pointer_click(copy, PointerButton::Primary);
+            assert!(output.platform_output.commands.iter().any(|command|
+                matches!(command, egui::OutputCommand::CopyText(text) if *text == task.to_string())
+            ));
+            let menu = app.click_with(node, PointerButton::Secondary);
+            app.click_at(find(&menu, "Inspect task").unwrap().center());
+            assert_eq!(app.state.spydr.view.selected, Some(task));
+
+            let header = app.button_bounds("Inspect Install", true);
+            let title = app.settle().into_iter()
+                .find(|(text, rect)| text == "Install" && header.contains(rect.center()))
+                .expect("task details title").1.center();
+            let menu = app.click_with(title, PointerButton::Secondary);
+            app.click_at(find(&menu, "Stop task").unwrap().center());
+            assert!(!app.state.spydr.tasks()[&task].paused);
+            app.click("Keep");
+            assert!(!app.state.spydr.tasks()[&task].paused);
+
+            let menu = app.click_with(title, PointerButton::Secondary);
+            app.click_at(find(&menu, "Stop task").unwrap().center());
+            app.click("Stop");
+            assert!(app.state.spydr.tasks()[&task].paused);
+            let menu = app.click_with(title, PointerButton::Secondary);
+            app.click_at(find(&menu, "Resume task").unwrap().center());
+            assert!(!app.state.spydr.tasks()[&task].paused);
+        }
+    }
+
+    #[test]
+    fn spydr_task_menu_routes_approval_and_review_notes() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let task = app.state.spydr.tasks()[&root].children[0];
+        app.state.spydr.offer(task, "Installation instructions");
+        let node = find(&app.settle(), "Install").unwrap().center();
+        let menu = app.click_with(node, PointerButton::Secondary);
+        assert!(find(&menu, "Approve").is_some());
+        assert!(find(&menu, "Stop task").is_none());
+        app.click_at(find(&menu, "Request changes").unwrap().center());
+        assert_eq!(app.state.spydr.view.selected, Some(task));
+        app.state.spydr.view.notes = "Include prerequisites.".into();
+        app.click("Send back");
+        assert_eq!(app.state.spydr.tasks()[&task].verdict.as_ref().unwrap().notes, "Include prerequisites.");
+
+        app.state.spydr.offer(task, "Updated instructions");
+        let title = app.reset_button("Inspect Install", true);
+        let menu = app.click_with(title, PointerButton::Secondary);
+        app.click_at(find(&menu, "Approve").unwrap().center());
+        assert_eq!(app.state.spydr.tasks()[&task].status, Status::Closed);
+    }
+
+    #[test]
+    fn spydr_task_menu_retries_a_failed_run() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let task = app.state.spydr.tasks()[&root].children[0];
+        app.state.spydr.fail_test_task(task);
+        let node = find(&app.settle(), "Install").unwrap().center();
+        let menu = app.click_with(node, PointerButton::Secondary);
+        assert!(find(&menu, "Stop task").is_none());
+        app.click_at(find(&menu, "Retry run").unwrap().center());
+        assert_ne!(app.state.spydr.tasks()[&task].status, Status::Failed);
+    }
+
+    #[test]
+    fn spydr_timeline_attempt_menu_opens_its_exact_agent() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let task = app.state.spydr.tasks()[&root].children[0];
+        let start = app.state.spydr.tasks()[&task].created.unwrap();
+        for (agent_id, offset, length) in [("first-attempt", 0, 5), ("second-attempt", 10, 6)] {
+            let snapshot = crate::protocol::AgentSnapshot {
+                id: agent_id.into(), workspace_id: Some("ws".into()), ..Default::default()
+            };
+            app.state.agents.insert(agent_id.into(), crate::state::AgentEntry::from_snapshot(snapshot, None));
+            app.state.spydr.add_test_attempt(task, crate::spydr::Attempt {
+                role: Role::Worker, seat: 0, began: start + offset, ended: start + offset + length,
+                outcome: crate::spydr::Outcome::Completed, agent_id: Some(agent_id.into()),
+            });
+        }
+        app.state.spydr.view.open_timeline(root);
+        app.settle();
+        let timing = super::super::execution_timeline::duration(5_000);
+        let y = app.reset_button(&format!("Install, Worker 1, Completed, {timing}"), true).y;
+        let palette = app.state.palette;
+        let fill = role_style::Style::new(Role::Worker, &palette).ink;
+        let output = app.render(Vec::new());
+        let bar = output.shapes.iter().find_map(|shape| {
+            let bounds = match &shape.shape {
+                Shape::Rect(bar) if bar.fill == fill => bar.rect,
+                Shape::Path(path) if path.fill == fill => path.visual_bounding_rect(),
+                _ => return None,
+            };
+            ((bounds.center().y - y).abs() < 2.0).then_some(bounds.center())
+        }).expect("first recorded attempt bar");
+        let menu = app.click_with(bar, PointerButton::Secondary);
+        assert!(find(&menu, "Inspect task").is_some());
+        app.click_at(find(&menu, "Open agent chat").unwrap().center());
+        assert_eq!(app.state.selected_agent_id.as_deref(), Some("first-attempt"));
+    }
+
+    #[test]
+    fn spydr_timeline_toolbar_toggles_and_bar_opens_task_details() {
+        for size in [vec2(540.0, 720.0), vec2(1280.0, 820.0)] {
+            let (mut app, root) = App::with_run(size);
+            let child = app.state.spydr.tasks()[&root].children[0];
+            app.state.spydr.offer(child, "Installation instructions");
+            app.state.spydr.approve(child);
+
+            let toggle = app.reset_button("Timeline", true);
+            let texts = app.click_at(toggle);
+            assert!(app.state.spydr.view.timeline && find(&texts, "Execution Timeline").is_some());
+            let texts = app.click_at(toggle);
+            assert!(!app.state.spydr.view.timeline && find(&texts, "Execution Timeline").is_none());
+
+            app.click_at(toggle);
+            let task = &app.state.spydr.tasks()[&child];
+            let elapsed = (task.ended.unwrap() - task.created.unwrap()).max(0);
+            let timing = super::super::execution_timeline::duration(elapsed * 1000);
+            let role = role_style::task_role(task, None);
+            let bar_y = app.reset_button(&format!("Install, {}, Completed, {timing}", role.label()), true).y;
+            let fill = role_style::Style::new(role, &app.state.palette).ink;
+            let output = app.render(Vec::new());
+            let bar = output.shapes.iter().find_map(|shape| {
+                let bounds = match &shape.shape {
+                    Shape::Path(path) if path.fill == fill => path.visual_bounding_rect(),
+                    Shape::Rect(rect) if rect.fill == fill => rect.rect,
+                    _ => return None,
+                };
+                ((bounds.center().y - bar_y).abs() < 2.0).then_some(bounds.center())
+            }).expect("a completed span on the task row");
+            app.click_at(bar);
+            assert_eq!(app.state.spydr.view.selected, Some(child));
+            assert!(!app.state.spydr.view.timeline);
+        }
+    }
+
+    #[test]
+    fn spydr_workspace_tab_appears_in_both_tab_placements() {
+        for tabs_on_left in [false, true] {
+            let mut app = App::new(vec2(1280.0, 820.0));
+            app.state.show_left_sidebar = false;
+            app.state.config.tabs_on_left = tabs_on_left;
+            app.state.select_workspace("ws".into());
+            app.state.open_view(ActiveView::Spydr);
+            app.state.open_view(ActiveView::Conversation);
+
+            let tab = find(&app.settle(), TAB_TITLE).expect("Spydr tab");
+            let bar_bottom = super::super::titlebar::top_offset(&app.state) + super::super::sidebar::BAR_HEIGHT;
+            assert_eq!(tab.center().y > bar_bottom, tabs_on_left);
+            app.click_at(tab.center());
+            assert_eq!(app.state.active_view, ActiveView::Spydr);
+            app.state.select_workspace("other".into());
+            assert!(find(&app.settle(), TAB_TITLE).is_none());
+        }
+    }
+
+    #[test]
+    fn spydr_workspace_tab_switches_with_chat_and_arena() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let state = &mut app.state;
+        state.agents.get_mut("agent-0").unwrap().snapshot.workspace_id = Some("ws".into());
+        state.select_workspace("ws".into());
+        state.open_view(ActiveView::Spydr);
+        state.spydr.view.open_run(Some(root));
+        state.open_view(ActiveView::Arena);
+        assert!(state.arena.is_pinned_to("ws"));
+        state.select_agent("agent-0".into());
+        assert_eq!(state.active_view, ActiveView::Conversation);
+        app.state.show_left_sidebar = false;
+        app.click(TAB_TITLE);
+        assert_eq!(app.state.active_view, ActiveView::Spydr);
+        assert_eq!(app.state.spydr.view.run_id(), Some(root));
+        app.click("Agent arena");
+        assert_eq!(app.state.active_view, ActiveView::Arena);
+        assert!(app.state.has_spydr_tab());
+        assert!(app.state.open_tabs.iter().any(|id| id == "agent-0"));
+    }
+
+    #[test]
+    fn spydr_workspace_tab_closes_and_reopens_without_closing_other_tabs() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let state = &mut app.state;
+        state.select_workspace("ws".into());
+        state.open_view(ActiveView::Arena);
+        state.open_view(ActiveView::Spydr);
+        state.spydr.view.open_run(Some(root));
+        state.show_left_sidebar = false;
+        app.settle();
+        let close = app.reset_button("Close Spydr", true);
+        app.click_at(close);
+
+        let state = &mut app.state;
+        assert_eq!(state.active_view, ActiveView::Conversation);
+        assert!(!state.has_spydr_tab());
+        assert!(state.arena.is_pinned_to("ws"));
+        state.open_view(ActiveView::Spydr);
+        assert!(state.has_spydr_tab());
+        assert_eq!(state.spydr.view.run_id(), Some(root));
     }
 
     #[test]
@@ -2666,6 +3037,51 @@ mod tests {
     }
 
     #[test]
+    fn spydr_expanded_launch_form_fits_without_scrolling() {
+        let mut app = App::new(vec2(1920.0, 1080.0));
+        app.state.workspaces.get_mut("ws").unwrap().project_kind = Some("git".into());
+        let mut settings = app.state.spydr.settings().clone();
+        settings.concurrency = 8;
+        settings.workers = 4;
+        app.state.spydr.set_settings(settings);
+        app.state.spydr.view.set_draft(Draft {
+            title: "Write the manual".into(),
+            description: "Explain setup.\nWalk through a migration.\nInclude rollback steps.".into(),
+            workspace: Some("ws".into()),
+            ..Default::default()
+        });
+        let texts = app.click("Run options");
+        for label in [
+            "Split depth for this run",
+            "Request a split even for a small task",
+            "Agents at once",
+            "Workers on a task",
+            "Tasks at most",
+            "Start",
+        ] {
+            assert!(find(&texts, label).is_some(), "{label}");
+        }
+        assert!(texts.iter().any(|(text, _)| text.starts_with("High workload.")));
+
+        let footer = "Agents use your workspace permissions and plan credits. Keep the app open to launch new agents.";
+        let rect = find(&texts, footer).unwrap_or_else(|| panic!("Missing launch form footer below Start at {:?}", find(&texts, "Start")));
+        let settings = find(&texts, "Settings").unwrap();
+        assert!(rect.bottom() - settings.top() <= 920.0, "{settings:?} to {rect:?}");
+        assert!(rect.bottom() < app.size.y - 20.0);
+        app.frame(vec![
+            Event::PointerMoved(pos2(rect.center().x, settings.center().y)),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -500.0),
+                source: egui::MouseWheelSource::Wheel,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(find(&app.settle(), footer), Some(rect));
+    }
+
+    #[test]
     fn high_concurrency_warns_on_launch_and_in_limits() {
         let mut app = App::new(vec2(420.0, 1150.0));
         let warns = |texts: &Texts| texts.iter().any(|(text, rect)| {
@@ -2770,6 +3186,37 @@ mod tests {
         let texts = app.settle();
         assert_ne!(app.state.active_view, ActiveView::Spydr, "its page closes with it");
         assert!(find(&texts, "Agent arena").is_some() && find(&texts, "Spydr").is_none(), "{texts:?}");
+    }
+
+    #[test]
+    fn spydr_timeline_renders_in_every_theme() {
+        use crate::theme::ThemeKind;
+
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let child = app.state.spydr.tasks()[&root].children[0];
+        app.state.spydr.offer(child, "Installation instructions");
+        app.state.spydr.approve(child);
+        let started = app.state.spydr.tasks()[&root].created.unwrap();
+        for (index, role) in Role::ALL.into_iter().enumerate() {
+            let began = started + index as i64 * 10;
+            app.state.spydr.add_test_attempt(child, crate::spydr::Attempt {
+                role, seat: 0, began, ended: began + 5, outcome: crate::spydr::Outcome::Completed, agent_id: None,
+            });
+        }
+        app.state.spydr.view.timeline = true;
+        for kind in ThemeKind::ALL {
+            app.state.theme = kind;
+            app.state.sync_theme(&app.ctx);
+            app.state.apply_next_look(&app.ctx);
+            let texts = app.settle();
+            assert!(find(&texts, "Execution Timeline").is_some(), "{kind:?}");
+            assert!(find(&texts, "Install").is_some(), "{kind:?}");
+            assert!(find(&texts, "Completed").is_some(), "{kind:?}");
+            for role in Role::ALL {
+                let label = if role == Role::Worker { "Worker 1" } else { role.label() };
+                assert!(find(&texts, label).is_some(), "{kind:?} {label}");
+            }
+        }
     }
 
     #[test]

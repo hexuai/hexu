@@ -1292,11 +1292,13 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(8.0);
             provider(ui);
         }
-        ui.add_space(20.0);
+        const SECTION_GAP: f32 = 20.0;
+        const CARD_GAP: f32 = 8.0;
         let long_running = &cleanup.long_running.1;
         let stale = &cleanup.stale.1;
         let is_stuck = !cleanup.stuck_agents.is_empty() || !provider_candidates.is_empty() || !long_running.is_empty();
         if !is_stuck && stale.is_empty() {
+            ui.add_space(SECTION_GAP);
             if let Some(clicked) = unconnected_note(ui, &p, &state.connection) {
                 to_connection = clicked;
                 return;
@@ -1311,27 +1313,28 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
             return;
         }
         if !provider_candidates.is_empty() {
+            ui.add_space(SECTION_GAP);
             section_title(ui, &p, "Still reported running after an hour", None);
-            for agent in cleanup_oldest_first(&provider_candidates) {
+            for (i, agent) in cleanup_oldest_first(&provider_candidates).into_iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(CARD_GAP);
+                }
                 action = stuck_agent_card(ui, &p, agent, true, true, None).or(action.take());
-                ui.add_space(8.0);
             }
         }
         if !cleanup.stuck_agents.is_empty() {
-            if !provider_candidates.is_empty() {
-                ui.add_space(12.0);
-            }
+            ui.add_space(SECTION_GAP);
             section_title(ui, &p, "Stuck Claude subagents", None);
-            for agent in cleanup_oldest_first(&cleanup.stuck_agents) {
+            for (i, agent) in cleanup_oldest_first(&cleanup.stuck_agents).into_iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(CARD_GAP);
+                }
                 let can_end = cleanup.purging.is_none();
                 action = stuck_agent_card(ui, &p, agent, false, can_end, cleanup.scan_deadline).or(action.take());
-                ui.add_space(8.0);
             }
         }
         if !long_running.is_empty() {
-            if !provider_candidates.is_empty() || !cleanup.stuck_agents.is_empty() {
-                ui.add_space(12.0);
-            }
+            ui.add_space(SECTION_GAP);
             section_title(ui, &p, "Subprocesses older than an hour", None);
             crate::pane::changes_in(60 - now.rem_euclid(60));
             let mut agents: Vec<&str> = Vec::new();
@@ -1340,9 +1343,11 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
                     agents.push(&entry.agent_id);
                 }
             }
-            for id in agents {
+            for (i, id) in agents.into_iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(CARD_GAP);
+                }
                 action = long_running_card(ui, &p, state, id).or(action.take());
-                ui.add_space(8.0);
             }
         }
         clean = super::stale::show(ui, &p, stale);

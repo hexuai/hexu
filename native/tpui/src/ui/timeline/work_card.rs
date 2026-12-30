@@ -23,7 +23,8 @@ use egui::{
     Align2, CornerRadius, FontId, Margin, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 use fastframe_fonts::Weight;
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 /// Whether a row joins its neighbours in a work card.
@@ -65,10 +66,26 @@ fn work_summary(group: &[TimelineRow]) -> String {
 
 /// What a work card collects about a file its calls edited.
 #[derive(Default)]
-struct EditedFile {
-    edits: usize,
+struct EditedFile<'a> {
     stats: (usize, usize),
-    row_ids: Vec<u64>,
+    edits: Vec<&'a TimelineRow>,
+}
+
+/// Edits already follow timeline order. Check IDs once per card when a file opens.
+/// If IDs repeat, keep every matching row in the group.
+fn file_edits<'a>(
+    group: &'a [TimelineRow],
+    edits: &'a [&'a TimelineRow],
+    unique: &mut Option<bool>,
+) -> Cow<'a, [&'a TimelineRow]> {
+    if edits.len() == group.len() || *unique.get_or_insert_with(|| {
+        let mut seen = HashSet::with_capacity(group.len());
+        group.iter().all(|row| seen.insert(row.id))
+    }) {
+        return Cow::Borrowed(edits);
+    }
+    let ids: HashSet<_> = edits.iter().map(|row| row.id).collect();
+    Cow::Owned(group.iter().filter(|row| ids.contains(&row.id)).collect())
 }
 
 /// A run of tool calls as one card: what they did, and the files they edited. Clicking the header
@@ -78,9 +95,8 @@ pub(super) fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowCo
     const FEW_FILES: usize = 4;
     let p = ctx.p;
     let id = group[0].id;
-    let row_ids: Vec<u64> = group.iter().map(|row| row.id).collect();
     let (mut running, mut running_shell_badge, mut failed, mut unfinished) = (None, None, 0, 0);
-    let mut files: BTreeMap<String, EditedFile> = BTreeMap::new();
+    let mut files: BTreeMap<&str, EditedFile<'_>> = BTreeMap::new();
     for row in &*group {
         let TimelineRowKind::ToolCall {
             name,
@@ -97,9 +113,9 @@ pub(super) fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowCo
         };
         if is_tool_running_status(status) {
             if ctx.live {
-                let (target, _) = tool_target(summary, detail.as_ref(), ctx.cwd);
+                let (target, _) = tool_target(summary, detail.as_deref(), ctx.cwd);
                 running = Some(format!("{name}  {target}"));
-                if is_shell_tool_call(name, detail.as_ref()) {
+                if is_shell_tool_call(name, detail.as_deref()) {
                     let started_secs = timing
                         .start_ms
                         .map(|ms| ms.div_euclid(1000))
@@ -126,17 +142,16 @@ pub(super) fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowCo
             .filter(|d| matches!(d.kind.as_str(), "edit" | "write"))
             .and_then(|d| d.file_path.as_ref().or(d.path.as_ref()));
         if let Some(path) = edited {
-            let file = files.entry(path.clone()).or_default();
-            file.edits += 1;
+            let file = files.entry(path).or_default();
             file.stats.0 += diff_stats.0;
             file.stats.1 += diff_stats.1;
-            file.row_ids.push(row.id);
+            file.edits.push(row);
         }
     }
 
     let open_calls = |filter| {
         let agent_id = ctx.agent_id.to_owned();
-        let row_ids = row_ids.clone();
+        let row_ids = group.iter().map(|row| row.id).collect();
         let target = BlockDetailsTarget::WorkCard { agent_id, row_ids, filter };
         *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
     };
@@ -281,7 +296,8 @@ pub(super) fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowCo
             }
             flow::opens(&resp);
         }
-        for (path, file) in files.iter().filter(|_| listed) {
+        let mut unique = None;
+        for (&path, file) in files.iter().filter(|_| listed) {
             let shown = home_relative(Path::new(relative_path(path, ctx.cwd)));
             let file_key = work_card_file_key(id, path);
             let mut file_open = recall::<bool>(&file_key).unwrap_or(false);
@@ -304,10 +320,10 @@ pub(super) fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowCo
                     right -= 24.0;
                 }
                 right -= paint_diff_stats(ui, p, right, cy, file.stats);
-                if file.edits > 1 {
+                if file.edits.len() > 1 {
                     let at = Pos2::new(right, cy);
                     let font = ui_font(Weight::Regular, 12.0);
-                    let text = plural(file.edits, "edit");
+                    let text = plural(file.edits.len(), "edit");
                     let color = p.foreground_extra_muted;
                     let painted = paint_cached_text(
                         ui.painter(),
@@ -346,19 +362,20 @@ pub(super) fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowCo
                 }
             });
             if copied_path {
-                ui.ctx().copy_text(path.clone());
+                ui.ctx().copy_text(path.to_owned());
             }
             if to_panel {
                 let target = BlockDetailsTarget::EditedFile {
                     agent_id: ctx.agent_id.to_owned(),
-                    path: path.clone(),
-                    row_ids: file.row_ids.clone(),
+                    path: path.to_owned(),
+                    row_ids: file.edits.iter().map(|row| row.id).collect(),
                     show_full_file: false,
                 };
                 *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
             }
             if file_open {
-                show_work_card_file_diff(ui, group, ctx, id, path, &file.row_ids);
+                let edits = file_edits(group, &file.edits, &mut unique);
+                show_work_card_file_diff(ui, ctx, id, path, &edits);
             }
         }
         ui.add_space(4.0);
@@ -396,11 +413,10 @@ fn work_card_file_key(card_id: u64, path: &str) -> String {
 /// Inline diff expanded directly beneath a single edited file row inside a work card.
 fn show_work_card_file_diff(
     ui: &mut Ui,
-    group: &[TimelineRow],
     ctx: &RowContext<'_>,
     card_id: u64,
     path: &str,
-    row_ids: &[u64],
+    edits: &[&TimelineRow],
 ) {
     let p = ctx.p;
     let style = ctx.detail_style();
@@ -413,15 +429,14 @@ fn show_work_card_file_diff(
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             scrolling_body(ui, &format!("work_file/{card_id:016x}/{path}"), |ui| {
-                let edits = group.iter().filter(|row| row_ids.contains(&row.id));
-                for (i, row) in edits.enumerate() {
+                for (i, row) in edits.iter().enumerate() {
                     if i > 0 {
                         show_rule(ui, style);
                     }
                     if let TimelineRowKind::ToolCall { detail, error, .. } = &row.kind {
                         match (detail, error) {
                             (Some(detail), None) if has_diff(detail) => show_diff(ui, detail, style),
-                            _ => show_tool_detail(ui, detail.as_ref(), error.as_deref(), style),
+                            _ => show_tool_detail(ui, detail.as_deref(), error.as_deref(), style),
                         }
                     }
                 }
@@ -473,6 +488,31 @@ mod tests {
     use crate::state::{AgentEntry, RemoteImageState};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
+
+    #[test]
+    fn inline_diffs_reuse_the_grouped_rows_and_preserve_repeated_ids() {
+        let mut rows: Vec<_> = (0..512).map(|id| {
+            let mut row = tool_row("edit");
+            row.id = id;
+            row
+        }).collect();
+        let all: Vec<_> = rows.iter().collect();
+        let mut unique = None;
+        let same = file_edits(&rows, &all, &mut unique);
+        assert_eq!(same.as_ptr(), all.as_ptr());
+        assert_eq!(unique, None);
+        for file in all.chunks(8) {
+            let found = file_edits(&rows, file, &mut unique);
+            assert_eq!(found.as_ptr(), file.as_ptr());
+            assert_eq!(found.len(), file.len());
+        }
+        assert_eq!(unique, Some(true));
+
+        rows[4].id = 1;
+        let matching = [&rows[1], &rows[2]];
+        let found = file_edits(&rows, &matching, &mut None);
+        assert!(found.iter().map(|r| r.id).eq([1, 2, 1]));
+    }
 
     #[test]
     fn a_work_card_counts_its_calls_by_kind() {
@@ -530,13 +570,13 @@ mod tests {
                 name: "Edit".into(),
                 status: "completed".into(),
                 summary: path.into(),
-                detail: Some(ToolCallDetail {
+                detail: Some(Box::new(ToolCallDetail {
                     kind: "edit".into(),
                     file_path: Some(path.into()),
                     old_string: Some(old.into()),
                     new_string: Some(new.into()),
                     ..Default::default()
-                }),
+                })),
                 error: None,
                 timing: Default::default(),
                 diff_stats: (1, 1),
@@ -558,11 +598,11 @@ mod tests {
                     name: "Bash".into(),
                     status: "completed".into(),
                     summary: "cargo test".into(),
-                    detail: Some(ToolCallDetail {
+                    detail: Some(Box::new(ToolCallDetail {
                         kind: "shell".into(),
                         command: Some("cargo test".into()),
                         ..Default::default()
-                    }),
+                    })),
                     error: None,
                     timing: Default::default(),
                     diff_stats: (0, 0),

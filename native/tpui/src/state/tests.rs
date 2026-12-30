@@ -139,6 +139,31 @@ fn atomicity_workspace_pin_archive_cancel_and_control_double_failure_rollbacks()
     state.drain_daemon_events(&ctx);
     assert!(!state.workspace_is_pinned("ws1"), "failed pin must revert");
 
+    state.toggle_workspace_pin("ws1".into());
+    event_tx
+        .send(DaemonEvent::WorkspacePinned {
+            workspace_id: "ws1".into(),
+            pinned: true,
+            pinned_at: Some("2026-01-01T00:00:00Z".into()),
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(state.pending_workspace_pins.is_empty());
+    state.toggle_workspace_pin("ws1".into());
+    event_tx
+        .send(DaemonEvent::WorkspacePinFailed {
+            workspace_id: "ws1".into(),
+            pinned: false,
+            error: "disk full".into(),
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(state.workspace_is_pinned("ws1"));
+    assert_eq!(
+        state.workspaces["ws1"].pinned_at.as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+
     // 2. Chained control double-failure (m1 -> m2 -> m3) must revert to confirmed m1, not m2,
     //    and must carry expected_provider.
     state.request_set_model("a1", Some("m2".into()));
@@ -296,4 +321,31 @@ fn animations_have_one_time_per_frame_that_runs_with_the_frames() {
     // The time of the frames jumped, but not that of the animations.
     state.tick_animations(900.0);
     assert!(state.anim_time() - first < 100.0);
+}
+
+#[test]
+fn reconnect_keeps_unanswered_messages_only_for_the_same_host() {
+    let (mut state, _commands, _events) = atomicity_harness();
+    let original = state.daemon_url.clone();
+    state.selected_agent_id = Some("a".into());
+    state.composer_text = "new text".into();
+    for (id, text) in [("ui-msg-9", "first"), ("ui-msg-10", "second")] {
+        state.unanswered.insert(
+            id.into(),
+            super::UnansweredEntry {
+                agent_id: "a".into(),
+                draft: super::ComposerDraft { text: text.into(), images: vec![] },
+                provider_switch: None,
+                previous_status: None,
+            },
+        );
+    }
+
+    state.connect_to_inner(original, Some("updated password".into()));
+    assert_eq!(state.unanswered.len(), 2);
+    assert_eq!(state.composer_text, "new text");
+
+    state.connect_to_inner("ws://127.0.0.1:6768/ws".into(), None);
+    assert!(state.unanswered.is_empty());
+    assert_eq!(state.drafts["a"].text, "first\n\nsecond\n\nnew text");
 }

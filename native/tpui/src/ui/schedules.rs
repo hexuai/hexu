@@ -1364,6 +1364,9 @@ fn show_schedule_row(
         about.push(format!("Next run {next}"));
     }
     about.push(row.cadence.clone());
+    let last = schedule.last_run_at.as_deref().and_then(|at| format_ago(at, now));
+    about.push(last.map_or("Never run".to_owned(), |ago| format!("Last run {ago}")));
+    // The names of places come last. They are the longest and the ones to be cut.
     let ws_label = row
         .workspace
         .as_ref()
@@ -1376,8 +1379,6 @@ fn show_schedule_row(
     if !row.target.label.is_empty() && !row.workspace.as_ref().is_some_and(is_named) {
         about.push(row.target.label.clone());
     }
-    let last = schedule.last_run_at.as_deref().and_then(|at| format_ago(at, now));
-    about.push(last.map_or("Never run".to_owned(), |ago| format!("Last run {ago}")));
     let font = ui_font(Weight::Regular, 12.0);
     let about = about.join(" \u{b7} ");
     let about_max_w = (right - left).max(0.0);
@@ -2597,7 +2598,7 @@ mod tests {
         state.schedules.loaded = true;
         state.schedules.last_fetched = Some(std::time::Instant::now());
         let shown = texts(&mut state, &ctx, 1000.0);
-        for about in ["Every 15 minutes · acme-web/Redesign · Never run", "Every 15 minutes · acme-web/Redesign · Reviewer · Never run"] {
+        for about in ["Every 15 minutes · Never run · acme-web/Redesign", "Every 15 minutes · Never run · acme-web/Redesign · Reviewer"] {
             assert!(shown.iter().any(|(text, _)| text == about), "{about:?} is missing: {shown:?}");
         }
     }

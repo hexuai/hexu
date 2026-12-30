@@ -8,7 +8,7 @@ struct Params {
     state: vec4f,
     // Card cutout in points: xy = center, zw = half_size (z <= 0 => full backdrop mode)
     card: vec4f,
-    // x = corner radius (pt), y = style (0.0 = Vista Aero, 1.0 = macOS Liquid Glass), z = grayscale (0/1), w = unused
+    // x = corner radius (pt), y = style (0.0 = Vista Aero, 1.0 = macOS Liquid Glass), z = grayscale amount [0, 1], w = unused
     metrics: vec4f,
     // Backdrop palette (gamma-encoded RGB)
     base: vec4f,
@@ -115,7 +115,7 @@ fn backdrop_color(uv: vec2f, frag_px: vec2f) -> vec3f {
 }
 
 fn to_target(rgb: vec3f) -> vec3f {
-    let c = select(rgb, vec3f(dot(rgb, vec3f(0.299, 0.587, 0.114))), u.metrics.z > 0.5);
+    let c = mix(rgb, vec3f(dot(rgb, vec3f(0.299, 0.587, 0.114))), u.metrics.z);
     if u.state.z > 0.5 {
         return pow(max(c, vec3f(0.0)), vec3f(2.2));
     }
@@ -176,6 +176,89 @@ fn fragment(v: Vertex) -> @location(0) vec4f {
     }
 
     // Windows Vista Aero: bright ice-white top catch-light + aqua caustic bottom Fresnel rim.
+    let rim_mask = smoothstep(-1.75, -0.55, sd) * (1.0 - smoothstep(-0.1, 0.65, sd));
+    let rim_gamma = mix(
+        mix(vec3f(0.76, 0.92, 1.0), vec3f(0.42, 0.86, 1.0), bottom_light * 0.7),
+        vec3f(0.93, 0.98, 1.0),
+        top_light,
+    );
+    let rim_a = rim_mask * (0.20 + 0.44 * top_light + 0.14 * bottom_light);
+    let rim_rgb = to_target(rim_gamma);
+
+    let final_rgb = rim_rgb * rim_a + bg * out_a * (1.0 - rim_a);
+    let final_a = rim_a + out_a * (1.0 - rim_a);
+    return vec4f(final_rgb, final_a);
+}
+
+@group(1) @binding(0) var r_backdrop: texture_2d<f32>;
+
+fn cached_backdrop_color(v: Vertex) -> vec3f {
+    var col = textureLoad(r_backdrop, vec2<i32>(v.position.xy), 0).rgb;
+    if u.state.w > 0.5 && u.state.x >= 0.0 {
+        let delta = (v.uv - u.state.xy) * vec2f(u.view.x / max(u.view.y, 1.0), 1.0);
+        let d2 = dot(delta, delta);
+        if d2 < 0.75 {
+            if u.metrics.y >= 0.5 {
+                let glint = exp2(-d2 * 14.0);
+                col = mix(col, vec3f(1.0, 1.0, 1.0), 0.14 * glint);
+            } else {
+                let glint = exp2(-d2 * 16.0);
+                col += mix(u.cyan.rgb, vec3f(0.90, 0.98, 1.0), 0.45) * (0.057 * glint);
+            }
+        }
+    }
+    return clamp(col, vec3f(0.0), vec3f(1.0));
+}
+
+/// Fast cached Mode 0 backdrop: loads the pre-baked static backdrop texel in 1 op and only
+/// evaluates the local pointer caustic inside its visible radius (`d2 < 0.75`).
+@fragment
+fn fragment_cached(v: Vertex) -> @location(0) vec4f {
+    return vec4f(to_target(cached_backdrop_color(v)), 1.0);
+}
+
+/// Fast cached Mode 1 rounded-card corner cutout + refractive glass rim backed by `r_backdrop`.
+@fragment
+fn fragment_rim_cached(v: Vertex) -> @location(0) vec4f {
+    let pt = u.view.zw + v.uv * u.view.xy;
+    let rel = pt - u.card.xy;
+    let r = u.metrics.x;
+    let q = abs(rel) - (u.card.zw - vec2f(r));
+    let sd = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+
+    if sd < -2.4 {
+        discard;
+    }
+
+    let out_a = smoothstep(-0.55, 0.55, sd);
+    let bg = to_target(cached_backdrop_color(v));
+
+    let ny = clamp(rel.y / max(u.card.w, 1.0), -1.0, 1.0);
+    let top_light = smoothstep(0.25, -0.98, ny);
+    let bottom_light = smoothstep(-0.25, 0.98, ny);
+
+    if u.metrics.y >= 0.5 {
+        let nx = clamp(rel.x / max(u.card.z, 1.0), -1.0, 1.0);
+        let prism = mix(
+            vec3f(0.76, 0.91, 1.0),
+            vec3f(0.92, 0.85, 1.0),
+            nx * 0.5 + 0.5,
+        );
+        let inner_mask = smoothstep(-2.1, -0.75, sd) * (1.0 - smoothstep(-0.35, 0.25, sd));
+        let outer_mask = smoothstep(-0.25, 0.35, sd) * (1.0 - smoothstep(0.45, 1.25, sd));
+        let inner_gamma = mix(prism, vec3f(1.0, 1.0, 1.0), 0.42 + 0.54 * top_light);
+        let inner_a = inner_mask * (0.46 + 0.44 * top_light + 0.10 * bottom_light);
+        let outer_a = outer_mask * (0.14 + 0.08 * bottom_light);
+        let inner_rgb = to_target(inner_gamma);
+        let outer_rgb = to_target(vec3f(0.12, 0.21, 0.36));
+
+        let base_rgb = outer_rgb * outer_a + bg * out_a * (1.0 - outer_a);
+        let base_a = outer_a + out_a * (1.0 - outer_a);
+        let final_rgb = inner_rgb * inner_a + base_rgb * (1.0 - inner_a);
+        let final_a = inner_a + base_a * (1.0 - inner_a);
+        return vec4f(final_rgb, final_a);
+    }
+
     let rim_mask = smoothstep(-1.75, -0.55, sd) * (1.0 - smoothstep(-0.1, 0.65, sd));
     let rim_gamma = mix(
         mix(vec3f(0.76, 0.92, 1.0), vec3f(0.42, 0.86, 1.0), bottom_light * 0.7),

@@ -1,6 +1,6 @@
 [package]
 name = "tpui"
-version = "1.1.7"
+version = "1.1.10"
 edition = "2024"
 rust-version = "1.98"
 description = "Ultra-fast native Paseo desktop UI built with fastframe and egui"
@@ -81,6 +81,8 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Performance",
     "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
@@ -100,6 +102,7 @@ zbus = { version = "5.19.0", default-features = false, features = ["async-io", "
 
 # See vendor/README.md for what is different in them.
 [patch.crates-io]
+eframe = { path = "vendor/eframe" }
 egui = { path = "vendor/egui" }
 epaint = { path = "vendor/epaint" }
 egui-wgpu = { path = "vendor/egui-wgpu" }

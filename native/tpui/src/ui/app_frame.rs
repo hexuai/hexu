@@ -11,11 +11,12 @@ use crate::ui::input::{
     is_preview_modal_open, restore_preview_wheel,
 };
 use crate::ui::notifications::{show_chord_indicator, show_toast};
-use crate::ui::page::{paint_card_edge, show_active_view, show_sheet};
+use crate::ui::page::{paint_card_edge, paint_card_fill, show_active_view, show_sheet};
 #[cfg(target_os = "ios")]
 use crate::ui::phone;
 use crate::ui::shortcuts::{handle_shortcuts, navigate_frame};
-use crate::ui::tab_rail::show_tab_rail;
+use crate::ui::sidebar::BAR_HEIGHT;
+use crate::ui::tab_rail::{chrome_rail_key, show_tab_rail};
 use crate::ui::{
     CARD_MARGIN, CARD_RADIUS, accounts, across, add_project, arena, browser, bug_reports,
     command_center, curtain, explorer, frame_stats, glass, link_card, manager_dictation, ping,
@@ -24,7 +25,7 @@ use crate::ui::{
 };
 use crate::win2k;
 use crate::{flow, media, mermaid, winxp};
-use egui::{Color32, Ui, Vec2};
+use egui::{Color32, Rect, Ui, Vec2};
 use std::time::{Duration, Instant};
 
 pub fn render_app(ui: &mut Ui, state: &mut AppState) {
@@ -36,6 +37,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     theme::set_ui_font_size(state.config.ui_font_size);
     let win2k = state.palette.win2k;
     let winxp = state.palette.winxp;
+    let macos9 = state.palette.macos9;
+    if !macos9 && crate::macos9::is_active() {
+        win2k::undress(&ctx);
+    }
+    crate::macos9::set_active(macos9);
     if !win2k && win2k::is_active() {
         win2k::undress(&ctx);
         win2k_window::hide();
@@ -69,6 +75,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
     // 1. Read input snapshot in one lock and apply smooth scroll physics on init, active motion, or wheel input.
     let input_snap = crate::render_cache::snapshot_input(&ctx);
+    // Advance before replay, setup and Vibe so all surfaces see the same color on this frame.
+    let zen = motion::is_calm();
+    state.zen_panels.update(input_snap.now_time, zen, !phone && state.config.animate_interface);
+    let chrome_moving = state.zen_panels.moving(zen);
+    motion::set_desaturation(state.zen_panels.desaturation());
+    state.zen_panels.request_frame(&ctx, zen);
+
     if !state.scrolling.initialized() || state.scrolling.is_active() || input_snap.has_wheel {
         state.scrolling.apply(&ctx);
     }
@@ -148,7 +161,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         manager_dictation::show_rename_dialog(&ctx, state);
         show_toast(&ctx, state, toast_anchor);
         ping::paint_overlay(&ctx, &state.palette);
-        if win2k || winxp {
+        if win2k || winxp || macos9 {
             win2k::dress(&ctx);
         }
         vibe::paint_overlay(&ctx, state, input_snap.now_time);
@@ -195,7 +208,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             accounts::show_account_dialog(&ctx, state);
         }
         show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0));
-        if win2k || winxp {
+        if win2k || winxp || macos9 {
             win2k::dress(&ctx);
         }
         if !ctx.will_discard() {
@@ -215,6 +228,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     // 2c. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
     let poll_plugins = state.config.experimental_aot_plugins || state.aot_plugins.compiling() > 0;
     if !phone
+        && !chrome_moving
         && !pending_procs
         && !poll_plugins
         && state.theme != theme::ThemeKind::Auto
@@ -352,16 +366,17 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         winxp_window::hide();
         ui
     };
-    let zen = motion::is_calm();
-    let chrome = state.zen_panels.update(input_snap.now_time, zen, state.config.animate_interface);
-    let chrome_target = if zen { 0.0 } else { 1.0 };
-    let chrome_moving = !phone && chrome != chrome_target;
-    let sidebar_open = !phone && state.show_left_sidebar && !state.focus_mode && chrome > 0.0;
+    let shell_right = ui.available_rect_before_wrap().right();
+    let chrome = state.zen_panels.visibility();
+    let sidebar_available = !phone && state.show_left_sidebar && !state.focus_mode;
+    let sidebar_open = sidebar_available && chrome > 0.0;
     if !state.command_center.open && (!state.show_left_sidebar || (!phone && (state.focus_mode || chrome == 0.0))) {
         state.restore_theme_preview(&ctx);
     }
-    let tabs_on_left = !phone && !sidebar_open && !state.focus_mode && state.config.tabs_on_left && chrome > 0.0;
-    let explorer_open = !phone && state.show_right_explorer && !state.focus_mode && chrome > 0.0;
+    let left_tabs_available = !phone && !sidebar_available && !state.focus_mode && state.config.tabs_on_left;
+    let tabs_on_left = left_tabs_available && chrome > 0.0;
+    let explorer_available = !phone && state.show_right_explorer && !state.focus_mode;
+    let explorer_open = explorer_available && chrome > 0.0;
     let sidebar_from = motion::mark(ui);
     let mut paint_sides = |ui: &mut Ui| {
         if sidebar_open {
@@ -383,25 +398,23 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         }
         explorer_from
     };
-    let explorer_from = if chrome > 0.0 && chrome < 1.0 {
+    let explorer_from = if chrome_moving {
         pane::paint_direct(|| paint_sides(ui))
     } else {
         paint_sides(ui)
     };
     let explorer_to = motion::mark(ui);
-    if chrome < 1.0 {
-        flow::fade_since(ui, sidebar_from, chrome);
-    }
 
     let p = state.palette;
     let center = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }))
         .show(ui, |ui| {
-            if (win2k || winxp) && !phone {
-                return show_sheet(ui, state, &p, tabs_on_left, chrome);
+            if (win2k || winxp || macos9) && !phone {
+                return show_sheet(ui, state, &p, tabs_on_left, shell_right);
             }
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let panels = u64::from(sidebar_available || left_tabs_available) | u64::from(explorer_available) << 1;
             let rail_from = motion::mark(ui);
             let tabs_from = if phone {
                 #[cfg(target_os = "ios")]
@@ -414,7 +427,27 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                 }
                 rail_from
             } else {
-                show_tab_rail(ui, state, &p, tabs_on_left, chrome)
+                let bar_id = ui.scope_id();
+                let sidebar_hidden = !state.show_left_sidebar || state.focus_mode || state.zen_panels.in_zen();
+                let retain_rail = !state.zen_panels.flying()
+                    && !motion::is_settling(egui::Id::unique("paseo_card"), panels)
+                    && !(state.yolo_mode && sidebar_hidden)
+                    && !(state.vibe.shows_dock_orb() && sidebar_hidden)
+                    && !egui::Popup::is_id_open(ui.ctx(), bar_id.with("new_tab_menu"));
+                if retain_rail {
+                    let bar = Rect::from_min_size(
+                        ui.cursor().min,
+                        Vec2::new(ui.available_width(), BAR_HEIGHT),
+                    );
+                    let key = chrome_rail_key(state, tabs_on_left, bar.width(), chrome, shell_right);
+                    pane::show_with_key(ui, Pane::Chrome, key, bar, |ui| {
+                        show_tab_rail(ui, state, &p, tabs_on_left, shell_right, bar_id);
+                        0.0
+                    });
+                    rail_from
+                } else {
+                    show_tab_rail(ui, state, &p, tabs_on_left, shell_right, bar_id)
+                }
             };
             let rail_to = motion::mark(ui);
             ui.spacing_mut().item_spacing = spacing;
@@ -423,11 +456,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             }
             let mut card = ui.available_rect_before_wrap();
             card.max -= Vec2::splat(CARD_MARGIN);
-            if !sidebar_open && !tabs_on_left {
-                card.min.x += CARD_MARGIN;
-            }
+            let left_visibility = if sidebar_available || left_tabs_available { chrome } else { 0.0 };
+            card.min.x += (CARD_MARGIN * (1.0 - left_visibility)).round();
             // Where the card is on its way after a panel at its side opened or closed.
-            let panels = u64::from(sidebar_open || tabs_on_left) | u64::from(explorer_open) << 1;
             let shown = motion::settle(egui::Id::unique("paseo_card"), panels, card);
             let window = ui.ctx().viewport_rect();
             let mut painter = ui.painter().clone();
@@ -437,7 +468,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             if let Some(g) = p.glass {
                 glass::paint_frosted_card_bg(&painter, shown, CARD_RADIUS, &p, g);
             } else {
-                painter.rect_filled(shown, CARD_RADIUS, p.surface0);
+                paint_card_fill(&painter, shown, p.surface0);
             }
             let page_from = motion::mark(ui);
             let mut page = card;
@@ -501,9 +532,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
     state.confirm_manager_resource_action(&ctx);
+    let sortie_modal = state.confirm_sortie(&ctx);
     show_loss_question(&ctx, state);
     accounts::show_account_dialog(&ctx, state);
-    let is_covered = state.loss_question.is_some()
+    let is_covered = sortie_modal
+        || state.loss_question.is_some()
         || state.manager.resources.confirming()
         || state.account_dialog.is_some()
         || state.yolo_confirm_open
@@ -533,6 +566,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.scrolling.stop();
     }
     handle_file_drag_drop(&ctx, state);
+    if let Some(reference) = crate::board::take_pending_reference(&ctx)
+        && let Err(error) = state.open_board_reference(reference)
+    {
+        state.show_toast(error);
+    }
     tab_drag::finish_frame(&ctx, state);
     if let Some(notice) = media::take_notice(&ctx) {
         state.show_toast(notice);
@@ -554,7 +592,6 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_chord_indicator(&ctx, state, toast_anchor);
     ping::paint_overlay(&ctx, &state.palette);
     if chrome_moving {
-        motion::keep_moving();
         crate::render_cache::mark_transition();
     }
     if motion::is_moving() {
@@ -574,10 +611,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     state.panes.end(&ctx);
 
-    if win2k || winxp {
+    if win2k || winxp || macos9 {
         win2k::dress(&ctx);
     }
-    if state.palette.win2k != win2k || state.palette.winxp != winxp {
+    if state.palette.win2k != win2k || state.palette.winxp != winxp || state.palette.macos9 != macos9 {
         ctx.request_discard("the theme draws its controls differently");
     }
     if !ctx.will_discard() {
@@ -627,6 +664,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     vibe::paint_overlay(&ctx, state, input_snap.now_time);
     if motion::is_moving() {
         ctx.request_repaint();
+    }
+    if chrome_moving {
+        motion::keep_moving();
     }
 
     // 6. Record CPU frame time (VSync caps presentation to desktop refresh rate)

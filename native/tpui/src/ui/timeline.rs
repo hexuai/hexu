@@ -5,6 +5,7 @@ mod headers;
 mod messages;
 mod permissions;
 mod quotes;
+pub(super) use quotes::active_label_selection;
 mod rows;
 mod scroll;
 mod subagents;
@@ -140,8 +141,13 @@ impl<'a> RowContext<'a> {
         })
     }
 
+    const fn images(&self) -> crate::media::DaemonImages<'a> {
+        crate::media::DaemonImages { cache: self.remote_images, requests: self.remote_image_requests }
+    }
+
     const fn detail_style(&self) -> DetailStyle<'a> {
         DetailStyle {
+            images: Some(self.images()),
             p: self.p,
             cwd: self.cwd,
             font_size: self.opts.content_font_size,

@@ -230,7 +230,7 @@ pub(crate) fn svg_options() -> &'static usvg::Options<'static> {
                 continue;
             }
             loaded.push(bytes);
-            let source = usvg::fontdb::Source::Binary(Arc::new(bytes.to_vec()));
+            let source = usvg::fontdb::Source::Binary(Arc::clone(&data.font));
             let ids = db.load_font_source(source);
             // Diagrams ask for Inter, but the face in use can have another name.
             if key == INTER_REGULAR

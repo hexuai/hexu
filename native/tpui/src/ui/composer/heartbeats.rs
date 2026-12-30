@@ -7,13 +7,15 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::schedules;
 use crate::ui::subagents::{Mark, pill};
 use crate::ui::widgets::{
-    IconButton, MenuRow, confirm_removal, menu_caption, menu_row, menu_separator, paint_spinner,
+    IconButton, MenuRow, cached_no_wrap_galley, confirm_removal, menu_caption, menu_row, menu_separator, paint_spinner,
     paint_truncated_text, tooltip,
 };
-use egui::{Align, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 
 const HEARTBEAT_ROW_HEIGHT: f32 = 48.0;
+/// The width of the three buttons of a row.
+const ROW_BUTTONS: f32 = 86.0;
 
 /// Live (active or paused) heartbeats targeting `agent_id`, sorted with the earliest upcoming
 /// active run first, then by creation time and id.
@@ -266,7 +268,13 @@ pub(super) fn show_heartbeat_pill(
         .align(egui::RectAlign::TOP_START)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_width(380.0);
+            let titles = heartbeats.iter().map(|(schedule, _)| {
+                let font = ui_font(Weight::Medium, 13.0);
+                cached_no_wrap_galley(ui.painter(), &schedule.display_title(), font, Color32::PLACEHOLDER).size().x
+            });
+            // The margins of a row and the room for its buttons.
+            let widest = titles.fold(0.0, f32::max) + 20.0 + ui_row(ROW_BUTTONS);
+            ui.set_width(widest.clamp(380.0, 520.0));
             ui.spacing_mut().item_spacing.y = 0.0;
             menu_caption(ui, p, "Heartbeats");
 
@@ -361,7 +369,7 @@ fn show_heartbeat_row(
     } else if is_pending {
         ui_row(34.0)
     } else {
-        ui_row(86.0)
+        ui_row(ROW_BUTTONS)
     };
     let left = rect.left() + 10.0;
     let text_right = (rect.right() - controls_width - 8.0).max(left);

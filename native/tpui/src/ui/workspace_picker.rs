@@ -452,7 +452,7 @@ fn option(
     } else {
         CornerRadius::same(5)
     };
-    let classic_hot = (p.win2k || p.winxp) && resp.hovered();
+    let classic_hot = p.classic_controls() && resp.hovered();
     if selected || classic_hot {
         ui.painter().rect_filled(rect, radius, selected_fill(p));
     }

@@ -1062,13 +1062,22 @@ fn show_runtime_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
         let busy = state.busy_lifecycle;
         let width = ui.available_width();
         let mut clicked_target: Option<DaemonRuntime> = None;
+        let runtimes = [DaemonRuntime::TurboPaseo, DaemonRuntime::StandardPaseo];
+        // Both cards have the lines that at least one of them fills.
+        let lines = CardLines {
+            path: runtimes.iter().any(|runtime| detected.info(*runtime).installed),
+            footer: runtimes.iter().any(|runtime| {
+                busy == Some(BusyLifecycle::SwitchRuntime(*runtime))
+                    || (detected.info(*runtime).installed && active != Some(*runtime))
+            }),
+        };
 
         if width >= STACK_ROW_WIDTH {
             let gap = 10.0;
             let tile_w = ((width - gap) * 0.5).floor().max(160.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for runtime in [DaemonRuntime::TurboPaseo, DaemonRuntime::StandardPaseo] {
+                for runtime in runtimes {
                     let info = detected.info(runtime);
                     let is_active = active == Some(runtime);
                     let is_switching_to = busy == Some(BusyLifecycle::SwitchRuntime(runtime));
@@ -1080,6 +1089,7 @@ fn show_runtime_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
                         is_active,
                         is_switching_to,
                         busy.is_some(),
+                        lines,
                         tile_w,
                     ) && !is_active
                     {
@@ -1089,10 +1099,7 @@ fn show_runtime_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             });
         } else {
             let tile_w = width.floor().max(160.0);
-            for (index, runtime) in [DaemonRuntime::TurboPaseo, DaemonRuntime::StandardPaseo]
-                .into_iter()
-                .enumerate()
-            {
+            for (index, runtime) in runtimes.into_iter().enumerate() {
                 if index > 0 {
                     ui.add_space(10.0);
                 }
@@ -1107,6 +1114,7 @@ fn show_runtime_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
                     is_active,
                     is_switching_to,
                     busy.is_some(),
+                    lines,
                     tile_w,
                 ) && !is_active
                 {
@@ -1126,6 +1134,13 @@ fn show_runtime_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
     });
 }
 
+/// The optional lines of the runtime cards.
+#[derive(Clone, Copy)]
+struct CardLines {
+    path: bool,
+    footer: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn runtime_option_card(
     ui: &mut Ui,
@@ -1135,9 +1150,12 @@ fn runtime_option_card(
     is_active: bool,
     is_switching_to: bool,
     busy: bool,
+    lines: CardLines,
     width: f32,
 ) -> bool {
     let enabled = (info.installed || is_active) && !busy;
+    // Only an offer that has to wait looks disabled. The other cards state facts.
+    let waits = busy && info.installed && !is_active && !is_switching_to;
     let icon = match runtime {
         DaemonRuntime::TurboPaseo => Icon::Zap,
         DaemonRuntime::StandardPaseo => Icon::Server,
@@ -1170,9 +1188,7 @@ fn runtime_option_card(
         .flatten();
     let footer_text = if is_switching_to {
         Some((format!("Switching to {}", runtime.short_label()), p.status_warning, None))
-    } else if is_active {
-        Some(("Currently active".to_owned(), p.status_success, Some(Icon::Check)))
-    } else if info.installed {
+    } else if info.installed && !is_active {
         Some((
             format!("Switch to {}", runtime.short_label()),
             p.accent_text(),
@@ -1187,11 +1203,22 @@ fn runtime_option_card(
     let version_h = ui_row(18.0);
     let path_h = ui_row(16.0);
     let footer_h = ui_row(18.0);
-    let total_h = (pad + header_h + 6.0 + version_h + 2.0 + path_h + 8.0 + footer_h + pad).ceil();
+    let mut total_h = pad + header_h + 6.0 + version_h + pad;
+    if lines.path {
+        total_h += 2.0 + path_h;
+    }
+    if lines.footer {
+        total_h += 8.0 + footer_h;
+    }
+    let total_h = total_h.ceil();
     let size = Vec2::new(width.floor(), total_h);
 
+    let opacity = ui.opacity();
     let resp = ui
         .add_enabled_ui(enabled, |ui| {
+            if !waits {
+                ui.set_opacity(opacity);
+            }
             let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
             let radius = CornerRadius::same(8);
             let fill = if is_active { p.surface2 } else { p.surface1 };
@@ -1625,6 +1652,11 @@ fn show_config_row(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState, set
                 state.apply_config(ui.ctx(), name.clone(), Some(value));
             }
         }
+    }
+    if name == "ugit" {
+        super::show_ugit_warning(
+            ui, p, state.find_setting_mut(name).is_some_and(|setting| setting.value == "true"),
+        );
     }
     if let Some(err) = state.config_errors.get(name) {
         ui.add_space(6.0);

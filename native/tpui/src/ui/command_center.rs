@@ -15,7 +15,7 @@ use crate::ui::tabs;
 use crate::ui::widgets::{
     MenuRow, menu_row, menu_separator, Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
     paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
-    put_line_edit, row_galley_top, selected_fill, truncated_galley,
+    put_line_edit, row_galley_top, scroll_into_view, selected_fill, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -41,6 +41,8 @@ const LIST_PAD: f32 = 8.0;
 /// Room between the last text of a row and the right edge of the row.
 const ROW_PAD_RIGHT: f32 = 10.0;
 const CONVERSATION_SECTION: &str = "Conversations";
+const SECTION_HEADER_HEIGHT: f32 = 24.0;
+const SECTION_GAP: f32 = 8.0;
 
 fn result_row_height(section: &str) -> f32 {
     ui_row(if section == CONVERSATION_SECTION { 52.0 } else { 34.0 })
@@ -436,7 +438,8 @@ impl Command {
                 .as_ref()
                 .and_then(|id| state.agents.get(id))
                 .is_some_and(|a| a.snapshot.is_running()),
-            Self::CloseTab | Self::ArchiveAgent | Self::NewTabGroup => {
+            Self::CloseTab => state.active_view == ActiveView::Spydr || state.selected_agent_id.is_some(),
+            Self::ArchiveAgent | Self::NewTabGroup => {
                 state.selected_agent_id.is_some()
             }
             Self::RemoveTabFromGroup => state
@@ -461,11 +464,11 @@ impl Command {
             | Self::NextSplitPane
             | Self::PrevSplitPane
             | Self::BroadcastSplitPanes => state.is_split_visible(),
-            Self::ToggleBroadcastAll => !state.visual_workspace_tabs().is_empty(),
+            Self::ToggleBroadcastAll => state.workspace_tab_count_up_to_two() > 0,
             Self::ClearBroadcast => state.broadcast.active,
             Self::AnswerRequest { .. } => state.waits_for_approval(),
             Self::CloseOtherTabs | Self::NextTab | Self::PrevTab => {
-                state.selected_agent_id.is_some() && state.workspace_tabs().len() > 1
+                state.selected_agent_id.is_some() && state.workspace_tab_count_up_to_two() > 1
             }
             Self::NextFocusSet => !state.config.focus_sets.is_empty(),
             Self::ReopenClosedTabs => {
@@ -1197,10 +1200,14 @@ enum RowRef {
     Workspace(u32),
     Agent { idx: u32, from_listed: bool },
     ExplorerFile(u32),
-    Owned(Item),
+    Owned(Box<Item>),
 }
 
 impl RowRef {
+    fn owned(item: Item) -> Self {
+        Self::Owned(Box::new(item))
+    }
+
     fn to_item(&self, state: &AppState) -> Option<Item> {
         match self {
             Self::Workspace(idx) => state
@@ -1223,7 +1230,7 @@ impl RowRef {
                     is_dir: fe.kind == "directory",
                 }
             }),
-            Self::Owned(item) => Some(item.clone()),
+            Self::Owned(item) => Some(item.as_ref().clone()),
         }
     }
 
@@ -1287,7 +1294,7 @@ impl RowRef {
             (Self::ExplorerFile(idx), Item::ExplorerFile { path, .. }) => {
                 state.explorer.files.get(*idx as usize).is_some_and(|fe| fe.path == *path)
             }
-            (Self::Owned(a), b) => a == b,
+            (Self::Owned(a), b) => a.as_ref() == b,
             _ => false,
         }
     }
@@ -1378,6 +1385,7 @@ impl PaletteStateKey {
             .selected_agent_id
             .as_deref()
             .is_some_and(|id| state.tab_groups.group_of(id).is_some());
+        let tabs = state.workspace_tab_count_up_to_two();
         Self {
             profiles: state.supports_profiles().then_some(state.profile_revision),
             subscriptions_revision: state.subscriptions_revision,
@@ -1399,8 +1407,8 @@ impl PaletteStateKey {
             aot_count: state.aot_plugins.loaded_outputs().count(),
             plugins_revision: state.plugins_revision,
             workspace_names: state.config.workspace_names,
-            ws_tabs_gt_one: state.selected_agent_id.is_some() && state.workspace_tabs().len() > 1,
-            visual_tabs_non_empty: !state.visual_workspace_tabs().is_empty(),
+            ws_tabs_gt_one: state.selected_agent_id.is_some() && tabs > 1,
+            visual_tabs_non_empty: tabs > 0,
             selected_pinned,
             selected_running,
             selected_in_group,
@@ -1481,6 +1489,7 @@ struct Matcher {
     query: Vec<char>,
     query_ascii: Vec<u8>,
     is_ascii: bool,
+    single_ascii_word: bool,
     text: Vec<char>,
     lower: Vec<char>,
     /// Where the letters of the query are in the text that was scored last.
@@ -1496,6 +1505,7 @@ impl Matcher {
             Vec::new()
         };
         Self {
+            single_ascii_word: !query.is_empty() && query.as_bytes().iter().all(u8::is_ascii_alphanumeric),
             query: query.chars().flat_map(char::to_lowercase).collect(),
             query_ascii,
             is_ascii,
@@ -1507,14 +1517,26 @@ impl Matcher {
 
     /// The score without the matched characters.
     fn score_only(&mut self, text: &str) -> Option<i32> {
-        let Self { query, query_ascii, is_ascii, text: chars, lower, marked } = self;
+        let Self { query, query_ascii, is_ascii, text: chars, lower, marked, .. } = self;
         if query.is_empty() {
             marked.clear();
             return Some(0);
         }
         if *is_ascii && text.is_ascii() {
             let bytes = text.as_bytes();
-            let together = find_contiguous_ascii(bytes, query_ascii);
+            let together = if bytes.get(..query_ascii.len()).is_some_and(|p| p.eq_ignore_ascii_case(query_ascii)) {
+                Some(0)
+            } else {
+                let mut possible = false;
+                let found = ascii_starts(bytes, query_ascii).inspect(|_| possible = true).find(|&at| {
+                    at != 0 && bytes[at + 1..at + query_ascii.len()].eq_ignore_ascii_case(&query_ascii[1..])
+                });
+                if !possible {
+                    marked.clear();
+                    return None;
+                }
+                found
+            };
             let is_letter = |letter: usize, at: usize| bytes[at].eq_ignore_ascii_case(&query_ascii[letter]);
             let starts_word = |at| is_word_boundary_ascii(bytes, at);
             return score_letters(query_ascii.len(), bytes.len(), together, marked, is_letter, starts_word);
@@ -1560,6 +1582,15 @@ impl Matcher {
     /// Scores an item by its label, or else by texts its row does not show: every typed word has to
     /// start a word of the label or of `hidden`, since a looser match would look like a mistake.
     fn candidate_words(&mut self, label: &str, hidden: &[&str]) -> Option<i32> {
+        self.candidate(label, hidden, false)
+    }
+
+    /// Like [`Self::candidate_words`], or else by the query as it is within one of `parts`.
+    fn candidate_parts(&mut self, label: &str, parts: &[&str]) -> Option<i32> {
+        self.candidate(label, parts, true)
+    }
+
+    fn candidate(&mut self, label: &str, hidden: &[&str], allow_substring: bool) -> Option<i32> {
         const SCORE: i32 = 200;
         if self.query.is_empty() {
             return Some(0);
@@ -1567,25 +1598,69 @@ impl Matcher {
         if let Some(score) = self.score_only(label) {
             return Some(score + 120);
         }
+        // A single ASCII word starting a word in an ASCII label would have matched above.
+        // A prefix anywhere in the hidden text outranks even an earlier substring.
+        if self.single_ascii_word && label.is_ascii() && hidden.iter().all(|text| text.is_ascii()) {
+            let mut first = None;
+            for &text in hidden {
+                if text.len() < self.query_ascii.len() {
+                    continue;
+                }
+                let bytes = text.as_bytes();
+                for at in ascii_matches(bytes, &self.query_ascii) {
+                    if at == 0 || !bytes[at - 1].is_ascii_alphanumeric() {
+                        return Some(SCORE);
+                    }
+                    first.get_or_insert((bytes, at));
+                }
+            }
+            if !allow_substring {
+                return None;
+            }
+            let (bytes, at) = first?;
+            return Some(contiguous_score(self.query_ascii.len(), bytes.len(), at, &mut self.marked, |at| {
+                is_word_boundary_ascii(bytes, at)
+            }));
+        }
+        if self.words_match(label, hidden) {
+            return Some(SCORE);
+        }
+        if !allow_substring || self.query_ascii.is_empty() {
+            return None;
+        }
+        let part = hidden.iter().find(|text| ascii_matches(text.as_bytes(), &self.query_ascii).next().is_some())?;
+        self.score_only(part)
+    }
+
+    fn words_match(&self, label: &str, hidden: &[&str]) -> bool {
         let mut typed = self.query.split(|c| !c.is_alphanumeric()).filter(|word| !word.is_empty()).peekable();
-        typed.peek()?;
         let starts_word = |typed: &[char], text: &str| {
             text.split(|c: char| !c.is_alphanumeric()).any(|word| {
                 let mut letters = word.chars().flat_map(char::to_lowercase);
                 typed.iter().all(|c| letters.next() == Some(*c))
             })
         };
-        typed
-            .all(|typed| starts_word(typed, label) || hidden.iter().any(|text| starts_word(typed, text)))
-            .then_some(SCORE)
+        typed.peek().is_some()
+            && typed.all(|typed| starts_word(typed, label) || hidden.iter().any(|text| starts_word(typed, text)))
     }
+}
 
-    /// Like [`Self::candidate_words`], or else by the query as it is within one of `parts`.
-    fn candidate_parts(&mut self, label: &str, parts: &[&str]) -> Option<i32> {
-        let within = |part: &&&str| find_contiguous_ascii(part.as_bytes(), &self.query_ascii).is_some();
-        let part = parts.iter().find(within).copied();
-        self.candidate_words(label, parts).or_else(|| self.score_only(part?))
-    }
+fn contiguous_score(
+    query: usize,
+    len: usize,
+    start: usize,
+    marked: &mut Vec<usize>,
+    starts_word: impl Fn(usize) -> bool,
+) -> i32 {
+    marked.clear();
+    marked.extend(start..start + query);
+    let place = match start {
+        0 if query == len => 900,
+        0 => 420,
+        _ if starts_word(start) => 180,
+        _ => 0,
+    };
+    260 + place - start as i32 * 3 - len as i32
 }
 
 /// Scores `len` characters against a query of `query` letters and notes in `marked` where these are.
@@ -1600,16 +1675,12 @@ fn score_letters(
 ) -> Option<i32> {
     /// Places tried in one text before it counts as not found.
     const MAX_TRIES: usize = 500;
-    marked.clear();
     if let Some(start) = together {
-        marked.extend(start..start + query);
-        let place = match start {
-            0 if query == len => 900,
-            0 => 420,
-            _ if starts_word(start) => 180,
-            _ => 0,
-        };
-        return Some(260 + place - start as i32 * 3 - len as i32);
+        return Some(contiguous_score(query, len, start, marked, starts_word));
+    }
+    marked.clear();
+    if query == 1 || query >= len {
+        return None;
     }
     let mut tries = MAX_TRIES;
     // Most texts lack a letter, which one pass shows.
@@ -1680,28 +1751,18 @@ fn is_word_boundary_ascii(bytes: &[u8], idx: usize) -> bool {
         || (prev.is_ascii_lowercase() && cur.is_ascii_uppercase())
 }
 
+/// Positions of the first letter with enough remaining bytes for even a gapped match.
 #[inline]
-fn find_contiguous_ascii(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> {
-    let first = *needle_lower.first()?;
-    let nlen = needle_lower.len();
-    if nlen > haystack.len() {
-        return None;
-    }
-    let first_upper = first.to_ascii_uppercase();
-    let end = haystack.len() - nlen + 1;
-    let rest = &needle_lower[1..];
-    for i in 0..end {
-        let b = haystack[i];
-        if (b == first || b == first_upper)
-            && haystack[i + 1..i + nlen]
-                .iter()
-                .zip(rest)
-                .all(|(&hb, &nb)| hb.to_ascii_lowercase() == nb)
-        {
-            return Some(i);
-        }
-    }
-    None
+fn ascii_starts<'a>(text: &'a [u8], query: &[u8]) -> impl Iterator<Item = usize> + 'a {
+    let first = query[0];
+    let end = text.len().saturating_sub(query.len() - 1);
+    memchr::memchr2_iter(first, first.to_ascii_uppercase(), &text[..end])
+}
+
+/// Overlapping starts of a nonempty, lowercase ASCII query.
+#[inline]
+fn ascii_matches<'a>(text: &'a [u8], query: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    ascii_starts(text, query).filter(move |&at| text[at + 1..at + query.len()].eq_ignore_ascii_case(&query[1..]))
 }
 
 fn find_contiguous(haystack: &[char], needle: &[char]) -> Option<usize> {
@@ -1721,6 +1782,44 @@ fn is_word_boundary(chars: &[char], idx: usize) -> bool {
 fn sort_scored(list: &mut [ScoredItem], query_non_empty: bool) {
     if query_non_empty {
         list.sort_by(|a, b| b.score.cmp(&a.score));
+    }
+}
+
+/// Broad prefix matches often differ only by title length. Both the original scan and
+/// its narrowed indices arrive in source order, so ties need no comparisons.
+fn bucket_hits(hits: &[(i32, u32)]) -> Option<Vec<(i32, u32)>> {
+    let mut offsets = [0usize; 64];
+    if hits.len() < 4 * offsets.len() {
+        return None;
+    }
+    let best = hits.iter().map(|&(score, _)| score).max()?;
+    let bucket = |score| best.abs_diff(score) as usize;
+    for &(score, _) in hits {
+        *offsets.get_mut(bucket(score))? += 1;
+    }
+    let mut next = 0;
+    for offset in &mut offsets {
+        let count = *offset;
+        *offset = next;
+        next += count;
+    }
+    let mut sorted = vec![(0, 0); hits.len()];
+    for &hit in hits {
+        let slot = &mut offsets[bucket(hit.0)];
+        sorted[*slot] = hit;
+        *slot += 1;
+    }
+    Some(sorted)
+}
+
+fn rank_hits(hits: &mut Vec<(i32, u32)>) {
+    if hits.is_sorted_by(|a, b| a.0 >= b.0) {
+        return;
+    }
+    if let Some(sorted) = bucket_hits(hits) {
+        *hits = sorted;
+    } else {
+        hits.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
     }
 }
 
@@ -1813,6 +1912,9 @@ fn matching_sections_with_hint(
         // Workspaces already lead to every agent when browsing with no query.
         let browses = !has_query && scope == CommandScope::All && !state.workspaces.is_empty();
         let mut agent_hits: Vec<(i32, u32)> = Vec::new();
+        // Matching names have the same byte length. Collisions only trigger a full comparison.
+        let length_bit = |title: &str| 1u64 << (title.len() % 64);
+        let mut agent_lengths = 0u64;
         if !browses {
             let mut score_agent = |idx: usize, id: &String| {
                 let Some(entry) = state.agents.get(id) else {
@@ -1825,10 +1927,8 @@ fn matching_sections_with_hint(
                     entry.snapshot.model.as_deref().unwrap_or(""),
                 ];
                 if let Some(score) = matcher.candidate_parts(title, &parts) {
+                    agent_lengths |= length_bit(title);
                     agent_hits.push((score, idx as u32));
-                    if let Some(ref mut out) = matched_agents_out {
-                        out.push(idx as u32);
-                    }
                 }
             };
             if let Some(indices) = hint.agents {
@@ -1843,9 +1943,12 @@ fn matching_sections_with_hint(
                 }
             }
         }
+        if let Some(out) = &mut matched_agents_out {
+            out.extend(agent_hits.iter().map(|&(_, idx)| idx));
+        }
         if state.workspaces.is_empty() {
             if has_query {
-                agent_hits.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
+                rank_hits(&mut agent_hits);
             }
             workspaces = agent_hits
                 .into_iter()
@@ -1858,24 +1961,26 @@ fn matching_sections_with_hint(
             // Merge workspace and sole agent into one row when titles match.
             let mut in_rows: HashSet<&str> = HashSet::new();
             let mut ws_hits: Vec<(i32, u32)> = Vec::new();
-            let has_agents = !agent_hits.is_empty();
             let mut score_ws = |idx: usize, id: &String| {
                 let Some(ws) = state.workspaces.get(id) else {
                     return;
                 };
-                let title = ws.title_across_projects();
+                let name = ws.display_name();
+                let project = ws.effective_project_name();
+                let (title, beside) = if crate::protocol::is_main_name(name) {
+                    (project, name)
+                } else {
+                    (name, project)
+                };
                 let parts = [
-                    ws.name_beside_title(),
+                    beside,
                     ws.branch.as_deref().unwrap_or(""),
-                    ws.project_display_name.as_deref().unwrap_or(""),
+                    ws.project_display_name.as_deref().filter(|p| *p != beside).unwrap_or(""),
                     ws.directory(),
                 ];
                 if let Some(score) = matcher.candidate_parts(title, &parts) {
                     ws_hits.push((score, idx as u32));
-                    if let Some(ref mut out) = matched_workspaces_out {
-                        out.push(idx as u32);
-                    }
-                    if has_agents {
+                    if agent_lengths & length_bit(name) != 0 {
                         in_rows.extend(state.agent_in_row(ws, state.agents_in(id)));
                     }
                 }
@@ -1891,12 +1996,15 @@ fn matching_sections_with_hint(
                     score_ws(idx, id);
                 }
             }
+            if let Some(out) = &mut matched_workspaces_out {
+                out.extend(ws_hits.iter().map(|&(_, idx)| idx));
+            }
             if !in_rows.is_empty() {
                 agent_hits.retain(|&(_, idx)| !in_rows.contains(searched[idx as usize].as_str()));
             }
             if has_query {
-                ws_hits.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
-                agent_hits.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
+                rank_hits(&mut ws_hits);
+                rank_hits(&mut agent_hits);
             }
             workspaces = ws_hits
                 .into_iter()
@@ -1950,7 +2058,7 @@ fn matching_sections_with_hint(
                 df.status.as_deref().unwrap_or("M")
             };
             diff_files.push(ScoredItem {
-                row: RowRef::Owned(Item::DiffFile {
+                row: RowRef::owned(Item::DiffFile {
                     path: df.path.clone(),
                     status: status.to_owned(),
                     additions: df.additions,
@@ -2011,7 +2119,7 @@ fn matching_sections_with_hint(
             let label = cmd.label_for(state);
             if let Some(score) = matcher.candidate_words(label, &[cmd.keywords()]) {
                 commands.push(ScoredItem {
-                    row: RowRef::Owned(Item::Command(cmd)),
+                    row: RowRef::owned(Item::Command(cmd)),
                     score,
                 });
             }
@@ -2022,7 +2130,7 @@ fn matching_sections_with_hint(
             if let Some(score) = matcher.candidate_words(&title, &["profile", &summary]) {
                 commands.push(ScoredItem {
                     score,
-                    row: RowRef::Owned(Item::Profile { id: profile.id.clone(), title, summary, icon: profile.icon() }),
+                    row: RowRef::owned(Item::Profile { id: profile.id.clone(), title, summary, icon: profile.icon() }),
                 });
             }
         }
@@ -2037,7 +2145,7 @@ fn matching_sections_with_hint(
                     {
                         commands.push(ScoredItem {
                             score,
-                            row: RowRef::Owned(Item::Account { id: a.id.clone(), title, icon, action }),
+                            row: RowRef::owned(Item::Account { id: a.id.clone(), title, icon, action }),
                         });
                     }
                 };
@@ -2072,7 +2180,7 @@ fn matching_sections_with_hint(
                     };
                     if let Some(score) = matcher.candidate_words(&title, &[plugin_name]) {
                         aot_items.push(ScoredItem {
-                            row: RowRef::Owned(Item::AotScreen {
+                            row: RowRef::owned(Item::AotScreen {
                                 plugin_id: pid.to_owned(),
                                 screen_id: screen.id.clone(),
                                 title,
@@ -2090,7 +2198,7 @@ fn matching_sections_with_hint(
                     };
                     if let Some(score) = matcher.candidate_words(&title, &[plugin_name, &cmd.id]) {
                         aot_items.push(ScoredItem {
-                            row: RowRef::Owned(Item::AotCommand {
+                            row: RowRef::owned(Item::AotCommand {
                                 plugin_id: pid.to_owned(),
                                 command_id: cmd.id.clone(),
                                 title,
@@ -2115,6 +2223,8 @@ fn matching_sections_with_hint(
                 "light theme macos liquid glass tahoe frosted"
             } else if kind == ThemeKind::WinXp {
                 "light theme windows xp luna bliss classic"
+            } else if kind == ThemeKind::MacOs9 {
+                "light theme macos9 macos-9 mac-os-9 platinum classic-mac os9"
             } else if kind.is_dark() {
                 "dark theme"
             } else {
@@ -2122,7 +2232,7 @@ fn matching_sections_with_hint(
             };
             if let Some(score) = matcher.candidate_words(kind.name(), &[tone]) {
                 themes.push(ScoredItem {
-                    row: RowRef::Owned(Item::Theme(kind)),
+                    row: RowRef::owned(Item::Theme(kind)),
                     score,
                 });
             }
@@ -2141,7 +2251,7 @@ fn matching_sections_with_hint(
             };
             if let Some(score) = matcher.candidate_words(&theme.name, &[tone]) {
                 themes.push(ScoredItem {
-                    row: RowRef::Owned(Item::PluginTheme {
+                    row: RowRef::owned(Item::PluginTheme {
                         palette: [pal.surface_sidebar, pal.surface0, pal.accent_bright],
                         dark: pal.dark,
                         id: theme.id,
@@ -2211,7 +2321,7 @@ fn matching_sections_with_hint(
         let items: Vec<_> = search.matches.iter()
             .filter(|found| state.agents.contains_key(&found.agent_id))
             .map(|found| ScoredItem {
-                row: RowRef::Owned(Item::Conversation { agent_id: found.agent_id.clone(), seq: found.seq }),
+                row: RowRef::owned(Item::Conversation { agent_id: found.agent_id.clone(), seq: found.seq }),
                 score: 0,
             })
             .collect();
@@ -2461,6 +2571,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         .map(|(title, _)| result_row_height(title))
         .fold(ui_row(34.0), f32::max);
     let (top_margin, list_max_h) = palette_vertical_budget(screen.height(), search_h, scope_h, footer_h, row_h);
+    let list_max_h = height_of_whole_rows(sections.iter().map(|(title, items)| (*title, items.len())), list_max_h);
     let width = ((screen.width() - 32.0).max(240.0).min(ui_row(PANEL_WIDTH))).round_to_pixels(ppp);
     let pos = Pos2::new(
         (screen.center().x - width * 0.5).round_to_pixels(ppp),
@@ -2575,6 +2686,25 @@ fn palette_vertical_budget(
         .max(chrome_h + row_h);
     let list_max_h = (max_panel_h - chrome_h).max(row_h);
     (top_margin, list_max_h)
+}
+
+/// The height, `max` at most, at which a list that is cut off ends with a whole row.
+fn height_of_whole_rows<'a>(sections: impl Iterator<Item = (&'a str, usize)>, max: f32) -> f32 {
+    let mut bottom = LIST_PAD;
+    let mut whole = max;
+    for (i, (title, rows)) in sections.enumerate() {
+        let row_h = result_row_height(title);
+        let top = bottom + ui_row(SECTION_HEADER_HEIGHT) + if i > 0 { SECTION_GAP } else { 0.0 };
+        let fit = (((max - LIST_PAD - top) / row_h).max(0.0) as usize).min(rows);
+        bottom = top + fit as f32 * row_h;
+        if fit > 0 {
+            whole = bottom + LIST_PAD;
+        }
+        if fit < rows {
+            return whole;
+        }
+    }
+    max
 }
 
 fn apply_scope_switch(state: &mut AppState, next_scope: CommandScope, had_prefix: bool) {
@@ -2918,12 +3048,11 @@ fn show_sections(
         return;
     }
 
-    let header_h = ui_row(24.0);
-    let section_gap = 8.0;
+    let header_h = ui_row(SECTION_HEADER_HEIGHT);
     let mut inner_h = 0.0_f32;
     for (i, (title, items)) in sections.iter().enumerate() {
         if i > 0 {
-            inner_h += section_gap;
+            inner_h += SECTION_GAP;
         }
         inner_h += header_h + items.len() as f32 * result_row_height(title);
     }
@@ -2938,11 +3067,11 @@ fn show_sections(
     for (i, (title, items)) in sections.iter().enumerate() {
         let row_h = result_row_height(title);
         if i > 0 {
-            y += section_gap;
+            y += SECTION_GAP;
         }
         let header_top = y;
         let header_bottom = header_top + header_h;
-        if header_bottom >= viewport.top() && header_bottom <= viewport.bottom() {
+        if header_bottom >= viewport.top() && header_top <= viewport.bottom() {
             let hrect = Rect::from_min_size(
                 Pos2::new(left_x, origin.y + header_top),
                 Vec2::new(inner_w, header_h),
@@ -2985,7 +3114,7 @@ fn show_sections(
             (0, 0)
         } else {
             let f = ((viewport.top() - items_top) / row_h).floor().max(0.0) as usize;
-            let l = (((viewport.bottom() - items_top) / row_h).floor().max(0.0) as usize).min(items.len());
+            let l = (((viewport.bottom() - items_top) / row_h).ceil().max(0.0) as usize).min(items.len());
             (f.min(items.len()), l)
         };
 
@@ -3001,7 +3130,7 @@ fn show_sections(
                 if moved {
                     let above = if selected_idx == 0 { ui_row(32.0) } else { 0.0 };
                     let target = rect.with_min_y(rect.top() - above);
-                    ui.scroll_to_rect(target.expand2(Vec2::new(0.0, LIST_PAD)), None);
+                    scroll_into_view(ui, target);
                 }
                 let _ = pill.select(ui, egui::Id::unique(("palette_row", selected_idx)), rect);
             }
@@ -3024,7 +3153,7 @@ fn show_sections(
             if selected && moved {
                 let above = if index == 0 { ui_row(32.0) } else { 0.0 };
                 let target = rect.with_min_y(rect.top() - above);
-                ui.scroll_to_rect(target.expand2(Vec2::new(0.0, LIST_PAD)), None);
+                scroll_into_view(ui, target);
             }
             let bare = !selected || pill.select(ui, egui::Id::unique(("palette_row", index)), rect);
             paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), bare && resp.hovered());
@@ -3706,7 +3835,9 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             }
         }
         Command::CloseTab => {
-            if let Some(id) = state.selected_agent_id.clone() {
+            if state.active_view == ActiveView::Spydr {
+                state.close_spydr_tab();
+            } else if let Some(id) = state.selected_agent_id.clone() {
                 state.ask_to_close_tab(&id);
             }
         }
@@ -3989,6 +4120,43 @@ mod tests {
     }
 
     #[test]
+    fn a_long_list_ends_with_a_whole_row_and_shows_cut_rows_when_scrolled() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.command_center.open_with_scope(CommandScope::Commands);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0));
+        // How far the last row that is drawn reaches past the end of the list.
+        let mut overhang = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, &mut state));
+            out.textures_delta.clear();
+            let panel = ctx.memory(|m| m.area_rect(egui::Id::unique("paseo_cmd_panel"))).expect("the palette");
+            let last = out.platform_output.accesskit_update.take().expect("accessible names").nodes.iter()
+                .filter_map(|(_, node)| node.bounds())
+                .filter(|b| b.x0 as f32 > panel.left() && b.width() as f32 == panel.width() - 2.0 * LIST_PAD - 2.0)
+                .map(|b| b.y1 as f32)
+                .fold(0.0, f32::max);
+            last - (panel.bottom() - 2.0 - ui_row(FOOTER_HEIGHT))
+        };
+        let row = result_row_height("Commands");
+        overhang(Vec::new());
+        overhang(Vec::new());
+        // The row before it ends above the padding.
+        assert_eq!(overhang(vec![egui::Event::PointerMoved(Pos2::new(640.0, 400.0))]), row - LIST_PAD);
+        overhang(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -15.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        for _ in 0..30 {
+            overhang(Vec::new());
+        }
+        assert_eq!(overhang(Vec::new()), row - LIST_PAD - 15.0);
+    }
+
+    #[test]
     fn a_page_that_is_turned_off_closes_and_is_not_offered() {
         let mut state = test_state();
         state.config.builtin_plugin_uis.enabled = false;
@@ -4046,6 +4214,25 @@ mod tests {
     }
 
     #[test]
+    fn title_length_collisions_keep_distinct_workspace_and_agent_results() {
+        let mut state = test_state();
+        let ws = WorkspaceDescriptor { id: "w".into(), name: "Test".into(), ..Default::default() };
+        state.workspaces.insert(ws.id.clone(), ws);
+        let snap = AgentSnapshot {
+            id: "a".into(),
+            title: Some(format!("Test{}", "x".repeat(64))),
+            workspace_id: Some("w".into()),
+            ..Default::default()
+        };
+        state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        let items: Vec<_> = matching_items(&state, "Test").into_iter().flat_map(|(_, items)| items).collect();
+        assert!(items.contains(&Item::Workspace("w".into())));
+        assert!(items.contains(&Item::Agent("a".into())));
+    }
+
+    #[test]
     fn conversation_matches_use_the_current_query_and_scope() {
         assert_eq!(CommandScope::All.next(), CommandScope::Conversations);
         assert_eq!(CommandScope::Conversations.prev(), CommandScope::All);
@@ -4096,6 +4283,120 @@ mod tests {
         let order: Vec<_> = search.matches.iter().map(|found| (found.agent_id.as_str(), found.hits)).collect();
         assert_eq!(order, [("b", 2), ("a", 1)]);
         assert_eq!(search.found_term("b"), Some("shoreline"));
+    }
+
+    #[test]
+    fn broad_prefix_hits_rank_without_comparing_ties() {
+        let mut hits: Vec<_> = (0..10_000u32).map(|i| (-((i * 17 % 64) as i32), 2 * i)).collect();
+        let by_comparison = |hits: &[(i32, u32)]| {
+            let mut expected = hits.to_vec();
+            expected.sort_unstable_by_key(|&(score, idx)| (std::cmp::Reverse(score), idx));
+            expected
+        };
+        let expected = by_comparison(&hits);
+        assert_eq!(bucket_hits(&hits).unwrap(), expected);
+        rank_hits(&mut hits);
+        assert_eq!(hits, expected);
+        hits.reserve(100);
+        let capacity = hits.capacity();
+        rank_hits(&mut hits);
+        assert_eq!(hits.capacity(), capacity, "already ordered hits keep their allocation");
+        hits[0].0 = i32::MIN;
+        hits[1].0 = i32::MAX;
+        assert!(bucket_hits(&hits).is_none());
+        let expected = by_comparison(&hits);
+        rank_hits(&mut hits);
+        assert_eq!(hits, expected);
+    }
+
+    #[test]
+    fn narrowing_keeps_agent_indices_before_merging_workspace_rows_and_ranking() {
+        let mut state = test_state();
+        let ws = WorkspaceDescriptor { id: "w".into(), name: "Task".into(), ..Default::default() };
+        state.workspaces.insert(ws.id.clone(), ws);
+        for (id, title, workspace, provider) in [
+            ("a", "Subtask", None, "other"),
+            ("b", "Task", Some("w"), "taskmaster"),
+            ("c", "Task", None, "other"),
+        ] {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                title: Some(title.into()),
+                workspace_id: workspace.map(String::from),
+                provider: provider.into(),
+                ..Default::default()
+            };
+            state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        let build = |query: &str, agents: Option<&[u32]>, workspaces: Option<&[u32]>| {
+            matching_sections_with_hint(
+                &state, CommandScope::Workspaces, query, NarrowHint { agents, workspaces, files: None }, true,
+            )
+        };
+        let first = build("task", None, None);
+        assert_eq!(first.matched_agents.as_deref(), Some(&[0, 1, 2][..]));
+        assert_eq!(first.matched_workspaces.as_deref(), Some(&[0][..]));
+        let next = build("taskm", first.matched_agents.as_deref(), first.matched_workspaces.as_deref());
+        assert_eq!(next.sections.len(), 1);
+        assert_eq!(next.sections[0].1.len(), 1);
+        assert_eq!(next.sections[0].1[0].row.to_item(&state), Some(Item::Agent("b".into())));
+    }
+
+    #[test]
+    fn indexed_results_fit_in_24_bytes() {
+        assert!(size_of::<ScoredItem>() <= 24);
+    }
+
+    #[test]
+    fn impossible_gaps_skip_the_second_scan() {
+        let mut marked = vec![7];
+        for (query, len) in [(1, 128), (2, 2), (5, 3)] {
+            let score = score_letters(query, len, None, &mut marked, |_, _| panic!("rescanned"), |_| false);
+            assert_eq!(score, None);
+            assert!(marked.is_empty());
+        }
+    }
+
+    #[test]
+    fn ascii_candidates_match_character_scores_and_highlights() {
+        let cases: &[(&str, &[&str])] = &[
+            ("Task #3", &["task", "main"]),
+            ("Fix login", &["acme-web", "/srv/acme/web-shop"]),
+            ("Alpha", &["subTask", "plan_task"]),
+            ("Alpha", &["subTaskTask", "aTask"]),
+            ("Alpha", &["subTask-task", ""]),
+            ("openCommandCenter", &["aabaaba", "1.3/tasK"]),
+            ("Tâche", &["déjà vu", "İstanbul", "Kelvin"]),
+            ("TxxTask", &["fallback"]),
+            ("aaaaat", &["Tasking"]),
+            ("Ta_s-k", &["none"]),
+            ("", &[]),
+        ];
+        for query in ["", "T", "Ta", "tAsK", "ts", "cc", "aba", "3", "cme/web", "/", "shop login", "i", "é", "kelvin", "İ"] {
+            let mut fast = Matcher::new(query);
+            let mut reference = Matcher::new(query);
+            reference.is_ascii = false;
+            reference.single_ascii_word = false;
+            for &(label, hidden) in cases {
+                let direct = reference.score(label);
+                assert_eq!(fast.score(label), direct, "{query:?} in {label}");
+                let words = reference.candidate_words(label, hidden);
+                assert_eq!(fast.candidate_words(label, hidden), words, "{query:?} in {label} / {hidden:?}");
+                let expected = words.or_else(|| {
+                    if !query.is_ascii() || query.is_empty() {
+                        return None;
+                    }
+                    let part = hidden.iter().find(|text| {
+                        text.as_bytes().windows(query.len()).any(|w| w.eq_ignore_ascii_case(query.as_bytes()))
+                    })?;
+                    reference.score_only(part)
+                });
+                assert_eq!(fast.candidate_parts(label, hidden), expected, "{query:?} in {label} / {hidden:?}");
+                assert_eq!(fast.marked, reference.marked);
+            }
+        }
     }
 
     #[test]

@@ -279,24 +279,27 @@ fn show_group(ui: &mut Ui, p: &Palette, state: &AppState, title: &str, cases: &[
     ui.add_space(20.0);
 }
 
-fn component_badge(component: Component) -> (Icon, &'static str) {
-    let icon = match component {
+fn component_icon(component: Component) -> Icon {
+    match component {
         Component::Tpui => Icon::Monitor,
         Component::Paseo => Icon::Server,
         Component::Tp => Icon::SquareTerminal,
-    };
-    (icon, component.label())
+    }
 }
 
-/// What a case is and when it was seen last.
+/// What a case is, where it happened and when it was seen last.
 fn case_facts(state: &AppState, case: &Case) -> String {
     let now = state.frame_now_secs;
-    match state.bug_reports.crash(&case.id).filter(|_| case.is_crash) {
+    if !case.is_crash {
+        let by = if case.is_ugit_failure() { "Detected by TPUI" } else { "Reported by you" };
+        return format!("{by} {}", ago(case.created, now));
+    }
+    let crash = match state.bug_reports.crash(&case.id) {
         Some(log) if log.count < 2 => format!("Crash {}", seen(log, now)),
         Some(log) => format!("Crash, {}", seen(log, now)),
-        None if case.is_crash => "Crash".into(),
-        None => format!("Reported by you {}", ago(case.created, now)),
-    }
+        None => "Crash".into(),
+    };
+    format!("{} · {crash}", case.component.label())
 }
 
 /// How often and when, such as "3 times, last 2h ago, on Agent graph".
@@ -335,7 +338,7 @@ fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width
     // In line with the content of a [`card`].
     let icon_at = Pos2::new(rect.left() + 24.0, rect.center().y);
     if case.is_crash {
-        paint_icon(ui, component_badge(case.component).0, icon_at, 16.0, p.foreground_muted);
+        paint_icon(ui, component_icon(case.component), icon_at, 16.0, p.foreground_muted);
     } else if case.is_under_way() {
         paint_spinner(ui.painter(), icon_at, 6.0, p.accent_text(), ui.input(|i| i.time));
     } else {
@@ -356,11 +359,6 @@ fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width
     let title = title_line(case, 160);
     paint_truncated_text(ui.painter(), left, rect.top() + height * 0.34, right - left, &title, ui_font(Weight::Medium, 13.0), p.foreground);
     let facts = case_facts(state, case);
-    let facts = if case.is_crash {
-        format!("{} · {facts}", component_badge(case.component).1)
-    } else {
-        facts
-    };
     paint_truncated_text(ui.painter(), left, rect.top() + height * 0.69, right - left, &facts, ui_font(Weight::Regular, 12.0), p.foreground_muted);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title}, {facts}, {label}")));
     if resp.clicked() {
@@ -663,18 +661,17 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
     let title = title_line(case, 200);
     ui.add(egui::Label::new(RichText::new(title).font(ui_font(Weight::SemiBold, 18.0)).color(p.foreground)).wrap().selectable(true));
     ui.add_space(6.0);
+    // The row is as tall as its tallest control from the start, which centers the texts before it.
+    let row_height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 24.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (label, tone) = standing(case);
         badge(ui, p, tone, label);
-        if case.is_crash {
-            let (icon, name) = component_badge(case.component);
-            icon_line(ui, p, icon, p.foreground_muted, name);
-        }
         ui.label(muted(p, case_facts(state, case)));
         ui.label(RichText::new(&case.id).font(ui_mono(11.5)).color(p.foreground_muted));
-        copy_button(ui, p, "Copy the Bug ID", &case.id);
+        copy_button(ui, p, "Copy the bug ID", &case.id);
     });
+    ui.spacing_mut().interact_size.y = row_height;
     ui.add_space(16.0);
     card(ui, p, |ui| {
         let settings = &state.config.bug_reports;
@@ -753,7 +750,9 @@ fn show_fix_offer(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case) -> (S
     ui.add_space(4.0);
     ui.label(muted(p, "It adds a test that fails without the fix, and runs the checks of the repository. Nothing is published yet."));
     let repository = case.repository(&state.config.bug_reports);
-    let limit = if case.is_daemon() {
+    let limit = if case.is_ugit_failure() {
+        format!("TPUI opens fix pull requests in {repository}. Changes inside the Paseo submodule or ugit need a pull request in their own repository.")
+    } else if case.is_daemon() {
         format!(
             "This crash is in the daemon. A fix can change what {repository} has of it, such as its native parts and its build. \
              For a change in its paseo folder, which is a repository of its own, TPUI opens no pull request."
@@ -1649,13 +1648,13 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         ui.spacing_mut().item_spacing.y = 4.0;
         let ended = log.is_some_and(|log| log.ended);
         let title = match (case.component, ended) {
+            _ if case.is_ugit_failure() => "ugit encountered a problem",
             (Component::Paseo, _) => "paseo-tp crashed",
             (Component::Tp, _) => "tp CLI crashed",
             (Component::Tpui, true) => "TPUI crashed",
             (Component::Tpui, false) => "Something in TPUI crashed",
         };
         ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 16.0)).color(p.foreground));
-        // The title says that it is a crash.
         let facts = log.map_or_else(|| case_facts(state, case), |log| capitalize(&seen(log, state.frame_now_secs)));
         ui.label(muted(&p, facts));
         ui.add_space(8.0);
@@ -1670,7 +1669,7 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
             ui.add_space(4.0);
         }
         if let Some(issue) = &case.issue_link {
-            icon_line(ui, &p, Icon::Issue, Tone::Info.color(&p), &format!("Issue #{} is about this crash. Nobody has opened a pull request yet.", issue.number));
+            icon_line(ui, &p, Icon::Issue, Tone::Info.color(&p), &format!("Issue #{} tracks this problem. Nobody has opened a pull request yet.", issue.number));
             ui.add_space(4.0);
         }
         match (&problem, &agent) {
@@ -1681,7 +1680,8 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         ui.add_space(4.0);
         icon_line(ui, &p, Icon::Lock, p.foreground_muted, what_follows(settings));
         ui.add_space(10.0);
-        checkbox(ui, &p, &mut mute, "Don’t ask again for this crash");
+        let mute_label = if case.is_ugit_failure() { "Don’t ask again for this failure" } else { "Don’t ask again for this crash" };
+        checkbox(ui, &p, &mut mute, mute_label);
         ui.add_space(10.0);
         dialog_buttons(ui, |ui| {
             if in_settings {
@@ -1753,15 +1753,16 @@ pub fn show_settings(
     use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
     let before = (*is_on, settings.clone());
     let mut todo = Vec::new();
-    crate::ui::settings::group_heading(ui, p, Icon::Bug, "Bug reports", "Choose how TPUI handles crashes and reports you file.");
+    crate::ui::settings::group_heading(ui, p, Icon::Bug, "Bug reports", "Choose how TPUI handles crashes, Git failures, and reports you file.");
     card(ui, p, |ui| {
         setting_row(ui, p, "Bug reports", "Show TPUI, paseo-tp, and tp CLI crashes and have an agent look for the cause.", |ui| {
             toggle_switch(ui, p, is_on, "Bug reports");
         });
         if *is_on {
             row_rule(ui, p);
-            setting_row(ui, p, "paseo-tp crashes", "Look for crashes in the local daemon log on reconnect. Fixes begin only when you say so.", |ui| {
-                toggle_switch(ui, p, &mut settings.daemon, "paseo-tp crashes");
+            let label = "Daemon crashes and ugit failures";
+            setting_row(ui, p, label, "Look for crashes on reconnect and investigate ugit failures that TPUI receives. Fixes require your approval.", |ui| {
+                toggle_switch(ui, p, &mut settings.daemon, label);
             });
         }
     });

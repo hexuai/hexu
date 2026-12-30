@@ -1289,7 +1289,7 @@ pub fn show_markdown_block(ui: &mut Ui, text: &str, style: DetailStyle<'_>) {
         code_font_size: style.code_font_size,
         muted: false,
     };
-    ui.scope(|ui| doc.render(ui, &style.p.on_card(), md_style, style.cwd));
+    ui.scope(|ui| doc.render_with_images(ui, &style.p.on_card(), md_style, style.cwd, None, style.images));
 }
 
 /// Renders structured `key: value` fields: short values in a column beside their names, JSON and
@@ -1788,7 +1788,7 @@ mod tests {
         clear_cache();
         let ctx = egui::Context::default();
         let p = Palette::for_theme(ThemeKind::Light);
-        let style = DetailStyle { p: &p, cwd: None, font_size: 14.0, code_font_size: 12.0, wrap: false, raw: false };
+        let style = DetailStyle { images: None, p: &p, cwd: None, font_size: 14.0, code_font_size: 12.0, wrap: false, raw: false };
         let long = "x".repeat(200);
         for (command, output) in [("ls", "a"), (long.as_str(), "a"), ("ls", long.as_str())] {
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0));
@@ -1828,6 +1828,7 @@ mod tests {
 
         let render = |raw: bool, palette: &Palette, width: f32| {
             let style = DetailStyle {
+                images: None,
                 p: palette,
                 cwd: None,
                 font_size: 14.0,

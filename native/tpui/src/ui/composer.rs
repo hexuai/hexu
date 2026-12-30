@@ -5,6 +5,7 @@ mod daybreak;
 mod editor;
 mod heartbeats;
 mod layout;
+mod markdown;
 mod microvm;
 mod options;
 mod pills;
@@ -24,6 +25,7 @@ pub use editor::{
     take_key, take_send_key,
 };
 pub use layout::*;
+pub(super) use markdown::{MarkdownColors, style_editor_markdown};
 pub(super) use options::*;
 pub(super) use pills::fit_account_pills;
 pub use pills::{Pill, fit_pills};

@@ -9,8 +9,12 @@
 #endif
 
 uniform sampler2D u_sampler;
-// 1.0 to draw in shades of grey, 0.0 otherwise.
+// The share of the colour that is gone: 1.0 draws in shades of grey.
 uniform float u_greyscale;
+#if FAST_WHITE_ZERO
+// 1.0 when the bound texture has an opaque white pixel at (0, 0) (font atlas).
+uniform float u_white_zero;
+#endif
 
 #if NEW_SHADER_INTERFACE
     in vec4 v_rgba_in_gamma;
@@ -46,6 +50,15 @@ vec3 dither_interleaved(vec3 rgb, float levels) {
 }
 
 void main() {
+#if FAST_WHITE_ZERO
+    vec4 frag_color_gamma = v_rgba_in_gamma;
+    if (u_white_zero < 0.5 || v_tc.x != 0.0 || v_tc.y != 0.0) {
+        frag_color_gamma *= texture2D(u_sampler, v_tc);
+    }
+    if (u_greyscale > 0.0) {
+        frag_color_gamma.rgb = mix(frag_color_gamma.rgb, vec3(dot(frag_color_gamma.rgb, vec3(0.299, 0.587, 0.114))), u_greyscale);
+    }
+#else
     vec4 texture_in_gamma = texture2D(u_sampler, v_tc);
 
     // We multiply the colors in gamma space, because that's the only way to get text to look right.
@@ -53,6 +66,7 @@ void main() {
 
     // The luma, see egui.wgsl of egui-wgpu.
     frag_color_gamma.rgb = mix(frag_color_gamma.rgb, vec3(dot(frag_color_gamma.rgb, vec3(0.299, 0.587, 0.114))), u_greyscale);
+#endif
 
     // Dither the float color down to eight bits to reduce banding.
     // This step is optional for egui backends.

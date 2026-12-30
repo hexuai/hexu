@@ -16,8 +16,8 @@ struct Locals {
     /// See also https://github.com/emilk/egui/issues/5295
     predictable_texture_filtering: u32,
 
-    /// 1 to draw in shades of grey, 0 otherwise
-    greyscale: u32,
+    /// The share of the color that is gone: 1 draws in shades of grey
+    greyscale: f32,
 };
 @group(0) @binding(0) var<uniform> r_locals: Locals;
 
@@ -107,6 +107,11 @@ fn vs_main(
 /// Must match `TEX_FLAG_NEAREST` in `renderer.rs`.
 const TEX_FLAG_NEAREST: u32 = 1u;
 
+/// Set in bit 3 of `r_tex_flags` if texel `(0, 0)` is opaque white (the font atlas).
+///
+/// Must match `TEX_FLAG_WHITE_ZERO` in `renderer.rs`.
+const TEX_FLAG_WHITE_ZERO: u32 = 8u;
+
 /// Wrap modes, stored in bits 1+ of `r_tex_flags`.
 ///
 /// Must match the `WRAP_MODE_*` constants in `renderer.rs`.
@@ -122,7 +127,7 @@ const WRAP_MODE_MIRRORED_REPEAT: u32 = 2u;
 
 /// Map a texel coordinate to a valid texel according to the texture's wrap mode.
 fn wrap_texel_coord(coord: vec2<i32>, texture_size: vec2<i32>) -> vec2<i32> {
-    let wrap_mode = r_tex_flags[0] >> 1u;
+    let wrap_mode = (r_tex_flags[0] >> 1u) & 3u;
     if wrap_mode == WRAP_MODE_REPEAT {
         return ((coord % texture_size) + texture_size) % texture_size;
     } else if wrap_mode == WRAP_MODE_MIRRORED_REPEAT {
@@ -173,13 +178,14 @@ fn sample_texture(in: VertexOutput) -> vec4<f32> {
     }
 }
 
-// The luma of a color with premultiplied alpha. It is linear, so what is blended out of shades of grey
-// is the shade of the blended colors.
+// A color with premultiplied alpha on its way to its luma. Both are linear, so blending what is shown is
+// the same as showing the blended colors.
 fn shown_color(color: vec4<f32>) -> vec4<f32> {
-    if r_locals.greyscale == 0 {
+    if r_locals.greyscale == 0.0 {
         return color;
     }
-    return vec4<f32>(vec3<f32>(dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114))), color.a);
+    let luma = vec3<f32>(dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114)));
+    return vec4<f32>(mix(color.rgb, luma, r_locals.greyscale), color.a);
 }
 
 @fragment
@@ -211,4 +217,64 @@ fn fs_main_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
         out_color_gamma = vec4<f32>(out_color_gamma_rgb, out_color_gamma.a);
     }
     return out_color_gamma;
+}
+
+/// Fast branchless path for hardware GPUs on gamma-space framebuffers when hardware filtering
+/// and color (non-greyscale) are active.
+@fragment
+fn fs_main_gamma_fast(in: VertexOutput) -> @location(0) vec4<f32> {
+    let tex_gamma = textureSample(r_tex_color, r_tex_sampler, in.tex_coord);
+    var out_color_gamma = in.color * tex_gamma;
+    if r_locals.dithering == 1 {
+        let out_color_gamma_rgb = dither_interleaved(out_color_gamma.rgb, 256.0, in.position);
+        out_color_gamma = vec4<f32>(out_color_gamma_rgb, out_color_gamma.a);
+    }
+    return out_color_gamma;
+}
+
+/// Fast path for CPU software rasterizers (e.g. llvmpipe) on gamma-space framebuffers: skips
+/// texture sampling on untextured solid pixels (`uv == 0`) when the bound texture has an opaque
+/// white pixel at `(0, 0)` (the font atlas), and discards fully transparent zero pixels (empty
+/// glyph quad space and zero-alpha feather edges) to avoid dithering and framebuffer RMW.
+@fragment
+fn fs_main_gamma_sw(in: VertexOutput) -> @location(0) vec4<f32> {
+    var out_color_gamma = in.color;
+    if (r_tex_flags[0] & TEX_FLAG_WHITE_ZERO) == 0u || in.tex_coord.x != 0.0 || in.tex_coord.y != 0.0 {
+        let tex = textureSampleLevel(r_tex_color, r_tex_sampler, in.tex_coord, 0.0);
+        if all(tex == vec4<f32>(0.0)) {
+            discard;
+        }
+        out_color_gamma *= tex;
+    } else if all(out_color_gamma == vec4<f32>(0.0)) {
+        discard;
+    }
+    if r_locals.dithering == 1 {
+        let out_color_gamma_rgb = dither_interleaved(out_color_gamma.rgb, 256.0, in.position);
+        out_color_gamma = vec4<f32>(out_color_gamma_rgb, out_color_gamma.a);
+    }
+    return out_color_gamma;
+}
+
+struct SolidVertexOutput {
+    @location(0) @interpolate(flat) color: vec4<f32>,
+    @builtin(position) position: vec4<f32>,
+};
+
+/// Vertex shader for large flat opaque untextured fills on software rasterizers.
+@vertex
+fn vs_solid(
+    @location(0) a_pos: vec2<f32>,
+    @location(2) a_color: u32,
+) -> SolidVertexOutput {
+    var out: SolidVertexOutput;
+    out.color = unpack_color(a_color);
+    out.position = position_from_screen(a_pos);
+    return out;
+}
+
+/// Fragment shader for large flat opaque untextured fills on software rasterizers (`blend: None`).
+/// Flat 8-bit sRGB colors round identically with or without `dither_interleaved` (|noise| <= 0.475/255).
+@fragment
+fn fs_solid_gamma(in: SolidVertexOutput) -> @location(0) vec4<f32> {
+    return in.color;
 }

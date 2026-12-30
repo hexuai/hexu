@@ -41,8 +41,8 @@ use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, hairline, menu_note, menu_row,
     badge, muted, notice, page, page_header, paint_focus_ring, paint_hover, paint_icon, paint_truncated_text,
-    row_text_top, segmented_control, segmented_control_focus, select, selected_fill, text_field, toggle_switch, tooltip,
-    wrapped_galley,
+    row_galley_top, row_text_top, segmented_control, segmented_control_focus, select, selected_fill, text_field, toggle_switch,
+    tooltip, truncated_galley, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -225,8 +225,8 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     },
     ExperimentalFeature {
         id: "experimental_resource_qos",
-        title: "Automatic resource QoS",
-        description: "Show Auto-optimize and agent priorities in Resources. Under pressure, background agents yield CPU and disk time to focused work.",
+        title: "Auto-optimize",
+        description: "Offer Auto-optimize and agent priorities in Resources. Under pressure, background agents yield CPU and disk time to focused work.",
         get: |config| config.experimental_resource_qos,
         set: |config, enabled| {
             config.experimental_resource_qos = enabled;
@@ -458,6 +458,10 @@ fn take_focus_links_setting(ctx: &egui::Context) -> bool {
         data.remove_temp::<bool>(egui::Id::unique(PENDING_FOCUS_LINKS_SETTING_KEY))
     })
     .unwrap_or(false)
+}
+
+pub fn open_plugins_section() {
+    remember(SECTION_KEY, SettingsSection::Plugins);
 }
 
 /// Makes the Connection section the one the Settings screen opens on.
@@ -1157,8 +1161,8 @@ fn show_appearance_section(
         section_heading(ui, p, "Window", "How the window titlebar and frame are drawn.");
         card(ui, p, |ui| {
             preview::window(ui, p, config.titlebar_style);
-            let detail = if p.win2k || p.winxp {
-                "Windows 2000 and Windows XP always use their classic titlebars. This applies to other themes."
+            let detail = if p.classic_controls() {
+                "Windows 2000, Windows XP and Mac OS 9 always use their classic titlebars."
             } else {
                 config.titlebar_style.description()
             };
@@ -1281,33 +1285,36 @@ fn vsync_cap_hint(vsync: bool, max_fps: Option<u32>, refresh_hz: Option<u32>) ->
     }
 }
 
+pub(super) const FPS_PRESETS: &[(Option<u32>, &str)] = &[
+    (None, "Uncapped"),
+    (Some(60), "60"),
+    (Some(120), "120"),
+    (Some(144), "144"),
+    (Some(240), "240"),
+    (Some(360), "360"),
+];
+
 /// How many frames a second are drawn at most: one of the usual rates, or any other by the slider.
 fn show_max_fps_rows(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
-    const CHOICES: &[(Option<u32>, &str)] = &[
-        (None, "Uncapped"),
-        (Some(60), "60"),
-        (Some(120), "120"),
-        (Some(144), "144"),
-        (Some(240), "240"),
-        (Some(360), "360"),
-    ];
     let before = config.effective_max_fps();
     let mut cap = before;
     setting_row(ui, p, "Max FPS", "Limit the frame rate of animations.", |ui| {
-        cap = segmented_control(ui, p, CHOICES, cap).unwrap_or(cap);
+        cap = segmented_control(ui, p, FPS_PRESETS, cap).unwrap_or(cap);
     });
     if let Some(fps) = cap {
         row_rule(ui, p);
-        let mut value = fps as f32;
-        let range = *crate::config::MAX_FPS_RANGE.start() as f32..=*crate::config::MAX_FPS_RANGE.end() as f32;
-        let step = if ui.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
-        let texts = ("Custom limit", "From 15 to 1000. Shift-click a button for steps of 10.");
-        if slider_row(ui, p, texts, &mut value, range, 60.0, (step, " FPS")) {
-            cap = Some(value.round() as u32);
-        }
+        cap = Some(custom_fps_row(ui, p, fps, "From 15 to 1000. Shift-click a button for steps of 10."));
     }
     config.max_fps = if cap == before { config.max_fps } else { cap };
     cap != before
+}
+
+pub(super) fn custom_fps_row(ui: &mut Ui, p: &Palette, fps: u32, subtitle: &str) -> u32 {
+    let mut value = fps as f32;
+    let range = *crate::config::MAX_FPS_RANGE.start() as f32..=*crate::config::MAX_FPS_RANGE.end() as f32;
+    let step = if ui.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
+    slider_row(ui, p, ("Custom limit", subtitle), &mut value, range, 60.0, (step, " FPS"));
+    value.round() as u32
 }
 
 const THEME_GAP: f32 = 12.0;
@@ -1428,19 +1435,11 @@ fn theme_choice(
 
     let cy = preview.bottom() + label_h * 0.5;
     let label_max_w = (rect.width() - if selected { 38.0 } else { 22.0 }).max(1.0);
-    paint_truncated_text(
-        ui.painter(),
-        rect.left() + 11.0,
-        cy,
-        label_max_w,
-        name,
-        ui_font(Weight::Medium, 13.0),
-        if selected {
-            p.foreground
-        } else {
-            p.foreground_muted
-        },
-    );
+    let color = if selected { p.foreground } else { p.foreground_muted };
+    let label = truncated_galley(ui.painter(), name, ui_font(Weight::Medium, 13.0), color, label_max_w);
+    let is_cut = label.elided;
+    let label_top = row_galley_top(ui.painter(), cy, &label);
+    ui.painter().galley(Pos2::new(rect.left() + 11.0, label_top), label, color);
     if selected {
         paint_icon(
             ui,
@@ -1453,7 +1452,7 @@ fn theme_choice(
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, name)
     });
-    tooltip(resp, p, name, None)
+    if is_cut { tooltip(resp, p, name, None) } else { resp }
 }
 
 /// A miniature terminal canvas and ANSI color-swatch card for selecting a terminal color scheme.
@@ -1653,6 +1652,9 @@ fn paint_win2k_preview(painter: &egui::Painter, rect: Rect) {
 fn paint_theme_preview(painter: &egui::Painter, rect: Rect, t: &Palette) {
     if t.win2k {
         return paint_win2k_preview(painter, rect);
+    }
+    if t.macos9 {
+        return crate::macos9::preview(painter, rect);
     }
     if t.winxp {
         return crate::winxp::paint_preview(painter, rect);
@@ -1990,6 +1992,7 @@ pub(super) fn slider(
         }
     }
     *value = value.clamp(*range.start(), *range.end());
+    resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label));
     let x = egui::remap_clamp(*value, range, track);
     if p.win2k {
         let cy = rect.center().y;
@@ -2001,9 +2004,10 @@ pub(super) fn slider(
         if resp.has_focus() {
             win2k::paint_focus(ui.painter(), rect, Color32::BLACK);
         }
-        resp.widget_info(|| {
-            egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label)
-        });
+        return resp;
+    }
+    if p.macos9 {
+        crate::macos9::slider(ui.painter(), rect, x, &resp);
         return resp;
     }
     let rail = |from: f32, to: f32| {
@@ -2037,9 +2041,6 @@ pub(super) fn slider(
             },
         ),
     );
-    resp.widget_info(|| {
-        egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label)
-    });
     resp
 }
 
@@ -2065,6 +2066,9 @@ fn microphone_check(ui: &mut Ui, p: &Palette) {
     });
 }
 
+/// The title of the part of the Voice page that needs no daemon. The search looks for it.
+const VOICE_INPUT: &str = "Microphone and keys";
+
 fn show_voice_shortcuts_section(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -2082,8 +2086,8 @@ fn show_voice_shortcuts_section(
         ui,
         p,
         Icon::MicVocal,
-        "Dictation",
-        "Your microphone and the keys that start it.",
+        VOICE_INPUT,
+        "The microphone you speak into and the keys that start dictation.",
     );
     card(ui, p, |ui| {
         microphone_check(ui, p);
@@ -2104,8 +2108,17 @@ fn show_voice_shortcuts_section(
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 // The row runs right to left. The reset slot stays reserved so the slider never shifts.
+                let fmt_delay = |ms: u32| -> String {
+                    if ms < 1000 {
+                        format!("{ms} ms")
+                    } else if ms % 100 == 0 {
+                        format!("{:.1} s", f64::from(ms) / 1000.0)
+                    } else {
+                        format!("{:.2} s", f64::from(ms) / 1000.0)
+                    }
+                };
                 ui.add_enabled_ui(delay_ms != default_ms, |ui| {
-                    let tip = format!("Reset to {:.1} s", f64::from(default_ms) / 1000.0);
+                    let tip = format!("Reset to {}", fmt_delay(default_ms));
                     if IconButton::new(Icon::Undo2, &tip)
                         .small()
                         .show(ui, p)
@@ -2124,11 +2137,11 @@ fn show_voice_shortcuts_section(
                     }
                 });
                 let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(ui_row(48.0), 24.0), Sense::hover());
+                    ui.allocate_exact_size(Vec2::new(ui_row(52.0), 24.0), Sense::hover());
                 ui.painter().text(
                     rect.center(),
                     Align2::CENTER_CENTER,
-                    format!("{:.1} s", f64::from(delay_ms) / 1000.0),
+                    fmt_delay(delay_ms),
                     ui_font(Weight::Medium, 12.0),
                     p.foreground,
                 );
@@ -2352,7 +2365,7 @@ fn show_skills_section(
                     p,
                     "Let agents group open tabs, write plugins for TPUI, and tidy names and project icons.",
                 ));
-                skill_card_footer(ui, p, "This computer", p.accent_bright);
+                skill_card_footer(ui, p, "This computer", p.dot_success);
                 // The update above is the main action while there is one.
                 let kind = if skills::can_update(ui.ctx()) { ButtonKind::Secondary } else { ButtonKind::Primary };
                 action.install_tpui_skills |=
@@ -2791,7 +2804,7 @@ fn show_sidebar_section(
     group_heading(ui, p, Icon::Pin, "Manager", "Your pinned assistant in the sidebar and side tabs.");
     card(ui, p, |ui| {
         let mgr_hint = format!(
-            "Hold {} anywhere to dictate to Manager.",
+            "Press {} anywhere to dictate to Manager.",
             super::manager_dictation::shortcut_label()
         );
         ping_row(ui, "settings.manager_pinned", |ui| {
@@ -3490,6 +3503,24 @@ fn show_connection_section(
     });
 }
 
+pub(crate) const UGIT_WARNING: &str =
+    "ugit is experimental and has not been fully tested. It may cause unexpected Git issues.";
+
+fn show_ugit_warning(ui: &mut Ui, p: &Palette, enabled: bool) {
+    if enabled {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(ui_row(16.0)), Sense::hover());
+            paint_icon(ui, Icon::TriangleAlert, rect.center(), ui_row(16.0), Tone::Warning.color(p));
+            ui.add(egui::Label::new(RichText::new(UGIT_WARNING).color(p.foreground)).wrap());
+        });
+    }
+}
+
+pub(crate) fn use_ugit_patch(enabled: bool) -> Value {
+    json!({ "git": { "useUgit": enabled } })
+}
+
 fn show_git_section(
     ui: &mut Ui,
     p: &Palette,
@@ -3515,10 +3546,11 @@ fn show_git_section(
         setting_row(ui, p, "Use ugit", subtitle, |ui| {
             ui.add_enabled_ui(offered && !saving, |ui| {
                 if toggle_switch(ui, p, use_ugit, "Use ugit") {
-                    action.daemon_patch = Some(json!({ "git": { "useUgit": *use_ugit } }));
+                    action.daemon_patch = Some(use_ugit_patch(*use_ugit));
                 }
             });
         });
+        show_ugit_warning(ui, p, *use_ugit);
         if let Some(git) = &daemon.git
             && let Some(patch) = daemon_settings::git_limits(ui, p, git, drafts, saving)
         {
@@ -3738,6 +3770,35 @@ pub(super) fn status_row_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ugit_warning_is_accessible_when_the_git_toggle_is_enabled() {
+        for enabled in [None, Some(false), Some(true)] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut config = crate::protocol::DaemonConfig {
+                git: Some(crate::protocol::GitSettings { use_ugit: enabled, ..Default::default() }),
+                ..Default::default()
+            };
+            let mut drafts = daemon_settings::Drafts::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(680.0, 800.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let view = DaemonView {
+                    features: Default::default(), saving: false, connected: true, supports_profiles: false,
+                    profile_controls: None, config: Some(&mut config), providers: &mut [], drafts: &mut drafts,
+                };
+                show_git_section(ui, &Palette::for_theme(ThemeKind::Light), "", view, &mut SettingsAction::default());
+            });
+            let tree = output.platform_output.accesskit_update.take().unwrap();
+            output.drop_without_applying_deltas();
+            assert_eq!(tree.nodes.iter().any(|(_, node)| {
+                node.label() == Some(UGIT_WARNING) || node.value() == Some(UGIT_WARNING)
+            }), enabled == Some(true));
+        }
+    }
 
     #[test]
     fn preview_privacy_is_available_at_simple_level() {
@@ -4064,7 +4125,7 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Network"));
         assert!(controls.iter().any(|(name, _)| name == "Check again"));
         assert!(!config.experimental_resource_qos && !config.auto_optimize);
-        let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Automatic resource QoS");
+        let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Auto-optimize");
         assert!(action.config_changed && config.experimental_resource_qos);
         assert!(!config.auto_optimize);
         config.auto_optimize = true;

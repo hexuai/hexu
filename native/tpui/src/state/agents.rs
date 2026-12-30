@@ -246,6 +246,10 @@ impl AppState {
             .agents
             .get(id)
             .map_or(AgentStatus::Idle, |a| a.snapshot.agent_status());
+        self.status_with_subagents(id, own)
+    }
+
+    pub(super) fn status_with_subagents(&self, id: &str, own: AgentStatus) -> AgentStatus {
         let with_paseo = if self.lists_subagents() {
             own
         } else {
@@ -326,12 +330,12 @@ impl AppState {
                 ..
             } = &row.kind
         {
-            let is_command = is_shell_tool_call(name, detail.as_ref());
+            let is_command = is_shell_tool_call(name, detail.as_deref());
             let proc_cmd = fg_proc
                 .as_ref()
                 .map(|p| p.command_line())
                 .filter(|s| !s.is_empty());
-            let raw = extract_tool_raw_summary(summary, detail.as_ref(), is_command);
+            let raw = extract_tool_raw_summary(summary, detail.as_deref(), is_command);
             let normalized = match raw {
                 Some(text) if is_command => strip_leading_cwd_cd(text, cwd).into_owned(),
                 Some(text) => text.to_owned(),
@@ -1013,22 +1017,16 @@ impl AppState {
         }
     }
 
-    /// Clears an agent's self-reported progress indicator locally and on the daemon.
+    /// Requests that the daemon clear the agent's self-reported progress.
     pub fn clear_agent_progress(&mut self, agent_id: &str) {
-        let workspace = self.agents.get_mut(agent_id).and_then(|entry| {
-            entry
-                .snapshot
-                .metadata
-                .remove(crate::protocol::AGENT_PROGRESS_METADATA_KEY);
-            entry.snapshot.workspace_id.clone()
-        });
-        self.changes.listed(agent_id, workspace.as_deref());
-        self.changes.pane(crate::pane::Pane::Composer);
-        if let Some(client) = &self.client {
-            let _ = client.cmd_tx.send(UiCommand::UpdateAgentMetadata {
+        let sent = self.client.as_ref().is_some_and(|client| {
+            client.cmd_tx.send(UiCommand::UpdateAgentMetadata {
                 agent_id: agent_id.to_owned(),
                 patch: serde_json::json!({ crate::protocol::AGENT_PROGRESS_METADATA_KEY: null }),
-            });
+            }).is_ok()
+        });
+        if !sent {
+            self.show_toast("Could not clear progress: the daemon is not connected");
         }
     }
 

@@ -30,7 +30,7 @@ export const DAEMON_SETTINGS = {
   ugit: {
     name: "ugit",
     default: "auto",
-    description: "run ugit instead of git: true, false, or auto to use the daemon default",
+    description: "run experimental ugit instead of git: true, false, or auto to use the daemon default (Git)",
     path: "daemon.git.useUgit",
   },
   "worktrees-root": {

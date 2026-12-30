@@ -4,6 +4,11 @@ use crate::display::plural;
 use crate::protocol::ProviderSubagentDescriptor;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+thread_local! {
+    static ARCHIVE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl AppState {
     /// Archives an agent. The daemon does the same to its subagents in that workspace, and the ones
     /// in other workspaces stand on their own from then on.
@@ -82,69 +87,85 @@ impl AppState {
         }
     }
 
-    /// Whether subagent `id` and all that it started are done, so that archiving it stops no work.
-    fn is_finished_subagent(&self, id: &str) -> bool {
-        if self
-            .pending_archives
-            .contains(&ArchiveTarget::Agent(id.to_owned()))
-        {
-            return false;
+    /// A batch checks many child IDs under the same parent. Borrow small sets directly and
+    /// reuse one owned lookup key for large sets, including sparse sets after a bulk archive.
+    fn archive_probe(&self, provider_parent: Option<&str>) -> impl FnMut(&str) -> bool {
+        let pending = &self.pending_archives;
+        let mut key = None;
+        move |id| {
+            if pending.is_empty() {
+                return false;
+            }
+            if pending.capacity() <= 16 {
+                return pending.iter().any(|target| {
+                    #[cfg(test)]
+                    ARCHIVE_CHECKS.set(ARCHIVE_CHECKS.get() + 1);
+                    match target {
+                        ArchiveTarget::Agent(agent) => provider_parent.is_none() && agent == id,
+                        ArchiveTarget::ProviderSubagent { parent_agent_id, subagent_id } => {
+                            provider_parent == Some(parent_agent_id.as_str()) && subagent_id == id
+                        }
+                    }
+                });
+            }
+            let target = key.get_or_insert_with(|| match provider_parent {
+                None => ArchiveTarget::Agent(String::new()),
+                Some(parent) => ArchiveTarget::ProviderSubagent {
+                    parent_agent_id: parent.to_owned(),
+                    subagent_id: String::new(),
+                },
+            });
+            let (ArchiveTarget::Agent(child) | ArchiveTarget::ProviderSubagent { subagent_id: child, .. }) = target;
+            id.clone_into(child);
+            #[cfg(test)]
+            ARCHIVE_CHECKS.set(ARCHIVE_CHECKS.get() + 1);
+            pending.contains(target)
         }
-        // Mutual-parent cycles have no owner, preventing infinite loops.
-        let mut below = self
-            .subagents
-            .of(id)
-            .iter()
-            .filter(|c| self.subagents.owner(c).is_some());
-        self.agents
-            .get(id)
-            .is_some_and(|a| a.snapshot.is_finished())
-            && below.all(|child| self.is_finished_subagent(child))
+    }
+
+    /// A child is eligible only when archiving its whole branch stops no work.
+    fn finished_subagents(&self, parent_id: &str) -> impl Iterator<Item = &String> {
+        let mut pending = self.archive_probe(None);
+        let mut finished = move |id: &str| {
+            !pending(id) && self.agents.get(id).is_some_and(|a| a.snapshot.is_finished())
+        };
+        self.subagents.of(parent_id).iter().filter(move |id| {
+            finished(id) && self.subagents.descendants(id).all(&mut finished)
+        })
     }
 
     fn finished_provider_subagents<'a>(
         &'a self,
         parent_id: &'a str,
     ) -> impl Iterator<Item = &'a ProviderSubagentDescriptor> {
+        let mut pending = self.archive_probe(Some(parent_id));
         self.provider_subagents_of(parent_id)
             .iter()
-            .filter(move |subagent| {
-                subagent.is_finished()
-                    && !self
-                        .pending_archives
-                        .contains(&ArchiveTarget::ProviderSubagent {
-                            parent_agent_id: parent_id.to_owned(),
-                            subagent_id: subagent.id.clone(),
-                        })
-            })
+            .filter(move |subagent| subagent.is_finished() && !pending(&subagent.id))
     }
 
     pub fn is_archiving_subagent(&self, id: &str, provider_parent: Option<&str>) -> bool {
-        self.pending_archives.iter().any(|target| match target {
-            ArchiveTarget::Agent(agent_id) => provider_parent.is_none() && agent_id == id,
-            ArchiveTarget::ProviderSubagent { parent_agent_id, subagent_id } => {
-                provider_parent == Some(parent_agent_id.as_str()) && subagent_id == id
-            }
-        })
+        self.archive_probe(provider_parent)(id)
+    }
+
+    pub(crate) fn pending_subagent_count(&self, parent_id: &str) -> usize {
+        if self.pending_archives.is_empty() {
+            return 0;
+        }
+        let mut agent = self.archive_probe(None);
+        let mut provider = self.archive_probe(Some(parent_id));
+        self.subagents.of(parent_id).iter().filter(|id| agent(id)).count()
+            + self.provider_subagents_of(parent_id).iter().filter(|desc| provider(&desc.id)).count()
     }
 
     /// Whether there are finished subagents eligible for a new archive request.
     pub fn has_finished_subagents(&self, parent_id: &str) -> bool {
-        self.subagents
-            .of(parent_id)
-            .iter()
-            .any(|id| self.is_finished_subagent(id))
+        self.finished_subagents(parent_id).next().is_some()
             || self.finished_provider_subagents(parent_id).next().is_some()
     }
 
     pub fn archive_finished_subagents(&mut self, parent_id: &str) {
-        let agents = self
-            .subagents
-            .of(parent_id)
-            .iter()
-            .filter(|id| self.is_finished_subagent(id))
-            .cloned()
-            .map(ArchiveTarget::Agent);
+        let agents = self.finished_subagents(parent_id).cloned().map(ArchiveTarget::Agent);
         let provider = self.finished_provider_subagents(parent_id).map(|subagent| {
             ArchiveTarget::ProviderSubagent {
                 parent_agent_id: parent_id.to_owned(),
@@ -233,5 +254,73 @@ impl AppState {
             format!("{} archived", plural(confirmed, label))
         };
         self.show_toast(message);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::AgentSnapshot;
+    use crate::state::AgentEntry;
+    use crate::subagents::{PARENT_LABEL, Subagents};
+    use crate::theme::ThemeKind;
+
+    fn tree(n: usize, chain: bool) -> AppState {
+        let mut state = AppState::new(
+            String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(), None, Default::default(),
+        );
+        for i in 0..=n {
+            let snapshot = AgentSnapshot {
+                id: i.to_string(),
+                status: "idle".into(),
+                labels: (i > 0).then(|| {
+                    let parent = if chain { i - 1 } else { 0 };
+                    [(PARENT_LABEL.to_owned(), parent.to_string())].into()
+                }),
+                ..Default::default()
+            };
+            state.agents.insert(snapshot.id.clone(), AgentEntry::from_snapshot(snapshot, None));
+        }
+        state.subagents = Subagents::new(&state.agents);
+        state
+    }
+
+    #[test]
+    fn archive_eligibility_checks_the_end_of_a_deep_chain() {
+        let mut state = tree(4096, true);
+        assert!(state.has_finished_subagents("0"));
+        state.pending_archives.insert(ArchiveTarget::Agent("4096".into()));
+        assert!(!state.has_finished_subagents("0"));
+        state.pending_archives.clear();
+        state.agents.get_mut("4096").unwrap().snapshot.status = "running".into();
+        assert!(!state.has_finished_subagents("0"));
+    }
+
+    #[test]
+    fn bulk_archive_checks_each_child_once_and_respects_provider_parent() {
+        let mut state = tree(256, false);
+        state.provider_subagents.insert("0".into(), (1..=256).map(|i| ProviderSubagentDescriptor {
+            id: i.to_string(),
+            parent_agent_id: "0".into(),
+            status: "completed".into(),
+            ..Default::default()
+        }).collect());
+        let provider = |parent: &str, id: &str| ArchiveTarget::ProviderSubagent {
+            parent_agent_id: parent.into(), subagent_id: id.into(),
+        };
+        assert_eq!(state.pending_subagent_count("0"), 0);
+        state.pending_archives.insert(provider("other", "1"));
+        state.pending_archives.insert(ArchiveTarget::Agent("1".into()));
+        assert_eq!(state.pending_subagent_count("0"), 1);
+        for i in 2..=256 {
+            state.pending_archives.insert(provider("0", &i.to_string()));
+        }
+        ARCHIVE_CHECKS.set(0);
+        assert_eq!(state.pending_subagent_count("0"), 256);
+        assert_eq!(ARCHIVE_CHECKS.get(), 512);
+        assert_eq!(state.finished_subagents("0").count(), 255);
+        assert_eq!(state.finished_provider_subagents("0").next().unwrap().id, "1");
+        assert!(!state.is_archiving_subagent("1", Some("0")));
+        assert!(state.is_archiving_subagent("1", None));
     }
 }

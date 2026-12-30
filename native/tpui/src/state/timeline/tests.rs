@@ -26,6 +26,58 @@ fn timeline(items: &[serde_json::Value]) -> AgentTimeline {
 }
 
 #[test]
+fn prepared_rows_share_their_timestamp_with_tool_updates() {
+    let start = "1969-12-31T23:59:58.123456Z";
+    let finish = "1970-01-01T00:00:01.456789Z";
+    let mut history = page(1, 10, false);
+    for entry in &mut history.entries {
+        start.clone_into(&mut entry.timestamp);
+    }
+    let prepared = AgentTimeline::build_prepared("a", history);
+    assert_eq!(prepared.timestamp_parses, 1);
+    let mut tl = AgentTimeline::new("a");
+    assert!(tl.apply_cached("a", prepared));
+    let call = |status: &str| item(json!({
+        "type": "tool_call", "callId": "c", "name": "Bash", "status": status,
+    }));
+    tl.push_item(call("running"), start, None);
+    assert_eq!(tl.timestamp_parses, 0);
+    tl.push_item(call("completed"), finish, None);
+    assert_eq!(tl.timestamp_parses, 1);
+    let row = tl.rows.last().unwrap();
+    let TimelineRowKind::ToolCall { timing, .. } = &row.kind else { panic!("expected tool") };
+    assert_eq!(row.time, crate::display::clock_time(start));
+    assert_eq!(row.ts_secs, Some(-1));
+    assert_eq!(timing.start_ms, Some(-1876));
+    assert_eq!(timing.finish_ms, Some(1456));
+    assert_eq!(tl.last_activity_secs, Some(1));
+}
+
+#[test]
+fn assistant_chunks_reuse_the_clock_and_keep_the_last_valid_time() {
+    let mut tl = AgentTimeline::new("a");
+    let chunk = || TimelineItem::AssistantMessage { text: "x".into(), message_id: None };
+    let stamp = "1970-01-01T00:00:02Z";
+    tl.push_item(chunk(), stamp, None);
+    let clock = tl.rows[0].time.as_ptr();
+    for _ in 0..20 {
+        tl.push_item(chunk(), stamp, None);
+        assert_eq!(tl.rows[0].time.as_ptr(), clock);
+    }
+    assert_eq!(tl.timestamp_parses, 1);
+    for stamp in ["invalid", "invalid", ""] {
+        tl.push_item(chunk(), stamp, None);
+    }
+    assert_eq!(tl.rows.len(), 1);
+    assert_eq!(tl.rows[0].time, crate::display::clock_time(stamp));
+    assert_eq!(tl.rows[0].ts_secs, Some(2));
+    tl.push_row("", TimelineRowKind::Error { message: "error".into() }, None);
+    assert!(tl.rows[1].time.is_empty());
+    assert_eq!(tl.rows[1].ts_secs, None);
+    assert_eq!(tl.last_activity_secs, Some(2));
+}
+
+#[test]
 fn a_plan_is_named_after_its_heading_and_what_became_of_it() {
     let mut timeline = AgentTimeline::new("agent");
     let mut push = |status: &str, metadata: serde_json::Value| {
@@ -90,6 +142,62 @@ fn a_tool_call_update_changes_its_row() {
         TimelineRowKind::ToolCall { status, summary, diff_stats: (2, 1), .. }
             if status == "completed" && summary == "a.rs"
     ));
+}
+
+#[test]
+fn tool_details_live_outside_the_row_and_reuse_their_allocation() {
+    assert!(size_of::<TimelineRow>() <= 320);
+    let mut tl = AgentTimeline::new("a");
+    let mut update = |output: &str| {
+        tl.push_item(item(json!({
+            "type": "tool_call", "callId": "shell", "name": "Bash", "status": "running",
+            "detail": { "type": "shell", "output": output }
+        })), "", None);
+        let TimelineRowKind::ToolCall { detail: Some(detail), .. } = &tl.rows[0].kind else {
+            panic!("missing shell details");
+        };
+        assert_eq!(detail.output.as_deref(), Some(output));
+        std::ptr::from_ref(detail.as_ref())
+    };
+    assert_eq!(update("first"), update("second"));
+}
+
+#[test]
+fn live_text_waits_for_history_without_a_copy_and_replays_once() {
+    let mut tl = AgentTimeline::new("a");
+    tl.fetching = true;
+    let live = said(3, "reply");
+    let text_ptr = |live: &LiveItem| match &live.item {
+        TimelineItem::AssistantMessage { text, .. } => text.as_ptr(),
+        _ => panic!("expected reply"),
+    };
+    let ptr = text_ptr(&live);
+    tl.push_live(live);
+    assert_eq!(text_ptr(&tl.meanwhile[0]), ptr);
+    assert!(tl.apply_cached("a", AgentTimeline::build_prepared("a", page(1, 2, false))));
+    assert_eq!(texts(&tl), ["1", "2", "reply"]);
+    assert_eq!(text_ptr(&tl.meanwhile[0]), ptr);
+    tl.load("a", page(1, 2, false));
+    assert_eq!(texts(&tl), ["1", "2", "reply"]);
+    assert!(tl.meanwhile.is_empty());
+}
+
+#[test]
+fn status_updates_keep_output_and_running_order() {
+    let mut tl = AgentTimeline::new("agent");
+    for id in ["a", "b", "c"] {
+        tl.push_item(item(json!({
+            "type": "tool_call", "name": "Bash", "callId": id, "status": "running",
+            "detail": {"type": "shell", "output": id}
+        })), "", None);
+    }
+    for status in ["in_progress", "completed", "completed", "pending", "running"] {
+        tl.push_item(item(json!({"type": "tool_call", "callId": "b", "status": status})), "", None);
+        let expected: &[usize] = if status == "completed" { &[0, 2] } else { &[0, 1, 2] };
+        assert_eq!(tl.running_tool_rows, expected);
+        assert!(matches!(&tl.rows[1].kind, TimelineRowKind::ToolCall { detail: Some(d), .. }
+            if d.output.as_deref() == Some("b")));
+    }
 }
 
 #[test]
@@ -180,10 +288,23 @@ fn live_completion_marks_the_last_reply_in_its_turn() {
         turn_id: Some(id.into()),
         turn_metrics: vec![AgentMetric { label: "Elapsed".into(), value: "1s".into(), tone: None }],
     };
+    timeline.push_row(
+        "2026-12-01T10:00:01Z",
+        TimelineRowKind::User { text: "next".into(), images: Vec::new(), sent: Some("m1".into()) },
+        None,
+    );
     timeline.push_live(finish("old"));
     assert!(timeline.rows[0].turn_metrics.is_empty());
     timeline.push_live(finish("one"));
     assert_eq!(timeline.rows[0].turn_metrics[0].value, "1s");
+
+    timeline.push_live(said(2, "next reply"));
+    timeline.push_live(LiveItem::new(
+        item(json!({"type": "user_message", "text": "next"})),
+        String::new(),
+        Some(at(3)),
+    ));
+    assert_eq!(texts(&timeline), ["done", "next reply", "next"]);
 }
 
 #[test]
@@ -212,13 +333,17 @@ fn a_sent_message_is_shown_once_and_where_the_agent_got_it() {
     assert_eq!(texts(&tl), ["3", "4", "2"]);
 
     // Sent while the agent wrote, which had more to say before it got the message.
-    tl.push_live(says("Look", 6));
-    send(&mut tl, "stop", "m2");
-    tl.push_live(says("ing", 7));
-    assert_eq!(texts(&tl), ["3", "4", "2", "Look", "stop", "ing"]);
-    tl.push_live(echo("stop", "m2", 8));
+    tl.push_live(says("zero-`node_", 6));
+    send(&mut tl, "FIX THIS", "m2");
+    let rest = says("modules` bundle", 7);
+    assert_eq!(tl.first_changed_by(&rest), Some(3));
+    tl.push_live(rest);
+    assert_eq!(texts(&tl), ["3", "4", "2", "zero-`node_modules` bundle", "FIX THIS"]);
+    tl.push_live(live(json!({"type": "user_message", "text": "FIX THIS", "messageId": "m2"}), 8));
+    assert_eq!(tl.unconfirmed_sent, 0);
+    assert_eq!(texts(&tl), ["3", "4", "2", "zero-`node_modules` bundle", "FIX THIS"]);
     tl.push_live(says("Stopped.", 9));
-    assert_eq!(texts(&tl), ["3", "4", "2", "Looking", "stop", "Stopped."]);
+    assert_eq!(texts(&tl), ["3", "4", "2", "zero-`node_modules` bundle", "FIX THIS", "Stopped."]);
 
     // Another message starts on its own, wherever the one from here ends up.
     let part = |text: &str, id: &str, seq| {
@@ -237,7 +362,7 @@ fn a_sent_message_is_shown_once_and_where_the_agent_got_it() {
 
     // One from another app is not taken for the one from here.
     send(&mut tl, "go on", "m3");
-    tl.push_live(says("Hm.", 10));
+    tl.push_live(part("Hm.", "a5", 10));
     tl.push_live(echo("go on", "other", 11));
     assert_eq!(texts(&tl)[6..], ["go on", "Hm.", "go on"]);
 }

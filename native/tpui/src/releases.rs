@@ -236,10 +236,12 @@ impl Package {
                 // On the same disk as the app, for the swap or rename. Made first, as it shows
                 // whether this user may replace the app at all.
                 let stage = beside(&target)?;
-                let _ = std::fs::remove_dir_all(&stage);
+                let stage = stage.with_extension(crate::client::next_req_id("update"));
                 std::fs::create_dir(&stage).map_err(failed(stage.display()))?;
                 let done = install_app(base, tag, bundle, &target, &stage);
-                let _ = std::fs::remove_dir_all(&stage);
+                if done.is_ok() {
+                    let _ = std::fs::remove_dir_all(&stage);
+                }
                 done
             }
         }
@@ -254,6 +256,8 @@ fn beside(path: &Path) -> Result<PathBuf> {
 
 /// Puts the program `new` in place of `old`, if it starts. A process that runs from `old` keeps it.
 fn replace(old: &Path, new: &Path) -> Result<()> {
+    #[cfg(windows)]
+    recover_executable(old).map_err(failed(old.display()))?;
     let mode = std::fs::metadata(old).map_err(failed(old.display()))?.permissions();
     std::fs::set_permissions(new, mode).map_err(failed(new.display()))?;
     crate::update::probe(new).map_err(failed("the download does not start"))?;
@@ -315,16 +319,31 @@ pub(crate) mod win_attrs {
 /// Windows renames the file of a running program, but does not replace or delete it.
 #[cfg(windows)]
 fn swap(old: &Path, new: &Path) -> std::io::Result<()> {
+    recover_executable(old)?;
+    let ready = new.with_extension("ready.exe");
+    rename_scanned(new, &ready)?;
+    let result = swap_ready(old, &ready);
+    let _ = std::fs::remove_file(&ready);
+    result
+}
+
+#[cfg(windows)]
+fn swap_ready(old: &Path, ready: &Path) -> std::io::Result<()> {
+    if !old.try_exists()? {
+        rename_scanned(ready, old)?;
+        win_attrs::show_normal(old);
+        return Ok(());
+    }
     let free = set_aside(old).find(|file| !file.exists() || std::fs::remove_file(file).is_ok());
     let aside = free.ok_or_else(|| std::io::Error::other("too many old versions still run"))?;
-    win_attrs::hide_temp(new);
+    win_attrs::hide_temp(ready);
     win_attrs::hide_temp(old);
     if let Err(error) = rename_scanned(old, &aside) {
         win_attrs::show_normal(old);
         return Err(error);
     }
     win_attrs::hide_temp(&aside);
-    match rename_scanned(new, old) {
+    match rename_scanned(ready, old) {
         Ok(()) => {
             win_attrs::show_normal(old);
             Ok(())
@@ -338,6 +357,34 @@ fn swap(old: &Path, new: &Path) -> std::io::Result<()> {
             Err(error)
         }
     }
+}
+
+#[cfg(windows)]
+fn recover_executable(program: &Path) -> std::io::Result<()> {
+    if !program.try_exists()?
+        && let Some(backup) = set_aside(program).find(|path| path.is_file())
+    {
+        rename_scanned(&backup, program)?;
+        win_attrs::show_normal(program);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn recover_and_cleanup_windows(program: &Path, state: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(state)?;
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state.join(LOCK))?;
+    if lock.try_lock().is_ok() {
+        recover_executable(program)?;
+        if program.is_file() {
+            cleanup_old(program);
+        }
+    }
+    Ok(())
 }
 
 /// The names that replaced builds of `program` get. Each window that still runs one keeps its name.
@@ -383,7 +430,7 @@ fn cleanup_old(program: &Path) {
 
 /// Renames a file that a virus scanner may have open for a moment, since it is new or just ran.
 #[cfg(windows)]
-fn rename_scanned(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_scanned(from: &Path, to: &Path) -> std::io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match std::fs::rename(from, to) {
@@ -430,10 +477,22 @@ fn install_staged_mac_bundle(
     target: &Path,
     swap_existing: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    sync_tree(staged).map_err(failed(staged.display()))?;
     if target.exists() {
         swap_existing(staged, target).map_err(failed(target.display()))?;
     } else {
         std::fs::rename(staged, target).map_err(failed(target.display()))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Err(err) = sync_bundle_parents(staged, target) {
+            log::warn!(
+                "could not sync installed bundle {}: {err}",
+                target.display()
+            );
+            return Err(format!("Could not sync {}", target.display()));
+        }
     }
     if running_bundle != target && running_bundle.exists() {
         if let Err(err) = std::fs::remove_dir_all(running_bundle) {
@@ -497,6 +556,26 @@ pub(crate) fn swap_bundles(from: &Path, to: &Path) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn sync_tree(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            sync_tree(&entry.path())?;
+        } else if kind.is_file() {
+            std::fs::File::open(entry.path())?.sync_all()?;
+        }
+    }
+    std::fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_bundle_parents(staged: &Path, target: &Path) -> std::io::Result<()> {
+    std::fs::File::open(target.parent().unwrap())?.sync_all()?;
+    std::fs::File::open(staged.parent().unwrap())?.sync_all()
 }
 
 /// Takes the app out of the disk image of the release `tag` and installs it at `target`,
@@ -863,7 +942,9 @@ impl Releases {
             #[cfg(windows)]
             if let Package::File { path, .. } = &package {
                 // Clean up previous `.old` files right after startup (retrying briefly for AV locks).
-                cleanup_old(path);
+                if let Err(err) = recover_and_cleanup_windows(path, &state) {
+                    log::warn!("Could not recover or clean up {}: {err}", path.display());
+                }
             }
             let mut wait = FIRST_CHECK;
             loop {
@@ -875,7 +956,9 @@ impl Releases {
                 #[cfg(windows)]
                 if let Package::File { path, .. } = &package {
                     // Those that still run stay.
-                    cleanup_old(path);
+                    if let Err(err) = recover_and_cleanup_windows(path, &state) {
+                        log::warn!("Could not recover or clean up {}: {err}", path.display());
+                    }
                 }
                 wait = INTERVAL;
                 let auto_download = on.load(Ordering::Relaxed);

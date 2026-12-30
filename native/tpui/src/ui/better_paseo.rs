@@ -30,7 +30,7 @@ use crate::ui::timeline::{
 use crate::ui::frame_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
-    context_menu, copy_button, elided_galley, first_baseline,
+    clear_of_fades, context_menu, copy_button, elided_galley, first_baseline,
     empty_state, hairline, hover_fill, key_hints, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
@@ -42,6 +42,7 @@ use egui::{
     Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use fastframe_fonts::Weight;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -490,22 +491,22 @@ fn show_row_details(
     let (icon, title, copied) = match &row.kind {
         TimelineRowKind::ToolCall { call_id, name, status, detail, error, .. } => {
             call = call_state(status, error.as_deref());
-            let detail = detail.as_ref();
+            let detail = detail.as_deref();
             let icon = tool_row_icon(name, detail, by_program);
             let mut copy = tool_copy_text(detail, error.as_deref());
             if copy.is_empty() {
                 let linked = linked_subagents(provider_subagents, call_id, name, detail);
                 if let Some(desc) = linked_subagent_description(&linked, detail) {
-                    copy = desc.to_owned();
+                    copy = desc;
                 }
             }
-            (icon, name.clone(), copy)
+            (icon, name.clone(), Cow::Borrowed(copy))
         }
-        TimelineRowKind::Reasoning { md, .. } => (Icon::Brain, "Thinking".to_owned(), md.source.clone()),
+        TimelineRowKind::Reasoning { md, .. } => (Icon::Brain, "Thinking".to_owned(), Cow::Borrowed(md.source.as_str())),
         TimelineRowKind::Todo { items } => {
             let mark = |item: &TodoItem| if item.is_done() { 'x' } else { ' ' };
             let lines = items.iter().map(|item| format!("- [{}] {}", mark(item), item.text));
-            (Icon::ListChecks, "Tasks".to_owned(), lines.collect::<Vec<_>>().join("\n"))
+            (Icon::ListChecks, "Tasks".to_owned(), Cow::Owned(lines.collect::<Vec<_>>().join("\n")))
         }
         _ => return Some(DetailsEvent::Close),
     };
@@ -535,18 +536,20 @@ fn show_row_details(
             copy_button(ui, p, "Copy", &copied);
             let quote = IconButton::new(Icon::Quote, "Quote in the message box").small();
             (quotes && !copied.trim().is_empty() && quote.show(ui, p).clicked())
-                .then(|| DetailsEvent::Quote(copied.clone()))
+                .then(|| DetailsEvent::Quote(copied.into_owned()))
         },
     );
     event = event.or(tools);
     let mut open_subagent = None;
+    let requests = Default::default();
+    let images = Some(crate::media::DaemonImages { cache: &state.remote_images, requests: &requests });
     details_body(ui, ("bp_details_row", row_id, raw), wrap, |ui| match &mut row.kind {
         TimelineRowKind::ToolCall { call_id, name, detail, error, .. } => {
             let cwd = cwd.as_deref();
-            let style = DetailStyle { p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw };
-            let linked = linked_subagents(provider_subagents, call_id, name, detail.as_ref());
-            let extra = linked_subagent_description(&linked, detail.as_ref());
-            let has_body = has_known_detail(detail.as_ref(), error.as_deref()) || extra.is_some();
+            let style = DetailStyle { images, p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw };
+            let linked = linked_subagents(provider_subagents, call_id, name, detail.as_deref());
+            let extra = linked_subagent_description(&linked, detail.as_deref());
+            let has_body = has_known_detail(detail.as_deref(), error.as_deref()) || extra.is_some();
             if !linked.is_empty() {
                 if let Some(child_id) = show_linked_subagents(ui, p, anim_time, &linked, name) {
                     open_subagent = Some(child_id);
@@ -556,14 +559,15 @@ fn show_row_details(
                 }
             }
             if has_body {
-                show_known_detail(ui, detail.as_ref(), error.as_deref(), extra, style);
+                show_known_detail(ui, detail.as_deref(), error.as_deref(), extra, style);
             } else if linked.is_empty() {
-                show_tool_detail(ui, detail.as_ref(), error.as_deref(), style);
+                show_tool_detail(ui, detail.as_deref(), error.as_deref(), style);
             }
         }
         TimelineRowKind::Reasoning { md, .. } => {
             if raw {
                 let style = DetailStyle {
+                    images: None,
                     p,
                     cwd: cwd.as_deref(),
                     font_size: prose_size,
@@ -583,7 +587,7 @@ fn show_row_details(
                 let style = MdStyle { font_size: prose_size, code_font_size: code_size, muted: false };
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(12, 10))
-                    .show(ui, |ui| md.render(ui, &p.on_card(), style, cwd.as_deref()));
+                    .show(ui, |ui| md.render_with_images(ui, &p.on_card(), style, cwd.as_deref(), None, images));
             }
         }
         TimelineRowKind::Todo { items } => {
@@ -593,6 +597,9 @@ fn show_row_details(
         }
         _ => {}
     });
+    for path in requests.into_inner() {
+        state.request_remote_image(&path);
+    }
     if let Some(child_id) = open_subagent {
         return Some(DetailsEvent::OpenProviderSubagent(child_id));
     }
@@ -608,8 +615,8 @@ fn call_state(status: &str, error: Option<&str>) -> (bool, bool) {
 fn has_details(row: &TimelineRow, provider_subagents: &[ProviderSubagentDescriptor]) -> bool {
     match &row.kind {
         TimelineRowKind::ToolCall { call_id, name, detail, error, .. } => {
-            let linked = linked_subagents(provider_subagents, call_id, name, detail.as_ref());
-            !linked.is_empty() || has_known_detail(detail.as_ref(), error.as_deref())
+            let linked = linked_subagents(provider_subagents, call_id, name, detail.as_deref());
+            !linked.is_empty() || has_known_detail(detail.as_deref(), error.as_deref())
         }
         TimelineRowKind::Reasoning { .. } | TimelineRowKind::Todo { .. } => true,
         _ => false,
@@ -680,7 +687,7 @@ fn show_card_details(
             let p = &p.in_row_on(hot, ui.stack().bg_color().blend(super::widgets::hover_fill(p)));
             let cy = rect.center().y;
             let slot = Pos2::new(rect.left() + 20.0, cy);
-            let icon = tool_row_icon(name, detail.as_ref(), by_program);
+            let icon = tool_row_icon(name, detail.as_deref(), by_program);
             let state_of_call = call_state(status, error.as_deref());
             paint_call_icon(ui, p, slot, icon, state_of_call, state.anim_time());
             let mut right = rect.right() - 12.0;
@@ -688,7 +695,7 @@ fn show_card_details(
             let left = rect.left() + 36.0;
             let font = ui_font(Weight::Medium, 13.0);
             let color = if hot { p.foreground } else { p.foreground_muted };
-            let (text, is_path) = tool_target(summary, detail.as_ref(), cwd);
+            let (text, is_path) = tool_target(summary, detail.as_deref(), cwd);
             let mono = FontId::monospace(code_size);
             fit::lacks(ui.painter(), |width| width(name, &font) + 10.0 + width(&text, &mono) - (right - left));
             let after = left + paint_truncated_text(ui.painter(), left, cy, right - left, name, font, color) + 10.0;
@@ -812,7 +819,7 @@ fn show_file_details(
     let rows = &state.timelines.get(agent_id)?.rows;
     let edits = rows.iter().filter(|row| row_ids.contains(&row.id));
     details_body(ui, ("bp_details_edits", path), wrap, |ui| {
-        let style = DetailStyle { p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw: false };
+        let style = DetailStyle { images: None, p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw: false };
         for (i, row) in edits.enumerate() {
             if i > 0 {
                 show_rule(ui, style);
@@ -820,7 +827,7 @@ fn show_file_details(
             if let TimelineRowKind::ToolCall { detail, error, .. } = &row.kind {
                 match (detail, error) {
                     (Some(detail), None) if has_diff(detail) => show_diff(ui, detail, style),
-                    _ => show_tool_detail(ui, detail.as_ref(), error.as_deref(), style),
+                    _ => show_tool_detail(ui, detail.as_deref(), error.as_deref(), style),
                 }
             }
         }
@@ -966,7 +973,7 @@ fn details_tools(
 }
 
 /// What copying or quoting a tool call takes: its result, or else what it worked on.
-pub fn tool_copy_text(detail: Option<&ToolCallDetail>, error: Option<&str>) -> String {
+pub fn tool_copy_text<'a>(detail: Option<&'a ToolCallDetail>, error: Option<&'a str>) -> &'a str {
     let texts = detail.map(|d| {
         [
             &d.unified_diff,
@@ -981,7 +988,7 @@ pub fn tool_copy_text(detail: Option<&ToolCallDetail>, error: Option<&str>) -> S
         ]
     });
     let text = texts.into_iter().flatten().flatten().find(|text| !text.trim().is_empty());
-    text.map_or_else(|| error.unwrap_or_default().to_owned(), Clone::clone)
+    text.map_or(error.unwrap_or_default(), String::as_str)
 }
 
 /// File contents cached until file changes.
@@ -1162,6 +1169,10 @@ enum TaskEvent {
 struct KanbanCache {
     fingerprint: u64,
     lanes: std::sync::Arc<[Vec<String>; 5]>,
+    /// Live agent revision and subtotal in lane order. Replaced with the lanes.
+    active_cost: Option<(u64, f64)>,
+    #[cfg(test)]
+    cost_lookups: usize,
     all_providers: std::sync::Arc<BTreeMap<String, String>>,
     card_heights: std::collections::HashMap<String, f32, crate::ui::widgets::FxBuildHasher>,
     /// Parallel height array per lane (`0.0` = unmeasured) to avoid per-card HashMap lookups.
@@ -1169,6 +1180,42 @@ struct KanbanCache {
     /// Cumulative prefix sums (`len == lane_heights[l].len() + 1`) when all card heights in the
     /// lane are known (> 0), enabling O(log N) viewport culling.
     lane_tops: [std::sync::Arc<Vec<f32>>; 5],
+}
+
+impl KanbanCache {
+    fn total_cost(&mut self, state: &AppState) -> f64 {
+        let revision = state.agents.revision();
+        let (active, archived) = self.lanes.split_at(KanbanLane::Archived as usize);
+        let cost = |entry: &AgentEntry| {
+            entry.snapshot.last_usage.as_ref()?.total_cost_usd.filter(|&c| c > 0.0)
+        };
+        let subtotal = if let Some((rev, subtotal)) = self.active_cost && rev == revision {
+            subtotal
+        } else {
+            let mut live_only = true;
+            let subtotal = active
+                .iter()
+                .flatten()
+                .filter_map(|id| {
+                    #[cfg(test)]
+                    { self.cost_lookups += 1; }
+                    let entry = state.agents.get(id).or_else(|| {
+                        live_only = false;
+                        state.graph.archived.get(id)
+                    })?;
+                    cost(entry)
+                })
+                .sum();
+            self.active_cost = live_only.then_some((revision, subtotal));
+            subtotal
+        };
+        // The archive is untracked. Continue the same floating-point sum in display order.
+        archived
+            .iter()
+            .flatten()
+            .filter_map(|id| cost(state.graph.entry(&state.agents, id)?))
+            .fold(subtotal, |sum, c| sum + c)
+    }
 }
 
 /// How many cards out of view a frame measures in each lane. The rest count as high as the average
@@ -1378,7 +1425,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         sort,
     );
 
-    let (lanes, all_providers) = KANBAN_CACHE.with(|cell| {
+    let (lanes, all_providers, total_cost) = KANBAN_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         if cache.fingerprint != fp {
             let mut lanes: [Vec<String>; 5] = Default::default();
@@ -1474,6 +1521,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
             });
             cache.fingerprint = fp;
             cache.lanes = std::sync::Arc::new(lanes);
+            cache.active_cost = None;
             cache.all_providers = std::sync::Arc::new(all_providers);
             cache.lane_heights = lane_heights;
             cache.lane_tops = lane_tops;
@@ -1481,6 +1529,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         (
             std::sync::Arc::clone(&cache.lanes),
             std::sync::Arc::clone(&cache.all_providers),
+            cache.total_cost(state),
         )
     });
     let visible_lanes: &[KanbanLane] = if show_archived {
@@ -1621,7 +1670,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
 
         if let Some(jump_lane) = show_board_telemetry(
             ui,
-            state,
+            total_cost,
             &p,
             &lanes,
             visible_lanes,
@@ -1958,7 +2007,7 @@ fn show_lane_cards(
                     if wanted {
                         // Not past the top, where the area would show a fade for a moment.
                         let top = (rect.top() - CARD_GAP).max(ui.min_rect().top());
-                        ui.scroll_to_rect(rect.expand(CARD_GAP).with_min_y(top), None);
+                        ui.scroll_to_rect(clear_of_fades(ui, rect).with_min_y(top), None);
                     }
                     ui.add_space(CARD_GAP);
                     cur_y = ui.cursor().min.y;
@@ -1979,9 +2028,13 @@ fn show_lane_cards(
                 }
             }
             if !updates.is_empty() {
+                // Release our read handle so make_mut can update the lane in place.
+                drop(heights);
                 KANBAN_CACHE.with(|c| {
                     let mut cache = c.borrow_mut();
                     let cache = &mut *cache;
+                    #[cfg(test)]
+                    assert_eq!(Arc::strong_count(&cache.lane_heights[lane_idx]), 1);
                     let lane_h = std::sync::Arc::make_mut(&mut cache.lane_heights[lane_idx]);
                     for (idx, h) in updates {
                         if let Some(slot) = lane_h.get_mut(idx) {
@@ -2572,7 +2625,7 @@ fn paint_segmented_bar(painter: &egui::Painter, track: Rect, segments: &[(f64, C
 /// Live summary strip above the Kanban lanes: clickable lane pills, active cost, and status bar.
 fn show_board_telemetry(
     ui: &mut Ui,
-    state: &AppState,
+    total_cost: f64,
     p: &Palette,
     lanes: &[Vec<String>; 5],
     visible_lanes: &[KanbanLane],
@@ -2584,12 +2637,6 @@ fn show_board_telemetry(
     if total_agents == 0 {
         return None;
     }
-    let total_cost: f64 = visible_lanes
-        .iter()
-        .flat_map(|&lane| &lanes[lane as usize])
-        .filter_map(|id| state.graph.entry(&state.agents, id)?.snapshot.last_usage.as_ref()?.total_cost_usd)
-        .filter(|&c| c > 0.0)
-        .sum();
     let filtered = !filter.trim().is_empty() || !provider_filter.is_empty();
 
     ui.horizontal_wrapped(|ui| {
@@ -2761,7 +2808,7 @@ fn show_token_meters(
             track,
             &[
                 (cached as f64, p.status_success),
-                (input as f64, p.accent_bright),
+                (input as f64, p.dot_running),
                 (output as f64, p.status_merged),
             ],
             2.0,
@@ -3146,6 +3193,20 @@ mod tests {
     use crate::ui::tests::test_ctx_and_state;
 
     #[test]
+    fn copy_payload_borrows_the_first_nonblank_result() {
+        let detail = ToolCallDetail {
+            unified_diff: Some(" \n".into()),
+            output: Some("result\n".repeat(65_536)),
+            command: Some("command".into()),
+            ..Default::default()
+        };
+        let text = tool_copy_text(Some(&detail), Some("error"));
+        assert!(std::ptr::eq(text, detail.output.as_deref().unwrap()));
+        assert_eq!(tool_copy_text(None, Some("error")), "error");
+        assert_eq!(tool_copy_text(None, None), "");
+    }
+
+    #[test]
     fn lane_pills_stay_inside_a_narrow_page() {
         let (ctx, state) = test_ctx_and_state();
         let lanes = std::array::from_fn(|_| vec!["agent".to_owned(); 12]);
@@ -3155,7 +3216,7 @@ mod tests {
             ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
                 show_board_telemetry(
                     ui,
-                    &state,
+                    0.0,
                     &state.palette,
                     &lanes,
                     &KanbanLane::ACTIVE,
@@ -3255,6 +3316,45 @@ mod tests {
         assert_eq!(context_bar_color(0.95, &p), p.dot_danger);
         let claude = Palette::for_theme(crate::theme::ThemeKind::Claude);
         assert_ne!(context_bar_color(0.4, &claude), claude.accent_bright, "it would read as a warning");
+    }
+
+    #[test]
+    fn board_cost_reuses_only_live_entries_in_the_same_lanes() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let usage = |cost| Some(crate::protocol::AgentUsage { total_cost_usd: Some(cost), ..Default::default() });
+        let entry = |id: &str, cost| AgentEntry::from_snapshot(AgentSnapshot {
+            id: id.into(),
+            provider: "codex".into(),
+            last_usage: usage(cost),
+            ..Default::default()
+        }, None);
+        for i in 0..256 {
+            let id = format!("card-{i}");
+            state.agents.insert(id.clone(), entry(&id, 0.25));
+        }
+        state.agents.insert("refund".into(), entry("refund", -1.0));
+        state.graph.add_archived([entry("old", 1.0)]);
+        let frame = |state: &mut AppState| {
+            ctx.run_ui(Default::default(), |ui| show_kanban_tasks_board(ui, state)).textures_delta.clear();
+            KANBAN_CACHE.with_borrow_mut(|cache| {
+                let fresh: f64 = cache.lanes.iter().flatten()
+                    .filter_map(|id| state.graph.entry(&state.agents, id)?.snapshot.last_usage.as_ref()?.total_cost_usd)
+                    .filter(|&cost| cost > 0.0)
+                    .sum();
+                assert_eq!(cache.total_cost(state), fresh);
+                (fresh, cache.cost_lookups)
+            })
+        };
+        assert_eq!(frame(&mut state), (64.0, 258));
+        assert_eq!(frame(&mut state), (64.0, 258));
+        state.agents.get_mut("agent-0").unwrap().snapshot.last_usage = usage(4.0);
+        assert_eq!(frame(&mut state), (68.0, 516));
+        remember("bp/board/provider", "codex");
+        assert_eq!(frame(&mut state), (64.0, 773));
+        remember("bp/board/archived", true);
+        assert_eq!(frame(&mut state).0, 65.0);
+        state.graph.archived.get_mut("old").unwrap().snapshot.last_usage = usage(2.0);
+        assert_eq!(frame(&mut state).0, 66.0);
     }
 
     #[test]
@@ -3574,7 +3674,7 @@ mod tests {
                 name: "Send message".into(),
                 status: "completed".into(),
                 summary: "Steer agent".into(),
-                detail: Some(ToolCallDetail {
+                detail: Some(Box::new(ToolCallDetail {
                     kind: "mcp".into(),
                     input: Some(crate::protocol::ToolInput::from(serde_json::json!({
                         "agentId": "02bf6cbf-e334-49a8-b088-4bc77f818ab8",
@@ -3582,7 +3682,7 @@ mod tests {
                     }))),
                     output: Some(r#"{"success":true,"disposition":"steered"}"#.into()),
                     ..Default::default()
-                }),
+                })),
                 error: None,
                 timing: Default::default(),
                 diff_stats: (0, 0),

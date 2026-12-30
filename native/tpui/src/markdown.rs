@@ -316,17 +316,18 @@ impl CachedJob {
             return Arc::clone(g);
         }
 
-        if self.job_key != Some(layout_key) || self.job.is_none() {
-            self.job = Some(Arc::new(build()));
-            self.job_key = Some(layout_key);
-        }
-
-        let mut job = (**self.job.as_ref().expect("job initialized")).clone();
+        let mut job = match &self.job {
+            Some(job) if self.job_key == Some(layout_key) => (**job).clone(),
+            _ => build(),
+        };
         job.wrap.max_width = max_width;
         job.wrap.break_anywhere = false;
 
         let mut galley = ui.painter().layout_job(job);
         align_filled_rows(&mut galley);
+        // The galley owns the job. Rewrapping always replaces the width above.
+        self.job = Some(Arc::clone(&galley.job));
+        self.job_key = Some(layout_key);
         self.galley_key = Some(gkey);
         self.galley = Some(Arc::clone(&galley));
         galley
@@ -399,6 +400,25 @@ impl TableCell {
     }
 }
 
+fn reuse_table_cells(rows: &mut [Vec<TableCell>], old: &mut [Vec<TableCell>], incoming: Option<f64>) {
+    for (index, cells) in rows.iter_mut().enumerate() {
+        let mut old_cells = old.get_mut(index).into_iter().flatten();
+        for cell in cells {
+            if let Some(old) = old_cells.next() {
+                cell.incoming = old.incoming.take();
+                if cell.spans == old.spans {
+                    cell.cache = std::mem::take(&mut old.cache);
+                    cell.natural_width = old.natural_width;
+                } else if let Some(since) = incoming {
+                    cell.note_incoming(span_chars(&old.spans), since);
+                }
+            } else if let Some(since) = incoming {
+                cell.note_incoming(0, since);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum BlockKind {
     Heading {
@@ -437,10 +457,16 @@ pub enum BlockKind {
 struct TableCache {
     natural_key: Option<TableMeasureKey>,
     measured_rows: usize,
+    /// Maxima for the first `measured_rows`, excluding the final row whose markup can shrink.
     natural_cols: Vec<f32>,
+    appended: bool,
     layout_key: Option<(LayoutCacheKey, u32, u32, u32)>,
     widths: Vec<f32>,
     row_heights: Vec<f32>,
+    #[cfg(test)]
+    laid_out: usize,
+    #[cfg(test)]
+    measured: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -839,6 +865,7 @@ struct ActiveDocSelection {
     dragged: bool,
     /// Cached plain text of the current non-empty selection.
     cached_text: Option<Arc<str>>,
+    chat_agent: Option<String>,
     /// True until `TextSelectionSettled` is emitted after pointer release or shortcut.
     dirty_settled: bool,
 }
@@ -971,6 +998,17 @@ pub(crate) fn has_active_selection(ctx: &egui::Context) -> bool {
             .as_ref()
             .is_some_and(|a| a.is_non_empty() || a.is_dragging())
     })
+}
+
+pub(crate) fn active_chat_selection(
+    ctx: &egui::Context,
+    is_visible: impl FnOnce(&str) -> bool,
+) -> Option<Arc<str>> {
+    let plugin = ctx.plugin_opt::<MdSelectionPlugin>()?;
+    let guard = plugin.lock();
+    let active = guard.viewports.get(&ctx.viewport_id())?.active.as_ref()?;
+    let agent = active.chat_agent.as_deref()?;
+    (active.is_non_empty() && is_visible(agent)).then(|| active.cached_text.clone()).flatten()
 }
 
 fn keyboard_copy_reservation_id(ctx: &egui::Context) -> Id {
@@ -1556,6 +1594,7 @@ fn select_all_in_doc(vp: &mut ViewportMdSelection, doc_id: Id, content_rev: u64,
         gesture: None,
         dragged: false,
         cached_text: None,
+        chat_agent: None,
         dirty_settled: true,
     });
 }
@@ -1637,6 +1676,7 @@ fn finish_doc_selection(
                     gesture: Some(SelectGesture { unit, origin }),
                     dragged: unit != SelectUnit::Character,
                     cached_text: None,
+                    chat_agent: None,
                     dirty_settled: unit != SelectUnit::Character,
                 });
             }
@@ -2048,15 +2088,19 @@ impl CachedMarkdown {
         None
     }
 
-    /// Returns the active selected plain text if this document holds a non-empty selection in `ui`.
-    pub(crate) fn active_selection_text(&self, ui: &Ui) -> Option<Arc<str>> {
+    /// Associates the current selection with its chat and returns its text.
+    pub(crate) fn active_selection_text(&self, ui: &Ui, chat_agent: &str) -> Option<Arc<str>> {
         let doc_id = ui.scope_id().with(("md_doc", self.doc_id));
         let plugin = ui.ctx().plugin_opt::<MdSelectionPlugin>()?;
-        let guard = plugin.lock();
-        let active = guard.viewports.get(&ui.ctx().viewport_id())?.active.as_ref()?;
-        (active.doc_id == doc_id && active.content_rev == self.content_rev && active.is_non_empty())
-            .then(|| active.cached_text.clone())
-            .flatten()
+        let mut guard = plugin.lock();
+        let active = guard.viewports.get_mut(&ui.ctx().viewport_id())?.active.as_mut()?;
+        if active.doc_id != doc_id || active.content_rev != self.content_rev || !active.is_non_empty() {
+            return None;
+        }
+        if active.chat_agent.as_deref() != Some(chat_agent) {
+            active.chat_agent = Some(chat_agent.to_owned());
+        }
+        active.cached_text.clone()
     }
 
     fn apply_task_overrides(&mut self) {
@@ -2191,6 +2235,77 @@ impl CachedMarkdown {
             .sum()
     }
 
+    /// Each body row of a top-level pipe table is a single line. Give the parser the original
+    /// header and separator for column handling, then only the unfinished line and new rows.
+    fn extend_table(&mut self, incoming: Option<f64>) -> bool {
+        let Some((block, after)) = self.blocks[self.settled.blocks..].split_first_mut() else { return false };
+        let BlockKind::Table { alignments, has_header: true, rows } = &mut block.kind else { return false };
+        let table = &self.source[self.settled.len..];
+        let old = &self.source[self.settled.len..self.parsed_len];
+        if block.quoted || block.indent != 0.0 || !old.starts_with('|') || table.contains('\r') {
+            return false;
+        }
+        let mut lines = old.match_indices('\n');
+        let Some((end, _)) = lines.nth(1) else { return false };
+        let Some((last, _)) = lines.next_back() else { return false };
+        let header = &old[..=end];
+        let start = last + 1;
+        let tail = &table[start..];
+        // A lone pipe and trailing spaces form a paragraph until the first cell arrives.
+        // Keep showing that paragraph, but exclude it from the table's row count.
+        let valid_end = |after: &[MdBlock], text: &str| match after {
+            [] => true,
+            [MdBlock { kind: BlockKind::Paragraph { .. }, .. }] => {
+                text.rsplit('\n').next().is_some_and(|line| line.trim_end_matches([' ', '\t']) == "|")
+            }
+            _ => false,
+        };
+        if !valid_end(after, old) {
+            return false;
+        }
+        let had_pipe = !after.is_empty();
+        // An extra line could be a blank or a reference definition.
+        // The prefix includes one separator line that doesn't produce a row.
+        let keep = rows.len() - usize::from(!had_pipe && !old.ends_with('\n'));
+        if keep <= 1 || memchr::memchr_iter(b'\n', &old.as_bytes()[..start]).count() != keep + 1 {
+            return false;
+        }
+        let mut count = 0;
+        for line in tail.split_terminator('\n') {
+            if !line.starts_with('|') {
+                return false;
+            }
+            count += 1;
+        }
+        // Stay below pulldown-cmark's per-table limit on autogenerated empty cells.
+        if (keep + count).saturating_mul(alignments.len()) >= 1 << 18 {
+            return false;
+        }
+        let mut parsed = parse_markdown(&[header, tail].concat());
+        let Some((next, rest)) = parsed.blocks.split_first_mut() else { return false };
+        let BlockKind::Table { alignments: new_alignments, rows: new, .. } = &mut next.kind else { return false };
+        if parsed.has_definitions || alignments != new_alignments || !valid_end(rest, tail)
+            || new.len() + rest.len() != count + 1
+        {
+            return false;
+        }
+        reuse_table_cells(&mut new[1..], &mut rows[keep..], incoming);
+        rows.truncate(keep);
+        rows.extend(new.drain(1..));
+        if let Some(cache) = &mut block.table_cache {
+            debug_assert!(cache.measured_rows <= keep);
+            cache.appended = true;
+            cache.row_heights.truncate(keep);
+        }
+        if had_pipe && rest.is_empty() {
+            self.blocks.pop();
+        } else if !had_pipe && let Some(pipe) = rest.first_mut() {
+            pipe.note_incoming(0, incoming);
+            self.blocks.extend(parsed.blocks.into_iter().skip(1));
+        }
+        true
+    }
+
     fn ensure_parsed(&mut self) {
         if self.parsed_len != self.source.len() {
             let incoming = self.incoming_since.take().filter(|&since| {
@@ -2254,6 +2369,11 @@ impl CachedMarkdown {
                 self.content_rev = self.content_rev.wrapping_add(1);
                 return;
             }
+            if self.extend_table(incoming) {
+                self.parsed_len = self.source.len();
+                self.content_rev = self.content_rev.wrapping_add(1);
+                return;
+            }
             let mut kept = self.settled;
             let mut parsed = parse_markdown(&self.source[kept.len..]);
             if parsed.has_definitions && kept.len > 0 {
@@ -2277,22 +2397,7 @@ impl CachedMarkdown {
                 if let (BlockKind::Table { rows: new_rows, .. }, BlockKind::Table { rows: old_rows, .. }) =
                     (&mut block.kind, &mut old.kind)
                 {
-                    for (index, cells) in new_rows.iter_mut().enumerate() {
-                        let mut old_cells = old_rows.get_mut(index).into_iter().flatten();
-                        for cell in cells {
-                            if let Some(old) = old_cells.next() {
-                                cell.incoming = old.incoming.take();
-                                if cell.spans == old.spans {
-                                    cell.cache = std::mem::take(&mut old.cache);
-                                    cell.natural_width = old.natural_width;
-                                } else if let Some(since) = incoming {
-                                    cell.note_incoming(span_chars(&old.spans), since);
-                                }
-                            } else if let Some(since) = incoming {
-                                cell.note_incoming(0, since);
-                            }
-                        }
-                    }
+                    reuse_table_cells(new_rows, old_rows, incoming);
                 }
                 if block.indent == old.indent
                     && block.quoted == old.quoted
@@ -2398,6 +2503,18 @@ impl CachedMarkdown {
         cwd: Option<&str>,
         on_task_toggle: Option<&mut dyn FnMut(TaskToggle)>,
     ) {
+        self.render_with_images(ui, p, style, cwd, on_task_toggle, None);
+    }
+
+    pub(crate) fn render_with_images(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        style: MdStyle,
+        cwd: Option<&str>,
+        on_task_toggle: Option<&mut dyn FnMut(TaskToggle)>,
+        images: Option<crate::media::DaemonImages<'_>>,
+    ) {
         const QUOTE_INSET: f32 = 16.0;
         self.ensure_parsed();
         ui.ctx().plugin_or_default::<MdSelectionPlugin>();
@@ -2470,10 +2587,10 @@ impl CachedMarkdown {
                     UiBuilder::new()
                         .max_rect(rect)
                         .layout(Layout::top_down(Align::Min)),
-                    |ui| block.render(ui, p, idx, block_style, cwd, &mut doc_ctx),
+                    |ui| block.render(ui, p, idx, block_style, cwd, images, &mut doc_ctx),
                 );
             } else {
-                block.render(ui, p, idx, block_style, cwd, &mut doc_ctx);
+                block.render(ui, p, idx, block_style, cwd, images, &mut doc_ctx);
             }
             block.height = (ui.cursor().top() - top).max(1.0);
         }
@@ -2596,6 +2713,7 @@ impl MdBlock {
         idx: usize,
         style: MdStyle,
         cwd: Option<&str>,
+        images: Option<crate::media::DaemonImages<'_>>,
         doc_ctx: &mut DocRenderCtx<'_>,
     ) {
         let cache = &mut self.cache;
@@ -2632,7 +2750,7 @@ impl MdBlock {
             BlockKind::Image { alt, src } => {
                 let top = ui.cursor().left_top();
                 let width = ui.available_width();
-                crate::media::show_inline_image(ui, alt, src, cwd, p, width);
+                crate::media::show_inline_image(ui, alt, src, cwd, p, width, images);
                 let bottom = ui.cursor().top();
                 if bottom > top.y && doc_ctx.tracking {
                     let rect = Rect::from_min_max(top, pos2(top.x + width, bottom));
@@ -2806,6 +2924,8 @@ fn paint_interactive_task_checkbox(
         if focused {
             win2k::paint_focus(painter, box_rect.expand(2.0), Color32::BLACK);
         }
+    } else if p.macos9 {
+        crate::macos9::choice(painter, rect.center(), visual_done, false, hovered || focused, down);
     } else if p.winxp {
         winxp::paint_checkbox(painter, rect.center(), visual_done, hovered || focused, down);
     } else {
@@ -3146,18 +3266,48 @@ fn doc_inline_text(
 /// Galley-relative bounds and baseline of `range` on each row. Bounds span the row height but exclude the
 /// wrap space.
 pub fn row_parts(galley: &Galley, range: Range<usize>) -> impl Iterator<Item = (Rect, f32)> {
-    let mut next = 0;
-    galley.rows.iter().filter_map(move |row| {
-        let first = next;
-        next += row.glyphs.len() + usize::from(row.ends_with_newline);
-        let from = range.start.saturating_sub(first);
-        let to = range.end.saturating_sub(first).min(row.glyphs.len());
-        let part = row.glyphs.get(from..to)?;
-        let end = part.iter().rfind(|g| !g.chr.is_whitespace())?;
-        let x = part.first()?.pos.x..=end.max_x();
-        let area = Rect::from_x_y_ranges(x, 0.0..=row.size.y);
-        Some((area.translate(row.pos.to_vec2()), row.pos.y + end.pos.y))
-    })
+    RowCursor::new(galley).parts(range)
+}
+
+/// Find supplies ranges in text order. Keep the first possible row across matches.
+pub(crate) struct RowCursor<'a> {
+    galley: &'a Galley,
+    row: usize,
+    first: usize,
+}
+
+impl<'a> RowCursor<'a> {
+    pub fn new(galley: &'a Galley) -> Self {
+        Self { galley, row: 0, first: 0 }
+    }
+
+    pub fn parts(&mut self, range: Range<usize>) -> impl Iterator<Item = (Rect, f32)> + use<'a> {
+        debug_assert!(range.start >= self.first);
+        while let Some(row) = self.galley.rows.get(self.row) {
+            let next = self.first + row.char_count_including_newline().0;
+            if next > range.start {
+                break;
+            }
+            self.first = next;
+            self.row += 1;
+        }
+        self.galley.rows[self.row..].iter().scan(self.first, move |next, row| {
+            if *next >= range.end {
+                return None;
+            }
+            let first = *next;
+            *next += row.char_count_including_newline().0;
+            Some((first, row))
+        }).filter_map(move |(first, row)| {
+            let from = range.start.saturating_sub(first);
+            let to = range.end.saturating_sub(first).min(row.glyphs.len());
+            let part = row.glyphs.get(from..to)?;
+            let end = part.iter().rfind(|g| !g.chr.is_whitespace())?;
+            let x = part.first()?.pos.x..=end.max_x();
+            let area = Rect::from_x_y_ranges(x, 0.0..=row.size.y);
+            Some((area.translate(row.pos.to_vec2()), row.pos.y + end.pos.y))
+        })
+    }
 }
 
 /// The index of the character drawn at `pos`, relative to the galley.
@@ -3344,31 +3494,28 @@ pub fn code_area(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, t
 
 /// Gives each column its natural width, or shares `available` out when they do not all fit:
 /// narrow columns keep their width and the rest split what is left, down to `min` each.
-fn column_widths(natural: &[f32], available: f32, min: f32) -> Vec<f32> {
-    if natural.iter().sum::<f32>() <= available {
-        return natural.to_vec();
+fn column_widths(mut widths: Vec<f32>, available: f32, min: f32) -> Vec<f32> {
+    if widths.iter().sum::<f32>() <= available {
+        return widths;
     }
-    let mut widths = vec![0.0; natural.len()];
-    let mut open: Vec<usize> = (0..natural.len()).collect();
+    let mut open: Vec<usize> = (0..widths.len()).collect();
     let mut left = available;
     while !open.is_empty() {
         let share = (left / open.len() as f32).max(min).floor();
-        let fits: Vec<usize> = open
-            .iter()
-            .copied()
-            .filter(|&i| natural[i] <= share)
-            .collect();
-        if fits.is_empty() {
+        let before = open.len();
+        open.retain(|&i| {
+            if widths[i] <= share {
+                left -= widths[i];
+                return false;
+            }
+            true
+        });
+        if open.len() == before {
             for i in open {
                 widths[i] = share;
             }
             break;
         }
-        for i in fits {
-            widths[i] = natural[i];
-            left -= natural[i];
-        }
-        open.retain(|&i| widths[i] == 0.0);
     }
     widths
 }
@@ -3413,20 +3560,40 @@ fn render_table(
         tc.natural_cols.resize(columns, 0.0);
         tc.row_heights.clear();
     }
-    let start_row = tc.measured_rows.min(rows.len());
+    let last = rows.len() - 1;
+    let start_row = tc.measured_rows.min(last);
+    // Preserve the full layout on append for active selection, navigation and screen
+    // readers. Win2k draws dividers inside the row instead of allocating a hairline.
+    if std::mem::take(&mut tc.appended) && rows.len() > 1 && !tc.row_heights.is_empty()
+        && (p.win2k || doc_ctx.tracking || find::is_active()
+            || ui.ctx().accesskit_node_builder(Id::NULL, |_| ()).is_some())
+    {
+        tc.row_heights.clear();
+    }
+    let mut natural = Vec::new();
+    #[cfg(test)]
+    { tc.measured = 0; }
     for (r, row) in rows.iter_mut().enumerate().skip(start_row) {
-        for (cell, widest) in row.iter_mut().zip(&mut tc.natural_cols) {
+        #[cfg(test)]
+        { tc.measured += 1; }
+        let maxima = if r == last {
+            natural.clone_from(&tc.natural_cols);
+            &mut natural
+        } else {
+            &mut tc.natural_cols
+        };
+        for (cell, widest) in row.iter_mut().zip(maxima) {
             let width = match cell.natural_width {
                 Some((k, width)) if k == measure_key => width,
                 _ => {
                     let mut job = build_inline_job(&cell.spans, palette_of(r), font_size, weight_of(r), color);
-                    // Keep the built job on `cell.cache` for the layout pass.
+                    job.wrap.max_width = f32::INFINITY;
+                    let natural = ui.painter().layout_job(job);
                     if cell.cache.job_key != Some(key) || cell.cache.job.is_none() {
-                        cell.cache.job = Some(Arc::new(job.clone()));
+                        cell.cache.job = Some(Arc::clone(&natural.job));
                         cell.cache.job_key = Some(key);
                     }
-                    job.wrap.max_width = f32::INFINITY;
-                    let width = ui.painter().layout_job(job).size().x.ceil() + 1.0;
+                    let width = natural.size().x.ceil() + 1.0;
                     cell.natural_width = Some((measure_key, width));
                     width
                 }
@@ -3434,18 +3601,19 @@ fn render_table(
             *widest = widest.max(width + 2.0 * PAD_X);
         }
     }
-    // Keep the last row unmeasured if rows are still streaming so partial last-row edits re-measure.
-    tc.measured_rows = rows.len().saturating_sub(1);
+    tc.measured_rows = last;
 
     let avail_w = ui.available_width() - if p.win2k { 4.0 } else { 2.0 };
     let layout_key = (key, avail_w.to_bits(), ppp_bits, atlas_resets);
-    let widths = column_widths(&tc.natural_cols, avail_w, MIN_COLUMN);
+    let widths = column_widths(natural, avail_w, MIN_COLUMN);
     if tc.layout_key != Some(layout_key) || tc.widths != widths {
         tc.layout_key = Some(layout_key);
         tc.widths = widths;
         tc.row_heights.clear();
     }
     let total: f32 = tc.widths.iter().sum();
+    #[cfg(test)]
+    { tc.laid_out = 0; }
 
     let framed = |ui: &mut Ui| {
         let key_str = format!("table/{:016x}", ui.make_persistent_id(idx).value());
@@ -3484,6 +3652,8 @@ fn render_table(
                         ui.add_space(skipped_y);
                         skipped_y = 0.0;
                     }
+                    #[cfg(test)]
+                    { tc.laid_out += 1; }
                     let galleys: Vec<_> = row
                         .iter_mut()
                         .zip(&tc.widths)
@@ -3952,7 +4122,14 @@ fn detect_open_fence(slice: &str, trailing_newlines: usize) -> Option<OpenFence>
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static PARSED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn parse_markdown(input: &str) -> Parsed {
+    #[cfg(test)]
+    PARSED_BYTES.set(PARSED_BYTES.get() + input.len());
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut out = BlockBuilder::default();
     let mut code: Option<(String, String, Option<usize>)> = None; // (language, text, fenced_start)
@@ -4277,6 +4454,31 @@ fn push_styled_span(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cached_job_shares_text_and_rewraps_like_a_fresh_job() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let mut cache = CachedJob::default();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            crate::ui::widgets::begin_frame(ui.ctx());
+            let mut p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+            let spans = [InlineSpan::Text("one two three ".repeat(12)), InlineSpan::Code("code".into())];
+            for (width, size, changed) in [(240.0, 14.0, false), (90.0, 14.0, false), (90.0, 16.0, false), (90.0, 16.0, true)] {
+                if changed {
+                    p.foreground = p.accent_bright;
+                }
+                let build = || build_inline_job(&spans, &p, size, Weight::Regular, p.foreground);
+                let galley = cache.get_or_build_galley(ui, &p, size, width, build);
+                assert!(Arc::ptr_eq(cache.job.as_ref().unwrap(), &galley.job));
+                let fresh = CachedJob::default().get_or_build_galley(ui, &p, size, width, build);
+                assert_eq!(galley, fresh);
+                let hit = cache.get_or_build_galley(ui, &p, size, width, || panic!("rebuilt"));
+                assert!(Arc::ptr_eq(&hit, &galley));
+            }
+        });
+        output.drop_without_applying_deltas();
+    }
 
     #[test]
     fn zen_motion_only_fades_the_new_glyphs_as_a_reply_streams() {
@@ -4689,6 +4891,25 @@ mod tests {
     }
 
     #[test]
+    fn ordered_ranges_advance_across_wraps_and_newlines() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let text = "a é中 bc\n\nxyz ".repeat(64);
+            let job = LayoutJob::simple(text.clone(), FontId::monospace(10.0), Color32::WHITE, 36.0);
+            let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+            let mut cursor = RowCursor::new(&galley);
+            for start in 0..text.chars().count() {
+                for end in [start + 1, start + 7] {
+                    let fresh = row_parts(&galley, start..end);
+                    assert!(cursor.parts(start..end).eq(fresh));
+                }
+            }
+            assert_eq!(cursor.row + 1, galley.rows.len());
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn a_line_under_wrapped_text_leaves_out_the_space_at_the_wrap() {
         let ctx = egui::Context::default();
         let mut parts = Vec::new();
@@ -4744,6 +4965,124 @@ mod tests {
             settled += usize::from(md.settled.blocks > 0);
         }
         assert!(settled > documents / 4, "only {settled} of {documents} documents settled");
+    }
+
+    #[test]
+    fn streaming_a_table_parses_only_its_header_and_touched_lines() {
+        let header = "| name | value |\n|---|---|\n";
+        let partial = "| **par";
+        let mut md = CachedMarkdown::from_text(format!("{header}{}{partial}", "| a | b |\n".repeat(512)));
+        let delta = "tial** | value |\n| x | y |\n";
+        PARSED_BYTES.set(0);
+        md.append(delta);
+        md.ensure_parsed();
+        assert_eq!(PARSED_BYTES.get(), header.len() + partial.len() + delta.len());
+        let next = "| one | two |\n";
+        PARSED_BYTES.set(0);
+        md.append(next);
+        md.ensure_parsed();
+        assert_eq!(PARSED_BYTES.get(), header.len() + next.len());
+    }
+
+    #[test]
+    fn a_lone_pipe_after_a_table_does_not_reparse_finished_rows() {
+        let header = "| name | value |\n|---|---|\n";
+        let mut md = CachedMarkdown::from_text(format!("{header}{}", "| a | b |\n".repeat(512)));
+        for (delta, tail, blocks) in [
+            ("|", "|", 2),
+            (" ", "| ", 2),
+            ("x | y |\n| ", "| x | y |\n| ", 2),
+            ("next", "| next", 1),
+            (" | value |\n", "| next | value |\n", 1),
+        ] {
+            PARSED_BYTES.set(0);
+            md.append(delta);
+            md.ensure_parsed();
+            assert_eq!(PARSED_BYTES.get(), header.len() + tail.len());
+            assert_eq!(md.blocks.len(), blocks);
+            let whole = parse_markdown(&md.source).blocks;
+            assert_eq!(whole.len(), blocks);
+            assert!(md.blocks.iter().zip(whole).all(|(a, b)| block_kind_eq(&a.kind, &b.kind)));
+        }
+    }
+
+    #[test]
+    fn table_appends_match_whole_documents_at_every_split() {
+        let table = "| [ref] | b |\n|:---|---:|\n| 1 | 2 |\n| 3 | 4 |\n";
+        for suffix in [
+            "| **é** | `x\\|y` |\n| ~~gone~~ | ![a](b) |\n| [x](http://a.b) |",
+            "| one\n| a | b | extra |\n| |\n|\n| more | text |",
+            "| aa | bb |\r\n| 東京 | &amp; |\n\n# end",
+            "| foo | [ref] |\n\n[ref]: https://example.com\n",
+            "| foo | b |\n\n| a | b |\n|---|---|\n| c | d |",
+            "| <b> | `code` |\n# Heading\n- list\n",
+            "no leading pipe | value\n| a | b |\n\nnext",
+        ] {
+            let input = format!("Intro\n\n{table}{suffix}");
+            let mut growing = CachedMarkdown::default();
+            for (i, ch) in input.char_indices() {
+                let end = i + ch.len_utf8();
+                growing.append(&input[i..end]);
+                growing.ensure_parsed();
+                let mut split = CachedMarkdown::from_text(input[..end].to_owned());
+                split.append(&input[end..]);
+                split.ensure_parsed();
+                for md in [&growing, &split] {
+                    let whole = parse_markdown(&md.source).blocks;
+                    assert_eq!(md.blocks.len(), whole.len(), "{:?}", md.source);
+                    for (a, b) in md.blocks.iter().zip(whole) {
+                        assert!(a.indent == b.indent && a.quoted == b.quoted && block_kind_eq(&a.kind, &b.kind),
+                            "{:?}\nstreamed: {a:#?}\nwhole: {b:#?}", md.source);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn appended_table_rows_reuse_only_finished_heights_at_matching_widths() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let show = |md: &mut CachedMarkdown, width, size, theme| {
+            let p = Palette::for_theme(theme);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 240.0))),
+                ..Default::default()
+            };
+            let style = MdStyle { font_size: size, code_font_size: size, muted: false };
+            let output = ctx.run_ui(input, |ui| {
+                crate::ui::widgets::begin_frame(ui.ctx());
+                md.render(ui, &p, style, None);
+            });
+            output.drop_without_applying_deltas();
+            let cache = md.blocks[0].table_cache.as_ref().unwrap();
+            ((cache.widths.clone(), cache.row_heights.clone(), md.blocks[0].height), cache.laid_out)
+        };
+        use crate::theme::ThemeKind::{Light, PaseoDark};
+        let header = "| Task | State |\n|---|---|\n";
+        let row = "| a longer task that can wrap across several lines | done |\n";
+        let mut md = CachedMarkdown::from_text(format!("{header}{}| a | b", row.repeat(128)));
+        show(&mut md, 480.0, 14.0, PaseoDark);
+        for (delta, width, size, theme, reuse) in [
+            (" |\n", 480.0, 14.0, PaseoDark, true),
+            (row, 480.0, 14.0, PaseoDark, true),
+            ("| a | [b](https://example.com/a/very/long/path/that/will/disappear", 480.0, 14.0, PaseoDark, false),
+            (") |\n", 480.0, 14.0, PaseoDark, false),
+            ("| a | a new widest value in the second column |\n", 480.0, 14.0, PaseoDark, false),
+            (row, 300.0, 14.0, PaseoDark, false),
+            (row, 300.0, 17.0, PaseoDark, false),
+            (row, 300.0, 17.0, Light, false),
+        ] {
+            md.append(delta);
+            let (layout, work) = show(&mut md, width, size, theme);
+            let (fresh, _) = show(&mut CachedMarkdown::from_text(md.source.clone()), width, size, theme);
+            assert_eq!(layout, fresh);
+            if reuse {
+                assert!(work < 20, "laid out {work} rows");
+                let measured = md.blocks[0].table_cache.as_ref().unwrap().measured;
+                assert!(measured <= 2, "rechecked widths of {measured} rows");
+            }
+        }
     }
 
     #[test]
@@ -4827,14 +5166,14 @@ mod tests {
 
     #[test]
     fn columns_shrink_only_when_they_must() {
-        assert_eq!(column_widths(&[50.0, 60.0], 200.0, 40.0), [50.0, 60.0]);
+        assert_eq!(column_widths(vec![50.0, 60.0], 200.0, 40.0), [50.0, 60.0]);
         // The narrow column keeps its width; the wide ones split the rest.
         assert_eq!(
-            column_widths(&[50.0, 400.0, 300.0], 450.0, 40.0),
+            column_widths(vec![50.0, 400.0, 300.0], 450.0, 40.0),
             [50.0, 200.0, 200.0]
         );
         // Too many columns: each stops at the minimum and the table scrolls.
-        assert_eq!(column_widths(&[90.0; 5], 200.0, 60.0), [60.0; 5]);
+        assert_eq!(column_widths(vec![90.0; 5], 200.0, 60.0), [60.0; 5]);
     }
 
     #[test]

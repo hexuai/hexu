@@ -97,7 +97,7 @@ pub(super) fn show_reasoning(
             };
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| md.render(ui, &ctx.p.on_card(), style, ctx.cwd));
+                .show(ui, |ui| md.render_with_images(ui, &ctx.p.on_card(), style, ctx.cwd, None, Some(ctx.images())));
         });
     });
     if clicked {
@@ -121,17 +121,18 @@ pub(super) fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContex
     else {
         return;
     };
-    let kind = detail.as_ref().map_or("", |d| d.kind.as_str());
+    let detail = detail.as_deref();
+    let kind = detail.map_or("", |d| d.kind.as_str());
     let is_path = matches!(kind, "read" | "edit" | "write");
     let failed = status == "failed" || error.is_some();
-    let linked = linked_subagents(ctx.provider_subagents, call_id, name, detail.as_ref());
+    let linked = linked_subagents(ctx.provider_subagents, call_id, name, detail);
     let single_desc = match linked.as_slice() {
         [LinkedSubagent::Descriptor(desc)] => Some(*desc),
         _ => None,
     };
-    let extra_description = linked_subagent_description(&linked, detail.as_ref());
+    let extra_description = linked_subagent_description(&linked, detail);
     let has_detail =
-        has_known_detail(detail.as_ref(), error.as_deref()) || extra_description.is_some();
+        has_known_detail(detail, error.as_deref()) || extra_description.is_some();
     let can_open = !linked.is_empty() || has_detail;
     let effective_open = if !can_open {
         false
@@ -141,7 +142,7 @@ pub(super) fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContex
         *expanded
     };
     let is_internal_subagent = kind == "sub_agent"
-        || crate::subagents::classify_internal_subagent_call(name, detail.as_ref()).is_some();
+        || crate::subagents::classify_internal_subagent_call(name, detail).is_some();
     let effective_label = if is_internal_subagent
         && crate::subagents::is_generic_subagent_label(name)
         && let Some(title) = single_desc
@@ -155,7 +156,7 @@ pub(super) fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContex
     };
     let repeats = |d: &ToolCallDetail| d.plan().is_some() || detail_repeats(d, summary);
     let repeated = effective_open
-        && (detail.as_ref().is_some_and(repeats)
+        && (detail.is_some_and(repeats)
             || (summary.is_empty() && extra_description.is_some()));
     let (summary_text, note) = match kind {
         _ if repeated => (Cow::Borrowed(""), Cow::Borrowed("")),
@@ -171,12 +172,12 @@ pub(super) fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContex
                 (Cow::Borrowed(""), Cow::Borrowed(""))
             }
         }
-        _ => (tool_target(summary, detail.as_ref(), ctx.cwd).0, Cow::Borrowed("")),
+        _ => (tool_target(summary, detail, ctx.cwd).0, Cow::Borrowed("")),
     };
-    let icon = tool_row_icon(effective_label, detail.as_ref(), ctx.opts.tool_icons);
+    let icon = tool_row_icon(effective_label, detail, ctx.opts.tool_icons);
     let is_running = ctx.live && is_tool_running_status(status);
     let interrupted = !ctx.live && is_tool_running_status(status);
-    let running_badge = if is_running && is_shell_tool_call(name, detail.as_ref()) {
+    let running_badge = if is_running && is_shell_tool_call(name, detail) {
         pane::changes_in(1);
         let started_secs = timing
             .start_ms
@@ -212,11 +213,11 @@ pub(super) fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContex
         return;
     }
     let row_id = row.id;
-    let mut copy_payload = tool_copy_text(detail.as_ref(), error.as_deref());
+    let mut copy_payload = tool_copy_text(detail, error.as_deref());
     if copy_payload.is_empty()
         && let Some(desc) = extra_description
     {
-        copy_payload = desc.to_owned();
+        copy_payload = desc;
     }
     let clicked = expandable_with_menu(
         ui,
@@ -224,7 +225,7 @@ pub(super) fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContex
         &header,
         effective_open,
         row_id,
-        &copy_payload,
+        copy_payload,
         |ui| {
             let style = ctx.detail_style();
             if !linked.is_empty() {
@@ -241,7 +242,7 @@ pub(super) fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContex
                 scrolling_body(ui, &format!("tool/{:016x}", row_id), |ui| {
                     show_known_detail(
                         ui,
-                        detail.as_ref(),
+                        detail,
                         error.as_deref(),
                         extra_description,
                         style,
@@ -363,11 +364,11 @@ mod tests {
                 name: "Sub-agent".into(),
                 status: "completed".into(),
                 summary: String::new(),
-                detail: Some(ToolCallDetail {
+                detail: Some(Box::new(ToolCallDetail {
                     kind: "sub_agent".into(),
                     sub_agent_type: Some("Sub-agent".into()),
                     ..Default::default()
-                }),
+                })),
                 error: None,
                 timing: Default::default(),
                 diff_stats: (0, 0),
@@ -390,11 +391,11 @@ mod tests {
                 name: "Sub-agent".into(),
                 status: "completed".into(),
                 summary: String::new(),
-                detail: Some(ToolCallDetail {
+                detail: Some(Box::new(ToolCallDetail {
                     kind: "sub_agent".into(),
                     sub_agent_type: Some("Sub-agent".into()),
                     ..Default::default()
-                }),
+                })),
                 error: None,
                 timing: Default::default(),
                 diff_stats: (0, 0),
@@ -518,11 +519,11 @@ mod tests {
                 name: "Shell".into(),
                 status: "running".into(),
                 summary: "cargo test --locked".into(),
-                detail: Some(ToolCallDetail {
+                detail: Some(Box::new(ToolCallDetail {
                     kind: "shell".into(),
                     command: Some("cargo test --locked".into()),
                     ..Default::default()
-                }),
+                })),
                 error: None,
                 timing: crate::state::ToolTiming {
                     start_ms: Some(1_000_000),

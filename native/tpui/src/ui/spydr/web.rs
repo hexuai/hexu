@@ -2,12 +2,13 @@
 //! each agent is a spider that walks down the silk to its task. Light runs along a thread while
 //! someone works at its end, and back up to the parent when a result is accepted.
 
+use super::{Action, Group, look::Look, task_menu};
 use crate::agent_graph::chance;
 use crate::flow;
 use crate::icons::Icon;
 use crate::motion;
-use super::{Group, look::Look};
 use crate::spydr::{Role, SparseSlots, Status, Task, TaskId};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_mono};
 use crate::ui::agent_graph::atlas::{Canvas, GLOW, NEBULAE, RAYS};
 use crate::ui::widgets::{elided_galley, lines_tooltip, paint_icon, paint_truncated_text};
@@ -83,6 +84,7 @@ impl Camera {
 
 /// What the picture says about a task.
 pub struct Card {
+    pub role: Role,
     pub icon: Icon,
     pub group: Group,
     pub tint: Color32,
@@ -181,7 +183,7 @@ impl Stage {
     }
 
     /// Paints the run. Returns what was clicked.
-    pub fn show(&mut self, ui: &mut Ui, scene: &Scene<'_>, folded: &HashSet<TaskId>) -> Option<Clicked> {
+    pub(super) fn show(&mut self, ui: &mut Ui, scene: &Scene<'_>, folded: &HashSet<TaskId>, state: &AppState) -> (Option<Clicked>, Option<Action>) {
         let time = ui.input(|i| i.time);
         let moves = motion::is_on();
         let resp = ui.interact(scene.view, ui.scope_id().with("web"), Sense::click_and_drag());
@@ -205,12 +207,14 @@ impl Stage {
 
         let mut clicked = resp.clicked().then_some(Clicked { task: None, is_double: false });
         let mut hovered = None;
+        let mut action = None;
+        let menu_open = egui::Popup::is_any_open(ui.ctx());
         let mut visible = Vec::new();
         for (slot, Node { id, rect, .. }) in nodes.rows.iter().enumerate() {
             let card = &scene.cards[id];
             let node = ui.interact(*rect, ui.scope_id().with(("click", *id)), Sense::click());
             node.widget_info(|| {
-                let label = format!("{}, {}", scene.tasks[id].title, card.text);
+                let label = format!("{}, {}, {}", scene.tasks[id].title, card.role.label(), card.text);
                 WidgetInfo::selected(egui::Role::Button, true, scene.selected == Some(*id), label)
             });
             if node.gained_focus() && !scene.free.contains_rect(*rect) {
@@ -223,8 +227,11 @@ impl Stage {
             if node.clicked() {
                 clicked = Some(Clicked { task: Some(*id), is_double: node.double_clicked() });
             }
-            let node = if camera.zoom < READABLE && !resp.dragged() && node.contains_pointer() {
-                let more = [card.text.as_ref(), card.time.as_str()].join("  ");
+            if menu_open || node.secondary_clicked() {
+                action = task_menu::show(ui, &node, state, *id, task_menu::ChatTarget::Task).or(action);
+            }
+            let node = if node.hovered() && !resp.dragged() && !menu_open {
+                let more = format!("{} · {}  {}", card.role.label(), card.text, card.time);
                 lines_tooltip(node, &scene.look.p, &[(scene.tasks[id].title.clone(), true), (more.trim_end().to_owned(), false)])
             } else {
                 node
@@ -288,7 +295,7 @@ impl Stage {
         }
         let label = format!("The tasks of {}", scene.tasks[&scene.root].title);
         resp.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, label.as_str()));
-        clicked
+        (clicked, action)
     }
 
     /// Lays the run out again when it changed.
@@ -344,6 +351,7 @@ impl Stage {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         // A task under the pointer must not stop the wheel, but a panel on top does.
+        crate::pane::wheel(free, true);
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|at| free.contains(*at));
         if let Some(at) = pointer.filter(|_| resp.contains_pointer()) {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
@@ -922,17 +930,18 @@ impl Sight<'_> {
         let zoom = self.zoom;
         let mut painter = painter.clone();
         painter.set_opacity(node.clear);
-        let radius = CornerRadius::same((11.0 * zoom).round().clamp(2.0, 20.0) as u8);
+        let role = look.task_role(card.role);
+        let radius = role.radius(rect);
         let is_quiet = card.spiders.is_empty() && card.group == Group::Waiting;
         // The threads below shine through a little.
         let fill = if resp.hovered() { look.p.surface2 } else { look.p.surface1 }.gamma_multiply(0.94);
-        let edge = card.tint.gamma_multiply(if is_quiet { 0.45 } else { 0.85 });
+        let edge = role.ink;
         painter.rect(rect, radius, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
         if !is_quiet {
             painter.rect_filled(rect.shrink(1.0), radius, card.tint.gamma_multiply(0.07));
         }
         if self.scene.selected == Some(id) || resp.has_focus() {
-            let ring = CornerRadius::same((14.0 * zoom).round().clamp(3.0, 24.0) as u8);
+            let ring = role.radius(rect.expand(3.5));
             painter.rect_stroke(rect.expand(3.5), ring, Stroke::new(1.5, bright), StrokeKind::Inside);
         }
         let ink = if card.status == Status::Closed || card.is_paused { soft } else { bright };
@@ -941,7 +950,7 @@ impl Sight<'_> {
             let has_title = rect.width() > 84.0;
             let icon = if has_title { Pos2::new(rect.left() + 13.0, rect.center().y) } else { rect.center() };
             if rect.height() > 9.0 {
-                paint_icon(ui, card.icon, icon, 13.0, label.gamma_multiply(node.clear));
+                paint_icon(ui, role.icon, icon, 13.0, edge.gamma_multiply(node.clear));
             }
             if has_title {
                 let font = ui_font(Weight::Medium, (13.5 * zoom).max(SMALLEST));
@@ -959,8 +968,11 @@ impl Sight<'_> {
         let pad = 13.0 * zoom;
         let font = ui_font(Weight::Medium, size(13.5));
         let mut job = egui::text::LayoutJob::simple(self.scene.tasks[&id].title.clone(), font, ink, rect.width() - 2.0 * pad);
-        job.wrap.max_rows = 2;
-        painter.galley(rect.min + Vec2::new(pad, 10.0 * zoom), elided_galley(&painter, job), ink);
+        job.wrap.max_rows = 1;
+        painter.galley(rect.min + Vec2::new(pad, 7.0 * zoom), elided_galley(&painter, job), ink);
+        let badge_galley = role.badge_text(&painter, card.role.label(), zoom);
+        let badge = Rect::from_min_size(rect.min + Vec2::new(pad, 29.0 * zoom), Vec2::new(badge_galley.size().x + 26.0 * zoom, 17.0 * zoom));
+        role.badge(ui, &painter, look.p.surface1, badge, badge_galley, zoom);
 
         let y = rect.bottom() - 17.0 * zoom;
         let mark = Pos2::new(rect.left() + pad + 6.0 * zoom, y);

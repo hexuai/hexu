@@ -5,9 +5,9 @@ use super::plugins::partition_aot_composer_items;
 use super::settings::{
     AccountPick, AgentSettings, StagedSwitchAction, show_agent_settings, show_staged_switch_pill,
 };
-use super::status::{PillAction, show_cpu_pill, show_status_pills};
+use super::status::{PillAction, pill_rows, show_cpu_pill, show_status_pills};
 use super::{
-    BOX_RADIUS, DISC, DraggedSession, attach_button, composer_column, composer_frame, composer_id,
+    DISC, DraggedSession, attach_button, box_radius, composer_column, composer_frame, composer_id,
     composer_text_well, dictation_disc, show_alias_preview, show_attachments, show_dictation_strip,
     space_below_composer, take_enter,
 };
@@ -201,8 +201,6 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
 
     let mut pill_action = None;
     let mut broadcast_action: Option<BroadcastAction> = None;
-    let broadcast_targets = state.broadcast_valid_targets();
-    let broadcast_count = broadcast_targets.len();
 
     let in_overview = !state.is_split() && overview::is_shown(state, ui.available_width());
     let column = composer_column(ui, state);
@@ -214,12 +212,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             ui.set_width(column.width());
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let area = ui.available_rect_before_wrap();
-            let mut pills = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(area)
-                    .layout(egui::Layout::left_to_right(Align::Min).with_main_wrap(true)),
-            );
-            pills.spacing_mut().item_spacing = Vec2::splat(6.0);
+            let mut pills = pill_rows(ui, area);
             link = show_agent_links(&mut pills, state, &p, &agent_id);
             pill_action = show_status_pills(&mut pills, state, &p, &agent_id, in_overview);
             if let Some(ref sw) = staged_switch {
@@ -261,13 +254,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 show_alias_preview(ui, &p, preview);
             }
             show_dictation_strip(ui, state, &p, None, true);
-            let broadcasting = state.broadcast.active && !broadcast_targets.is_empty();
-            if broadcasting {
-                if let Some(act) = show_broadcast_bar(ui, state, &p, &broadcast_targets) {
-                    broadcast_action = Some(act);
-                }
-            }
-            let base_frame = if broadcasting {
+            let (broadcast_count, action) = show_broadcast_bar(ui, state, &p);
+            broadcast_action = action;
+            let base_frame = if broadcast_count > 1 {
                 let mut f = composer_frame(&p, is_focused, pad_v);
                 f.stroke = Stroke::new(1.0, p.accent_bright.gamma_multiply(if is_focused { 0.85 } else { 0.55 }));
                 f
@@ -279,7 +268,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     ui.set_width(ui.available_width());
                     let keys = composer_text_well(ui, &p, |ui| {
                         show_attachments(ui, &mut state.pasted_images, &p, composer_id);
-                        show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd)
+                        show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd, broadcast_count)
                     });
                     trigger_send = trigger_send.or(keys);
                     ui.add_space(8.0);
@@ -430,12 +419,12 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 crate::ui::glass::paint_glass_overlay_chrome(
                     ui.painter(),
                     edge,
-                    f32::from(BOX_RADIUS),
+                    f32::from(box_radius(&p)),
                     g,
                     if is_focused { 1.0 } else { 0.72 },
                 );
             }
-            composer_light::show(ui, &p, &agent_id, status, edge, BOX_RADIUS, state.anim_time());
+            composer_light::show(ui, &p, &agent_id, status, edge, box_radius(&p), state.anim_time());
             handle_session_drop(&frame.response, ui, state, &agent_id);
             if let Some((pid, ev)) = aot_event {
                 let ctx = ui.ctx().clone();
@@ -529,7 +518,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         Some(BroadcastAction::Clear) => state.clear_broadcast(),
         None => {}
     }
-    if let Some(behavior) = trigger_send {
+    if trigger_send.is_some() && state.dictation.is_recording() {
+        state.finish_dictation(ui.ctx());
+    } else if let Some(behavior) = trigger_send
+        && !state.dictation.is_transcribing()
+    {
         let has_text = !state.composer_text.trim().is_empty() && !state.composer_text.trim_start().starts_with('/');
         state.send_composer_message_as(behavior);
         if advance && has_text && state.composer_text.is_empty() {

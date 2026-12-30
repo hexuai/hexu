@@ -17,7 +17,7 @@ pub(super) fn tool_row(kind: &str) -> TimelineRow {
             name: String::new(),
             status: "completed".to_owned(),
             summary: String::new(),
-            detail: Some(ToolCallDetail { kind: kind.to_owned(), ..Default::default() }),
+            detail: Some(Box::new(ToolCallDetail { kind: kind.to_owned(), ..Default::default() })),
             error: None,
             timing: Default::default(),
             diff_stats: (0, 0),
@@ -54,22 +54,7 @@ fn pending_timeline_jump_consumes_request_and_expands_running_tool_row() {
     state.timelines.insert("agent-0".into(), tl);
     state.pending_timeline_jump = Some(("agent-0".into(), row_id));
 
-    let opts = TimelineOpts {
-        content_width: ContentWidthPreset::default(),
-        user_bubble_percent: 82,
-        content_font_size: 14.0,
-        code_font_size: 13.0,
-        auto_expand_reasoning: false,
-        display: ChatDisplay::Full,
-        message_gap: 16.0,
-        tool_gap: 4.0,
-        agent_steps: Some(AgentStepsLevel::Detailed),
-        tool_icons: true,
-        open_failed_calls: false,
-        block_details_panel: false,
-        rich_turn_footer: false,
-        quote_actions: false,
-    };
+    let opts = timeline_opts();
     let mut out = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 500.0))),
@@ -88,4 +73,59 @@ fn pending_timeline_jump_consumes_request_and_expands_running_tool_row() {
         state.timelines["agent-0"].rows[0].kind,
         TimelineRowKind::ToolCall { expanded: true, .. }
     ));
+}
+
+fn timeline_opts() -> TimelineOpts {
+    TimelineOpts {
+        content_width: ContentWidthPreset::default(),
+        user_bubble_percent: 82,
+        content_font_size: 14.0,
+        code_font_size: 13.0,
+        auto_expand_reasoning: false,
+        display: ChatDisplay::Full,
+        message_gap: 16.0,
+        tool_gap: 4.0,
+        agent_steps: Some(AgentStepsLevel::Detailed),
+        tool_icons: true,
+        open_failed_calls: false,
+        block_details_panel: false,
+        rich_turn_footer: false,
+        quote_actions: false,
+    }
+}
+
+#[test]
+fn timeline_requests_daemon_images_relative_to_agent_cwd() {
+    let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+    state.connection = ConnectionState::Connected(Default::default());
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_event_tx, event_rx) = crossbeam_channel::unbounded();
+    state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+    state.agents.get_mut("agent-0").unwrap().snapshot.cwd = "/repo".into();
+    let mut tl = crate::state::AgentTimeline::new("agent-0");
+    tl.loaded = true;
+    tl.push_item(
+        crate::protocol::TimelineItem::AssistantMessage {
+            text: "![setup](/tmp/lab/setup.png)\n\n![wizard](shots/wizard.png)".into(),
+            message_id: None,
+        },
+        "2026-12-30T10:00:00Z",
+        Some(1),
+    );
+    state.timelines.insert("agent-0".into(), tl);
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        show_timeline_for(ui, &mut state, timeline_opts(), "agent-0".into(), None, true);
+    });
+    out.textures_delta.clear();
+    let mut reads = Vec::new();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let crate::client::UiCommand::FetchUploadedImage { path } = cmd {
+            reads.push(path);
+        }
+    }
+    reads.sort();
+    for path in ["/tmp/lab/setup.png", "/repo/shots/wizard.png"] {
+        assert!(state.remote_images.contains_key(path), "missing daemon read for {path}");
+    }
+    assert_eq!(reads, ["/repo/shots/wizard.png", "/tmp/lab/setup.png"]);
 }

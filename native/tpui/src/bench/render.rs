@@ -11,8 +11,24 @@ use std::time::Instant;
 const SIZE: [u32; 2] = [1280, 820];
 
 pub(super) fn scene(name: &str) -> App {
+    if matches!(name, "GroupedTabs" | "OpenTabs") {
+        let mut app = App::with_tabs(if name == "GroupedTabs" { 2_000 } else { 500 });
+        if name == "OpenTabs" {
+            app.state.tab_groups.groups.clear();
+        }
+        app.state.config.show_cpu_use = false;
+        app.state.config.show_fps_hud = false;
+        return app;
+    }
     let mut app = App::new();
-    app.add_workspaces(40);
+    if matches!(name, "GraphOrbit" | "GraphNear") {
+        app.add_workspaces(320);
+        super::populate_graph(&mut app.state, 320);
+        app.state.config.show_cpu_use = false;
+        app.state.config.show_fps_hud = false;
+        return app;
+    }
+    app.add_workspaces(if name == "LargeBoard" { 10_000 } else { 40 });
     let state = &mut app.state;
     state.config.show_cpu_use = false;
     state.config.show_fps_hud = false;
@@ -25,6 +41,36 @@ pub(super) fn scene(name: &str) -> App {
     state.timelines.insert("ag-0".into(), history(203));
     match name {
         "Conversation" => {}
+        "LongChat" | "LongFind" => {
+            state.timelines.insert("ag-0".into(), history(10_000));
+            if name == "LongFind" {
+                state.find.open();
+                state.find.query = "turn".into();
+            }
+        }
+        "StreamTable" => {
+            let mut timeline = history(1);
+            let text = format!("| a | b | c |\n|---|---|---|\n{}", super::TABLE.repeat(200));
+            timeline.push_item(super::item(json!({
+                "type": "assistant_message", "messageId": "live", "text": text,
+            })), super::STAMP, Some(1));
+            state.timelines.insert("ag-0".into(), timeline);
+        }
+        "LargeBoard" => state.open_view(ActiveView::BetterPaseoTasks),
+        "ToolOutput" => {
+            state.timelines.insert("ag-0".into(), super::tool_history(4 << 20));
+            state.find.open();
+        }
+        "DenseFind" => {
+            let mut timeline = history(1);
+            let reply = super::item(json!({
+                "type": "assistant_message", "text": "test ".repeat(2_000),
+            }));
+            timeline.push_item(reply, super::STAMP, Some(1));
+            state.timelines.insert("ag-0".into(), timeline);
+            state.find.open();
+            state.find.query = "t".into();
+        }
         "VistaAero" | "LiquidGlass" => {
             state.theme = crate::theme::ThemeKind::from_name(name).unwrap();
             state.config.theme = state.theme;
@@ -87,6 +133,14 @@ pub fn run() {
         "Home",
         "Sidebar",
         "Conversation",
+        "LongChat",
+        "LongFind",
+        "GroupedTabs",
+        "OpenTabs",
+        "StreamTable",
+        "ToolOutput",
+        "DenseFind",
+        "LargeBoard",
         "Split",
         "Explorer.Files",
         "Explorer.Changes",
@@ -105,6 +159,8 @@ pub fn run() {
         "Processes",
         "Statistics",
         "AgentGraph",
+        "GraphOrbit",
+        "GraphNear",
         "Arena",
         "Spydr",
         "Spydr.Loaded",
@@ -180,7 +236,10 @@ pub fn run() {
         }
         ran = true;
         alone(|| {
-            let renderer = egui_wgpu::Renderer::new(&device, target_format, Default::default());
+            let mut renderer = egui_wgpu::Renderer::new(&device, target_format, Default::default());
+            if info.device_type == wgpu::DeviceType::Cpu {
+                renderer.set_software_rasterizer(true);
+            }
             let render = egui_wgpu::RenderState {
                 adapter: adapter.clone(),
                 available_adapters: Vec::new(),
@@ -200,10 +259,13 @@ pub fn run() {
             }
             let counters = counters::Counters::open();
             let mut samples = Vec::with_capacity(frames);
-            const WARM: usize = 40;
-            for i in 0..WARM + frames {
+            let warm = if matches!(name, "GraphOrbit" | "GraphNear") { 360 } else { 40 };
+            let mut loading = matches!(name, "GraphOrbit" | "GraphNear");
+            let mut i = 0;
+            let began = Instant::now();
+            while i < warm + frames {
                 let x = if name == "Sidebar" { 120.0 } else { 576.0 };
-                let input = egui::RawInput {
+                let mut input = egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(SIZE[0] as f32, SIZE[1] as f32),
@@ -212,7 +274,13 @@ pub fn run() {
                     events: vec![egui::Event::PointerMoved(egui::pos2(x, 110.0 + (i % 120) as f32 * 4.0))],
                     ..Default::default()
                 };
-                if i == WARM {
+                if name == "GraphNear" && i == 240 {
+                    input.events = vec![
+                        egui::Event::PointerMoved(egui::pos2(700.0, 400.0)),
+                        egui::Event::Zoom(1.9),
+                    ];
+                }
+                if i == warm {
                     crate::pane::take_counts();
                 }
                 let allocs = ALLOCS.load(Relaxed);
@@ -220,6 +288,15 @@ pub fn run() {
                     c.start();
                 }
                 let start = Instant::now();
+                if matches!(name, "GroupedTabs" | "OpenTabs") {
+                    app.state.changes.pane(crate::pane::Pane::Tabs);
+                }
+                if name == "StreamTable" {
+                    let timeline = app.state().timelines.get_mut("ag-0").unwrap();
+                    timeline.push_item(super::item(json!({
+                        "type": "assistant_message", "messageId": "live", "text": super::TABLE,
+                    })), super::STAMP, None);
+                }
                 let mut out = app.ctx.run_ui(input, |ui| crate::ui::render_app(ui, &mut app.state));
                 let layout = start.elapsed();
                 let count = out.shapes.len();
@@ -277,7 +354,16 @@ pub fn run() {
                 let pass_us = (ticks[1] - ticks[0]) as f32 * queue.get_timestamp_period() / 1000.0;
                 drop(bytes);
                 read.unmap();
-                if i >= WARM {
+                if loading {
+                    if !app.state.graph.view.is_ready() {
+                        assert!(began.elapsed().as_secs() < 60, "graph textures failed to load");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        continue;
+                    }
+                    app.state.graph.galaxy.measure_activity(1_796_200_000);
+                    loading = false;
+                }
+                if i >= warm {
                     let upload: usize = jobs
                         .iter()
                         .map(|job| match &job.primitive {
@@ -300,6 +386,7 @@ pub fn run() {
                         events.map_or(0, |e| e[1]) as f32,
                     ]);
                 }
+                i += 1;
             }
             if name == "Spydr.Loaded" {
                 assert_eq!((app.state.spydr.tasks().len(), app.state.spydr.all_calls().len()), (341, 256));

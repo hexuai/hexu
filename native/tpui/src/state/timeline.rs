@@ -43,7 +43,8 @@ pub enum TimelineRowKind {
         name: String,
         status: String,
         summary: String,
-        detail: Option<ToolCallDetail>,
+        // Keep the many optional detail fields out of the stride of every timeline row.
+        detail: Option<Box<ToolCallDetail>>,
         error: Option<String>,
         timing: ToolTiming,
         /// Lines added and removed, for edits.
@@ -160,20 +161,19 @@ fn is_assistant_stream_interruption(kind: &TimelineRowKind) -> bool {
 }
 
 /// Row index that an incoming `AssistantMessage` chunk continues, if any.
-/// Adjacent chunks merge per [`continues`]; crossing an out-of-band interruption row
-/// (notice, plugin marker, or daemon-delivered agent/system message) requires an
-/// explicit matching provider `message_id` so a separate reply never merges.
+/// Unconfirmed local sends do not interrupt a reply. Crossing an out-of-band
+/// interruption requires an explicit matching provider `message_id`.
 fn find_continuing_assistant_index(
     rows: &[TimelineRow],
     message_id: Option<&str>,
     turn_id: Option<&str>,
 ) -> Option<usize> {
-    let last_idx = rows.len().checked_sub(1)?;
-    let mut idx = last_idx;
-    while is_assistant_stream_interruption(&rows[idx].kind) {
+    let mut idx = rows.len().checked_sub(1)?;
+    let mut interrupted = false;
+    while rows[idx].is_sent() || is_assistant_stream_interruption(&rows[idx].kind) {
+        interrupted |= !rows[idx].is_sent();
         idx = idx.checked_sub(1)?;
     }
-    let skipped = idx < last_idx;
     let candidate = &rows[idx];
     if !candidate.turn_metrics.is_empty()
         || candidate.turn_id.as_deref().zip(turn_id).is_some_and(|(a, b)| a != b)
@@ -183,7 +183,7 @@ fn find_continuing_assistant_index(
     let TimelineRowKind::Assistant { message_id: shown, .. } = &candidate.kind else {
         return None;
     };
-    let matches_id = if skipped {
+    let matches_id = if interrupted {
         message_id.is_some() && shown.as_deref() == message_id
     } else {
         continues(shown.as_deref(), message_id)
@@ -301,8 +301,10 @@ pub struct AgentTimeline {
     pub(super) last_user_row: Option<usize>,
     /// Cached timestamp parse/format for repeated identical timestamps.
     last_ts_raw: String,
-    last_ts_secs: Option<i64>,
+    last_timestamp: Option<jiff::Timestamp>,
     last_clock: String,
+    #[cfg(test)]
+    timestamp_parses: usize,
     /// Latest observed timeline activity timestamp (Unix seconds), for stalled/quiet detection.
     pub last_activity_secs: Option<i64>,
 }
@@ -342,8 +344,10 @@ impl AgentTimeline {
             extracted_tasks: tasks::ExtractedTaskState::default(),
             last_user_row: None,
             last_ts_raw: String::new(),
-            last_ts_secs: None,
+            last_timestamp: None,
             last_clock: String::new(),
+            #[cfg(test)]
+            timestamp_parses: 0,
             last_activity_secs: None,
         }
     }
@@ -382,7 +386,7 @@ impl AgentTimeline {
                         self.running_tool_rows.push(idx);
                     }
                     self.extracted_tasks
-                        .observe_tool_call(idx, call_id, name, detail.as_ref());
+                        .observe_tool_call(idx, call_id, name, detail.as_deref());
                 }
                 TimelineRowKind::Todo { items } if !items.is_empty() => {
                     self.latest_todo_row = Some(idx);
@@ -417,7 +421,7 @@ impl AgentTimeline {
             if !is_tool_running_status(status) {
                 continue;
             }
-            if is_shell_tool_call(name, detail.as_ref()) {
+            if is_shell_tool_call(name, detail.as_deref()) {
                 return Some(row);
             }
             if fallback.is_none() {
@@ -478,18 +482,15 @@ impl AgentTimeline {
         })
     }
 
-    fn resolve_timestamp(&mut self, timestamp: &str) -> (String, Option<i64>) {
-        if !timestamp.is_empty() && timestamp == self.last_ts_raw {
-            return (self.last_clock.clone(), self.last_ts_secs);
+    fn resolve_timestamp(&mut self, timestamp: &str) {
+        if timestamp == self.last_ts_raw {
+            return;
         }
-        let parsed = timestamp.parse::<jiff::Timestamp>().ok();
-        let ts_secs = parsed.map(jiff::Timestamp::as_second);
-        let clock = parsed.map_or_else(String::new, clock_time_from_timestamp);
-        self.last_ts_raw.clear();
-        self.last_ts_raw.push_str(timestamp);
-        self.last_ts_secs = ts_secs;
-        self.last_clock.clone_from(&clock);
-        (clock, ts_secs)
+        #[cfg(test)]
+        { self.timestamp_parses += 1; }
+        timestamp.clone_into(&mut self.last_ts_raw);
+        self.last_timestamp = timestamp.parse().ok();
+        self.last_clock = self.last_timestamp.map_or_else(String::new, clock_time_from_timestamp);
     }
 
     /// The place in the history before which messages are not loaded, if there are any.
@@ -598,7 +599,7 @@ impl AgentTimeline {
         self.extracted_tasks = prepared.extracted_tasks;
         self.last_user_row = prepared.last_user_row;
         self.last_ts_raw = prepared.last_ts_raw;
-        self.last_ts_secs = prepared.last_ts_secs;
+        self.last_timestamp = prepared.last_timestamp;
         self.last_clock = prepared.last_clock;
         self.older = prepared.older;
         self.end = prepared.end;
@@ -609,11 +610,12 @@ impl AgentTimeline {
         self.loaded = true;
         self.error = None;
         if !self.meanwhile.is_empty() {
-            let pending = self.meanwhile.clone();
+            let pending = std::mem::take(&mut self.meanwhile);
             let was_fetching = std::mem::replace(&mut self.fetching, false);
-            for live in pending {
-                self.push_live(live);
+            for live in &pending {
+                self.push_live(live.clone());
             }
+            self.meanwhile = pending;
             self.fetching = was_fetching;
         }
         self.restore_view(agent_id);
@@ -694,49 +696,49 @@ impl AgentTimeline {
             }
             return;
         }
-        let mut old_by_id: HashMap<u64, TimelineRow> = HashMap::with_capacity(old.len());
-        let mut old_user_images: Vec<(String, Vec<UserImage>)> = Vec::new();
-        for row in old {
-            if let TimelineRowKind::User { text, images, .. } = &row.kind
+        // Keep the old payloads in their original allocation during reconciliation.
+        let mut old_by_id = HashMap::with_capacity(old.len());
+        let mut old_user_images = Vec::new();
+        for (index, row) in old.iter().enumerate() {
+            if let TimelineRowKind::User { images, .. } = &row.kind
                 && !images.is_empty()
             {
-                old_user_images.push((text.clone(), images.clone()));
+                old_user_images.push(index);
             }
-            old_by_id.insert(row.id, row);
+            old_by_id.insert(row.id, index);
         }
         for row in &mut self.rows {
-            if let Some(before) = old_by_id.remove(&row.id) {
+            if let Some(index) = old_by_id.remove(&row.id) {
+                let before = &mut old[index];
                 row.last_height = before.last_height;
-                if let TimelineRowKind::Assistant { md, .. } = &row.kind
-                    && matches!(&before.kind, TimelineRowKind::Assistant { md: old, .. } if old.source == md.source)
-                {
-                    row.kind = before.kind;
-                } else if let TimelineRowKind::Reasoning { md, .. } = &row.kind
-                    && matches!(&before.kind, TimelineRowKind::Reasoning { md: old, .. } if old.source == md.source)
-                {
-                    row.kind = before.kind;
-                } else if let (
-                    TimelineRowKind::User { images, .. },
-                    TimelineRowKind::User { images: prev, .. },
-                ) = (&mut row.kind, &before.kind)
-                {
-                    merge_user_images(images, prev);
-                } else if let (
-                    TimelineRowKind::ToolCall { timing, .. },
-                    TimelineRowKind::ToolCall { timing: old, .. },
-                ) = (&mut row.kind, &before.kind)
-                {
-                    timing.start_ms = old.start_ms.or(timing.start_ms);
-                    timing.last_update_ms = timing.last_update_ms.or(old.last_update_ms);
-                    timing.finish_ms = old.finish_ms.or(timing.finish_ms);
+                match (&mut row.kind, &before.kind) {
+                    (TimelineRowKind::Assistant { md, .. }, TimelineRowKind::Assistant { md: prior, .. })
+                    | (TimelineRowKind::Reasoning { md, .. }, TimelineRowKind::Reasoning { md: prior, .. })
+                        if prior.source == md.source =>
+                    {
+                        std::mem::swap(&mut row.kind, &mut before.kind);
+                    }
+                    (TimelineRowKind::User { images, .. }, TimelineRowKind::User { images: prev, .. }) => {
+                        merge_user_images(images, prev);
+                    }
+                    (TimelineRowKind::ToolCall { timing, .. }, TimelineRowKind::ToolCall { timing: prior, .. }) => {
+                        timing.start_ms = prior.start_ms.or(timing.start_ms);
+                        timing.last_update_ms = timing.last_update_ms.or(prior.last_update_ms);
+                        timing.finish_ms = prior.finish_ms.or(timing.finish_ms);
+                    }
+                    _ => {}
                 }
             } else if let TimelineRowKind::User { text, images, .. } = &mut row.kind
-                && let Some(pos) = old_user_images.iter().position(|(t, _)| t == text)
+                && let Some(pos) = old_user_images.iter().position(|&i| {
+                    matches!(&old[i].kind, TimelineRowKind::User { text: prev, .. } if prev == text)
+                })
+                && let TimelineRowKind::User { images: prev, .. } = &old[old_user_images.remove(pos)].kind
             {
-                let (_, prev) = old_user_images.remove(pos);
-                merge_user_images(images, &prev);
+                merge_user_images(images, prev);
             }
         }
+        drop(old);
+        drop(old_by_id);
         self.rebuild_indices();
         self.end = page.end;
         self.loaded_start = page_start;
@@ -779,11 +781,14 @@ impl AgentTimeline {
 
     /// Adds an entry the agent just wrote, unless it is shown already.
     pub(super) fn push_live(&mut self, live: LiveItem) {
+        if !self.loaded {
+            if self.fetching {
+                self.meanwhile.push(live);
+            }
+            return;
+        }
         if self.fetching {
             self.meanwhile.push(live.clone());
-        }
-        if !self.loaded {
-            return;
         }
         let seq = live.at.as_ref().map(|at| at.seq);
         if let Some(at) = live.at {
@@ -810,6 +815,9 @@ impl AgentTimeline {
         let finished = timestamp.parse::<jiff::Timestamp>().ok().map(jiff::Timestamp::as_second);
         let mut fallback = None;
         for (index, row) in self.rows.iter().enumerate().rev() {
+            if row.is_sent() {
+                continue;
+            }
             if finished.zip(row.ts_secs).is_some_and(|(end, at)| at > end) {
                 return;
             }
@@ -857,29 +865,16 @@ impl AgentTimeline {
             merge_user_images(&mut next, images);
             *images = next;
         }
-        // The message had cut a text in two.
+        // Reasoning updates can land on both sides of the provisional user row.
         if at > 0
             && let Some([before, after]) = self.rows.get_mut(at - 1..=at)
+            && let (TimelineRowKind::Reasoning { md, .. }, TimelineRowKind::Reasoning { md: rest, .. }) =
+                (&mut before.kind, &after.kind)
         {
-            let joined = match (&mut before.kind, &after.kind) {
-                (
-                    TimelineRowKind::Assistant { md, message_id },
-                    TimelineRowKind::Assistant { md: rest, message_id: next },
-                ) if continues(message_id.as_deref(), next.as_deref()) => {
-                    md.append(&rest.source);
-                    true
-                }
-                (TimelineRowKind::Reasoning { md, .. }, TimelineRowKind::Reasoning { md: rest, .. }) => {
-                    md.append(&rest.source);
-                    true
-                }
-                _ => false,
-            };
-            if joined {
-                before.ts_secs = after.ts_secs;
-                before.time = std::mem::take(&mut after.time);
-                self.rows.remove(at);
-            }
+            md.append(&rest.source);
+            before.ts_secs = after.ts_secs;
+            before.time = std::mem::take(&mut after.time);
+            self.rows.remove(at);
         }
         self.rows.push(row);
         self.rebuild_indices();
@@ -972,12 +967,12 @@ impl AgentTimeline {
     }
 
     pub(super) fn push_row(&mut self, timestamp: &str, kind: TimelineRowKind, seq: Option<u64>) {
-        self.push_row_inner(timestamp, kind, seq, true);
+        self.resolve_timestamp(timestamp);
+        self.push_row_at_last_timestamp(kind, seq, true);
     }
 
-    fn push_row_inner(
+    fn push_row_at_last_timestamp(
         &mut self,
-        timestamp: &str,
         mut kind: TimelineRowKind,
         seq: Option<u64>,
         recall_open: bool,
@@ -1011,18 +1006,17 @@ impl AgentTimeline {
                     self.running_tool_rows.push(idx);
                 }
                 self.extracted_tasks
-                    .observe_tool_call(idx, call_id, name, detail.as_ref());
+                    .observe_tool_call(idx, call_id, name, detail.as_deref());
             }
             TimelineRowKind::Todo { items } if !items.is_empty() => {
                 self.latest_todo_row = Some(idx);
             }
             _ => {}
         }
-        let (time, ts_secs) = self.resolve_timestamp(timestamp);
         self.rows.push(TimelineRow {
             id,
-            time,
-            ts_secs,
+            time: self.last_clock.clone(),
+            ts_secs: self.last_timestamp.map(jiff::Timestamp::as_second),
             last_height: 0.0,
             kind,
             turn_id: None,
@@ -1064,8 +1058,8 @@ impl AgentTimeline {
                 row.turn_metrics = metrics;
             }
         };
-        let (_, activity_ts) = self.resolve_timestamp(timestamp);
-        if let Some(ts) = activity_ts {
+        self.resolve_timestamp(timestamp);
+        if let Some(ts) = self.last_timestamp.map(jiff::Timestamp::as_second) {
             self.last_activity_secs =
                 Some(self.last_activity_secs.map_or(ts, |prev| prev.max(ts)));
         }
@@ -1102,14 +1096,13 @@ impl AgentTimeline {
                     message_id.as_deref(),
                     turn_id.as_deref(),
                 ) {
-                    let (clock, ts_secs) = self.resolve_timestamp(timestamp);
                     if let Some(target) = self.rows.get_mut(idx)
                         && let TimelineRowKind::Assistant { md, .. } = &mut target.kind
                     {
                         md.append_incoming(&text, fade_incoming);
-                        if ts_secs.is_some() {
-                            target.ts_secs = ts_secs;
-                            target.time = clock;
+                        if let Some(ts) = self.last_timestamp {
+                            target.ts_secs = Some(ts.as_second());
+                            target.time.clone_from(&self.last_clock);
                         }
                         set_metrics(target, turn_id, turn_metrics);
                     }
@@ -1156,7 +1149,7 @@ impl AgentTimeline {
                 let summary = summary.map(|s| single_line_summary(s, SUMMARY_LENGTH)).unwrap_or_default();
                 let error = error.as_ref().map(tool_error_text);
                 let diff_stats = detail.as_ref().map(ToolCallDetail::diff_stats);
-                let at_ms = timestamp.parse::<jiff::Timestamp>().ok().map(jiff::Timestamp::as_millisecond);
+                let at_ms = self.last_timestamp.map(jiff::Timestamp::as_millisecond);
                 if !call_id.is_empty()
                     && let Some(&existing_idx) = self.call_id_index.get(&call_id)
                     && let Some(TimelineRow {
@@ -1190,10 +1183,9 @@ impl AgentTimeline {
                         changed |= *sum != summary;
                         *sum = summary;
                     }
-                    if let Some(new_stats) = diff_stats {
+                    if let (Some(new_stats), Some(mut curr)) = (diff_stats, detail) {
                         *stats = new_stats;
-                        let mut next = detail;
-                        if let (Some(prev), Some(curr)) = (det.as_ref(), next.as_mut())
+                        if let Some(prev) = det.as_deref()
                             && curr.kind == "sub_agent"
                         {
                             if curr.description.as_deref().is_none_or(str::is_empty) {
@@ -1206,8 +1198,13 @@ impl AgentTimeline {
                                 curr.child_session_id.clone_from(&prev.child_session_id);
                             }
                         }
-                        changed |= *det != next;
-                        *det = next;
+                        if let Some(prev) = det.as_deref_mut() {
+                            changed |= *prev != curr;
+                            *prev = curr;
+                        } else {
+                            changed = true;
+                            *det = Some(Box::new(curr));
+                        }
                     }
                     if error.is_some() {
                         changed |= *err != error;
@@ -1215,23 +1212,17 @@ impl AgentTimeline {
                     }
                     timing.observe(st, at_ms, changed);
                     let now_running = is_tool_running_status(st);
-                    let updated_name = shown.clone();
-                    let updated_detail = det.clone();
+                    self.extracted_tasks.observe_tool_call(existing_idx, &call_id, shown, det.as_deref());
                     set_metrics(&mut self.rows[existing_idx], turn_id, turn_metrics);
-                    if now_running {
-                        if !self.running_tool_rows.contains(&existing_idx) {
-                            let pos = self.running_tool_rows.partition_point(|&i| i < existing_idx);
+                    match self.running_tool_rows.binary_search(&existing_idx) {
+                        Err(pos) if now_running => {
                             self.running_tool_rows.insert(pos, existing_idx);
                         }
-                    } else {
-                        self.running_tool_rows.retain(|&i| i != existing_idx);
+                        Ok(pos) if !now_running => {
+                            self.running_tool_rows.remove(pos);
+                        }
+                        _ => {}
                     }
-                    self.extracted_tasks.observe_tool_call(
-                        existing_idx,
-                        &call_id,
-                        &updated_name,
-                        updated_detail.as_ref(),
-                    );
                     return;
                 }
                 let mut timing = ToolTiming::default();
@@ -1241,7 +1232,7 @@ impl AgentTimeline {
                     name: label,
                     status,
                     summary,
-                    detail,
+                    detail: detail.map(Box::new),
                     error,
                     timing,
                     diff_stats: diff_stats.unwrap_or_default(),
@@ -1310,7 +1301,7 @@ impl AgentTimeline {
             } => plugin_marker(&plugin_id, &kind, &data),
             TimelineItem::Other => return,
         };
-        self.push_row_inner(timestamp, kind, seq, recall_open);
+        self.push_row_at_last_timestamp(kind, seq, recall_open);
         if let Some(row) = self.rows.last_mut() {
             set_metrics(row, turn_id, turn_metrics);
         }

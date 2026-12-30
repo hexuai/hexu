@@ -61,7 +61,85 @@ fn same_file(a: Option<&fs::Metadata>, b: Option<&fs::Metadata>) -> bool {
         _ => false,
     }
 }
+fn copy_backup(path: &Path, backup: &Path, metadata: &fs::Metadata) -> Result {
+    #[cfg(unix)]
+    if metadata.is_symlink() {
+        std::os::unix::fs::symlink(fs::read_link(path)?, backup)?;
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if metadata.is_symlink() {
+        use std::os::windows::fs::FileTypeExt;
+        let target = fs::read_link(path)?;
+        if metadata.file_type().is_symlink_dir() {
+            std::os::windows::fs::symlink_dir(target, backup)?;
+        } else {
+            std::os::windows::fs::symlink_file(target, backup)?;
+        }
+        return Ok(());
+    }
+    match fs::hard_link(path, backup) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e.into()),
+        Err(_) => {}
+    }
+    let mut source = fs::File::open(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut copy = options.open(backup)?;
+    let result = io::copy(&mut source, &mut copy)
+        .and_then(|_| copy.set_permissions(metadata.permissions()))
+        .and_then(|_| copy.sync_all());
+    drop(copy);
+    if let Err(e) = result {
+        let _ = fs::remove_file(backup);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
 impl Action {
+    fn with_backup(&self, replace: impl FnOnce() -> Result) -> Result {
+        let path = &self.path;
+        if let Some(backup) = &self.backup {
+            let original = self
+                .original
+                .as_ref()
+                .ok_or_else(|| error("conflict", "backup source is missing"))?;
+            if backup.symlink_metadata().is_ok() || original.is_dir() {
+                return Err(error("conflict", "cannot back up this path"));
+            }
+            match self.fix {
+                Fix::Backup | Fix::Link(None) => fs::rename(path, backup)?,
+                _ => copy_backup(path, backup, original)?,
+            }
+            files::sync_dir(path.parent().unwrap());
+        }
+        if let Err(error) = replace() {
+            if let Some(backup) = &self.backup {
+                if let Err(restore) = fs::rename(backup, path) {
+                    return Err(super::error(
+                        error.kind,
+                        format!(
+                            "{}; could not restore {} from {}: {restore}",
+                            error.message,
+                            path.display(),
+                            backup.display()
+                        ),
+                    ));
+                }
+                files::sync_dir(path.parent().unwrap());
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn apply(&self, c: &Cli, p: &Paths) -> Result<String> {
         let path = &self.path;
         let verify = match self.fix {
@@ -91,18 +169,21 @@ impl Action {
                 return Err(error("conflict", "socket is now in use"));
             }
         }
-        if let Some(b) = &self.backup {
-            if b.symlink_metadata().is_ok() || path.is_dir() && !path.is_symlink() {
-                return Err(error("conflict", "cannot back up this path"));
-            }
-            fs::rename(path, b)?;
-        }
         let mut detail = None;
-        let result = (|| -> Result {
+        self.with_backup(|| -> Result {
             match &self.fix {
                 Fix::Link(Some(target)) => install::launcher(target, path),
                 Fix::Link(None) | Fix::Backup => Ok(()),
-                Fix::Ui => p.link_ui().map(drop),
+                Fix::Ui => {
+                    if path == &p.link("tpui") && self.backup.is_some() {
+                        let target = p
+                            .managed_ui()
+                            .ok_or_else(|| error("conflict", "managed tpui is missing"))?;
+                        install::launcher(&target, path)?;
+                    }
+                    p.link_ui_replacing_desktop(self.backup.is_some() && path == &p.desktop(false))
+                        .map(drop)
+                }
                 Fix::Remove => Ok(fs::remove_file(path)?),
                 Fix::Purge => {
                     if !path.starts_with(&p.opt)
@@ -146,7 +227,12 @@ impl Action {
                 }
                 #[cfg(unix)]
                 Fix::Write(body) => {
-                    private(path, body)?;
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = self
+                        .original
+                        .as_ref()
+                        .map_or(0o600, |m| m.permissions().mode());
+                    files::atomic(path, mode, |f| f.write_all(body.as_bytes()))?;
                     #[cfg(target_os = "linux")]
                     if self.spec.s("id").contains("systemd") {
                         let _ = service::systemctl("daemon-reload", "");
@@ -173,15 +259,7 @@ impl Action {
                     daemon::change(c, p, &now, "restart").map(drop)
                 }
             }
-        })();
-        if let Err(e) = result {
-            if let Some(b) = &self.backup
-                && path.symlink_metadata().is_err()
-            {
-                fs::rename(b, path)?
-            }
-            return Err(e);
-        }
+        })?;
         if let Some(s) = detail {
             return Ok(s);
         }
@@ -791,4 +869,36 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
         }),
         text,
     )
+}
+
+#[cfg(all(test, unix))]
+mod transaction_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn failed_replacement_keeps_original_content_and_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unit");
+        files::atomic(&path, 0o640, |file| file.write_all(b"original")).unwrap();
+        let backup = backup_path(&path);
+        let action = Action {
+            spec: json!({}),
+            path: path.clone(),
+            backup: Some(backup.clone()),
+            original: Some(path.symlink_metadata().unwrap()),
+            fix: Fix::Write("replacement".into()),
+        };
+        let failure = action
+            .with_backup(|| {
+                assert_eq!(fs::read(&path).unwrap(), b"original");
+                assert_eq!(fs::read(&backup).unwrap(), b"original");
+                files::private(&path, b"replacement")?;
+                Err(error("injected", "failed after publication"))
+            })
+            .unwrap_err();
+        assert_eq!(failure.kind, "injected");
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+    }
 }

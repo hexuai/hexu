@@ -36,6 +36,12 @@ Standalone builds check GitHub 10 s after launch and every 6 h, verify SHA-256, 
 
 Swift AppKit shell: [macOS builds](../../native/tpui/macos/).
 
+### Deep links
+
+TPUI accepts `turbopaseo://`, `paseo://`, and `tp://` with the same routes. Scheme names are case-insensitive. Run `tpui "turbopaseo://settings/connection"` to open Connection settings. If TPUI is running, the existing window handles the link.
+
+Use `turbopaseo://` for links that should open TPUI from another app. The Linux and Windows installers preserve existing handlers for `paseo://` and `tp://`. Linux packages advertise all three schemes through their desktop entries. macOS advertises all three through the app bundle.
+
 ## Setup wizard
 
 Opens first launch; reopen via **Settings → Setup wizard** or Command Center.
@@ -84,7 +90,7 @@ Leave running daemons alone. To start: `tp start` ([TurboPaseo](daemon.md#instal
 
 Launch `tpui` (default `ws://127.0.0.1:6767/ws`, override with `tpui --url ws://<host>:<port>/ws`). Linux/macOS auto-switch to TP3 Unix socket + SHM when local TurboPaseo supports it.
 
-Restores tabs, groups, and splits per daemon. Sidebar **?** shows connection, UI build, and daemon version. Check [status/logs](daemon.md#diagnostics) if unresponsive.
+TPUI restores tabs, groups, and splits per daemon. The sidebar host picker shows live connection status. Hosts with no reported presence show **Unknown**. Sidebar **?** shows connection, UI build, and daemon version. Check [status/logs](daemon.md#diagnostics) if unresponsive.
 
 [Pair devices](daemon.md#pair-another-device): **Settings → Connection → Show pairing QR code** (or **Copy pairing link**). Hides on leaving Connection; excluded from clipboard sync.
 
@@ -177,9 +183,11 @@ Sidebar switches workspaces and shows attention state; header shows workspace/wo
 
 ### Manager
 
-With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Tap `Ctrl+Space` to open the Manager chat. Hold it to dictate.
+With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-click keeps current view alongside). Tap `Ctrl+Space` to start dictating to Manager, then tap it again to stop and review. Holding the shortcut records until release. Review or remove the captured UI attachments before sending. If you removed every attachment during a hold, release sends after transcription. See [recording limits](#budgets-and-voice).
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
+
+Manager can inspect current settings, open **Execution Timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `tp`, it can read `tp config` and set [experimental `ugit`](daemon.md#git-executable).
 
 **Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/paseo-manager/README.md#action-reference) and [live window access](../../plugins/paseo-manager/README.md#live-tpui-requests).
 
@@ -214,12 +222,13 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 
 ### Finding a workspace
 
+- Drag a pinned workspace to reorder it, or focus the row and press `Alt+Up` or `Alt+Down`.
 - 1-workspace projects use 1 row; similar names ("Films: Shore", "Films: Flora") share a row with dots, bundling at >=3 (**Bundle related**).
 - Blue dashed ring counts awaited background tasks/agents.
 - Multi-word filter matches name, project, branch, agent (`holiday films`).
 - **Group by → Activity** sorts by visit/message, folding >=1-week quiet.
 - **Workspaces** focus set scopes list (filter/right-click); filter/inbox cover all.
-- **Tools → Map** tiles by project, oldest first (type to filter).
+- **Tools → Map** tiles by project, oldest first (type to filter). The tiles are larger while all projects fit on the page.
 - Keys: `Ctrl+1..9` open first 9 (hold `Ctrl` for labels); `Alt+Left/Right` & mouse side buttons (`Ctrl+Cmd+arrow` macOS) history; `Alt+Q` cycles last 8 (`Q` steps, release opens).
 - Palette **Conversations** drops filler ("the one where"), searches 2 longest terms (exact phrase on daemon).
 
@@ -289,11 +298,15 @@ Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**)
 
 **Tools → Spydr** splits work in one workspace (shared permissions, possible charges). Keep TPUI open to launch agents; runs resume on reopen.
 
+Spydr opens alongside Chat and Arena in either tab layout. TPUI remembers the open Spydr tab for each workspace.
+
 1. Describe task, pick [workspace](#choosing-a-workspace), check provider/model.
 2. Git repos create worktree from default branch (uncheck **Create a new worktree for this run** to stay in folder).
-3. **Run options**: split depth (this run, default 3; **High workload** estimates tasks before retries). Concurrency, workers/task, task limits affect whole daemon.
+3. [**Run options**](../images/screenshots/tpui-spydr-launch.webp): split depth (this run, default 3; **High workload** estimates tasks before retries). Concurrency, workers/task, task limits affect whole daemon.
 4. **Start** (`Ctrl+Enter` / `⌘ Enter` macOS). If worktree creation fails, the draft stays open and the run does not start. Sidebar counts active and awaiting-approval runs.
-5. Select task/arrows for results, reviews, chats (`Enter` opens root from web with no selection). Approve or return with feedback. `N` starts draft.
+5. Switch from **Activity** to **Execution Timeline** to compare nested tasks, worker attempts and reviews by start time and duration.
+6. Select a task or use the arrows for results, reviews and chats. In **Web** view, press `Enter` with no selection to open the root task.
+7. Right-click a task to inspect it or open its associated agent chat when available. Approve a pending result or request changes with feedback. Press `N` to start a draft.
 
 Defaults: 4 agents total, 1 worker/task, 40 tasks/run. Multiple workers receive instructions to return answers without editing files. Finished chats archive unless **Keep chats** is on.
 
@@ -303,11 +316,15 @@ Settings: **Limits**, **Models** (roles), **Presets** (replaces roles). Disable 
 
 ## Resources and cleanup
 
+The starred **Paseo** row stays at the top of the process list.
+
 **Resources**: CPU/RAM/disk/network/DB/processes by project/agent (**Simple**/**Standard**/**Expert**), disk, FS/SQLite stats, leftover systemd units, scratch, sessions/memories, cleanup. Menu beside **Refresh** sets daemon CPU limit ([limits](daemon.md#memory-and-cpu-limits)).
 
-Auto-QoS (default off; local non-Flatpak): enable **Settings → Experimental → Automatic resource QoS** + **Auto-optimize** above the process list. Priority: **High**, **Normal** (default), **Low**, **Background** (focused/High stay responsive). Sustained CPU/RAM/disk/free-space pressure lowers Low/Background and heavy Normal priority; hover badge for log.
+Auto-optimize is off by default and applies to local, non-Flatpak sessions. Enable **Settings → Experimental → Auto-optimize**, then tick **Auto-optimize** above the process list. Sustained CPU, memory, disk I/O, or free space pressure lowers scheduling priority for **Low**, **Background**, and heavily loaded **Normal** agents. **Normal** is the default. Focused and **High** priority agents stay responsive.
 
-Off/disconnect/quit restores; post-crash checks private restore journal (skips reused PIDs). Linux uses writable workspace weights only for isolated agents. Without nice-restore rights, lowers I/O only. Badge flags restrictions/errors.
+Click the status badge or open **Auto-optimize** to see current pressure, policy thresholds, and the latest 200 decisions from this TPUI session. Filter for actions, restores, or skipped and failed changes. The badge and log show scheduling limits and background errors. **Restore** sets an agent to **High** priority. Use its priority control in **Running** to change it back.
+
+Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings. After a crash, TPUI checks its private restore journal and skips reused PIDs. Linux uses writable workspace weights for isolated agents only. Without nice-restore rights or writable CPU weights, TPUI can lower I/O priority only.
 
 ![Processes of each agent with their CPU, memory and disk use](../images/screenshots/tpui-resources.png)
 
@@ -323,9 +340,11 @@ First scan reads all transcripts + Paseo history (minutes); refreshes every 5 mi
 
 ## Budgets and voice
 
+In chat and Manager, toggle dictation stays on through pauses until you stop it. TPUI shows a countdown in the last minute of a 30-minute recording, then stops and keeps the transcript as a draft. Vibe mode's hands-free setting sends after 10 seconds of silence.
+
 **Settings → Budgets**: per-session token and USD limits (check [model prices/effort](model-usage.md)). **Reset to default** clears draft; **Apply budgets** saves. Warns or requests stop while connected (providers may omit/round/delay totals, so overrun is possible).
 
-**Settings → Voice**: **Test input** records 3 s locally. **Hold Space to dictate** sets empty-composer delay (default 200 ms). Pick benchmark preset or device (Auto/GPU/CPU) and provider: local (sherpa-onnx, downloadable transcribe.cpp GGUF) or OpenAI-compatible API. **Voice → Audio → Mute system audio while dictating** defaults on, restoring mute state afterward.
+**Settings → Voice**: **Test input** records 3 s locally. **Hold Space to dictate** sets empty-composer delay (default 50 ms, 0 ms for instant start). Pick benchmark preset or device (Auto/GPU/CPU) and provider: local (sherpa-onnx, downloadable transcribe.cpp GGUF) or OpenAI-compatible API. **Voice → Audio → Mute system audio while dictating** defaults on, restoring mute state afterward.
 
 ## Plugins and YOLO mode
 
@@ -379,7 +398,8 @@ Collects crash logs from TPUI, the `paseo-tp` daemon, and the `tp` CLI; optional
 Checks on startup, in the background for `tp` CLI crashes, and on local daemon reconnect.
 - Recurring crashes reuse Bug ID; skips if PR open or **Don't ask again**.
 - Missing prereqs (Git, Rust, authenticated [GitHub CLI](https://cli.github.com)) listed with commands.
-- Local daemon required. Fatal TPUI crashes prompt next start (Windows: panics only). Unexpected `tp` CLI crashes record redacted crash metadata without free-form error text. **Settings → Bug reports → paseo-tp crashes** scans `daemon.log` on reconnect; daemon fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports or **Settings → Plugins**.
+- Local daemon required. Fatal TPUI crashes prompt next start (Windows: panics only). Unexpected `tp` CLI crashes record redacted crash metadata without free-form error text. **Settings → Bug reports → Daemon crashes and ugit failures** scans `daemon.log` on reconnect; daemon fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports or **Settings → Plugins**.
+- When TPUI receives a [ugit](daemon.md#git-executable) failure, it records the available command, stderr, and operation context. Identical failures reuse a case. Triage follows the configured consent and daily limit.
 
 ![A proposed fix with its diff and draft pull request](../images/screenshots/tpui-bug-reports.png)
 
@@ -407,18 +427,21 @@ Except Classic, tracks **Resources** (CPU accents, RAM stereo, disk echo; **Sync
 
 ### Agent graph
 
-3D/2D galaxy: projects = systems, longer history = larger planet, working = star, inter-agent messages = comets. Click: stats/recipients; `Space` replays growth; filter isolates project. Persists in `~/.local/state/tpui/agent-graph.db` past deletion/unlisting; renders 2,000 most recent.
+Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** for context and activity, or **Spydr** for parent connections.
+
+**Classic** 3D/2D galaxy: projects = systems, longer history = larger planet, working = star, inter-agent messages = comets. Click: stats/recipients; `Space` replays growth; filter isolates project. Persists in `~/.local/state/tpui/agent-graph.db` past deletion/unlisting; renders 2,000 most recent.
 
 ![Agents as planets and stars, joined by the messages between them](../images/screenshots/tpui-graph.png)
 
 ## Appearance and motion
 
-Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings → Appearance**). 15 themes + **Auto** (follows system):
+Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings → Appearance**). 16 themes + **Auto** (follows system):
 
 | Look | Flag |
 | --- | --- |
 | Light / Paseo Dark | `tpui --theme light` / `tpui --theme dark` |
 | Afterburner (navy/amber) | `tpui --theme afterburner` |
+| [Mac OS 9 (Platinum)](../images/screenshots/tpui-macos9.webp) | `tpui --theme macos9` |
 | Windows 2000 (bevels, [win2kcss](https://github.com/maci0/win2kcss) icons) | `tpui --theme win2k` |
 | Windows XP (blue/cream Luna) | `tpui --theme winxp` |
 | Windows Vista Aero (Aurora, glossy) | `tpui --theme vista-aero` |
@@ -428,7 +451,7 @@ Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings 
 | --- | --- |
 | ![Classic window controls and menu bar](../images/screenshots/tpui-windows-2000.png) | ![Blue Luna title bar and cream panels](../images/screenshots/tpui-winxp.webp) |
 
-**Settings → Appearance → Window titlebar** (`tpui --titlebar custom|system`): **Custom** (default) draws theme-matched bar (Vista Aero glass, Liquid Glass traffic lights, or light/dark; drag, double-click maximize, edge resize, right-click menu); **System** syncs native bar to light/dark (Win 2000/XP always classic).
+**Settings → Appearance → Window titlebar** (`tpui --titlebar custom|system`): **Custom** (default) draws theme-matched bar (Vista Aero glass, Liquid Glass traffic lights, or light/dark; drag, double-click maximize, edge resize, right-click menu); **System** syncs native bar to light/dark (Windows 2000, XP and Mac OS 9 always use classic chrome).
 
 | Windows Vista Aero | macOS Liquid Glass |
 | --- | --- |
@@ -436,9 +459,11 @@ Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings 
 
 Double-click panel edge to fit text. Animations (slides, folds, rows/tabs/streams, curtain themes, composer light closing into rings: green done, amber question, red failure) take input frame 1; disable in **Settings → Appearance → Motion**.
 
+The frame counter measures layout. Hover for whole-frame timing. Click to open **Frame Timing** and adjust **VSync**, **Max FPS** and **Motion**.
+
 Frames sync to refresh; disabling **Settings → Appearance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
 
-**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) renders the app in grayscale with shaped status indicators. It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, panels fade in and out and incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores the theme and ordinary motion.
+**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) renders the app in grayscale with shaped status indicators. It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, colors fade to gray as the side panels slide away and the chat expands. The Vibe, Zen, and Command Palette icons glide to the top-right control bar, where Focus stays in reach. The transition takes 1.2 seconds and reverses from its current position if you toggle Zen mode again. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores the theme and ordinary motion.
 
 Tabs activate on mouse-down. Linux with unlimited `ulimit -l` locks memory out of swap until >1/16 RAM.
 

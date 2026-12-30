@@ -47,6 +47,8 @@ pub const TIMEOUT_MINUTES: RangeInclusive<u32> = 1..=24 * 60;
 pub const TASKS: RangeInclusive<usize> = 5..=500;
 /// Entries of the activity that are kept.
 const MAX_LOG: usize = 400;
+const MAX_ATTEMPTS_PER_TASK: usize = 128;
+const STORE_VERSION: u32 = 2;
 
 pub type TaskId = u32;
 
@@ -230,6 +232,11 @@ pub struct Task {
     pub began: Option<i64>,
     #[serde(default)]
     pub ended: Option<i64>,
+    /// Creation time in Unix seconds.
+    #[serde(default)]
+    pub created: Option<i64>,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub attempts: VecDeque<Attempt>,
     /// Set on a root.
     place: Option<Place>,
 }
@@ -256,6 +263,8 @@ impl Task {
             error: String::new(),
             failed_chat: None,
             began: None,
+            created: Some(now()),
+            attempts: VecDeque::new(),
             ended: None,
             place: None,
         }
@@ -295,6 +304,28 @@ enum Stage {
     Reading { request: String, asked: i64, since: i64 },
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Attempt {
+    pub role: Role,
+    pub seat: usize,
+    pub began: i64,
+    pub ended: i64,
+    pub outcome: Outcome,
+    /// The associated daemon session, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Completed,
+    Failed,
+    Stopped,
+    #[serde(other)]
+    Unknown,
+}
+
 /// One agent at work on one task.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Call {
@@ -309,6 +340,8 @@ pub struct Call {
     agent: Option<String>,
     input: String,
     tries: u32,
+    #[serde(default)]
+    began: Option<i64>,
     stage: Stage,
 }
 
@@ -333,6 +366,11 @@ impl Call {
             Stage::Queued { .. } => None,
             Stage::Creating { since } | Stage::Running { since } | Stage::Reading { since, .. } => Some(since),
         }
+    }
+
+    /// Start of this attempt, including time spent creating the agent.
+    pub const fn began(&self) -> Option<i64> {
+        self.began
     }
 
     /// Distinguishes task calls by role and worker index.
@@ -410,6 +448,8 @@ pub enum Depth {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
+    #[serde(default)]
+    version: u32,
     settings: Settings,
     tasks: BTreeMap<TaskId, Task>,
     calls: Vec<Call>,
@@ -420,6 +460,7 @@ struct Saved {
 impl Default for Saved {
     fn default() -> Self {
         Self {
+            version: STORE_VERSION,
             settings: Settings::default(),
             tasks: BTreeMap::new(),
             calls: Vec::new(),
@@ -477,6 +518,7 @@ pub struct Spydr {
     listed: bool,
     /// Something changed that the scheduler has not looked at.
     stirred: bool,
+    timeline_revision: u64,
     unsaved: bool,
     pub save_error: Option<String>,
     outbox: Vec<UiCommand>,
@@ -685,7 +727,12 @@ impl Spydr {
         }
     }
 
+    pub const fn timeline_revision(&self) -> u64 {
+        self.timeline_revision
+    }
+
     fn touch(&mut self) {
+        self.timeline_revision = self.timeline_revision.wrapping_add(1);
         self.stirred = true;
         self.unsaved = true;
     }
@@ -808,6 +855,7 @@ impl Spydr {
         let mut remove = vec![false; calls.len()];
         let mut keys = HashSet::new();
         let pending = !self.outbox.is_empty();
+        let ended = now();
         // Emit commands in subtree order, then compact the queue once in its original order.
         for &id in ids {
             let mut pos = index.head(id);
@@ -818,7 +866,11 @@ impl Spydr {
                 if pending {
                     keys.insert(call.key.as_str());
                 }
-                if call.is_queued() {
+                let queued = call.is_queued();
+                if !queued || call.began.is_some() {
+                    record_attempt(self.saved.tasks.get_mut(&id), call, ended, Outcome::Stopped);
+                }
+                if queued {
                     continue;
                 }
                 let agent_id = call.agent_id().to_owned();
@@ -853,6 +905,7 @@ impl Spydr {
     }
 
     pub fn disconnected(&mut self) {
+        self.timeline_revision = self.timeline_revision.wrapping_add(1);
         self.listed = false;
         for call in &mut self.saved.calls {
             resume(call);
@@ -1097,9 +1150,11 @@ impl Spydr {
             agent: None,
             input: self.prompt(id, role),
             tries: 0,
+            began: None,
             stage: Stage::Queued { not_before: 0 },
         });
         self.unsaved = true;
+        self.timeline_revision = self.timeline_revision.wrapping_add(1);
     }
 
     /// Starts queued agents while there is room for them.
@@ -1145,11 +1200,13 @@ impl Spydr {
                 },
             });
             let call = &mut self.saved.calls[at];
+            call.began.get_or_insert(now);
             call.stage = Stage::Creating { since: now };
             if let Some(task) = self.saved.tasks.get_mut(&call.task) {
                 task.began.get_or_insert(now);
             }
             self.unsaved = true;
+            self.timeline_revision = self.timeline_revision.wrapping_add(1);
             free -= 1;
         }
     }
@@ -1164,6 +1221,7 @@ impl Spydr {
             Ok(answer) => {
                 self.call_index.take();
                 let call = self.saved.calls.remove(at);
+                record_attempt(self.saved.tasks.get_mut(&id), &call, now, Outcome::Completed);
                 if !self.saved.settings.keep_chats {
                     let agent = ArchiveTarget::Agent(call.agent_id().to_owned());
                     self.outbox.push(UiCommand::Archive(agent));
@@ -1174,12 +1232,14 @@ impl Spydr {
             Err(failure) => failure,
         };
         let call = &mut self.saved.calls[at];
+        record_attempt(self.saved.tasks.get_mut(&id), call, now, Outcome::Failed);
         if failure.retry && call.tries < self.saved.settings.agent_retries {
             // Keep the final failed attempt's chat for inspection.
             self.outbox.push(UiCommand::Archive(ArchiveTarget::Agent(call.agent_id().to_owned())));
             call.tries += 1;
             call.key = crate::browser::new_uuid_v4();
             call.agent = None;
+            call.began = None;
             call.stage = Stage::Queued { not_before: now + (1 << call.tries.min(6)) };
             self.note(id, What::Again, &format!("{}: {}", role.label(), failure.message));
             return;
@@ -1504,6 +1564,7 @@ impl Spydr {
             dir: self.dir.clone(),
             host: Some(url.to_owned()),
             lock_tried: now,
+            timeline_revision: self.timeline_revision.wrapping_add(1),
             listed: self.listed,
             ..Self::default()
         };
@@ -1547,6 +1608,7 @@ impl Spydr {
                 self.lock = Some(opened.lock);
                 self.call_index.take();
                 self.saved = opened.saved;
+                self.timeline_revision = self.timeline_revision.wrapping_add(1);
                 self.roots = opened.roots;
                 self.activity.take();
                 self.badge.take();
@@ -1868,6 +1930,17 @@ fn task_error(task: &Task) -> String {
     single_line_summary(&task.error, 160)
 }
 
+fn record_attempt(task: Option<&mut Task>, call: &Call, end: i64, outcome: Outcome) {
+    let (Some(task), Some(began)) = (task, call.began.or_else(|| call.since())) else { return };
+    if task.attempts.len() >= MAX_ATTEMPTS_PER_TASK {
+        task.attempts.pop_front();
+    }
+    let (role, seat) = call.seat();
+    task.attempts.push_back(Attempt {
+        role, seat, began, ended: end.max(began), outcome, agent_id: Some(call.agent_id().to_owned()),
+    });
+}
+
 fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
@@ -1875,6 +1948,7 @@ fn now() -> i64 {
 /// Puts a call where it can go on after the connection or the app was gone. What was asked for and
 /// not answered is asked again under the same id.
 fn resume(call: &mut Call) {
+    call.began = call.began.or_else(|| call.since());
     match call.stage {
         Stage::Creating { .. } => call.stage = Stage::Queued { not_before: 0 },
         Stage::Reading { since, .. } => call.stage = Stage::Running { since },
@@ -1922,8 +1996,17 @@ fn load(dir: &Path, name: &str) -> std::io::Result<Saved> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Saved::default()),
         Err(err) => return Err(err),
     };
+    #[derive(Deserialize)]
+    struct Version {
+        #[serde(default)]
+        version: u32,
+    }
+    if serde_json::from_slice::<Version>(&bytes).is_ok_and(|header| header.version > STORE_VERSION) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Spydr runs require a newer version"));
+    }
     match serde_json::from_slice::<Saved>(&bytes) {
         Ok(mut saved) => {
+            saved.version = STORE_VERSION;
             saved.settings.clamp();
             let Saved { tasks, calls, next_id, .. } = &mut saved;
             // Children receive IDs after their parent. Rebuild counts bottom up.
@@ -2076,6 +2159,15 @@ mod tests {
             self.saved.tasks[&id].children.clone()
         }
 
+        pub(crate) fn add_test_attempt(&mut self, id: TaskId, attempt: Attempt) {
+            self.saved.tasks.get_mut(&id).unwrap().attempts.push_back(attempt);
+            self.touch();
+        }
+
+        pub(crate) fn fail_test_task(&mut self, id: TaskId) {
+            self.fail(id, "Attempt failed");
+        }
+
         /// Puts a result before the user.
         pub fn offer(&mut self, id: TaskId, result: &str) {
             self.submit_result(id, result.to_owned());
@@ -2158,6 +2250,17 @@ mod tests {
                 eprintln!("{n} tasks, scan={scan}, {ns} ns/pass");
             }
         }
+    }
+
+    #[test]
+    fn spydr_attempt_chat_is_optional_in_saved_runs() {
+        let legacy = r#"{"role":"worker","seat":0,"began":100,"ended":120,"outcome":"completed"}"#;
+        let mut attempt: Attempt = serde_json::from_str(legacy).unwrap();
+        assert!(attempt.agent_id.is_none());
+        attempt.agent_id = Some("worker-attempt".into());
+        let encoded = serde_json::to_string(&attempt).unwrap();
+        let decoded: Attempt = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.agent_id, attempt.agent_id);
     }
 
     #[test]
@@ -2304,6 +2407,25 @@ mod tests {
         assert_eq!(spydr.run(agreeable), [(Role::Synthesizer, "root".into())]);
         spydr.approve(root);
         assert_eq!(spydr.status(root), Status::Closed);
+    }
+
+    #[test]
+    fn spydr_timeline_keeps_completed_workers_and_failed_review_attempts() {
+        let mut spydr = Spydr::default();
+        let root = spydr.submit(&draft("root"), place());
+        spydr.run(|role, title| {
+            if role == Role::Reviewer && title == "a" {
+                Err("Review failed".into())
+            } else {
+                agreeable(role, title)
+            }
+        });
+        let child = spydr.tasks()[&root].children[0];
+        let saved: Saved = serde_json::from_slice(&serde_json::to_vec(&spydr.saved).unwrap()).unwrap();
+        let attempts = &saved.tasks[&child].attempts;
+        assert!(attempts.iter().any(|a| a.role == Role::Worker && matches!(a.outcome, Outcome::Completed)));
+        assert!(attempts.iter().any(|a| a.role == Role::Reviewer && matches!(a.outcome, Outcome::Failed)));
+        assert!(attempts.iter().all(|a| a.ended >= a.began));
     }
 
     #[test]
@@ -2489,7 +2611,17 @@ mod tests {
         s.saved.calls[0].stage = Stage::Running { since: 0 };
         s.saved.calls[2].stage = Stage::Running { since: 0 };
         assert_eq!(s.calls(children[0]).count(), 2);
+        let revision = s.timeline_revision();
         assert_eq!(s.stop(root), 3);
+        assert_ne!(s.timeline_revision(), revision);
+        for (id, seat) in [(children[0], 2), (children[1], 0)] {
+            let attempts = &s.tasks()[&id].attempts;
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0].seat, seat);
+            assert_eq!(attempts[0].agent_id.as_deref(), Some(keys[seat].as_str()));
+            assert!(matches!(attempts[0].outcome, Outcome::Stopped));
+        }
+        assert!(s.tasks()[&other].attempts.is_empty());
         assert_eq!(s.calls(other).map(|c| c.seat).collect::<Vec<_>>(), [1, 3]);
         assert_eq!(s.calls(children[1]).count(), 0);
         assert!(matches!(&s.outbox[..], [

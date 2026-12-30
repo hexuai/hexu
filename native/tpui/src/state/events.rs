@@ -151,6 +151,10 @@ impl AppState {
             }
             processed += 1;
             let updated = match &ev {
+                DaemonEvent::HostPresenceUpdated(_) => {
+                    self.changes.pane(crate::pane::Pane::Sidebar);
+                    None
+                }
                 DaemonEvent::AgentDelta(delta) => Some(delta.id.clone()),
                 DaemonEvent::AgentFastDelta(delta) => Some(delta.id.to_string()),
                 DaemonEvent::AgentUpsert(snap, _) => Some(snap.id.clone()),
@@ -230,11 +234,28 @@ impl AppState {
                 }
                 DaemonEvent::Connecting { url } => {
                     // A retry keeps the reason of the last failure on screen.
-                    if !matches!(self.connection, ConnectionState::Disconnected(_)) {
+                    self.reconnecting = matches!(self.connection, ConnectionState::Disconnected(_));
+                    if !self.reconnecting {
                         self.connection = ConnectionState::Connecting(url);
                     }
                 }
+                DaemonEvent::HostPresenceUpdated(hosts) => {
+                    self.host_presence.clear();
+                    if self.features().connected_hosts {
+                        for host in hosts {
+                            if let Some(id) = host.server_id
+                                && host.status != crate::protocol::HostStatus::Unknown
+                            {
+                                // Prefer any online registration, then any connection in progress.
+                                let status = self.host_presence.entry(id).or_insert(host.status);
+                                *status = (*status).max(host.status);
+                            }
+                        }
+                    }
+                }
                 DaemonEvent::Connected(info) => {
+                    self.reconnecting = false;
+                    self.host_presence.clear();
                     self.pairing.hide();
                     if self.last_connected_hostname.is_some() {
                         self.processes.recover_qos(ctx);
@@ -275,7 +296,7 @@ impl AppState {
                     self.add_project.repos.reconnected();
                     self.new_workspace.branches.reconnected();
                     // Those on screen are asked for again.
-                    self.remote_images.retain(|_, image| matches!(image, RemoteImageState::Loaded(_)));
+                    self.remote_images.retain(|_, image| matches!(image, RemoteImageState::Loaded(..)));
                     // Nothing says what the open conversations missed.
                     for tl in self.timelines.values_mut() {
                         tl.disconnected();
@@ -353,6 +374,8 @@ impl AppState {
                     self.arena.disconnected();
                     self.spydr.disconnected();
                     self.bug_reports.disconnected();
+                    self.reconnecting = false;
+                    self.host_presence.clear();
                     self.connection = ConnectionState::Disconnected(reason);
                     self.sync_port_forward_connection();
                     self.sortie_running = None;
@@ -391,7 +414,7 @@ impl AppState {
                     self.board.disconnect();
                     self.cua.disconnect();
                     self.manager.disconnect();
-                    self.stop_resource_qos(ctx);
+                    self.stop_resource_qos(ctx, "Daemon disconnected");
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -408,6 +431,9 @@ impl AppState {
                     if self.add_project.busy.take().is_some() {
                         let error = "The connection dropped before the daemon answered";
                         self.add_project.error = Some(error.to_owned());
+                    }
+                    if let Some((call, _)) = self.sortie_confirmation.take() {
+                        self.answer_plugin("sortie".into(), call, Err("Paseo disconnected".into()));
                     }
                     for (plugin_id, call) in std::mem::take(&mut self.aot_calls) {
                         let error = "The connection dropped before the daemon answered";
@@ -454,7 +480,7 @@ impl AppState {
                             self.ask_accounts("subscriptions.state", json!({ "refreshUsage": false }));
                         }
                     } else if self.manager_surface_call(&plugin_id, call) {
-                        self.answer_manager_surface(&method, call, output);
+                        self.answer_manager_surface(ctx, &method, call, output);
                     } else if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
@@ -662,6 +688,7 @@ impl AppState {
                         self.daemon_drafts.profiles.finish(None);
                     }
                     self.receive_daemon_config(config);
+                    self.finish_manager_settings_save(None);
                 }
                 DaemonEvent::DaemonConfigSaveFailed { profiles, error } => {
                     if profiles {
@@ -675,6 +702,7 @@ impl AppState {
                         self.daemon_config = Some(confirmed);
                         self.profile_revision += 1;
                     }
+                    self.finish_manager_settings_save(Some(&error));
                     self.show_toast(format!("Settings not saved: {error}"));
                 }
                 DaemonEvent::PermissionRespondFailed {
@@ -711,27 +739,17 @@ impl AppState {
                     }
                     self.show_toast(format!("Permission response failed: {error}"));
                 }
-                DaemonEvent::WorkspacePinFailed {
+                DaemonEvent::WorkspacePinned {
                     workspace_id,
                     pinned,
-                    error,
+                    pinned_at,
                 } => {
-                    if let Some((was_pinned, prev_pinned_at)) =
-                        self.pending_workspace_pins.remove(&workspace_id)
-                        && self.workspace_is_pinned(&workspace_id) == pinned
-                    {
-                        if was_pinned {
-                            self.pinned_ids.insert(workspace_id.clone());
-                        } else {
-                            self.pinned_ids.remove(&workspace_id);
-                        }
-                        if let Some(ws) = self.workspaces.get_mut(&workspace_id) {
-                            ws.pinned_at = prev_pinned_at;
-                        }
-                        self.rebuild_sorted_workspaces();
-                        self.sidebar_tree.mark_dirty();
-                    }
-                    self.show_toast(format!("Workspace pin failed: {error}"));
+                    self.finish_workspace_pin(&workspace_id, Some((pinned, pinned_at)));
+                }
+                DaemonEvent::WorkspacePinFailed { workspace_id, pinned, error } => {
+                    self.finish_workspace_pin(&workspace_id, None);
+                    let action = if pinned { "pin" } else { "unpin" };
+                    self.show_toast(format!("Could not {action} workspace: {error}"));
                 }
                 DaemonEvent::CancelAgentFailed { agent_id, error } => {
                     if self.cancelling_closed_tabs.remove(&agent_id) {
@@ -1751,11 +1769,16 @@ impl AppState {
                 }
                 DaemonEvent::UploadedImageLoaded { path, bytes, error } => {
                     let state = match (bytes, error) {
-                        (Some(bytes), None) => RemoteImageState::Loaded(Arc::from(bytes)),
+                        (Some(bytes), None) => {
+                            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                            let revision = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            RemoteImageState::Loaded(Arc::from(bytes), revision)
+                        }
                         (_, Some(err)) => RemoteImageState::Failed(err),
                         (None, None) => RemoteImageState::Failed("Could not load image".into()),
                     };
                     self.remote_images.insert(path, state);
+                    crate::media::wake_preview_panes(ctx);
                 }
                 DaemonEvent::FileUploadProgress {
                     upload_id,
@@ -2016,6 +2039,9 @@ impl AppState {
                     self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
                 }
                 DaemonEvent::DiffFinished { cwd, compare, epoch, omitted, error } => {
+                    if let Some(error) = error.as_deref().filter(|error| *error != crate::diff_stream::MALFORMED_DIFF) {
+                        self.observe_git_failure("Diff stream", true, &format!("Working directory: {cwd}\nComparison: {compare:?}"), error);
+                    }
                     if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
                         continue;
                     }
@@ -2517,14 +2543,21 @@ impl AppState {
                     error,
                     retryable,
                 } => {
-                    self.dictation
-                        .on_error(&dictation_id, error.clone(), retryable);
+                    if self.dictation.stream_id() == Some(&dictation_id) {
+                        self.manager.dictation.auto_send_on_final = false;
+                        if let Some(act) = self.dictation.on_error(&dictation_id, error.clone(), retryable) {
+                            self.apply_dictation_actions(ctx, vec![act]);
+                        }
+                    }
                     if !self.vibe.active {
                         self.show_toast(format!("Dictation: {error}"));
                     }
                 }
                 DaemonEvent::BrowserHostRegistered { label } => {
                     self.browser.registered_host_label = Some(label);
+                }
+                DaemonEvent::DaemonGitFailure { operation, git_operation, context, error } => {
+                    self.observe_git_failure(&operation, git_operation, &context, &error);
                 }
                 DaemonEvent::ErrorBanner(err) => {
                     self.show_toast(err);
