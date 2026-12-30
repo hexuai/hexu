@@ -81,7 +81,7 @@ fn agent_name(choice: &AgentChoice, providers: &[ProviderSnapshotEntry]) -> Stri
     let mut name = provider_name(providers, &choice.provider);
     if let Some(model) = &choice.model {
         name.push_str(", ");
-        name.push_str(model_name(providers, &choice.provider, model));
+        name.push_str(&model_name(providers, &choice.provider, model));
     }
     if let Some(thinking) = &choice.thinking {
         name.push_str(", ");
@@ -1967,11 +1967,11 @@ fn show_model(ui: &mut Ui, p: &Palette, settings: &mut Settings, providers: &[Pr
     let models = provider.models.as_deref().unwrap_or_default();
     row_rule(ui, p);
     setting_row(ui, p, "Model", "Finding a cause takes a strong model.", |ui| {
-        let name = settings.agent.model.as_deref().map_or("Provider default", |id| model_name(providers, &provider.provider, id));
+        let name = settings.agent.model.as_deref().map_or("Provider default".into(), |id| model_name(providers, &provider.provider, id));
         let menu_width = crate::ui::widgets::model_menu_width(ui, &provider.provider, models, true);
         let style = SelectStyle { width: Some(190.0), menu_width, ..SelectStyle::default() };
         let mut picked = None;
-        select(ui, p, "bug_model", name, style, |ui| {
+        select(ui, p, "bug_model", &name, style, |ui| {
             picked = crate::ui::widgets::model_menu(ui, p, &provider.provider, models, settings.agent.model.as_deref(), true, 0.0);
         });
         if let Some(model) = picked {

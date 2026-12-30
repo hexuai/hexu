@@ -1712,9 +1712,9 @@ fn model_selects(
             let entry = providers.iter().find(|entry| entry.provider == choice.provider);
             let models = entry.and_then(|entry| entry.models.as_deref()).unwrap_or_default();
             let model = choice.model.as_deref();
-            let text = model.map_or("Provider default", |id| model_name(providers, &choice.provider, id));
+            let text = model.map_or("Provider default".into(), |id| model_name(providers, &choice.provider, id));
             let model_brand = model
-                .and_then(|id| BrandIcon::for_model(id, text, &choice.provider))
+                .and_then(|id| BrandIcon::for_model(id, &text, &choice.provider))
                 .or_else(|| {
                     models
                         .iter()
@@ -1734,7 +1734,7 @@ fn model_selects(
             let mut model = None;
             ui.vertical(|ui| {
                 label(ui, "Model");
-                select(ui, p, "model", text, style, |ui| {
+                select(ui, p, "model", &text, style, |ui| {
                     model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
                 });
             });

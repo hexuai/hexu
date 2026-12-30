@@ -6,7 +6,7 @@ use crate::protocol::{ProviderSnapshotEntry, WorkspaceDescriptor, WorktreeAction
 use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
     AppState, WorkspacePlacement, home_relative, is_cloud_provider, provider_label, provider_name,
-    relative_time,
+    relative_time, unlisted_model_name,
 };
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
@@ -757,10 +757,14 @@ pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, m
         Some(id) => models.iter().find(|m| m.id == id),
         None => models.iter().find(|m| m.is_default == Some(true)),
     };
-    let name = known.map_or_else(|| model.unwrap_or("Provider default"), |model| model.name());
+    let name = match (known, model) {
+        (Some(known), _) => known.name().into(),
+        (None, Some(id)) => unlisted_model_name(id),
+        (None, None) => std::borrow::Cow::Borrowed("Provider default"),
+    };
     let brand = known
         .and_then(|m| BrandIcon::for_model(&m.id, m.name(), provider))
-        .or_else(|| model.and_then(|id| BrandIcon::for_model(id, name, provider)))
+        .or_else(|| model.and_then(|id| BrandIcon::for_model(id, &name, provider)))
         // The provider's pill beside it has the provider's mark, as in the composer.
         .filter(|brand| Some(*brand) != BrandIcon::for_provider(provider));
     let label = provider_name(providers, provider);
@@ -779,7 +783,7 @@ pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, m
     };
     [
         pill(Icon::for_provider(provider), BrandIcon::for_provider(provider), label.clone(), format!("Provider: {label}")),
-        pill(Icon::Sparkles, brand, name.to_owned(), model_tip),
+        pill(Icon::Sparkles, brand, name.into_owned(), model_tip),
     ]
 }
 

@@ -2247,7 +2247,7 @@ fn task_card(
     paint_icon(ui, Icon::for_provider(&snap.provider), icon_at, 14.0, faint);
     let provider = provider_name(&state.providers, &snap.provider);
     let model = snap.model.as_deref().map(|m| model_name(&state.providers, &snap.provider, m));
-    let model = model.unwrap_or(&provider);
+    let model = model.as_deref().unwrap_or(&provider);
     let color = faint;
     let from = left + 20.0;
     let room = right - from;
@@ -2383,7 +2383,7 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
                 });
                 let project = workspace.map_or(&*entry.project_label, |ws| ws.effective_project_name());
                 let provider = provider_name(&state.providers, &snap.provider);
-                let named = |id| model_name(&state.providers, &snap.provider, id).to_owned();
+                let named = |id| model_name(&state.providers, &snap.provider, id).into_owned();
                 let directory = (!snap.cwd.is_empty()).then(|| home_relative(Path::new(&snap.cwd)));
                 let facts = [
                     ("Project", Some(project.to_owned())),

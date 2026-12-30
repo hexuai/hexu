@@ -1793,7 +1793,7 @@ pub(crate) fn agent_meta(state: &AppState, entry: &AgentEntry) -> String {
     let mut meta = provider_name_cow(&state.providers, provider).into_owned();
     if let Some(model) = entry.snapshot.model.as_deref().filter(|id| !id.is_empty()) {
         meta.push_str(" · ");
-        meta.push_str(model_name(&state.providers, provider, model));
+        meta.push_str(&model_name(&state.providers, provider, model));
     }
     truncate_in_place(&mut meta, MAX_META_CHARS);
     meta

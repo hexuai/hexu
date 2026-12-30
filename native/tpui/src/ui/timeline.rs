@@ -698,7 +698,7 @@ pub fn show_timeline_for(
         providers: &state.providers,
         provider: agent.map(|a| a.provider.as_str()),
         model: agent.and_then(|a| {
-            Some(model_name(&state.providers, &a.provider, a.model.as_deref()?).to_owned())
+            Some(model_name(&state.providers, &a.provider, a.model.as_deref()?).into_owned())
         }),
         thinking: agent.and_then(|a| thinking_name(&state.providers, a)),
         usage: agent.and_then(|a| a.last_usage.as_ref()),
@@ -2783,7 +2783,7 @@ fn summary_metrics<'a>(
         .filter_map(|label| {
             let metric = metrics.iter().find(|m| m.label.eq_ignore_ascii_case(label))?;
             let value = metric_value(ctx.providers, ctx.provider, metric);
-            Some((None, if label == "Cache" { format!("{value} cached") } else { value.to_owned() }))
+            Some((None, if label == "Cache" { format!("{value} cached") } else { value.into_owned() }))
         })
 }
 
@@ -2792,11 +2792,11 @@ fn metric_value<'a>(
     providers: &'a [ProviderSnapshotEntry],
     provider: Option<&str>,
     metric: &'a AgentMetric,
-) -> &'a str {
+) -> std::borrow::Cow<'a, str> {
     if metric.label.eq_ignore_ascii_case("Model") {
         model_name(providers, provider.unwrap_or_default(), &metric.value)
     } else {
-        &metric.value
+        metric.value.as_str().into()
     }
 }
 
@@ -2844,7 +2844,7 @@ fn show_metric_table(ui: &mut Ui, ctx: &RowContext<'_>, metrics: &[AgentMetric])
             _ => None,
         };
         let value = metric_value(ctx.providers, ctx.provider, metric);
-        show_metric(ui, ctx.p, &metric.label, value, tone);
+        show_metric(ui, ctx.p, &metric.label, &value, tone);
     }
 }
 
@@ -4815,7 +4815,7 @@ mod tests {
         }]))
         .expect("providers");
         let metric = |label: &str, value: &str| AgentMetric { label: label.into(), value: value.into(), tone: None };
-        let told = |metric: &AgentMetric| metric_value(&providers, Some("codex"), metric).to_owned();
+        let told = |metric: &AgentMetric| metric_value(&providers, Some("codex"), metric).into_owned();
         assert_eq!(told(&metric("Model", "gpt-9-sol")), "GPT-9 Sol");
         assert_eq!(told(&metric("Model", "older-model")), "older-model");
         assert_eq!(told(&metric("Tokens", "gpt-9-sol")), "gpt-9-sol");

@@ -164,7 +164,7 @@ fn fighter_names(providers: &[ProviderSnapshotEntry], choices: [&ModelChoice; 2]
     }
     match (&a.model, &b.model) {
         (Some(first), Some(second)) if first != second => {
-            [first, second].map(|id| model_name(providers, &a.provider, id).to_owned())
+            [first, second].map(|id| model_name(providers, &a.provider, id).into_owned())
         }
         _ => ["A", "B"].map(|letter| format!("{} {letter}", provider(a))),
     }

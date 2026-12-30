@@ -11,7 +11,7 @@ use crate::protocol::{
 use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
     AppState, ExplorerTab, format_compact_count, is_cloud_provider, plural, provider_entry_name,
-    provider_name, relative_time,
+    provider_name, relative_time, unlisted_model_name,
 };
 use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
@@ -1728,17 +1728,17 @@ fn show_agent_settings(
         None => models.iter().find(|m| m.is_default == Some(true)),
     };
     let model_text = match (model, agent.model) {
-        (None, None) if agent.staged => "Provider default",
-        (Some(m), _) => m.name(),
-        (_, Some(id)) => id.rsplit('/').next().unwrap_or(id),
-        _ => "Default model",
+        (None, None) if agent.staged => "Provider default".into(),
+        (Some(m), _) => m.name().into(),
+        (_, Some(id)) => unlisted_model_name(id),
+        _ => std::borrow::Cow::Borrowed("Default model"),
     };
     let model_brand = model
         .and_then(|m| BrandIcon::for_model(&m.id, m.name(), agent.provider))
         .or_else(|| {
             agent
                 .model
-                .and_then(|id| BrandIcon::for_model(id, model_text, agent.provider))
+                .and_then(|id| BrandIcon::for_model(id, &model_text, agent.provider))
         })
         .or_else(|| BrandIcon::for_provider(agent.provider))
         // The provider has its own pill then, so the same mark twice says nothing.
@@ -1771,12 +1771,12 @@ fn show_agent_settings(
                 Icon::for_provider(agent.provider)
             },
             brand: model_brand,
-            text: std::borrow::Cow::Borrowed(model_text),
             tooltip: if agent.staged && agent.model.is_none() && model.is_some() {
                 format!("Model: {model_text} · Provider default")
             } else {
                 format!("Model: {model_text} · {provider_name_label}")
             },
+            text: model_text,
             tint: None,
             gauge: None,
         });

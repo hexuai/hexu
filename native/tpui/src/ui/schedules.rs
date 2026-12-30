@@ -1198,7 +1198,7 @@ fn facts(state: &AppState, row: &Row<'_>) -> Vec<(&'static str, String)> {
     if let ScheduleTarget::NewAgent { config } = &schedule.target {
         let provider = (!config.provider.is_empty()).then(|| provider_name(&state.providers, &config.provider).to_owned());
         let model = config.model.as_deref().filter(|model| !model.is_empty());
-        let model = model.map(|model| model_name(&state.providers, &config.provider, model).to_owned());
+        let model = model.map(|model| model_name(&state.providers, &config.provider, model).into_owned());
         let agent: Vec<_> = provider.into_iter().chain(model).collect();
         facts.push(("Agent", agent.join(", ")));
         facts.push(("Folder", home_relative(Path::new(&config.cwd))));

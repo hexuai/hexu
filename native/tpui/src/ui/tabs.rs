@@ -1869,7 +1869,7 @@ fn paint_tab_preview_card(
     {
         let m = model_name(&state.providers, &entry.snapshot.provider, model_id);
         if !m.is_empty() {
-            meta_parts.push(m.to_owned());
+            meta_parts.push(m.into_owned());
         }
     }
     if !entry.snapshot.cwd.is_empty()

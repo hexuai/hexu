@@ -2118,19 +2118,47 @@ pub fn provider_name(providers: &[ProviderSnapshotEntry], id: &str) -> String {
     provider_name_cow(providers, id).into_owned()
 }
 
-/// Provider model display name or trailing ID segment.
+/// The name the daemon reports for a model, or one derived from its id.
 pub fn model_name<'a>(
     providers: &'a [ProviderSnapshotEntry],
     provider: &str,
     id: &'a str,
-) -> &'a str {
+) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
     providers
         .iter()
         .find(|e| e.provider == provider)
         .and_then(|e| e.models.as_ref()?.iter().find(|m| m.id == id))
         .map(|m| m.label.as_str())
         .filter(|label| !label.is_empty())
-        .unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id))
+        .map_or_else(|| unlisted_model_name(id), Cow::Borrowed)
+}
+
+/// The name of a model that is not in the list of its provider.
+pub fn unlisted_model_name(id: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let id = id.rsplit('/').next().unwrap_or(id);
+    claude_model_name(id).map_or(Cow::Borrowed(id), Cow::Owned)
+}
+
+/// "Opus 4.1" for `claude-opus-4-1-20250805`, as the daemon names the models it lists.
+fn claude_model_name(id: &str) -> Option<String> {
+    let id = id.strip_prefix("claude-")?;
+    let (id, context) = id.strip_suffix("[1m]").map_or((id, ""), |id| (id, " 1M"));
+    let (mut family, mut version) = (None, Vec::new());
+    for part in id.split('-') {
+        let is_number = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        if is_number && part.len() <= 2 {
+            version.push(part);
+        } else if !(is_number && part.len() == 8) {
+            let is_word = part.len() > 1 && part.bytes().all(|b| b.is_ascii_lowercase());
+            if !is_word || family.replace(part).is_some() {
+                return None;
+            }
+        }
+    }
+    let family = family.filter(|_| !version.is_empty())?;
+    Some(format!("{} {}{context}", capitalize(family), version.join(".")))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -13376,6 +13404,30 @@ mod tests {
 
     fn item(value: serde_json::Value) -> TimelineItem {
         serde_json::from_value(value).expect("timeline item")
+    }
+
+    #[test]
+    fn a_model_that_is_not_listed_is_named_like_the_listed_ones() {
+        for (id, name) in [
+            ("claude-opus-5-6", "Opus 5.6"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            ("claude-3-5-sonnet-20241022", "Sonnet 3.5"),
+            ("claude-opus-4-8[1m]", "Opus 4.8 1M"),
+            ("anthropic/claude-opus-4-1", "Opus 4.1"),
+            ("claude-instant", "claude-instant"),
+            ("claude-3-5-sonnet-latest", "claude-3-5-sonnet-latest"),
+            ("claude-opus-4-5@20251101", "claude-opus-4-5@20251101"),
+            ("claude-", "claude-"),
+            ("openai/gpt-6.2-sol", "gpt-6.2-sol"),
+        ] {
+            assert_eq!(model_name(&[], "claude", id), name);
+        }
+        let listed: Vec<ProviderSnapshotEntry> = serde_json::from_value(json!([{
+            "provider": "claude", "models": [{"id": "claude-opus-5-6", "label": "Opus"}],
+        }]))
+        .unwrap();
+        assert_eq!(model_name(&listed, "claude", "claude-opus-5-6"), "Opus");
     }
 
     #[test]
