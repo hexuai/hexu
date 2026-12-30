@@ -16,6 +16,15 @@ on:
   pull_request:
     paths: *paths
   workflow_dispatch:
+    inputs:
+      sdk_free_product:
+        description: Cross-build a candidate on Linux and launch it on macOS
+        type: choice
+        default: native
+        options:
+          - native
+          - tp
+          - tpui
 
 permissions:
   contents: read
@@ -30,6 +39,7 @@ env:
 
 jobs:
   check:
+    if: github.event_name != 'workflow_dispatch' || inputs.sdk_free_product == 'native'
     name: check (macos)
     runs-on: macos-15
     timeout-minutes: 30
@@ -79,3 +89,118 @@ jobs:
         with:
           path: *cached
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  sdk-free-build:
+    name: Link ${{ inputs.sdk_free_product }} on Linux (${{ matrix.cpu }})
+    if: github.event_name == 'workflow_dispatch' && inputs.sdk_free_product != 'native'
+    runs-on: ${{ fromJSON('["self-hosted","Linux","X64","sortie"]') }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [aarch64, x86_64]
+    env:
+      PRODUCT: ${{ inputs.sdk_free_product }}
+      TARGET: ${{ format('{0}-apple-darwin', matrix.cpu) }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/builds/sdk-free
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - name: Install the Linux tools and target
+        shell: bash
+        run: |
+          if ! test -x /usr/lib/llvm-18/bin/llvm-ar || ! command -v cmake >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends llvm-18 cmake
+          fi
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          rustup target add "$TARGET"
+          cd "$RUNNER_TEMP"
+          archive=zig-x86_64-linux-0.17.1.tar.xz
+          curl -fsSL --retry 3 "https://ziglang.org/download/0.17.1/$archive" -o "$archive"
+          printf '%s  %s\n' 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a "$archive" | sha256sum -c -
+          tar -xf "$archive"
+          printf '%s\n' /usr/lib/llvm-18/bin "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: ${{ inputs.sdk_free_product }}
+          lock-hash: ${{ hashFiles('native/tpui/Cargo.lock', 'src/tp/Cargo.lock') }}
+      - name: Link and stage the candidate
+        shell: bash
+        run: |
+          bash native/tpui/macos/cross-build.sh "$PRODUCT" "$TARGET"
+          mkdir -p candidate
+          cp "$CARGO_TARGET_DIR/tools/$TARGET/apple_stubs.py" candidate/
+          if [[ "$PRODUCT" == tpui ]]; then
+            node native/tpui/macos/bundle.ts candidate/TurboPaseo.app "$CARGO_TARGET_DIR/$TARGET/release/tpui" 13.0
+            rcodesign="$RUNNER_TEMP/rcodesign.tar.gz"
+            curl -fsSL --retry 3 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o "$rcodesign"
+            printf '%s  %s\n' dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002 "$rcodesign" | sha256sum -c -
+            tar -xf "$rcodesign" -C "$RUNNER_TEMP"
+            "$RUNNER_TEMP/apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign" sign candidate/TurboPaseo.app
+          else
+            cp "$CARGO_TARGET_DIR/$TARGET/release/tp" candidate/
+          fi
+          tar -C candidate -czf candidate.tar.gz .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sdk-free-${{ inputs.sdk_free_product }}-${{ matrix.cpu }}
+          path: candidate.tar.gz
+          if-no-files-found: error
+
+  sdk-free-launch:
+    name: Launch ${{ inputs.sdk_free_product }} on macOS (${{ matrix.arch }})
+    needs: sdk-free-build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu: aarch64
+            arch: arm64
+            runner: macos-15
+          - cpu: x86_64
+            arch: x86_64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sdk-free-${{ inputs.sdk_free_product }}-${{ matrix.cpu }}
+      - name: Verify the native launch
+        shell: bash
+        env:
+          PRODUCT: ${{ inputs.sdk_free_product }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          mkdir candidate
+          tar -xzf candidate.tar.gz -C candidate
+          if [[ "$PRODUCT" == tp ]]; then
+            lipo candidate/tp -verify_arch "$ARCH"
+            python3 candidate/apple_stubs.py probe candidate/tp
+            test "$(candidate/tp --version)" = "$(tr -d '\r\n' < tp/VERSION)"
+            candidate/tp schema | jq -e '.commands | length > 0'
+          else
+            app="$PWD/candidate/TurboPaseo.app"
+            exe="$app/Contents/MacOS/TPUI"
+            lipo "$exe" -verify_arch "$ARCH"
+            codesign --verify --strict --deep "$app"
+            python3 candidate/apple_stubs.py probe "$exe"
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+            test "$("$exe" --version)" = "tpui $version"
+            trap 'pkill -f "$exe" || true' EXIT
+            open -n "$app" --args --url ws://127.0.0.1:1/ws
+            sleep 15
+            pgrep -f "$exe"
+            swift native/tpui/macos/window-check.swift
+          fi

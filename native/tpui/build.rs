@@ -188,6 +188,14 @@ fn main() {
         .file("../ghostty/tpui.c")
         .compile("tpui_ghostty_bridge");
     println!("cargo:rustc-link-search=native={}", lib.display());
-    println!("cargo:rustc-link-lib=static={}", terminal_library().0);
+    let (name, archive) = terminal_library();
+    if is_target("CARGO_CFG_TARGET_OS", "macos") {
+        // The macOS linker may select the adjacent dylib when it searches by name.
+        let archive = lib.join(archive);
+        println!("cargo:rerun-if-changed={}", archive.display());
+        println!("cargo:rustc-link-arg={}", archive.display());
+    } else {
+        println!("cargo:rustc-link-lib=static={name}");
+    }
     println!("cargo:rustc-cfg=tpui_ghostty");
 }
