@@ -5,7 +5,7 @@ use super::plugins::partition_aot_composer_items;
 use super::settings::{
     AccountPick, AgentSettings, StagedSwitchAction, show_agent_settings, show_staged_switch_pill,
 };
-use super::status::{PillAction, show_cpu_pill, show_status_pills};
+use super::status::{PillAction, pill_rows, show_cpu_pill, show_status_pills};
 use super::{
     BOX_RADIUS, DISC, DraggedSession, attach_button, composer_column, composer_frame, composer_id,
     composer_text_well, dictation_disc, show_alias_preview, show_attachments, show_dictation_strip,
@@ -214,12 +214,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             ui.set_width(column.width());
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let area = ui.available_rect_before_wrap();
-            let mut pills = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(area)
-                    .layout(egui::Layout::left_to_right(Align::Min).with_main_wrap(true)),
-            );
-            pills.spacing_mut().item_spacing = Vec2::splat(6.0);
+            let mut pills = pill_rows(ui, area);
             link = show_agent_links(&mut pills, state, &p, &agent_id);
             pill_action = show_status_pills(&mut pills, state, &p, &agent_id, in_overview);
             if let Some(ref sw) = staged_switch {

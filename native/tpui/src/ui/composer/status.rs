@@ -7,14 +7,14 @@ use crate::keybindings::ShortcutAction;
 use crate::protocol::{BackgroundWorkItem, TodoItem};
 use crate::state::AppState;
 use crate::tabs_layout::{PaneContent, SplitAxis};
-use crate::theme::{Palette, ui_font};
+use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::subagents::{Mark, draggable_pill, pill, pill_frame};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    MenuRow, context_menu, menu_row, menu_separator, row_galley_top, tooltip,
+    CONTROL_HEIGHT, MenuRow, context_menu, menu_row, menu_separator, row_galley_top, tooltip,
 };
 use crate::ui::{pull_request, tab_drag};
-use egui::{Pos2, Ui};
+use egui::{Align, Pos2, Rect, Ui, Vec2};
 use fastframe_fonts::Weight;
 
 /// Where the pills above the composer lead.
@@ -60,6 +60,16 @@ pub fn changed_lines(state: &AppState) -> (usize, usize) {
         .as_ref()
         .and_then(|id| state.workspaces.get(id)?.diff_stat)
         .map_or_else(listed, |d| (d.additions, d.deletions))
+}
+
+/// Where the pills go: rows below each other from the top of `area`.
+pub(super) fn pill_rows(ui: &mut Ui, area: Rect) -> Ui {
+    // A first row as tall as `area` would take in the pills below it.
+    let row = Rect::from_min_size(area.min, Vec2::new(area.width(), ui_row(CONTROL_HEIGHT)));
+    let layout = egui::Layout::left_to_right(Align::Center).with_main_wrap(true);
+    let mut pills = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
+    pills.spacing_mut().item_spacing = Vec2::splat(6.0);
+    pills
 }
 
 /// The agent's tasks, how much of its work shows, the workspace's changed lines and its pull
@@ -319,7 +329,26 @@ pub(super) fn show_cpu_pill(ui: &mut Ui, state: &AppState, p: &Palette, agent_id
 mod tests {
     use super::*;
     use crate::state::ExplorerTab;
-    use egui::{Rect, Vec2};
+    use egui::Sense;
+
+    #[test]
+    fn a_pill_after_a_wrapped_one_stands_beside_it() {
+        let ctx = egui::Context::default();
+        let mut rects = Vec::new();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let area = Rect::from_min_size(Pos2::new(20.0, 100.0), Vec2::new(560.0, 400.0));
+            let mut pills = pill_rows(ui, area);
+            // The second one ends to the right of the first, in the row below.
+            rects = [280.0, 348.0, 190.0, 34.0]
+                .map(|width| pills.allocate_exact_size(Vec2::new(width, ui_row(CONTROL_HEIGHT)), Sense::hover()).0)
+                .to_vec();
+        });
+        output.drop_without_applying_deltas();
+        let below = rects[0].bottom() + 6.0;
+        assert_eq!(rects[1].min, Pos2::new(20.0, below));
+        assert_eq!(rects[2].min, Pos2::new(rects[1].right() + 6.0, below));
+        assert_eq!(rects[3].min, Pos2::new(20.0, rects[1].bottom() + 6.0));
+    }
 
     #[test]
     fn sortie_and_cua_pills_hide_when_idle_and_show_when_actively_used() {
