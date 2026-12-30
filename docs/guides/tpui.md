@@ -325,7 +325,7 @@ First scan reads all transcripts + Paseo history (minutes); refreshes every 5 mi
 
 **Settings → Budgets**: per-session token and USD limits (check [model prices/effort](model-usage.md)). **Reset to default** clears draft; **Apply budgets** saves. Warns or requests stop while connected (providers may omit/round/delay totals, so overrun is possible).
 
-**Settings → Voice**: **Test input** records 3 s locally. **Hold Space to dictate** sets empty-composer delay (default 2.0 s). Pick benchmark preset or device (Auto/GPU/CPU) and provider: local (sherpa-onnx, downloadable transcribe.cpp GGUF) or OpenAI-compatible API. **Voice → Audio → Mute system audio while dictating** defaults on, restoring mute state afterward.
+**Settings → Voice**: **Test input** records 3 s locally. **Hold Space to dictate** sets empty-composer delay (default 200 ms). Pick benchmark preset or device (Auto/GPU/CPU) and provider: local (sherpa-onnx, downloadable transcribe.cpp GGUF) or OpenAI-compatible API. **Voice → Audio → Mute system audio while dictating** defaults on, restoring mute state afterward.
 
 ## Plugins and YOLO mode
 

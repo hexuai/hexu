@@ -75,7 +75,7 @@ impl ClipboardSyncConfig {
 }
 
 /// How long Space must be held in an empty message box before dictation starts, in milliseconds.
-pub const DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS: u32 = 2000;
+pub const DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS: u32 = 200;
 pub const SPACE_HOLD_DICTATION_DELAY_MS_RANGE: std::ops::RangeInclusive<u32> = 200..=5000;
 pub const SPACE_HOLD_DICTATION_DELAY_STEP_MS: u32 = 100;
 
@@ -2439,10 +2439,10 @@ mod tests {
     #[test]
     fn space_hold_dictation_delay_defaults_roundtrips_and_clamps() {
         let default = AppConfig::default();
-        assert_eq!(default.space_hold_dictation_delay_ms, 2000);
+        assert_eq!(default.space_hold_dictation_delay_ms, 200);
         assert_eq!(
             default.space_hold_dictation_delay(),
-            std::time::Duration::from_secs(2)
+            std::time::Duration::from_millis(200)
         );
 
         let custom = AppConfig {
