@@ -601,10 +601,12 @@ pub(super) fn show(
     let index = browse.index(view);
     if browse.filter == Filter::Discover {
         if !view.features.plugin_registry {
-            ui.label(muted(
-                p,
-                "Connect to a daemon with plugin directory support to browse plugins.",
-            ));
+            let why = if view.connected {
+                "This daemon has no plugin directory. Update the daemon to browse plugins here."
+            } else {
+                "Connect to a daemon to browse plugins."
+            };
+            ui.label(muted(p, why));
         } else if gallery.listings.is_none() {
             if !gallery.busy() && gallery.error.is_none() && action.plugin_action.is_none() {
                 action.plugin_action = Some(PluginAction::Browse);
@@ -628,6 +630,8 @@ pub(super) fn show(
             let text = if browse.filter == Filter::Updates && browse.query.is_empty() {
                 if gallery.checking || gallery.loading {
                     "Checking for updates"
+                } else if !view.connected {
+                    "Connect to a daemon to check for updates."
                 } else if !check {
                     "This daemon does not support plugin update checks."
                 } else {
@@ -1769,7 +1773,7 @@ mod tests {
     #[test]
     fn a_part_is_lit_only_while_the_plugin_adds_to_it() {
         let logs = HashMap::new();
-        let none = PluginsView { manager_install: None, gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[], logs: &logs, aot: &Default::default() };
+        let none = PluginsView { connected: true, manager_install: None, gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[], logs: &logs, aot: &Default::default() };
         let mut config = AppConfig::default();
         let mut plugin = alias();
         let lit = |config: &AppConfig, plugin: &PluginListItem| {
@@ -2039,6 +2043,7 @@ mod tests {
             }
             self.gallery.revision = Default::default();
             let view = PluginsView {
+                connected: true,
                 manager_install: None,
                 gallery: &self.gallery,
                 features: crate::protocol::ServerFeatures {

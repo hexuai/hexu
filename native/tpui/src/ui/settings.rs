@@ -306,6 +306,7 @@ pub enum PluginAction {
 /// Read-only view of daemon plugin state passed into Settings → Plugins.
 #[derive(Clone, Copy)]
 pub struct PluginsView<'a> {
+    pub connected: bool,
     pub manager_install: Option<bool>,
     pub gallery: &'a crate::plugins::Gallery,
     pub features: crate::protocol::ServerFeatures,
