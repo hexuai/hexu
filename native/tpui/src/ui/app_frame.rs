@@ -92,13 +92,15 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.changes.everything();
     }
     state.sync_manager(&ctx);
+    state.sync_resource_qos(&ctx);
     crate::arena::tick(state, &ctx);
     crate::spydr::tick(state, &ctx);
     crate::bug_reports::tick(state, &ctx);
     state.watch_import(&ctx);
     state.poll_browser_events(&ctx);
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
-    let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
+    let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending()
+        || state.manager.resources.sampling() || state.manager.resources.confirming();
     handle_space_hold(&ctx, state, input_snap.now_time);
 
     if state.vibe.tick_audio(input_snap.now_time) {
@@ -125,6 +127,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         }
         show_yolo_confirm_modal(&ctx, state);
         show_detach_confirm_modal(&ctx, state);
+        state.confirm_manager_resource_action(&ctx);
         if let Some(wheel) = held_preview_wheel {
             restore_preview_wheel(&ctx, wheel);
         }
@@ -240,6 +243,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if matches!(state.active_view, ActiveView::Processes | ActiveView::Cleanup)
         || (!phone && state.explorer_shows_processes())
         || state.fs_stats.is_active()
+        || state.manager.resources.sampling()
         || state.processes.controls_io()
         || (!defer_bg
             && (state.config.show_cpu_use || state.processes.is_active() || state.shows_disk_tab())
@@ -475,9 +479,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     add_project::show_add_project(&ctx, state);
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
+    state.confirm_manager_resource_action(&ctx);
     show_loss_question(&ctx, state);
     accounts::show_account_dialog(&ctx, state);
     let is_covered = state.loss_question.is_some()
+        || state.manager.resources.confirming()
         || state.account_dialog.is_some()
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()

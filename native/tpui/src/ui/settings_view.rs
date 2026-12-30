@@ -277,6 +277,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         if previous_vsync != state.config.vsync {
             state.on_vsync_changed(ui.ctx());
         }
+        state.sync_resource_qos(ui.ctx());
         state.sync_compiled_plugin_uis();
         state.enforce_active_view_enabled();
         state.sync_theme(ui.ctx());

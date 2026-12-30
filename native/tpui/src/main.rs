@@ -402,6 +402,7 @@ impl PaseoApp {
             }
             if !self.updater_started {
                 self.updater_started = true;
+                self.state.processes.recover_qos(&self.ctx);
                 icon_atlas::clear_preloaded_icons();
                 self.updater = Updater::spawn(self.state.config.download_updates, &self.ctx);
                 perf::keep_in_memory();
@@ -603,6 +604,7 @@ impl eframe::App for PaseoApp {
 
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.state.processes.shutdown();
         let _ = self.state.dictation.stop_all();
         dictation::flush_output_mute();
         self.state.shutdown_browser();

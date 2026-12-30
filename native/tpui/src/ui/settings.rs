@@ -221,6 +221,19 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
         },
     },
     ExperimentalFeature {
+        id: "experimental_resource_qos",
+        title: "Automatic resource QoS",
+        description: "Show Auto-optimize and agent priorities in Resources. Under pressure, background agents yield CPU and disk time to focused work.",
+        get: |config| config.experimental_resource_qos,
+        set: |config, enabled| {
+            config.experimental_resource_qos = enabled;
+            if !enabled {
+                config.auto_optimize = false;
+            }
+        },
+        on_toggle: |_, _| {},
+    },
+    ExperimentalFeature {
         id: "microvm",
         title: "Run agents in microVMs",
         description: "Offer disposable jobs and persistent smolvm sessions in local workspaces. Normal chats stay on the daemon.",
@@ -506,6 +519,7 @@ pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool 
             "settings.doctor" => SettingsSection::Doctor,
             "settings.experimental"
             | "settings.experimental_aot_plugins"
+            | "settings.experimental_resource_qos"
             | "settings.microvm"
             | "settings.experimental_plugin_catalog" => SettingsSection::Experimental,
             "settings.updates" => SettingsSection::Updates,
@@ -1114,11 +1128,9 @@ fn show_experimental_section(
                         }
                         badge(ui, p, Tone::Warning, "Experimental");
                     });
-                    if feature.id == "microvm" {
-                        search::highlight(ui, p, feature.title, rect);
-                        if is_on {
-                            super::microvm::settings(ui, p, &mut config.microvm, action);
-                        }
+                    search::highlight(ui, p, feature.title, rect);
+                    if feature.id == "microvm" && is_on {
+                        super::microvm::settings(ui, p, &mut config.microvm, action);
                     }
                 });
             });
@@ -4508,7 +4520,7 @@ mod tests {
         let (_, controls, texts) = run_frame(&ctx, &mut config, &mut time, Vec::new());
         assert!(texts.iter().any(|t| t.contains("Experimental features are under active development")));
         assert!(texts.iter().any(|t| t == "Experimental"));
-        assert!(texts.iter().any(|t| t == "0 of 3 enabled"));
+        assert!(texts.iter().any(|t| t == "0 of 4 enabled"));
         assert!(
             !controls
                 .iter()
@@ -4524,7 +4536,7 @@ mod tests {
         assert!(action.config_changed);
         assert!(config.experimental_aot_plugins);
         assert_ne!(experimental_state_fingerprint(&config), initial_fp);
-        assert!(texts.iter().any(|t| t == "1 of 3 enabled"));
+        assert!(texts.iter().any(|t| t == "1 of 4 enabled"));
         assert!(controls
             .iter()
             .any(|(name, _)| name == "Reset all experimental features"));
@@ -4540,21 +4552,28 @@ mod tests {
         assert!(action.config_changed);
         assert!(config.experimental_plugin_catalog);
         assert!(matches!(action.plugin_action, Some(PluginAction::FetchCatalog)));
-        assert!(texts.iter().any(|t| t == "2 of 3 enabled"));
+        assert!(texts.iter().any(|t| t == "2 of 4 enabled"));
 
         let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Run agents in microVMs");
         assert!(action.config_changed && config.microvm.enabled);
-        assert!(texts.iter().any(|t| t == "3 of 3 enabled"));
+        assert!(texts.iter().any(|t| t == "3 of 4 enabled"));
         assert!(texts.iter().any(|t| t == "Workspace"));
         assert!(texts.iter().any(|t| t == "Network"));
         assert!(controls.iter().any(|(name, _)| name == "Check again"));
-        assert_eq!(enabled_experimental_count(&config), 3);
+        assert!(!config.experimental_resource_qos && !config.auto_optimize);
+        let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Automatic resource QoS");
+        assert!(action.config_changed && config.experimental_resource_qos);
+        assert!(!config.auto_optimize);
+        config.auto_optimize = true;
+        assert!(texts.iter().any(|t| t == "4 of 4 enabled"));
+        assert_eq!(enabled_experimental_count(&config), 4);
 
         let round_trip: AppConfig =
             serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
         assert!(round_trip.experimental_aot_plugins);
         assert!(round_trip.experimental_plugin_catalog);
         assert!(round_trip.microvm.enabled);
+        assert!(round_trip.experimental_resource_qos && round_trip.auto_optimize);
 
         // Clicking Reset all experimental features disables all experimental flags.
         let (action, controls, texts) = click(
@@ -4568,9 +4587,10 @@ mod tests {
         assert!(!config.experimental_aot_plugins);
         assert!(!config.experimental_plugin_catalog);
         assert!(!config.microvm.enabled);
+        assert!(!config.experimental_resource_qos && !config.auto_optimize);
         assert_eq!(enabled_experimental_count(&config), 0);
         assert_eq!(experimental_state_fingerprint(&config), 0);
-        assert!(texts.iter().any(|t| t == "0 of 3 enabled"));
+        assert!(texts.iter().any(|t| t == "0 of 4 enabled"));
         assert!(!controls
             .iter()
             .any(|(name, _)| name == "Reset all experimental features"));

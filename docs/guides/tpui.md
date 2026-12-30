@@ -315,6 +315,17 @@ Use the reset icon beside a control to restore its default. **Reset to defaults*
 
 **Resources** shows CPU, RAM, disk, network, DB activity, and processes (agents/terminals/scripts) by project/agent (**Simple**/**Standard**/**Expert**), plus per-project disk, FS/SQLite stats, leftover systemd units, scratch files, sessions/memories, and cleanup. Menu beside **Refresh** sets daemon CPU limit ([limits](daemon.md#memory-and-cpu-limits)).
 
+To let background work yield CPU and disk time, enable **Settings → Experimental → Automatic resource QoS**. Then
+turn on **Auto-optimize** in Resources on a local host outside Flatpak. Both switches default to off.
+Select **High**, **Normal** (default), **Low** or **Background** on an agent row. Focused and High agents
+stay responsive. Under sustained CPU, memory, disk activity or free space pressure, TPUI lowers priority
+for Low and Background agents and heavy Normal consumers. Hover the status badge to see recent changes.
+
+Turning off either switch, disconnecting or quitting restores the original settings. After a crash,
+TPUI checks its private restore journal on startup and skips reused process IDs. Linux uses writable
+workspace weights only for an isolated agent. Without permission to restore nice, TPUI leaves nice
+unchanged and can still lower I/O priority. The badge reports restrictions and failed restores.
+
 ![Processes of each agent with their CPU, memory and disk use](../images/screenshots/tpui-resources.png)
 
 **Cleanup** (`paseo-cleanup`) lists silent subagents and >1 h agent-spawned host processes (excl. MCP servers; click opens chat), plus >=7 d idle agents/workspaces and empty projects for single/bulk archive/remove (skips pinned/open/busy). Dirty or unmerged worktrees list separately with reasons and cannot archive there. Ending an idle agent's subagents reloads; failures stay listed with errors.
