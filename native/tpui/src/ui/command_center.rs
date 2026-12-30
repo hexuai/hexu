@@ -5,6 +5,7 @@ use crate::clipboard::write_clipboard_text;
 use crate::config::{ContentWidthPreset, DensityPreset, SidebarSort};
 use crate::diff_cache::with_explorer_state;
 use crate::icons::{FileIcon, Icon};
+use crate::keybindings::ShortcutAction;
 use crate::session::kept_scroll;
 use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind, model_name, relative_time};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
@@ -21,6 +22,7 @@ use egui::{
     Vec2, text::LayoutJob, text::TextWrapping,
 };
 use fastframe_fonts::Weight;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -60,6 +62,7 @@ enum Command {
     SplitWithTerminal,
     SplitWithBrowser,
     SplitWithCua,
+    ToggleMaximizePane,
     CloseSplitPane,
     UnsplitAll,
     NextSplitPane,
@@ -263,10 +266,11 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
             if matches!(command, Command::Open(_)) && !usable {
                 continue;
             }
+            let shortcut = command.shortcut(state);
             let row = MenuRow {
                 icon: Some(command.icon()),
                 label: command.menu_label(state),
-                shortcut: command.shortcut(state),
+                shortcut: &shortcut,
                 selected: command.is_checked(state),
                 ..Default::default()
             };
@@ -281,7 +285,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 86] = [
+    const ALL: [Self; 87] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -297,6 +301,7 @@ impl Command {
         Self::SplitWithTerminal,
         Self::SplitWithBrowser,
         Self::SplitWithCua,
+        Self::ToggleMaximizePane,
         Self::CloseSplitPane,
         Self::UnsplitAll,
         Self::NextSplitPane,
@@ -438,7 +443,8 @@ impl Command {
             }
             Self::SplitWithBrowser => state.browser.handle.is_some(),
             Self::SplitWithCua => state.cua_available(),
-            Self::CloseSplitPane
+            Self::ToggleMaximizePane
+            | Self::CloseSplitPane
             | Self::UnsplitAll
             | Self::NextSplitPane
             | Self::PrevSplitPane
@@ -474,6 +480,13 @@ impl Command {
                     "Pin current workspace"
                 }
             }
+            Self::ToggleMaximizePane => {
+                if state.is_split_pane_maximized() {
+                    "Restore split layout"
+                } else {
+                    "Maximize active pane"
+                }
+            }
             _ => self.label(),
         }
     }
@@ -495,6 +508,7 @@ impl Command {
             Self::SplitWithTerminal => "Split with terminal",
             Self::SplitWithBrowser => "Split with browser",
             Self::SplitWithCua => "Split with Computer Use",
+            Self::ToggleMaximizePane => "Maximize / restore split pane",
             Self::CloseSplitPane => "Close pane",
             Self::UnsplitAll => "Show only this pane",
             Self::NextSplitPane => "Next pane",
@@ -602,6 +616,7 @@ impl Command {
             Self::SplitWithTerminal => "split pane terminal shell side by side",
             Self::SplitWithBrowser => "split pane browser web preview side by side",
             Self::SplitWithCua => "split pane cua computer use desktop side by side",
+            Self::ToggleMaximizePane => "zoom maximize restore expand collapse split pane fullscreen",
             Self::CloseSplitPane => "pane unsplit close",
             Self::UnsplitAll => "unsplit exit single pane maximize close split",
             Self::NextSplitPane => "pane switch cycle focus split",
@@ -701,6 +716,7 @@ impl Command {
             Self::SplitWithTerminal => Icon::SquareTerminal,
             Self::SplitWithBrowser => Icon::Globe,
             Self::SplitWithCua => Icon::Monitor,
+            Self::ToggleMaximizePane => Icon::Maximize2,
             Self::UnsplitAll => Icon::SquareMinus,
             Self::NextSplitPane => Icon::ArrowRight,
             Self::PrevSplitPane => Icon::ArrowLeft,
@@ -774,39 +790,49 @@ impl Command {
         }
     }
 
-    fn shortcut(self, state: &AppState) -> &'static str {
+    fn shortcut(self, state: &AppState) -> Cow<'static, str> {
+        let kb = &state.config.keybindings;
+        let mapped = |action: ShortcutAction| Cow::Owned(kb.display_for(action));
         match self {
-            Self::NewWorkspace => "Ctrl+N",
-            Self::NewAgentInWorkspace => "Ctrl+T",
-            Self::CloseTab => "Ctrl+W",
-            Self::CloseSplitPane => "Ctrl+Shift+W",
-            Self::UnsplitAll => "Ctrl+Alt+\\",
-            Self::SplitHorizontal => "Ctrl+\\",
-            Self::SplitVertical => "Ctrl+Shift+\\",
-            Self::NextSplitPane => "Ctrl+]",
-            Self::PrevSplitPane => "Ctrl+[",
-            Self::NewTabGroup => "Ctrl+Shift+G",
-            Self::ToggleBroadcastAll => "Ctrl+Shift+M",
-            Self::NextAttention => "Ctrl+Shift+I",
-            Self::StepWorkspace { back: true } if !cfg!(target_os = "macos") => "Alt+Left",
-            Self::StepWorkspace { back: false } if !cfg!(target_os = "macos") => "Alt+Right",
-            Self::NextTab => "Ctrl+Tab",
-            Self::PrevTab => "Ctrl+Shift+Tab",
-            Self::FocusComposer => "Ctrl+L",
-            Self::ToggleDictation => "Ctrl+D",
-            Self::ToggleSidebar => "Ctrl+B",
-            Self::ToggleExplorer => "Ctrl+E",
-            Self::Find => "Ctrl+F",
-            Self::AnswerRequest { allow: true } => "Alt+Enter",
-            Self::AnswerRequest { allow: false } => "Alt+Shift+Backspace",
-            Self::ToggleFocus => "Ctrl+Shift+F",
-            Self::CycleTheme => "Ctrl+Alt+T",
-            Self::Stroll => "Ctrl+Shift+P",
-            Self::ToggleVibeMode => "Ctrl+Shift+J",
-            Self::ToggleZen => "Ctrl+Shift+H",
-            Self::ToggleQuickTerminal => "Ctrl+`",
-            Self::Open(Page::Tasks) if state.config.use_better_paseo_kanban() => "Ctrl+Shift+Y",
-            _ => "",
+            Self::NewWorkspace => mapped(ShortcutAction::NewWorkspace),
+            Self::NewAgentInWorkspace => mapped(ShortcutAction::NewAgent),
+            Self::CloseTab => mapped(ShortcutAction::CloseTab),
+            Self::ToggleMaximizePane => mapped(ShortcutAction::ToggleMaximizePane),
+            Self::CloseSplitPane => mapped(ShortcutAction::CloseSplitPane),
+            Self::UnsplitAll => mapped(ShortcutAction::UnsplitAll),
+            Self::SplitHorizontal => mapped(ShortcutAction::SplitRight),
+            Self::SplitVertical => mapped(ShortcutAction::SplitDown),
+            Self::NextSplitPane => mapped(ShortcutAction::NextSplitPane),
+            Self::PrevSplitPane => mapped(ShortcutAction::PrevSplitPane),
+            Self::NewTabGroup => mapped(ShortcutAction::NewTabGroup),
+            Self::ToggleBroadcastAll => mapped(ShortcutAction::ToggleBroadcast),
+            Self::NextAttention => mapped(ShortcutAction::NextAttention),
+            Self::StepWorkspace { back: true } if !cfg!(target_os = "macos") => {
+                Cow::Borrowed("Alt+Left")
+            }
+            Self::StepWorkspace { back: false } if !cfg!(target_os = "macos") => {
+                Cow::Borrowed("Alt+Right")
+            }
+            Self::NextTab => Cow::Borrowed("Ctrl+Tab"),
+            Self::PrevTab => Cow::Borrowed("Ctrl+Shift+Tab"),
+            Self::FocusComposer => mapped(ShortcutAction::FocusComposer),
+            Self::ToggleDictation => mapped(ShortcutAction::ToggleDictation),
+            Self::ToggleSidebar => mapped(ShortcutAction::ToggleSidebar),
+            Self::ToggleExplorer => mapped(ShortcutAction::ToggleExplorer),
+            Self::Find => Cow::Borrowed("Ctrl+F"),
+            Self::AnswerRequest { allow: true } => Cow::Borrowed("Alt+Enter"),
+            Self::AnswerRequest { allow: false } => Cow::Borrowed("Alt+Shift+Backspace"),
+            Self::ToggleFocus => mapped(ShortcutAction::FocusMode),
+            Self::CycleTheme => mapped(ShortcutAction::CycleTheme),
+            Self::Stroll => mapped(ShortcutAction::Stroll),
+            Self::ToggleVibeMode => mapped(ShortcutAction::VibeMode),
+            Self::ToggleZen => mapped(ShortcutAction::ZenMode),
+            Self::ToggleQuickTerminal => mapped(ShortcutAction::QuickTerminal),
+            Self::Settings => mapped(ShortcutAction::OpenSettings),
+            Self::Open(Page::Tasks) if state.config.use_better_paseo_kanban() => {
+                mapped(ShortcutAction::OpenTasks)
+            }
+            _ => Cow::Borrowed(""),
         }
     }
 
@@ -825,6 +851,7 @@ impl Command {
             Self::ToggleZen => state.config.zen_mode,
             Self::ToggleYoloMode => state.yolo_mode,
             Self::ToggleBroadcastAll => state.broadcast.active,
+            Self::ToggleMaximizePane => state.is_split_pane_maximized(),
             Self::UnsplitAll => state.is_split(),
             _ => false,
         }
@@ -3478,7 +3505,7 @@ fn paint_item(
                             .max_rect(rect.with_max_x(right))
                             .layout(egui::Layout::right_to_left(egui::Align::Center)),
                     );
-                    key_cap(&mut child, p, shortcut);
+                    key_cap(&mut child, p, &shortcut);
                     right = child.cursor().right() - 8.0;
                 }
                 if let Some((badge_text, accent)) = command.status_badge(state) {
@@ -3772,6 +3799,9 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             let content =
                 crate::tabs_layout::PaneContent::cua(state.selected_workspace_id.clone());
             state.open_content_in_split(content, crate::tabs_layout::SplitAxis::Horizontal);
+        }
+        Command::ToggleMaximizePane => {
+            state.toggle_maximize_split_pane(None);
         }
         Command::CloseSplitPane => {
             if let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane) {

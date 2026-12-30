@@ -180,6 +180,7 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
         state.quick_terminal.hide();
     }
     if !usable
+        || state.keybinding_recorder.is_some()
         || state.command_center.open
         || state.yolo_confirm_open
         || state.loss_question.is_some()
@@ -189,6 +190,10 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
     {
         return;
     }
+    let custom_binding = state
+        .config
+        .keybindings
+        .is_overridden(crate::keybindings::ShortcutAction::QuickTerminal);
     let is_open = state.quick_terminal.open.is_some();
     // A text field and the shell of a terminal tab keep plain backtick/tilde.
     let typing = ctx.text_edit_focused()
@@ -207,8 +212,9 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
                     repeat,
                     modifiers,
                 } if is_backtick_key(*key, *physical_key) => {
-                    let chord = modifiers.command_only()
-                        || (modifiers.command && modifiers.shift && !modifiers.alt);
+                    let chord = !custom_binding
+                        && (modifiers.command_only()
+                            || (modifiers.command && modifiers.shift && !modifiers.alt));
                     // Plain ` toggles open/closed; Shift+` (~) opens when closed while staying
                     // available for paths like `cd ~` inside an open Quick Terminal.
                     let plain = !typing

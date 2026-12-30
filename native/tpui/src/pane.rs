@@ -365,6 +365,13 @@ pub fn changes_in(secs: i64) {
     }
 }
 
+/// The part changes after `wait`, scheduling a single wakeup without spinning idle frames.
+pub fn changes_in_duration(wait: Duration) {
+    if OWNER.get().is_some() && !wait.is_zero() {
+        ask(wait);
+    }
+}
+
 /// The part shows a time in seconds, or a figure that is counted all the time.
 pub fn changes_every_second() {
     if OWNER.get().is_some() {

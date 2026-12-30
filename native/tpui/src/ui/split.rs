@@ -2,6 +2,7 @@
 
 use crate::compaction;
 use crate::icons::Icon;
+use crate::keybindings::ShortcutAction;
 use crate::protocol::AgentStatus;
 use crate::state::{AppState, ConnectionState};
 use crate::tabs_layout::{
@@ -33,7 +34,8 @@ enum SplitAction {
     Focus(u64),
     SplitPane(u64, SplitAxis),
     ClosePane(u64),
-    MaximizePane(Option<PaneContent>),
+    ToggleMaximize(u64),
+    UnsplitTo(Option<PaneContent>),
     SwapPane(u64),
     MovePaneTo(u64, u64),
     AssignContent(u64, PaneContent),
@@ -157,19 +159,35 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
     let pane_order = layout.pane_ids();
     let mut actions: Vec<SplitAction> = Vec::new();
     let mut visible_browsers: Vec<String> = Vec::new();
-    let mut path = Vec::new();
-    render_node(
-        ui,
-        state,
-        opts,
-        &layout.root,
-        layout.active_pane,
-        &pane_order,
-        bounds,
-        &mut path,
-        &mut visible_browsers,
-        &mut actions,
-    );
+    if let Some(max_id) = layout.maximized_pane() {
+        render_leaf(
+            ui,
+            state,
+            opts,
+            max_id,
+            layout.content_of_pane(max_id),
+            true,
+            true,
+            &pane_order,
+            bounds,
+            &mut visible_browsers,
+            &mut actions,
+        );
+    } else {
+        let mut path = Vec::new();
+        render_node(
+            ui,
+            state,
+            opts,
+            &layout.root,
+            layout.active_pane,
+            &pane_order,
+            bounds,
+            &mut path,
+            &mut visible_browsers,
+            &mut actions,
+        );
+    }
     state.sync_browser_screencasts(visible_browsers);
     // The message box below belongs to all of the panes.
     if state.split_has_agent_pane() {
@@ -181,7 +199,10 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
             SplitAction::Focus(pane_id) => state.focus_split_pane(pane_id),
             SplitAction::SplitPane(pane_id, axis) => state.split_pane(pane_id, axis, None),
             SplitAction::ClosePane(pane_id) => state.close_split_pane(pane_id),
-            SplitAction::MaximizePane(content) => state.unsplit_to_content(content),
+            SplitAction::ToggleMaximize(pane_id) => {
+                state.toggle_maximize_split_pane(Some(pane_id));
+            }
+            SplitAction::UnsplitTo(content) => state.unsplit_to_content(content),
             SplitAction::SwapPane(pane_id) => {
                 if let Some(layout) = &mut state.split_layout {
                     layout.swap_with_next(pane_id);
@@ -296,6 +317,7 @@ fn render_node(
                 *pane_id,
                 content.as_ref(),
                 *pane_id == active_pane,
+                false,
                 pane_order,
                 rect,
                 visible_browsers,
@@ -476,6 +498,7 @@ fn render_leaf(
     pane_id: u64,
     content: Option<&PaneContent>,
     is_active: bool,
+    is_maximized: bool,
     pane_order: &[u64],
     rect: Rect,
     visible_browsers: &mut Vec<String>,
@@ -514,6 +537,7 @@ fn render_leaf(
             pane_id,
             content,
             is_active,
+            is_maximized,
             pane_order,
             header_rect,
             actions,
@@ -596,6 +620,7 @@ fn render_pane_header(
     pane_id: u64,
     content: Option<&PaneContent>,
     is_active: bool,
+    is_maximized: bool,
     pane_order: &[u64],
     rect: Rect,
     actions: &mut Vec<SplitAction>,
@@ -636,12 +661,34 @@ fn render_pane_header(
     };
     let mut right = rect.right() - 14.0;
     // The keys work on the active pane only.
-    let key = |shortcut: &'static str| if is_active { shortcut } else { "" };
+    let key = |action: ShortcutAction| {
+        if is_active {
+            state.config.keybindings.display_for(action)
+        } else {
+            String::new()
+        }
+    };
+    let close_key = key(ShortcutAction::CloseSplitPane);
     let close = IconButton::new(Icon::X, "Close pane")
         .tiny()
-        .shortcut(key("Ctrl+Shift+W"));
+        .shortcut(&close_key);
     if close.show_at(ui, p, Pos2::new(right, cy), id.with("close")).clicked() {
         actions.push(SplitAction::ClosePane(pane_id));
+    }
+    right -= 24.0;
+
+    let max_key = key(ShortcutAction::ToggleMaximizePane);
+    let (max_icon, max_tip) = if is_maximized {
+        (Icon::Minimize2, "Restore split layout")
+    } else {
+        (Icon::Maximize2, "Maximize pane")
+    };
+    let max_btn = IconButton::new(max_icon, max_tip)
+        .tiny()
+        .active(is_maximized)
+        .shortcut(&max_key);
+    if max_btn.show_at(ui, p, Pos2::new(right, cy), id.with("maximize")).clicked() {
+        actions.push(SplitAction::ToggleMaximize(pane_id));
     }
     right -= 24.0;
 
@@ -680,12 +727,18 @@ fn render_pane_header(
                 )
                 .clicked()
             };
-            if row(ui, Icon::Columns2, "Split right", key("Ctrl+\\")) {
+            let split_r_key = key(ShortcutAction::SplitRight);
+            if row(ui, Icon::Columns2, "Split right", &split_r_key) {
                 actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Horizontal));
                 ui.close();
             }
-            if row(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\")) {
+            let split_d_key = key(ShortcutAction::SplitDown);
+            if row(ui, Icon::Rows2, "Split down", &split_d_key) {
                 actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Vertical));
+                ui.close();
+            }
+            if row(ui, max_icon, max_tip, &max_key) {
+                actions.push(SplitAction::ToggleMaximize(pane_id));
                 ui.close();
             }
             if row(ui, Icon::ArrowLeftRight, "Swap with next pane", "") {
@@ -703,8 +756,9 @@ fn render_pane_header(
                 actions.push(SplitAction::BroadcastAllPanes);
                 ui.close();
             }
-            if row(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\")) {
-                actions.push(SplitAction::MaximizePane(content.cloned()));
+            let unsplit_key = key(ShortcutAction::UnsplitAll);
+            if row(ui, Icon::SquareMinus, "Show only this pane", &unsplit_key) {
+                actions.push(SplitAction::UnsplitTo(content.cloned()));
                 ui.close();
             }
         });
@@ -945,11 +999,16 @@ fn render_pane_header(
             )
             .clicked()
         };
-        if row(ui, Icon::Columns2, "Split right", key("Ctrl+\\")) {
+        let split_r_key = key(ShortcutAction::SplitRight);
+        if row(ui, Icon::Columns2, "Split right", &split_r_key) {
             actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Horizontal));
         }
-        if row(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\")) {
+        let split_d_key = key(ShortcutAction::SplitDown);
+        if row(ui, Icon::Rows2, "Split down", &split_d_key) {
             actions.push(SplitAction::SplitPane(pane_id, SplitAxis::Vertical));
+        }
+        if row(ui, max_icon, max_tip, &max_key) {
+            actions.push(SplitAction::ToggleMaximize(pane_id));
         }
         if row(ui, Icon::ArrowLeftRight, "Swap with next pane", "") {
             actions.push(SplitAction::SwapPane(pane_id));
@@ -969,10 +1028,11 @@ fn render_pane_header(
             actions.push(SplitAction::Equalize);
         }
         menu_separator(ui, p);
-        if row(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\")) {
-            actions.push(SplitAction::MaximizePane(content.cloned()));
+        let unsplit_key = key(ShortcutAction::UnsplitAll);
+        if row(ui, Icon::SquareMinus, "Show only this pane", &unsplit_key) {
+            actions.push(SplitAction::UnsplitTo(content.cloned()));
         }
-        if row(ui, Icon::X, "Close pane", key("Ctrl+Shift+W")) {
+        if row(ui, Icon::X, "Close pane", &close_key) {
             actions.push(SplitAction::ClosePane(pane_id));
         }
     };
