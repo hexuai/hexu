@@ -415,6 +415,12 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
   if (realHost === "") return;
 
   const tpEntry = join(import.meta.dirname, "..", "tp", "index.ts");
+  const tpVersionFile = join(import.meta.dirname, "..", "tp", "version.ts");
+  const createdTpVersion = !existsSync(tpVersionFile);
+  if (createdTpVersion) {
+    writeFileSync(tpVersionFile, 'export const VERSION = "test";\n');
+  }
+  try {
   const tpWrapper = `#!/bin/sh\nexec "${process.execPath}" "${tpEntry}" "$@"\n`;
   const makeMockPaseo = (ver: string) =>
     [
@@ -539,4 +545,9 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
   const updateDone = await runRealInstallSh(freshHome);
   assert.equal(updateDone.status, 0, updateDone.output);
   assert.equal(readFileSync(join(freshHome, ".paseo", "plugins", "sortie", "index.server.ts"), "utf8"), "sortie-v2\n");
+  } finally {
+    if (createdTpVersion) {
+      rmSync(tpVersionFile, { force: true });
+    }
+  }
 });

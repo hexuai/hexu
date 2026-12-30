@@ -84,7 +84,7 @@
     <span class="clock"></span>
   </div>
   {{tour}}
-  <p class="demo-note">The demos use sample workspaces, scripted interactions and simulated desktop, browser and terminal activity.</p>
+  <p class="demo-note">These TPUI recordings use scripted interactions and sample data.</p>
 </section>
 
 <section class="parts wrap" aria-labelledby="parts">
@@ -158,7 +158,7 @@
       <div class="group pair">
         <figure>
           {{demo upload}}
-          <figcaption><h3>Drop a file into a remote shell</h3><p>The <a href="https://github.com/maci0/turbopaseo/pull/157">Rex-inspired preview</a> streams a file to the host when you drop or paste it into the terminal. TPUI inserts the shell-escaped remote path at the cursor. Clipboard sync across hosts is opt-in.</p></figcaption>
+          <figcaption><h3>Drop a file into a remote shell</h3><p>TPUI streams a file to the host when you drop or paste it into the terminal. TPUI inserts the shell-escaped remote path at the cursor. Clipboard sync across hosts is opt-in.</p></figcaption>
         </figure>
         <figure>
           {{demo roam}}
@@ -193,12 +193,32 @@
 
     <div class="group pair">
       <figure>
-        {{shot tpui-spydr | A task split into subtasks in a web, each with its status | (min-width: 1000px) 590px, 94vw}}
+        {{demo spydr}}
         <figcaption><h3>Spydr splits large tasks</h3><p>Workers take the parts, another agent reviews each result, and you approve the last one. <a href="doc:tpui.md#spydr">About Spydr</a></p></figcaption>
       </figure>
       <figure>
         {{shot tpui-stroll | Pixel art agents walking and resting on a promenade by the sea at night | (min-width: 1000px) 590px, 94vw}}
         <figcaption><h3>Stroll</h3><p>Running agents walk the promenade, idle ones doze, and one that finished waits with a balloon. <a href="doc:tpui.md#stroll">About Stroll</a></p></figcaption>
+      </figure>
+    </div>
+
+    <div class="group wide-first">
+      <div class="say">
+        <h3>Bug triage</h3>
+        <p>Open a crash log and ask an agent to reproduce the bug in a separate checkout. Review the diagnosis, check the issue for private details and inspect the diff before opening a pull request.</p>
+        <p><a href="doc:tpui.md#bug-reports">Bug reports</a></p>
+      </div>
+      {{demo triage}}
+    </div>
+
+    <div class="group pair">
+      <figure>
+        {{demo resources}}
+        <figcaption><h3>Resource meters</h3><p>Track CPU, memory and disk activity. Open the database tile to see how much space you can reclaim.</p></figcaption>
+      </figure>
+      <figure>
+        {{demo reload}}
+        <figcaption><h3>Reload the daemon</h3><p>Run <code>tp reload</code> to replace the worker while agents and terminal sessions keep running.</p></figcaption>
       </figure>
     </div>
 
@@ -208,10 +228,14 @@
         <figcaption><h3>Resources by agent</h3><p>CPU, memory, disk and every process, grouped by the project and agent that started it. <a href="doc:tpui.md#resources-and-cleanup">About Resources</a></p></figcaption>
       </figure>
       <figure>
-        {{shot tpui-subscriptions | Claude and Codex accounts with usage bars, reset times and the next account for each provider | (min-width: 1000px) 590px, 94vw}}
+        {{shot tpui-subscriptions | Accounts with usage bars, reset times and the next account for each provider | (min-width: 1000px) 590px, 94vw}}
         <figcaption><h3>Subscriptions and their limits</h3><p>Compare usage and reset times, then choose the account for the next agent. Requires paseo-subscriptions. <a href="doc:tpui.md#subscriptions">Manage accounts</a></p></figcaption>
       </figure>
     </div>
+    <details class="gallery">
+      <summary>Explore more TPUI screens</summary>
+      <div class="group pair">{{gallery}}</div>
+    </details>
   </div>
 </section>
 

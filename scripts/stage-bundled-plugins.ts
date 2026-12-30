@@ -5,6 +5,7 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stageSubscriptionImport } from "./stage-subscription-import.ts";
 
 const PLUGIN_ID_RE = /^[a-z][a-z0-9-]*$/;
 const TOP_LEVEL_FILES = new Set([
@@ -122,6 +123,7 @@ export function stageBundledPlugins(srcRoot: string, destRoot: string): string[]
       }
     }
 
+    if (manifest.id === "paseo-subscriptions") stageSubscriptionImport(outDir);
     staged.push(manifest.id);
   }
 

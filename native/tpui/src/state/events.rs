@@ -412,6 +412,14 @@ impl AppState {
                             self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
                         }
                         self.answer_plugin(plugin_id, call, output);
+                    } else if plugin_id == crate::accounts::PLUGIN && method == "subscriptions.accounts.import" {
+                        let added = output.is_ok_and(|v| v["accountId"].as_str().is_some_and(|id| !id.is_empty()));
+                        if let Some(wizard) = self.setup.as_mut() {
+                            wizard.import_answered(call, added);
+                        }
+                        if matches!(self.connection, ConnectionState::Connected(_)) {
+                            self.ask_accounts("subscriptions.state", json!({ "refreshUsage": false }));
+                        }
                     } else if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
@@ -2252,12 +2260,15 @@ impl AppState {
                         self.show_toast(format!("Could not refresh usage: {reason}"));
                     } else if reads_accounts {
                         // The accounts last read stay, and the next ping asks again.
-                        log::warn!("could not read the subscription accounts: {reason}");
+                        log::warn!("could not read the subscription accounts");
                         // Without any, the open page would only say that there are none.
                         if self.active_view == ActiveView::Subscriptions
                             && self.subscriptions.accounts.is_empty()
                         {
-                            self.show_toast(format!("Could not load accounts: {reason}"));
+                            self.show_toast(match reason.as_str() {
+                                "timed out" => "Could not load accounts: timed out",
+                                _ => "Could not load accounts. Try again in Subscriptions.",
+                            });
                         }
                     } else if method == "stuck.purge" {
                         self.restore_purged(&reason);

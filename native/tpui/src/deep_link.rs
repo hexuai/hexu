@@ -664,7 +664,14 @@ mod ipc {
                 pid: std::process::id(),
             };
             let json = serde_json::to_vec(&endpoint).map_err(io::Error::other)?;
-            crate::session::write_private(&endpoint_file, &json)?;
+            let dir = endpoint_file
+                .parent()
+                .ok_or_else(|| io::Error::other("deep-link endpoint has no parent directory"))?;
+            let name = endpoint_file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| io::Error::other("deep-link endpoint has invalid file name"))?;
+            crate::session::write_private(dir, name, &json)?;
 
             let (tx, rx) = crossbeam_channel::bounded(16);
             let stop = Arc::new(AtomicBool::new(false));
