@@ -1158,7 +1158,7 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
         ScheduleCadence::Every { .. } => Some(format!("Runs {}", format_cadence(&s.cadence).to_lowercase())),
         ScheduleCadence::Other => Some("This app does not know when it runs".to_owned()),
     });
-    let (mut save, mut cancel) = (false, false);
+    let (mut save, mut cancel, mut compress) = (false, false, false);
     list_card(ui, p, |ui| {
         egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1172,6 +1172,17 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
                 if std::mem::take(&mut draft.wants_focus) {
                     field.request_focus();
                 }
+                if field.changed() && let Some(request) = &mut draft.compression {
+                    request.edited = true;
+                }
+                let available = state.schedule_compression_available();
+                let response = show_compress_button(ui, p, &draft, available);
+                let tip = if available {
+                    "Ask Manager to shorten the task while preserving its meaning"
+                } else {
+                    "Requires a connected host with Manager and plugin subscriptions"
+                };
+                compress = tooltip(response, p, tip, None).clicked();
             });
             form_row(ui, p, "Name", |ui| {
                 let width = ui.available_width();
@@ -1220,6 +1231,18 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
         state.send_cmd(UiCommand::SaveSchedule(fields));
     }
     state.schedules.editor = Some(draft);
+    if compress && !save {
+        state.compress_schedule_prompt();
+    }
+}
+
+fn show_compress_button(ui: &mut Ui, p: &Palette, draft: &ScheduleDraft, available: bool) -> egui::Response {
+    let button = if draft.compression.is_some() {
+        TextButton::new(ButtonKind::Secondary, "Compressing…").busy()
+    } else {
+        TextButton::new(ButtonKind::Secondary, "Compress").icon(Icon::Sparkles)
+    };
+    button.enabled(available && draft.can_compress()).show(ui, p)
 }
 
 /// Workspace and provider pickers for a new schedule.
@@ -2238,6 +2261,248 @@ mod tests {
         state.schedules.loaded = true;
         state.schedules.last_fetched = Some(std::time::Instant::now());
         (ctx, state)
+    }
+
+    fn compression_editor() -> (
+        egui::Context,
+        AppState,
+        tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+        crossbeam_channel::Sender<crate::client::DaemonEvent>,
+    ) {
+        let (ctx, mut state) = state_with_schedules();
+        let (cmd_tx, commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+        let mut info = crate::protocol::ServerInfo::default();
+        info.features.plugin_subscriptions = true;
+        state.connection = ConnectionState::Connected(info);
+        state.active_view = crate::state::ActiveView::Schedules;
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: crate::manager::PLUGIN.into(),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        state.schedules.editor = Some(edit_draft(&state.schedules.items[0]));
+        (ctx, state, commands, events)
+    }
+
+    fn editor_frame(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) -> egui::FullOutput {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 900.0)));
+        let p = state.palette;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                screen_rect,
+                ..Default::default()
+            },
+            |ui| {
+                show_editor(ui, state, &p, true);
+            },
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    fn click_editor_button(ctx: &egui::Context, state: &mut AppState, label: &str) {
+        let pos = editor_frame(ctx, state, vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label} must be visible in the schedule form"));
+        for pressed in [true, false] {
+            editor_frame(
+                ctx,
+                state,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    fn compression_sub(
+        commands: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+        expected: &str,
+    ) -> u64 {
+        match commands.try_recv().expect("compression request") {
+            UiCommand::PluginRpcSubscribe {
+                plugin_id,
+                method,
+                input,
+                sub,
+            } => {
+                assert_eq!(plugin_id, crate::manager::PLUGIN);
+                assert_eq!(method, "manager.schedule.compress");
+                assert_eq!(input["prompt"], expected);
+                sub
+            }
+            command => panic!("expected compression request, got {command:?}"),
+        }
+    }
+
+    #[test]
+    fn compress_button_in_create_and_edit_forms_is_disabled_when_empty_or_busy() {
+        let (ctx, mut state, mut commands, _) = compression_editor();
+        for id in [None, Some("a".into())] {
+            state.schedules.editor = Some(ScheduleDraft {
+                id,
+                prompt: "  ".into(),
+                ..Default::default()
+            });
+            click_editor_button(&ctx, &mut state, "Compress");
+            assert!(commands.try_recv().is_err(), "whitespace must disable Compress");
+
+            state.schedules.editor.as_mut().unwrap().prompt = "Please check the reports".into();
+            click_editor_button(&ctx, &mut state, "Compress");
+            compression_sub(&mut commands, "Please check the reports");
+
+            click_editor_button(&ctx, &mut state, "Compressing…");
+            assert!(
+                commands.try_recv().is_err(),
+                "an in-flight request must disable Compress"
+            );
+        }
+    }
+
+    #[test]
+    fn compress_reply_replaces_the_open_draft_and_reports_word_counts() {
+        let (ctx, mut state, mut commands, events) = compression_editor();
+        click_editor_button(&ctx, &mut state, "Compress");
+        let sub = compression_sub(&mut commands, "Look for what changed.");
+        events
+            .send(crate::client::DaemonEvent::PluginSubscription {
+                plugin_id: crate::manager::PLUGIN.into(),
+                sub,
+                news: crate::client::PluginNews::Event(json!({ "prompt": "Find changes." })),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let editor = state.schedules.editor.as_ref().unwrap();
+        assert_eq!(editor.prompt, "Find changes.");
+        assert!(editor.can_compress());
+        assert_eq!(state.schedules.items[0].prompt, "Look for what changed.");
+        let toast = state.toast_text().unwrap();
+        assert!(toast.contains("4 → 2"), "{toast}");
+        assert!(matches!(commands.try_recv(), Ok(UiCommand::PluginRpcRelease { sub: id, .. }) if id == sub));
+    }
+
+    #[test]
+    fn compress_reply_preserves_newer_input_even_after_editing_back() {
+        let (ctx, mut state, mut commands, _) = compression_editor();
+        for revert in [false, true] {
+            state.schedules.editor = Some(edit_draft(&state.schedules.items[0]));
+            click_editor_button(&ctx, &mut state, "Compress");
+            let sub = compression_sub(&mut commands, "Look for what changed.");
+            state.schedules.editor.as_mut().unwrap().wants_focus = true;
+            editor_frame(&ctx, &mut state, vec![]);
+            editor_frame(
+                &ctx,
+                &mut state,
+                vec![egui::Event::Text(" Update the report too.".into())],
+            );
+            assert_ne!(
+                state.schedules.editor.as_ref().unwrap().prompt,
+                "Look for what changed."
+            );
+            if revert {
+                let key = egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                };
+                editor_frame(
+                    &ctx,
+                    &mut state,
+                    vec![key, egui::Event::Text("Look for what changed.".into())],
+                );
+                assert_eq!(
+                    state.schedules.editor.as_ref().unwrap().prompt,
+                    "Look for what changed."
+                );
+            }
+            let newer = state.schedules.editor.as_ref().unwrap().prompt.clone();
+            state.schedule_compression_news(
+                sub,
+                crate::client::PluginNews::Event(json!({ "prompt": "Find changes." })),
+            );
+            assert_eq!(state.schedules.editor.as_ref().unwrap().prompt, newer);
+            assert!(state.schedules.editor.as_ref().unwrap().can_compress());
+            assert!(state.toast.is_none());
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(UiCommand::PluginRpcRelease { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn compress_reply_ignores_a_cancelled_draft_and_another_schedules_request() {
+        let (ctx, mut state, mut commands, _) = compression_editor();
+        click_editor_button(&ctx, &mut state, "Compress");
+        let old = compression_sub(&mut commands, "Look for what changed.");
+        click_editor_button(&ctx, &mut state, "Cancel");
+        assert!(state.schedules.editor.is_none());
+
+        state.schedules.editor = Some(edit_draft(&state.schedules.items[1]));
+        click_editor_button(&ctx, &mut state, "Compress");
+        let new = compression_sub(&mut commands, "Look for what changed.");
+        assert_ne!(new, old);
+
+        state.schedule_compression_news(
+            old,
+            crate::client::PluginNews::Event(json!({ "prompt": "Find changes." })),
+        );
+        let editor = state.schedules.editor.as_ref().unwrap();
+        assert_eq!(editor.id.as_deref(), Some("b"));
+        assert_eq!(editor.prompt, "Look for what changed.");
+        assert!(editor.compression.is_some());
+        assert!(state.toast.is_none());
+
+        state.schedule_compression_news(
+            new,
+            crate::client::PluginNews::Event(json!({ "prompt": "List changes." })),
+        );
+        assert_eq!(state.schedules.editor.as_ref().unwrap().prompt, "List changes.");
+    }
+
+    #[test]
+    fn compress_failure_keeps_the_original_and_allows_retry() {
+        let (ctx, mut state, mut commands, _) = compression_editor();
+        click_editor_button(&ctx, &mut state, "Compress");
+        let sub = compression_sub(&mut commands, "Look for what changed.");
+        state.schedule_compression_news(
+            sub,
+            crate::client::PluginNews::Event(json!({ "error": "Provider unavailable" })),
+        );
+        assert_eq!(
+            state.schedules.editor.as_ref().unwrap().prompt,
+            "Look for what changed."
+        );
+        let toast = state.toast_text().unwrap();
+        assert!(
+            toast.contains("Could not compress task") && toast.contains("Provider unavailable"),
+            "{toast}"
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(UiCommand::PluginRpcRelease { .. })
+        ));
+
+        click_editor_button(&ctx, &mut state, "Compress");
+        assert_ne!(compression_sub(&mut commands, "Look for what changed."), sub);
     }
 
     #[test]

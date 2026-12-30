@@ -265,6 +265,8 @@ Spydr and new schedules list pinned workspaces first, then project groups in sid
 2. **Runs in**: pick [workspace or project folder](#choosing-a-workspace), assistant, cadence, time zone → **Save**.
 3. Row shows destination; expand for **Workspace** link. Search by workspace, project, or directory.
 
+In either schedule form, choose **Compress** below the task to shorten the draft with Manager. Review the result before saving.
+
 Use **Run now**, pause, or resume.
 
 ### Importing sessions

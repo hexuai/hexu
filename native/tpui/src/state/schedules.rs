@@ -1,8 +1,15 @@
-use super::{AppState, ConnectionState, OnAgents};
-use crate::client::UiCommand;
+use super::{ActiveView, AppState, ConnectionState, OnAgents};
+use crate::client::{PluginNews, UiCommand};
+use crate::manager::PLUGIN;
+use crate::pane::Pane;
 use crate::protocol::{ScheduleRun, ScheduleSummary, ScheduleTarget};
+use crate::toast::Toast;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+
+// These subscription IDs are separate from the compiled plugin's IDs.
+pub(super) const COMPRESSION_SUB_START: u64 = 1 << 63;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleDerivedState {
@@ -49,6 +56,7 @@ pub struct SchedulesState {
     pub editor: Option<ScheduleDraft>,
     pub next_save_seq: u64,
     pub saving_seq: Option<u64>,
+    next_compression_sub: u64,
 }
 
 /// The schedule open in the editor.
@@ -72,9 +80,90 @@ pub struct ScheduleDraft {
     pub error: Option<String>,
     /// Puts the cursor into the task once.
     pub wants_focus: bool,
+    pub(crate) compression: Option<PromptCompression>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PromptCompression {
+    sub: u64,
+    pub(crate) edited: bool,
+}
+
+impl ScheduleDraft {
+    pub(crate) fn can_compress(&self) -> bool {
+        !self.saving && self.compression.is_none() && !self.prompt.trim().is_empty()
+    }
 }
 
 impl AppState {
+    pub(crate) fn schedule_compression_available(&self) -> bool {
+        self.manager_available() && self.features().plugin_subscriptions
+    }
+
+    pub(crate) fn compress_schedule_prompt(&mut self) {
+        if !self.schedule_compression_available() {
+            return;
+        }
+        let Some(editor) = self.schedules.editor.as_mut().filter(|editor| editor.can_compress()) else {
+            return;
+        };
+        let sub = COMPRESSION_SUB_START + self.schedules.next_compression_sub;
+        self.schedules.next_compression_sub += 1;
+        let command = UiCommand::PluginRpcSubscribe {
+            plugin_id: PLUGIN.into(),
+            method: "manager.schedule.compress".into(),
+            input: json!({ "prompt": editor.prompt }),
+            sub,
+        };
+        if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(command).is_ok()) {
+            self.show_toast(Toast::failed("Could not compress task").detail("Connection is closed"));
+            return;
+        }
+        editor.compression = Some(PromptCompression { sub, edited: false });
+        self.changes.pane(Pane::Page);
+    }
+
+    pub(crate) fn schedule_compression_news(&mut self, sub: u64, news: PluginNews) {
+        let output = match news {
+            PluginNews::Live => return,
+            PluginNews::Event(event) => {
+                self.send_cmd(UiCommand::PluginRpcRelease { plugin_id: PLUGIN.into(), sub });
+                event.get("prompt").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| {
+                    event.get("error").and_then(Value::as_str).unwrap_or("Manager returned an invalid reply").to_owned()
+                })
+            }
+            PluginNews::Refused(reason) => Err(reason),
+            PluginNews::Ended | PluginNews::Lost => Err("Connection to Manager ended".into()),
+        };
+
+        let Some(editor) = &mut self.schedules.editor else { return };
+        let Some(request) = editor.compression.take_if(|request| request.sub == sub) else { return };
+        self.changes.pane(Pane::Page);
+        if request.edited || editor.saving || self.active_view != ActiveView::Schedules {
+            return;
+        }
+
+        let toast = match output {
+            Ok(prompt) if prompt.trim().is_empty() => Toast::failed("Could not compress task")
+                .detail("Manager returned an empty task"),
+            Ok(prompt) if prompt.trim().chars().count() < editor.prompt.trim().chars().count() => {
+                let before = editor.prompt.split_whitespace().count();
+                let after = prompt.split_whitespace().count();
+                editor.prompt = prompt;
+                Toast::done("Task compressed").detail(format!("Words {before} → {after}"))
+            }
+            Ok(_) => Toast::done("Task unchanged").detail("Manager did not return a shorter task"),
+            Err(reason) => Toast::failed("Could not compress task").detail(reason),
+        };
+        self.show_toast(toast);
+    }
+
+    pub(super) fn schedule_compression_disconnected(&mut self) {
+        if let Some(request) = self.schedules.editor.as_ref().and_then(|editor| editor.compression.as_ref()) {
+            self.schedule_compression_news(request.sub, PluginNews::Lost);
+        }
+    }
+
     pub(crate) fn refresh_schedules_if_due(&mut self) {
         const REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
         if !self.schedules.loading
