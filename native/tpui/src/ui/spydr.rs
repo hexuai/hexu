@@ -21,15 +21,14 @@ use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
     ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, label_at, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
-    segmented_control, select, text_field, toggle_switch, truncated_galley, wrapped_galley,
+    segmented_control, select, stepper, text_field, toggle_switch, truncated_galley, wrapped_galley,
 };
 use egui::{
-    Align, Color32, CornerRadius, DragValue, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Ui,
+    Align, Color32, CornerRadius, Key, Layout, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Ui,
     UiBuilder, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
 use std::collections::{BTreeMap, HashSet};
-use std::ops::RangeInclusive;
 use look::{Look, PILL};
 use web::{Card, Mode, Scene, Spider, Stage, plate};
 
@@ -44,7 +43,6 @@ const SPLIT_WIDTH: f32 = 760.0;
 const ROOMY_WIDTH: f32 = 1080.0;
 const MAP: Vec2 = Vec2::new(176.0, 116.0);
 const BANNER_HEIGHT: f32 = 52.0;
-const STEPPER: Vec2 = Vec2::new(96.0, 24.0);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Screen {
@@ -1548,44 +1546,6 @@ fn depth_select(
     picked
 }
 
-/// A number that can be typed or dragged, between two buttons.
-fn stepper(
-    ui: &mut Ui,
-    p: &Palette,
-    name: &str,
-    value: &mut usize,
-    range: RangeInclusive<usize>,
-    step: usize,
-) {
-    let (least, most, now) = (*range.start(), *range.end(), *value);
-    let button = |ui: &mut Ui, icon, tooltip: String, is_on: bool| {
-        let button = IconButton::new(icon, &tooltip).small();
-        ui.add_enabled_ui(is_on, |ui| button.show(ui, p)).inner.clicked()
-    };
-    ui.allocate_ui_with_layout(STEPPER, Layout::left_to_right(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if button(ui, Icon::Minus, format!("{name}: less"), now > least) {
-            *value = now.saturating_sub(step).max(least);
-        }
-        ui.scope(|ui| {
-            let style = ui.style_mut();
-            // Padding makes number taller than buttons, shifting second button down.
-            style.spacing.button_padding.y = 0.0;
-            style.text_styles.insert(style.drag_value_text_style.clone(), ui_font(Weight::Medium, 13.0));
-            let visuals = &mut style.visuals;
-            visuals.override_text_color = Some(p.foreground);
-            visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-            visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-            let number = DragValue::new(&mut *value).range(range).speed(0.05 * step as f32);
-            let resp = ui.add_sized(Vec2::new(40.0, 22.0), number);
-            resp.widget_info(|| WidgetInfo { label: Some(name.into()), ..WidgetInfo::drag_value(true, *value as f64) });
-        });
-        if button(ui, Icon::Plus, format!("{name}: more"), now < most) {
-            *value = (now + step).min(most);
-        }
-    });
-}
-
 fn alternate<'a>(providers: &[&'a ProviderSnapshotEntry], except: &str, preferred: &str) -> Option<&'a str> {
     providers
         .iter()
@@ -2197,10 +2157,11 @@ mod tests {
         let mut app = App::new(vec2(1280.0, 1000.0));
         let label = find(&app.settle(), "Agents at once").unwrap();
         // Buttons flank the number below the label.
+        const STEPPER: f32 = 96.0;
         let row = label.bottom() + 16.0;
-        app.click_at(pos2(label.left() + STEPPER.x - 12.0, row));
+        app.click_at(pos2(label.left() + STEPPER - 12.0, row));
         assert_eq!(app.state.spydr.settings().concurrency, 5);
-        app.click_at(pos2(label.left() + STEPPER.x * 0.5, row));
+        app.click_at(pos2(label.left() + STEPPER * 0.5, row));
         app.frame(vec![Event::Text("12".into())]);
         app.press(Key::Enter);
         app.settle();

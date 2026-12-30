@@ -17,6 +17,7 @@ use egui::{
 use fastframe_fonts::Weight;
 use std::collections::HashMap;
 use std::f32::consts::TAU;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 pub(super) fn category_height() -> f32 {
@@ -4448,6 +4449,25 @@ pub fn dialog_with_actions(
     (confirmed || cancel).then_some(confirmed)
 }
 
+/// Scrolls the content of a dialog that is taller than `most`. The bar lies in the padding of the
+/// dialog, beside the content.
+pub fn dialog_scroll(ui: &mut Ui, most: f32, content: impl FnOnce(&mut Ui)) {
+    // What a hovered row reaches beyond the text of the dialog.
+    const OVERHANG: i8 = 4;
+    const BAR_ROOM: f32 = 18.0;
+    let (at, width) = (ui.cursor().min, ui.available_width());
+    let overhang = f32::from(OVERHANG);
+    let area = Rect::from_min_size(at - Vec2::new(overhang, 0.0), Vec2::new(overhang + width + BAR_ROOM, most));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    egui::ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(&mut child, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin { left: OVERHANG, ..Default::default() }).show(ui, |ui| {
+            ui.set_width(width);
+            content(ui);
+        });
+    });
+    ui.advance_cursor_after_rect(Rect::from_min_size(at, Vec2::new(width, child.min_rect().height())));
+}
+
 /// The buttons below the content of a dialog, from the right. The row has a height of its own, as a
 /// centred layout would fill the height that the dialog had before.
 pub fn dialog_buttons(ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
@@ -4456,6 +4476,80 @@ pub fn dialog_buttons(ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
         ui.spacing_mut().item_spacing.x = 8.0;
         buttons(ui);
     });
+}
+
+/// A number that can be typed or dragged, between two buttons.
+pub fn stepper(ui: &mut Ui, p: &Palette, name: &str, value: &mut usize, range: RangeInclusive<usize>, step: usize) {
+    stepper_in_words(ui, p, name, value, range, step, 40.0, |number| number.to_string());
+}
+
+/// A [`stepper`] that shows its number as `words`, in a room of `width`. The buttons go to the next
+/// multiple of `step`.
+#[allow(clippy::too_many_arguments)]
+pub fn stepper_in_words(
+    ui: &mut Ui,
+    p: &Palette,
+    name: &str,
+    value: &mut usize,
+    range: RangeInclusive<usize>,
+    step: usize,
+    width: f32,
+    words: impl Fn(usize) -> String,
+) {
+    let (least, most, now) = (*range.start(), *range.end(), *value);
+    let button = |ui: &mut Ui, icon, tooltip: String, is_on: bool| {
+        let button = IconButton::new(icon, &tooltip).small();
+        ui.add_enabled_ui(is_on, |ui| button.show(ui, p)).inner.clicked()
+    };
+    let size = Vec2::new(ui_row(width + 48.0) + 8.0, ui_row(24.0));
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if button(ui, Icon::Minus, format!("{name}: less"), now > least) {
+            *value = (now.saturating_sub(1) / step * step).max(least);
+        }
+        ui.scope(|ui| {
+            let style = ui.style_mut();
+            // Its usual padding makes the number larger than its room, which moves the second button.
+            style.spacing.button_padding = Vec2::new(2.0, 0.0);
+            style.text_styles.insert(style.drag_value_text_style.clone(), ui_font(Weight::Medium, 13.0));
+            let visuals = &mut style.visuals;
+            visuals.override_text_color = Some(p.foreground);
+            visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+            let digits = |text: &str| text.chars().filter(char::is_ascii_digit).collect::<String>().parse().ok();
+            let number = egui::DragValue::new(&mut *value)
+                .range(range)
+                .speed(0.05 * step as f32)
+                .custom_formatter(|number, _| words(number as usize))
+                .custom_parser(digits);
+            let resp = ui.add_sized(Vec2::new(ui_row(width), ui_row(22.0)), number);
+            resp.widget_info(|| WidgetInfo { label: Some(name.into()), ..WidgetInfo::drag_value(true, *value as f64) });
+        });
+        if button(ui, Icon::Plus, format!("{name}: more"), now < most) {
+            *value = ((now / step + 1) * step).min(most);
+        }
+    });
+}
+
+/// A name with its value beside it, or below it where there is little room.
+pub fn fact_row(ui: &mut Ui, p: &Palette, name: &str, value: &str) {
+    let width = ui.available_width();
+    let font = ui_font(Weight::Regular, 13.0);
+    if width < ui_row(380.0) {
+        ui.label(RichText::new(name).font(ui_font(Weight::Regular, 12.0)).color(p.foreground_muted));
+        ui.add(egui::Label::new(RichText::new(value).font(font).color(p.foreground)).wrap());
+        ui.add_space(4.0);
+        return;
+    }
+    let column = ui_row(160.0);
+    let galley = wrapped_galley(ui, value, font.clone(), p.foreground, width - column);
+    let line = galley.rows.first().map_or(0.0, |row| row.height());
+    let size = Vec2::new(width, ui_row(24.0) + galley.size().y - line);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let center = rect.top() + ui_row(12.0);
+    paint_cached_text(ui.painter(), Pos2::new(rect.left(), center), Align2::LEFT_CENTER, name, font, p.foreground_muted);
+    let top = row_galley_top(ui.painter(), center, &galley);
+    label_at(ui, Pos2::new(rect.left() + column, top), galley);
 }
 
 /// A tinted message with an icon.

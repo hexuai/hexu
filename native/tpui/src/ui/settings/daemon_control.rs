@@ -21,9 +21,9 @@ use crate::tp::{
 };
 use crate::ui::widgets::{
     CONTROL_HEIGHT, FieldStyle, IconButton, Tone, badge, badge_width, command_box, confirm_dialog,
-    copy_button, field_fill, fold_row, label_at, notice, paint_cached_text, paint_focus_ring,
+    copy_button, fact_row, field_fill, fold_row, notice, paint_cached_text, paint_focus_ring,
     paint_hover, paint_icon, paint_spinner, paint_truncated_text, paint_waiting_ring,
-    row_galley_top, segmented_control, text_field, wrapped_galley,
+    segmented_control, text_field,
 };
 use crossbeam_channel::{Receiver, Sender};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -2104,26 +2104,6 @@ fn paint_loading_mark(ui: &Ui, p: &Palette, center: Pos2) {
     } else {
         paint_waiting_ring(ui.painter(), center, 5.5, p.foreground_muted);
     }
-}
-
-fn fact_row(ui: &mut Ui, p: &Palette, name: &str, value: &str) {
-    let width = ui.available_width();
-    let font = ui_font(Weight::Regular, 13.0);
-    if width < ui_row(380.0) {
-        ui.label(RichText::new(name).font(ui_font(Weight::Regular, 12.0)).color(p.foreground_muted));
-        ui.add(egui::Label::new(RichText::new(value).font(font).color(p.foreground)).wrap());
-        ui.add_space(4.0);
-        return;
-    }
-    let column = ui_row(160.0);
-    let galley = wrapped_galley(ui, value, font.clone(), p.foreground, width - column);
-    let line = galley.rows.first().map_or(0.0, |row| row.height());
-    let size = Vec2::new(width, ui_row(24.0) + galley.size().y - line);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let center = rect.top() + ui_row(12.0);
-    paint_cached_text(ui.painter(), Pos2::new(rect.left(), center), Align2::LEFT_CENTER, name, font, p.foreground_muted);
-    let top = row_galley_top(ui.painter(), center, &galley);
-    label_at(ui, Pos2::new(rect.left() + column, top), galley);
 }
 
 #[cfg(test)]
