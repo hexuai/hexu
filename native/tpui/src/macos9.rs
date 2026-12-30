@@ -113,10 +113,11 @@ pub fn ridges(p: &Painter, span: Rect, center: f32, gap: f32) {
 pub fn caption(p: &Painter, rect: Rect, kind: WindowButton, hot: bool, held: bool, focus: bool) {
     let r = aligned(p, rect);
     let w = pixel(p);
-    frame(p, r, FACE, true);
+    let mut m = Mesh::default();
+    bevel(&mut m, r, FACE, true, w);
     let inner = r.shrink(2.0 * w);
-    frame(
-        p,
+    bevel(
+        &mut m,
         inner,
         if held {
             SHADOW
@@ -126,7 +127,9 @@ pub fn caption(p: &Painter, rect: Rect, kind: WindowButton, hot: bool, held: boo
             FACE
         },
         held,
+        w,
     );
+    p.add(Shape::mesh(m));
     match kind {
         WindowButton::Close => {}
         WindowButton::MaximizeRestore => {
@@ -374,6 +377,28 @@ pub fn preview(p: &Painter, r: Rect) {
                     TEXT,
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caption_batches_bevels_into_single_mesh() {
+        let ctx = egui::Context::default();
+        for (hot, held) in [(false, false), (true, false), (true, true)] {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let r = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(16.0));
+                caption(ui.painter(), r, WindowButton::Close, hot, held, false);
+            });
+            out.textures_delta.clear();
+            assert_eq!(out.shapes.len(), 1, "close caption must emit one batched mesh for both bevels");
+            let Shape::Mesh(mesh) = &out.shapes[0].shape else {
+                panic!("expected batched mesh for caption");
+            };
+            assert!(mesh.is_valid() && !mesh.is_empty());
         }
     }
 }

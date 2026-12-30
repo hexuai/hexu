@@ -62,6 +62,9 @@ pub fn show_timeline_for(
     let p = state.palette;
     let anim_time = state.anim_time();
     let now_secs = state.frame_now_secs;
+    if is_active_pane {
+        state.find.clear_scrolled();
+    }
     find::prepare(state, &agent_id);
     let agent = state.agents.get(&agent_id).map(|a| &a.snapshot);
     let permissions = agent
@@ -177,6 +180,7 @@ pub fn show_timeline_for(
         remote_images: &state.remote_images,
         remote_image_requests: &remote_image_requests,
         find_active: is_active_pane && state.find.open && !state.find.query.trim().is_empty(),
+        find_key: if is_active_pane && state.find.open { state.find.render_key() } else { 0 },
         execution_selection: &execution_selection,
         execution_jump: &execution_jump,
     };
@@ -425,7 +429,9 @@ pub fn show_timeline_for(
     }
     if is_active_pane {
         state.find.first_row = first.get().map(|(row, _)| row);
-        find::show_bar(ui, state, &p, view, overview_shown);
+        if pane_id.is_some() {
+            find::show_bar(ui, state, &p, view, overview_shown);
+        }
     }
     if wants_older || seek_older {
         state.fetch_older(&agent_id);
@@ -647,6 +653,7 @@ fn show_provider_subagent_timeline(
         remote_images: &state.remote_images,
         remote_image_requests: &remote_image_requests,
         find_active: false,
+        find_key: 0,
         execution_selection: &execution_selection,
         execution_jump: &execution_jump,
     };

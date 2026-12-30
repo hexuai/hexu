@@ -716,6 +716,22 @@ impl Rows {
     }
 }
 
+/// Whether `drawer` with `id` is currently gliding in or out, or about to toggle.
+pub fn is_drawer_moving(id: Id, open: bool) -> bool {
+    if !motion::is_on() {
+        return false;
+    }
+    FLOW.with_borrow(|f| {
+        let Some(drawer) = f.drawers.get(&id) else {
+            return false;
+        };
+        if drawer.seen < f.since() {
+            return false;
+        }
+        drawer.open != open || drawer.slack.left != 0.0 || drawer.slack.speed != 0.0
+    })
+}
+
 /// Lets a part of the page glide in by `travel` and out again. `drawn` is what it painted, or
 /// nothing while it is closed, when it keeps the `travel` it had. Runs after everything it covers is
 /// painted.

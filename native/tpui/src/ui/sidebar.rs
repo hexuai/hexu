@@ -109,6 +109,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
     let visibility = if full_width { 1.0 } else { state.zen_panels.visibility() };
     // The controls that move to the bar of Zen mode are painted on their way there.
     let controls = full_width || !state.zen_panels.flying();
+    let has_graph = !motion::is_calm() || state.zen_panels.flying();
     let normal_left = ui.available_rect_before_wrap().left();
     let mut body = |ui: &mut Ui| {
         let home_dx = normal_left - ui.max_rect().left();
@@ -250,7 +251,9 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             ui.max_rect().max,
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
-            let key = u64::from(super::vibe::orb_listening(state));
+            let key = u64::from(super::vibe::orb_listening(state))
+                | (u64::from(controls) << 1)
+                | (u64::from(has_graph) << 2);
             pane::area(ui, Part { place: footer, key, ..part("footer") }, |ui| {
                 show_footer(ui, state, &p, separate_status, home_dx, controls);
             });
@@ -271,9 +274,10 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             .default_size(width)
             .show_separator_line(false)
             .frame(frame);
+        let sidebar_key = u64::from(controls) | (u64::from(has_graph) << 1);
         FitPanel { id, panel, widths: Rangef::new(220.0, 600.0) }
             .show_dock(ui, fit::DockEdge::Left, width, frame, visibility, |ui| {
-                pane::show(ui, Pane::Sidebar, ui.max_rect(), |ui| {
+                pane::show_sliding(ui, Pane::Sidebar, sidebar_key, ui.max_rect(), |ui| {
                     body(ui);
                     0.0
                 })
@@ -767,6 +771,7 @@ fn header_part_key(state: &AppState) -> u64 {
     state.config.ui_font_size.to_bits().hash(&mut hasher);
     (state.config.workspace_names as u8).hash(&mut hasher);
     state.workspaces_version.hash(&mut hasher);
+    state.zen_panels.flying().hash(&mut hasher);
     hasher.finish()
 }
 

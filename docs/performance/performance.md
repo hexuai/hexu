@@ -324,7 +324,7 @@ Use the links in each row to compare changes to the same part of the system.
 | Area | Measurements |
 | --- | --- |
 | Desktop scaling | [Tab groups, agent trees and Find](#tab-groups-agent-trees-and-find) · [Tab drawing and agent lists](#tab-drawing-and-agent-lists) · [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
-| Frame costs | [UI interactions](#ui-interaction-benchmark) · [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
+| Frame costs | [Sub-1 ms Zen, Find, Settings, Platinum and Agent Graph](#sub-1-ms-zen-find-settings-platinum-and-agent-graph-frames) · [UI interactions](#ui-interaction-benchmark) · [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
 | Diagnostics | [Process sampler](#process-sampler) · [Manager resource history](#manager-resource-history) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
 | Computer Use | [CUA desktop streaming and input](#cua-desktop-streaming-and-input) |
@@ -372,6 +372,78 @@ The CUA private-desktop panel uses a three-tier zero-network transport (falling 
 - **ZRLE-only (`16`, compression level 1) without `Tight`:** hit `59.7` FPS / `4.3%` CPU on flat UI, but dropped to `24.2` FPS at `74.5%` container CPU (`37.1 MB/s`) on the `960x600` photographic workload.
 - **Raw-only (`0`) + `CopyRect`:** hit `58.9` FPS / `20.0%` container CPU on `960x600` photographic, but saturated `129.4 MB/s` and `11.0%` host JS CPU (unsuitable for remote daemons).
 - **Direct container bridge TCP (`172.17.0.x:5901`):** `63.1` FPS / `19.9%` container / `2.5%` host JS on `Tight+TurboJPEG` vs `63.0` FPS / `19.2%` / `1.9%` over `docker exec` stdio; required bridge networking and an extra `inspect` call for no CPU win.
+
+## Sub-1 ms Zen, Find, Settings, Platinum and Agent Graph frames
+
+Seven targeted cuts bring Zen mid-flight transitions, Find, Settings, Mac OS 9 Platinum, Agent Graph views, and Glass/Aero Explorer views cleanly under the 1 ms UI-thread p95 budget without changing any pixel.
+
+- **GPU pane batch overlap (`native/tpui/src/pane/gpu.rs`):** [gpu.rs](../../native/tpui/src/pane/gpu.rs) pairs each sub-area in `Batch::areas` with its triangle index range and rejects non-overlapping batches by bounding box before checking triangles, removing quadratic `tris_overlap_areas` scans on dense views such as `PlatinumSettings`.
+- **Zen mid-flight retention (`native/tpui/src/pane.rs`, `native/tpui/src/ui/app_frame.rs`, `native/tpui/src/ui/sidebar.rs`, `native/tpui/src/ui/explorer.rs`):** [pane.rs](../../native/tpui/src/pane.rs) adds `show_sliding` (horizontal clip narrowing only while `clip.width() < place.width()`) and tracks `drawn_x` on `Kept` so sliding docks and contained chat rows stay retained during the Zen dock slide instead of forcing direct repaints via `paint_direct`.
+- **Find retention (`native/tpui/src/ui/find.rs`, `native/tpui/src/ui/page.rs`, `native/tpui/src/ui/timeline/view.rs`, `native/tpui/src/ui/timeline/rows.rs`, `native/tpui/src/flow.rs`):** Non-split Find renders its overlay bar outside `Pane::Conversation`, keys `Pane::Conversation` on `Find::render_key()`, tracks queued scroll frames via `Find::scrolled`, and keeps the other six panels retained on steady Find frames (`flow::is_drawer_moving` keeps `overview_drawer` direct while fading).
+- **Settings and Mac OS 9 Platinum (`native/tpui/src/ui/settings.rs`, `native/tpui/src/macos9.rs`, `native/tpui/src/ui/page.rs`):** [settings.rs](../../native/tpui/src/ui/settings.rs) retains the Settings header, left nav, Appearance theme grid, and below-grid cards with `Part::exact_clip` so offscreen theme previews stay culled while nav hover skips body repaints; [page.rs](../../native/tpui/src/ui/page.rs) retains the Mac OS 9 tab rail in `Pane::Chrome`; [macos9.rs](../../native/tpui/src/macos9.rs) batches `caption`'s outer and inner bevels into one `Mesh`.
+- **Agent Graph views and scratch reuse (`native/tpui/src/ui/agent_graph.rs`, `native/tpui/src/ui/agent_graph/atlas.rs`, `native/tpui/src/ui/agent_graph/views.rs`, `native/tpui/src/ui/agent_graph/views/art.rs`):** Static backdrop art (`valley`, `finder`, `rack`, `silk`, `vents`, `meter`) caches pre-tessellated `Arc<Mesh>` keyed on rect, tessellation options, and theme colors; each ambient tile retains via `pane::area`; `View` reuses per-frame scratch buffers, caches row height and axis labels, stores `(radius, radius_sq)` in `NameDiscs`, and pre-reserves `Canvas::planet` geometry.
+- **Board and Spydr timeline (`native/tpui/src/ui/explorer/board.rs`, `native/tpui/src/ui/spydr/timeline.rs`):** [board.rs](../../native/tpui/src/ui/explorer/board.rs) borrows posts and member slices instead of cloning per visible post; [timeline.rs](../../native/tpui/src/ui/spydr/timeline.rs) uses `paint_cached_text` on ruler ticks and rows.
+
+### Whole-frame measurements
+
+Baseline is `origin/main` at `c9596fe2`. Both binaries are locked `release` builds with `--features bench`, measured in four balanced AB/BA pairs at 1280x820 on Linux (Ryzen 9 9950X, Radeon RX 7900 XTX, load 4.35-5.35). GPU panes run 240 measured frames per scene; CPU fallback (`TPUI_BENCH_SHAPES=1`) runs 120 measured frames. Triples are median `p50/p95/p99` across the four runs (baseline → optimized). CPU covers layout through submission; GPU covers the render pass. Worker thread count is unchanged.
+
+Peak RSS across the 20 scenes: GPU panes `290.5 → 291.1 MiB`; CPU fallback `289.8 → 290.7 MiB`.
+
+**GPU panes (`wgpu`, 4 balanced AB/BA pairs, 240 frames):**
+
+| Scene | CPU µs (p50/p95/p99) | GPU µs (p50/p95/p99) | Ins p50 (M) | Cyc p50 (M) |
+| --- | ---: | ---: | ---: | ---: |
+| ZenFlight | 532/1,206/1,579 → 298/817/1,446 | 16/17/17 → 16/19/19 | 2.06 → 1.48 | 2.58 → 1.40 |
+| DenseFind | 1,165/2,084/2,541 → 124/572/1,855 | 24/25/25 → 21/21/21 | 8.21 → 0.58 | 5.56 → 0.56 |
+| Settings | 83/823/1,174 → 79/446/649 | 20/20/20 → 20/20/20 | 0.42 → 0.42 | 0.38 → 0.35 |
+| PlatinumSettings | 90/873/1,319 → 87/464/945 | 23/23/23 → 22/23/23 | 0.46 → 0.44 | 0.39 → 0.38 |
+| Platinum | 148/397/635 → 147/305/542 | 17/17/17 → 16/16/16 | 0.75 → 0.69 | 0.71 → 0.68 |
+| PlatinumBoard | 144/372/602 → 139/311/466 | 16/16/16 → 15/16/16 | 0.74 → 0.69 | 0.68 → 0.64 |
+| GraphOrbit | 244/521/659 → 208/393/800 | 32/33/33 → 32/33/33 | 1.77 → 1.72 | 1.20 → 1.01 |
+| GraphNear | 370/770/962 → 353/575/986 | 41/42/42 → 41/41/42 | 2.65 → 2.58 | 1.76 → 1.69 |
+| GraphGuild | 75/234/385 → 69/178/326 | 24/24/24 → 22/22/22 | 0.46 → 0.43 | 0.33 → 0.31 |
+| GraphPlatinum | 63/303/722 → 66/235/492 | 17/17/17 → 16/19/19 | 0.42 → 0.43 | 0.28 → 0.30 |
+| GraphSortie | 80/471/776 → 80/403/741 | 21/21/21 → 18/19/19 | 0.44 → 0.41 | 0.36 → 0.35 |
+| GraphSpydr | 76/337/541 → 77/296/503 | 21/21/21 → 17/18/19 | 0.46 → 0.42 | 0.32 → 0.35 |
+| GlassSortie | 176/457/629 → 196/537/1,062 | 17/17/17 → 17/17/17 | 0.93 → 0.92 | 0.84 → 0.94 |
+| GlassBoard | 189/415/623 → 204/499/780 | 17/17/17 → 17/17/17 | 0.97 → 0.96 | 0.89 → 0.95 |
+| GlassSpydr | 189/417/705 → 207/496/933 | 21/22/22 → 21/22/22 | 0.99 → 0.99 | 0.89 → 0.95 |
+| AeroSortie | 172/471/752 → 181/447/762 | 17/17/17 → 17/17/17 | 0.89 → 0.88 | 0.81 → 0.87 |
+| AeroBoard | 178/454/644 → 182/429/698 | 17/17/17 → 17/17/17 | 0.93 → 0.92 | 0.84 → 0.89 |
+| AeroSpydr | 203/477/730 → 200/461/754 | 21/22/22 → 21/21/22 | 1.02 → 1.02 | 0.95 → 0.97 |
+| LiquidGlass | 203/456/752 → 210/541/1,140 | 19/19/19 → 19/19/19 | 0.97 → 0.97 | 0.96 → 0.96 |
+| VistaAero | 193/445/666 → 201/511/764 | 19/19/19 → 19/20/20 | 0.93 → 0.93 | 0.92 → 0.95 |
+
+**CPU fallback (`TPUI_BENCH_SHAPES=1`, 4 balanced AB/BA pairs, 120 frames):**
+
+| Scene | CPU µs (p50/p95/p99) | GPU µs (p50/p95/p99) | Ins p50 (M) | Cyc p50 (M) |
+| --- | ---: | ---: | ---: | ---: |
+| ZenFlight | 490/727/1,048 → 387/643/991 | 17/20/21 → 17/20/21 | 3.14 → 2.49 | 2.51 → 1.93 |
+| DenseFind | 955/1,521/1,977 → 335/1,109/1,300 | 24/25/25 → 24/24/24 | 8.27 → 0.87 | 4.74 → 1.58 |
+| Settings | 162/761/1,038 → 139/359/724 | 21/21/21 → 21/21/21 | 0.50 → 0.51 | 0.80 → 0.66 |
+| PlatinumSettings | 164/851/1,093 → 135/376/490 | 20/21/21 → 20/21/21 | 0.51 → 0.49 | 0.80 → 0.61 |
+| Platinum | 162/433/704 → 135/259/382 | 24/24/24 → 24/24/24 | 0.82 → 0.78 | 0.75 → 0.67 |
+| PlatinumBoard | 163/349/670 → 150/258/420 | 24/24/24 → 23/24/24 | 0.81 → 0.77 | 0.80 → 0.72 |
+| GraphOrbit | 418/727/1,292 → 371/520/643 | 34/34/34 → 34/34/34 | 3.64 → 3.48 | 2.11 → 1.88 |
+| GraphNear | 696/1,086/1,389 → 631/937/1,316 | 42/43/43 → 42/43/43 | 6.32 → 6.32 | 3.54 → 3.26 |
+| GraphGuild | 116/211/285 → 114/195/370 | 30/30/31 → 26/27/27 | 0.56 → 0.53 | 0.57 → 0.55 |
+| GraphPlatinum | 117/293/597 → 110/265/563 | 32/35/35 → 31/31/31 | 0.49 → 0.55 | 0.56 → 0.53 |
+| GraphSortie | 170/477/656 → 146/322/487 | 26/26/26 → 24/24/24 | 0.50 → 0.50 | 0.77 → 0.72 |
+| GraphSpydr | 132/242/412 → 119/248/528 | 26/26/26 → 23/23/23 | 0.51 → 0.50 | 0.64 → 0.59 |
+| GlassSortie | 199/439/606 → 188/358/507 | 17/18/18 → 17/18/18 | 0.92 → 0.92 | 0.95 → 0.90 |
+| GlassBoard | 177/328/464 → 193/338/636 | 17/18/18 → 17/18/18 | 0.93 → 0.93 | 0.88 → 0.92 |
+| GlassSpydr | 185/320/601 → 157/304/479 | 22/22/22 → 22/22/22 | 0.99 → 0.99 | 0.91 → 0.78 |
+| AeroSortie | 210/433/766 → 162/319/529 | 17/18/18 → 17/18/18 | 0.88 → 0.89 | 0.97 → 0.80 |
+| AeroBoard | 179/319/461 → 181/283/423 | 17/18/18 → 17/18/18 | 0.90 → 0.90 | 0.89 → 0.86 |
+| AeroSpydr | 189/431/574 → 160/321/719 | 21/21/21 → 21/21/21 | 1.01 → 1.01 | 0.94 → 0.78 |
+| LiquidGlass | 222/494/717 → 186/304/488 | 19/20/20 → 19/20/20 | 0.92 → 0.92 | 1.07 → 0.92 |
+| VistaAero | 218/463/721 → 195/358/503 | 19/19/19 → 19/19/19 | 0.89 → 0.89 | 1.07 → 0.90 |
+
+### Verification and rejected variants
+
+- **Verification:** `tpui --bench-digest` matched `c9596fe2` on all 1,363 frames (0 diffs). Xvfb screenshot captures (`TPUI_SCRIPT` + `TPUI_SHOTS`) across Mac OS 9, Dark, Light, Vista Aero, Liquid Glass, Settings, Agent Graph, and Spydr on `wgpu`, Vulkan `llvmpipe`, and `glow` matched byte for byte on all 36 `base == cand` pairs and all 18 `cand kept == anew` pairs (`AE=0`). `cargo test --locked --bin tpui` passed 2,568 tests (0 failed, 5 ignored), and all five new work-count and cache tests failed on planted faults. macOS and Windows were not run locally.
+- **Rejected:** Unconditionally setting `wide = full` in `pane::show_sliding` broke `static_cb` folding at rest (`draws: groups` jumped from 720 to 4,560 and 949 digest frames differed); replacing feathered `rect_stroke` with crisp `edge()` on `macos9::caption` Minimize/Maximize icons shifted 32 anti-aliased pixels; wrapping `settings::theme_grid` in a default `pane::row` (with vertical `MARGIN` expansion) painted all 17 theme previews on viewport resize instead of only visible ones.
 
 ## Tab groups, agent trees and Find
 

@@ -5,10 +5,10 @@ use crate::state::{ActiveView, AppState};
 use crate::theme::Palette;
 use crate::ui::settings_view::show_settings;
 use crate::ui::sidebar::BAR_HEIGHT;
-use crate::ui::tab_rail::show_tab_rail;
+use crate::ui::tab_rail::{chrome_rail_key, show_tab_rail};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::{
-    CARD_RADIUS, across, agent_graph, arena, better_paseo, browser, bug_reports, composer,
+    CARD_RADIUS, across, agent_graph, arena, better_paseo, browser, bug_reports, composer, find,
     new_workspace, overview, plugins, processes, quick_terminal, schedules, session_import, skills,
     split, spydr, statistics, sweep, tab_drag, terminal, timeline, widgets, workspace_map,
 };
@@ -31,7 +31,25 @@ pub(super) fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on
     let spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let bar_id = ui.scope_id();
-    show_tab_rail(ui, state, p, tabs_on_left, shell_right, bar_id);
+    let sidebar_hidden = !state.show_left_sidebar || state.focus_mode || state.zen_panels.in_zen();
+    let retain_rail = !p.win2k
+        && !state.zen_panels.flying()
+        && !(state.yolo_mode && sidebar_hidden)
+        && !(state.vibe.shows_dock_orb() && sidebar_hidden)
+        && !egui::Popup::is_id_open(ui.ctx(), bar_id.with("new_tab_menu"));
+    if retain_rail {
+        let bar = Rect::from_min_size(
+            ui.cursor().min,
+            Vec2::new(ui.available_width(), BAR_HEIGHT),
+        );
+        let key = chrome_rail_key(state, tabs_on_left, bar.width(), state.zen_panels.visibility(), shell_right);
+        pane::show_with_key(ui, Pane::Chrome, key, bar, |ui| {
+            show_tab_rail(ui, state, p, tabs_on_left, shell_right, bar_id);
+            0.0
+        });
+    } else {
+        show_tab_rail(ui, state, p, tabs_on_left, shell_right, bar_id);
+    }
     ui.spacing_mut().item_spacing = spacing;
 
     let page = sheet.shrink(PAD);
@@ -383,10 +401,21 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                 .frame(well)
                 .show(ui, |ui| {
                     let from = motion::mark(ui);
+                    let view = ui.max_rect();
                     if !state.is_split() {
-                        tab_drag::register_drop_zone(ui.ctx(), None, ui.max_rect());
+                        tab_drag::register_drop_zone(ui.ctx(), None, view);
+                        if state.find.open
+                            && let Some(agent_id) = state.selected_agent_id.clone()
+                        {
+                            find::prepare(state, &agent_id);
+                        }
                     }
-                    pane::show(ui, Pane::Conversation, ui.max_rect(), |ui| {
+                    let find_key = if !state.is_split() && state.find.open {
+                        state.find.render_key()
+                    } else {
+                        0
+                    };
+                    pane::show_with_key(ui, Pane::Conversation, find_key, view, |ui| {
                         if state.is_split() {
                             split::show_split_view(ui, state, opts);
                             return 0.0;
@@ -397,14 +426,27 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
                         let wheel = if overview { overview::hold_wheel(ui, view) } else { Vec2::ZERO };
                         timeline::show_timeline(ui, state, opts);
                         let card_from = motion::mark(ui);
+                        let drawer_id = egui::Id::unique("overview_drawer");
+                        let drawer_moving = state.find.open && flow::is_drawer_moving(drawer_id, overview);
                         if overview {
                             ui.input_mut(|i| i.smooth_scroll_delta += wheel);
-                            overview::show_overview(ui, state, view);
+                            if drawer_moving {
+                                pane::paint_direct(|| overview::show_overview(ui, state, view));
+                            } else {
+                                overview::show_overview(ui, state, view);
+                            }
+                        }
+                        if drawer_moving {
+                            pane::stays_live();
                         }
                         let card = overview.then(|| card_from..motion::mark(ui));
-                        flow::drawer(ui, egui::Id::unique("overview_drawer"), card, Vec2::new(24.0, 0.0), true);
+                        flow::drawer(ui, drawer_id, card, Vec2::new(24.0, 0.0), true);
                         0.0
                     });
+                    if !state.is_split() && state.find.open {
+                        let overview_shown = overview::is_shown(state, view.width());
+                        find::show_bar(ui, state, p, view, overview_shown);
+                    }
                     if let Some(slide) = slide {
                         motion::shift(ui, from, slide, ui.clip_rect());
                     }
