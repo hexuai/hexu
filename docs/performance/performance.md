@@ -12,6 +12,14 @@
 
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.
 
+## Workspace picker
+
+The [picker](../../native/tpui/src/ui/workspace_picker.rs) groups workspaces when the menu opens or the query, project data, workspace data or nesting changes. Scrolling visits the visible rows plus one extra row. The schedule trigger remembers the workspace for its current folder until the folder or workspace revision changes.
+
+On a four-core Linux Sortie VM, the original Spydr menu laid out 128 choices per pass in about 1.05 ms in a warm debug build. The work-count test bounds layout to 11 rows in a 640 × 520 window with 154 workspaces.
+
+With 128 project roots and 63 icons, ten icon misses took 43 to 48 µs scanning the roots and 1.79 to 1.86 µs checking ancestors from the closest first. Each of three alternating runs averaged 10,000 batches in an isolated Rust 1.101.0 probe compiled with `-O`. Neither measurement covers release frame time.
+
 ## Settings plugin list
 
 The expanded card separates two fixed-height runs. Only cards intersecting the viewport and the expanded card register controls. The index rebuilds when the query, filter or plugin data changes.

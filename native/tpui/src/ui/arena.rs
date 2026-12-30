@@ -665,27 +665,10 @@ fn show_setup(ui: &mut Ui, state: &mut AppState) {
 
 /// Where the round takes place, for an arena that belongs to no workspace.
 fn show_workspace_choice(ui: &mut Ui, state: &mut AppState, p: &Palette) {
-    let current = state.arena.session(None).workspace.clone();
-    let known = current.as_ref().and_then(|id| state.workspaces.get(id));
-    let text = known.map_or("Choose workspace", |workspace| workspace.title_across_projects());
-    let style = SelectStyle { icon: Some(Icon::Folder), tooltip: "Workspace", max_text_width: 240., menu_width: 260., ..Default::default() };
-    let mut picked = None;
-    select(ui, p, "arena-workspace", text, style, |ui| {
-        let workspaces = state.sorted_workspace_ids.iter().filter_map(|id| state.workspaces.get(id));
-        for workspace in workspaces.filter(|workspace| !workspace.directory().is_empty()) {
-            let row = MenuRow {
-                label: workspace.title_across_projects(),
-                detail: workspace.name_beside_title(),
-                selected: current.as_ref() == Some(&workspace.id),
-                ..Default::default()
-            };
-            if menu_row(ui, p, row).clicked() {
-                picked = Some(workspace.id.clone());
-            }
-        }
-    });
-    if picked.is_some() {
-        state.arena.session_mut(None).workspace = picked;
+    let mut current = state.arena.session(None).workspace.clone();
+    let width = ui.available_width().min(320.0);
+    if super::workspace_picker::show(ui, state, p, "arena-workspace", width, &mut current, None) {
+        state.arena.session_mut(None).workspace = current;
     }
 }
 

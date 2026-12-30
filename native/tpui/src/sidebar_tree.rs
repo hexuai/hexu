@@ -660,16 +660,12 @@ impl SidebarTree {
         }
     }
 
-    fn build_workspace_projects<F>(
-        &mut self,
-        state: &AppState,
-        matches_ws: &F,
-        has_filter: bool,
+    pub(crate) fn workspace_projects<'a>(
+        state: &'a AppState,
+        matches_ws: impl Fn(&str) -> bool,
+        include_empty: bool,
         nested: bool,
-        mut first_section: bool,
-    ) where
-        F: Fn(&str) -> bool,
-    {
+    ) -> WorkspaceProjects<'a> {
         let mut group_map: HashMap<String, usize> = HashMap::new();
         let mut projects: Vec<ProjectGroup<'_>> = Vec::new();
         let mut unowned: Vec<&String> = Vec::new();
@@ -719,8 +715,7 @@ impl SidebarTree {
             }
         }
 
-        // Include empty projects when not filtering.
-        if !has_filter {
+        if include_empty {
             let focus = state.active_focus_set();
             for prj in state.empty_projects.iter().filter(|prj| focus.is_none_or(|set| set.members.contains(&prj.project_id))) {
                 let norm_dir = normalize_folder_path(&prj.project_root_path);
@@ -765,6 +760,22 @@ impl SidebarTree {
         } else {
             (0..projects.len()).map(|i| (i, 0u8)).collect()
         };
+
+        WorkspaceProjects { projects, ordered_nodes, unowned }
+    }
+
+    fn build_workspace_projects<F>(
+        &mut self,
+        state: &AppState,
+        matches_ws: &F,
+        has_filter: bool,
+        nested: bool,
+        mut first_section: bool,
+    ) where
+        F: Fn(&str) -> bool,
+    {
+        let WorkspaceProjects { projects, ordered_nodes, unowned } =
+            Self::workspace_projects(state, matches_ws, !has_filter, nested);
 
         // Roll up workspace counts (and parent links for folded CPU aggregation) without cloning IDs.
         let mut subtree_counts: Vec<usize> = projects.iter().map(|p| p.item_ids.len()).collect();
@@ -1635,14 +1646,20 @@ fn is_folded(state: &AppState, key: &str) -> bool {
     state.sidebar_filter.trim().is_empty() && state.collapsed_groups.contains(key)
 }
 
-struct ProjectGroup<'a> {
+pub(crate) struct ProjectGroup<'a> {
     label: String,
     /// The folder of the repository that this folder is a worktree of (fallback mode only).
     main_dir: Option<String>,
     scope: String,
     norm_dir: String,
     collapse_key: String,
-    item_ids: Vec<&'a String>,
+    pub(crate) item_ids: Vec<&'a String>,
+}
+
+pub(crate) struct WorkspaceProjects<'a> {
+    pub(crate) projects: Vec<ProjectGroup<'a>>,
+    pub(crate) ordered_nodes: Vec<(usize, u8)>,
+    pub(crate) unowned: Vec<&'a String>,
 }
 
 /// Depth-first directory containment nesting matching the Paseo `nested-workspaces` plugin.

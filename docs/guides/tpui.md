@@ -94,6 +94,12 @@ The [Computer Use plugin](../../plugins/cua-driver/README.md) on the daemon host
 - Keys: `Ctrl+1..9` open first 9 (hold Ctrl for numbers); `Alt+Left/Right` & mouse side buttons (`Ctrl+Cmd+arrow` macOS) visit history; `Alt+Q` cycles last 8 (`Q` steps, release opens).
 - Palette **Conversations** drops filler words ("the one where") and searches the 2 longest terms (daemon exact-phrase match).
 
+### Choosing a workspace
+
+In Spydr and new schedules, the picker lists pinned workspaces first, then groups the rest by project in sidebar order. Agent arena uses the same picker when opened outside a workspace. New schedules also offer project folders without a workspace.
+
+Type part of a workspace name, project, branch or path to filter the list. Use Up and Down to move between matches. Press Enter to choose a destination or Escape to keep the current one.
+
 ### Importing sessions
 
 Setup wizard **Choose sessions** opens importer after **Finish**; **Start fresh** leaves sessions untouched. Windows: run `tp start` from PowerShell/MSYS where agent commands work (MSYS needs `.exe` or npm `.cmd`, not aliases/functions).
