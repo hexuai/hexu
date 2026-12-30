@@ -1955,7 +1955,7 @@ pub(super) fn slider(
     range: RangeInclusive<f32>,
     step: f32,
     label: &str,
-) {
+) -> egui::Response {
     const KNOB: f32 = 7.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().clamp(36.0, 128.0), 20.0), Sense::click_and_drag());
     preview::focus_specimen(ui, label, &resp);
@@ -1992,7 +1992,7 @@ pub(super) fn slider(
         resp.widget_info(|| {
             egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label)
         });
-        return;
+        return resp;
     }
     let rail = |from: f32, to: f32| {
         Rect::from_x_y_ranges(from..=to, rect.center().y - 2.0..=rect.center().y + 2.0)
@@ -2028,6 +2028,7 @@ pub(super) fn slider(
     resp.widget_info(|| {
         egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label)
     });
+    resp
 }
 
 fn microphone_check(ui: &mut Ui, p: &Palette) {

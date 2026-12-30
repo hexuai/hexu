@@ -7,7 +7,7 @@
 
 use super::{
     ButtonKind, LocalAgents, Palette, RichText, STACK_ROW_WIDTH, TextButton, Ui, card, muted, row_rule,
-    section_gap, section_heading, setting_row, status_row,
+    section_gap, section_heading, setting_row, slider, status_row,
 };
 use crate::display::{home_relative, plural};
 use crate::icons::Icon;
@@ -20,10 +20,10 @@ use crate::tp::{
     SwitchRuntimeOutcome, TpCli, Trouble,
 };
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, FieldStyle, IconButton, Tone, badge, badge_width, command_box, confirm_dialog,
-    copy_button, field_fill, fold_row, label_at, notice, paint_cached_text, paint_focus_ring,
-    paint_hover, paint_icon, paint_spinner, paint_truncated_text, paint_waiting_ring,
-    row_galley_top, segmented_control, text_field, wrapped_galley,
+    CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, Tone, badge, badge_width,
+    command_box, confirm_dialog, copy_button, field_fill, fold_row, label_at, menu_row, notice,
+    paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_spinner, paint_truncated_text,
+    paint_waiting_ring, row_galley_top, segmented_control, select, text_field, wrapped_galley,
 };
 use crossbeam_channel::{Receiver, Sender};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -99,7 +99,7 @@ enum JobResult {
     ConfigUpdate {
         name: String,
         previous_value: String,
-        typed_draft: String,
+        typed_draft: Option<String>,
         result: Result<ConfigChange, Trouble>,
     },
     Logs {
@@ -139,6 +139,7 @@ pub struct DaemonControlState {
     // Config (`tp config`)
     config: Option<Result<ConfigList, Trouble>>,
     loading_config: bool,
+    // Only unsaved custom text overrides the mode inferred from the saved value.
     config_drafts: HashMap<String, String>,
     saving_config: HashSet<String>,
     config_errors: HashMap<String, String>,
@@ -356,7 +357,7 @@ impl DaemonControlState {
     }
 
     fn refresh_config(&mut self, ctx: &egui::Context) {
-        if self.loading_config || !self.can_spawn() {
+        if self.loading_config || !self.saving_config.is_empty() || !self.can_spawn() {
             return;
         }
         self.loading_config = true;
@@ -504,19 +505,14 @@ impl DaemonControlState {
         });
     }
 
-    fn apply_config_set(&mut self, ctx: &egui::Context, name: String, value: String) {
+    fn apply_config(&mut self, ctx: &egui::Context, name: String, value: Option<String>) {
         if self.saving_config.contains(&name) || !self.can_spawn() {
             return;
         }
-        let previous_value = self
-            .find_setting(&name)
-            .map(|s| s.value.clone())
-            .unwrap_or_default();
-        let typed_draft = value.clone();
-        // Optimistic UI update; reverted on request failure.
-        if let Some(setting) = self.find_setting_mut(&name) {
-            setting.value = value.clone();
-        }
+        let Some(setting) = self.find_setting_mut(&name) else { return };
+        let next = value.as_ref().unwrap_or(&setting.default).clone();
+        let previous_value = std::mem::replace(&mut setting.value, next);
+        let typed_draft = self.config_drafts.remove(&name);
         self.saving_config.insert(name.clone());
         self.config_errors.remove(&name);
         self.config_notice = None;
@@ -524,8 +520,11 @@ impl DaemonControlState {
         let cli = self.cli.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        spawn_worker("tp-config-set", move || {
-            let result = cli.config_set(&name, &value);
+        spawn_worker("tp-config-update", move || {
+            let result = match value {
+                Some(value) => cli.config_set(&name, &value),
+                None => cli.config_unset(&name),
+            };
             let _ = tx.send(JobResult::ConfigUpdate {
                 name,
                 previous_value,
@@ -536,42 +535,7 @@ impl DaemonControlState {
         });
     }
 
-    fn apply_config_unset(&mut self, ctx: &egui::Context, name: String) {
-        if self.saving_config.contains(&name) || !self.can_spawn() {
-            return;
-        }
-        let (previous_value, default_value) = self
-            .find_setting(&name)
-            .map(|s| (s.value.clone(), s.default.clone()))
-            .unwrap_or_default();
-        let typed_draft = self
-            .config_drafts
-            .get(&name)
-            .cloned()
-            .unwrap_or_else(|| previous_value.clone());
-        if let Some(setting) = self.find_setting_mut(&name) {
-            setting.value = default_value.clone();
-        }
-        self.config_drafts.insert(name.clone(), default_value);
-        self.saving_config.insert(name.clone());
-        self.config_errors.remove(&name);
-        self.config_notice = None;
-
-        let cli = self.cli.clone();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        spawn_worker("tp-config-unset", move || {
-            let result = cli.config_unset(&name);
-            let _ = tx.send(JobResult::ConfigUpdate {
-                name,
-                previous_value,
-                typed_draft,
-                result,
-            });
-            ctx.request_repaint();
-        });
-    }
-
+    #[cfg(test)]
     fn find_setting(&self, name: &str) -> Option<&ConfigSetting> {
         let Ok(list) = self.config.as_ref()? else { return None };
         list.items.iter().find(|s| s.name == name)
@@ -702,22 +666,6 @@ impl DaemonControlState {
                 }
                 JobResult::ConfigList(res) => {
                     self.loading_config = false;
-                    if let Ok(list) = &res {
-                        for item in &list.items {
-                            if !self.saving_config.contains(&item.name) {
-                                self.config_drafts
-                                    .entry(item.name.clone())
-                                    .or_insert_with(|| item.value.clone());
-                                // Keep untouched drafts synchronized with refreshed values.
-                                if self
-                                    .find_setting(&item.name)
-                                    .is_some_and(|old| self.config_drafts.get(&item.name) == Some(&old.value))
-                                {
-                                    self.config_drafts.insert(item.name.clone(), item.value.clone());
-                                }
-                            }
-                        }
-                    }
                     self.config = Some(res);
                 }
                 JobResult::ConfigUpdate {
@@ -738,7 +686,6 @@ impl DaemonControlState {
                             } else {
                                 "Changes apply on the next daemon start or restart."
                             };
-                            self.config_drafts.insert(name.clone(), change.value.clone());
                             self.config_errors.remove(&name);
                             self.config_notice = Some(format!(
                                 "Saved {} = {}. {hint}",
@@ -750,7 +697,9 @@ impl DaemonControlState {
                             if let Some(setting) = self.find_setting_mut(&name) {
                                 setting.value = previous_value;
                             }
-                            self.config_drafts.insert(name.clone(), typed_draft);
+                            if let Some(text) = typed_draft {
+                                self.config_drafts.insert(name.clone(), text);
+                            }
                             self.config_errors
                                 .insert(name, trouble.display_message().to_owned());
                         }
@@ -1380,14 +1329,12 @@ fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
 
         let (primary, more): (Vec<_>, Vec<_>) =
             items.into_iter().partition(ConfigSetting::is_primary_limit);
-        let mut pending_set: Option<(String, String)> = None;
-        let mut pending_unset: Option<String> = None;
 
         for (index, setting) in primary.iter().enumerate() {
             if index > 0 {
                 row_rule(ui, p);
             }
-            show_config_row(ui, p, state, setting, &mut pending_set, &mut pending_unset);
+            show_config_row(ui, p, state, setting);
         }
 
         if !more.is_empty() {
@@ -1399,16 +1346,9 @@ fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             if state.show_more_config {
                 for setting in &more {
                     row_rule(ui, p);
-                    show_config_row(ui, p, state, setting, &mut pending_set, &mut pending_unset);
+                    show_config_row(ui, p, state, setting);
                 }
             }
-        }
-
-        if let Some((name, value)) = pending_set {
-            state.apply_config_set(ui.ctx(), name, value);
-        }
-        if let Some(name) = pending_unset {
-            state.apply_config_unset(ui.ctx(), name);
         }
     });
 }
@@ -1434,128 +1374,231 @@ fn capitalized(text: &str) -> String {
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
-fn show_config_row(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfigMode {
+    Value(&'static str),
+    Percent,
+    Custom,
+}
+
+type ConfigChoice = (ConfigMode, &'static str);
+
+fn config_choices(setting: &ConfigSetting) -> &'static [ConfigChoice] {
+    use ConfigMode::{Custom, Percent, Value};
+    const UNLIMITED: ConfigChoice = (Value("none"), "Unlimited");
+    match setting.name.as_str() {
+        "memory" | "workspace-memory" => &[UNLIMITED, (Percent, "Percent"), (Custom, "Custom size")],
+        "cpu" | "workspace-cpu" => &[UNLIMITED, (Percent, "Percent"), (Custom, "Custom cores")],
+        "swap" | "workspace-swap" => &[
+            UNLIMITED, (Value("0"), "Off"), (Percent, "Percent"), (Custom, "Custom size"),
+        ],
+        "tasks" | "workspace-tasks" => &[
+            UNLIMITED, (Value("512"), "512"), (Value("1024"), "1024"),
+            (Value("2048"), "2048"), (Value("4096"), "4096"), (Value("8192"), "8192"),
+            (Value("16384"), "16384"), (Value("32768"), "32768"), (Custom, "Custom"),
+        ],
+        "sandbox" => &[
+            (Value("auto"), "Auto"), (Value("systemd"), "systemd"), (Value("cgroup"), "cgroup"),
+            (Value("ulimit"), "ulimit"), (Value("none"), "None"),
+        ],
+        "workspace-sandbox" => &[
+            (Value("none"), "None"), (Value("auto"), "Auto"), (Value("cgroup"), "cgroup"),
+            (Value("systemd"), "systemd"), (Value("job"), "job"),
+            (Value("process-group"), "process-group"),
+        ],
+        "ugit" => &[(Value("auto"), "Auto"), (Value("true"), "On"), (Value("false"), "Off")],
+        "worktrees-root" => &[(Value("auto"), "Auto"), (Custom, "Custom path…")],
+        _ if setting.is_mount() => &[
+            (Value("none"), "None"), (Value("tmpfs"), "tmpfs"), (Custom, "Custom path…"),
+        ],
+        _ => &[],
+    }
+}
+
+fn percent(value: &str) -> Option<u8> {
+    let digits = value.strip_suffix('%')?;
+    let n = digits.parse::<u8>().ok()?;
+    (!digits.starts_with(['0', '+']) && (1..=100).contains(&n)).then_some(n)
+}
+
+fn starting_percent(setting: &ConfigSetting) -> &str {
+    if percent(&setting.value).is_some() {
+        &setting.value
+    } else if percent(&setting.default).is_some() {
+        &setting.default
+    } else {
+        "50%"
+    }
+}
+
+fn config_mode(choices: &[ConfigChoice], value: &str) -> ConfigMode {
+    choices.iter().find_map(|&(mode, _)| match mode {
+        ConfigMode::Value(v) if v == value => Some(mode),
+        ConfigMode::Percent if percent(value).is_some() => Some(mode),
+        _ => None,
+    }).unwrap_or(ConfigMode::Custom)
+}
+
+fn config_picker(
     ui: &mut Ui,
     p: &Palette,
-    state: &mut DaemonControlState,
     setting: &ConfigSetting,
-    pending_set: &mut Option<(String, String)>,
-    pending_unset: &mut Option<String>,
-) {
-    let draft = state
-        .config_drafts
-        .entry(setting.name.clone())
-        .or_insert_with(|| setting.value.clone());
-    let saving = state.saving_config.contains(&setting.name);
-    let dirty = draft.trim() != setting.value;
-    let is_default = setting.is_default();
-    let title = setting_title(&setting.name);
+    choices: &[ConfigChoice],
+    current: ConfigMode,
+    title: &str,
+) -> Option<ConfigMode> {
+    if setting.name == "ugit" {
+        return segmented_control(ui, p, choices, current);
+    }
+    if choices.is_empty() {
+        return None;
+    }
+    let label = choices.iter().find(|c| c.0 == current).map_or(setting.value.as_str(), |c| c.1);
+    let style = SelectStyle {
+        width: Some(ui_row(140.0).min(ui.available_width())),
+        menu_width: ui_row(184.0),
+        tooltip: title,
+        ..Default::default()
+    };
+    let mut picked = None;
+    select(ui, p, ("tp_mode", &setting.name), label, style, |ui| {
+        for &(mode, label) in choices {
+            let selected = mode == current;
+            let detail = match mode {
+                ConfigMode::Percent => starting_percent(setting),
+                ConfigMode::Value("none") if label == "Unlimited" => "none",
+                ConfigMode::Value("0") => "0",
+                _ => "",
+            };
+            let row = MenuRow { label, detail, selected, ..Default::default() };
+            if menu_row(ui, p, row).clicked() && !selected {
+                picked = Some(mode);
+            }
+        }
+    });
+    picked
+}
+
+fn percent_slider(ui: &mut Ui, p: &Palette, title: &str, saved: u8) -> Option<String> {
+    let id = ui.make_persistent_id(("tp_percent", title));
+    let mut value = ui.data_mut(|data| data.remove_temp::<f32>(id)).unwrap_or(f32::from(saved));
+    let before = value;
+    let (readout, _) = ui.allocate_exact_size(Vec2::new(ui_row(44.0), ui_row(24.0)), Sense::hover());
+    let response = slider(ui, p, &mut value, 1.0..=100.0, 1.0, title);
+    let text = format!("{value}%");
+    ui.painter().text(readout.center(), Align2::CENTER_CENTER, &text, ui_mono(12.0), p.foreground);
+    if response.is_pointer_button_down_on() {
+        ui.data_mut(|data| data.insert_temp(id, value));
+        return None;
+    }
+    let commit = response.drag_stopped() || response.clicked() || before != value;
+    (commit && value != f32::from(saved)).then_some(text)
+}
+
+fn custom_config_field(
+    ui: &mut Ui,
+    p: &Palette,
+    setting: &ConfigSetting,
+    drafts: &mut HashMap<String, String>,
+    saved: ConfigMode,
+) -> Option<String> {
+    let mut draft = drafts.get(&setting.name).unwrap_or(&setting.value).clone();
+    let changed = |text: &str| !text.trim().is_empty() && text != setting.value && text.trim() != setting.value;
+    let dirty = changed(&draft);
+    let kind = if dirty { ButtonKind::Primary } else { ButtonKind::Secondary };
+    let apply = TextButton::new(kind, "Apply").enabled(dirty).show(ui, p);
+    let hint = match setting.name.as_str() {
+        "memory" | "swap" | "workspace-memory" | "workspace-swap" => "16G",
+        "cpu" | "workspace-cpu" => "2.5",
+        "tasks" | "workspace-tasks" => "4096",
+        "worktrees-root" => "Directory",
+        _ if setting.is_mount() => "/mnt/tmp",
+        _ => &setting.default,
+    };
+    let field = text_field(
+        ui, p, ("tp_cfg", &setting.name), &mut draft, hint,
+        ui_row(132.0).min(ui.available_width()),
+        FieldStyle { mono: true, ..Default::default() },
+    );
+    let commit = ((apply.clicked() || is_entered(ui, &field)) && changed(&draft))
+        .then(|| draft.trim().to_owned());
+    if field.changed() {
+        if saved == ConfigMode::Custom && draft == setting.value {
+            drafts.remove(&setting.name);
+        } else {
+            drafts.insert(setting.name.clone(), draft);
+        }
+    }
+    commit
+}
+
+fn show_config_row(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState, setting: &ConfigSetting) {
+    let name = &setting.name;
+    let choices = config_choices(setting);
+    let saved = config_mode(choices, &setting.value);
+    let editing = state.config_drafts.contains_key(name);
+    let mode = if editing { ConfigMode::Custom } else { saved };
+    let title = setting_title(name);
     let mut detail = capitalized(&setting.description);
     if !detail.is_empty() {
         detail.push_str(". ");
     }
     detail.push_str(&format!("Default: {}", setting.default));
-    let width = ui.available_width();
-    let field_id = format!("tp_cfg_{}", setting.name);
-    let mut enter = false;
-
-    if width >= STACK_ROW_WIDTH {
+    let mut reset = false;
+    let mut picked = None;
+    let mut commit = None;
+    let separate = ui.available_width() < ui_row(580.0);
+    let mut editor = |ui: &mut Ui| {
+        commit = match mode {
+            ConfigMode::Percent => percent_slider(ui, p, &title, percent(&setting.value).unwrap()),
+            ConfigMode::Custom => custom_config_field(ui, p, setting, &mut state.config_drafts, saved),
+            ConfigMode::Value(_) => None,
+        };
+    };
+    let enabled = !state.loading_config && !state.saving_config.contains(name);
+    ui.add_enabled_ui(enabled, |ui| {
         setting_row(ui, p, &title, &detail, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            // Right-to-left row: Reset, Apply, TextField.
-            if ui
-                .add_enabled_ui(!saving && !is_default, |ui| {
-                    IconButton::new(Icon::Undo2, &format!("Reset {title} to default"))
-                        .show(ui, p)
-                })
-                .inner
-                .clicked()
-            {
-                *pending_unset = Some(setting.name.clone());
+            reset = ui.add_enabled_ui(!setting.is_default() || editing, |ui| {
+                IconButton::new(Icon::Undo2, &format!("Reset {title} to default")).show(ui, p)
+            }).inner.clicked();
+            picked = config_picker(ui, p, setting, choices, mode, &title);
+            if !separate {
+                editor(ui);
             }
-            let apply_btn = busy_button(
-                TextButton::new(
-                    if dirty { ButtonKind::Primary } else { ButtonKind::Secondary },
-                    "Apply",
-                ),
-                saving,
-            );
-            if ui
-                .add_enabled_ui(!saving && dirty && !draft.trim().is_empty(), |ui| {
-                    apply_btn.show(ui, p)
-                })
-                .inner
-                .clicked()
-            {
-                *pending_set = Some((setting.name.clone(), draft.trim().to_owned()));
-            }
-            let field = text_field(
-                ui,
-                p,
-                &field_id,
-                draft,
-                &setting.default,
-                120.0,
-                FieldStyle { mono: true, ..Default::default() },
-            );
-            enter = is_entered(ui, &field);
         });
+        if separate && !matches!(mode, ConfigMode::Value(_)) {
+            ui.add_space(6.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT)),
+                egui::Layout::right_to_left(egui::Align::Center),
+                editor,
+            );
+        }
+    });
+    if reset && setting.is_default() {
+        state.config_drafts.remove(name);
+        state.config_errors.remove(name);
+    } else if reset {
+        state.apply_config(ui.ctx(), name.clone(), None);
+    } else if picked == Some(ConfigMode::Custom) {
+        state.config_drafts.insert(name.clone(), String::new());
     } else {
-        ui.label(
-            RichText::new(&title)
-                .font(ui_font(Weight::Medium, 13.0))
-                .color(p.foreground),
-        );
-        ui.add_space(2.0);
-        ui.label(muted(p, &detail));
-        ui.add_space(8.0);
-        let field_w = (width - 120.0).clamp(100.0, 220.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-            let field = text_field(
-                ui,
-                p,
-                &field_id,
-                draft,
-                &setting.default,
-                field_w,
-                FieldStyle { mono: true, ..Default::default() },
-            );
-            enter = is_entered(ui, &field);
-            let apply_btn = busy_button(
-                TextButton::new(
-                    if dirty { ButtonKind::Primary } else { ButtonKind::Secondary },
-                    "Apply",
-                ),
-                saving,
-            );
-            if ui
-                .add_enabled_ui(!saving && dirty && !draft.trim().is_empty(), |ui| {
-                    apply_btn.show(ui, p)
-                })
-                .inner
-                .clicked()
-            {
-                *pending_set = Some((setting.name.clone(), draft.trim().to_owned()));
+        let value = match picked {
+            Some(ConfigMode::Value(v)) => Some(v.to_owned()),
+            Some(ConfigMode::Percent) => Some(starting_percent(setting).to_owned()),
+            _ => commit,
+        };
+        if let Some(value) = value {
+            if value == setting.value {
+                state.config_drafts.remove(name);
+                state.config_errors.remove(name);
+            } else {
+                state.apply_config(ui.ctx(), name.clone(), Some(value));
             }
-            if ui
-                .add_enabled_ui(!saving && !is_default, |ui| {
-                    IconButton::new(Icon::Undo2, &format!("Reset {title} to default"))
-                        .show(ui, p)
-                })
-                .inner
-                .clicked()
-            {
-                *pending_unset = Some(setting.name.clone());
-            }
-        });
+        }
     }
-
-    if enter && dirty && !saving && !draft.trim().is_empty() {
-        *pending_set = Some((setting.name.clone(), draft.trim().to_owned()));
-    }
-
-    if let Some(err) = state.config_errors.get(&setting.name) {
+    if let Some(err) = state.config_errors.get(name) {
         ui.add_space(6.0);
         notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
     }
@@ -2192,8 +2235,6 @@ mod tests {
             ],
             path: Some("/tmp/config.json".into()),
         }));
-        state.config_drafts.insert("memory".into(), "80%".into());
-        state.config_drafts.insert("cpu".into(), "95%".into());
         state.releases = Some(Ok(ReleasesList {
             items: vec![
                 ReleaseEntry {
@@ -2302,14 +2343,210 @@ mod tests {
         assert!(button_center(&out, "Restart daemon").is_some());
     }
 
+    fn config_frame(
+        ctx: &egui::Context,
+        state: &mut DaemonControlState,
+        width: f32,
+        events: Vec<Event>,
+    ) -> egui::FullOutput {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 1800.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                show_config_card(ui, &Palette::for_theme(ThemeKind::PaseoDark), state);
+            });
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn config_setting(name: &str, value: &str) -> ConfigSetting {
+        ConfigSetting { name: name.into(), value: value.into(), default: "none".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn config_modes_match_tp_values_and_preserve_custom_input() {
+        use ConfigMode::{Custom, Percent, Value};
+        for (name, value, expected) in [
+            ("memory", "1%", Percent), ("cpu", "100%", Percent), ("swap", "0", Value("0")),
+            ("swap", "none", Value("none")), ("workspace-memory", "25%", Percent),
+            ("workspace-cpu", "2.5", Custom), ("workspace-swap", "512M", Custom),
+            ("tasks", "4096", Value("4096")), ("workspace-tasks", "0175", Custom),
+            ("memory", "16G", Custom), ("tmp-mount", "/mnt/tmp", Custom),
+            ("worktrees-root", "50%", Custom), ("worktrees-root", "auto", Value("auto")),
+            ("unknown", "80%", Custom),
+        ] {
+            let setting = config_setting(name, value);
+            assert_eq!(config_mode(config_choices(&setting), value), expected, "{name} {value}");
+        }
+        for (name, values) in [
+            ("sandbox", &["auto", "systemd", "cgroup", "ulimit", "none"][..]),
+            ("workspace-sandbox", &["none", "auto", "cgroup", "systemd", "job", "process-group"]),
+            ("ugit", &["auto", "true", "false"]),
+        ] {
+            let choices = config_choices(&config_setting(name, ""));
+            assert_eq!(choices.len(), values.len());
+            for &value in values {
+                assert_eq!(config_mode(choices, value), Value(value));
+            }
+        }
+    }
+
+    #[test]
+    fn config_card_renders_selects_sliders_segments_and_only_custom_fields() {
+        use egui::accesskit::Role;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = seeded_state(true);
+        state.show_more_config = true;
+        state.config.as_mut().unwrap().as_mut().unwrap().items.extend([
+            config_setting("sandbox", "cgroup"), config_setting("ugit", "true"),
+            config_setting("workspace-memory", "16G"), config_setting("tmp-mount", "/mnt/tmp"),
+            config_setting("cache-mount", "tmpfs"), config_setting("worktrees-root", "auto"),
+        ]);
+        for width in [340.0, 520.0, 900.0] {
+            let out = config_frame(&ctx, &mut state, width, vec![]);
+            let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+            let count = |role| nodes.iter().filter(|(_, n)| n.role() == role).count();
+            assert_eq!(count(Role::Slider), 2);
+            assert_eq!(count(Role::ComboBox), 7);
+            assert_eq!(count(Role::RadioButton), 3);
+            assert!(radio_node(&out, "On").unwrap().1);
+            assert_eq!(count(Role::TextInput), 2);
+            for value in ["16G", "/mnt/tmp", "80%", "95%"] {
+                assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                    egui::Shape::Text(t) if t.galley.text() == value)), "missing {value} at {width}");
+            }
+            assert!(state.config_drafts.is_empty());
+        }
+    }
+
+    #[test]
+    fn custom_swap_stays_editable_when_the_first_digit_matches_off() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = seeded_state(true);
+        state.config.as_mut().unwrap().as_mut().unwrap().items.push(config_setting("swap", "0"));
+        state.config_drafts.insert("swap".into(), String::new());
+
+        let out = config_frame(&ctx, &mut state, 900.0, vec![]);
+        let bounds = out.platform_output.accesskit_update.unwrap().nodes.into_iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::TextInput)
+            .unwrap().1.bounds().unwrap();
+        let pos = Pos2::new((bounds.x0 + 5.0) as f32, (bounds.y0 + 5.0) as f32);
+        let _ = config_frame(&ctx, &mut state, 900.0, click_at(pos));
+        for text in ["0", ".5G"] {
+            let _ = config_frame(&ctx, &mut state, 900.0, vec![Event::Text(text.into())]);
+        }
+        assert_eq!(state.config_drafts["swap"], "0.5G");
+        assert_eq!(state.find_setting("swap").unwrap().value, "0");
+    }
+
+    #[test]
+    fn slider_previews_each_drag_frame_and_commits_once_at_release() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |events, expected: Option<&str>| {
+            let mut commits = Vec::new();
+            let mut out = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                let p = Palette::for_theme(ThemeKind::PaseoDark);
+                ui.horizontal(|ui| {
+                    if let Some(value) = percent_slider(ui, &p, "Memory", 80) {
+                        commits.push(value);
+                    }
+                });
+            });
+            out.textures_delta.clear();
+            assert!(commits.iter().map(String::as_str).eq(expected), "{commits:?} vs {expected:?}");
+            out
+        };
+        let out = frame(vec![], None);
+        let (_, node) = out.platform_output.accesskit_update.as_ref().unwrap().nodes.iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Slider).unwrap();
+        let bounds = node.bounds().unwrap();
+        let start = Pos2::new(bounds.x0 as f32 + 8.0, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        let end = Pos2::new(bounds.x1 as f32 - 7.0, start.y);
+        let _ = frame(click_at(start)[..2].to_vec(), None);
+        let _ = frame(vec![Event::PointerMoved(start.lerp(end, 0.5))], None);
+        let out = frame(vec![Event::PointerMoved(end)], None);
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text() == "100%")));
+        let _ = frame(vec![], None);
+        let _ = frame(click_at(end)[2..].to_vec(), Some("100%"));
+        let _ = frame(vec![], None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_selections_send_cli_values_and_roll_back_on_failure() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!("tpui-config-ui-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let script = dir.join("tp");
+        fs::write(&script, r#"#!/bin/sh
+echo "$@" >> "$0.log"
+case "$3" in
+  ugit) printf '{"name":"ugit","value":"%s"}\n' "$4" ;;
+  sandbox) echo 'sandbox rejected' >&2; exit 2 ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = seeded_state(true);
+        state.set_cli(TpCli::with_program(&script));
+        state.show_more_config = true;
+        state.config.as_mut().unwrap().as_mut().unwrap().items.extend([
+            config_setting("sandbox", "auto"), config_setting("ugit", "auto"),
+        ]);
+        let wait = |state: &mut DaemonControlState| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !state.saving_config.is_empty() {
+                assert!(Instant::now() < deadline, "tp config did not finish");
+                state.poll(&ctx);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        let out = config_frame(&ctx, &mut state, 900.0, vec![]);
+        let on = radio_node(&out, "On").unwrap().0;
+        let _ = config_frame(&ctx, &mut state, 900.0, click_at(on));
+        assert_eq!(state.find_setting("ugit").unwrap().value, "true");
+        wait(&mut state);
+        assert_eq!(state.find_setting("ugit").unwrap().value, "true");
+
+        let out = config_frame(&ctx, &mut state, 900.0, vec![]);
+        let bounds = out.platform_output.accesskit_update.unwrap().nodes.into_iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::ComboBox && n.label() == Some("Auto"))
+            .unwrap().1.bounds().unwrap();
+        let pos = Pos2::new((bounds.x0 + 12.0) as f32, (bounds.y0 + 12.0) as f32);
+        let _ = config_frame(&ctx, &mut state, 900.0, click_at(pos));
+        let out = config_frame(&ctx, &mut state, 900.0, vec![]);
+        let target = button_center(&out, "systemd").unwrap();
+        let _ = config_frame(&ctx, &mut state, 900.0, click_at(target));
+        assert_eq!(state.find_setting("sandbox").unwrap().value, "systemd");
+        wait(&mut state);
+        assert_eq!(state.find_setting("sandbox").unwrap().value, "auto");
+        assert!(!state.config_drafts.contains_key("sandbox"));
+        assert!(state.config_errors["sandbox"].contains("sandbox rejected"));
+        let calls = fs::read_to_string(dir.join("tp.log")).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(calls, "config set ugit true --json\nconfig set sandbox systemd --json\n");
+    }
+
     #[test]
     fn config_edit_optimistically_updates_and_reverts_with_typed_text_on_error() {
         let ctx = egui::Context::default();
         let mut state = seeded_state(true);
 
-        // Simulate user typing a bad value and clicking Apply.
         state.config_drafts.insert("memory".into(), "bad-val".into());
-        // Apply optimistic change directly as apply_config_set does, then deliver a failed result.
         state.find_setting_mut("memory").unwrap().value = "bad-val".into();
         state.saving_config.insert("memory".into());
         state
@@ -2317,7 +2554,7 @@ mod tests {
             .send(JobResult::ConfigUpdate {
                 name: "memory".into(),
                 previous_value: "80%".into(),
-                typed_draft: "bad-val".into(),
+                typed_draft: state.config_drafts.remove("memory"),
                 result: Err(Trouble::Failed("tp config failed: bad value \"bad-val\"".into())),
             })
             .unwrap();
