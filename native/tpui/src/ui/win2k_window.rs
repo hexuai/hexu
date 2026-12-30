@@ -93,14 +93,32 @@ fn show_caption(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: WindowL
     let mark = Rect::from_center_size(Pos2::new(bar.left() + 11.0, cy), Vec2::splat(18.0));
     super::home::paint_turbine(ui.painter(), mark.center(), mark.width(), 0.0, mark.center());
 
-    let grip = ui.interact(bar, id, Sense::click_and_drag());
-    crate::render_cache::record_widget(&grip);
     let toggle_size = ViewportCommand::Maximized(!look.maximized);
-    if grip.drag_started_by(egui::PointerButton::Primary) {
-        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-    } else if grip.double_clicked() {
-        ctx.send_viewport_cmd(toggle_size.clone());
+    let size = Vec2::new(bar.height() - 2.0, bar.height() - 4.0);
+    let mut right = bar.right() - 2.0;
+    let (resize, resize_glyph) =
+        if look.maximized { ("Restore", Glyph::Restore) } else { ("Maximize", Glyph::Maximize) };
+    let button_specs = [
+        ("Close", Glyph::Cross, ViewportCommand::Close, 2.0),
+        (resize, resize_glyph, toggle_size.clone(), 0.0),
+        ("Minimize", Glyph::Minimize, ViewportCommand::Minimized(true), 0.0),
+    ];
+    let mut buttons = Vec::with_capacity(button_specs.len());
+    for (name, glyph, command, gap) in button_specs {
+        let button = Rect::from_min_size(Pos2::new(right - size.x, bar.top() + 2.0), size);
+        right = button.left() - gap;
+        buttons.push((name, glyph, command, button));
     }
+
+    // Keep the drag strip disjoint from the caption buttons so pressing or jittering on Close /
+    // Maximize / Minimize never initiates a window drag.
+    let drag_rect = Rect::from_min_max(
+        bar.min,
+        Pos2::new((right - 2.0).max(bar.left()), bar.bottom()),
+    );
+    let grip = ui.interact(drag_rect, id, Sense::click_and_drag());
+    crate::render_cache::record_widget(&grip);
+    titlebar::handle_titlebar_grip(ctx, &grip, look);
     context_menu(&grip, |ui| {
         for (label, shortcut, usable, command) in [
             ("Restore", "", look.maximized, toggle_size.clone()),
@@ -118,17 +136,7 @@ fn show_caption(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: WindowL
         }
     });
 
-    let size = Vec2::new(bar.height() - 2.0, bar.height() - 4.0);
-    let mut right = bar.right() - 2.0;
-    let (resize, resize_glyph) =
-        if look.maximized { ("Restore", Glyph::Restore) } else { ("Maximize", Glyph::Maximize) };
-    for (name, glyph, command, gap) in [
-        ("Close", Glyph::Cross, ViewportCommand::Close, 2.0),
-        (resize, resize_glyph, toggle_size.clone(), 0.0),
-        ("Minimize", Glyph::Minimize, ViewportCommand::Minimized(true), 0.0),
-    ] {
-        let button = Rect::from_min_size(Pos2::new(right - size.x, bar.top() + 2.0), size);
-        right = button.left() - gap;
+    for (name, glyph, command, button) in buttons {
         let resp = caption_button(ui, button, id.with(name), glyph, name);
         crate::render_cache::record_widget(&resp);
         if tooltip(resp, p, name, None).clicked() {
@@ -388,7 +396,7 @@ fn resize_from_edges(ui: &Ui, window: Rect) {
             ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::ResizeNeSw,
         });
         if resp.drag_started_by(egui::PointerButton::Primary) {
-            ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(direction));
+            titlebar::begin_window_resize(ui.ctx(), direction);
         }
     }
 }

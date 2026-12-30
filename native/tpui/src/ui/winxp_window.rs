@@ -103,14 +103,39 @@ fn show_titlebar(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: Window
     let mark = Rect::from_center_size(Pos2::new(bar.left() + 14.0, cy), Vec2::splat(18.0));
     super::home::paint_turbine(ui.painter(), mark.center(), mark.width(), 0.0, mark.center());
 
-    let grip = ui.interact(bar, id, Sense::click_and_drag());
-    crate::render_cache::record_widget(&grip);
     let toggle_size = ViewportCommand::Maximized(!look.maximized);
-    if grip.drag_started_by(egui::PointerButton::Primary) {
-        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-    } else if grip.double_clicked() {
-        ctx.send_viewport_cmd(toggle_size.clone());
+    // Glossy XP Luna caption buttons on the right (Minimize, Maximize/Restore, Coral-Red Close).
+    let btn_side = (bar.height() - 7.0).clamp(18.0, 23.0);
+    let btn_size = Vec2::splat(btn_side);
+    let btn_top = (bar.center().y - btn_side * 0.5).round();
+    let mut right = bar.right() - 5.0;
+    let (resize_name, resize_kind) = if look.maximized {
+        ("Restore", CaptionKind::Restore)
+    } else {
+        ("Maximize", CaptionKind::Maximize)
+    };
+    let button_specs = [
+        ("Close", CaptionKind::Close, ViewportCommand::Close),
+        (resize_name, resize_kind, toggle_size.clone()),
+        ("Minimize", CaptionKind::Minimize, ViewportCommand::Minimized(true)),
+    ];
+    let mut buttons = Vec::with_capacity(button_specs.len());
+    for (name, kind, command) in button_specs {
+        let button = Rect::from_min_size(Pos2::new(right - btn_size.x, btn_top), btn_size);
+        right = button.left() - 2.5;
+        buttons.push((name, kind, command, button));
     }
+
+    // Keep the drag strip disjoint from the outer resize border and the caption buttons so
+    // pressing or jittering on window controls never initiates a window drag.
+    let inset = if look.can_resize() { FRAME } else { 0.0 };
+    let drag_left = bar.left() + inset;
+    let drag_top = bar.top() + inset;
+    let drag_right = (right - 2.0).max(drag_left);
+    let drag_rect = Rect::from_min_max(Pos2::new(drag_left, drag_top), Pos2::new(drag_right, bar.bottom()));
+    let grip = ui.interact(drag_rect, id, Sense::click_and_drag());
+    crate::render_cache::record_widget(&grip);
+    titlebar::handle_titlebar_grip(ctx, &grip, look);
     context_menu(&grip, |ui| {
         for (label, shortcut, usable, command) in [
             ("Restore", "", look.maximized, toggle_size.clone()),
@@ -128,23 +153,7 @@ fn show_titlebar(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: Window
         }
     });
 
-    // Glossy XP Luna caption buttons on the right (Minimize, Maximize/Restore, Coral-Red Close).
-    let btn_side = (bar.height() - 7.0).clamp(18.0, 23.0);
-    let btn_size = Vec2::splat(btn_side);
-    let btn_top = (bar.center().y - btn_side * 0.5).round();
-    let mut right = bar.right() - 5.0;
-    let (resize_name, resize_kind) = if look.maximized {
-        ("Restore", CaptionKind::Restore)
-    } else {
-        ("Maximize", CaptionKind::Maximize)
-    };
-    for (name, kind, command) in [
-        ("Close", CaptionKind::Close, ViewportCommand::Close),
-        (resize_name, resize_kind, toggle_size.clone()),
-        ("Minimize", CaptionKind::Minimize, ViewportCommand::Minimized(true)),
-    ] {
-        let button = Rect::from_min_size(Pos2::new(right - btn_size.x, btn_top), btn_size);
-        right = button.left() - 2.5;
+    for (name, kind, command, button) in buttons {
         let resp = caption_button(ui, button, id.with(name), kind, name, look.focused);
         crate::render_cache::record_widget(&resp);
         if tooltip(resp, p, name, None).clicked() {
@@ -448,7 +457,7 @@ fn resize_from_edges(ui: &Ui, window: Rect) {
             ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::ResizeNeSw,
         });
         if resp.drag_started_by(egui::PointerButton::Primary) {
-            ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(direction));
+            titlebar::begin_window_resize(ui.ctx(), direction);
         }
     }
 }
