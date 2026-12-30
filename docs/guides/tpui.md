@@ -409,7 +409,9 @@ Use Stroll to see agent status, Vibe mode to hear activity or the graph to trace
 
 Open **Vibe mode** with `Ctrl+Shift+J` or the sidebar footer disc. Each agent has a groove on the record. A repeating phrase signals a question (`J` jumps to it), a resolving chord signals completion and silence means idle.
 
-Press `-` or select **Minimize Vibe mode** to keep the music playing from the dock orb while you work. Click the orb to restore the full view. Right-click to end Vibe mode.
+Press `-` or select **Minimize Vibe mode** to keep the music playing from the dock orb while you work. Click the orb to restore the full view.
+
+Right-click the disc, the orb or the fullscreen minimize button to change voice, agent and appearance options or exit Vibe mode. With the control focused, press `Shift+F10` to open the same menu. While minimized, dictation fills the message box. If you select hands-free mode while minimized, automatic sending starts when you restore Vibe mode.
 
 Hold Space to dictate to the selected agent and release to send. Tap Space to keep recording until Enter. Vibe lowers its music by half during dictation. Check [system audio muting](#budgets-and-voice) if you want to hear it while recording. Entry and exit leave YOLO mode unchanged. The lightning button turns it on.
 

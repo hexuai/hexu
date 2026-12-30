@@ -3,10 +3,12 @@
 //! Every agent has a groove. What it does becomes a note there, heard and seen when it passes the
 //! needle, and gone after one turn. The music comes from [`crate::band`].
 
+mod menu;
 mod panel;
 mod sky;
 mod speech;
 
+pub(super) use menu::show as icon_menu;
 pub use sky::set_target_format;
 
 use crate::band::{Band, Load, MAX_VOLUME, Mood, Note, Seat, SoundStyle, TURN, Tally, Touch};
@@ -23,7 +25,7 @@ use crate::theme::{Palette, identity_color, ui_font};
 use crate::ui::tabs;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
-    ButtonKind, IconButton, MenuRow, TextButton, context_menu, dialog_buttons, has_open_menu, menu_row,
+    ButtonKind, IconButton, MenuRow, TextButton, dialog_buttons, has_open_menu, menu_row,
     menu_separator, paint_focus_ring, paint_hover, paint_icon, paint_status_indicator, pulse_phase, show_text_edit,
     toggle_switch, tooltip, truncated_galley, wrapped_galley,
 };
@@ -262,6 +264,7 @@ pub struct VibeState {
     transition: Option<Transition>,
     /// Last painted screen rect of the minimized dock orb.
     dock_rect: Option<Rect>,
+    orb_started: f64,
     /// Last painted center and radius of the fullscreen Vibe disc.
     last_record: Option<(Pos2, f32)>,
 }
@@ -309,6 +312,7 @@ impl VibeState {
             exit_fade: None,
             transition: None,
             dock_rect: None,
+            orb_started: 0.0,
             last_record: None,
         }
     }
@@ -444,6 +448,7 @@ impl VibeState {
         }
         self.active = false;
         self.minimized = true;
+        self.orb_started = motion::now();
         self.typing = false;
         self.typed.clear();
         self.focus_typing = false;
@@ -526,7 +531,7 @@ impl VibeState {
             None
         };
 
-        *self = Self { exit_fade, fading_out, dock_rect, ..Self::new() };
+        *self = Self { exit_fade, fading_out, dock_rect, orb_started: self.orb_started, ..Self::new() };
         ctx.request_repaint();
     }
 
@@ -742,9 +747,9 @@ fn send(state: &mut AppState, text: String, now: f64) {
 // Actions
 // ---------------------------------------------------------------------------
 
-fn keep_taste(state: &AppState) {
+fn current_taste(state: &AppState) -> Taste {
     let vibe = &state.vibe;
-    let taste = Taste {
+    Taste {
         mood: vibe.band.mood(),
         style: vibe.band.style(),
         sync_resources: vibe.sync_resources,
@@ -753,8 +758,11 @@ fn keep_taste(state: &AppState) {
         muted: !vibe.is_sound_on(),
         volume: vibe.band.volume(),
         hands_free: state.dictation.listen_mode == ListenMode::HandsFree,
-    };
-    remember(TASTE, taste);
+    }
+}
+
+fn keep_taste(state: &AppState) {
+    remember(TASTE, current_taste(state));
 }
 
 fn set_layout(state: &mut AppState, layout: VibeLayout) {
@@ -942,7 +950,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         Asking,
     }
     release_talk(ctx, state, now);
-    if state.yolo_confirm_open {
+    if state.yolo_confirm_open || menu::hud_open(ctx) {
         return;
     }
     if egui::Popup::is_id_open(ctx, Id::unique("vibe_styles")) {
@@ -1124,6 +1132,8 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
     }
     let screen = ctx.viewport_rect();
     let on_hud = pointer.is_some_and(|pos| pos.y < screen.top() + HUD_HEIGHT)
+        || menu::hud_open(&ctx)
+        || ctx.memory(|m| m.has_focus(Id::unique("vibe_hud").with("minimize")))
         || egui::Popup::is_id_open(&ctx, Id::unique("vibe_styles"));
     let is_still = now - state.vibe.pointer_moved > HUD_STAYS;
     let hud = if on_hud || !is_still || state.vibe.typing { 1.0 } else { HUD_FADED };
@@ -2175,19 +2185,24 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
     }
     let mut x = rect.right() - 26.0;
     let mut button = |button: IconButton, name: &str| {
-        let clicked = button.show_at(ui, &p, Pos2::new(x, y), id.with(name)).clicked();
+        let response = button.show_at(ui, &p, Pos2::new(x, y), id.with(name));
         x -= 32.0;
-        clicked
+        response
     };
-    if button(IconButton::new(Icon::X, "Leave Vibe mode").shortcut("Esc"), "leave") {
+    if button(IconButton::new(Icon::X, "Leave Vibe mode").shortcut("Esc"), "leave").clicked() {
         state.exit_vibe_mode(&ctx);
         return;
     }
-    if button(IconButton::new(Icon::Minimize2, "Minimize Vibe mode. Keep music playing.").shortcut("-"), "minimize") {
+    let minimize = button(IconButton::new(Icon::Minimize2, "Minimize Vibe mode. Keep music playing.").shortcut("-"), "minimize");
+    icon_menu(&minimize, state);
+    if !state.vibe.active {
+        return;
+    }
+    if minimize.clicked() {
         state.minimize_vibe_mode(&ctx);
         return;
     }
-    if button(IconButton::new(Icon::Type, "Type a message").shortcut("/").active(state.vibe.typing), "type") {
+    if button(IconButton::new(Icon::Type, "Type a message").shortcut("/").active(state.vibe.typing), "type").clicked() {
         state.vibe.typing = !state.vibe.typing;
         state.vibe.focus_typing = state.vibe.typing;
     }
@@ -2197,16 +2212,16 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
     } else {
         "Keep the microphone open and send when you pause"
     };
-    if button(IconButton::new(Icon::MicVocal, tip).shortcut("H").active(hands_free), "hands_free") {
+    if button(IconButton::new(Icon::MicVocal, tip).shortcut("H").active(hands_free), "hands_free").clicked() {
         toggle_hands_free(&ctx, state);
     }
     let is_on = state.vibe.is_sound_on();
     let (icon, tip) = if is_on { (Icon::Volume2, "Music off") } else { (Icon::VolumeX, "Music on") };
-    if button(IconButton::new(icon, tip).shortcut("M"), "sound") {
+    if button(IconButton::new(icon, tip).shortcut("M"), "sound").clicked() {
         set_sound(state, !is_on);
     }
     let tip = format!("Mood: {}", state.vibe.band.mood().label());
-    if button(IconButton::new(Icon::Palette, &tip).shortcut("V"), "mood") {
+    if button(IconButton::new(Icon::Palette, &tip).shortcut("V"), "mood").clicked() {
         next_mood(state);
     }
     let is_record = state.vibe.layout == VibeLayout::Record;
@@ -2217,12 +2232,12 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
     } else {
         (Icon::Disc3, "Show the record")
     };
-    if button(IconButton::new(icon, tip).shortcut("T"), "layout") {
+    if button(IconButton::new(icon, tip).shortcut("T"), "layout").clicked() {
         toggle_layout(state);
     }
     if state.config.builtin_plugin_uis.use_yolo()
         && !state.yolo_mode
-        && button(IconButton::new(Icon::Zap, "YOLO mode on"), "yolo")
+        && button(IconButton::new(Icon::Zap, "YOLO mode on"), "yolo").clicked()
     {
         state.request_toggle_yolo_mode();
     }
@@ -2354,6 +2369,10 @@ pub fn tick_minimized(ctx: &egui::Context, state: &mut AppState, now: f64) {
     }
 }
 
+pub(super) fn orb_listening(state: &AppState) -> bool {
+    state.vibe.minimized && matches!(state.dictation.phase, DictationPhase::Listening | DictationPhase::Recording)
+}
+
 /// Pure 2D lightweight mini Vibe orb painted with minimal CPU shapes (zero GPU shader work).
 #[allow(clippy::too_many_arguments)]
 fn paint_mini_orb(
@@ -2361,24 +2380,28 @@ fn paint_mini_orb(
     center: Pos2,
     radius: f32,
     c: Colors,
-    time: f64,
+    elapsed: Option<f64>,
     level: f32,
     fade: f32,
     hot: bool,
     closing: bool,
-    animated: bool,
+    listening: bool,
 ) {
     let alpha = fade.clamp(0.0, 1.0);
     if alpha <= 0.01 {
         return;
     }
     let r = radius * if closing { 0.65 + 0.35 * alpha } else { 1.0 };
-    let pulse = if animated { 0.5 + 0.5 * (time as f32 * 2.4).sin() } else { 0.35 };
-    let energy = (level * 0.85 + 0.15 * pulse).clamp(0.0, 1.0);
+    let (pulse, angle) = elapsed.map_or((0.35, 0.65), |seconds| {
+        let phase = seconds * if listening { 3.2 } else { 1.4 };
+        (0.5 + 0.5 * phase.sin() as f32, (seconds * 1.6).rem_euclid(std::f64::consts::TAU) as f32)
+    });
+    let breath = if listening { 0.35 + 0.65 * pulse } else { 0.55 * pulse };
+    let energy = (0.65 * level + breath).min(1.0);
 
     // Soft outer mood aura.
     let aura_alpha = (0.14 + 0.16 * energy + if hot { 0.08 } else { 0.0 }) * alpha;
-    painter.circle_filled(center, r + 1.4 + 1.4 * energy, c.label.gamma_multiply(aura_alpha));
+    painter.circle_filled(center, r + 1.2 + 2.0 * energy, c.label.gamma_multiply(aura_alpha));
 
     // Vinyl disc body, inner groove, and luminous rim.
     painter.circle_filled(center, r, c.on_label.gamma_multiply(alpha));
@@ -2390,11 +2413,13 @@ fn paint_mini_orb(
     );
 
     // Two orbiting groove glints that spin gently while Motion is on.
-    let angle = if animated { (time as f32) * 1.6 } else { 0.65 };
     let bright = c.label.lerp_to_gamma(Color32::WHITE, 0.35).gamma_multiply(0.92 * alpha);
     painter.circle_filled(around(center, r * 0.64, angle), 1.3, bright);
     painter.circle_filled(around(center, r * 0.64, angle + PI * 1.15), 1.0, c.label.gamma_multiply(0.65 * alpha));
 
+    if listening {
+        painter.circle_stroke(center, r + 2.0, Stroke::new(1.0, c.label.gamma_multiply(0.8 * alpha)));
+    }
     // Center record label and spindle dot.
     painter.circle_filled(center, (r * 0.32).max(2.2), c.label.gamma_multiply(alpha));
     painter.circle_filled(center, (r * 0.11).max(0.8), c.on_label.gamma_multiply(alpha));
@@ -2438,8 +2463,11 @@ pub fn show_dock_orb(ui: &mut Ui, state: &mut AppState, p: &Palette, center: Pos
 
     let closing = !state.vibe.minimized;
     let music_on = state.vibe.is_sound_on() || state.vibe.fading_out.is_some();
+    let listening = !closing && orb_listening(state);
     let aria_label = if closing {
         "Vibe mode closing"
+    } else if listening {
+        "Vibe mode minimized, microphone listening"
     } else if music_on {
         "Vibe mode minimized, music playing"
     } else {
@@ -2469,14 +2497,16 @@ pub fn show_dock_orb(ui: &mut Ui, state: &mut AppState, p: &Palette, center: Pos
         let radius = 8.5;
         if motion::is_on() {
             crate::render_cache::mark_unbaked();
-            pane::moving(ui.painter(), rect.expand(3.0), now, move |painter, time| {
+            let started = state.vibe.orb_started;
+            pane::moving(ui.painter(), rect.expand(3.0), now, move |painter, _| {
+                let elapsed = motion::now() - started;
                 let level = orb_band.level();
                 let fade = if closing { orb_band.fade() } else { 1.0 };
-                paint_mini_orb(painter, center, radius, c, time, level, fade, hot, closing, true);
+                paint_mini_orb(painter, center, radius, c, Some(elapsed), level, fade, hot, closing, listening);
             });
         } else {
             let fade = if closing { orb_band.fade() } else { 1.0 };
-            paint_mini_orb(ui.painter(), center, radius, c, 0.0, 0.0, fade, hot, closing, false);
+            paint_mini_orb(ui.painter(), center, radius, c, None, 0.0, fade, hot, closing, listening);
         }
     }
 
@@ -2490,48 +2520,9 @@ pub fn show_dock_orb(ui: &mut Ui, state: &mut AppState, p: &Palette, center: Pos
     let resp = tooltip(resp, p, tip, None);
 
     let ctx = ui.ctx().clone();
-    let mut restore = resp.clicked();
-    let mut end_vibe = false;
-    context_menu(&resp, |ui| {
-        if menu_row(
-            ui,
-            p,
-            MenuRow {
-                icon: Some(Icon::Maximize2),
-                label: "Restore",
-                ..Default::default()
-            },
-        )
-        .clicked()
-        {
-            restore = true;
-            ui.close();
-        }
-        if menu_row(
-            ui,
-            p,
-            MenuRow {
-                icon: Some(Icon::X),
-                label: "End Vibe Mode",
-                danger: true,
-                ..Default::default()
-            },
-        )
-        .clicked()
-        {
-            end_vibe = true;
-            ui.close();
-        }
-    });
-
-    if restore {
-        if state.vibe.minimized {
-            state.restore_vibe_mode(&ctx);
-        } else {
-            state.enter_vibe_mode(&ctx);
-        }
-    } else if end_vibe {
-        state.exit_vibe_mode(&ctx);
+    icon_menu(&resp, state);
+    if resp.clicked() {
+        state.enter_vibe_mode(&ctx);
     }
 }
 
@@ -2666,16 +2657,7 @@ mod tests {
     }
 
     fn click(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
-        draw(ctx, state, 5.0, vec![egui::Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            let button = egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
-            draw(ctx, state, 5.0, vec![button]);
-        }
+        click_at(ctx, state, 5.0, pos);
     }
 
     fn subscribed(sent: &mut Sent) -> Option<Vec<String>> {
@@ -2899,6 +2881,154 @@ mod tests {
         assert!(has_gpu_callback(&restored_shapes), "GPU sky should resume once restored");
     }
 
+    fn click_at(ctx: &egui::Context, state: &mut AppState, time: f64, pos: Pos2) {
+        pointer_click(ctx, state, time, pos, egui::PointerButton::Primary);
+    }
+
+    fn pointer_click(ctx: &egui::Context, state: &mut AppState, time: f64, pos: Pos2, button: egui::PointerButton) {
+        draw(ctx, state, time, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            draw(
+                ctx,
+                state,
+                time,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+    }
+
+    fn right_click(ctx: &egui::Context, state: &mut AppState, time: f64, pos: Pos2) -> Vec<ClippedShape> {
+        pointer_click(ctx, state, time, pos, egui::PointerButton::Secondary);
+        frame(ctx, state, time + 0.02, &[])
+    }
+
+    fn find_text(shapes: &[ClippedShape], label: &str) -> Option<Pos2> {
+        shapes.iter().find_map(|c| match &c.shape {
+            Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn minimized_orb_breathes_only_with_motion() {
+        use crate::ui::widgets::take_animated;
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.vibe.minimized = true;
+        let p = state.palette;
+        let mut paint = |time, on, listening| {
+            motion::tick(time, on);
+            state.dictation.phase = if listening { DictationPhase::Listening } else { DictationPhase::Muted };
+            take_animated();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                show_dock_orb(ui, &mut state, &p, Pos2::new(50.0, 50.0), Id::unique("orb"));
+            });
+            out.textures_delta.clear();
+            assert_eq!(take_animated(), on);
+            out.shapes.into_iter().filter_map(|c| match c.shape {
+                Shape::Circle(circle) => Some(circle.radius),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let still = paint(1.0, false, false);
+        assert!(!still.is_empty());
+        assert_eq!(still, paint(2.0, false, false));
+        assert_ne!(still, paint(3.0, false, true));
+        let idle = paint(4.0, true, false);
+        let next = paint(60.0, true, false);
+        assert_ne!(idle, next);
+        assert!((idle[0] - next[0]).abs() < 0.1, "a stall advances only one clamped step");
+    }
+
+    #[test]
+    fn vibe_icon_menu_opens_from_keyboard_and_escape_keeps_fullscreen() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.config.animate_interface = false;
+        state.enter_vibe_mode(&ctx);
+        frame(&ctx, &mut state, 1.0, &[]);
+        let id = Id::unique("vibe_hud").with("minimize");
+        ctx.memory_mut(|m| m.request_focus(id));
+        draw(&ctx, &mut state, 1.1, vec![egui::Event::Key {
+            key: Key::F10,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        }]);
+        let shapes = frame(&ctx, &mut state, 1.2, &[]);
+        assert!(find_text(&shapes, "Minimize to orb").is_some());
+        frame(&ctx, &mut state, 1.3, &[Key::Escape]);
+        assert!(!menu::hud_open(&ctx));
+        assert!(state.vibe.active);
+    }
+
+    #[test]
+    fn vibe_launch_buttons_offer_the_menu_before_entry() {
+        for sidebar in [true, false] {
+            let ctx = egui::Context::default();
+            let (mut state, _sent) = window();
+            state.config.animate_interface = false;
+            state.show_left_sidebar = sidebar;
+            frame(&ctx, &mut state, 1.0, &[]);
+            let pos = state.vibe.dock_rect.unwrap().center();
+            let shapes = right_click(&ctx, &mut state, 1.2, pos);
+            assert!(!state.vibe.is_running());
+            let start = find_text(&shapes, "Start Vibe Mode").unwrap();
+            click_at(&ctx, &mut state, 1.4, start);
+            assert!(state.vibe.active);
+        }
+    }
+
+    #[test]
+    fn orb_submenus_change_preferences_and_agent_without_restoring() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.config.animate_interface = false;
+        state.show_left_sidebar = true;
+        remember(TASTE, json!({"mood":"Ember","layout":"Record","muted":true,"volume":6,"hands_free":false}));
+        state.enter_vibe_mode(&ctx);
+        state.minimize_vibe_mode(&ctx);
+        frame(&ctx, &mut state, 1.0, &[]);
+        let dock = state.vibe.dock_rect.unwrap();
+        let mut time = 2.0;
+        let mut pick = |state: &mut AppState, submenu: &str, label: &str| {
+            let menu = right_click(&ctx, state, time, dock.center());
+            assert!(state.vibe.minimized && !state.vibe.active);
+            assert!(ctx.dragged_id().is_none());
+            assert_eq!(state.vibe.dock_rect, Some(dock));
+            let row = find_text(&menu, submenu).unwrap();
+            draw(&ctx, state, time + 0.1, vec![egui::Event::PointerMoved(row)]);
+            let shapes = frame(&ctx, state, time + 0.4, &[]);
+            let pos = find_text(&shapes, label).unwrap_or_else(|| panic!("missing {label}"));
+            assert!(ctx.viewport_rect().contains(pos));
+            click_at(&ctx, state, time + 0.5, pos);
+            assert!(state.vibe.minimized && !state.vibe.active);
+            time += 1.0;
+        };
+        pick(&mut state, "Voice", "Mute output while dictating");
+        assert!(!state.config.mute_output_while_dictating);
+        assert!(!state.dictation.mute_output_while_dictating());
+        pick(&mut state, "Voice", "Hands-free (send on pause)");
+        assert_eq!(state.dictation.listen_mode, ListenMode::HandsFree);
+        assert!(!state.dictation.is_active());
+        pick(&mut state, "Appearance", "Aurora");
+        assert_eq!(state.vibe.band.mood(), Mood::Aurora);
+        assert!(recall::<Taste>(TASTE).unwrap().hands_free);
+        pick(&mut state, "Agent", "Agent b");
+        assert_eq!(state.selected_agent_id.as_deref(), Some("b"));
+        let menu = right_click(&ctx, &mut state, 7.0, dock.center());
+        let settings = find_text(&menu, "Open Voice & Vibe settings…").unwrap();
+        click_at(&ctx, &mut state, 7.1, settings);
+        assert!(state.vibe.minimized);
+        assert_eq!(state.active_view, ActiveView::Settings);
+    }
+
     #[test]
     fn dock_orb_context_menu_restores_and_ends_vibe_mode_with_smooth_fade() {
         use std::sync::atomic::Ordering;
@@ -2924,68 +3054,29 @@ mod tests {
         frame(&ctx, &mut state, 2.0, &[]);
         let dock_pos = state.vibe.dock_rect.expect("dock orb rect").center();
 
-        let click_at = |ctx: &egui::Context, state: &mut AppState, time: f64, pos: Pos2| {
-            draw(ctx, state, time, vec![egui::Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                draw(
-                    ctx,
-                    state,
-                    time,
-                    vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    }],
-                );
-            }
-        };
-        let right_click = |ctx: &egui::Context, state: &mut AppState, time: f64, pos: Pos2| {
-            draw(ctx, state, time, vec![egui::Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                draw(
-                    ctx,
-                    state,
-                    time,
-                    vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Secondary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    }],
-                );
-            }
-            frame(ctx, state, time + 0.02, &[])
-        };
-        let find_text = |shapes: &[ClippedShape], label: &str| {
-            shapes.iter().find_map(|c| match &c.shape {
-                Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
-                _ => None,
-            })
-        };
-
         // Right-click dock orb -> Restore reopens fullscreen Vibe Mode.
         let menu_shapes = right_click(&ctx, &mut state, 2.1, dock_pos);
-        let restore_pos = find_text(&menu_shapes, "Restore").expect("Restore menu row");
-        assert!(find_text(&menu_shapes, "End Vibe Mode").is_some(), "End Vibe Mode menu row");
+        let restore_pos = find_text(&menu_shapes, "Restore Vibe Mode").expect("Restore menu row");
+        assert!(find_text(&menu_shapes, "Exit Vibe Mode").is_some(), "Exit Vibe Mode menu row");
         click_at(&ctx, &mut state, 2.2, restore_pos);
         assert!(state.vibe.active && !state.vibe.minimized);
         assert!(!stop.load(Ordering::Relaxed));
 
-        // Minimize via the HUD Minimize button -> right-click -> End Vibe Mode fades music smoothly and removes orb when done.
         frame(&ctx, &mut state, 3.0, &[]);
         let min_btn = ctx.read_response(Id::unique("vibe_hud").with("minimize")).expect("HUD minimize button").rect;
-        click_at(&ctx, &mut state, 3.1, min_btn.center());
+        let menu = right_click(&ctx, &mut state, 3.1, min_btn.center());
+        let minimize = find_text(&menu, "Minimize to orb").unwrap();
+        click_at(&ctx, &mut state, 3.2, minimize);
         assert!(!state.vibe.active && state.vibe.minimized);
         frame(&ctx, &mut state, 4.0, &[]);
         let dock_pos = state.vibe.dock_rect.expect("dock orb rect").center();
         let menu_shapes = right_click(&ctx, &mut state, 4.1, dock_pos);
-        let end_pos = find_text(&menu_shapes, "End Vibe Mode").expect("End Vibe Mode menu row");
+        let end_pos = find_text(&menu_shapes, "Exit Vibe Mode").expect("Exit Vibe Mode menu row");
         click_at(&ctx, &mut state, 4.2, end_pos);
 
         assert!(!state.vibe.active);
         assert!(!state.vibe.minimized);
-        assert!(state.vibe.is_fading_audio(), "End Vibe Mode must start smooth audio fade-out");
+        assert!(state.vibe.is_fading_audio(), "Exit Vibe Mode must start smooth audio fade-out");
         assert!(!stop.load(Ordering::Relaxed), "player stays alive while fading out");
         assert!(state.vibe.shows_dock_orb(), "orb stays visible while fading out with motion on");
 
