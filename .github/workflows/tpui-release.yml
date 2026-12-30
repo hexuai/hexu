@@ -270,6 +270,7 @@ jobs:
           path: release
       - name: Publish verified TPUI assets
         working-directory: release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -283,11 +284,50 @@ jobs:
           done
           LC_ALL=C sort -k2 "${sums[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- *
-          else
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --latest=false --generate-notes -- *
+            exit
+          fi
+
+          # A release may already have packages from an earlier publish.
+          published=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" \
+            --jq '.assets[] | [.name, .digest] | @tsv')
+          declare -A digests=()
+          while IFS=$'\t' read -r asset digest; do
+            if [ -n "$asset" ]; then digests["$asset"]=$digest; fi
+          done <<< "$published"
+
+          for sum in "${sums[@]}"; do
+            asset=${sum%.sha256}
+            if [[ ${digests[$asset]:-} =~ ^sha256:([0-9a-f]{64})$ ]]; then
+              printf '%s  %s\n' "${BASH_REMATCH[1]}" "$asset" > "$sum"
+            elif [[ -v "digests[$asset]" ]]; then
+              echo "::error::Missing GitHub digest for $asset"
+              exit 1
+            fi
+          done
+
+          missing=()
+          for asset in *; do
+            if [[ $asset != SHA256SUMS && ! -v "digests[$asset]" ]]; then
+              missing+=("$asset")
+            fi
+          done
+          if [[ -v 'digests[SHA256SUMS]' ]]; then
+            old_manifest=$(gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --pattern SHA256SUMS --output -)
+            # Keep entries for packages whose build did not run, such as macOS.
+            printf '%s\n' "$old_manifest" | awk 'NF == 2' > SHA256SUMS.previous
+          else
+            touch SHA256SUMS.previous
+          fi
+          awk '!seen[$2]++' "${sums[@]}" SHA256SUMS.previous | LC_ALL=C sort -k2 > SHA256SUMS
+          if [ "${#missing[@]}" -ne 0 ]; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -- "${missing[@]}"
+          fi
+          if [[ ${digests[SHA256SUMS]:-} != "sha256:$(sha256sum SHA256SUMS | cut -d' ' -f1)" ]]; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber -- SHA256SUMS
           fi
 
   publish-macos:

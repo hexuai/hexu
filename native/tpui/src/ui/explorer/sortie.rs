@@ -18,6 +18,8 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         Some(("No workspace selected", "Open a workspace to see its Sortie sessions."))
     } else if !matches!(state.connection, ConnectionState::Connected(_)) {
         Some(("Not connected", "Reconnect to see sessions on its Sortie host."))
+    } else if cfg!(windows) {
+        Some(("Sortie UI unavailable on Windows", "The Sortie interface requires compiled plugins, which load on Linux."))
     } else if !state.has_plugin("sortie") {
         return setup(ui, state, p, "Set up Sortie", "Install and enable Sortie on the workspace’s daemon.");
     } else if !state.lists_compiled("sortie") {
