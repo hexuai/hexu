@@ -1,5 +1,6 @@
 use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
 use crate::macos9;
+use crate::tokyo_night;
 use crate::win2k;
 use crate::winxp;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
@@ -97,11 +98,13 @@ pub enum ThemeKind {
         alias = "os9"
     )]
     MacOs9,
+    #[serde(alias = "tokyo-night", alias = "tokyonight")]
+    TokyoNight,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Auto,
         Self::Light,
         Self::PaseoDark,
@@ -119,6 +122,7 @@ impl ThemeKind {
         Self::Windows2000,
         Self::WinXp,
         Self::MacOs9,
+        Self::TokyoNight,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -140,6 +144,7 @@ impl ThemeKind {
             Self::Windows2000 => "Windows 2000",
             Self::WinXp => "Windows XP",
             Self::MacOs9 => "Mac OS 9",
+            Self::TokyoNight => "Tokyo Night",
         }
     }
 
@@ -161,7 +166,8 @@ impl ThemeKind {
             Self::LiquidGlass => Self::Windows2000,
             Self::Windows2000 => Self::WinXp,
             Self::WinXp => Self::MacOs9,
-            Self::MacOs9 => Self::Light,
+            Self::MacOs9 => Self::TokyoNight,
+            Self::TokyoNight => Self::Light,
         }
     }
 
@@ -206,6 +212,7 @@ impl ThemeKind {
             | "winxp-luna"
             | "windows-xp-luna"
             | "windows xp luna" => Some(Self::WinXp),
+            "tokyo-night" | "tokyonight" | "tokyo night" | "tokyo_night" => Some(Self::TokyoNight),
             _ => None,
         }
     }
@@ -235,6 +242,7 @@ impl ThemeKind {
             Self::Windows2000 => win2k::DESKTOP,
             Self::WinXp => winxp::LUNA_BLUE,
             Self::MacOs9 => macos9::THUMB,
+            Self::TokyoNight => tokyo_night::BLUE,
         }
     }
 
@@ -269,7 +277,7 @@ const fn premul(c: u8, a: u8) -> u8 {
     ((c as u16 * a as u16 + 127) / 255) as u8
 }
 
-const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+pub const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(premul(r, a), premul(g, a), premul(b, a), a)
 }
 
@@ -366,6 +374,8 @@ pub struct Palette {
     /// Draws Windows XP Luna chrome, rounded glossy buttons, orange-topped tabs and blue titlebars.
     pub winxp: bool,
     pub macos9: bool,
+    /// Colors code and the matching terminal as Tokyo Night does, see [`tokyo_night`].
+    pub tokyo_night: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -492,6 +502,9 @@ impl Palette {
     /// The terminal's 16 ANSI colours. Classic Windows themes use a readable dark Windows Console
     /// palette; other themes use the web app's hues with black and white derived from the theme.
     pub fn terminal_ansi(&self) -> [Color32; 16] {
+        if self.tokyo_night {
+            return tokyo_night::terminal_ansi();
+        }
         if self.win2k || self.winxp {
             let fg = self.terminal_fg();
             return [
@@ -563,6 +576,7 @@ impl Palette {
             ThemeKind::Windows2000 => Self::windows_2000(),
             ThemeKind::WinXp => Self::windows_xp(),
             ThemeKind::MacOs9 => Self::platinum(),
+            ThemeKind::TokyoNight => tokyo_night::palette(Self::dark_base()),
         }
     }
 
@@ -885,6 +899,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            tokyo_night: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1395,6 +1410,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            tokyo_night: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -2050,10 +2066,22 @@ mod tests {
     }
 
     #[test]
+    fn next_goes_through_every_theme_and_back() {
+        let mut left = ThemeKind::ALL.to_vec();
+        let mut kind = ThemeKind::Light;
+        while !left.is_empty() {
+            let count = left.len();
+            left.retain(|other| *other != kind);
+            assert_eq!(left.len(), count - 1, "{kind:?} comes twice, before {left:?}");
+            kind = kind.next();
+        }
+        assert_eq!(kind, ThemeKind::Light);
+    }
+
+    #[test]
     fn macos9_aliases_and_contrast() {
         let kind = ThemeKind::MacOs9;
         assert_eq!(ThemeKind::WinXp.next(), kind);
-        assert_eq!(kind.next(), ThemeKind::Light);
         assert_eq!(serde_json::to_value(kind).unwrap(), "macOs9");
         for name in ["macos9", "macos-9", "mac-os-9", "platinum", "classic-mac", "os9", "macOs9"] {
             assert_eq!(ThemeKind::from_name(name), Some(kind));

@@ -187,6 +187,7 @@ fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> La
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LayoutCacheKey {
     dark: bool,
+    tokyo_night: bool,
     surface0: Color32,
     code_fill: Color32,
     foreground: Color32,
@@ -198,6 +199,7 @@ impl LayoutCacheKey {
     fn new(p: &Palette, font_size: f32) -> Self {
         Self {
             dark: p.dark,
+            tokyo_night: p.tokyo_night,
             surface0: p.surface0,
             code_fill: p.surface2,
             foreground: p.foreground,
@@ -5092,6 +5094,27 @@ mod tests {
                 assert!(measured <= 2, "rechecked widths of {measured} rows");
             }
         }
+    }
+
+    #[test]
+    fn code_follows_a_theme_that_differs_only_in_its_code_colors() {
+        let ctx = egui::Context::default();
+        let code = "fn main() {}";
+        let start = std::time::Instant::now();
+        while !is_ready("rust", code, &ctx) {
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let dark = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut job = CachedJob::default();
+            for p in [dark, Palette { tokyo_night: true, ..dark }] {
+                let galley = job.code_galley(ui, &p, 13.0, "rust", code);
+                let keyword = crate::highlight::Token::Keyword.color(&p);
+                assert_eq!(galley.rows[0].visuals.mesh.vertices[0].color, keyword, "the color of fn");
+            }
+        });
+        out.textures_delta.clear();
     }
 
     #[test]

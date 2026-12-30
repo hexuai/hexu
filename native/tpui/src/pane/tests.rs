@@ -1513,6 +1513,14 @@ fn liquid_glass_controls_stay_retained_and_material_switch_invalidates_panes() {
     window.state.config.terminal_theme = crate::config::TerminalTheme::TokyoNight;
     window.frame(Vec::new(), paint_panel(flat_same_colors));
     assert_eq!(painted.get(), 1, "changing terminal_theme must invalidate retained panes");
+
+    // Another way to color code (even if surface colors matched) invalidates Look.
+    window.settle(paint_panel(flat_same_colors));
+    painted.set(0);
+    let own_code_colors = crate::theme::Palette { tokyo_night: true, ..flat_same_colors };
+    window.state.palette = own_code_colors;
+    window.frame(Vec::new(), paint_panel(own_code_colors));
+    assert_eq!(painted.get(), 1, "other code colors must invalidate retained panes");
 }
 
 #[test]

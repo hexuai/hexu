@@ -435,7 +435,7 @@ Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** 
 
 ## Appearance and motion
 
-Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings → Appearance**). 16 themes + **Auto** (follows system):
+Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings → Appearance**). 17 themes + **Auto** (follows system):
 
 | Look | Flag |
 | --- | --- |
@@ -446,6 +446,7 @@ Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings 
 | Windows XP (blue/cream Luna) | `tpui --theme winxp` |
 | Windows Vista Aero (Aurora, glossy) | `tpui --theme vista-aero` |
 | macOS Liquid Glass (frosted, capsule) | `tpui --theme liquid-glass` |
+| Tokyo Night ([folke](https://github.com/folke/tokyonight.nvim)'s dark "Night" colors) | `tpui --theme tokyo-night` |
 
 | Windows 2000 | Windows XP |
 | --- | --- |
