@@ -181,7 +181,7 @@ With `paseo-manager` on, pinned row sits above sidebar/vertical tabs (Shift-clic
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 
-Manager can inspect current settings, open **Execution Timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `tp`, it can read `tp config` and set `ugit`.
+Manager can inspect current settings, open **Execution Timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `tp`, it can read `tp config` and set [experimental `ugit`](daemon.md#git-executable).
 
 **Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/paseo-manager/README.md#action-reference) and [live window access](../../plugins/paseo-manager/README.md#live-tpui-requests).
 
@@ -216,6 +216,7 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 
 ### Finding a workspace
 
+- Drag a pinned workspace to reorder it, or focus the row and press `Alt+Up` or `Alt+Down`.
 - 1-workspace projects use 1 row; similar names ("Films: Shore", "Films: Flora") share a row with dots, bundling at >=3 (**Bundle related**).
 - Blue dashed ring counts awaited background tasks/agents.
 - Multi-word filter matches name, project, branch, agent (`holiday films`).
@@ -420,7 +421,9 @@ Except Classic, tracks **Resources** (CPU accents, RAM stereo, disk echo; **Sync
 
 ### Agent graph
 
-3D/2D galaxy: projects = systems, longer history = larger planet, working = star, inter-agent messages = comets. Click: stats/recipients; `Space` replays growth; filter isolates project. Persists in `~/.local/state/tpui/agent-graph.db` past deletion/unlisting; renders 2,000 most recent.
+Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** for context and activity, or **Spydr** for parent connections.
+
+**Classic** 3D/2D galaxy: projects = systems, longer history = larger planet, working = star, inter-agent messages = comets. Click: stats/recipients; `Space` replays growth; filter isolates project. Persists in `~/.local/state/tpui/agent-graph.db` past deletion/unlisting; renders 2,000 most recent.
 
 ![Agents as planets and stars, joined by the messages between them](../images/screenshots/tpui-graph.png)
 

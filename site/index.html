@@ -74,12 +74,12 @@
       <div class="say">
         <h2 id="manager-title">Pinned Manager</h2>
         <p class="ask">“Where can I change the terminal font size?”</p>
-        <p>Tap <kbd>Ctrl+Space</kbd> to open Manager or hold it to dictate. Ask for a setting and follow the radar ping straight to the control.</p>
+        <p>Tap <kbd>Ctrl+Space</kbd> to dictate to Manager. Tap again to review, or hold and release to send after transcription. Ask for a setting and follow the radar ping to the control.</p>
         <p><a href="doc:plugins/paseo-manager/README.md#action-reference">Manager actions</a></p>
       </div>
       <div class="details">
         <div><h3>Always in reach</h3><p>With the Manager plugin enabled, your chat stays pinned above workspaces and <a href="#vertical-tabs">vertical tabs</a>. Manager can check the connected daemon, plugins, tabs, Zen and Vibe modes, Resources and Spydr.</p></div>
-        <div><h3>Control the workspace</h3><p>Ask Manager to change live settings, split a chat, launch a Sortie VM or open <a href="#spydr">Execution Timeline</a> or <a href="#resources">Auto-optimize</a>. On a local daemon managed by <code>tp</code>, it can inspect <code>tp config</code> and set <code>ugit</code>.</p></div>
+        <div><h3>Control the workspace</h3><p>Ask Manager to change live settings, split a chat, launch a Sortie VM or open <a href="#spydr">Execution Timeline</a> or <a href="#resources">Auto-optimize</a>. On a local daemon managed by <code>tp</code>, it can inspect <code>tp config</code> and set <a href="doc:daemon.md#git-executable">experimental <code>ugit</code></a>. Git is the default.</p></div>
         <div><h3>Edit what it remembers</h3><p>Open the chat to see the Memory Viewer on the right. Rename the chat, edit a fact in place or click <strong>Compress</strong> to shorten saved preferences while keeping their meaning.</p></div>
       </div>
     </section>
@@ -183,7 +183,7 @@
     </article>
     <article class="tile" data-topic="agents">
       {{demo graph}}
-      <div class="say"><h3>Agent Graph</h3><p>Explore projects in 2D or 3D. Messages travel as comets. Click an agent to see recipients or press Space to replay the galaxy’s growth. <a href="doc:tpui.md#agent-graph">About the graph</a></p></div>
+      <div class="say"><h3>Agent Graph</h3><p>Press Space to replay the Classic galaxy in 2D or 3D. Switch to Guild Hall for portraits, Platinum for desktop icons, Sortie for activity or Spydr for parent connections. <a href="doc:tpui.md#agent-graph">About the graph</a></p></div>
     </article>
     <article class="tile" data-topic="agents" id="past-chat">
       {{demo past-chat}}
@@ -191,7 +191,7 @@
     </article>
     <article class="tile" data-topic="agents" id="local-dictation">
       {{demo dictation}}
-      <div class="say"><h3>Local dictation</h3><p>Download a speech model for offline transcription. Hold <kbd>Space</kbd> in an empty composer to dictate. The delay defaults to 50 ms. Set it to 0 ms for an instant start. To speak to Manager, hold <kbd>Ctrl+Space</kbd>.</p><p><a href="doc:tpui.md#budgets-and-voice">Set up local dictation</a></p></div>
+      <div class="say"><h3>Local dictation</h3><p>Download a speech model for offline transcription. Hold <kbd>Space</kbd> in an empty composer to dictate. The delay defaults to 50 ms. Set it to 0 ms for an instant start. Toggle dictation in chat or Manager to keep recording through pauses. At 30 minutes, TPUI keeps the transcript as a draft.</p><p><a href="doc:tpui.md#budgets-and-voice">Set up local dictation</a></p></div>
     </article>
     <article class="tile" data-topic="agents">
       {{demo board}}
@@ -204,7 +204,7 @@
 
     <article class="tile" data-topic="agents">
       {{shot tpui-tasks | Tasks grouped into Waiting, Running, To review and Done | (min-width: 704px) 530px, 92vw}}
-      <div class="say"><h3>Find work that needs you</h3><p>Scan the task board by status. Open Inbox for permissions, questions and failures. Use <a href="doc:tpui.md#finding-a-workspace">Map</a> to browse workspaces by project or narrow the sidebar to a focus set.</p></div>
+      <div class="say"><h3>Find work that needs you</h3><p>Scan the task board by status. Open Inbox for permissions, questions and failures. Drag pinned workspaces into your preferred order. Use <a href="doc:tpui.md#finding-a-workspace">Map</a> to browse workspaces by project or narrow the sidebar to a focus set.</p></div>
     </article>
     <article class="tile" data-topic="agents">
       {{shot tpui-plugins | Manager lists four enabled plugins and what each one does | (min-width: 704px) 530px, 92vw}}
@@ -268,7 +268,7 @@
     </article>
     <article class="tile" data-topic="review">
       {{demo triage}}
-      <div class="say"><h3>Bug triage</h3><p>Open a crash log and ask an agent to reproduce the bug in a separate checkout. Review the diagnosis, check the issue for private details and inspect the diff before opening a pull request. <a href="doc:tpui.md#bug-reports">Bug reports</a></p></div>
+      <div class="say"><h3>Bug triage</h3><p>Open a crash log and ask an agent to reproduce the bug in a separate checkout. TPUI can also record experimental <code>ugit</code> failures for triage. Check the issue for private details and inspect the diff before opening a pull request. <a href="doc:tpui.md#bug-reports">Bug reports</a></p></div>
     </article>
     <article class="tile" data-topic="review">
       {{shot tpui-changes | A conversation with the diff of three changed files beside it | (min-width: 704px) 530px, 92vw}}
