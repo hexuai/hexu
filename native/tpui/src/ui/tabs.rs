@@ -1173,8 +1173,13 @@ fn paint_floating_tab(
     }
 }
 
-/// The ground of a tab of the workspace in the Windows 2000 theme.
+/// The ground of a tab of the workspace in classic Windows themes (Win2k beveled, WinXP orange-topped).
 pub(super) fn paint_classic_tab(ui: &Ui, p: &Palette, rect: Rect, active: bool, lit: bool) {
+    if p.winxp {
+        let shape = rect.with_min_y(rect.top() + 1.0);
+        crate::winxp::paint_tab(ui.painter(), shape, active, lit && !active);
+        return;
+    }
     let shape = rect.with_min_y(rect.top() + if active { 1.0 } else { 3.0 });
     crate::win2k::paint_tab(ui.painter(), shape, active);
     if lit {
@@ -2834,7 +2839,7 @@ fn show_tab(
     let lit = resp.has_focus() || has_open_menu(ui, &resp) || pointer_in(ui, rect);
     let hot = active || lit;
     // Until the pill is there, the tab under the pointer stays lit.
-    let classic = p.win2k && !tab.vertical;
+    let classic = (p.win2k || p.winxp) && !tab.vertical;
     let bare = !active || (!classic && pill.select(ui, Id::unique(("tab", id)), rect));
     let marked = if tab.in_broadcast {
         p.accent.gamma_multiply(0.14)
@@ -2845,11 +2850,15 @@ fn show_tab(
         ui.painter().rect_filled(rect, CornerRadius::same(6), marked);
     }
     if active || !tab.in_broadcast {
-        paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), lit && bare);
+        paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), lit && bare && !classic);
     }
     let fill = if classic {
         paint_classic_tab(ui, p, rect, active, lit);
-        crate::win2k::FACE
+        if p.winxp {
+            if active { crate::winxp::WINDOW } else { crate::winxp::FACE }
+        } else {
+            crate::win2k::FACE
+        }
     } else {
         p.surface_sidebar.blend(if active {
             p.surface_sidebar_selected

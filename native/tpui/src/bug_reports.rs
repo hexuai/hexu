@@ -14,11 +14,15 @@ pub mod needs;
 pub mod prompts;
 pub mod sandbox;
 pub mod tools;
+pub mod workspace;
+
+pub use workspace::{TRIAGE_PROJECT_NAME, WorkspaceCatalog};
 
 use crate::alerts::AlertTarget;
+use crate::ask::Ask;
 use crate::client::UiCommand;
 use crate::crash::{self, CrashLog};
-use crate::protocol::{AgentSnapshot, CreateAgentParams, ProviderSnapshotEntry, Sandbox, ServerFeatures};
+use crate::protocol::{AgentSnapshot, CreateAgentParams, ProjectDescriptor, ProviderSnapshotEntry, Sandbox, ServerFeatures};
 use crate::redact::Rules;
 use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState};
 use github::{Change, Found, Link, LinkState, Looked, PullStatus, Rechecked, Repository};
@@ -354,6 +358,8 @@ pub struct Case {
     /// The attempt that has the diagnosis.
     diagnosis: u32,
     pub place: PathBuf,
+    /// The Paseo workspace for this bug inside the "TurboPaseo Bug Triage" project.
+    pub workspace_id: Option<String>,
     base: String,
     /// The daemon that has the agent.
     daemon: String,
@@ -647,6 +653,12 @@ struct Published {
     commit: String,
 }
 
+struct PendingLaunch {
+    images: Vec<(String, String)>,
+    is_talk: bool,
+    workspace_requested: bool,
+}
+
 #[derive(Default)]
 pub struct BugReports {
     /// The state folder of the app. `None` in tests and before the start is over.
@@ -694,6 +706,14 @@ pub struct BugReports {
     resuming: Vec<String>,
     /// Pictures of a form that was filed, until they are on disk.
     pictures: HashMap<String, Vec<Vec<u8>>>,
+    /// Cases waiting for the "TurboPaseo Bug Triage" project or their per-bug workspace.
+    pending_launches: HashMap<String, PendingLaunch>,
+    /// Whether a `project.add.request` for the bug triage root folder is in flight.
+    project_adding: bool,
+    /// Project ID currently being renamed to [`TRIAGE_PROJECT_NAME`].
+    project_renaming: Option<String>,
+    /// Projects whose rename failed on this connection, so rename is not retried in a loop.
+    rename_failed_projects: HashSet<String>,
     jobs: HashMap<String, Arc<AtomicBool>>,
     working: usize,
     answers: Option<(crossbeam_channel::Sender<Answer>, crossbeam_channel::Receiver<Answer>)>,
@@ -824,11 +844,8 @@ impl Desk {
         }
         self.go_on()?;
         let root = self.settings.folder();
-        std::fs::create_dir_all(&root).map_err(text)?;
-        let names = (1..100).map(|at| if at == 1 { case.id.clone() } else { format!("{}-{at}", case.id) });
-        let place = names.map(|name| root.join(name)).find(|place| std::fs::symlink_metadata(place).is_err());
-        let place = place.ok_or("There are too many checkouts for this bug")?;
-        std::fs::create_dir(&place).map_err(text)?;
+        let wishes = self.settings.instructions.trim();
+        let place = prepare_checkout_dir(&root, case, !wishes.is_empty()).map_err(text)?;
         struct CleanupDir(Option<PathBuf>);
         impl Drop for CleanupDir {
             fn drop(&mut self) {
@@ -845,7 +862,6 @@ impl Desk {
         write("report.md", self.report(case, log).as_bytes())?;
         write("skills/tpui-bug-triage/SKILL.md", TRIAGE_SKILL.as_bytes())?;
         write("skills/tpui-bug-fix/SKILL.md", FIX_SKILL.as_bytes())?;
-        let wishes = self.settings.instructions.trim();
         if !wishes.is_empty() {
             write("instructions.md", wishes.as_bytes())?;
         }
@@ -930,6 +946,7 @@ impl Desk {
             _ => None,
         };
         let failed = |error: std::io::Error| format!("The folder cannot be written: {error}");
+        let _ = std::fs::create_dir_all(self.settings.folder());
         std::fs::create_dir(case.place.join(prompts::out_folder(case.attempt))).map_err(failed)?;
         if let Some(text) = text {
             crate::session::write_private(&case.place, "follow-up.md", self.rules.clean(&text).text.as_bytes())
@@ -1034,18 +1051,45 @@ impl Desk {
 
     /// Deletes a folder that this app made, and nothing else.
     fn delete(&self, case: &Case) -> Result<(), String> {
-        let is_own = case.place.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&case.id))
-            && case.id.starts_with("tpui-")
-            && case.place.join("skills/tpui-bug-triage/SKILL.md").is_file();
         let is_folder = std::fs::symlink_metadata(&case.place).is_ok_and(|data| data.is_dir());
         if !is_folder {
             return Ok(());
         }
-        if !is_own {
+        if !workspace::is_own_checkout(&case.place, &case.id) {
             return Err("The folder does not look like one of TPUI, so it stays".into());
         }
         std::fs::remove_dir_all(&case.place).map_err(|error| format!("The checkout cannot be deleted: {error}"))
     }
+}
+
+/// Allocates or reuses a bug's checkout directory inside `root`.
+fn prepare_checkout_dir(root: &Path, case: &Case, has_instructions: bool) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(root)?;
+    let can_reuse = workspace::is_own_checkout(&case.place, &case.id) && case.place.parent() == Some(root);
+    if can_reuse {
+        let source = case.place.join("source");
+        if let Ok(meta) = std::fs::symlink_metadata(&source) {
+            if meta.is_dir() {
+                std::fs::remove_dir_all(&source)?;
+            } else {
+                std::fs::remove_file(&source)?;
+            }
+        }
+        if !has_instructions {
+            let instructions = case.place.join("instructions.md");
+            if instructions.is_file() {
+                let _ = std::fs::remove_file(&instructions);
+            }
+        }
+        return Ok(case.place.clone());
+    }
+    let names = (1..100).map(|at| if at == 1 { case.id.clone() } else { format!("{}-{at}", case.id) });
+    let place = names
+        .map(|name| root.join(name))
+        .find(|place| std::fs::symlink_metadata(place).is_err())
+        .ok_or_else(|| std::io::Error::other("There are too many checkouts for this bug"))?;
+    std::fs::create_dir(&place)?;
+    Ok(place)
 }
 
 fn known_text(found: &Result<Found, String>) -> String {
@@ -1356,6 +1400,9 @@ impl BugReports {
 
     pub fn disconnected(&mut self) {
         self.listed = false;
+        self.project_adding = false;
+        self.project_renaming = None;
+        self.rename_failed_projects.clear();
     }
 
     pub fn on_created(&mut self, request: &str, agent: Option<&str>, error: Option<String>) {
@@ -1388,6 +1435,7 @@ impl BugReports {
         if let Some(job) = self.jobs.get(id) {
             job.store(true, Relaxed);
         }
+        let cancelled_launch = self.pending_launches.remove(id).is_some();
         let Some(case) = self.case_mut(id).filter(|case| case.is_under_way()) else { return };
         // A job that is at work says itself how it ended, as it may have published something.
         if case.stage == Stage::Working {
@@ -1397,6 +1445,8 @@ impl BugReports {
                 let agent = run.agent.clone();
                 self.outbox.push(UiCommand::CancelAgent { agent_id: agent });
             }
+        } else if cancelled_launch {
+            case.stop(reason);
         }
         self.save();
     }
@@ -1727,9 +1777,9 @@ impl BugReports {
                 };
                 (case.place, case.base) = (place, base);
                 server(state).clone_into(&mut case.daemon);
-                self.ask_agent(&id, prompt, prepared.images, prepared.sandbox, state);
+                self.ask_agent(&id, prompt, prepared.images, prepared.sandbox, settings, state);
             }
-            Outcome::Asked(Ok((prompt, sandbox))) => self.ask_agent(&id, prompt, Vec::new(), sandbox, state),
+            Outcome::Asked(Ok((prompt, sandbox))) => self.ask_agent(&id, prompt, Vec::new(), sandbox, settings, state),
             Outcome::Triage(_) | Outcome::Fix(_) if self.case(&id).is_none_or(|case| case.stage != Stage::Working) => {
                 self.reading.remove(&id);
             }
@@ -1742,6 +1792,7 @@ impl BugReports {
                         let how = triage.confidence.label().to_lowercase();
                         case.note(format!("{}: {} ({how})", triage.verdict.label(case.of_daemon), triage.title), "");
                         (case.triage, case.issue) = (Some(triage), draft);
+                        self.sync_workspace_title(&id, state);
                         self.go_on(&id, Step::Cause, settings, state, ctx);
                     }
                     Err(error) => self.no_results(&id, &error),
@@ -1773,7 +1824,9 @@ impl BugReports {
                 let Some(case) = self.case_mut(&id) else { return };
                 case.note(format!("Filed issue #{}", link.number), &link.url);
                 case.issue_link = Some(link);
+                self.sync_workspace_title(&id, state);
                 if is_cancelled {
+                    let Some(case) = self.case_mut(&id) else { return };
                     case.progress[Step::Issue as usize] = Progress::Done;
                     return failed(self, STOPPED);
                 }
@@ -1850,6 +1903,7 @@ impl BugReports {
                 Ok(()) => {
                     if let Some(case) = self.case_mut(&id) {
                         case.place = PathBuf::new();
+                        case.workspace_id = None;
                         case.note("Deleted the checkout", "");
                     }
                     self.save();
@@ -1883,8 +1937,17 @@ impl BugReports {
         self.save();
     }
 
-    /// Gives the agent of a case its work.
-    fn ask_agent(&mut self, id: &str, prompt: String, images: Vec<(String, String)>, sandbox: Option<Sandbox>, state: &AppState) {
+    /// Gives the agent of a case its work, ensuring its workspace lives under the
+    /// "TurboPaseo Bug Triage" project first when starting a new agent.
+    fn ask_agent(
+        &mut self,
+        id: &str,
+        prompt: String,
+        images: Vec<(String, String)>,
+        sandbox: Option<Sandbox>,
+        settings: &Settings,
+        state: &AppState,
+    ) {
         let Some(case) = self.saved.cases.iter_mut().find(|case| case.id == id) else { return };
         let is_talk = !case.is_crash && case.step == Step::Cause;
         let Some(run) = &mut case.run else { return };
@@ -1895,19 +1958,218 @@ impl BugReports {
             return self.save();
         }
         run.prompt = prompt;
+        case.updated = now();
+        if is_there {
+            (run.sent, run.begun, run.seen) = (now(), now(), false);
+            case.stage = Stage::Working;
+            self.outbox.push(send(&run.agent, run.prompt.clone()));
+            if is_talk {
+                self.talks.insert(run.agent.clone());
+            }
+            self.save();
+            return;
+        }
+        let catalog = WorkspaceCatalog::new(&state.projects, &state.empty_projects, &state.workspaces);
+        self.ensure_workspace_and_launch(id, images, is_talk, &settings.folder(), &catalog);
+    }
+
+    fn ensure_workspace_and_launch(
+        &mut self,
+        id: &str,
+        images: Vec<(String, String)>,
+        is_talk: bool,
+        root: &Path,
+        catalog: &WorkspaceCatalog<'_>,
+    ) {
+        match workspace::find_triage_project(catalog, root, &self.rename_failed_projects) {
+            Some((project_id, false)) => {
+                if let Some(ws_id) = self.case(id).and_then(|case| workspace::find_case_workspace(catalog, case, &project_id)) {
+                    self.sync_workspace_title_with(id, &ws_id, catalog);
+                    self.launch_agent_in_workspace(id, ws_id, images, is_talk);
+                } else {
+                    let Some(case) = self.case(id) else { return };
+                    let path = case.place.to_string_lossy().into_owned();
+                    let title = workspace::workspace_title(case);
+                    self.pending_launches.insert(id.to_owned(), PendingLaunch { images, is_talk, workspace_requested: true });
+                    self.outbox.push(UiCommand::Ask(Ask::BugTriageCreateWorkspace {
+                        case_id: id.to_owned(),
+                        project_id,
+                        path,
+                        title,
+                    }));
+                    self.save();
+                }
+            }
+            Some((project_id, true)) => {
+                self.pending_launches.insert(id.to_owned(), PendingLaunch { images, is_talk, workspace_requested: false });
+                if self.project_renaming.is_none() {
+                    self.project_renaming = Some(project_id.clone());
+                    self.outbox.push(UiCommand::Ask(Ask::BugTriageRenameProject {
+                        project_id,
+                        name: TRIAGE_PROJECT_NAME.to_owned(),
+                    }));
+                }
+                self.save();
+            }
+            None => {
+                self.pending_launches.insert(id.to_owned(), PendingLaunch { images, is_talk, workspace_requested: false });
+                if !self.project_adding {
+                    self.project_adding = true;
+                    self.outbox.push(UiCommand::Ask(Ask::BugTriageAddProject {
+                        cwd: root.to_string_lossy().into_owned(),
+                    }));
+                }
+                self.save();
+            }
+        }
+    }
+
+    pub fn on_project_added(&mut self, result: Result<ProjectDescriptor, String>, catalog: &WorkspaceCatalog<'_>) {
+        self.project_adding = false;
+        let project = match result {
+            Ok(project) => project,
+            Err(error) => {
+                self.fail_pending_launches(&format!("Could not create the {TRIAGE_PROJECT_NAME} project: {error}"));
+                return;
+            }
+        };
+        let needs_rename = project.effective_name().trim() != TRIAGE_PROJECT_NAME;
+        let project_id = project.project_id;
+        let has_waiting = self.pending_launches.values().any(|launch| !launch.workspace_requested);
+        if !has_waiting {
+            return;
+        }
+        if needs_rename && !self.rename_failed_projects.contains(&project_id) {
+            if self.project_renaming.is_none() {
+                self.project_renaming = Some(project_id.clone());
+                self.outbox.push(UiCommand::Ask(Ask::BugTriageRenameProject {
+                    project_id,
+                    name: TRIAGE_PROJECT_NAME.to_owned(),
+                }));
+                self.touch();
+            }
+            return;
+        }
+        self.advance_pending_launches(&project_id, catalog);
+    }
+
+    pub fn on_project_renamed(&mut self, project_id: &str, result: Result<(), String>, catalog: &WorkspaceCatalog<'_>) {
+        if self.project_renaming.as_deref() == Some(project_id) {
+            self.project_renaming = None;
+        }
+        if let Err(reason) = result {
+            if !self.listed || reason == crate::client::NOT_CONNECTED {
+                self.fail_pending_launches(&format!("Could not rename the {TRIAGE_PROJECT_NAME} project: {reason}"));
+                return;
+            }
+            log::warn!("bug triage project rename failed for {project_id}: {reason}");
+            self.rename_failed_projects.insert(project_id.to_owned());
+        }
+        self.advance_pending_launches(project_id, catalog);
+    }
+
+    pub fn on_workspace_created(&mut self, case_id: &str, result: Result<String, String>) {
+        let Some(launch) = self.pending_launches.remove(case_id) else { return };
+        match result {
+            Ok(workspace_id) => self.launch_agent_in_workspace(case_id, workspace_id, launch.images, launch.is_talk),
+            Err(error) => {
+                if let Some(case) = self.case_mut(case_id) {
+                    case.stop(&format!("Could not create a bug triage workspace: {error}"));
+                    let title = case.title.clone();
+                    self.notices.push((case_id.to_owned(), "A bug report stopped".to_owned(), title));
+                }
+                self.save();
+            }
+        }
+    }
+
+    fn advance_pending_launches(&mut self, project_id: &str, catalog: &WorkspaceCatalog<'_>) {
+        let mut waiting: Vec<String> = self
+            .pending_launches
+            .iter()
+            .filter(|(_, launch)| !launch.workspace_requested)
+            .map(|(id, _)| id.clone())
+            .collect();
+        waiting.sort();
+        for case_id in waiting {
+            let Some(case) = self.case(&case_id).filter(|case| case.stage == Stage::Busy) else {
+                self.pending_launches.remove(&case_id);
+                continue;
+            };
+            if let Some(ws_id) = workspace::find_case_workspace(catalog, case, project_id) {
+                let Some(launch) = self.pending_launches.remove(&case_id) else { continue };
+                self.sync_workspace_title_with(&case_id, &ws_id, catalog);
+                self.launch_agent_in_workspace(&case_id, ws_id, launch.images, launch.is_talk);
+            } else {
+                let path = case.place.to_string_lossy().into_owned();
+                let title = workspace::workspace_title(case);
+                if let Some(launch) = self.pending_launches.get_mut(&case_id) {
+                    launch.workspace_requested = true;
+                }
+                self.outbox.push(UiCommand::Ask(Ask::BugTriageCreateWorkspace {
+                    case_id,
+                    project_id: project_id.to_owned(),
+                    path,
+                    title,
+                }));
+                self.touch();
+            }
+        }
+    }
+
+    fn launch_agent_in_workspace(&mut self, id: &str, workspace_id: String, images: Vec<(String, String)>, is_talk: bool) {
+        let Some(case) = self.saved.cases.iter_mut().find(|case| case.id == id) else { return };
+        let Some(run) = &mut case.run else { return };
+        case.workspace_id = Some(workspace_id.clone());
         (run.sent, run.begun, run.seen) = (now(), now(), false);
         case.stage = Stage::Working;
         case.updated = now();
-        if is_there {
-            self.outbox.push(send(&run.agent, run.prompt.clone()));
-        } else {
-            self.requested.insert(run.agent.clone());
-            self.outbox.push(create(&case.title, &case.place, run, images));
-        }
+        self.requested.insert(run.agent.clone());
+        self.outbox.push(create(&case.title, &case.place, Some(&workspace_id), run, images));
         if is_talk {
             self.talks.insert(run.agent.clone());
         }
         self.save();
+    }
+
+    fn fail_pending_launches(&mut self, reason: &str) {
+        let mut waiting: Vec<String> = self
+            .pending_launches
+            .iter()
+            .filter(|(_, launch)| !launch.workspace_requested)
+            .map(|(id, _)| id.clone())
+            .collect();
+        waiting.sort();
+        if waiting.is_empty() {
+            return;
+        }
+        for case_id in waiting {
+            self.pending_launches.remove(&case_id);
+            if let Some(case) = self.case_mut(&case_id) {
+                case.stop(reason);
+                let title = case.title.clone();
+                self.notices.push((case_id, "A bug report stopped".to_owned(), title));
+            }
+        }
+        self.save();
+    }
+
+    fn sync_workspace_title(&mut self, case_id: &str, state: &AppState) {
+        let Some(ws_id) = self.case(case_id).and_then(|case| case.workspace_id.clone()) else { return };
+        let catalog = WorkspaceCatalog::new(&state.projects, &state.empty_projects, &state.workspaces);
+        self.sync_workspace_title_with(case_id, &ws_id, &catalog);
+    }
+
+    fn sync_workspace_title_with(&mut self, case_id: &str, workspace_id: &str, catalog: &WorkspaceCatalog<'_>) {
+        let Some(case) = self.case(case_id) else { return };
+        let Some(existing) = catalog.workspaces.get(workspace_id) else { return };
+        let desired = workspace::workspace_title(case);
+        if !desired.is_empty() && existing.title.as_deref() != Some(desired.as_str()) {
+            self.outbox.push(UiCommand::Ask(Ask::BugTriageRenameWorkspace {
+                workspace_id: workspace_id.to_owned(),
+                title: desired,
+            }));
+        }
     }
 
     /// Puts cases where they can go on after the app was gone.
@@ -1949,7 +2211,7 @@ impl BugReports {
                     // The connection was lost before the answer. Reload persisted pictures so the
                     // retried create request matches the original fingerprint in CreationService.
                     let images = load_case_pictures(&case.place, case.pictures);
-                    self.outbox.push(create(&case.title, &case.place, run, images));
+                    self.outbox.push(create(&case.title, &case.place, case.workspace_id.as_deref(), run, images));
                 }
                 continue;
             };
@@ -2292,7 +2554,8 @@ fn link_found(case: &mut Case, found: &Found) {
     }
 }
 
-/// Puts a case back to its beginning. What was published stays in the history.
+/// Puts a case back to its beginning. What was published stays in the history, and its checkout
+/// folder and workspace stay linked so a retry can reuse them cleanly.
 fn restart(case: &mut Case) {
     let keep_issue = case.issue_link.as_ref().is_some_and(|link| link.state == LinkState::Open);
     *case = Case {
@@ -2308,6 +2571,8 @@ fn restart(case: &mut Case) {
         resumed: case.resumed,
         note: std::mem::take(&mut case.note),
         attempt: case.attempt,
+        place: std::mem::take(&mut case.place),
+        workspace_id: case.workspace_id.take(),
         issue_link: case.issue_link.take().filter(|_| keep_issue),
         history: std::mem::take(&mut case.history),
         ..Case::default()
@@ -2340,13 +2605,13 @@ fn load_case_pictures(place: &Path, count: u32) -> Vec<(String, String)> {
     images
 }
 
-fn create(title: &str, place: &Path, run: &Run, images: Vec<(String, String)>) -> UiCommand {
+fn create(title: &str, place: &Path, workspace_id: Option<&str>, run: &Run, images: Vec<(String, String)>) -> UiCommand {
     UiCommand::ArenaCreate {
         request_id: format!("{CREATE}{}", run.agent),
         params: CreateAgentParams {
             provider: run.choice.provider.clone(),
             cwd: place.to_string_lossy().into_owned(),
-            workspace_id: None,
+            workspace_id: workspace_id.map(str::to_owned),
             model: run.choice.model.clone(),
             mode_id: run.mode.clone(),
             thinking_option_id: run.choice.thinking.clone(),

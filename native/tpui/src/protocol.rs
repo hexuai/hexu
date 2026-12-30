@@ -25,6 +25,10 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub workspace_board: bool,
     #[serde(default)]
+    pub workspace_board_pins: bool,
+    #[serde(default)]
+    pub workspace_board_threads: bool,
+    #[serde(default)]
     pub plugin_source_installation: bool,
     #[serde(default)]
     pub plugin_subscriptions: bool,

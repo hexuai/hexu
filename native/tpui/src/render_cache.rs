@@ -1068,6 +1068,12 @@ pub fn compute_frame_key(
     h = hash_u64(h, u64::from(state.config.builtin_plugin_uis.statistics));
     h = hash_u64(
         h,
+        u64::from(state.vibe.shows_dock_orb())
+            | (u64::from(state.vibe.is_minimized()) << 1)
+            | ((state.vibe.dock_mood() as u64) << 2),
+    );
+    h = hash_u64(
+        h,
         match state.palette.glass.map(|g| g.kind) {
             None => 0,
             Some(crate::theme::GlassKind::VistaAero) => 1,
@@ -1094,8 +1100,11 @@ pub fn compute_frame_key(
     h = hash_u64(h, state.graph.revision());
     h = hash_u64(h, state.spydr.awaiting() as u64);
     h = hash_u64(h, state.bug_reports.revision);
-    if state.palette.win2k {
-        h = hash_u64(h, crate::ui::win2k_window::look_key());
+    h = hash_u64(h, state.config.titlebar_style as u64);
+    if state.palette.win2k || state.palette.winxp || crate::ui::titlebar::is_active(state) {
+        let tag = if state.palette.winxp { 0x7870 } else { 0 };
+        h = hash_u64(h, tag ^ crate::ui::titlebar::look_key());
+        h = fnv_bytes(h, state.last_window_title.as_bytes());
     }
     h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
     for id in &state.config.disabled_plugin_uis {
@@ -1119,7 +1128,11 @@ pub fn compute_frame_key(
             | ((state.config.content_width as u64) << 32)
             | (u64::from(state.config.user_bubble_percent) << 40),
     );
-    h = hash_u64(h, u64::from(state.config.terminal_font_size.to_bits()));
+    h = hash_u64(
+        h,
+        u64::from(state.config.terminal_font_size.to_bits())
+            | ((state.config.terminal_theme as u64) << 32),
+    );
     h = hash_u64(h, state.mono_font.changes);
 
     // Selection & connection
@@ -1416,6 +1429,8 @@ pub fn check_cache_eligibility(
         || state.vibe.active
         || state.next_look.is_some()
         || state.vibe.is_exiting()
+        || state.vibe.is_transitioning()
+        || (state.vibe.shows_dock_orb() && crate::motion::is_on())
         || state.dictation.is_active()
         || state.find.open
         || state.focus_composer
@@ -2009,6 +2024,8 @@ fn try_retained_frame_in_place(
         || state.vibe.active
         || state.next_look.is_some()
         || state.vibe.is_exiting()
+        || state.vibe.is_transitioning()
+        || (state.vibe.shows_dock_orb() && crate::motion::is_on())
         || state.dictation.is_active()
         || state.find.open
         || state.focus_composer
@@ -2650,6 +2667,54 @@ mod tests {
             // Theme change must invalidate immediately.
             state.theme = crate::theme::ThemeKind::Light;
             assert!(!try_retained_frame_in_place(&ctx, &raw_input, &mut state));
+        }
+    }
+
+    #[test]
+    fn winxp_frame_key_and_theme_switching_produce_distinct_valid_frames() {
+        use crate::theme::{Palette, ThemeKind};
+        let (ctx, mut state) = make_test_ctx_and_state();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0));
+        let raw_input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let themes = [
+            ThemeKind::Light,
+            ThemeKind::PaseoDark,
+            ThemeKind::VistaAero,
+            ThemeKind::LiquidGlass,
+            ThemeKind::Windows2000,
+            ThemeKind::WinXp,
+        ];
+        let mut keys = Vec::new();
+        for kind in themes {
+            state.theme = kind;
+            state.palette = Palette::for_theme(kind);
+            crate::theme::apply_theme(&ctx, kind, &state.text_rendering);
+            let mut out = ctx.run_ui(raw_input.clone(), |ui| crate::ui::render_app(ui, &mut state));
+            let shapes = std::mem::take(&mut out.shapes);
+            let prims = ctx.tessellate(shapes, out.pixels_per_point);
+            assert!(!prims.is_empty(), "{kind:?} produced empty primitives");
+            out.textures_delta.clear();
+            let key = compute_frame_key(1, screen, 1.0_f32.to_bits(), 0, &state);
+            keys.push((kind, key));
+        }
+        let xp_key = keys.iter().find(|(k, _)| *k == ThemeKind::WinXp).unwrap().1;
+        for (kind, key) in &keys {
+            if *kind != ThemeKind::WinXp {
+                assert_ne!(xp_key, *key, "WinXp frame key must differ from {kind:?}");
+            }
+        }
+        // Switch back from WinXp -> Light -> WinXp cleanly with zero panics or stale state.
+        for kind in [ThemeKind::Light, ThemeKind::WinXp, ThemeKind::Windows2000, ThemeKind::WinXp] {
+            state.theme = kind;
+            state.palette = Palette::for_theme(kind);
+            crate::theme::apply_theme(&ctx, kind, &state.text_rendering);
+            let mut out = ctx.run_ui(raw_input.clone(), |ui| crate::ui::render_app(ui, &mut state));
+            let shapes = std::mem::take(&mut out.shapes);
+            let _ = ctx.tessellate(shapes, out.pixels_per_point);
+            out.textures_delta.clear();
         }
     }
 }

@@ -141,6 +141,8 @@ pub enum UiCommand {
     ShowAlert(Alert),
     /// Opens the file dialog of the desktop.
     PickFiles,
+    /// Opens the file dialog to pick a custom Owner avatar image for the Workspace Board.
+    PickBoardAvatar,
     DismissAlert {
         agent_id: String,
     },
@@ -249,6 +251,7 @@ pub enum UiCommand {
         compare: DiffCompare,
         ignore_whitespace: bool,
         force: bool,
+        epoch: u64,
     },
     ReleaseDiff,
     ListTerminals {
@@ -864,18 +867,23 @@ impl Requests {
         compare: DiffCompare,
         ignore_whitespace: bool,
         force: bool,
+        epoch: u64,
     ) -> Vec<String> {
         let same = |read: &DiffRead| {
             read.cwd == cwd && read.compare == compare && read.ignore_whitespace == ignore_whitespace
         };
-        if !force && self.diff.as_ref().is_some_and(same) {
+        if !force
+            && let Some(read) = self.diff.as_mut()
+            && same(read)
+        {
+            read.epoch = epoch;
             return Vec::new();
         }
         let request_id = next_req_id("diff");
         let start = build_subscribe_diff(&request_id, &cwd, &compare, ignore_whitespace);
         let previous = self
             .diff
-            .replace(DiffRead::new(request_id, cwd, compare, ignore_whitespace));
+            .replace(DiffRead::new(request_id, cwd, compare, ignore_whitespace, epoch));
         let stop = previous.and_then(|read| read.release(&next_req_id("unsub")));
         stop.into_iter().chain([start]).collect()
     }
@@ -891,9 +899,13 @@ impl Requests {
     }
 
     fn fail_diff(&mut self, tx: &Sender<DaemonEvent>, ctx: &egui::Context, error: String) {
-        if let Some(DiffRead { cwd, compare, .. }) = self.diff.take() {
+        if let Some(DiffRead { cwd, compare, epoch, .. }) = self.diff.take() {
             let (files, error) = (Vec::new(), Some(error));
-            emit(tx, ctx, DaemonEvent::DiffLoaded { cwd, compare, files, error, complete: true });
+            emit(
+                tx,
+                ctx,
+                DaemonEvent::DiffLoaded { cwd, compare, epoch, files, error, complete: true },
+            );
         }
     }
 }
@@ -944,13 +956,15 @@ fn handle_inbound_frame(
         DiffProgress::Listed { files, incremental } => {
             let cwd = read.cwd.clone();
             let compare = read.compare.clone();
-            emit(tx, ctx, DaemonEvent::DiffListed { cwd, compare, files, incremental });
+            let epoch = read.epoch;
+            emit(tx, ctx, DaemonEvent::DiffListed { cwd, compare, epoch, files, incremental });
             None
         }
         DiffProgress::Bodies(updates) => {
             let cwd = read.cwd.clone();
             let compare = read.compare.clone();
-            emit(tx, ctx, DaemonEvent::DiffBodies { cwd, compare, updates });
+            let epoch = read.epoch;
+            emit(tx, ctx, DaemonEvent::DiffBodies { cwd, compare, epoch, updates });
             None
         }
         DiffProgress::Finished { omitted, error } => {
@@ -963,6 +977,7 @@ fn handle_inbound_frame(
                     DaemonEvent::DiffFinished {
                         cwd: read.cwd,
                         compare: read.compare,
+                        epoch: read.epoch,
                         omitted,
                         error,
                     },
@@ -971,7 +986,12 @@ fn handle_inbound_frame(
             } else {
                 let cwd = read.cwd.clone();
                 let compare = read.compare.clone();
-                emit(tx, ctx, DaemonEvent::DiffFinished { cwd, compare, omitted, error: None });
+                let epoch = read.epoch;
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::DiffFinished { cwd, compare, epoch, omitted, error: None },
+                );
                 None
             }
         }
@@ -1223,6 +1243,8 @@ pub enum DaemonEvent {
     },
     /// The files the user chose in the file dialog, or why there is none.
     FilesPicked(Result<Vec<std::path::PathBuf>, String>),
+    /// The downscaled base64 PNG chosen for the Owner board avatar, or `Ok(None)` if canceled.
+    BoardAvatarPicked(Result<Option<String>, String>),
     /// A notification was clicked. `token` lets the window come to the front.
     AlertOpened {
         target: AlertTarget,
@@ -1367,6 +1389,7 @@ pub enum DaemonEvent {
     DiffLoaded {
         cwd: String,
         compare: DiffCompare,
+        epoch: u64,
         files: Vec<ParsedDiffFile>,
         error: Option<String>,
         /// The lines of the files are there too, not only their names.
@@ -1375,17 +1398,20 @@ pub enum DaemonEvent {
     DiffListed {
         cwd: String,
         compare: DiffCompare,
+        epoch: u64,
         files: Vec<ParsedDiffFile>,
         incremental: bool,
     },
     DiffBodies {
         cwd: String,
         compare: DiffCompare,
+        epoch: u64,
         updates: Vec<(String, Vec<DiffHunk>)>,
     },
     DiffFinished {
         cwd: String,
         compare: DiffCompare,
+        epoch: u64,
         omitted: Vec<String>,
         error: Option<String>,
     },
@@ -2237,6 +2263,7 @@ async fn run_client_loop(
                                 UiCommand::PlayFor(band) => requests.band = band,
                                 UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
                                 UiCommand::PickFiles => crate::file_dialog::open(&event_tx, &egui_ctx),
+                                UiCommand::PickBoardAvatar => crate::file_dialog::open_avatar(&event_tx, &egui_ctx),
                                 UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
                                 UiCommand::Presence(presence) => {
                                     requests.presence = presence;
@@ -2349,10 +2376,16 @@ async fn run_client_loop(
                                     requests.checkout_status_requests.insert(req_id, cwd);
                                     pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
-                                UiCommand::FetchDiff { cwd, compare, ignore_whitespace, force } => {
+                                UiCommand::FetchDiff {
+                                    cwd,
+                                    compare,
+                                    ignore_whitespace,
+                                    force,
+                                    epoch,
+                                } => {
                                     pending_ops.extend(
                                         requests
-                                            .read_diff(cwd, compare, ignore_whitespace, force)
+                                            .read_diff(cwd, compare, ignore_whitespace, force, epoch)
                                             .into_iter()
                                             .map(TpC2sOp::RawJson),
                                     );
@@ -2987,6 +3020,10 @@ async fn run_client_loop(
                             | Ask::PromoteQueued { .. }
                             | Ask::StopBackgroundWork { .. }
                             | Ask::ImportSession { .. }
+                            | Ask::BugTriageAddProject { .. }
+                            | Ask::BugTriageRenameProject { .. }
+                            | Ask::BugTriageCreateWorkspace { .. }
+                            | Ask::BugTriageRenameWorkspace { .. }
                     ) {
                         emit(&event_tx, &egui_ctx, DaemonEvent::Answered {
                             ask, output: Err(CONNECTION_DROPPED.into()),
@@ -3168,6 +3205,7 @@ async fn run_client_loop(
                         UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
                         UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
                         UiCommand::PickFiles => crate::file_dialog::open(&event_tx, &egui_ctx),
+                        UiCommand::PickBoardAvatar => crate::file_dialog::open_avatar(&event_tx, &egui_ctx),
                         other => {
                             if let Some(answer) = refuse(other) {
                                 emit(&event_tx, &egui_ctx, answer);
@@ -3180,7 +3218,7 @@ async fn run_client_loop(
     }
 }
 
-const NOT_CONNECTED: &str = "The daemon is not connected";
+pub(crate) const NOT_CONNECTED: &str = "The daemon is not connected";
 pub(crate) const CONNECTION_DROPPED: &str = "Connection dropped before the daemon answered";
 
 /// The answer to a command that cannot be sent, because the daemon is not connected. The match has
@@ -3336,6 +3374,7 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
         | UiCommand::ShowAlert(_)
         | UiCommand::DismissAlert { .. }
         | UiCommand::PickFiles
+        | UiCommand::PickBoardAvatar
         | UiCommand::Presence(_)
         | UiCommand::SetActiveWorkspace(_) => return None,
     })
@@ -3405,6 +3444,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::PlayFor(_)
         | UiCommand::ShowAlert(_)
         | UiCommand::PickFiles
+        | UiCommand::PickBoardAvatar
         | UiCommand::DismissAlert { .. }
         | UiCommand::Presence(_) => None,
         UiCommand::SetModel {
@@ -7099,7 +7139,7 @@ mod tests {
 
     /// Asks for the changes in `cwd` and returns the ID of the request.
     fn start_diff(requests: &mut Requests, cwd: &str) -> String {
-        assert!(!requests.read_diff(cwd.to_owned(), DiffCompare::uncommitted(), false, false).is_empty());
+        assert!(!requests.read_diff(cwd.to_owned(), DiffCompare::uncommitted(), false, false, 1).is_empty());
         requests.diff.as_ref().unwrap().request_id.clone()
     }
 
@@ -7150,7 +7190,7 @@ mod tests {
         let mut requests = Requests::default();
         let request_id = start_diff(&mut requests, "/w");
         assert!(
-            requests.read_diff("/w".to_owned(), DiffCompare::uncommitted(), false, false).is_empty(),
+            requests.read_diff("/w".to_owned(), DiffCompare::uncommitted(), false, false, 1).is_empty(),
             "the folder is being read already"
         );
         let (events, replies) = receive(&mut requests, &diff_response(&request_id, "sub-1"));
@@ -7181,13 +7221,13 @@ mod tests {
         // Live subscription stays open so re-opening Changes is instant and edits stream incrementally.
         assert!(reply.is_none());
         assert!(requests.diff.is_some());
-        assert!(requests.read_diff("/w".to_owned(), DiffCompare::uncommitted(), false, false).is_empty());
+        assert!(requests.read_diff("/w".to_owned(), DiffCompare::uncommitted(), false, false, 4).is_empty());
 
-        // Incremental revision reuses committed base without tearing down subscription.
+        // Incremental revision reuses committed base without tearing down subscription and carries latest epoch.
         let (events, reply) = receive_frame(&mut requests, &samples::incremental_begin());
         assert!(matches!(
             events.as_slice(),
-            [DaemonEvent::DiffListed { cwd, files, incremental: true, .. }]
+            [DaemonEvent::DiffListed { cwd, epoch: 4, files, incremental: true, .. }]
                 if cwd == "/w" && files.len() == 2 && !files[0].is_loading() && files[1].is_loading()
         ));
         assert!(reply.is_none());
@@ -7198,6 +7238,7 @@ mod tests {
             DiffCompare::all("refs/remotes/origin/main".into()),
             false,
             false,
+            2,
         );
         assert!(
             messages.len() == 2
@@ -7215,6 +7256,7 @@ mod tests {
             DiffCompare::all("refs/remotes/origin/main".into()),
             false,
             true,
+            3,
         );
         assert!(messages.len() == 2 && messages[0].contains("sub-2"), "{messages:?}");
     }
@@ -7224,12 +7266,12 @@ mod tests {
         let mut requests = Requests::default();
         let first = start_diff(&mut requests, "/a");
         receive(&mut requests, &diff_response(&first, "sub-a"));
-        let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), false, false);
+        let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), false, false, 2);
         assert!(messages.len() == 2 && messages[0].contains("sub-a"), "{messages:?}");
 
         // Daemon hadn't replied yet.
         let second = requests.diff.as_ref().unwrap().request_id.clone();
-        let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), true, false);
+        let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), true, false, 3);
         assert!(messages.len() == 1 && messages[0].contains(r#""ignoreWhitespace":true"#), "{messages:?}");
         let (events, replies) = receive(&mut requests, &diff_response(&second, "sub-b"));
         assert!(events.is_empty());
@@ -7274,7 +7316,7 @@ mod tests {
             [DaemonEvent::DiffFinished { cwd, error: None, .. }] if cwd == "/a"));
         assert!(reply.is_none());
 
-        let forgotten = requests.read_diff("/a".to_owned(), DiffCompare::uncommitted(), false, true);
+        let forgotten = requests.read_diff("/a".to_owned(), DiffCompare::uncommitted(), false, true, 2);
         assert_eq!(forgotten.len(), 2);
         let forgotten_id = requests.diff.as_ref().unwrap().request_id.clone();
         requests.forget_requests();

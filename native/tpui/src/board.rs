@@ -1,10 +1,14 @@
 use crate::client::UiCommand;
-use crate::state::{AppState, ExplorerTab};
+use crate::markdown::CachedMarkdown;
+use crate::state::AppState;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub const PLUGIN: &str = "workspace-board";
+
+/// Maximum parsed Markdown documents kept across frames for Workspace Board posts.
+pub const MAX_MD_CACHE: usize = 128;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -15,6 +19,16 @@ pub struct Post {
     pub agent_id: Option<String>,
     pub recipients: Vec<String>,
     pub text: String,
+    /// Root post ID when this post is a reply inside a thread.
+    pub parent_id: Option<u64>,
+    /// Optional Antigravity swarm post kind (e.g. `"brief"`).
+    pub kind: Option<String>,
+    /// Original sequence number inside Antigravity swarm `board.jsonl`.
+    pub swarm_seq: Option<u64>,
+    /// Swarm identifier when bridged from an Antigravity swarm board.
+    pub swarm_id: Option<String>,
+    /// Matching Antigravity `plan.json` workstream thread ID.
+    pub swarm_thread_id: Option<String>,
     /// Unix seconds and the local calendar day of `time`, once received.
     #[serde(skip)]
     pub at: Option<(i64, jiff::civil::Date)>,
@@ -24,7 +38,7 @@ pub struct Post {
 }
 
 impl Post {
-    fn read_time(&mut self) {
+    pub(crate) fn read_time(&mut self) {
         let time = self.time.parse::<jiff::Timestamp>().ok();
         let Some(time) = time else { return };
         let local = time.to_zoned_datetime(jiff::tz::TimeZone::system());
@@ -39,6 +53,7 @@ impl Post {
         self.author == before.author
             && self.agent_id == before.agent_id
             && self.recipients == before.recipients
+            && self.parent_id == before.parent_id
             && day == before_day
             && at - before_at < PAUSE
     }
@@ -56,22 +71,71 @@ impl Post {
         }
         0..end
     }
+
+    /// Splits a post into its leading notified `@address` list and the remaining Markdown body.
+    pub fn split_address_and_body(&self) -> (&str, &str) {
+        let split = self.address().end.min(self.text.len());
+        let split = if self.text.is_char_boundary(split) { split } else { 0 };
+        let address = self.text[..split].trim();
+        let body = if split > 0 {
+            self.text[split..].trim_start()
+        } else {
+            self.text.as_str()
+        };
+        (address, body)
+    }
+
+    /// Display post number (`swarm_seq` for bridged Antigravity swarm posts, else `id`).
+    pub const fn display_number(&self) -> u64 {
+        match self.swarm_seq {
+            Some(seq) => seq,
+            None => self.id,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Member {
     pub id: String,
     pub name: String,
     pub handle: String,
     pub status: String,
+    pub role: Option<String>,
+    pub model: Option<String>,
+    pub task: Option<String>,
+    pub swarm_conversation_id: Option<String>,
+    pub coordinator_agent_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SwarmThreadInfo {
+    pub id: String,
+    pub title: String,
+    pub goal: Option<String>,
+    pub tasks: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SwarmBoardInfo {
+    pub swarm_id: String,
+    pub coordinator_agent_id: String,
+    pub title: Option<String>,
+    pub goal_title: Option<String>,
+    pub goal_line: Option<String>,
+    pub threads: Vec<SwarmThreadInfo>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Feed {
     pub posts: Vec<Post>,
     pub members: Vec<Member>,
+    pub pinned_ids: Option<Vec<u64>>,
+    pub swarm: Option<SwarmBoardInfo>,
+    pub replace: bool,
 }
 
 #[derive(Default)]
@@ -81,16 +145,90 @@ pub struct Draft {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct MdCacheKey {
+    post_id: u64,
+    text_hash: u64,
+}
+
+/// Bounded cross-frame cache of parsed `CachedMarkdown` documents for Workspace Board posts.
 #[derive(Default)]
+pub struct BoardMdCache {
+    entries: HashMap<MdCacheKey, CachedMarkdown>,
+    order: VecDeque<MdCacheKey>,
+    hits: u64,
+    misses: u64,
+}
+
+impl BoardMdCache {
+    pub fn get_or_insert(&mut self, post_id: u64, body: &str) -> &mut CachedMarkdown {
+        let key = MdCacheKey {
+            post_id,
+            text_hash: hash_str(body),
+        };
+        if self.entries.contains_key(&key) {
+            self.hits += 1;
+            return self.entries.get_mut(&key).unwrap();
+        }
+        self.misses += 1;
+        while self.entries.len() >= MAX_MD_CACHE {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key);
+        self.entries
+            .entry(key)
+            .or_insert_with(|| CachedMarkdown::from_text(body.to_owned()))
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+
+    #[cfg(test)]
+    pub fn stats(&self) -> (u64, u64, usize) {
+        (self.hits, self.misses, self.entries.len())
+    }
+}
+
+fn hash_str(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
 pub struct Board {
     pub workspace: Option<String>,
     pub feed: Option<Feed>,
     pub error: Option<String>,
     pub refresh: bool,
     pub drafts: HashMap<String, Draft>,
+    /// Per-thread reply drafts keyed by `(workspace_id, root_post_id)`.
+    pub thread_drafts: HashMap<(String, u64), Draft>,
     pub query: String,
+    /// Indices into `feed.posts` shown in the main post list.
     pub matches: Vec<usize>,
+    /// Thread replies grouped by root post ID (`post.parent_id`), in chronological index order.
+    pub replies_by_parent: HashMap<u64, Vec<usize>>,
+    /// Active pinned post IDs (daemon-synced on new daemons, local session fallback on older ones).
+    pub pinned_ids: Vec<u64>,
+    pub pinned_open: bool,
+    pub pin_error: Option<String>,
+    pin_pending: Option<(u64, Vec<u64>)>,
+    server_pins_known: bool,
+    /// Optional filter for an Antigravity swarm `plan.json` workstream thread.
+    pub active_swarm_thread: Option<String>,
+    /// Posts explicitly expanded inline in the main feed.
+    pub expanded: HashSet<u64>,
     pub members_open: bool,
+    /// Currently open post detail & thread view (root post ID).
     pub detail: Option<u64>,
     /// Whether the list stays at the newest post.
     pub follow: bool,
@@ -99,14 +237,65 @@ pub struct Board {
     pub read: Option<u64>,
     /// The newest post that was on screen since then.
     pub seen: u64,
-    /// The heights of the texts in the list, for their width, text size and pixel density.
-    pub heights: ([u32; 3], HashMap<u64, f32>),
+    /// Last-seen post ID remembered per workspace across workspace switches.
+    pub seen_by_workspace: HashMap<String, u64>,
+    /// Measured heights of posts in the list, keyed by `(width, row_scale, ppp, dark)`.
+    pub heights: ([u32; 4], HashMap<(u64, bool), f32>),
+    /// Bounded cache of parsed Markdown documents for board posts.
+    pub md_cache: BoardMdCache,
     /// The next frame goes to the newest post.
     pub jump: bool,
+    /// The next frame scrolls to this specific post ID (e.g. from clicking a pinned topic).
+    pub jump_to_post: Option<u64>,
+    /// Monotonic revision bumped whenever the Owner avatar changes.
+    pub owner_avatar_rev: u64,
+    /// Error message shown in the Owner avatar picker when an import fails.
+    pub avatar_error: Option<String>,
+    /// Whether the Owner avatar picker popover is open.
+    pub avatar_picker_open: bool,
     /// The next answer replaces the feed, as it has all posts.
     replaces: bool,
     watch: u64,
     call: u64,
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Self {
+            workspace: None,
+            feed: None,
+            error: None,
+            refresh: false,
+            drafts: HashMap::new(),
+            thread_drafts: HashMap::new(),
+            query: String::new(),
+            matches: Vec::new(),
+            replies_by_parent: HashMap::new(),
+            pinned_ids: Vec::new(),
+            pinned_open: true,
+            pin_error: None,
+            pin_pending: None,
+            server_pins_known: false,
+            active_swarm_thread: None,
+            expanded: HashSet::new(),
+            members_open: false,
+            detail: None,
+            follow: false,
+            read: None,
+            seen: 0,
+            seen_by_workspace: HashMap::new(),
+            heights: ([0; 4], HashMap::new()),
+            md_cache: BoardMdCache::default(),
+            jump: false,
+            jump_to_post: None,
+            owner_avatar_rev: 0,
+            avatar_error: None,
+            avatar_picker_open: false,
+            replaces: false,
+            watch: 0,
+            call: 0,
+        }
+    }
 }
 
 /// The posts that the plugin keeps for each workspace. It deletes older ones.
@@ -116,14 +305,32 @@ fn read_key(workspace: &str) -> String {
     format!("board/read/{workspace}")
 }
 
+fn local_pins_key(workspace: &str) -> String {
+    format!("board/pins/{workspace}")
+}
+
 impl Board {
     /// Remembers that every post was on screen.
     pub fn mark_read(&mut self) {
-        let latest = self.feed.as_ref().and_then(|feed| feed.posts.last()).map_or(0, |post| post.id);
+        let latest = self
+            .feed
+            .as_ref()
+            .and_then(|feed| feed.posts.iter().map(|p| p.id).max())
+            .unwrap_or(0);
         if let Some(id) = self.workspace.as_ref().filter(|_| latest > self.seen) {
             crate::session::remember(&read_key(id), latest);
+            self.seen_by_workspace.insert(id.clone(), latest);
             self.seen = latest;
         }
+    }
+
+    /// Number of unseen posts (including thread replies) in the currently watched workspace.
+    pub fn unread_count(&self) -> usize {
+        let Some(feed) = &self.feed else { return 0 };
+        if self.workspace.is_none() || self.read.is_none() {
+            return 0;
+        }
+        feed.posts.iter().filter(|post| post.id > self.seen).count()
     }
 
     #[cfg(test)]
@@ -131,10 +338,49 @@ impl Board {
         self.watch
     }
 
-    /// The number of the oldest post that is still kept, if older ones were deleted.
+    /// The number of the oldest local post that is still kept, if older ones were deleted.
     pub fn oldest_kept(&self) -> Option<u64> {
-        let oldest = self.feed.as_ref()?.posts.first()?.id;
+        let oldest = self
+            .feed
+            .as_ref()?
+            .posts
+            .iter()
+            .filter(|p| p.swarm_id.is_none())
+            .map(|p| p.id)
+            .min()?;
         (oldest > 1).then_some(oldest)
+    }
+
+    pub fn is_pinned(&self, post_id: u64) -> bool {
+        self.pinned_ids.contains(&post_id)
+    }
+
+    pub fn reply_count(&self, post_id: u64) -> usize {
+        self.replies_by_parent.get(&post_id).map_or(0, Vec::len)
+    }
+
+    pub fn thread_replies(&self, post_id: u64) -> Vec<&Post> {
+        let Some(feed) = &self.feed else { return Vec::new() };
+        let Some(indices) = self.replies_by_parent.get(&post_id) else {
+            return Vec::new();
+        };
+        indices.iter().filter_map(|&idx| feed.posts.get(idx)).collect()
+    }
+
+    /// Unique participant `(agent_id, author)` pairs in a thread (up to `max` entries).
+    pub fn thread_participants(&self, post_id: u64, max: usize) -> Vec<(Option<String>, String)> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for reply in self.thread_replies(post_id) {
+            let key = reply.agent_id.clone().unwrap_or_else(|| "__owner__".into());
+            if seen.insert(key) {
+                out.push((reply.agent_id.clone(), reply.author.clone()));
+                if out.len() >= max {
+                    break;
+                }
+            }
+        }
+        out
     }
 
     fn select(&mut self, workspace: Option<String>) -> UiCommand {
@@ -147,9 +393,27 @@ impl Board {
             self.members_open = false;
             self.follow = true;
             self.matches.clear();
+            self.replies_by_parent.clear();
             self.feed = None;
             self.heights.1.clear();
-            self.read = self.workspace.as_deref().and_then(|id| crate::session::recall(&read_key(id)));
+            self.md_cache.clear();
+            self.expanded.clear();
+            self.active_swarm_thread = None;
+            self.jump_to_post = None;
+            self.pin_error = None;
+            self.pin_pending = None;
+            self.server_pins_known = false;
+            self.pinned_ids = self
+                .workspace
+                .as_deref()
+                .and_then(|id| crate::session::recall::<Vec<u64>>(&local_pins_key(id)))
+                .unwrap_or_default();
+            self.read = self.workspace.as_deref().and_then(|id| {
+                self.seen_by_workspace
+                    .get(id)
+                    .copied()
+                    .or_else(|| crate::session::recall(&read_key(id)))
+            });
             self.seen = self.read.unwrap_or_default();
         }
         self.replaces = true;
@@ -159,10 +423,14 @@ impl Board {
 
     pub fn disconnect(&mut self) {
         self.select(None);
-        for draft in self.drafts.values_mut() {
+        for draft in self.drafts.values_mut().chain(self.thread_drafts.values_mut()) {
             if draft.pending.take().is_some() {
                 draft.error = Some("Connection lost. Check the board before posting again.".into());
             }
+        }
+        if let Some((_, previous)) = self.pin_pending.take() {
+            self.pinned_ids = previous;
+            self.pin_error = Some("Connection lost before pin update completed.".into());
         }
     }
 
@@ -174,22 +442,79 @@ impl Board {
             Err(reason) => self.error = Some(reason),
             Ok(mut update) => {
                 update.posts.iter_mut().for_each(Post::read_time);
-                let replaces = std::mem::take(&mut self.replaces);
+                let replaces = std::mem::take(&mut self.replaces) || update.replace;
+                if let Some(pins) = update.pinned_ids.clone() {
+                    self.pinned_ids = pins;
+                    self.server_pins_known = true;
+                    self.pin_error = None;
+                }
                 if let Some(feed) = self.feed.as_mut().filter(|_| !replaces) {
-                    feed.posts.extend(update.posts);
-                    feed.posts.drain(..feed.posts.len().saturating_sub(KEPT_POSTS));
+                    for post in update.posts {
+                        if let Some(existing) = feed.posts.iter_mut().find(|p| p.id == post.id) {
+                            *existing = post;
+                        } else {
+                            feed.posts.push(post);
+                        }
+                    }
+                    if !update.members.is_empty() {
+                        feed.members = update.members;
+                    }
+                    if update.swarm.is_some() {
+                        feed.swarm = update.swarm;
+                    }
+                    // Keep retention bounded for non-swarm boards.
+                    if feed.swarm.is_none() && feed.posts.len() > KEPT_POSTS {
+                        feed.posts.drain(..feed.posts.len().saturating_sub(KEPT_POSTS));
+                    }
                 } else {
                     self.feed = Some(update);
                 }
-                if let Some(oldest) = self.feed.as_ref().and_then(|f| f.posts.first())
-                    && self.detail.is_some_and(|id| id < oldest.id)
-                {
-                    self.detail = None;
+                if let Some(feed) = &self.feed {
+                    if let Some(detail_id) = self.detail
+                        && !feed.posts.iter().any(|p| p.id == detail_id)
+                    {
+                        self.detail = None;
+                    }
+                    // Drop stale local fallback pins whose posts no longer exist.
+                    if !self.server_pins_known {
+                        self.pinned_ids.retain(|id| feed.posts.iter().any(|p| p.id == *id));
+                    }
+                    if let Some(active_thread) = &self.active_swarm_thread
+                        && !feed
+                            .swarm
+                            .as_ref()
+                            .is_some_and(|s| s.threads.iter().any(|t| &t.id == active_thread))
+                    {
+                        self.active_swarm_thread = None;
+                    }
                 }
                 if self.read.is_none() {
-                    self.read = self.feed.as_ref().map(|feed| feed.posts.last().map_or(0, |post| post.id));
+                    let latest = self
+                        .feed
+                        .as_ref()
+                        .and_then(|feed| feed.posts.iter().map(|p| p.id).max())
+                        .unwrap_or(0);
+                    self.read = Some(latest);
+                    self.seen = latest;
+                    if let Some(id) = &self.workspace {
+                        self.seen_by_workspace.insert(id.clone(), latest);
+                    }
                 }
+                self.rebuild_threads();
                 self.filter();
+            }
+        }
+    }
+
+    pub fn rebuild_threads(&mut self) {
+        self.replies_by_parent.clear();
+        let Some(feed) = &self.feed else { return };
+        let existing_ids: HashSet<u64> = feed.posts.iter().map(|p| p.id).collect();
+        for (idx, post) in feed.posts.iter().enumerate() {
+            if let Some(parent_id) = post.parent_id
+                && existing_ids.contains(&parent_id)
+            {
+                self.replies_by_parent.entry(parent_id).or_default().push(idx);
             }
         }
     }
@@ -197,25 +522,48 @@ impl Board {
     pub fn filter(&mut self) {
         self.matches.clear();
         let Some(feed) = &self.feed else { return };
+        let existing_ids: HashSet<u64> = feed.posts.iter().map(|p| p.id).collect();
         let query = self.query.trim().to_lowercase();
-        if query.is_empty() {
-            self.matches.extend(0..feed.posts.len());
-            return;
-        }
-        for (index, post) in feed.posts.iter().enumerate() {
-            let notified = |member: &Member| post.recipients.contains(&member.id) && member.name.to_lowercase().contains(&query);
-            if post.author.to_lowercase().contains(&query)
+        let thread_filter = self.active_swarm_thread.as_deref();
+
+        let post_matches_query = |post: &Post| -> bool {
+            if query.is_empty() {
+                return true;
+            }
+            let notified = |member: &Member| {
+                post.recipients.contains(&member.id) && member.name.to_lowercase().contains(&query)
+            };
+            post.author.to_lowercase().contains(&query)
                 || post.text.to_lowercase().contains(&query)
                 || feed.members.iter().any(notified)
+        };
+
+        for (index, post) in feed.posts.iter().enumerate() {
+            // Hide replies whose parent post is present (they appear inside that parent's thread).
+            if let Some(parent_id) = post.parent_id
+                && existing_ids.contains(&parent_id)
             {
+                continue;
+            }
+            if let Some(wanted_thread) = thread_filter
+                && post.swarm_thread_id.as_deref() != Some(wanted_thread)
+            {
+                continue;
+            }
+            let reply_matched = !query.is_empty()
+                && self
+                    .replies_by_parent
+                    .get(&post.id)
+                    .is_some_and(|indices| indices.iter().any(|&i| post_matches_query(&feed.posts[i])));
+            if post_matches_query(post) || reply_matched {
                 self.matches.push(index);
             }
         }
     }
 
     pub fn submit(&mut self) -> Option<UiCommand> {
-        let workspace = self.workspace.as_ref()?;
-        let draft = self.drafts.get_mut(workspace)?;
+        let workspace = self.workspace.as_ref()?.clone();
+        let draft = self.drafts.get_mut(&workspace)?;
         let text = draft.text.trim();
         if draft.pending.is_some() || text.is_empty() || self.error.is_some() || self.feed.is_none()
         {
@@ -232,8 +580,107 @@ impl Board {
         })
     }
 
+    pub fn submit_reply(
+        &mut self,
+        parent_id: u64,
+        supports_server_threads: bool,
+    ) -> Option<UiCommand> {
+        let workspace = self.workspace.as_ref()?.clone();
+        let draft = self.thread_drafts.get_mut(&(workspace.clone(), parent_id))?;
+        let text = draft.text.trim();
+        if draft.pending.is_some() || text.is_empty() || self.error.is_some() || self.feed.is_none()
+        {
+            return None;
+        }
+        self.call += 1;
+        draft.pending = Some(self.call);
+        draft.error = None;
+        let input = if supports_server_threads {
+            json!({ "workspaceId": workspace, "text": text, "parentId": parent_id })
+        } else {
+            json!({ "workspaceId": workspace, "text": format!("[reply to #{parent_id}] {text}") })
+        };
+        Some(UiCommand::PluginCall {
+            plugin_id: PLUGIN.into(),
+            method: "post".into(),
+            input,
+            call: self.call,
+        })
+    }
+
+    pub fn toggle_pin(&mut self, post_id: u64, supports_server_pins: bool) -> Option<UiCommand> {
+        let workspace = self.workspace.as_ref()?.clone();
+        if self.error.is_some() || self.feed.is_none() {
+            return None;
+        }
+        let next_pinned = !self.is_pinned(post_id);
+        let previous = self.pinned_ids.clone();
+        if next_pinned {
+            if !self.pinned_ids.contains(&post_id) {
+                self.pinned_ids.insert(0, post_id);
+            }
+        } else {
+            self.pinned_ids.retain(|&id| id != post_id);
+        }
+        self.pin_error = None;
+
+        if !supports_server_pins {
+            crate::session::remember(&local_pins_key(&workspace), &self.pinned_ids);
+            return None;
+        }
+        self.call += 1;
+        self.pin_pending = Some((self.call, previous));
+        Some(UiCommand::PluginCall {
+            plugin_id: PLUGIN.into(),
+            method: "pin".into(),
+            input: json!({
+                "workspaceId": workspace,
+                "postId": post_id,
+                "pinned": next_pinned,
+            }),
+            call: self.call,
+        })
+    }
+
+    pub fn pin_answered(&mut self, call: u64, result: Result<Value, String>) {
+        let Some((pending_call, previous)) = self.pin_pending.take() else {
+            return;
+        };
+        if pending_call != call {
+            self.pin_pending = Some((pending_call, previous));
+            return;
+        }
+        match result {
+            Err(reason) => {
+                // Revert optimistic pin update on failure.
+                self.pinned_ids = previous;
+                self.pin_error = Some(reason);
+            }
+            Ok(value) => {
+                if let Some(arr) = value.get("pinnedIds").and_then(Value::as_array) {
+                    self.pinned_ids = arr.iter().filter_map(Value::as_u64).collect();
+                    self.server_pins_known = true;
+                }
+                self.pin_error = None;
+            }
+        }
+    }
+
     pub fn answered(&mut self, call: u64, result: Result<Value, String>) {
-        let Some((workspace, draft)) = self.drafts.iter_mut().find(|(_, d)| d.pending == Some(call)) else {
+        let found_main = self
+            .drafts
+            .iter_mut()
+            .find(|(_, d)| d.pending == Some(call))
+            .map(|(ws, d)| (ws.clone(), d));
+        let (workspace, draft) = if let Some(pair) = found_main {
+            pair
+        } else if let Some(((ws, _), d)) = self
+            .thread_drafts
+            .iter_mut()
+            .find(|(_, d)| d.pending == Some(call))
+        {
+            (ws.clone(), d)
+        } else {
             return;
         };
         draft.pending = None;
@@ -242,7 +689,7 @@ impl Board {
             Ok(value) => {
                 draft.text.clear();
                 // Who posts has read the board up to there.
-                if self.workspace.as_ref() == Some(workspace)
+                if self.workspace.as_ref() == Some(&workspace)
                     && let Some(id) = value.pointer("/post/id").and_then(Value::as_u64)
                 {
                     self.read = self.read.max(Some(id));
@@ -262,10 +709,7 @@ impl Board {
 
 impl AppState {
     pub fn sync_board(&mut self, visible: bool) {
-        let workspace = if visible
-            && self.explorer.active_tab == ExplorerTab::Board
-            && self.features().workspace_board
-        {
+        let workspace = if visible && self.features().workspace_board {
             self.explorer_workspace_id()
         } else {
             None
@@ -343,7 +787,10 @@ mod tests {
     #[test]
     fn a_refresh_replaces_the_posts_without_an_empty_board_between() {
         let mut board = Board::default();
-        let feed = |ids: &[u64]| Feed { posts: ids.iter().map(|id| Post { id: *id, ..Default::default() }).collect(), members: Vec::new() };
+        let feed = |ids: &[u64]| Feed {
+            posts: ids.iter().map(|id| Post { id: *id, ..Default::default() }).collect(),
+            ..Default::default()
+        };
         board.select(Some("a".into()));
         board.receive(board.watch, Ok(feed(&[1, 2])));
         board.receive(board.watch, Ok(feed(&[3])));
@@ -353,5 +800,173 @@ mod tests {
         board.receive(board.watch, Ok(feed(&[1, 2, 3, 4])));
         assert_eq!(board.matches, [0, 1, 2, 3]);
         assert_eq!(board.feed.as_ref().unwrap().posts.len(), 4);
+    }
+
+    #[test]
+    fn pins_optimistically_update_revert_on_error_and_fallback_locally_on_older_daemons() {
+        let mut board = Board::default();
+        board.select(Some("ws-pins".into()));
+        board.receive(
+            board.watch,
+            Ok(Feed {
+                posts: vec![
+                    Post { id: 1, text: "Rules".into(), ..Default::default() },
+                    Post { id: 2, text: "Status".into(), ..Default::default() },
+                ],
+                pinned_ids: Some(vec![]),
+                ..Default::default()
+            }),
+        );
+
+        let Some(UiCommand::PluginCall { method, call, input, .. }) = board.toggle_pin(1, true) else {
+            panic!("expected server pin RPC");
+        };
+        assert_eq!(method, "pin");
+        assert_eq!(input, json!({ "workspaceId": "ws-pins", "postId": 1, "pinned": true }));
+        assert!(board.is_pinned(1));
+
+        // Failure reverts optimistic pin and reports the error.
+        board.pin_answered(call, Err("Permission denied".into()));
+        assert!(!board.is_pinned(1));
+        assert_eq!(board.pin_error.as_deref(), Some("Permission denied"));
+
+        // Success applies server-returned pinnedIds.
+        let Some(UiCommand::PluginCall { call, .. }) = board.toggle_pin(2, true) else {
+            panic!();
+        };
+        board.pin_answered(call, Ok(json!({ "pinnedIds": [2] })));
+        assert_eq!(board.pinned_ids, vec![2]);
+        assert!(board.pin_error.is_none());
+
+        // Older daemon without server pin support updates local pins without issuing an RPC.
+        assert!(board.toggle_pin(1, false).is_none());
+        assert_eq!(board.pinned_ids, vec![1, 2]);
+    }
+
+    #[test]
+    fn thread_replies_group_under_parent_and_search_surfaces_matching_parent() {
+        let mut board = Board::default();
+        board.select(Some("ws-threads".into()));
+        board.receive(
+            board.watch,
+            Ok(Feed {
+                posts: vec![
+                    Post { id: 1, author: "Owner".into(), text: "Release plan".into(), ..Default::default() },
+                    Post {
+                        id: 2,
+                        author: "Parser".into(),
+                        agent_id: Some("ag-parser".into()),
+                        parent_id: Some(1),
+                        text: "Benchmark passed".into(),
+                        ..Default::default()
+                    },
+                    Post { id: 3, author: "Tests".into(), text: "Unrelated note".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            }),
+        );
+        // Main feed contains only root posts 1 and 3 (indices 0 and 2).
+        assert_eq!(board.matches, vec![0, 2]);
+        assert_eq!(board.reply_count(1), 1);
+        assert_eq!(board.thread_participants(1, 4), vec![(Some("ag-parser".into()), "Parser".into())]);
+
+        // Searching a term inside a reply surfaces its parent thread root.
+        board.query = "benchmark".into();
+        board.filter();
+        assert_eq!(board.matches, vec![0]);
+
+        // Submitting a reply sends parentId on new daemons and prefix fallback on older daemons.
+        board.thread_drafts.entry(("ws-threads".into(), 1)).or_default().text = "Looks good".into();
+        let Some(UiCommand::PluginCall { call, input, .. }) = board.submit_reply(1, true) else {
+            panic!();
+        };
+        assert_eq!(input, json!({ "workspaceId": "ws-threads", "text": "Looks good", "parentId": 1 }));
+        board.answered(call, Ok(json!({ "post": { "id": 4 }, "failed": [] })));
+
+        board.thread_drafts.entry(("ws-threads".into(), 1)).or_default().text = "Legacy".into();
+        let Some(UiCommand::PluginCall { input, .. }) = board.submit_reply(1, false) else {
+            panic!();
+        };
+        assert_eq!(input, json!({ "workspaceId": "ws-threads", "text": "[reply to #1] Legacy" }));
+    }
+
+    #[test]
+    fn markdown_cache_hits_and_stays_bounded() {
+        let mut cache = BoardMdCache::default();
+        let _ = cache.get_or_insert(1, "**bold** and `code`");
+        let _ = cache.get_or_insert(1, "**bold** and `code`");
+        assert_eq!(cache.stats(), (1, 1, 1));
+
+        // Changing body text for the same post ID must miss.
+        let _ = cache.get_or_insert(1, "**updated**");
+        assert_eq!(cache.stats(), (1, 2, 2));
+
+        for id in 2..(MAX_MD_CACHE as u64 + 20) {
+            let _ = cache.get_or_insert(id, "hello");
+        }
+        assert_eq!(cache.stats().2, MAX_MD_CACHE);
+    }
+
+    #[test]
+    fn unread_counts_new_posts_and_thread_replies_per_workspace_and_clears_on_read() {
+        let mut board = Board::default();
+        board.select(Some("ws-a".into()));
+        let watch_a = board.watch;
+        // Initial load marks existing history as baseline (0 unread).
+        board.receive(
+            watch_a,
+            Ok(Feed {
+                posts: vec![
+                    Post { id: 1, text: "Initial".into(), ..Default::default() },
+                    Post { id: 2, text: "Second".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            }),
+        );
+        assert_eq!(board.unread_count(), 0);
+
+        // New root post + new thread reply arrive while user is on another tab.
+        board.receive(
+            watch_a,
+            Ok(Feed {
+                posts: vec![
+                    Post { id: 3, text: "Fresh post".into(), ..Default::default() },
+                    Post { id: 4, parent_id: Some(1), text: "Thread reply".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            }),
+        );
+        assert_eq!(board.unread_count(), 2);
+
+        // Switching to workspace B isolates unread counts cleanly.
+        board.select(Some("ws-b".into()));
+        let watch_b = board.watch;
+        board.receive(
+            watch_b,
+            Ok(Feed {
+                posts: vec![Post { id: 10, text: "B baseline".into(), ..Default::default() }],
+                ..Default::default()
+            }),
+        );
+        assert_eq!(board.unread_count(), 0);
+
+        // Switching back to workspace A remembers seen=2 so posts 3 & 4 remain unread until read.
+        board.select(Some("ws-a".into()));
+        let watch_a2 = board.watch;
+        board.receive(
+            watch_a2,
+            Ok(Feed {
+                posts: vec![
+                    Post { id: 1, text: "Initial".into(), ..Default::default() },
+                    Post { id: 2, text: "Second".into(), ..Default::default() },
+                    Post { id: 3, text: "Fresh post".into(), ..Default::default() },
+                    Post { id: 4, parent_id: Some(1), text: "Thread reply".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            }),
+        );
+        assert_eq!(board.unread_count(), 2);
+        board.mark_read();
+        assert_eq!(board.unread_count(), 0);
     }
 }

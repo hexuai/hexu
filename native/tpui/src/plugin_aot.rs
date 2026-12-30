@@ -100,6 +100,11 @@ pub enum PluginEffect {
         #[serde(default)]
         url: String,
     },
+    /// Opens a web page in the built-in browser, whatever the link setting says.
+    OpenBrowser {
+        #[serde(default)]
+        url: String,
+    },
     OpenScreen {
         #[serde(default, rename = "screenId")]
         screen_id: String,

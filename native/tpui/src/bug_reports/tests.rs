@@ -8,6 +8,7 @@ struct App {
     state: AppState,
     reports: BugReports,
     settings: Settings,
+    next_ws_seq: u32,
 }
 
 const ID: &str = "tpui-0123456789abcdef";
@@ -115,7 +116,124 @@ impl App {
         let mut settings = Settings { look_up: false, ..Settings::default() };
         settings.set_level(level);
         let reports = BugReports { opened: true, listed: true, used, sandbox: Some(sandbox(true)), ..BugReports::default() };
-        Self { ctx: egui::Context::default(), state, reports, settings }
+        Self { ctx: egui::Context::default(), state, reports, settings, next_ws_seq: 0 }
+    }
+
+    fn add_project_to_state(&mut self, id: &str, display_name: &str, custom_name: Option<&str>, root: &str) {
+        let project: ProjectDescriptor = serde_json::from_value(json!({
+            "projectId": id,
+            "projectDisplayName": display_name,
+            "projectCustomName": custom_name,
+            "projectRootPath": root,
+            "projectKind": "non_git",
+        }))
+        .expect("a project");
+        if !root.is_empty() {
+            self.state.project_by_root.insert(root.trim_end_matches('/').to_owned(), id.to_owned());
+        }
+        self.state.projects.insert(id.to_owned(), project);
+    }
+
+    /// Simulates daemon replies for any queued Bug Reports project/workspace `Ask` commands,
+    /// returning those commands in order while leaving non-provisioning commands (such as
+    /// `ArenaCreate`) in `outbox`.
+    fn drive_provisioning(&mut self) -> Vec<UiCommand> {
+        let mut handled = Vec::new();
+        loop {
+            let mut deferred = Vec::new();
+            let mut progressed = false;
+            for cmd in std::mem::take(&mut self.reports.outbox) {
+                match &cmd {
+                    UiCommand::Ask(Ask::BugTriageAddProject { cwd }) => {
+                        progressed = true;
+                        let cwd = cwd.clone();
+                        handled.push(cmd);
+                        let name = Path::new(&cwd)
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("turbopaseo-bugs")
+                            .to_owned();
+                        let project: ProjectDescriptor = serde_json::from_value(json!({
+                            "projectId": "prj_triage",
+                            "projectDisplayName": name,
+                            "projectRootPath": cwd,
+                            "projectKind": "non_git",
+                        }))
+                        .expect("a project");
+                        self.state.project_by_root.insert(cwd.trim_end_matches('/').to_owned(), project.project_id.clone());
+                        self.state.projects.insert(project.project_id.clone(), project.clone());
+                        let catalog = WorkspaceCatalog::new(
+                            &self.state.projects,
+                            &self.state.empty_projects,
+                            &self.state.workspaces,
+                        );
+                        self.reports.on_project_added(Ok(project), &catalog);
+                    }
+                    UiCommand::Ask(Ask::BugTriageRenameProject { project_id, name }) => {
+                        progressed = true;
+                        let (project_id, name) = (project_id.clone(), name.clone());
+                        handled.push(cmd);
+                        if let Some(project) = self.state.projects.get_mut(&project_id) {
+                            project.project_custom_name = Some(name.clone());
+                        }
+                        for workspace in self
+                            .state
+                            .workspaces
+                            .values_mut()
+                            .filter(|ws| ws.project_id.as_deref() == Some(project_id.as_str()))
+                        {
+                            workspace.project_custom_name = Some(name.clone());
+                        }
+                        let catalog = WorkspaceCatalog::new(
+                            &self.state.projects,
+                            &self.state.empty_projects,
+                            &self.state.workspaces,
+                        );
+                        self.reports.on_project_renamed(&project_id, Ok(()), &catalog);
+                    }
+                    UiCommand::Ask(Ask::BugTriageCreateWorkspace { case_id, project_id, path, title }) => {
+                        progressed = true;
+                        let (case_id, project_id, path, title) =
+                            (case_id.clone(), project_id.clone(), path.clone(), title.clone());
+                        handled.push(cmd);
+                        self.next_ws_seq += 1;
+                        let ws_id = format!("wks_{}", self.next_ws_seq);
+                        let project = self.state.projects.get(&project_id);
+                        let ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(json!({
+                            "id": ws_id,
+                            "projectId": project_id,
+                            "projectDisplayName": project.map(|p| p.project_display_name.clone()),
+                            "projectCustomName": project.and_then(|p| p.project_custom_name.clone()),
+                            "projectRootPath": project.map(|p| p.project_root_path.clone()),
+                            "workspaceDirectory": path,
+                            "workspaceKind": "directory",
+                            "name": title,
+                            "title": title,
+                        }))
+                        .expect("a workspace");
+                        self.state.workspaces.insert(ws_id.clone(), ws);
+                        self.reports.on_workspace_created(&case_id, Ok(ws_id));
+                    }
+                    UiCommand::Ask(Ask::BugTriageRenameWorkspace { workspace_id, title }) => {
+                        progressed = true;
+                        let (workspace_id, title) = (workspace_id.clone(), title.clone());
+                        handled.push(cmd);
+                        if let Some(ws) = self.state.workspaces.get_mut(&workspace_id) {
+                            ws.title = Some(title);
+                        }
+                    }
+                    _ => deferred.push(cmd),
+                }
+            }
+            // Keep deferred commands ahead of any newly queued commands from replies.
+            let mut next = deferred;
+            next.append(&mut self.reports.outbox);
+            self.reports.outbox = next;
+            if !progressed {
+                break;
+            }
+        }
+        handled
     }
 
     fn crash(&mut self, count: u32) {
@@ -182,6 +300,7 @@ impl App {
         self.crash(1);
         self.begin(Step::Cause);
         self.answer(prepared());
+        self.drive_provisioning();
         self.agent("running");
         assert_eq!(self.at(), (Step::Cause, Stage::Working));
         self.commands();
@@ -276,11 +395,20 @@ fn each_step_waits_for_the_user() {
     assert_eq!(app.at(), (Step::Cause, Stage::Busy));
     assert!(app.reports.question().is_none());
     app.answer(prepared());
+    let provisioned = app.drive_provisioning();
+    assert!(matches!(
+        provisioned.as_slice(),
+        [
+            UiCommand::Ask(Ask::BugTriageAddProject { .. }),
+            UiCommand::Ask(Ask::BugTriageRenameProject { name, .. }),
+            UiCommand::Ask(Ask::BugTriageCreateWorkspace { project_id, path, .. }),
+        ] if name == TRIAGE_PROJECT_NAME && project_id == "prj_triage" && path == "/work/bug"
+    ));
     let commands = app.commands();
     let [UiCommand::ArenaCreate { request_id, params }] = commands.as_slice() else { panic!("{} commands", commands.len()) };
     assert!(request_id.starts_with("arena-"), "the client treats others as chats that the user starts");
     assert_eq!((params.provider.as_str(), params.model.as_deref(), params.thinking_option_id.as_deref()), ("claude", Some("m"), Some("high")));
-    assert_eq!((params.mode_id.as_deref(), params.cwd.as_str()), (Some("acceptEdits"), "/work/bug"));
+    assert_eq!((params.mode_id.as_deref(), params.cwd.as_str(), params.workspace_id.as_deref()), (Some("acceptEdits"), "/work/bug", Some("wks_1")));
     assert!(params.sandbox.is_some());
     app.reports.on_created(&request_id.clone(), params.agent_id.clone().as_deref(), None);
     app.agent("running");
@@ -291,6 +419,12 @@ fn each_step_waits_for_the_user() {
     assert_eq!(app.reports.waiting(), 1);
     app.begin(Step::Issue);
     app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
+    let title_updates = app.drive_provisioning();
+    assert!(matches!(
+        title_updates.last(),
+        Some(UiCommand::Ask(Ask::BugTriageRenameWorkspace { workspace_id, title }))
+            if workspace_id == "wks_1" && title == "#5 t"
+    ));
     assert_eq!(app.at(), (Step::Fix, Stage::Ready));
     app.begin(Step::Fix);
     app.answer(Outcome::Asked(Ok(("fix it".into(), None))));
@@ -321,6 +455,7 @@ fn full_auto_goes_through_without_the_user() {
     app.crash(1);
     assert_eq!((app.at(), app.case().alone), ((Step::Cause, Stage::Busy), true));
     app.answer(prepared());
+    app.drive_provisioning();
     app.agent("running");
     app.agent("idle");
     app.answer(triage(Verdict::Bug, Confidence::High));
@@ -357,6 +492,7 @@ fn a_crash_of_the_daemon_is_fixed_only_when_the_user_says_so() {
         app.reports.take_crashes(vec![(ID.into(), crash)], &app.settings, &app.state, &app.ctx);
         assert!(app.case().of_daemon);
         app.answer(prepared());
+        app.drive_provisioning();
         app.agent("running");
         app.answer(if is_hard { triage_without_fix() } else { triage(Verdict::Bug, Confidence::High) });
         app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
@@ -472,12 +608,17 @@ fn the_same_sandbox_stays_with_the_agent() {
     let of_this = Sandbox { env: [("A".to_owned(), "b".to_owned())].into(), ..Sandbox::default() };
     let Outcome::Prepared(Ok(prepared)) = prepared() else { panic!("not prepared") };
     app.answer(Outcome::Prepared(Ok(Prepared { sandbox: Some(of_this.clone()), ..prepared })));
+    app.drive_provisioning();
     app.commands();
     // The connection was lost before the answer.
     app.reports.requested.clear();
     app.follow();
     let commands = app.commands();
-    assert!(matches!(commands.as_slice(), [UiCommand::ArenaCreate { params, .. }] if params.sandbox.as_ref() == Some(&of_this)));
+    assert!(matches!(
+        commands.as_slice(),
+        [UiCommand::ArenaCreate { params, .. }]
+            if params.sandbox.as_ref() == Some(&of_this) && params.workspace_id.as_deref() == Some("wks_1")
+    ));
     app.agent("running");
     let agent = app.run().agent.clone();
     assert!(app.reports.is_kept_in(&agent) && !app.reports.is_kept_in("another"));
@@ -546,6 +687,7 @@ fn a_bug_without_a_simple_fix_can_be_tried_and_is_not_published_by_itself() {
     let mut app = App::new(Level::FullAuto);
     app.crash(1);
     app.answer(prepared());
+    app.drive_provisioning();
     app.agent("running");
     app.answer(triage_without_fix());
     app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
@@ -598,6 +740,7 @@ fn a_test_crash_is_never_published() {
     assert!(app.reports.question().is_some(), "it is asked about, whatever the settings are");
     app.begin(Step::Cause);
     app.answer(prepared());
+    app.drive_provisioning();
     app.agent("running");
     app.answer(triage(Verdict::Bug, Confidence::High));
     assert_eq!(app.case().stage, Stage::Done);
@@ -689,6 +832,7 @@ fn an_agent_that_takes_too_long_is_stopped() {
     app.crash(1);
     app.begin(Step::Cause);
     app.answer(prepared());
+    app.drive_provisioning();
     app.agent("idle");
     assert_eq!(app.case().stage, Stage::Working, "it did not begin yet");
     app.run().sent -= PATIENCE + 1;
@@ -702,6 +846,7 @@ fn a_lost_connection_asks_for_the_same_agent_again() {
     app.crash(1);
     app.begin(Step::Cause);
     app.answer(prepared());
+    app.drive_provisioning();
     let agent = app.run().agent.clone();
     app.commands();
     app.follow();
@@ -710,7 +855,11 @@ fn a_lost_connection_asks_for_the_same_agent_again() {
     app.reports.on_listed();
     app.follow();
     let commands = app.commands();
-    assert!(matches!(commands.as_slice(), [UiCommand::ArenaCreate { params, .. }] if params.agent_id.as_ref() == Some(&agent)));
+    assert!(matches!(
+        commands.as_slice(),
+        [UiCommand::ArenaCreate { params, .. }]
+            if params.agent_id.as_ref() == Some(&agent) && params.workspace_id.as_deref() == Some("wks_1")
+    ));
     app.reports.on_created(&format!("{CREATE}{agent}"), None, Some("no such provider".into()));
     assert_eq!((app.case().stage, app.case().note.as_str()), (Stage::Stopped, "no such provider"));
 }
@@ -902,6 +1051,8 @@ fn nothing_happens_while_nothing_changes() {
     app.reports.working = 0;
     assert!(app.reports.has_work(true, &app.state.agents, limit).is_err(), "the results are being read");
     app.answer(triage(Verdict::Bug, Confidence::High));
+    assert_eq!(app.reports.has_work(true, &app.state.agents, limit), Ok(()), "workspace title update is queued");
+    app.drive_provisioning();
     assert_eq!(app.reports.has_work(true, &app.state.agents, limit), Err(None));
     app.act(Action::Stop(ID.into()));
     app.reports.act(Action::Check);
@@ -1131,4 +1282,269 @@ exit 1
     assert_eq!(saved.cases[0].related_pulls.len(), 2);
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn distinct_bugs_share_one_turbopaseo_bug_triage_project_with_one_workspace_per_bug() {
+    let mut app = App::new(Level::Pull);
+    let id_a = "tpui-aaaaaaaaaaaaaaaa";
+    let id_b = "tpui-bbbbbbbbbbbbbbbb";
+    app.reports.take_crashes(
+        vec![
+            (id_a.into(), CrashLog { message: "Tab strip jumps".into(), ..log(1) }),
+            (id_b.into(), CrashLog { message: "Sidebar freezes".into(), ..log(1) }),
+        ],
+        &app.settings,
+        &app.state,
+        &app.ctx,
+    );
+    app.act(Action::Begin { id: id_a.into(), step: Step::Cause, wish: String::new() });
+    app.act(Action::Begin { id: id_b.into(), step: Step::Cause, wish: String::new() });
+
+    let prep = |path: &str| {
+        Outcome::Prepared(Ok(Prepared {
+            found: Found::default(),
+            folder: Some((PathBuf::from(path), "a".repeat(40), "find it".to_owned())),
+            images: Vec::new(),
+            sandbox: Some(Sandbox::default()),
+        }))
+    };
+    app.reports.apply(
+        Answer { id: id_a.into(), outcome: prep("/work/bugs/tpui-aaaa"), cancelled: Arc::default() },
+        &app.settings,
+        &app.state,
+        &app.ctx,
+    );
+    app.reports.apply(
+        Answer { id: id_b.into(), outcome: prep("/work/bugs/tpui-bbbb"), cancelled: Arc::default() },
+        &app.settings,
+        &app.state,
+        &app.ctx,
+    );
+
+    let provisioned = app.drive_provisioning();
+    assert_eq!(
+        provisioned.iter().filter(|cmd| matches!(cmd, UiCommand::Ask(Ask::BugTriageAddProject { .. }))).count(),
+        1,
+        "only one project.add.request is sent even when two bugs start together"
+    );
+    assert_eq!(
+        provisioned
+            .iter()
+            .filter(|cmd| matches!(
+                cmd,
+                UiCommand::Ask(Ask::BugTriageRenameProject { name, .. }) if name == "TurboPaseo Bug Triage"
+            ))
+            .count(),
+        1,
+        "the single project is named TurboPaseo Bug Triage"
+    );
+    let created_workspaces: Vec<(&str, &str, &str, &str)> = provisioned
+        .iter()
+        .filter_map(|cmd| match cmd {
+            UiCommand::Ask(Ask::BugTriageCreateWorkspace { case_id, project_id, path, title }) => {
+                Some((case_id.as_str(), project_id.as_str(), path.as_str(), title.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        created_workspaces,
+        vec![
+            (id_a, "prj_triage", "/work/bugs/tpui-aaaa", "Tab strip jumps"),
+            (id_b, "prj_triage", "/work/bugs/tpui-bbbb", "Sidebar freezes"),
+        ]
+    );
+
+    let ws_a = app.reports.case(id_a).and_then(|c| c.workspace_id.as_deref());
+    let ws_b = app.reports.case(id_b).and_then(|c| c.workspace_id.as_deref());
+    assert_eq!((ws_a, ws_b), (Some("wks_1"), Some("wks_2")));
+    assert_eq!(
+        app.state.projects.get("prj_triage").map(ProjectDescriptor::effective_name),
+        Some("TurboPaseo Bug Triage")
+    );
+    let created_agents: Vec<Option<String>> = app
+        .commands()
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            UiCommand::ArenaCreate { params, .. } => Some(params.workspace_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(created_agents, vec![Some("wks_1".into()), Some("wks_2".into())]);
+}
+
+#[test]
+fn reuses_existing_turbopaseo_bug_triage_project_and_migrates_legacy_name() {
+    // 1. Existing "TurboPaseo Bug Triage" project is reused without add or rename.
+    let mut app = App::new(Level::Pull);
+    app.add_project_to_state("prj_existing", "turbopaseo-bugs", Some("TurboPaseo Bug Triage"), "/other/root");
+    app.crash(1);
+    app.begin(Step::Cause);
+    app.answer(prepared());
+    let provisioned = app.drive_provisioning();
+    assert!(matches!(
+        provisioned.as_slice(),
+        [UiCommand::Ask(Ask::BugTriageCreateWorkspace { project_id, path, .. })]
+            if project_id == "prj_existing" && path == "/work/bug"
+    ));
+
+    // 2. Existing legacy "TPUI Bug Triage" or "TPUI Crash Triage" project is reused and renamed in place.
+    for legacy in ["TPUI Bug Triage", "TPUI Crash Triage"] {
+        let mut app = App::new(Level::Pull);
+        app.add_project_to_state("prj_legacy", "turbopaseo-bugs", Some(legacy), "/other/root");
+        app.crash(1);
+        app.begin(Step::Cause);
+        app.answer(prepared());
+        let provisioned = app.drive_provisioning();
+        assert!(
+            matches!(
+                provisioned.as_slice(),
+                [
+                    UiCommand::Ask(Ask::BugTriageRenameProject { project_id, name }),
+                    UiCommand::Ask(Ask::BugTriageCreateWorkspace { project_id: ws_prj, .. }),
+                ] if project_id == "prj_legacy" && name == "TurboPaseo Bug Triage" && ws_prj == "prj_legacy"
+            ),
+            "legacy project {legacy} should be renamed in place and reused: {provisioned:?}"
+        );
+    }
+}
+
+#[test]
+fn retrying_same_bug_reuses_workspace_and_checkout_folder() {
+    let mut app = App::new(Level::Pull);
+    app.start();
+    assert_eq!(app.case().workspace_id.as_deref(), Some("wks_1"));
+    assert_eq!(app.case().place, PathBuf::from("/work/bug"));
+
+    // Stop the run and retry Step::Cause on the same bug.
+    app.act(Action::Stop(ID.into()));
+    app.commands();
+    app.act(Action::Retry(ID.into()));
+    assert_eq!(app.case().workspace_id.as_deref(), Some("wks_1"), "restart keeps the bug workspace");
+    assert_eq!(app.case().place, PathBuf::from("/work/bug"), "restart keeps the checkout path");
+    app.answer(prepared());
+    let provisioned = app.drive_provisioning();
+    assert!(provisioned.is_empty(), "retry must reuse the existing project and workspace: {provisioned:?}");
+    let commands = app.commands();
+    assert!(matches!(
+        commands.as_slice(),
+        [UiCommand::ArenaCreate { params, .. }] if params.workspace_id.as_deref() == Some("wks_1")
+    ));
+
+    // Step::Fix after the prior agent chat disappeared also reuses wks_1 cleanly.
+    app.agent("running");
+    app.agent("idle");
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    app.drive_provisioning();
+    app.act(Action::Skip(ID.into()));
+    let old_agent = app.run().agent.clone();
+    app.state.agents.remove(&old_agent);
+    app.begin(Step::Fix);
+    app.answer(Outcome::Asked(Ok(("fix it".into(), Some(Sandbox::default())))));
+    let provisioned = app.drive_provisioning();
+    assert!(provisioned.is_empty(), "fix run with fresh agent must reuse wks_1: {provisioned:?}");
+    let commands = app.commands();
+    assert!(matches!(
+        commands.as_slice(),
+        [UiCommand::ArenaCreate { params, .. }] if params.workspace_id.as_deref() == Some("wks_1")
+    ));
+}
+
+#[test]
+fn prepare_reuses_own_checkout_directory_on_retry() {
+    let root = std::env::temp_dir().join(format!("tpui-reuse-{}", crate::browser::new_uuid_v4()));
+    let bugs_dir = root.join("bugs");
+    let mut case = Case { id: ID.into(), ..Case::default() };
+
+    // First preparation allocates `<bugs_dir>/<case.id>`.
+    let first = prepare_checkout_dir(&bugs_dir, &case, true).expect("first dir");
+    assert_eq!(first, bugs_dir.join(ID));
+    std::fs::create_dir_all(first.join("skills/tpui-bug-triage")).expect("skills");
+    std::fs::write(first.join("skills/tpui-bug-triage/SKILL.md"), "skill").expect("skill file");
+    std::fs::create_dir_all(first.join("source")).expect("source");
+    std::fs::write(first.join("source/stale.txt"), "stale").expect("stale");
+    std::fs::write(first.join("instructions.md"), "old wishes").expect("instructions");
+    case.place = first.clone();
+
+    // Retrying the same case reuses the exact directory, cleans stale `source/` and stale `instructions.md`.
+    let second = prepare_checkout_dir(&bugs_dir, &case, false).expect("reused dir");
+    assert_eq!(second, first, "retry must reuse the same checkout directory for the existing workspace");
+    assert!(!second.join("source").exists(), "stale source checkout must be cleared before re-cloning");
+    assert!(!second.join("instructions.md").exists(), "cleared instructions must be removed on retry");
+    assert!(workspace::is_own_checkout(&second, ID));
+    assert!(!workspace::is_own_checkout(&bugs_dir.join("other"), ID));
+
+    // Legacy `cases.json` without `workspace_id` deserializes cleanly.
+    let legacy_json = json!({
+        "cases": [{
+            "id": ID,
+            "is_crash": true,
+            "title": "Legacy crash",
+            "place": second,
+            "step": "cause",
+            "stage": "done"
+        }],
+        "starts": []
+    });
+    let saved: Saved = serde_json::from_value(legacy_json).expect("legacy cases.json deserializes");
+    assert_eq!(saved.cases.len(), 1);
+    assert_eq!(saved.cases[0].id, ID);
+    assert_eq!(saved.cases[0].workspace_id, None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn workspace_title_formats_issue_title_and_case_id_fallbacks() {
+    let mut case = Case { id: ID.into(), title: "Tab strip jumps".into(), ..Case::default() };
+    assert_eq!(workspace::workspace_title(&case), "Tab strip jumps");
+    case.issue_link = Some(Link { number: 42, url: "https://github.com/o/n/issues/42".into(), state: LinkState::Open });
+    assert_eq!(workspace::workspace_title(&case), "#42 Tab strip jumps");
+    case.title.clear();
+    assert_eq!(workspace::workspace_title(&case), format!("#42 {ID}"));
+    case.issue_link = None;
+    assert_eq!(workspace::workspace_title(&case), ID);
+}
+
+#[test]
+fn stop_and_errors_during_workspace_provisioning_stop_case_cleanly() {
+    // 1. User stops while waiting for workspace creation; late reply is ignored.
+    let mut app = App::new(Level::Pull);
+    app.add_project_to_state("prj_existing", "turbopaseo-bugs", Some("TurboPaseo Bug Triage"), "/work");
+    app.crash(1);
+    app.begin(Step::Cause);
+    app.answer(prepared());
+    assert_eq!(app.case().stage, Stage::Busy);
+    app.act(Action::Stop(ID.into()));
+    assert_eq!(app.case().stage, Stage::Stopped);
+    app.commands();
+    app.reports.on_workspace_created(ID, Ok("wks_late".into()));
+    assert_eq!(app.case().stage, Stage::Stopped);
+    assert!(app.commands().is_empty(), "late workspace reply must not launch a stopped case");
+
+    // 2. Project creation error stops the waiting case with an error note.
+    let mut app = App::new(Level::Pull);
+    app.crash(1);
+    app.begin(Step::Cause);
+    app.answer(prepared());
+    app.commands();
+    let catalog = WorkspaceCatalog::new(
+        &app.state.projects,
+        &app.state.empty_projects,
+        &app.state.workspaces,
+    );
+    app.reports.on_project_added(Err("permission denied".into()), &catalog);
+    assert_eq!(app.case().stage, Stage::Stopped);
+    assert!(app.case().note.contains("permission denied"), "{}", app.case().note);
+
+    // 3. Workspace creation error stops the case with an error note.
+    let mut app = App::new(Level::Pull);
+    app.add_project_to_state("prj_existing", "turbopaseo-bugs", Some("TurboPaseo Bug Triage"), "/work");
+    app.crash(1);
+    app.begin(Step::Cause);
+    app.answer(prepared());
+    app.commands();
+    app.reports.on_workspace_created(ID, Err("directory missing".into()));
+    assert_eq!(app.case().stage, Stage::Stopped);
+    assert!(app.case().note.contains("directory missing"), "{}", app.case().note);
 }

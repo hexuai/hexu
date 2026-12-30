@@ -315,6 +315,29 @@ fn matches_query(
         .any(|text| text.to_ascii_lowercase().contains(query))
 }
 
+/// Switches the Schedules view to current schedules filtered to `agent_id` and expands its first
+/// runnable heartbeat when present.
+pub fn focus_agent_heartbeats(state: &AppState, agent_id: &str) {
+    let filter = state
+        .agents
+        .get(agent_id)
+        .map(|entry| entry.snapshot.display_title().to_owned())
+        .unwrap_or_default();
+    let first = state
+        .schedules
+        .items
+        .iter()
+        .find(|s| {
+            matches!(&s.target, ScheduleTarget::Agent { agent_id: id } if id == agent_id)
+                && state.schedule_derived_state(s).is_runnable()
+        })
+        .map(|s| s.id.clone());
+    remember("schedules/bucket", ScheduleBucket::Active);
+    remember("schedules/filter", filter);
+    remember("schedules/expanded", first);
+    remember("schedules/confirm_delete", None::<String>);
+}
+
 /// The schedules and heartbeats of the daemon.
 pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
     // Keep relative countdowns and standing state fresh while the view is open.
