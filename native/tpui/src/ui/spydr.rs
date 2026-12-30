@@ -1542,8 +1542,7 @@ impl Page<'_> {
                 });
             } else {
                 ui.vertical(|ui| {
-                    ui.label(muted(p, name));
-                    ui.add_space(2.0);
+                    super::settings::field_label(ui, p, name);
                     let size = stepper_size(40.0) + Vec2::new(4.0 + 24.0, 0.0);
                     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1656,7 +1655,7 @@ impl Page<'_> {
             section_gap(ui);
             if self.view.settings_tab == SettingsTab::Presets {
                 section_heading(ui, &p, "Model presets", "Applying a preset replaces role assignments. Review them in Models.");
-                card(ui, &p, |ui| model_presets(ui, &p, state, set));
+                model_presets(ui, &p, state, set);
                 return;
             }
             if self.view.settings_tab == SettingsTab::Models {
@@ -2038,10 +2037,30 @@ fn quota_ok(subscriptions: &crate::plugins::SubscriptionsStateView, provider: &s
     (found && !unknown).then_some(false)
 }
 
-fn ranked_presets(ui: &mut Ui, p: &Palette, providers: &[&ProviderSnapshotEntry], set: &mut Settings) {
+/// A preset with a rule above it unless it is the first. Returns whether it was picked.
+fn preset_row(ui: &mut Ui, p: &Palette, is_first: &mut bool, (title, detail): (&str, &str), button: &str) -> bool {
+    if !std::mem::take(is_first) {
+        row_rule(ui, p);
+    }
+    let mut is_picked = false;
+    setting_row(ui, p, title, detail, |ui| {
+        is_picked = TextButton::new(ButtonKind::Secondary, button).show(ui, p).clicked();
+    });
+    is_picked
+}
+
+/// Presets by benchmark. Returns whether a model of `eligible` has a score.
+fn ranked_presets(
+    ui: &mut Ui,
+    p: &Palette,
+    providers: &[ProviderSnapshotEntry],
+    eligible: &[&ProviderSnapshotEntry],
+    is_first: &mut bool,
+    set: &mut Settings,
+) -> bool {
     let mut terminal = Vec::new();
     let mut work = Vec::new();
-    for provider in providers {
+    for provider in eligible {
         for model in provider.models.iter().flatten() {
             if model.is_selectable == Some(false) || model.id.is_empty() {
                 continue;
@@ -2052,41 +2071,48 @@ fn ranked_presets(ui: &mut Ui, p: &Palette, providers: &[&ProviderSnapshotEntry]
         }
     }
     if terminal.is_empty() && work.is_empty() {
-        ui.label(muted(p, "No selectable models match the Artificial Analysis snapshot."));
-        return;
+        return false;
     }
     for (title, button, value) in [("Highest quality", "Apply quality", false), ("Best value", "Apply value", true)] {
         let worker = benchmarks::pick(&terminal, value.then_some(10.0));
         let other = benchmarks::pick(&work, value.then_some(100.0));
         if (worker.is_none() && !terminal.is_empty()) || (other.is_none() && !work.is_empty()) {
+            if !std::mem::take(is_first) {
+                row_rule(ui, p);
+            }
             ui.label(muted(p, "No priced model meets the quality threshold for Best value."));
             continue;
         }
         let Some(default) = other.or(worker) else { continue };
         let describe = |m: benchmarks::Candidate<'_>, unit: &str| {
-            let price = if m.cost.is_finite() { format!("${:.2}/task", m.cost) } else { "unpriced".into() };
-            format!("{} / {} ({:.0}{unit}, {price})", m.provider, m.id, m.score)
+            let price = if m.cost.is_finite() { format!("${:.2} per task", m.cost) } else { "unpriced".into() };
+            let (provider, model) = (provider_name(providers, m.provider), model_name(providers, m.provider, m.id));
+            format!("{provider} · {model} ({:.0}{unit}, {price})", m.score)
         };
         let summary = match (worker, other) {
-            (Some(w), Some(o)) => format!("Worker: {}. Other roles: {}.", describe(w, "%"), describe(o, " Elo")),
-            (Some(w), None) => format!("All roles: {} based on terminal work only.", describe(w, "%")),
-            _ => format!("All roles: {} based on GDPval only.", describe(default, " Elo")),
+            (Some(w), Some(o)) => format!("Worker: {}\nOther roles: {}", describe(w, "%"), describe(o, " Elo")),
+            (Some(w), None) => format!("All roles: {}, by terminal work only", describe(w, "%")),
+            _ => format!("All roles: {}, by GDPval only", describe(default, " Elo")),
         };
-        setting_row(ui, p, title, &summary, |ui| {
-            if TextButton::new(ButtonKind::Secondary, button).show(ui, p).clicked() {
-                let choice = |m: benchmarks::Candidate<'_>| ModelChoice {
-                    provider: m.provider.into(),
-                    model: Some(m.id.into()),
-                };
-                set.model = choice(default);
-                set.role_models = Default::default();
-                set.role_models[Role::Worker as usize] = worker.map(choice).filter(|m| *m != set.model);
-            }
-        });
-        row_rule(ui, p);
+        if preset_row(ui, p, is_first, (title, &summary), button) {
+            let choice = |m: benchmarks::Candidate<'_>| ModelChoice {
+                provider: m.provider.into(),
+                model: Some(m.id.into()),
+            };
+            set.model = choice(default);
+            set.role_models = Default::default();
+            set.role_models[Role::Worker as usize] = worker.map(choice).filter(|m| *m != set.model);
+        }
     }
-    ui.label(muted(p, "Artificial Analysis · 29 Dec 2026. Best value picks the lowest cost within 10 percentage points of the best worker score or 100 Elo for other roles. Benchmark costs may differ from your bill."));
+    true
+}
+
+/// Where the scores of [`ranked_presets`] come from.
+fn benchmark_note(ui: &mut Ui, p: &Palette) {
+    ui.label(muted(p, "Scores and costs come from Artificial Analysis, Dec 29, 2026. Best value picks the lowest cost within 10 percentage points of the best worker score, or 100 Elo for other roles. Benchmark costs may differ from your bill."));
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
         for (label, url) in [("Terminal-Bench 4.1", benchmarks::TERMINAL), ("GDPval-AA 2.1", benchmarks::GDPVAL)] {
             let resp = ui.link(label);
             if resp.clicked() && !cfg!(test) {
@@ -2113,26 +2139,36 @@ fn model_presets(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings)
         }
     }
     let eligible = if confirmed.is_empty() { &unknown } else { &confirmed };
-    if eligible.is_empty() {
-        ui.label(muted(p, "No providers available for presets. Check your accounts and quota."));
-    } else {
-        let note = if confirmed.is_empty() {
-            "Quota unknown. Presets use available providers and exclude known limits."
+    let mut has_scores = false;
+    card(ui, p, |ui| {
+        let mut is_first = true;
+        if eligible.is_empty() {
+            is_first = false;
+            ui.label(muted(p, "No providers available for presets. Check your accounts and quota."));
         } else {
-            "Presets use providers with reported quota remaining."
-        };
-        ui.label(muted(p, note));
-        ranked_presets(ui, p, eligible, set);
-        row_rule(ui, p);
-        provider_presets(ui, p, providers, eligible, set);
+            has_scores = ranked_presets(ui, p, providers, eligible, &mut is_first, set);
+            provider_presets(ui, p, providers, eligible, &mut is_first, set);
+        }
+        let single = ("Single model", "Use your default for every role.");
+        if set.role_models.iter().any(Option::is_some) && preset_row(ui, p, &mut is_first, single, "Clear overrides") {
+            set.role_models = Default::default();
+        }
+    });
+    if eligible.is_empty() {
+        return;
     }
-    if set.role_models.iter().any(Option::is_some) {
-        setting_row(ui, p, "Single model", "Use your default for every role.", |ui| {
-            if TextButton::new(ButtonKind::Secondary, "Clear overrides").show(ui, p).clicked() {
-                set.role_models = Default::default();
-            }
-        });
-        row_rule(ui, p);
+    ui.add_space(12.0);
+    let quota = if confirmed.is_empty() {
+        "The quota is unknown. Presets use available providers and exclude known limits."
+    } else {
+        "Presets use providers with reported quota remaining."
+    };
+    ui.label(muted(p, quota));
+    ui.add_space(4.0);
+    if has_scores {
+        benchmark_note(ui, p);
+    } else {
+        ui.label(muted(p, "No selectable model has a score from Artificial Analysis."));
     }
 }
 
@@ -2141,6 +2177,7 @@ fn provider_presets(
     p: &Palette,
     providers: &[ProviderSnapshotEntry],
     eligible: &[&ProviderSnapshotEntry],
+    is_first: &mut bool,
     set: &mut Settings,
 ) {
     let Some((worker, roles)) = auto_mix(eligible) else { return };
@@ -2156,25 +2193,19 @@ fn provider_presets(
     } else {
         format!("Only {} is available. Use its default model for all roles.", name(&worker))
     };
-    setting_row(ui, p, "Auto mix", &summary, |ui| {
-        if TextButton::new(ButtonKind::Secondary, "Apply mix").show(ui, p).clicked() {
-            set.model = worker;
-            set.role_models = roles;
-        }
-    });
-    row_rule(ui, p);
+    if preset_row(ui, p, is_first, ("Auto mix", &summary), "Apply mix") {
+        set.model = worker;
+        set.role_models = roles;
+    }
     if eligible.iter().any(|entry| entry.provider == set.model.provider)
         && set.model.is_available(providers)
         && let Some(other) = alternate(eligible, &set.model.provider, "claude")
     {
         let summary = format!("{} reviews. All other roles use your default.", provider_name(providers, other));
-        setting_row(ui, p, "Independent review", &summary, |ui| {
-            if TextButton::new(ButtonKind::Secondary, "Apply review").show(ui, p).clicked() {
-                set.role_models = Default::default();
-                set.role_models[Role::Reviewer as usize] = Some(ModelChoice { provider: other.into(), model: None });
-            }
-        });
-        row_rule(ui, p);
+        if preset_row(ui, p, is_first, ("Independent review", &summary), "Apply review") {
+            set.role_models = Default::default();
+            set.role_models[Role::Reviewer as usize] = Some(ModelChoice { provider: other.into(), model: None });
+        }
     }
 }
 
@@ -2204,6 +2235,7 @@ fn model_selects(
     };
     ui.push_id(id, |ui| {
         ui.with_layout(layout, |ui| {
+            let line_gap = ui.spacing().item_spacing.y;
             ui.spacing_mut().item_spacing = Vec2::new(12.0, 8.0);
             let name = provider_name(providers, &choice.provider);
             let text = if choice.provider.is_empty() { "Choose a provider" } else { &name };
@@ -2216,6 +2248,7 @@ fn model_selects(
             let mut picked = None;
             ui.vertical(|ui| {
                 ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = line_gap;
                 label(ui, "Provider");
                 select(ui, p, "provider", text, style, |ui| {
                     let usable = providers.iter().filter(|provider| available(provider));
@@ -2264,6 +2297,7 @@ fn model_selects(
             let mut model = None;
             ui.vertical(|ui| {
                 ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = line_gap;
                 label(ui, "Model");
                 select(ui, p, "model", &text, style, |ui| {
                     model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
