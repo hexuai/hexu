@@ -1749,13 +1749,38 @@ fn recover_interrupted_consolidations(root: &Path) {
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if !name_str.starts_with(".tpui-skill-") {
+        let update = name_str.starts_with(".tpui-update-bak-");
+        let bundled = name_str.starts_with(".tpui-backup-");
+        if !update && !bundled && !name_str.starts_with(".tpui-skill-") {
             continue;
         }
         let staging = entry.path();
         let meta_path = staging.join("origin.txt");
         let backup = staging.join("original");
-        if let Ok(origin_name) = fs::read_to_string(&meta_path) {
+        let _bundled_lock = if bundled {
+            match fs::OpenOptions::new()
+                .write(true)
+                .open(staging.join("update.lock"))
+            {
+                Ok(lock) if lock.try_lock().is_ok() => Some(lock),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                _ => continue,
+            }
+        } else {
+            None
+        };
+        let origin = fs::read_to_string(&meta_path).ok().or_else(|| {
+            // Older bundled updates left the original and pending directories together.
+            (bundled && staging.join("pending").is_dir())
+                .then(|| {
+                    name_str
+                        .strip_prefix(".tpui-backup-")?
+                        .rsplit_once('-')
+                        .map(|(name, _)| name.to_owned())
+                })
+                .flatten()
+        });
+        if let Some(origin_name) = origin {
             let origin_name = origin_name.trim();
             if !origin_name.is_empty()
                 && !origin_name.contains('/')
@@ -1764,9 +1789,16 @@ fn recover_interrupted_consolidations(root: &Path) {
                 && origin_name != ".."
             {
                 let origin = root.join(origin_name);
-                if fs::symlink_metadata(&origin).is_err()
+                if update {
+                    if let Err(error) = recover_update(&origin, &staging) {
+                        log::warn!(
+                            "Could not recover skill backup {}: {error}",
+                            backup.display()
+                        );
+                    }
+                } else if matches!(fs::symlink_metadata(&origin), Err(e) if e.kind() == io::ErrorKind::NotFound)
                     && fs::symlink_metadata(&backup).is_ok_and(|md| md.is_dir())
-                    && fs::rename(&backup, &origin).is_ok()
+                    && rename_skill(&backup, &origin).is_ok()
                 {
                     let _ = fs::remove_dir_all(&staging);
                 }
@@ -1867,6 +1899,11 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
             copy_dir_recursive(&path, &target)?;
         } else if md.is_file() {
             fs::copy(&path, &target)?;
+        } else {
+            return Err(io::Error::other(format!(
+                "Unsupported skill entry {}",
+                path.display()
+            )));
         }
     }
     fs::set_permissions(dst, fs::metadata(src)?.permissions())
@@ -1932,24 +1969,16 @@ fn run_update(update: &Update) -> String {
     {
         return "The tracked source changed. Rescan before updating.".into();
     }
-    let skill_dir = update.file.parent().map(Path::to_path_buf);
-    let backup_dir = skill_dir.as_ref().and_then(|dir| {
-        let parent = dir.parent()?;
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_nanos();
-        let backup = parent.join(format!(".tpui-update-bak-{}-{}", std::process::id(), nonce));
-        copy_dir_recursive(dir, &backup).ok()?;
-        Some(backup)
-    });
-    let restore_backup = |skill_dir: &Option<PathBuf>, backup_dir: &Option<PathBuf>| {
-        if let (Some(dir), Some(backup)) = (skill_dir, backup_dir)
-            && backup.is_dir()
-        {
-            let _ = fs::remove_dir_all(dir);
-            let _ = fs::rename(backup, dir);
-        }
+    let Some(dir) = update.file.parent() else {
+        return "The skill directory is missing.".into();
+    };
+    let _update_lock = match lock_skill_update(dir) {
+        Ok(lock) => lock,
+        Err(error) => return format!("Could not lock {}: {error}", dir.display()),
+    };
+    let (stage, _lock) = match backup_update(dir) {
+        Ok(backup) => backup,
+        Err(error) => return format!("Could not back up {}: {error}", dir.display()),
     };
     let scope = if update.project {
         "--project"
@@ -1971,55 +2000,163 @@ fn run_update(update: &Update) -> String {
         let package = format!("--package=skills@{CLI_VERSION}");
         run(crate::host::command(executable, &[]).args(["--yes", &package, "--", "skills"]))
     };
-    let result = match output {
+    let (confirmed, result) = match output {
         Ok(output) => {
             let report = serde_json::from_slice::<Vec<Value>>(&output.stdout).unwrap_or_default();
             let row = report
                 .iter()
-                .find(|row| row["name"].as_str() == Some(&update.name))
-                .or_else(|| report.first());
+                .find(|row| row["name"].as_str() == Some(&update.name));
             match row.and_then(|row| row["status"].as_str()) {
-                Some("updated") => {
-                    if let Some(backup) = &backup_dir {
-                        let _ = fs::remove_dir_all(backup);
-                    }
-                    format!("Updated {}", update.name)
+                Some("updated") if output.status.success() => {
+                    (true, format!("Updated {}", update.name))
                 }
-                Some("up_to_date") => {
-                    if let Some(backup) = &backup_dir {
-                        let _ = fs::remove_dir_all(backup);
-                    }
-                    format!("{} is up to date", update.name)
+                Some("up_to_date") if output.status.success() => {
+                    (true, format!("{} is up to date", update.name))
                 }
                 _ => {
-                    restore_backup(&skill_dir, &backup_dir);
                     let detail = row
                         .and_then(|row| row["error"].as_str().or(row["reason"].as_str()))
                         .map(str::to_owned)
                         .unwrap_or_else(|| String::from_utf8_lossy(&output.stderr).into_owned());
                     let detail: String = detail.trim().chars().take(500).collect();
-                    if detail.is_empty() {
+                    let message = if detail.is_empty() {
                         format!(
                             "No update was reported for {} ({})",
                             update.name, output.status
                         )
                     } else {
                         format!("{} · {detail}", update.name)
-                    }
+                    };
+                    (false, message)
                 }
             }
         }
-        Err(error) => {
-            restore_backup(&skill_dir, &backup_dir);
-            format!("Couldn’t start the skills manager · {error}")
-        }
+        Err(error) => (false, format!("Couldn’t run the skills manager · {error}")),
     };
-    if let Some(backup) = &backup_dir
-        && backup.exists()
-    {
-        let _ = fs::remove_dir_all(backup);
+    let cleanup = if confirmed {
+        commit_update(&stage)
+    } else {
+        restore_update(dir, &stage)
+    };
+    match cleanup {
+        Ok(()) => result,
+        Err(error) => format!(
+            "{result}. Skill recovery data at {}: {error}",
+            stage.display()
+        ),
     }
-    result
+}
+
+fn rename_skill(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return crate::releases::rename_scanned(from, to);
+    #[cfg(not(windows))]
+    fs::rename(from, to)
+}
+
+fn lock_skill_update(dir: &Path) -> io::Result<fs::File> {
+    let mut name = std::ffi::OsString::from(".tpui-update-lock-");
+    name.push(
+        dir.file_name()
+            .ok_or_else(|| io::Error::other("skill has no name"))?,
+    );
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let lock = options.open(dir.with_file_name(name))?;
+    lock.try_lock()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(lock)
+}
+
+fn backup_update(dir: &Path) -> io::Result<(PathBuf, fs::File)> {
+    let parent = dir
+        .parent()
+        .ok_or_else(|| io::Error::other("skill has no parent"))?;
+    let name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::other("unsupported skill directory name"))?;
+    let nonce = crate::client::next_req_id("skill-update");
+    let stage = parent.join(format!(".tpui-update-bak-{nonce}"));
+    fs::create_dir(&stage)?;
+    let prepared = (|| {
+        let lock = crate::session::lock_private(&stage, "update.lock")?;
+        let original = stage.join("original");
+        copy_dir_recursive(dir, &original)?;
+        if !identical_tree(dir, &original)? {
+            return Err(io::Error::other("skill changed during backup"));
+        }
+        #[cfg(unix)]
+        {
+            crate::releases::sync_tree(&original)?;
+            crate::session::write_private(&stage, "backup-id", backup_id(&original)?.as_bytes())?;
+            fs::File::open(parent)?.sync_all()?;
+        }
+        crate::session::write_private(&stage, "origin.txt", name.as_bytes())?;
+        Ok(lock)
+    })();
+    match prepared {
+        Ok(lock) => Ok((stage, lock)),
+        Err(error) => {
+            let _ = fs::remove_dir_all(&stage);
+            Err(error)
+        }
+    }
+}
+
+#[cfg(unix)]
+fn backup_id(path: &Path) -> io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path)?;
+    Ok(format!("{}:{}", meta.dev(), meta.ino()))
+}
+
+fn commit_update(stage: &Path) -> io::Result<()> {
+    fs::remove_file(stage.join("origin.txt"))?;
+    #[cfg(unix)]
+    fs::File::open(stage)?.sync_all()?;
+    let _ = fs::remove_dir_all(stage);
+    Ok(())
+}
+
+fn recover_update(dir: &Path, stage: &Path) -> io::Result<()> {
+    let _update_lock = lock_skill_update(dir)?;
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(stage.join("update.lock"))?;
+    if lock.try_lock().is_err() || !stage.join("origin.txt").try_exists()? {
+        return Ok(());
+    }
+    restore_update(dir, stage)
+}
+
+fn restore_update(dir: &Path, stage: &Path) -> io::Result<()> {
+    let backup = stage.join("original");
+    #[cfg(unix)]
+    {
+        let expected = fs::read_to_string(stage.join("backup-id"))?;
+        if backup_id(dir).is_ok_and(|id| id == expected) {
+            return commit_update(stage);
+        }
+        if backup_id(&backup)? != expected {
+            return Err(io::Error::other("unexpected skill backup identity"));
+        }
+    }
+    #[cfg(not(unix))]
+    if !backup.try_exists()? && dir.try_exists()? {
+        return commit_update(stage);
+    }
+    if exchange(dir, &backup).is_err() {
+        if dir.symlink_metadata().is_ok() {
+            rename_skill(dir, &stage.join("discard"))?;
+        }
+        rename_skill(&backup, dir)?;
+    }
+    #[cfg(unix)]
+    fs::File::open(dir.parent().unwrap())?.sync_all()?;
+    commit_update(stage)
 }
 
 fn read_limited(path: &Path, bytes: u64) -> io::Result<String> {
@@ -4316,6 +4453,43 @@ mod tests {
     #[test]
     fn microagent_skills_root_is_registered() {
         assert!(ROOTS.contains(&".microagent/skills"));
+    }
+
+    #[test]
+    fn failed_skill_restore_keeps_the_backup_for_recovery() {
+        let root = std::env::temp_dir().join(crate::client::next_req_id("test-skill-restore"));
+        let skill = root.join("skill");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "original").unwrap();
+        let (stage, lock) = backup_update(&skill).unwrap();
+        fs::remove_dir_all(&skill).unwrap();
+        let impossible = root.join("missing-parent").join("skill");
+        assert!(restore_update(&impossible, &stage).is_err());
+        assert_eq!(
+            fs::read_to_string(stage.join("original/SKILL.md")).unwrap(),
+            "original"
+        );
+        drop(lock);
+        recover_interrupted_consolidations(&root);
+        assert_eq!(
+            fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+            "original"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsupported_symlink_prevents_skill_update_backup() {
+        let root = std::env::temp_dir().join(crate::client::next_req_id("test-skill-symlink"));
+        let skill = root.join("skill");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "original").unwrap();
+        std::os::unix::fs::symlink("SKILL.md", skill.join("link")).unwrap();
+        assert!(backup_update(&skill).is_err());
+        assert!(skill.join("link").is_symlink());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

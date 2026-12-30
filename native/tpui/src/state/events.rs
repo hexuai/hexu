@@ -739,27 +739,17 @@ impl AppState {
                     }
                     self.show_toast(format!("Permission response failed: {error}"));
                 }
-                DaemonEvent::WorkspacePinFailed {
+                DaemonEvent::WorkspacePinned {
                     workspace_id,
                     pinned,
-                    error,
+                    pinned_at,
                 } => {
-                    if let Some((was_pinned, prev_pinned_at)) =
-                        self.pending_workspace_pins.remove(&workspace_id)
-                        && self.workspace_is_pinned(&workspace_id) == pinned
-                    {
-                        if was_pinned {
-                            self.pinned_ids.insert(workspace_id.clone());
-                        } else {
-                            self.pinned_ids.remove(&workspace_id);
-                        }
-                        if let Some(ws) = self.workspaces.get_mut(&workspace_id) {
-                            ws.pinned_at = prev_pinned_at;
-                        }
-                        self.rebuild_sorted_workspaces();
-                        self.sidebar_tree.mark_dirty();
-                    }
-                    self.show_toast(format!("Workspace pin failed: {error}"));
+                    self.finish_workspace_pin(&workspace_id, Some((pinned, pinned_at)));
+                }
+                DaemonEvent::WorkspacePinFailed { workspace_id, pinned, error } => {
+                    self.finish_workspace_pin(&workspace_id, None);
+                    let action = if pinned { "pin" } else { "unpin" };
+                    self.show_toast(format!("Could not {action} workspace: {error}"));
                 }
                 DaemonEvent::CancelAgentFailed { agent_id, error } => {
                     if self.cancelling_closed_tabs.remove(&agent_id) {

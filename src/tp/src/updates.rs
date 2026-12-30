@@ -436,6 +436,12 @@ fn update_ui(c: &Cli, p: &Paths, tag: &str, image: bool, required: bool) -> Resu
             format!("no tpui release is published for {}", host()),
         )
     })?;
+    #[cfg(target_os = "macos")]
+    mac::recover(p)?;
+    #[cfg(windows)]
+    for dir in p.release().into_iter().chain([p.opt.join("tpui")]) {
+        files::recover_executable(&dir.join("tpui.exe"))?;
+    }
     let ui = installed_ui(p);
     if cfg!(target_os = "macos") && !required && ui.is_none() {
         c.note("install the macOS desktop client with: tp update --only tpui");

@@ -286,6 +286,37 @@ impl AppState {
         }
     }
 
+    pub(super) fn finish_workspace_pin(
+        &mut self,
+        workspace_id: &str,
+        confirmed: Option<(bool, Option<String>)>,
+    ) {
+        let Some((pinned, pinned_at, in_flight)) =
+            self.pending_workspace_pins.get_mut(workspace_id)
+        else {
+            return;
+        };
+        if let Some((confirmed_pin, confirmed_at)) = confirmed {
+            *pinned = confirmed_pin;
+            *pinned_at = confirmed_at;
+        }
+        *in_flight -= 1;
+        if *in_flight != 0 {
+            return;
+        }
+        let (pinned, pinned_at, _) = self.pending_workspace_pins.remove(workspace_id).unwrap();
+        if pinned {
+            self.pinned_ids.insert(workspace_id.to_owned());
+        } else {
+            self.pinned_ids.remove(workspace_id);
+        }
+        if let Some(ws) = self.workspaces.get_mut(workspace_id) {
+            ws.pinned_at = pinned_at;
+        }
+        self.rebuild_sorted_workspaces();
+        self.sidebar_tree.mark_dirty();
+    }
+
     pub fn toggle_workspace_pin(&mut self, workspace_id: String) {
         let was_pinned = self.workspace_is_pinned(&workspace_id);
         let prev_pinned_at = self
@@ -294,7 +325,8 @@ impl AppState {
             .and_then(|ws| ws.pinned_at.clone());
         self.pending_workspace_pins
             .entry(workspace_id.clone())
-            .or_insert((was_pinned, prev_pinned_at));
+            .or_insert((was_pinned, prev_pinned_at, 0))
+            .2 += 1;
         let now_pinned = !was_pinned;
         if now_pinned {
             self.pinned_ids.insert(workspace_id.clone());

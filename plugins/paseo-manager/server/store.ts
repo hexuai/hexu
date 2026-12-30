@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -49,7 +49,7 @@ const persistedStateSchema = z.object({
 
 const persistedMemorySchema = z.object({
   version: z.literal(1),
-  entries: z.array(memoryEntrySchema).default([]),
+  entries: z.array(z.unknown()).default([]),
 });
 
 const IS_WIN = process.platform === "win32";
@@ -193,22 +193,65 @@ export function scoreMemoryEntry(
 }
 
 async function writePrivateAtomic(dir: string, filePath: string, data: unknown): Promise<void> {
+  await writePrivateBytes(dir, filePath, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+async function writePrivateBytes(dir: string, filePath: string, body: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   if (!IS_WIN) {
     await chmod(dir, 0o700).catch(() => {});
   }
   const temp = `${filePath}.${randomUUID()}.tmp`;
-  const body = `${JSON.stringify(data, null, 2)}\n`;
   try {
-    await writeFile(temp, body, { flag: "wx", mode: 0o600 });
-    if (!IS_WIN) {
-      await chmod(temp, 0o600).catch(() => {});
+    const file = await open(temp, "wx", 0o600);
+    try {
+      await file.writeFile(body, "utf8");
+      await file.sync();
+    } finally {
+      await file.close();
     }
     await rename(temp, filePath);
+    await syncDirectory(dir);
   } catch (error) {
     await unlink(temp).catch(() => {});
     throw error;
   }
+}
+
+async function syncDirectory(dir: string): Promise<void> {
+  if (IS_WIN) return;
+  const handle = await open(dir, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+function brokenPath(filePath: string): string {
+  return `${filePath}.broken.${Date.now()}-${randomUUID()}`;
+}
+
+async function quarantine(filePath: string): Promise<void> {
+  const broken = brokenPath(filePath);
+  await rename(filePath, broken);
+  if (!IS_WIN) await chmod(broken, 0o600);
+  await syncDirectory(path.dirname(filePath));
+}
+
+async function parseStore(filePath: string, raw: string): Promise<unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    await quarantine(filePath);
+    return undefined;
+  }
+  if (parsed && typeof parsed === "object" && "version" in parsed
+      && typeof parsed.version === "number" && parsed.version > 1) {
+    throw new Error(`Unsupported store version ${parsed.version} in ${filePath}`);
+  }
+  return parsed;
 }
 
 export class ManagerStore {
@@ -256,8 +299,10 @@ export class ManagerStore {
       }
       throw error;
     }
+    const document = await parseStore(this.statePath, raw);
+    if (document === undefined) return defaultManagerState();
     try {
-      const parsed = persistedStateSchema.parse(JSON.parse(raw));
+      const parsed = persistedStateSchema.parse(document);
       return {
         version: 1,
         name: normalizeManagerName(parsed.name),
@@ -269,6 +314,7 @@ export class ManagerStore {
         updatedAt: parsed.updatedAt,
       };
     } catch {
+      await quarantine(this.statePath);
       return defaultManagerState();
     }
   }
@@ -283,12 +329,21 @@ export class ManagerStore {
       }
       throw error;
     }
-    try {
-      const parsed = persistedMemorySchema.parse(JSON.parse(raw));
-      return parsed.entries.map(cloneEntry);
-    } catch {
+    const document = await parseStore(this.memoryPath, raw);
+    if (document === undefined) return [];
+    const parsed = persistedMemorySchema.safeParse(document);
+    if (!parsed.success) {
+      await quarantine(this.memoryPath);
       return [];
     }
+    const entries = parsed.data.entries.flatMap((entry) => {
+      const validated = memoryEntrySchema.safeParse(entry);
+      return validated.success ? [cloneEntry(validated.data)] : [];
+    });
+    if (entries.length !== parsed.data.entries.length) {
+      await writePrivateBytes(this.dataDir, brokenPath(this.memoryPath), raw);
+    }
+    return entries;
   }
 
   async loadState(): Promise<PersistedManagerState> {
@@ -306,9 +361,7 @@ export class ManagerStore {
     now: () => string = () => new Date().toISOString(),
   ): Promise<PersistedManagerState> {
     return this.ordered(async () => {
-      const current = this.stateCache
-        ? cloneState(this.stateCache)
-        : await this.readStateFromDisk();
+      const current = await this.readStateFromDisk();
       const updated = mutator(current) ?? current;
       updated.updatedAt = now();
       await writePrivateAtomic(this.dataDir, this.statePath, updated);
@@ -356,9 +409,7 @@ export class ManagerStore {
       const source = input.source?.trim().slice(0, 120) || undefined;
       const timestamp = now();
 
-      const entries = this.memoryCache
-        ? this.memoryCache.map(cloneEntry)
-        : await this.readMemoriesFromDisk();
+      const entries = await this.readMemoriesFromDisk();
 
       const existingIdx = entries.findIndex((item) => item.key === key);
       const createdAt = existingIdx >= 0 ? entries[existingIdx].createdAt : timestamp;
@@ -443,9 +494,7 @@ export class ManagerStore {
   forget(rawKey: string): Promise<{ removed: boolean; key: string; totalCount: number }> {
     return this.ordered(async () => {
       const key = normalizeMemoryKey(rawKey);
-      const entries = this.memoryCache
-        ? this.memoryCache.map(cloneEntry)
-        : await this.readMemoriesFromDisk();
+      const entries = await this.readMemoriesFromDisk();
       const before = entries.length;
       const next = entries.filter((item) => item.key !== key);
       const removed = next.length !== before;

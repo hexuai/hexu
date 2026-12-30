@@ -2,8 +2,6 @@ use super::*;
 use std::fs::{File, OpenOptions};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn read(p: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(p).ok()
@@ -51,7 +49,8 @@ pub fn sync_tree(p: &Path) -> Result {
                 .sync_all()?
         }
     }
-    sync_dir(p);
+    #[cfg(unix)]
+    File::open(p)?.sync_all()?;
     Ok(())
 }
 pub fn atomic(
@@ -59,15 +58,26 @@ pub fn atomic(
     permissions: u32,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> Result {
+    atomic_if(p, permissions, write, || Ok(true)).map(drop)
+}
+pub fn atomic_if(
+    p: &Path,
+    permissions: u32,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    still_current: impl FnOnce() -> io::Result<bool>,
+) -> Result<bool> {
     let parent = p.parent().unwrap_or(Path::new("."));
     mkdir(parent)?;
     let mut draft = tempfile::NamedTempFile::new_in(parent)?;
     write(draft.as_file_mut())?;
     mode(draft.path(), permissions)?;
     draft.as_file().sync_all()?;
+    if !still_current()? {
+        return Ok(false);
+    }
     draft.persist(p).map_err(|e| e.error)?;
     sync_dir(parent);
-    Ok(())
+    Ok(true)
 }
 pub fn private(p: &Path, data: impl AsRef<[u8]>) -> Result {
     atomic(p, 0o600, |f| f.write_all(data.as_ref()))
@@ -95,21 +105,31 @@ pub fn replace(staged: &Path, target: &Path, _running: bool) -> Result {
         .sync_all()?;
     #[cfg(windows)]
     {
-        let old = PathBuf::from(format!("{}.old", target.display()));
-        if old.exists() {
-            fs::remove_file(&old)?
-        }
-        if target.exists() {
-            fs::rename(target, &old)?
-        }
-        if let Err(e) = fs::rename(staged, target) {
-            if old.exists() && !target.exists() {
-                fs::rename(old, target)?
+        recover_executable(target)?;
+        let old = old_executable(target);
+        let ready = staged.with_extension("ready.exe");
+        rename_scanned(staged, &ready)?;
+        // Windows cannot replace a running executable in a single rename.
+        if target.try_exists()? {
+            if old.try_exists()? {
+                fs::remove_file(&old)?;
             }
-            return Err(e.into());
+            rename_scanned(target, &old)?;
         }
-        if !_running && old.exists() {
-            fs::remove_file(old)?
+        if let Err(error) = rename_scanned(&ready, target) {
+            if let Err(restore) = recover_executable(target) {
+                return Err(super::error(
+                    "io",
+                    format!("{error}; could not restore {}: {restore}", old.display()),
+                ));
+            }
+            return Err(error.into());
+        }
+        if !_running
+            && let Err(error) = fs::remove_file(&old)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            warn(format!("could not remove {}: {error}", old.display()));
         }
     }
     #[cfg(unix)]
@@ -117,6 +137,37 @@ pub fn replace(staged: &Path, target: &Path, _running: bool) -> Result {
     sync_dir(target.parent().unwrap());
     Ok(())
 }
+#[cfg(windows)]
+fn old_executable(target: &Path) -> PathBuf {
+    let mut old = target.as_os_str().to_owned();
+    old.push(".old");
+    old.into()
+}
+
+#[cfg(windows)]
+pub fn recover_executable(target: &Path) -> io::Result<()> {
+    let old = old_executable(target);
+    if !target.try_exists()? && old.try_exists()? {
+        rename_scanned(&old, target)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn rename_scanned(from: &Path, to: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match fs::rename(from, to) {
+            Err(err)
+                if matches!(err.raw_os_error(), Some(5 | 32 | 33)) && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
 pub fn alive(pid: u32) -> bool {
     if pid == 0 || pid > i32::MAX as u32 {
         return false;
@@ -139,108 +190,114 @@ pub fn alive(pid: u32) -> bool {
         running
     }
 }
-fn age(p: &Path) -> Duration {
-    fs::metadata(p)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|m| m.elapsed().ok())
-        .unwrap_or_default()
+#[cfg(unix)]
+fn same_lock_file(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let opened = file.metadata()?;
+    let named = path.symlink_metadata()?;
+    Ok((opened.dev(), opened.ino()) == (named.dev(), named.ino()))
 }
-fn check_owner(path: &Path, label: &Path) -> Result {
-    let raw = match fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
+
+#[cfg(windows)]
+fn same_lock_file(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
     };
-    let pid = raw
-        .lines()
-        .next()
-        .and_then(|s| s.trim().parse().ok())
-        .filter(|p| alive(*p));
-    if pid.is_some() || raw.trim().is_empty() && age(path) < Duration::from_secs(2) {
-        let owner = pid.map_or("another process".into(), |p| format!("PID {p}"));
-        return Err(error(
-            "locked",
-            format!("another tp ({owner}) is changing {}", label.display()),
-        )
-        .hint("try again when it is done"));
-    }
-    Ok(())
+    let identity = |file: &File| {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ))
+    };
+    Ok(identity(file)? == identity(&File::open(path)?)?)
 }
-pub struct Lock {
-    path: PathBuf,
-    token: String,
+
+pub struct Lock(File);
+
+fn legacy_owner(raw: &str) -> bool {
+    raw.lines().nth(2) != Some("flock")
+        && raw
+            .lines()
+            .next()
+            .and_then(|line| line.trim().parse().ok())
+            .is_some_and(alive)
 }
+
 impl Lock {
+    pub fn is_held(path: &Path) -> bool {
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(err) => return err.kind() != io::ErrorKind::NotFound,
+        };
+        if file.try_lock_shared().is_err() {
+            return true;
+        }
+        let mut raw = String::new();
+        file.read_to_string(&mut raw).is_err() || legacy_owner(&raw)
+    }
+
     pub fn acquire(path: &Path, label: &Path) -> Result<Self> {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let token = format!(
-            "{}\n{}-{}\n",
-            process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        );
+        use std::io::Seek as _;
         let parent = path.parent().unwrap();
         mkdir(parent)?;
-        let guard = PathBuf::from(format!("{}.recover", path.display()));
-        for _ in 0..3 {
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
+        let locked = || {
+            error(
+                "locked",
+                format!("another tp is changing {}", label.display()),
+            )
+            .hint("try again when it is done")
+        };
+        for _ in 0..5 {
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create(true).truncate(false);
             #[cfg(unix)]
-            opts.mode(0o600);
-            match opts.open(path) {
-                Ok(mut f) => {
-                    if let Err(e) = f.write_all(token.as_bytes()).and_then(|_| f.sync_all()) {
-                        let _ = fs::remove_file(path);
-                        return Err(e.into());
-                    }
-                    sync_dir(parent);
-                    return Ok(Self {
-                        path: path.into(),
-                        token,
-                    });
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            options.mode(0o600);
+            let mut file = options.open(path)?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => return Err(locked()),
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+            match same_lock_file(&file, path) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.into()),
             }
-            check_owner(path, label)?;
-            if let Err(e) = fs::create_dir(&guard) {
-                if e.kind() != io::ErrorKind::AlreadyExists {
-                    return Err(e.into());
-                }
-                if age(&guard) >= Duration::from_secs(10) {
-                    let _ = fs::remove_dir(&guard);
-                    continue;
-                }
-                return Err(error(
-                    "locked",
-                    format!("another tp is recovering the lock for {}", label.display()),
-                )
-                .hint("try again in a moment"));
+            let mut raw = String::new();
+            file.read_to_string(&mut raw)?;
+            if legacy_owner(&raw) {
+                return Err(locked());
             }
-            let res = check_owner(path, label).and_then(|_| match fs::remove_file(path) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
-                _ => Ok(()),
-            });
-            let _ = fs::remove_dir(&guard);
-            res?;
+            file.rewind()?;
+            let record = format!("{}\n\nflock\n", process::id());
+            file.write_all(record.as_bytes())?;
+            file.set_len(record.len() as u64)?;
+            file.sync_all()?;
+            match same_lock_file(&file, path) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            }
+            sync_dir(parent);
+            return Ok(Self(file));
         }
-        Err(error(
-            "locked",
-            format!("another tp is changing {}", label.display()),
-        )
-        .hint("try again when it is done"))
+        Err(locked())
     }
 }
+
 impl Drop for Lock {
     fn drop(&mut self) {
-        if read(&self.path).as_ref() == Some(&self.token) {
-            let _ = fs::remove_file(&self.path);
-            sync_dir(self.path.parent().unwrap())
-        }
+        let _ = self.0.set_len(0);
+        let _ = self.0.sync_all();
+        let _ = self.0.unlock();
     }
 }
 
@@ -322,43 +379,44 @@ mod tests {
         assert_eq!(list(tmp.path()).len(), 1);
     }
     #[test]
-    fn stale_and_stolen() {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path().join("lock");
-        private(&p, "").unwrap();
-        assert!(Lock::acquire(&p, &p).is_err());
-        private(&p, "999999999\n").unwrap();
-        let l = Lock::acquire(&p, &p).unwrap();
-        assert!(Lock::acquire(&p, &p).is_err());
-        private(&p, "different token").unwrap();
-        drop(l);
-        assert!(p.exists());
-    }
-
-    #[test]
-    fn stale_recovery_guard_does_not_displace_a_live_owner() {
+    fn released_kernel_lock_beats_a_reused_pid_but_respects_legacy_owners() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("lock");
-        let guard = dir.path().join("lock.recover");
-        fs::create_dir(&guard).unwrap();
-        private(&path, "999999998\n").unwrap();
+        private(&path, format!("{}\nlegacy-token\n", process::id())).unwrap();
         assert!(matches!(
             Lock::acquire(&path, &path),
             Err(Error { kind: "locked", .. })
         ));
-        assert_eq!(read(&path).unwrap(), "999999998\n");
-        fs::remove_dir(&guard).unwrap();
-        let owner = Lock::acquire(&path, &path).unwrap();
-        let competitor = path.clone();
+        private(&path, format!("{}\nstale-token\nflock\n", process::id())).unwrap();
+        let lock = Lock::acquire(&path, &path).unwrap();
+        let child = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "files::tests::lock_competitor", "--nocapture"])
+            .env("TP_TEST_LOCK_PATH", &path)
+            .output()
+            .unwrap();
         assert!(
-            thread::spawn(move || Lock::acquire(&competitor, &competitor).is_err())
-                .join()
-                .unwrap()
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
         );
-        assert_eq!(read(&path).unwrap(), owner.token);
-        drop(owner);
-        assert!(!path.exists())
+        assert!(String::from_utf8_lossy(&child.stdout).contains("competing lock rejected"));
+        drop(lock);
+        assert_eq!(read(&path).as_deref(), Some(""));
+        Lock::acquire(&path, &path).unwrap();
     }
+
+    #[test]
+    fn lock_competitor() {
+        if let Some(path) = env::var_os("TP_TEST_LOCK_PATH") {
+            let path = Path::new(&path);
+            assert!(matches!(
+                Lock::acquire(path, path),
+                Err(Error { kind: "locked", .. })
+            ));
+            println!("competing lock rejected");
+        }
+    }
+
     #[test]
     fn publish_failure_cleans_up_the_temp_file() {
         let dir = tempfile::tempdir().unwrap();

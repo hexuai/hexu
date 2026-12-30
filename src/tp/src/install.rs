@@ -177,6 +177,9 @@ impl Paths {
         Ok(changed)
     }
     pub fn link_ui(&self) -> Result<bool> {
+        self.link_ui_replacing_desktop(false)
+    }
+    pub fn link_ui_replacing_desktop(&self, replace_desktop: bool) -> Result<bool> {
         let Some(target) = self.managed_ui() else {
             return self.remove_ui();
         };
@@ -218,7 +221,7 @@ impl Paths {
             body = format!("{}\n{UI_MARK}\n", body.trim_end_matches('\n'));
             let dest = self.desktop(false);
             let old = read(&dest);
-            if old
+            if replace_desktop || old
                 .as_ref()
                 .is_none_or(|v| v.contains(UI_MARK) && v != &body)
             {

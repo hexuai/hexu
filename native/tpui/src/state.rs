@@ -665,7 +665,7 @@ pub struct AppState {
     /// Optimistically archived workspaces kept until daemon confirmation or rollback.
     pub(crate) pending_workspace_archives: HashMap<String, WorkspaceArchiveSnapshot>,
     /// Pre-mutation workspace pin state `(was_pinned_id, prev_pinned_at)` for rollback on error.
-    pub(crate) pending_workspace_pins: HashMap<String, (bool, Option<String>)>,
+    pub(crate) pending_workspace_pins: HashMap<String, (bool, Option<String>, usize)>,
     /// Last daemon-confirmed `DaemonConfig` for rollback on offline/disconnect/save failure.
     pub(crate) confirmed_daemon_config: Option<DaemonConfig>,
     /// Number of in-flight `SetDaemonConfig` saves awaiting daemon confirmation.
@@ -1212,6 +1212,29 @@ impl AppState {
     }
 
     fn connect_to_inner(&mut self, url: String, password: Option<String>) {
+        let unanswered = std::mem::take(&mut self.unanswered);
+        if url == self.daemon_url {
+            let switching = std::mem::take(&mut self.in_flight_switches);
+            self.reconnect_with_layout(url, password);
+            self.unanswered = unanswered;
+            self.in_flight_switches = switching;
+        } else {
+            let mut messages: Vec<_> = unanswered.into_iter().collect();
+            messages.sort_unstable_by_key(|(id, _)| {
+                std::cmp::Reverse(
+                    id.rsplit('-')
+                        .next()
+                        .and_then(|seq| seq.parse::<u64>().ok()),
+                )
+            });
+            for (_, entry) in messages {
+                self.restore_draft(&entry.agent_id, entry.draft);
+            }
+            self.reconnect_with_layout(url, password);
+        }
+    }
+
+    fn reconnect_with_layout(&mut self, url: String, password: Option<String>) {
         self.keep_layout();
         let shown = self.selected_agent_id.clone();
         self.swap_draft(shown.as_deref(), None);

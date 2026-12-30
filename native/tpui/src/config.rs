@@ -2154,7 +2154,12 @@ pub(crate) fn save_config_merged(
     {
         for (key, value) in &new_obj {
             if base_obj.get(key) != Some(value) {
-                disk_obj.insert(key.clone(), value.clone());
+                let value = if key == "hosts" {
+                    merge_saved_hosts(base_obj.get(key), value, disk_obj.get(key))
+                } else {
+                    value.clone()
+                };
+                disk_obj.insert(key.clone(), value);
             }
         }
         for key in base_obj.keys() {
@@ -2164,12 +2169,50 @@ pub(crate) fn save_config_merged(
         }
         disk_obj
     } else {
-        new_obj
+        new_obj.clone()
     };
     let out = serde_json::to_string_pretty(&merged)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     crate::session::write_private(parent, name, out.as_bytes())?;
-    Ok(merged)
+    Ok(new_obj)
+}
+
+fn merge_saved_hosts(
+    base: Option<&serde_json::Value>,
+    own: &serde_json::Value,
+    disk: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    use serde_json::Value;
+    let index = |value: Option<&Value>| -> Option<Vec<(String, Value)>> {
+        value?
+            .as_array()?
+            .iter()
+            .map(|host| Some((host.get("id")?.as_str()?.to_owned(), host.clone())))
+            .collect()
+    };
+    let Some(own_hosts) = index(Some(own)) else {
+        return own.clone();
+    };
+    let base_hosts = index(base).unwrap_or_default();
+    let mut merged = index(disk).unwrap_or_default();
+    merged.retain(|(id, _)| {
+        !base_hosts.iter().any(|(old, _)| old == id)
+            || own_hosts.iter().any(|(current, _)| current == id)
+    });
+    for (id, host) in own_hosts {
+        if base_hosts
+            .iter()
+            .any(|(old_id, old)| *old_id == id && *old == host)
+        {
+            continue;
+        }
+        if let Some((_, current)) = merged.iter_mut().find(|(other, _)| *other == id) {
+            *current = host;
+        } else {
+            merged.push((id, host));
+        }
+    }
+    Value::Array(merged.into_iter().map(|(_, host)| host).collect())
 }
 
 /// Readable by the user only, since a saved host can have a password.
@@ -2856,14 +2899,37 @@ mod tests {
         let mut w2 = base_cfg.clone();
         w2.show_fps_hud = !base_cfg.show_fps_hud;
 
-        save_config_merged(&path, &serde_json::to_string_pretty(&w1).unwrap(), Some(&base_map))
-            .unwrap();
-        save_config_merged(&path, &serde_json::to_string_pretty(&w2).unwrap(), Some(&base_map))
-            .unwrap();
+        let host = |id: &str| SavedHost {
+            id: id.into(),
+            label: id.into(),
+            password: Some(format!("secret-{id}")),
+            ..Default::default()
+        };
+        w1.hosts.push(host("one"));
+        w2.hosts.push(host("two"));
+        let save = |cfg: &AppConfig, base| {
+            save_config_merged(
+                &path,
+                &serde_json::to_string_pretty(cfg).unwrap(),
+                Some(base),
+            )
+            .unwrap()
+        };
+        let w1_base = save(&w1, &base_map);
+        let w2_base = save(&w2, &base_map);
+        w2.max_fps = Some(30);
+        w2.hosts[0].label = "two edited".into();
+        let w2_base = save(&w2, &w2_base);
+        w1.max_fps = Some(60);
+        save(&w1, &w1_base);
+        w2.hosts.clear();
+        save(&w2, &w2_base);
 
         let final_cfg: AppConfig =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(final_cfg.theme, ThemeKind::Light, "window 1 theme change must survive");
+        assert_eq!(final_cfg.hosts, vec![host("one")]);
+        assert_eq!(final_cfg.max_fps, Some(60));
         assert_eq!(
             final_cfg.show_fps_hud,
             !base_cfg.show_fps_hud,

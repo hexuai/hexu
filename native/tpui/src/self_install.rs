@@ -199,13 +199,20 @@ impl Plan {
             let app = stage.0.join("TurboPaseo.app");
             releases::run(std::process::Command::new("/usr/bin/ditto").arg(&self.source).arg(&app))
                 .map_err(io::Error::other)?;
+            releases::sync_tree(&app)?;
             if self.destination.try_exists()? {
                 if !self.destination.join(releases::MAC_APP_EXE_REL).is_file() || self.destination.is_symlink() {
                     return Err(io::Error::other("Another app already uses this name."));
                 }
-                return releases::swap_bundles(&app, &self.destination);
+                releases::swap_bundles(&app, &self.destination)?;
+            } else {
+                fs::rename(&app, &self.destination)?;
             }
-            fs::rename(app, &self.destination)
+            if let Err(err) = releases::sync_bundle_parents(&app, &self.destination) {
+                std::mem::forget(stage);
+                return Err(err);
+            }
+            Ok(())
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         Err(io::Error::other("Unsupported platform"))
