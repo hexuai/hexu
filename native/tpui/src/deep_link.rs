@@ -1026,14 +1026,14 @@ mod tests {
         assert_eq!(decoded.pid, 99);
 
         for scheme in SCHEME_CASES {
-        let ok = verify_and_parse_token_line(&token, &format!("{token} {scheme}://agent/ag-1\n"));
-        assert_eq!(
-            ok,
-            Ok(DeepLink::Agent {
-                host: None,
-                agent_id: "ag-1".into(),
-            })
-        );
+            let ok = verify_and_parse_token_line(&token, &format!("{token} {scheme}://agent/ag-1\n"));
+            assert_eq!(
+                ok,
+                Ok(DeepLink::Agent {
+                    host: None,
+                    agent_id: "ag-1".into(),
+                })
+            );
         }
         let bad = verify_and_parse_token_line(&token, "wrong-token paseo://agent/ag-1\n");
         assert!(bad.is_err());
