@@ -1,5 +1,6 @@
 pub mod daemon_control;
 mod doctor;
+pub(crate) mod pairing;
 mod preview;
 mod search;
 pub(super) use search::wants_escape as search_wants_escape;
@@ -222,7 +223,7 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     ExperimentalFeature {
         id: "microvm",
         title: "Run agents in microVMs",
-        description: "Offer one-shot VM jobs in New agent for local workspaces. Normal chats stay on the daemon.",
+        description: "Offer disposable jobs and persistent smolvm sessions in local workspaces. Normal chats stay on the daemon.",
         get: |config| config.microvm.enabled,
         set: |config, enabled| config.microvm.enabled = enabled,
         on_toggle: |_, _| {},
@@ -266,6 +267,7 @@ pub enum PluginAction {
     Install(String),
     CheckUpdates,
     Update(String),
+    UpdateAll,
     SetEnabled(String, bool),
     Reload(String),
     Remove(String),
@@ -306,6 +308,7 @@ pub struct SettingsAction {
     pub plugin_theme_changed: Option<AotPluginTheme>,
     pub reconnect: Option<(String, Option<String>)>,
     pub connect_host: Option<SavedHost>,
+    pub pairing: Option<pairing::Action>,
     pub lan_action: Option<LanSettingsAction>,
     pub config_changed: bool,
     pub manager_name_changed: bool,
@@ -389,6 +392,8 @@ pub struct LanConnectionView<'a> {
     pub supported: bool,
     pub current_daemon_url: &'a str,
     pub relay_status: Option<&'a DaemonRelayStatus>,
+    pub pairing: &'a mut pairing::Pairing,
+    pub pairing_supported: bool,
     pub state: &'a mut LanPairingState,
     pub clipboard_sync_supported: bool,
     pub clipboard_sync_paused: bool,
@@ -757,6 +762,9 @@ pub fn show_settings_screen(
         *keybinding_recorder = None;
     }
 
+    if section != SettingsSection::Connection {
+        action.pairing = Some(pairing::Action::Hide);
+    }
     remember(SECTION_KEY, section);
 
     if action.config_changed {
@@ -1914,7 +1922,7 @@ fn font_size_row(
 }
 
 /// A setting with a slider, buttons for one step and a reset.
-fn slider_row(
+pub(super) fn slider_row(
     ui: &mut Ui,
     p: &Palette,
     (title, subtitle): (&str, &str),
@@ -3018,6 +3026,9 @@ fn show_connection_section(
         });
         ui.add_space(2.0);
     });
+
+    section_gap(ui);
+    action.pairing = lan_view.pairing.show(ui, p, tone, lan_view.pairing_supported, lan_view.relay_status);
 
     // Cross-host clipboard sync (opt-in, off by default for privacy)
     section_gap(ui);

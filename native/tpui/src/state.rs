@@ -289,6 +289,7 @@ pub struct AppState {
     /// Recent round trips, oldest first.
     pub rtt_history: VecDeque<Duration>,
     pub daemon_status: Option<DaemonStatus>,
+    pub pairing: crate::ui::settings::pairing::Pairing,
     /// LAN discovery, PIN pairing, and remote relay management state.
     pub lan: LanPairingState,
     /// Relay fallback `(relay_url, password)` tried once if direct LAN connect fails.
@@ -704,6 +705,7 @@ impl AppState {
             subscriptions_asked: None,
             rtt_history: VecDeque::new(),
             daemon_status: None,
+            pairing: Default::default(),
             lan: LanPairingState::default(),
             pending_relay_fallback: None,
             daemon_config: None,
@@ -1266,7 +1268,8 @@ impl AppState {
         }
         let (plugin_id, method, input) = match self.active_view {
             ActiveView::Spydr => {
-                self.spydr.view.pending_workspace.clone_from(&self.selected_workspace_id);
+                self.spydr.view.clear_workspace();
+                self.spydr.view.pending_workspace = None;
                 return;
             }
             ActiveView::Arena => {
@@ -1420,6 +1423,8 @@ impl AppState {
     }
 
     pub fn clear_host_state(&mut self) {
+        self.pairing.hide();
+        self.daemon_status = None;
         self.arena.disconnected();
         self.spydr.disconnected();
         self.bug_reports.disconnected();
@@ -1520,6 +1525,7 @@ impl AppState {
         self.project_icons_version = self.project_icons_version.wrapping_add(1);
         self.project_icon_colors.clear();
         self.graph.invalidate_projects();
+        self.manager.bundle = None;
         self.plugins.clear();
         self.plugins_revision = self.plugins_revision.wrapping_add(1);
         self.plugins_listed = false;

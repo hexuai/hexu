@@ -272,6 +272,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
+          cp tpui-windows-x64.exe TurboPaseo.exe
+          sha256sum TurboPaseo.exe > TurboPaseo.exe.sha256
           sums=(*.sha256)
           test "${#sums[@]}" -gt 0
           for sum in "${sums[@]}"; do

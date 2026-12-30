@@ -645,78 +645,125 @@ figcaption {
   border-block: 1px solid var(--line);
 }
 
-.ways {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 3rem 4rem;
-  margin-top: 2.5rem;
-}
-
-:where(.ways) > div {
-  min-width: 0;
-}
-
-:where(.ways h3) + p,
-:where(.ways) .command {
-  margin-top: 0.75rem;
-}
-
-:where(.ways .command) + h3 {
-  margin-top: 2.5rem;
-}
-
-:where(.ways) ol {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1.5rem;
-  margin-top: 1rem;
-  padding-left: 1.6rem;
-}
-
-:where(.ways) li::marker {
-  font-weight: 700;
-}
-
-.downloads {
-  margin-top: 3.5rem;
-}
-
-:where(.downloads) > p {
-  margin-top: 1.25rem;
-}
-
-.systems {
-  display: grid;
-  gap: 2rem 3rem;
+.platforms {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
   margin-top: 1.5rem;
 }
 
-:where(.systems) ul {
+.platforms label {
+  position: relative;
+  padding: 0.55rem 1.2rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.platforms input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.platforms label:hover {
+  border-color: var(--link);
+}
+
+.platforms label:has(:checked) {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: var(--navy);
+}
+
+.platforms label:has(:focus-visible) {
+  outline: 3px solid var(--link);
+  outline-offset: 3px;
+}
+
+#detected {
+  padding-inline: 0.5rem;
+  color: var(--quiet);
+  font-size: 0.9375rem;
+}
+
+.downloads:has(#linux:checked) :is(.macos, .windows),
+.downloads:has(#macos:checked) :is(.linux, .windows),
+.downloads:has(#windows:checked) :is(.linux, .macos, .unix) {
+  display: none;
+}
+
+.ways,
+.components {
   display: grid;
-  gap: 0.75rem;
-  margin: 0.75rem 0 1rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2rem 4rem;
+  margin-top: 2rem;
+}
+
+:where(.ways, .components) > div {
+  min-width: 0;
+}
+
+:where(.ways, .components) p,
+:where(.ways) .command,
+:where(.ways) .button,
+:where(.components) small {
+  margin-top: 0.75rem;
+}
+
+:where(.ways) .button {
+  display: inline-block;
+  overflow-wrap: anywhere;
+}
+
+.files ul {
+  margin: 0.5rem 0 0;
   padding: 0;
   list-style: none;
 }
 
-:where(.systems li) a,
-:where(.systems li) span {
-  font-weight: 600;
+.files li {
+  padding-block: 0.45rem;
+  border-bottom: 1px solid var(--line);
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
-:where(.systems) small {
-  display: block;
-  font-size: 0.9375rem;
+.files .match {
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--amber);
+  background: var(--ground);
 }
 
-:where(.systems) small,
-:where(.systems) p,
+.components {
+  padding-block: 2rem;
+  border-block: 1px solid var(--line);
+}
+
+.components > div {
+  display: flex;
+  flex-direction: column;
+}
+
+.components p {
+  flex: 1;
+}
+
+.install small {
+  display: block;
+}
+
+.files p,
+.install small,
 .missing {
   color: var(--quiet);
-}
-
-:where(.systems) p {
   font-size: 0.9375rem;
 }
 
@@ -777,7 +824,8 @@ a:hover {
 }
 
 @media (min-width: 44rem) {
-  .systems {
+  .components {
+    column-gap: 2rem;
     grid-template-columns: repeat(3, 1fr);
   }
 

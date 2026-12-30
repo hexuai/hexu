@@ -1,0 +1,465 @@
+use super::*;
+use crate::session::{lock_private, state_dir, write_private};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::time::Duration;
+use tokio::process::Command;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Support {
+    pub allow: bool,
+    pub sessions: bool,
+    pub ram: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Limits {
+    pub cpus: u32,
+    #[serde(rename = "memoryMiB")]
+    pub memory_mib: u32,
+    #[serde(rename = "diskGiB")]
+    pub disk_gib: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            cpus: 2,
+            memory_mib: 2048,
+            disk_gib: 10,
+        }
+    }
+}
+
+impl Limits {
+    pub const CPUS: std::ops::RangeInclusive<u32> = 1..=16;
+    pub const MEMORY: std::ops::RangeInclusive<u32> = 512..=32768;
+    pub const DISK: std::ops::RangeInclusive<u32> = 1..=128;
+
+    pub fn clamp(&mut self) {
+        self.cpus = self.cpus.clamp(*Self::CPUS.start(), *Self::CPUS.end());
+        self.memory_mib = self.memory_mib.clamp(*Self::MEMORY.start(), *Self::MEMORY.end());
+        self.disk_gib = self.disk_gib.clamp(*Self::DISK.start(), *Self::DISK.end());
+    }
+
+    pub fn valid(&self) -> bool {
+        Self::CPUS.contains(&self.cpus)
+            && Self::MEMORY.contains(&self.memory_mib)
+            && Self::DISK.contains(&self.disk_gib)
+    }
+}
+
+impl std::fmt::Display for Limits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} vCPU · {} MiB RAM · {} GiB disk",
+            self.cpus, self.memory_mib, self.disk_gib
+        )
+    }
+}
+
+pub(super) fn configure(cmd: &mut Command, cfg: &Settings, volume: &str) {
+    cmd.args(["--image", &cfg.image, "--workdir", "/workspace", "--volume", volume]);
+    cmd.arg("--cpus")
+        .arg(cfg.limits.cpus.to_string())
+        .arg("--mem")
+        .arg(cfg.limits.memory_mib.to_string())
+        .arg("--storage")
+        .arg(cfg.limits.disk_gib.to_string());
+    if !cfg.offline {
+        cmd.args(["--net", "--block-private"]);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Running,
+    Suspended,
+    Stopped,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Record {
+    version: u32,
+    folder: String,
+    name: String,
+    owner: String,
+    image: String,
+    writable: bool,
+    offline: bool,
+}
+
+#[derive(Debug)]
+pub struct Machine {
+    record: Record,
+    pub status: Status,
+    pub branchable: bool,
+    pub limits: Limits,
+}
+
+impl Machine {
+    pub fn name(&self) -> &str {
+        &self.record.name
+    }
+
+    fn summary(&self) -> Value {
+        serde_json::json!({
+            "name": self.name(), "status": self.status, "image": self.record.image,
+            "mount": if self.record.writable { "read-write" } else { "read-only" },
+            "network": if self.record.offline { "offline" } else { "allow" },
+            "limits": self.limits, "branchable": self.branchable,
+        })
+    }
+
+    pub fn configuration(&self) -> String {
+        format!(
+            "{} · {} · {}",
+            self.record.image,
+            if self.record.writable {
+                "Read-write"
+            } else {
+                "Protect host"
+            },
+            if self.record.offline { "Offline" } else { "Allow" }
+        )
+    }
+
+    pub fn matches(&self, cfg: &Settings) -> bool {
+        self.record.image == cfg.image && self.record.writable == cfg.writable && self.record.offline == cfg.offline
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Session {
+    pub machine: Option<Machine>,
+    pub output: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum Action {
+    Refresh,
+    Create,
+    Start,
+    Run(String),
+    Suspend,
+    Resume,
+    Destroy,
+}
+
+pub fn submit(
+    ctx: egui::Context,
+    rt: Runtime,
+    cfg: Settings,
+    folder: String,
+    expected: Option<String>,
+    action: Action,
+) -> Job<Session> {
+    if cfg!(test) || !cfg.enabled {
+        return Arc::new(OnceLock::from(Err("VM sessions are disabled.".into())));
+    }
+    worker(ctx, move |executor| {
+        let root = state_dir().ok_or("No private state directory.")?;
+        executor.block_on(operate(
+            &root.join("microvm"),
+            &rt,
+            &cfg,
+            &folder,
+            expected.as_deref(),
+            action,
+        ))
+    })
+}
+
+fn named(rt: &Runtime, action: &str, name: &str) -> Command {
+    let mut cmd = run::command(&rt.program);
+    cmd.args(["machine", action, "--name", name]);
+    cmd
+}
+
+fn inspect(record: Record, listing: &str) -> Result<Option<Machine>, String> {
+    let entries: Vec<Value> = serde_json::from_str(listing).map_err(|_| "Invalid smolvm machine list.")?;
+    let mut found = None;
+    for entry in entries {
+        let name = entry["name"].as_str().ok_or("Invalid smolvm machine name.")?;
+        if name != record.name {
+            continue;
+        }
+        if found.is_some() || entry["labels"]["tpui"] != record.owner {
+            return Err(format!(
+                "Cannot verify ownership of {name}. Check smolvm machine ls --json."
+            ));
+        }
+        let mode = if record.writable { "rw" } else { "ro" };
+        let shares = &entry["shared_folders"];
+        if shares.as_array().map(Vec::len) != Some(1)
+            || shares[0]["guest"] != "/workspace"
+            || shares[0]["host"] != record.folder
+            || shares[0]["mode"] != mode
+            || entry["network"] != !record.offline
+            || (!record.offline && entry["block_private"] != serde_json::json!([]))
+        {
+            return Err(format!(
+                "Workspace or network policy changed on {name}. Inspect it in smolvm."
+            ));
+        }
+        let status = match entry["state"].as_str() {
+            Some("running") => Status::Running,
+            Some("paused") => Status::Suspended,
+            Some("created" | "stopped") => Status::Stopped,
+            _ => return Err(format!("Unknown state for {name}. Refresh after checking smolvm.")),
+        };
+        let number = |key: &str| {
+            entry[key]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("Missing smolvm resource limits.")
+        };
+        let limits = Limits {
+            cpus: number("cpus")?,
+            memory_mib: number("memory_mib")?,
+            disk_gib: number("storage_gb")?,
+        };
+        found = Some((status, entry["branchable"] == true, limits));
+    }
+    Ok(found.map(|(status, branchable, limits)| Machine {
+        limits,
+        record,
+        status,
+        branchable,
+    }))
+}
+
+struct Store<'a> {
+    rt: &'a Runtime,
+    dir: PathBuf,
+    folder: &'a str,
+}
+
+impl Store<'_> {
+    async fn load(&self) -> Result<Option<Machine>, String> {
+        let file = self.dir.join("machine.json");
+        let data = match std::fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        let record: Record = serde_json::from_slice(&data).map_err(|e| format!("Invalid machine record: {e}"))?;
+        if record.version != 1 || record.folder != self.folder || !record.name.starts_with("tp-") {
+            return Err("Unsupported or mismatched smolvm record.".into());
+        }
+        let mut cmd = run::command(&self.rt.program);
+        cmd.args(["machine", "ls", "--json"]);
+        let listing = run::output_limit(cmd, Duration::from_secs(10), 8 * 1024 * 1024).await?;
+        let machine = inspect(record, &listing)?;
+        if machine.is_none() {
+            std::fs::remove_file(file).map_err(|e| e.to_string())?;
+        }
+        Ok(machine)
+    }
+
+    async fn create(&self, cfg: &Settings) -> Result<Machine, String> {
+        let volume = run::volume(cfg, self.folder)?;
+        let record = Record {
+            version: 1,
+            name: format!("tp-{}", crate::browser::new_uuid_v4()),
+            owner: crate::browser::new_uuid_v4(),
+            folder: self.folder.to_owned(),
+            image: cfg.image.clone(),
+            writable: cfg.writable,
+            offline: cfg.offline,
+        };
+        let mut cmd = named(self.rt, "create", &record.name);
+        cmd.args(["--label", &format!("tpui={}", record.owner)]);
+        configure(&mut cmd, cfg, &volume);
+        // Publish ownership before launch so an interrupted create can be reconciled.
+        let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+        write_private(&self.dir, "machine.json", &bytes).map_err(|e| e.to_string())?;
+        run::output(cmd, run::SETUP).await?;
+        self.load().await?.ok_or_else(|| "Created machine is missing.".into())
+    }
+}
+
+async fn operate(
+    root: &Path,
+    rt: &Runtime,
+    cfg: &Settings,
+    folder: &str,
+    expected: Option<&str>,
+    action: Action,
+) -> Result<Session, String> {
+    if rt.backend != SmolVm
+        || (!matches!(action, Action::Refresh) && (!cfg.enabled || !matches!(cfg.backend, Auto | SmolVm)))
+    {
+        return Err("Persistent sessions require smolvm.".into());
+    }
+    if !rt.smol.sessions {
+        return Err("Update smolvm for machine labels and JSON inventory.".into());
+    }
+    if !matches!(action, Action::Refresh) {
+        rt.policy(cfg)?;
+    }
+    let canonical = run::workspace(folder)?;
+    let folder = canonical.to_str().ok_or("The workspace path must be UTF-8.")?;
+    #[cfg(windows)]
+    let folder = folder.strip_prefix(r"\\?\").unwrap_or(folder);
+    if !Path::new(folder).is_absolute() {
+        return Err("Choose a local project folder.".into());
+    }
+    let key: String = Sha256::digest(folder.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let store = Store {
+        rt,
+        dir: root.join(key),
+        folder,
+    };
+    if root.starts_with(folder) {
+        return Err("The workspace cannot contain TPUI machine records.".into());
+    }
+    let _lock = lock_private(&store.dir, "session.lock").map_err(|e| e.to_string())?;
+    if store
+        .dir
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .starts_with(&canonical)
+    {
+        return Err("The workspace cannot contain TPUI machine records.".into());
+    }
+    let current = store.load().await?;
+    if matches!(action, Action::Refresh) {
+        return Ok(Session {
+            machine: current,
+            output: None,
+        });
+    }
+    if current.as_ref().map(Machine::name) != expected {
+        return Err("The workspace machine changed. Refresh before continuing.".into());
+    }
+    let machine = match (current, &action) {
+        (None, Action::Create) => store.create(cfg).await?,
+        (Some(machine), _) => machine,
+        _ => return Err("Create a workspace machine first.".into()),
+    };
+    if !machine.matches(cfg) && !matches!(action, Action::Destroy) {
+        return Err("Restore the original image, workspace and network settings or destroy this machine.".into());
+    }
+    let command = |action| named(rt, action, machine.name());
+    let mut output = None;
+    let next = match action {
+        Action::Create | Action::Start if machine.status == Status::Stopped => {
+            let mut start = command("start");
+            if rt.smol.ram {
+                start.arg("--branchable");
+            }
+            run::output(start, run::SETUP).await?;
+            Some(Status::Running)
+        }
+        Action::Run(prompt) if machine.status == Status::Running => {
+            let mut exec = command("exec");
+            exec.args(["--workdir", "/workspace", "--"])
+                .args(run::harness(cfg, prompt)?);
+            output = Some(run::output(exec, run::JOB).await?);
+            Some(Status::Running)
+        }
+        Action::Suspend if rt.smol.ram && machine.branchable && machine.status == Status::Running => {
+            run::output(command("pause"), run::SETUP).await?;
+            Some(Status::Suspended)
+        }
+        Action::Resume if rt.smol.ram && machine.status == Status::Suspended => {
+            run::output(command("resume"), run::SETUP).await?;
+            Some(Status::Running)
+        }
+        Action::Destroy => {
+            if machine.status == Status::Running {
+                run::output(command("stop"), run::SETUP).await?;
+                let stopped = store.load().await?.ok_or("Machine disappeared during stop.")?;
+                if stopped.name() != machine.name() || stopped.status != Status::Stopped {
+                    return Err("Machine changed during stop. Refresh before removing it.".into());
+                }
+            }
+            let mut remove = command("rm");
+            remove.arg("--force");
+            run::output(remove, run::SETUP).await?;
+            None
+        }
+        _ => return Err("Machine state or capabilities changed. Refresh before continuing.".into()),
+    };
+    let machine = store.load().await?;
+    if machine.as_ref().map(|m| &m.status) != next.as_ref() {
+        return Err("smolvm did not report the expected state. Check the machine before retrying.".into());
+    }
+    Ok(Session { machine, output })
+}
+
+async fn manager_session(
+    root: &Path,
+    rt: &Runtime,
+    cfg: &Settings,
+    folder: &str,
+    action: Action,
+) -> Result<Value, String> {
+    let current = operate(root, rt, cfg, folder, None, Action::Refresh).await?;
+    let session = match action {
+        Action::Refresh => current,
+        Action::Suspend | Action::Resume | Action::Destroy => {
+            let machine = current.machine.ok_or("No machine for this workspace.")?;
+            operate(root, rt, cfg, folder, Some(machine.name()), action).await?
+        }
+        _ => return Err("Unsupported Manager action.".into()),
+    };
+    Ok(session.machine.as_ref().map_or(Value::Null, Machine::summary))
+}
+
+pub fn manager_job(ctx: egui::Context, cfg: Settings, folder: Option<String>, action: Action) -> Job<Value> {
+    worker(ctx, move |executor| {
+        let report = if cfg!(test) {
+            Report::default()
+        } else {
+            probe::local(&executor, &cfg.custom)
+        };
+        let inspecting = matches!(action, Action::Refresh);
+        let mut data = serde_json::json!({"machine": null});
+        if inspecting {
+            let runtimes: Vec<_> = report
+                .0
+                .iter()
+                .map(|(backend, result)| match result {
+                    Ok(rt) => serde_json::json!({"backend":backend, "available":true,
+                    "compatible":rt.policy(&cfg).is_ok(), "sessions":rt.smol.sessions, "ram":rt.smol.ram}),
+                    Err(reason) => serde_json::json!({"backend":backend, "available":false, "reason":reason}),
+                })
+                .collect();
+            data["runtimes"] = Value::Array(runtimes);
+            if folder.is_none() {
+                return Ok(data);
+            }
+        }
+        let session = || -> Result<Value, String> {
+            let folder = folder.as_deref().ok_or("Select a local workspace.")?;
+            let rt = report
+                .0
+                .iter()
+                .find(|(backend, _)| *backend == SmolVm)
+                .ok_or("smolvm is unavailable.")?
+                .1
+                .as_ref()
+                .map_err(|e| e.to_string())?;
+            let root = state_dir().ok_or("No private state directory.")?.join("microvm");
+            executor.block_on(manager_session(&root, rt, &cfg, folder, action))
+        };
+        match session() {
+            Ok(machine) => data["machine"] = machine,
+            Err(reason) if inspecting => data["machineError"] = Value::String(reason),
+            Err(reason) => return Err(reason),
+        }
+        Ok(data)
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests;

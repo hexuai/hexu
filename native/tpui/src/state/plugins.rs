@@ -45,6 +45,44 @@ impl Default for AotFeed {
 }
 
 impl AppState {
+    pub(crate) fn update_plugins(&mut self, only: Option<&str>) {
+        if self.gallery.busy() || !self.features().plugin_source_updates {
+            return;
+        }
+        let mut seen = BTreeSet::new();
+        self.gallery.updates = self.plugins.iter()
+            .filter(|p| only.is_none_or(|id| p.id == id) && seen.insert(&p.id))
+            .filter(|p| self.gallery.proposal(p).is_some())
+            .map(|p| p.id.clone())
+            .collect();
+        if !self.gallery.updates.is_empty() {
+            self.gallery.update_total = self.gallery.updates.len();
+            self.gallery.error = None;
+            self.next_plugin_update();
+        }
+    }
+
+    pub(crate) fn next_plugin_update(&mut self) {
+        self.changes.pane(crate::pane::Pane::Conversation);
+        while let Some(id) = self.gallery.updates.front() {
+            if !self.features().plugin_source_updates {
+                let pending = self.gallery.updates.drain(..).collect::<Vec<_>>().join(", ");
+                self.gallery.update_failed(&pending, "Disconnected or updates no longer supported.");
+                break;
+            }
+            // A list refresh can remove or replace a plugin while it waits.
+            if let Some(proposal) = self.plugins.iter().find(|p| p.id == *id)
+                .and_then(|p| self.gallery.proposal(p))
+            {
+                self.ask(Ask::UpdatePlugin { id: id.clone(), proposal: proposal.clone() });
+                return;
+            }
+            let skipped = self.gallery.updates.pop_front().unwrap();
+            self.gallery.update_failed(&skipped, "The installation changed. Check for updates again.");
+        }
+        self.gallery.update_total = 0;
+    }
+
     pub fn has_plugin(&self, id: &str) -> bool {
         self.plugins.iter().any(|plugin| plugin.is_running(id))
     }
@@ -254,12 +292,20 @@ impl AppState {
         self.active_view = ActiveView::AotPlugin;
     }
 
+    fn compile_changed(&mut self, id: &str) {
+        self.changes.pane(crate::pane::Pane::Conversation);
+        if id == "sortie" && self.explorer.active_tab == ExplorerTab::Sortie {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+    }
+
     pub fn compile_aot_plugin(&mut self, plugin_id: &str, ctx: &egui::Context) {
         let Some(plugin) = self.plugins.iter().find(|p| p.id == plugin_id) else {
             self.show_toast(format!("Plugin {plugin_id} not found"));
             return;
         };
         let path = std::path::PathBuf::from(&plugin.path);
+        self.compile_changed(plugin_id);
         match self
             .aot_plugins
             .start_compile(plugin_id.to_owned(), path, ctx.clone())
@@ -276,6 +322,9 @@ impl AppState {
     }
 
     pub fn compile_all_aot_plugins(&mut self, ctx: &egui::Context) {
+        if self.aot_plugins.compiling() > 0 {
+            return;
+        }
         let targets: Vec<(String, std::path::PathBuf)> = self
             .plugins
             .iter()
@@ -292,6 +341,7 @@ impl AppState {
         let count = targets.len();
         let mut failure = None;
         for (id, dir) in targets {
+            self.compile_changed(&id);
             if let Err(error) = self.aot_plugins.start_compile(id.clone(), dir, ctx.clone()) {
                 failure = Some((id, error));
             }
@@ -617,23 +667,23 @@ impl AppState {
     /// Polls finished Porffor builds, loads cached `.so` plugins, and compiles and runs plugins
     /// when state changes. `had_events` says that the daemon sent something since the last frame.
     pub fn poll_aot_plugins(&mut self, ctx: &egui::Context, had_events: bool) {
-        if !self.config.experimental_aot_plugins {
-            self.aot_plugins.unload_all();
-            return;
-        }
-        for (plugin_id, res) in self.aot_plugins.poll_compiles() {
-            if plugin_id == "sortie" && self.explorer.active_tab == ExplorerTab::Sortie {
-                self.changes.pane(crate::pane::Pane::Explorer);
-            }
+        for (plugin_id, res) in self.aot_plugins.poll_compiles(self.config.experimental_aot_plugins) {
+            self.compile_changed(&plugin_id);
             match res {
                 Ok(()) => {
-                    if !self.lists_compiled(&plugin_id) {
+                    if self.config.experimental_aot_plugins && !self.lists_compiled(&plugin_id) {
                         self.aot_plugins.unload(&plugin_id);
                     }
                     self.show_toast(format!("Compiled {}", self.plugin_name(&plugin_id)));
                 }
                 Err(err) => self.show_compile_error(&plugin_id, &err),
             }
+        }
+        if !self.config.experimental_aot_plugins {
+            if self.aot_plugins.compiling() == 0 {
+                self.aot_plugins.unload_all();
+            }
+            return;
         }
         self.sync_compiled_plugin_uis();
         let enabled: Vec<(String, std::path::PathBuf)> = self
@@ -646,6 +696,7 @@ impl AppState {
             if self.aot_plugins.try_load_cached(&id)
                 && crate::plugin_aot::find_client_entry(&dir).is_some()
             {
+                self.compile_changed(&id);
                 let _ = self.aot_plugins.start_compile(id, dir, ctx.clone());
             }
         }

@@ -1,4 +1,6 @@
+mod bundle;
 mod surface;
+mod microvm;
 
 use crate::arena::ModelChoice;
 use crate::ask::RenameTarget;
@@ -453,6 +455,9 @@ pub struct ManagerDictationState {
 
 #[derive(Default)]
 pub struct ManagerState {
+    pub(crate) bundle: Option<crossbeam_channel::Receiver<std::io::Result<bundle::Action>>>,
+    #[cfg(test)]
+    bundle_home: Option<std::path::PathBuf>,
     pub agent_id: Option<String>,
     pub workspace_id: Option<String>,
     pub provider: Option<String>,
@@ -470,6 +475,7 @@ pub struct ManagerState {
     last_ui_push: Option<Instant>,
     pub pending_actions: VecDeque<ManagerUiAction>,
     pending_surface: HashMap<u64, String>,
+    pending_microvm: Option<microvm::Pending>,
     pending_board: Option<(String, String)>,
     pub dictation: ManagerDictationState,
     pub rename_open: bool,
@@ -485,11 +491,13 @@ impl ManagerState {
     }
 
     pub fn disconnect(&mut self) {
+        self.bundle = None;
         self.watched = false;
         self.last_ui_digest = None;
         self.last_ui_push = None;
         self.pending_actions.clear();
         self.pending_surface.clear();
+        self.pending_microvm = None;
         self.pending_board = None;
         self.memory.loading = false;
         self.memory.list_call = None;
@@ -514,6 +522,7 @@ impl ManagerState {
     }
 
     pub fn reset_watch(&mut self) {
+        self.pending_microvm = None;
         self.watched = false;
         self.last_ui_digest = None;
         self.last_ui_push = None;
@@ -1660,6 +1669,7 @@ impl AppState {
             }
         }
 
+        self.finish_manager_microvm();
         while let Some(action) = self.manager.pending_actions.pop_front() {
             if self.apply_manager_action(ctx, &action) {
                 ctx.request_repaint();
@@ -3354,11 +3364,11 @@ impl AppState {
         match action.as_str() {
             "open_spydr" => {
                 let ws_id = self.resolve_workspace_id_from_payload(payload);
+                self.open_view(ActiveView::Spydr);
                 if let Some(ws) = ws_id.as_ref() {
                     self.selected_workspace_id = Some(ws.clone());
                     self.spydr.view.pending_workspace = Some(ws.clone());
                 }
-                self.open_view(ActiveView::Spydr);
                 if let Some(ws) = ws_id {
                     crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
                 } else {
@@ -3384,11 +3394,7 @@ impl AppState {
                     self.selected_workspace_id = Some(ws.clone());
                 }
                 let mut draft = self.spydr.view.draft().cloned().unwrap_or_default();
-                if let Some(ws) = ws_id {
-                    draft.workspace = Some(ws);
-                } else if draft.workspace.is_none() {
-                    draft.workspace.clone_from(&self.selected_workspace_id);
-                }
+                draft.workspace = ws_id;
                 if let Some(title) = payload.get("title").and_then(Value::as_str) {
                     draft.title = title.trim().to_owned();
                 }
@@ -3407,9 +3413,9 @@ impl AppState {
                 if let Some(force) = payload.get("forceSplit").and_then(Value::as_bool) {
                     draft.force_split = force;
                 }
-                self.spydr.view.set_draft(draft);
                 self.open_view(ActiveView::Spydr);
                 self.spydr.view.open_new_screen();
+                self.spydr.view.set_draft(draft);
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true
@@ -3450,10 +3456,7 @@ impl AppState {
                     .unwrap_or(prompt)
                     .to_owned();
 
-                let ws_id = self
-                    .resolve_workspace_id_from_payload(payload)
-                    .or_else(|| self.selected_workspace_id.clone())
-                    .or_else(|| self.spydr.view.draft().and_then(|d| d.workspace.clone()));
+                let ws_id = self.resolve_workspace_id_from_payload(payload);
                 let Some(ws_id) = ws_id else {
                     self.show_toast("Choose a workspace before starting a Spydr run.");
                     return false;
@@ -5474,6 +5477,7 @@ mod tests {
         let (mut state, mut rx) = connected_state_with_manager();
         let ctx = egui::Context::default();
         for (domain, action) in [
+            ("microvm", "destroy"),
             ("ports", "forward"),
             ("ports", "reverse"),
             ("ports", "stop_forward"),
@@ -5499,6 +5503,42 @@ mod tests {
             assert!(!state.apply_manager_action(&ctx, &raw));
         }
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn manager_microvm_config_is_atomic_and_inspection_omits_launcher_secrets() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.config.microvm.custom = "private launcher".into();
+        let configure = |patch| request(json!({"domain":"microvm","action":"configure","settings":patch}));
+        let patch = json!({"enabled":true, "backend":"smolVm", "persistent":true, "image":"guest",
+            "network":"offline", "mount":"read-only", "cpus":4, "memoryMiB":4096, "diskGiB":12});
+        assert!(state.apply_manager_action(&ctx, &configure(patch.clone())));
+        assert_eq!(response(&mut rx)["data"]["settings"], patch);
+        let saved = state.config.microvm.clone();
+        for bad in [
+            json!({"enabled":false,"cpus":0}), json!({"memoryMiB":-1}), json!({"diskGiB":129}),
+            json!({"mount":"rw"}), json!({"network":"public"}), json!({"image":"--net"}),
+            json!({"backend":"custom"}), json!({"backend":"other"}), json!({"harness":"host"}),
+            json!({"persistent":42}), json!({"backend":"tart"}), json!({}),
+        ] {
+            assert!(!state.apply_manager_action(&ctx, &configure(bad)));
+            assert_eq!(response(&mut rx)["ok"], false);
+            assert_eq!(state.config.microvm, saved);
+        }
+        let inspect = request(json!({"domain":"microvm","action":"inspect"}));
+        assert!(state.apply_manager_action(&ctx, &inspect));
+        let pending = state.manager.pending_microvm.as_ref().unwrap();
+        pending.wait_for_test();
+        state.finish_manager_microvm();
+        let reply = response(&mut rx);
+        assert_eq!(reply["data"]["settings"], patch);
+        assert!(reply["data"]["runtimes"].is_array());
+        assert!(!reply.to_string().contains("private launcher"));
+        state.daemon_url = "wss://remote.test/ws".into();
+        assert!(!state.apply_manager_action(&ctx, &configure(json!({"enabled":false}))));
+        assert_eq!(response(&mut rx)["ok"], false);
+        assert_eq!(state.config.microvm, saved);
     }
 
     #[test]

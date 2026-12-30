@@ -53,6 +53,7 @@ impl Host<'_> {
                 .ok_or("Enable KVM and grant read/write access to /dev/kvm.")
         };
         let mut resource = None;
+        let mut smol = smol::Support::default();
         let program = match backend {
             Firecracker if linux => {
                 let binary = check("firecracker", &["--version"], "Install firecracker on PATH.")?;
@@ -89,6 +90,7 @@ impl Host<'_> {
                         return Ok(Runtime {
                             backend,
                             program: docker,
+                            smol,
                             resource: None,
                         });
                     }
@@ -109,11 +111,22 @@ impl Host<'_> {
                 if linux {
                     kvm()?;
                 }
-                check(
+                let binary = check(
                     "smolvm",
                     &["machine", "ls"],
                     "Install smolvm and check smolvm machine ls. Enable hardware virtualization.",
-                )?
+                )?;
+                if !works(&binary, &["machine", "run", "--cpus", "2", "--mem", "2048", "--storage", "10", "--help"]) {
+                    return Err("Update smolvm for CPU, memory and storage limits.");
+                }
+                smol.allow = works(&binary, &["machine", "run", "--net", "--block-private", "--help"]);
+                smol.sessions = works(&binary, &["machine", "ls", "--json"])
+                    && works(&binary, &["machine", "create", "--label", "tpui=probe", "--help"]);
+                smol.ram = smol.sessions
+                    && works(&binary, &["machine", "start", "--branchable", "--help"])
+                    && works(&binary, &["machine", "pause", "--help"])
+                    && works(&binary, &["machine", "resume", "--help"]);
+                binary
             }
             Libkrun if linux => {
                 kvm()?;
@@ -148,6 +161,7 @@ impl Host<'_> {
         Ok(Runtime {
             backend,
             program,
+            smol,
             resource,
         })
     }

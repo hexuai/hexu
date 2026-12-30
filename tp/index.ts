@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { checkSetting, help, note, outputFormat, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
+import { checkSetting, help, note, outputFormat, pairArgs, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
 import type { Invocation } from "./cli.ts";
 import { computerUsePrerequisites, computerUseText } from "./computer-use.ts";
 import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
@@ -1193,6 +1193,14 @@ async function run({ command, args, words }: Invocation): Promise<void> {
   const directory = daemonHome(args.home);
   const home = ["--home", directory];
   switch (command) {
+    case "pair": {
+      // Paseo reads the terminal width from stdout to decide whether the QR fits.
+      const child = spawnSync(installedPaseo() ?? "paseo-tp", pairArgs(args, outputFormat()), { stdio: "inherit" });
+      if ((child.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") fail("not_found", "Paseo is not installed", "run: tp install");
+      if (child.error) throw child.error;
+      if (child.status !== 0) process.exit(child.status ?? 1);
+      return;
+    }
     case "install": {
       const { file } = args;
       const appImage = args.appimage === "true";

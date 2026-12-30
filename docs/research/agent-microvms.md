@@ -8,30 +8,57 @@ For the **same local CLI and RAM resume on all three systems**, evaluate [smolvm
 
 ## Try a local job
 
-The TPUI preview runs a single non-interactive harness in an existing local workspace. Prepare the runtime first. A successful check finds prerequisites and a responding CLI. It does not attest the guest, run the harness or validate credentials.
+TPUI runs a non-interactive guest command for each prompt in an existing local workspace. Use a one-shot job or [keep a smolvm machine](#keep-a-smolvm-machine). Prepare the runtime first. A successful check finds prerequisites and a responding CLI. It does not attest the guest, run the harness or validate credentials.
 
 1. Choose a backend from the setup table. Use a disposable repository with no secrets for the first run.
 2. Open **Settings → Experimental** at the Experimental level. Enable **Run agents in microVMs**. Select a backend and choose **Check again** after installation or changing a launcher path.
 3. Choose **Protect host** or **Read-write**. Protect host gives the guest a private copy or a read-only share. Read-write lets it change and delete host files. Both can expose hidden files, Git metadata and project configuration.
 4. Choose **Allow** for runtime networking defaults or **Offline** to require a guest without external networking. Host-side image pulls, runtime authentication and diagnostics can still use the network.
 5. Enter the guest command as a JSON array of strings. Include the harness's non-interactive subcommand and any end-of-options marker it needs. TPUI appends the text prompt as one argument. Keep credentials out of arguments, which can appear in process listings. Set the image for an OCI backend.
-6. Open **New agent** in the workspace, select **New microVM agent**, review the folder and resolved backend, and click **Run in microVM**. Try asking the agent to list the repository root. The panel reports the exit result and keeps the draft on failure. Check the host diff before using any edited project.
+6. Open **New agent** in the workspace, select **New microVM agent**, review the folder and resolved backend, and click **Run in microVM** for a one-shot job. Try asking the agent to list the repository root. The panel reports the exit result and keeps the draft on failure. Check the host diff before using any edited project.
 
 The VM panel takes text only. It uses a separate draft and bypasses daemon chat, profiles, aliases, attachments, subscription switching and history. Existing chats and the normal send button keep their usual behavior. The panel shows the tail of output after exit. Jobs have a 30-minute execution limit. Keep TPUI open. Check the runtime for leftovers after an interruption or timeout. Closing the preview loses its in-memory result. Files in disposable disks and clones disappear at cleanup.
 
 | Adapter | Setup and scope in TPUI |
 | --- | --- |
-| Auto | Chooses the first detected backend compatible with the policies, in order Firecracker, Tart, Docker Sandboxes, smolvm, Apple container, then Linux Podman with krun. Check the selected image and identity. A failed launch never retries a different backend or submits a normal chat. |
+| Auto | Chooses the first detected backend compatible with the policies, in order smolvm, Firecracker, Tart, Docker Sandboxes, Apple container, then Linux Podman with krun. Check the selected image and identity. A failed launch never retries a different backend or submits a normal chat. |
 | Firecracker | Supply `firecracker` on PATH, writable KVM, GNU tar, and the [guest bundle](#firecracker-guest-bundle). Protect host only. Allow attaches a preconfigured TAP device if named. Otherwise the guest has no network. |
 | Tart | On an Apple silicon host with macOS 14 or later prepare a stopped local base named `tp-agent`, the [Tart Guest Agent](https://github.com/cirruslabs/tart-guest-agent), a harness on its PATH and `/usr/bin/env -C`. A macOS guest mounts the named share at `/Volumes/My Shared Files/workspace`. Configure that same automount in a Linux guest. The preview requires Allow. |
 | Docker Sandboxes | Install [sbx](https://docs.docker.com/sandboxes-cli/install/), sign in, configure network policy and credentials, then run `sbx diagnose`. The first command element is a built-in agent name. Use a main Git checkout for [clone mode](https://docs.docker.com/sandboxes-cli/usage/) under Protect host. Linked worktrees need another adapter or explicit write access. Offline is unavailable. |
-| smolvm | Check `smolvm machine ls`. Supply a trusted image with the harness. The temporary VM mounts `/workspace`. Allow blocks private destinations. Offline omits networking. |
+| smolvm | Check `smolvm machine ls`. Supply a trusted image with the harness. Both modes mount the project at `/workspace` with `:ro` for Protect host. Allow uses `--net --block-private`. Offline omits both flags. |
 | Apple container | Start the [container services](https://github.com/apple/container/blob/main/docs/command-reference.md) on a supported Mac. Supply a trusted image. Offline selects `--network none`. |
 | libkrun | On Linux install Podman and the krun OCI runtime. Preload a trusted image. TPUI specifies the runtime path, disables proxy forwarding and automatic pulls, and uses a private network namespace without external connectivity for Offline. |
 | Edera and Lima | TPUI checks `protect zone list` and `limactl list` respectively. These need site-specific provisioning. Use Custom with an audited wrapper that creates a zone or dedicated instance, enforces policy and cleans up. |
 | Custom | Supply an absolute path to a trusted host executable (`.exe` on Windows) and a JSON array of extra arguments. Check again. TPUI appends `--workspace PATH --mount read-only\|read-write --network offline\|allow -- PROGRAM ARGS… PROMPT`. The wrapper must reject unsupported policies. The badge indicates the requested launcher. TPUI cannot verify its isolation. |
 
 The host launcher receives a cleared environment with only OS profile, search path, runtime-directory and temporary-directory variables restored. TPUI passes no host secret variables or SSH agent socket to the guest. Runtimes can read their own profiles, use credentials from the OS keychain and expose integrations. Check those settings separately. Docker jobs turn off the shared skills store and static MCP servers. A trusted launcher itself runs with the user's host permissions.
+
+### Set smolvm limits
+
+In **Settings → Experimental**, select smolvm or use Auto when it resolves to smolvm. Set **Default session** to **One-shot** or **Persistent**. Adjust each slider or use its reset button. The same limits are available under **New machines** in the launcher.
+
+| Setting | Default | TPUI range | smolvm flag |
+| --- | --- | --- | --- |
+| CPUs | 2 | 1 to 16 vCPUs | `--cpus` |
+| Memory | 2048 MiB | 512 to 32768 MiB | `--mem` |
+| Disk | 10 GiB | 1 to 128 GiB | `--storage` |
+
+TPUI passes these limits to `machine run` and `machine create`. **Disk** sets the capacity for image layers and guest data. It does not cap writes to a shared host folder or the space used by RAM snapshots. **Active** shows the existing machine's limits. Changing defaults leaves that machine unchanged.
+
+[Manager](../../plugins/paseo-manager/README.md#action-reference) can inspect runtimes and machine status, configure defaults and manage an existing local session.
+
+### Keep a smolvm machine
+
+With **Auto** or **smolvm** selected, open **New microVM agent** and choose **Persistent smolvm**. Use a version that supports `machine create --label` and `machine ls --json`. TPUI tracks one machine per canonical project folder. The machine keeps its state when you leave the panel or close TPUI.
+
+1. Select **Create and start** for a new machine. Use a trusted image whose default workload is safe to start. If TPUI already has a record for the folder, it checks `smolvm machine ls --json` and attaches to the matching machine.
+2. When the status reads **Running**, choose **Run in microVM**. Each prompt starts a new `machine exec` in `/workspace`. Guest files and background processes can persist between prompts. The harness controls its own conversation history.
+3. Choose **Suspend** between commands. Wait for **Suspended** before leaving. Return to the same folder and mode and choose **Resume**. A **Stopped** machine offers **Start**, which boots from disk without restoring RAM.
+4. To remove the machine, choose **Destroy** and confirm **Destroy machine**. This deletes guest disks and saved RAM. It leaves edits to shared host files in place.
+
+TPUI probes for [RAM pause and resume](https://github.com/smol-machines/smolvm/blob/main/docs/pause-resume.md) and starts compatible machines with `--branchable`. **Suspend** uses `machine pause`. Host-backed image layers such as an unpacked root directory can prevent capture. Use a compatible image archive instead. Saved RAM can contain secrets. The shared host directory can change while the machine is suspended.
+
+After an interruption or external change, choose **Refresh status**. TPUI checks the ownership label, mount and network policy before each operation. If the machine is gone, TPUI clears its private record. If the selected image or access settings change, restore the original settings or destroy the machine before creating another. Settings changes do not revoke a running machine's existing access. A failed resume never triggers a fresh boot.
 
 ### Firecracker guest bundle
 
@@ -118,7 +145,7 @@ The [Sortie plugin](../../plugins/sortie/README.md) already associates sessions 
 
 ## Proposed lifecycle
 
-A supervisor on the execution host should own the entire session. TPUI asks for a policy and displays the resolved backend, workspace access, network access, running state and resume level. The one-shot preview above has no persistent VM supervisor. Its Firecracker invocation uses `--no-api` and its Tart clones are temporary.
+A supervisor on the execution host should own the entire session. TPUI asks for a policy and displays the resolved backend, workspace access, network access, running state and resume level. TPUI delegates persistent local sessions to smolvm. Its one-shot Firecracker invocation uses `--no-api` and its Tart clones are temporary.
 
 ### Contract
 

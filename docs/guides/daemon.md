@@ -63,7 +63,9 @@ The [bundled plugins](../../plugins/) include Computer Use, aliases, cleanup, Da
 - **Existing Paseo home.** Before migration, the current launcher skips plugin and configuration changes on install, daemon update and rollback. Apply the plugin step in [`tp migrate`](#migrate-from-paseo-or-paseo-bun) or explicitly run `tp plugins sync [--home <path>]` to register the plugins without switching daemons.
 - **Updates.** The launcher refreshes directories marked `.turbopaseo-bundled` and preserves enablement choices. It tracks IDs in `<PASEO_HOME>/plugins/.turbopaseo-seeded.json` (mode `0600`). It skips user-installed plugins and previously seeded plugins whose directory or configuration entry you removed.
 
-Plugin sync leaves the running daemon unchanged. Run [`tp restart`](#commands) on a TurboPaseo daemon to load changes.
+If Manager is missing when TPUI connects to a compatible local daemon, TPUI installs and enables it from `<PASEO_HOME>/plugins/.tpui/paseo-manager/` without a restart. TPUI sets `pluginsEnabled` only if unset and no other configured plugin would start. TPUI leaves disabled plugins off and remembers removals per daemon. Newer TPUI releases reload only their own unmodified Manager copies.
+
+`tp plugins sync` leaves the running daemon unchanged. Run [`tp restart`](#commands) on a TurboPaseo daemon to load changes.
 
 ## Use `tpui` with an existing Paseo or Paseo Bun daemon
 
@@ -123,6 +125,7 @@ Use `tp help <command>` for options or `tp schema <command>` for a machine-reada
 | `tp config` or `tp config list` | List settings. Use `tp config get <name>`, `tp config set <name> <value>` or `tp config unset <name>` to inspect, change or reset one. |
 | [`tp migrate`](#migrate-from-paseo-or-paseo-bun) | Inspect conflicts and choose which fixes to apply. |
 | [`tp plugins sync`](#bundled-plugins) | Refresh bundled plugins. |
+| [`tp pair`](#pair-another-device) | Show a pairing QR code and link for the selected daemon. |
 | [`tp ssh <host>`](#connect-over-ssh-tp-ssh) | Connect to a remote daemon via `~/.ssh/config` without manual relay pairing. Use `tp ssh --list` to list configured aliases. |
 | [`tp term`](#scriptable-terminals-and-events) | Run, wait for, capture, send keys to, interactively attach to, or reap daemon-managed terminals. |
 | [`tp events`](#scriptable-terminals-and-events) | Stream live read-only daemon, agent, workspace and terminal events as timestamped text or NDJSON. |
@@ -190,6 +193,16 @@ After installation or an update without `--apply`, use [`tp restart`](#commands)
 Both installation and update accept `--appimage` on Linux x64. The installer verifies the SHA-256 of `transcribe.cpp` (Vulkan and CPU on Linux and Windows, Metal on Apple Silicon, CPU on Intel Macs). See `transcribe.json` for the version.
 
 The launcher warns about an existing foreign `bin/paseo` and leaves it alone. Use `paseo-tp` in that case. It refuses to replace a foreign `bin/paseo-tp`. Both command names survive rollback.
+
+## Pair another device
+
+**Anyone with the QR code or link can access the daemon.** Keep terminal output, screenshots and copied links private.
+
+1. Run `tp pair` on the daemon host. Use `--home <path>` for another local home or `--host <endpoint>` for a running daemon.
+2. If relay pairing is off, add `--relay` only if you want to enable it.
+3. Scan the QR code in Paseo on the other device. If the terminal is too narrow, widen it and rerun the command or use the pairing link.
+
+`tp pair` forwards to `paseo-tp pair`. Redirected output defaults to JSON. A local offline offer works once the daemon starts.
 
 ## Connect over SSH (`tp ssh`)
 

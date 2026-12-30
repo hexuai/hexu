@@ -470,6 +470,13 @@ describe("paseo-manager Spydr awareness and control", () => {
     expect(unconfirmed.ok).toBe(false);
     const missingPrompt = await spydrActionHandler(paseo, bridge, { action: "start_run", confirm: true });
     expect(missingPrompt.ok).toBe(false);
+    const missingWorkspace = await spydrActionHandler(paseo, bridge, {
+      action: "start_run",
+      prompt: "Review",
+      confirm: true,
+    });
+    expect(missingWorkspace.ok).toBe(false);
+    expect(missingWorkspace.message).toContain("Specify a workspace");
 
     const preview = await spydrActionHandler(paseo, bridge, {
       action: "approve_run",

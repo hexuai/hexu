@@ -88,6 +88,8 @@ Open TPUI or run `tpui` if it is on your `PATH`. The default endpoint is `ws://1
 
 TPUI restores tabs, groups and splits for each daemon. Open **?** in the sidebar to check the connection and see the UI build and available daemon version. If the local daemon does not respond, check its [status and logs](daemon.md#diagnostics).
 
+To [pair another device](daemon.md#pair-another-device), open **Settings → Connection** and select **Show pairing QR code**. Scan the code or choose **Copy pairing link**. TPUI hides the code when you leave Connection and excludes pairing links from outbound clipboard sync.
+
 ### Daemon compatibility
 
 TPUI connects to upstream Standard Paseo over JSON WebSocket. Check **Settings → Connection** for the running daemon’s capabilities. TPUI enables extensions when the daemon advertises them.
@@ -296,13 +298,16 @@ Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**)
 **Tools → Spydr** splits work across agents in one workspace. Agents share your permissions and may incur charges. Keep TPUI open to launch new agents. Runs resume when you reopen it.
 
 1. Describe the task, choose a [workspace](#choosing-a-workspace) and check the provider and model.
-2. To customize a run before launch, open **Run options**. Split depth applies to this run and defaults to three levels. **High workload** estimates the task count before retries. Reduce the depth to limit this run. Changes to concurrency, workers per task and task limits also affect other runs on this daemon.
-3. Select **Start** or press Ctrl+Enter (⌘ Enter on macOS). The sidebar counts active runs and those awaiting approval.
-4. Select a task or use the arrow keys to inspect results, reviews and chats. Enter opens the root from the web when no task is selected. Approve the final result or send it back with feedback. Press N on the web to start another draft.
+2. For Git projects, Spydr creates a worktree from the default branch. Clear **Create a new worktree for this run** to work in the selected folder instead.
+3. To customize a run before launch, open **Run options**. Split depth applies to this run and defaults to three levels. **High workload** estimates the task count before retries. Reduce the depth to limit this run. Changes to concurrency, workers per task and task limits also affect other runs on this daemon.
+4. Select **Start** or press Ctrl+Enter (⌘ Enter on macOS). If worktree creation fails, the draft stays open and the run does not start. The sidebar counts active runs and those awaiting approval.
+5. Select a task or use the arrow keys to inspect results, reviews and chats. Enter opens the root from the web when no task is selected. Approve the final result or send it back with feedback. Press N on the web to start another draft.
 
 Spydr defaults to four agents across runs, one worker per task and 40 tasks per run. Multiple workers receive instructions to return answers without editing files. Spydr archives finished chats unless **Keep chats** is on.
 
 Open Spydr settings for **Limits**, role assignments under **Models**, and **Presets**. Applying a preset replaces role assignments. Disable Spydr in **Settings → Plugins**.
+
+Use the reset icon beside a control to restore its default. **Reset to defaults** in **Limits** restores **Splitting** and **Work** for this daemon. In **Run options** it also clears the draft’s split overrides.
 
 ![A task split into subtasks in a spider web, with a spider for each agent at work](../images/screenshots/tpui-spydr.png)
 
@@ -338,6 +343,8 @@ In **Settings → Voice**, **Test input** checks the system microphone locally f
 - A daemon plugin’s switch controls the plugin on the host. Open its details to restart it or read its log. A standalone page’s switch controls its visibility in this app. Use **Remove** and confirm to uninstall a plugin. Required plugins stay enabled and installed.
 - In **Discover**, select **Install** and review the source. Choose **Trust and install** only if you trust the plugin to run with the daemon’s permissions.
 - Choose **Check for updates** on supported daemons. **Updates** lists available changes. **Update** applies the revision proposed by the daemon. Local checkouts stay under your control. Bundled plugins update with TurboPaseo.
+- **Update all** applies all current proposals one at a time, including plugins hidden by search or filters. If an update fails, the manager names the plugin and continues with the next one.
+- While Porffor builds a plugin’s client code, its card shows **Compiling…**. The spinner stays still when **Motion** is off.
 
 ### Plugin controls
 

@@ -42,10 +42,13 @@ impl DatabaseCompactMode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
+    PairingOffer(u64),
     PluginRegistry,
     CheckPluginUpdates,
     UpdatePlugin { id: String, proposal: Value },
     InstallPlugin(String),
+    EnablePluginsForManager(String),
+    InstallManager(String),
     /// Keep a typed command locally until the plugin answers.
     Daybreak { agent_id: String, value: bool, command: Option<String>, seq: u64 },
     /// The messages waiting for an agent, and every change of them from now on.
@@ -80,6 +83,7 @@ pub enum Ask {
     ImportSession { key: String, provider: String, handle: String, cwd: String, workspace_id: Option<String> },
     /// Runs safe SQLite maintenance on the daemon's `paseo.db`.
     CompactDaemonDatabase { mode: DatabaseCompactMode },
+    SpydrWorktree { cwd: String, project_id: Option<String>, branch: String },
     /// Adds or looks up the directory project used to group Bug Reports workspaces.
     BugTriageAddProject { cwd: String },
     /// Sets the custom name of the Bug Reports project (e.g. `"TurboPaseo Bug Triage"`).
@@ -95,10 +99,15 @@ pub enum Ask {
 impl Ask {
     pub fn message(&self, request_id: &str) -> String {
         let mut message = match self {
+            Self::PairingOffer(_) => return crate::protocol::build_daemon_get_pairing_offer(request_id),
             Self::CheckPluginUpdates => json!({"type":"plugin.source.update.preview.request"}),
             Self::UpdatePlugin { proposal, .. } => json!({"type":"plugin.source.update.apply.request", "proposals":[proposal]}),
             Self::PluginRegistry => json!({"type": "plugin.registry.list.request"}),
             Self::InstallPlugin(source) => json!({"type": "plugin.source.install.request", "source": source}),
+            Self::EnablePluginsForManager(_) => {
+                return crate::protocol::build_set_daemon_config(request_id, &json!({"pluginsEnabled": true}));
+            }
+            Self::InstallManager(path) => json!({"type": "plugin.directory.install.request", "path": path}),
             Self::Daybreak { agent_id, value, .. } => {
                 return crate::protocol::build_plugin_rpc_invoke(
                     request_id, "paseo-daybreak", "daybreak.toggle", json!({ "agentId": agent_id, "value": value }),
@@ -210,6 +219,21 @@ impl Ask {
                 "type": "daemon.database.compact.request",
                 "mode": mode.as_str(),
             }),
+            Self::SpydrWorktree { cwd, project_id, branch } => {
+                use crate::protocol::{CreateWorkspaceParams, WorkspaceSource, WorktreeAction, build_workspace_create};
+                return build_workspace_create(request_id, &CreateWorkspaceParams {
+                    source: WorkspaceSource::Worktree {
+                        cwd: cwd.clone(),
+                        project_id: project_id.clone(),
+                        action: WorktreeAction::BranchOff,
+                        ref_name: None,
+                        branch_name: Some(branch.clone()),
+                    },
+                    title: None,
+                    agent: None,
+                    idempotency_key: None,
+                });
+            }
             Self::BugTriageAddProject { cwd } => json!({
                 "type": "project.add.request",
                 "cwd": cwd,

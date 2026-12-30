@@ -89,6 +89,11 @@ impl AppState {
 
     pub(crate) fn take_answer(&mut self, ask: Ask, output: Result<Value, String>) {
         match ask {
+            Ask::PairingOffer(generation) => {
+                if self.pairing.receive(generation, output) {
+                    self.changes.pane(crate::pane::Pane::Conversation);
+                }
+            }
             Ask::CheckPluginUpdates => {
                 if !std::mem::take(&mut self.gallery.checking) {
                     return;
@@ -110,11 +115,13 @@ impl AppState {
                 self.gallery.revision = Default::default();
                 self.changes.pane(crate::pane::Pane::Conversation);
             }
-            Ask::UpdatePlugin { id, .. } => {
-                if self.gallery.updating.as_ref() != Some(&id) {
+            Ask::UpdatePlugin { id, proposal } => {
+                if self.gallery.updates.front() != Some(&id)
+                    || self.gallery.previews.get(&id).is_none_or(|item| item["proposal"] != proposal)
+                {
                     return;
                 }
-                self.gallery.updating = None;
+                self.gallery.updates.pop_front();
                 let result = output.and_then(|reply| {
                     let item = &reply["plugins"][0];
                     if item["id"] == id && item["outcome"] == "updated" {
@@ -129,10 +136,10 @@ impl AppState {
                         self.show_toast(warning.unwrap_or_else(|| format!("Updated {id}")));
                         self.send_cmd(UiCommand::PluginList);
                     }
-                    Err(error) => self.gallery.error = Some(format!("Could not update {id}. {error}")),
+                    Err(error) => self.gallery.update_failed(&id, &error),
                 }
                 self.gallery.revision = Default::default();
-                self.changes.pane(crate::pane::Pane::Conversation);
+                self.next_plugin_update();
             }
             Ask::PluginRegistry => {
                 if !std::mem::take(&mut self.gallery.loading) {
@@ -151,11 +158,22 @@ impl AppState {
                     Err(error) => self.gallery.error = Some(error),
                 }
             }
+            Ask::EnablePluginsForManager(path) => match output {
+                Ok(_) => self.install_missing_manager(path),
+                Err(error) => self.show_toast(format!("Could not enable plugins for Manager. {error}")),
+            },
+            Ask::InstallManager(_) => {
+                if let Err(error) = output {
+                    self.show_toast(format!("Could not install Manager. {error}"));
+                }
+                self.send_cmd(UiCommand::PluginList);
+            }
             Ask::InstallPlugin(source) => {
                 if self.gallery.installing.as_ref() != Some(&source) {
                     return;
                 }
                 self.gallery.installing = None;
+                self.changes.pane(crate::pane::Pane::Conversation);
                 match output.and_then(|reply| {
                     crate::plugins::PluginListItem::deserialize(&reply["plugin"])
                         .map_err(|error| format!("Invalid install response. {error}"))
@@ -437,6 +455,13 @@ impl AppState {
                     &self.workspaces,
                 );
                 self.bug_reports.on_project_renamed(&project_id, result, &catalog);
+            }
+            Ask::SpydrWorktree { branch, cwd, project_id } => {
+                let result = output.and_then(|reply| {
+                    WorkspaceDescriptor::deserialize(&reply["workspace"])
+                        .map_err(|error| format!("Invalid workspace response: {error}"))
+                });
+                crate::ui::spydr::worktree_created(self, &branch, &cwd, project_id.as_deref(), result);
             }
             Ask::BugTriageCreateWorkspace { case_id, project_id, .. } => {
                 let parsed = output.and_then(|reply| {
@@ -1093,6 +1118,11 @@ mod tests {
     fn plugin_updates_check_identity_and_recover_after_disconnect() {
         use serde_json::json;
         let (mut state, mut sent, _events) = state();
+        let mut server = crate::protocol::ServerInfo::default();
+        server.features.plugin_source_updates = true;
+        state.connection = ConnectionState::Connected(server);
+        let plugin = |id: &str| crate::plugins::PluginListItem { id: id.into(), ..Default::default() };
+        state.plugins.push(plugin("demo"));
         let target = json!({"kind":"npm","version":"2.0.0"});
         let proposal = json!({"id":"demo","expected":{"revision":"1.0.0"},"target":target});
         let reply = json!({"plugins":[{"id":"demo","outcome":"update","target":target,"proposal":proposal}]});
@@ -1100,18 +1130,82 @@ mod tests {
         assert!(state.gallery.previews.is_empty());
         state.gallery.checking = true;
         state.take_answer(Ask::CheckPluginUpdates, Ok(reply));
-        assert_eq!(state.gallery.proposal("demo"), Some(&proposal));
-        assert!(state.gallery.proposal("other").is_none());
+        assert_eq!(state.gallery.proposal(&plugin("demo")), Some(&proposal));
+        assert!(state.gallery.proposal(&plugin("other")).is_none());
         let update = Ask::UpdatePlugin { id:"demo".into(), proposal };
-        state.gallery.updating = Some("demo".into());
+        state.update_plugins(Some("demo"));
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::Ask(Ask::UpdatePlugin { .. }))));
         state.take_answer(update.clone(), Err("offline".into()));
         assert!(!state.gallery.busy());
         assert!(state.gallery.error.as_deref().unwrap().contains("offline"));
-        assert!(state.gallery.proposal("demo").is_some());
-        state.gallery.updating = Some("demo".into());
+        assert!(state.gallery.proposal(&plugin("demo")).is_some());
+        state.update_plugins(Some("demo"));
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::Ask(Ask::UpdatePlugin { .. }))));
         state.take_answer(update, Ok(json!({"plugins":[{"id":"demo","outcome":"updated"}]})));
-        assert!(state.gallery.proposal("demo").is_none());
+        assert!(state.gallery.proposal(&plugin("demo")).is_none());
         assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginList)));
+    }
+
+    #[test]
+    fn plugin_update_all_serializes_exact_proposals_and_keeps_failures() {
+        use serde_json::json;
+        let (mut state, mut sent, _events) = state();
+        let target = json!({"kind":"npm","version":"2.0.0"});
+        for id in ["one", "two", "two", "changed", "three", "stale"] {
+            let version = if id == "stale" { "3.0.0" } else { "1.0.0" };
+            state.plugins.push(serde_json::from_value(json!({"id":id,"version":version})).unwrap());
+            state.gallery.previews.insert(id.into(), json!({
+                "id":id,"outcome":"update","target":target,
+                "proposal":{"id":id,"expected":{"revision":"1.0.0"},"target":target}
+            }));
+        }
+        state.update_plugins(None);
+        assert!(!state.gallery.busy());
+        let mut server = crate::protocol::ServerInfo::default();
+        server.features.plugin_source_updates = true;
+        state.connection = ConnectionState::Connected(server);
+        state.update_plugins(None);
+        assert!(state.gallery.busy());
+        assert_eq!(state.gallery.update_total, 4);
+        state.update_plugins(None);
+        state.update_plugins(Some("two"));
+        let request = |sent: &mut UnboundedReceiver<_>, name: &str| {
+            let UiCommand::Ask(Ask::UpdatePlugin { id, proposal }) = sent.try_recv().unwrap() else {
+                panic!("expected update for {name}");
+            };
+            assert_eq!(id, name);
+            assert_eq!(proposal["id"], name);
+            assert_eq!(proposal["target"], target);
+            assert!(sent.try_recv().is_err());
+            Ask::UpdatePlugin { id, proposal }
+        };
+        let first = request(&mut sent, "one");
+        state.take_answer(first.clone(), Err("denied".into()));
+        let second = request(&mut sent, "two");
+        state.take_answer(first, Err("late".into()));
+        assert_eq!(state.gallery.updates.len(), 3);
+        state.plugins.retain(|p| p.id != "changed");
+        state.take_answer(second, Ok(json!({"plugins":[{"id":"two","outcome":"error","error":"conflict"}]})));
+        let third = request(&mut sent, "three");
+        state.take_answer(third, Ok(json!({"plugins":[{"id":"three","outcome":"updated"}]})));
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginList)));
+        assert!(!state.gallery.busy());
+        assert_eq!(state.gallery.update_total, 0);
+        let errors = state.gallery.error.as_deref().unwrap();
+        assert!(errors.contains("one. denied") && errors.contains("two. conflict") && errors.contains("changed"));
+        assert!(!errors.contains("late"));
+        assert!(!state.gallery.previews.contains_key("three"));
+
+        state.update_plugins(None);
+        assert_eq!(state.gallery.update_total, 2);
+        assert!(state.gallery.error.is_none());
+        let first = request(&mut sent, "one");
+        state.connection = ConnectionState::Disconnected("offline".into());
+        state.take_answer(first, Err("offline".into()));
+        assert!(!state.gallery.busy());
+        assert!(sent.try_recv().is_err());
+        let errors = state.gallery.error.as_deref().unwrap();
+        assert!(errors.contains("one") && errors.contains("two"));
     }
 
     #[test]

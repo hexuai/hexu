@@ -176,6 +176,9 @@ pub(super) fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, b
     if !keeps_browser_screencast {
         state.sync_browser_screencast(false);
     }
+    if state.active_view != ActiveView::Settings {
+        state.pairing.hide();
+    }
     if state.active_view != ActiveView::Arena {
         arena::release(ui.ctx());
     }

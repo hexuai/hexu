@@ -391,3 +391,588 @@ fn a_slow_frame_between_press_and_release_keeps_the_click() {
     }
     assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
 }
+
+fn run_titlebar_frame(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    time: f64,
+    focused: bool,
+    events: Vec<egui::Event>,
+    reconcile_os_drag: bool,
+) -> Vec<egui::ViewportCommand> {
+    let mut input = raw_input(events);
+    input.time = Some(time);
+    input.focused = focused;
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .focused = Some(focused);
+    if reconcile_os_drag {
+        titlebar::reconcile_os_drag_input(ctx, &mut input);
+    }
+    let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+    out.textures_delta.clear();
+    out.viewport_output[&egui::ViewportId::ROOT].commands.clone()
+}
+
+fn setup_custom_titlebar(kind: theme::ThemeKind) -> (egui::Context, AppState, Pos2) {
+    let (ctx, mut state) = quiet();
+    state.config.animate_interface = false;
+    state.config.titlebar_style = crate::config::TitlebarStyle::Custom;
+    state.set_theme(&ctx, kind);
+    // Run two frames so deferred theme transitions (`state.next_look`) apply and the active
+    // theme's titlebar widgets are registered in `prev_pass.widgets` before testing input.
+    run_titlebar_frame(&ctx, &mut state, 1.0, true, Vec::new(), true);
+    run_titlebar_frame(&ctx, &mut state, 1.02, true, Vec::new(), true);
+    assert!(state.next_look.is_none(), "{kind:?}: theme transition should have settled");
+    let drag_pos = match kind {
+        theme::ThemeKind::Windows2000 => Pos2::new(400.0, 14.0),
+        theme::ThemeKind::WinXp => Pos2::new(400.0, 16.0),
+        _ => {
+            let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0));
+            let visual = titlebar::TitlebarVisual::from_palette(&state.palette);
+            let layout = titlebar::titlebar_layout(
+                window,
+                visual,
+                theme::ui_row(titlebar::BAR_HEIGHT),
+                true,
+            );
+            layout.drag_rect.center()
+        }
+    };
+    (ctx, state, drag_pos)
+}
+
+#[test]
+fn titlebar_first_click_drag_works_on_focused_and_newly_focused_windows() {
+    for kind in [
+        theme::ThemeKind::PaseoDark,
+        theme::ThemeKind::LiquidGlass,
+        theme::ThemeKind::Windows2000,
+        theme::ThemeKind::WinXp,
+    ] {
+        // 1. Focused window: two-frame press + drag emits StartDrag on first attempt.
+        let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);
+        let cmds1 = run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.0,
+            true,
+            vec![egui::Event::PointerButton {
+                pos: drag_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+            true,
+        );
+        assert!(
+            !cmds1.contains(&egui::ViewportCommand::StartDrag),
+            "{kind:?}: stationary press must wait before starting drag so double-click works"
+        );
+        let cmds2 = run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.016,
+            true,
+            vec![egui::Event::PointerMoved(drag_pos + Vec2::new(12.0, 0.0))],
+            true,
+        );
+        assert!(
+            cmds2.contains(&egui::ViewportCommand::StartDrag),
+            "{kind:?}: first click-and-drag on focused titlebar must emit StartDrag"
+        );
+
+        // 2. Focused window: same-frame press + move past max_click_dist emits StartDrag immediately.
+        let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);
+        let cmds = run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.0,
+            true,
+            vec![
+                egui::Event::PointerButton {
+                    pos: drag_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(drag_pos + Vec2::new(14.0, 0.0)),
+            ],
+            true,
+        );
+        assert!(
+            cmds.contains(&egui::ViewportCommand::StartDrag),
+            "{kind:?}: same-frame press + drag must emit StartDrag without waiting another frame"
+        );
+
+        // 3. Newly-focused window: unfocused idle frame -> click to focus + drag emits StartDrag.
+        let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);
+        run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.0,
+            false,
+            vec![egui::Event::WindowFocused(false), egui::Event::PointerGone],
+            true,
+        );
+        let cmds_press = run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.1,
+            true,
+            vec![
+                egui::Event::WindowFocused(true),
+                egui::Event::PointerMoved(drag_pos),
+                egui::Event::PointerButton {
+                    pos: drag_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            true,
+        );
+        assert!(!cmds_press.contains(&egui::ViewportCommand::StartDrag));
+        let cmds_drag = run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.116,
+            true,
+            vec![egui::Event::PointerMoved(drag_pos + Vec2::new(14.0, 0.0))],
+            true,
+        );
+        assert!(
+            cmds_drag.contains(&egui::ViewportCommand::StartDrag),
+            "{kind:?}: drag on newly-focused window must emit StartDrag on first click"
+        );
+
+        // 4. Drag starts while unfocused (`egui-winit` drops StartDrag when `!window.has_focus()`),
+        //    then focus arrives while primary is still held -> StartDrag emits once focus arrives.
+        let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);
+        run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.0,
+            false,
+            vec![egui::Event::WindowFocused(false)],
+            true,
+        );
+        run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.1,
+            false,
+            vec![egui::Event::PointerButton {
+                pos: drag_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+            true,
+        );
+        let cmds_unfocused = run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.116,
+            false,
+            vec![egui::Event::PointerMoved(drag_pos + Vec2::new(14.0, 0.0))],
+            true,
+        );
+        assert!(
+            !cmds_unfocused.contains(&egui::ViewportCommand::StartDrag),
+            "{kind:?}: must defer StartDrag while window lacks focus"
+        );
+        let cmds_focused = run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.132,
+            true,
+            vec![egui::Event::WindowFocused(true)],
+            true,
+        );
+        assert!(
+            cmds_focused.contains(&egui::ViewportCommand::StartDrag),
+            "{kind:?}: deferred drag must emit StartDrag as soon as focus arrives"
+        );
+    }
+}
+
+#[test]
+fn consecutive_titlebar_drags_without_release_start_on_first_click() {
+    for kind in [
+        theme::ThemeKind::PaseoDark,
+        theme::ThemeKind::Windows2000,
+        theme::ThemeKind::WinXp,
+    ] {
+        // Test both with `reconcile_os_drag_input` (matching `PaseoApp::raw_input_hook`) and
+        // without it (direct `ctx.run_ui`, where `ctx.stop_dragging()` still clears drag state).
+        for reconcile in [true, false] {
+            let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);
+
+            // Drag 1: press + drag -> StartDrag emitted.
+            run_titlebar_frame(
+                &ctx,
+                &mut state,
+                2.0,
+                true,
+                vec![egui::Event::PointerButton {
+                    pos: drag_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                }],
+                reconcile,
+            );
+            let cmds1 = run_titlebar_frame(
+                &ctx,
+                &mut state,
+                2.016,
+                true,
+                vec![egui::Event::PointerMoved(drag_pos + Vec2::new(16.0, 0.0))],
+                reconcile,
+            );
+            assert!(
+                cmds1.contains(&egui::ViewportCommand::StartDrag),
+                "{kind:?} (reconcile={reconcile}): drag 1 must emit StartDrag"
+            );
+
+            // Compositor grabs pointer and sends PointerGone without any PointerButton release.
+            let cmds_gone = run_titlebar_frame(
+                &ctx,
+                &mut state,
+                2.2,
+                true,
+                vec![egui::Event::PointerGone],
+                reconcile,
+            );
+            assert!(!cmds_gone.contains(&egui::ViewportCommand::StartDrag));
+            assert!(!cmds_gone.contains(&egui::ViewportCommand::Maximized(true)));
+            if reconcile {
+                assert!(
+                    !ctx.input(|i| i.pointer.primary_down()),
+                    "{kind:?}: reconcile_os_drag_input must clear stuck primary_down state"
+                );
+            }
+
+            // Drag 2: user returns to titlebar and clicks + drags ONCE (first click must work!).
+            run_titlebar_frame(
+                &ctx,
+                &mut state,
+                2.5,
+                true,
+                vec![egui::Event::PointerMoved(drag_pos)],
+                reconcile,
+            );
+            run_titlebar_frame(
+                &ctx,
+                &mut state,
+                2.52,
+                true,
+                vec![egui::Event::PointerButton {
+                    pos: drag_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                }],
+                reconcile,
+            );
+            let cmds2 = run_titlebar_frame(
+                &ctx,
+                &mut state,
+                2.54,
+                true,
+                vec![egui::Event::PointerMoved(drag_pos + Vec2::new(16.0, 0.0))],
+                reconcile,
+            );
+            assert!(
+                cmds2.contains(&egui::ViewportCommand::StartDrag),
+                "{kind:?} (reconcile={reconcile}): drag 2 after compositor-swallowed release must emit StartDrag on first click"
+            );
+
+            // A single stationary click right after Drag 2 (still without a release for Drag 2)
+            // must not be misclassified as a double-click (synthetic release must not record a click).
+            let mut single_click_cmds = Vec::new();
+            for (t, pressed) in [(2.60, true), (2.64, false)] {
+                single_click_cmds.extend(run_titlebar_frame(
+                    &ctx,
+                    &mut state,
+                    t,
+                    true,
+                    vec![egui::Event::PointerButton {
+                        pos: drag_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    reconcile,
+                ));
+            }
+            assert!(
+                !single_click_cmds.contains(&egui::ViewportCommand::Maximized(true)),
+                "{kind:?} (reconcile={reconcile}): single click after drag must not falsely double-click"
+            );
+        }
+
+        // Edge resize without release followed immediately by titlebar drag must also work on first click.
+        let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);
+        let top_edge = Pos2::new(640.0, 1.0);
+        run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.0,
+            true,
+            vec![egui::Event::PointerMoved(top_edge)],
+            true,
+        );
+        let resize_cmds = run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.02,
+            true,
+            vec![egui::Event::PointerButton {
+                pos: top_edge,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+            true,
+        );
+        assert!(
+            resize_cmds.contains(&egui::ViewportCommand::BeginResize(
+                egui::ResizeDirection::North
+            )),
+            "{kind:?}: top edge drag must emit BeginResize(North)"
+        );
+        // No release arrives after BeginResize; user clicks titlebar directly.
+        run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.3,
+            true,
+            vec![egui::Event::PointerButton {
+                pos: drag_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+            true,
+        );
+        let drag_cmds = run_titlebar_frame(
+            &ctx,
+            &mut state,
+            2.32,
+            true,
+            vec![egui::Event::PointerMoved(drag_pos + Vec2::new(16.0, 0.0))],
+            true,
+        );
+        assert!(
+            drag_cmds.contains(&egui::ViewportCommand::StartDrag),
+            "{kind:?}: titlebar drag after BeginResize without release must emit StartDrag on first click"
+        );
+    }
+}
+
+#[test]
+fn titlebar_double_click_toggles_maximize_without_breaking_subsequent_drags() {
+    for kind in [
+        theme::ThemeKind::PaseoDark,
+        theme::ThemeKind::Windows2000,
+        theme::ThemeKind::WinXp,
+    ] {
+        let (ctx, mut state, drag_pos) = setup_custom_titlebar(kind);
+        let mut maximized_cmds = Vec::new();
+        let mut drag_cmds = Vec::new();
+
+        // Double-click at drag_pos.
+        for (time, pressed) in [(2.0, true), (2.04, false), (2.12, true), (2.16, false)] {
+            let cmds = run_titlebar_frame(
+                &ctx,
+                &mut state,
+                time,
+                true,
+                vec![egui::Event::PointerButton {
+                    pos: drag_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+                true,
+            );
+            for cmd in cmds {
+                if matches!(cmd, egui::ViewportCommand::Maximized(_)) {
+                    maximized_cmds.push(cmd);
+                } else if matches!(cmd, egui::ViewportCommand::StartDrag) {
+                    drag_cmds.push(cmd);
+                }
+            }
+        }
+        assert_eq!(
+            maximized_cmds,
+            vec![egui::ViewportCommand::Maximized(true)],
+            "{kind:?}: double-click must toggle maximize"
+        );
+        assert!(
+            drag_cmds.is_empty(),
+            "{kind:?}: stationary double-click must not emit StartDrag"
+        );
+
+        // Subsequent drag still emits StartDrag on the first click.
+        run_titlebar_frame(
+            &ctx,
+            &mut state,
+            3.0,
+            true,
+            vec![egui::Event::PointerButton {
+                pos: drag_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+            true,
+        );
+        let post_drag = run_titlebar_frame(
+            &ctx,
+            &mut state,
+            3.02,
+            true,
+            vec![egui::Event::PointerMoved(drag_pos + Vec2::new(16.0, 0.0))],
+            true,
+        );
+        assert!(
+            post_drag.contains(&egui::ViewportCommand::StartDrag),
+            "{kind:?}: drag after double-click must emit StartDrag on first click"
+        );
+    }
+}
+
+#[test]
+fn clicking_or_dragging_titlebar_caption_buttons_never_starts_window_drag() {
+    for kind in [
+        theme::ThemeKind::PaseoDark,
+        theme::ThemeKind::LiquidGlass,
+        theme::ThemeKind::Windows2000,
+        theme::ThemeKind::WinXp,
+    ] {
+        let (ctx, mut state, _) = setup_custom_titlebar(kind);
+        ctx.enable_accesskit();
+
+        let mut time = 2.0;
+        let find_button = |state: &mut AppState, time: &mut f64, name: &str| -> Pos2 {
+            state.changes.everything();
+            *time += 0.5;
+            let mut input = raw_input(Vec::new());
+            input.time = Some(*time);
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.take().expect("accesskit update");
+            let (_, node) = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(name))
+                .unwrap_or_else(|| panic!("{kind:?}: missing caption button {name}"));
+            let b = node.bounds().expect("button bounds");
+            Pos2::new((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5)
+        };
+
+        for (label, expected_cmd) in [
+            ("Minimize", egui::ViewportCommand::Minimized(true)),
+            ("Maximize", egui::ViewportCommand::Maximized(true)),
+            ("Close", egui::ViewportCommand::Close),
+        ] {
+            let pos = find_button(&mut state, &mut time, label);
+
+            // 1. Normal click on caption button triggers its command and never StartDrag.
+            time += 0.5;
+            run_titlebar_frame(
+                &ctx,
+                &mut state,
+                time,
+                true,
+                vec![egui::Event::PointerMoved(pos)],
+                true,
+            );
+            time += 0.02;
+            let press_cmds = run_titlebar_frame(
+                &ctx,
+                &mut state,
+                time,
+                true,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                }],
+                true,
+            );
+            time += 0.02;
+            let release_cmds = run_titlebar_frame(
+                &ctx,
+                &mut state,
+                time,
+                true,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                true,
+            );
+            assert!(
+                !press_cmds.contains(&egui::ViewportCommand::StartDrag)
+                    && !release_cmds.contains(&egui::ViewportCommand::StartDrag),
+                "{kind:?}: clicking {label} must not emit StartDrag"
+            );
+            assert!(
+                release_cmds.contains(&expected_cmd),
+                "{kind:?}: clicking {label} must emit {expected_cmd:?}, got {release_cmds:?}"
+            );
+
+            // 2. Pressing a caption button and dragging off it (to cancel) must not emit StartDrag.
+            time += 0.5;
+            run_titlebar_frame(
+                &ctx,
+                &mut state,
+                time,
+                true,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                }],
+                true,
+            );
+            time += 0.02;
+            let drag_off_cmds = run_titlebar_frame(
+                &ctx,
+                &mut state,
+                time,
+                true,
+                vec![egui::Event::PointerMoved(pos + Vec2::new(0.0, 24.0))],
+                true,
+            );
+            time += 0.02;
+            run_titlebar_frame(
+                &ctx,
+                &mut state,
+                time,
+                true,
+                vec![egui::Event::PointerButton {
+                    pos: pos + Vec2::new(0.0, 24.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                true,
+            );
+            assert!(
+                !drag_off_cmds.contains(&egui::ViewportCommand::StartDrag),
+                "{kind:?}: dragging off {label} caption button must not emit StartDrag"
+            );
+        }
+    }
+}

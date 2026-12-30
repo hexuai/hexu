@@ -176,6 +176,7 @@ const GROUPS: &[Destination] = &[
         ),
         SettingsLevel::Experimental,
     ),
+    group(Connection, "Pair another device", "show pairing qr code copy link phone scan relay"),
     group(Connection, "Daemon", "websocket ws wss url host port address pairing link password save reconnect status fingerprint default 6767"),
     group(
         Connection,
@@ -467,6 +468,7 @@ mod tests {
             ("mic delay", "Shortcuts", Standard),
             ("manager name", "Manager", Standard),
             ("enable dictation", "Dictation", Standard),
+            ("pairing qr", "Pair another device", SettingsLevel::Simple),
             ("network scan", "On this network", SettingsLevel::Simple),
             ("fps hud", "Diagnostics", Expert),
             ("hide previews", "Notifications", SettingsLevel::Simple),

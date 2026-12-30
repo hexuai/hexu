@@ -124,7 +124,23 @@ fn embed_windows_resources() {
     println!("cargo:warning=could not convert Windows resources to COFF: install windres or llvm-windres");
 }
 
+fn pack_manager() {
+    println!("cargo:rerun-if-changed=manager-files.txt");
+    let mut files = String::from("&[\n");
+    for name in include_str!("manager-files.txt").lines() {
+        let source = format!("../../plugins/paseo-manager/{name}");
+        println!("cargo:rerun-if-changed={source}");
+        files.push_str(&format!(
+            "({name:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {source:?})) as &[u8]),\n"
+        ));
+    }
+    files.push(']');
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join("manager.rs"), files).unwrap();
+}
+
 fn main() {
+    pack_manager();
     pack_files();
     hide_console();
     embed_windows_resources();

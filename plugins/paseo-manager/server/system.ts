@@ -1,9 +1,45 @@
 import { arch, freemem, loadavg, platform, totalmem, uptime } from "node:os";
 import type { PaseoApi } from "@getpaseo/client";
 import { z } from "zod";
-import type { subscriptionsAction, systemAction, SurfaceResult } from "../shared/surface";
+import { microvmAction, type subscriptionsAction, type systemAction, type SurfaceResult } from "../shared/surface";
 import type { UiBridge } from "./actions";
-import { agentTarget, preview } from "./targets";
+import { agentTarget, preview, workspaceTarget } from "./targets";
+
+export async function microvm(
+  paseo: PaseoApi,
+  bridge: UiBridge,
+  input: z.infer<typeof microvmAction.input>,
+): Promise<SurfaceResult> {
+  const parsed = microvmAction.input.safeParse(input);
+  if (!parsed.success)
+    return { ok: false, message: "Invalid MicroVM request.", data: { issues: parsed.error.issues } };
+  const { action, settings, confirm, dryRun } = parsed.data;
+  if (action === "configure") {
+    if (!settings || !Object.keys(settings).length)
+      return { ok: false, message: "Supply settings to change." };
+    if (input.workspace || input.workspaceId)
+      return { ok: false, message: "MicroVM defaults apply to the whole window." };
+    if (settings.persistent && settings.backend && !["smolVm", "auto"].includes(settings.backend))
+      return { ok: false, message: "Persistent mode requires smolVm or auto." };
+    return preview({ dryRun }, false, "change MicroVM defaults") ??
+      bridge.request("microvm", { action, settings });
+  }
+  if (settings) return { ok: false, message: "Only configure accepts settings." };
+  let workspace: Awaited<ReturnType<typeof workspaceTarget>>;
+  try {
+    workspace = await workspaceTarget(paseo, parsed.data);
+  } catch (error) {
+    return { ok: false, message: String(error) };
+  }
+  if (action !== "inspect" && !workspace)
+    return { ok: false, message: "Specify workspaceId or workspace." };
+  const guard = preview(
+    { confirm, dryRun },
+    action === "destroy",
+    action + " smolvm in " + (workspace?.id ?? "the selected workspace"),
+  );
+  return guard ?? bridge.request("microvm", { action, workspaceId: workspace?.id, confirm });
+}
 
 export async function system(
   paseo: PaseoApi,
