@@ -173,23 +173,23 @@ fn monospaced(db: &Database) -> Vec<Installed> {
 pub struct Switch {
     name: String,
     loading: Option<Receiver<Loaded>>,
-    win2k: bool,
-    loaded_win2k: bool,
+    is_classic: bool,
+    loaded_classic: bool,
     /// How many fonts there were before the one in use.
     pub changes: u64,
 }
 
 impl Switch {
     /// For a window that started with the font called `name`.
-    pub fn new(name: &str, win2k: bool) -> Self {
-        Self { name: name.to_owned(), loading: None, changes: 0, win2k, loaded_win2k: win2k }
+    pub fn new(name: &str, is_classic: bool) -> Self {
+        Self { name: name.to_owned(), loading: None, changes: 0, is_classic, loaded_classic: is_classic }
     }
 
     /// Called in each frame. Reads the font called `name` once that is another one than before, and
     /// returns whether the next frame is the first with it.
-    pub fn follow(&mut self, ctx: &Context, name: &str, rendering: &TextRendering, win2k: bool) -> bool {
-        if self.name != name || self.win2k != win2k {
-            self.win2k = win2k;
+    pub fn follow(&mut self, ctx: &Context, name: &str, rendering: &TextRendering, is_classic: bool) -> bool {
+        if self.name != name || self.is_classic != is_classic {
+            self.is_classic = is_classic;
             self.read(ctx, name);
         }
         self.loading.is_some() && self.poll(ctx, rendering)
@@ -200,10 +200,10 @@ impl Switch {
         name.clone_into(&mut self.name);
         let (tx, rx) = crossbeam_channel::bounded(1);
         let (name, ctx) = (name.to_owned(), ctx.clone());
-        let win2k = self.win2k;
-        let reset = self.loaded_win2k != win2k;
+        let is_classic = self.is_classic;
+        let reset = self.loaded_classic != is_classic;
         let read = move || {
-            let fonts = reset.then(|| crate::theme::fonts_of(win2k));
+            let fonts = reset.then(|| crate::theme::fonts_of(is_classic));
             let _ = tx.send((faces(&name), fonts));
             ctx.request_repaint();
         };
@@ -227,7 +227,7 @@ impl Switch {
         let reset = fonts.is_some();
         let mut fonts = fonts.unwrap_or_else(|| ctx.fonts(|fonts| fonts.definitions().clone()));
         lead(&mut fonts, faces);
-        let rendering = if self.win2k { crate::win2k::text_rendering(rendering) } else { *rendering };
+        let rendering = if self.is_classic { crate::win2k::text_rendering(rendering) } else { *rendering };
         if reset {
             rendering.apply_to(&mut fonts);
         } else {
@@ -237,7 +237,7 @@ impl Switch {
                 }
             }
         }
-        self.loaded_win2k = self.win2k;
+        self.loaded_classic = self.is_classic;
         ctx.set_fonts(fonts);
         widgets::expect_new_atlas();
         self.changes += 1;

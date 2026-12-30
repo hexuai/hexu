@@ -402,7 +402,8 @@ fn show_card(ui: &mut Ui, p: &Palette, target: &Target) {
         Content::Image(texture) => {
             let size = texture.resolution_vec2();
             let scale = (width / size.x).min(1.0);
-            ui.add(egui::Image::new(texture).fit_to_exact_size(size * scale).corner_radius(6));
+            let radius = if p.win2k { 0 } else { 6 };
+            ui.add(egui::Image::new(texture).fit_to_exact_size(size * scale).corner_radius(radius));
         }
         Content::Text(excerpt) => show_excerpt(ui, p, excerpt, &name, width),
         _ => {}
@@ -443,9 +444,9 @@ fn show_excerpt(ui: &mut Ui, p: &Palette, excerpt: &Excerpt, name: &str, width: 
         let marked = excerpt.marked == Some(number);
         if marked {
             let band = Rect::from_x_y_ranges(area.x_range(), row.y_range());
-            painter.rect_filled(band, 0.0, p.accent.gamma_multiply(0.18));
+            painter.rect_filled(band, 0.0, p.accent_tint(0.18));
             let edge = band.with_max_x(band.left() + 2.0);
-            painter.rect_filled(edge, 0.0, p.accent);
+            painter.rect_filled(edge, 0.0, p.accent_text());
         }
         let color = if marked { p.foreground } else { p.foreground_extra_muted };
         let number = painter.layout_no_wrap(number.to_string(), font.clone(), color);

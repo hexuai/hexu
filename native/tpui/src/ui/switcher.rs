@@ -47,7 +47,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                             }
                         });
                     }
-                    let hints = [("Q", "next"), ("Arrows", "move"), ("Alt", "let go to open"), ("Esc", "cancel")];
+                    let hints = [("Q", "next"), ("↑↓←→", "move"), ("Alt", "let go to open"), ("Esc", "cancel")];
                     ui.horizontal(|ui| key_hints(ui, &p, &hints));
                 });
         });

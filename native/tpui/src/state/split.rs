@@ -254,6 +254,15 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    /// The agent whose tab is the selected one. A split view has none while its active pane shows
+    /// something else.
+    pub fn selected_agent_tab(&self) -> Option<&str> {
+        let active = self.split_layout.as_ref().and_then(|layout| layout.active_content());
+        self.selected_agent_id
+            .as_deref()
+            .filter(|_| self.active_view == ActiveView::Conversation && active.is_none_or(|c| c.agent_id().is_some()))
+    }
+
     pub fn split_has_agent_pane(&self) -> bool {
         self.split_layout
             .as_ref()

@@ -1,6 +1,8 @@
 # Native Porffor Runtime, Compiler Patches, and Subsystems Performance
 
-Summary for AOT native Paseo (`paseo`, `paseo-daemon`, `paseo-worker`, `paseo-terminal-worker`, `paseo-speech-worker`), PTY/xterm, local STT, and storage. Full logs: [performance.md](performance.md).
+Compare Node.js with the native Paseo CLI, daemon and workers. The subsystem studies cover terminals, local speech recognition and storage.
+
+[All documentation](../README.md) · [Measurement log](performance.md#measurement-log) · [Compiler patches](#2-porffor-compiler-patches-and-differential-daemon-flamegraph) · [Terminals](#3-native-pty-sqlite-statement-cache-and-native-xterm) · [Speech and storage](#4-subsystem-lab-studies-speech-recognition-and-embedded-storage) · [Reproduction](#reproduction)
 
 ## Paseo v0.23.0: Native Porffor vs Node.js (`sortie` VM)
 
@@ -39,9 +41,12 @@ Patches 24-26 + zero-copy terminal codec cut daemon worker ins 24.4% under `scri
 
 ## Reproduction
 
+Run from the repository root with the Paseo executable and web UI directory for each build. Save the two `--perf` recordings as `before.data` and `after.data` for the flamegraph.
+
 ```sh
 bun scripts/perf-charts.ts
-node scripts/porffor-load.mjs <paseo> <web-ui-dir> --perf out.data
+node scripts/porffor-load.mjs <paseo> <web-ui-dir> --perf before.data
+node scripts/porffor-load.mjs <new-paseo> <web-ui-dir> --perf after.data
 python3 scripts/porffor-flamegraph.py --before before.data --after after.data --out-json docs/performance/benchmarks/porffor-flamegraph.json --out-html docs/performance/benchmarks/porffor-flamegraph.html
 make -s porffor-pty-bench
 python3 scripts/porffor-bench.py <paseo> <web-ui-dir>

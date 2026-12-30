@@ -29,7 +29,6 @@ impl FramePacer {
     }
 
     /// Current clamped cap, or `None` when uncapped.
-    #[cfg(test)]
     pub const fn max_fps(&self) -> Option<u32> {
         self.max_fps
     }
@@ -39,13 +38,19 @@ impl FramePacer {
         self.max_fps.map(|fps| 1.0 / f64::from(fps))
     }
 
-    /// Updates the manual cap. Resets any pending deadline when the cap changes.
-    pub fn set_max_fps(&mut self, max_fps: Option<u32>) {
+    /// Updates the manual cap at `now_secs`. Returns `true` when the effective cap changed.
+    ///
+    /// Re-anchors `next_deadline` from `now_secs` when capped so lowering the limit paces the
+    /// very next repaint on the same frame, and clears or shortens any stale deadline when
+    /// raising or removing the cap.
+    pub fn set_max_fps(&mut self, max_fps: Option<u32>, now_secs: f64) -> bool {
         let next = max_fps.map(clamp_max_fps);
-        if self.max_fps != next {
-            self.max_fps = next;
-            self.next_deadline = None;
+        if self.max_fps == next {
+            return false;
         }
+        self.max_fps = next;
+        self.next_deadline = self.frame_interval().map(|interval| now_secs + interval);
+        true
     }
 
     /// Records the start of a frame at `now_secs` and computes the next frame deadline.
@@ -102,11 +107,33 @@ impl SharedFramePacer {
         self.origin.elapsed().as_secs_f64()
     }
 
-    pub fn set_max_fps(&self, max_fps: Option<u32>) {
+    pub fn max_fps(&self) -> Option<u32> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_max_fps(max_fps);
+            .max_fps()
+    }
+
+    pub fn set_max_fps(&self, max_fps: Option<u32>) -> bool {
+        let now = self.now_secs();
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_max_fps(max_fps, now)
+    }
+
+    /// Updates the cap and immediately reschedules repaints on `ctx` when it changed.
+    ///
+    /// Re-dispatches any pending repaint request on this pass through `egui`'s callback so a
+    /// stale longer wait in the event loop is shortened immediately when raising the cap, and
+    /// schedules a paced repaint if none was pending yet.
+    pub fn set_max_fps_and_reschedule(&self, max_fps: Option<u32>, ctx: &egui::Context) -> bool {
+        if !self.set_max_fps(max_fps) {
+            return false;
+        }
+        ctx.reschedule_repaints();
+        ctx.request_repaint();
+        true
     }
 
     pub fn begin_frame(&self) {
@@ -222,20 +249,38 @@ mod tests {
     }
 
     #[test]
-    fn set_max_fps_clamps_and_resets_deadline() {
+    fn set_max_fps_clamps_reanchors_and_cancels_stale_waits() {
         let mut pacer = FramePacer::new(Some(0));
         assert_eq!(pacer.max_fps(), Some(15));
 
+        // Unchanged effective cap returns false and keeps existing phase-locked deadline.
         pacer.begin_frame(1.0);
-        pacer.set_max_fps(Some(5000));
-        assert_eq!(pacer.max_fps(), Some(1000));
-        // Deadline cleared until next begin_frame, so no stale wait from old 15 FPS cap.
-        assert_eq!(pacer.pace_delay(Duration::ZERO, 1.001), Duration::ZERO);
+        assert!(!pacer.set_max_fps(Some(10), 1.001));
+        assert!(approx_eq(
+            pacer.pace_delay(Duration::ZERO, 1.001).as_secs_f64(),
+            1.0 / 15.0 - 0.001
+        ));
 
-        pacer.set_max_fps(None);
+        // Raising cap from 15 to 1000 cancels the stale 66.7ms deadline immediately.
+        assert!(pacer.set_max_fps(Some(5000), 1.001));
+        assert_eq!(pacer.max_fps(), Some(1000));
+        assert!(approx_eq(
+            pacer.pace_delay(Duration::ZERO, 1.001).as_secs_f64(),
+            1.0 / 1000.0
+        ));
+
+        // Removing cap clears deadline immediately.
+        assert!(pacer.set_max_fps(None, 1.002));
         assert_eq!(pacer.max_fps(), None);
-        pacer.begin_frame(2.0);
-        assert_eq!(pacer.pace_delay(Duration::ZERO, 2.0), Duration::ZERO);
+        assert_eq!(pacer.pace_delay(Duration::ZERO, 1.002), Duration::ZERO);
+
+        // Lowering cap from Uncapped to 30 re-anchors immediately (no uncapped leak on same frame).
+        assert!(pacer.set_max_fps(Some(30), 2.0));
+        assert_eq!(pacer.max_fps(), Some(30));
+        assert!(approx_eq(
+            pacer.pace_delay(Duration::ZERO, 2.0).as_secs_f64(),
+            1.0 / 30.0
+        ));
     }
 
     #[test]
@@ -265,6 +310,74 @@ mod tests {
         assert!(
             delays[0] >= Duration::from_millis(10) && delays[0] <= Duration::from_millis(20),
             "expected ~16.67ms paced delay, got {:?}",
+            delays[0]
+        );
+    }
+
+    #[test]
+    fn raising_max_fps_cancels_stale_long_delay_on_same_pass() {
+        let ctx = egui::Context::default();
+        let seen = Arc::new(Mutex::new(Vec::<Duration>::new()));
+        {
+            let seen = Arc::clone(&seen);
+            ctx.set_request_repaint_callback(move |info| {
+                seen.lock().unwrap().push(info.delay);
+            });
+        }
+        let pacer = SharedFramePacer::new(Some(15));
+        {
+            let pacer = pacer.clone();
+            ctx.map_request_repaint_callback(move |mut info| {
+                info.delay = pacer.pace_delay(info.delay);
+                info
+            });
+        }
+
+        // Frame starts at 15 FPS and requests an immediate repaint (~66.7ms paced delay).
+        pacer.begin_frame();
+        ctx.request_repaint();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(
+            seen.lock().unwrap()[0] >= Duration::from_millis(50),
+            "expected ~66.7ms delay at 15 FPS, got {:?}",
+            seen.lock().unwrap()[0]
+        );
+
+        // User raises Max FPS to Uncapped mid-frame: callback must re-fire immediately with 0ms
+        // even though viewport.repaint_delay was already Duration::ZERO.
+        assert!(pacer.set_max_fps_and_reschedule(None, &ctx));
+        let delays = seen.lock().unwrap().clone();
+        assert_eq!(delays.len(), 2);
+        assert_eq!(delays[1], Duration::ZERO);
+    }
+
+    #[test]
+    fn lowering_max_fps_paces_same_frame_repaint_without_uncapped_leak() {
+        let ctx = egui::Context::default();
+        let seen = Arc::new(Mutex::new(Vec::<Duration>::new()));
+        {
+            let seen = Arc::clone(&seen);
+            ctx.set_request_repaint_callback(move |info| {
+                seen.lock().unwrap().push(info.delay);
+            });
+        }
+        let pacer = SharedFramePacer::new(None);
+        {
+            let pacer = pacer.clone();
+            ctx.map_request_repaint_callback(move |mut info| {
+                info.delay = pacer.pace_delay(info.delay);
+                info
+            });
+        }
+
+        // Idle frame starts uncapped, then user lowers cap to 20 FPS mid-frame.
+        pacer.begin_frame();
+        assert!(pacer.set_max_fps_and_reschedule(Some(20), &ctx));
+        let delays = seen.lock().unwrap().clone();
+        assert_eq!(delays.len(), 1);
+        assert!(
+            delays[0] >= Duration::from_millis(40) && delays[0] <= Duration::from_millis(60),
+            "expected ~50ms paced delay on same frame, got {:?}",
             delays[0]
         );
     }

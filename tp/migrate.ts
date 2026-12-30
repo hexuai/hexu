@@ -1318,19 +1318,28 @@ function backupAndReplaceLink(linkPath: string, targetBinary: string, ctx: Migra
   return backupPath;
 }
 
+function releaseDesktopFile(dir: string): string | undefined {
+  for (const name of ["turbopaseo.desktop", "tpui.desktop"]) {
+    const file = join(dir, name);
+    if (existsSync(file)) return file;
+  }
+  return undefined;
+}
+
 function linkUiFiles(ctx: MigrateContext, backupUnmanagedDesktop = false): string | null {
   const opt = optDir(ctx);
   const bin = binDir(ctx);
   const appImageTarget = join(opt, "current", "tpui.AppImage");
   const uiTarget = existsSync(appImageTarget) ? appImageTarget : join(opt, "current", "tpui");
   const uiLink = join(bin, "tpui");
-  const uiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
+  const uiEntry = join(ctx.prefix, "share", "applications", "turbopaseo.desktop");
+  const legacyUiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
   if (!existsSync(uiTarget)) return null;
   mkdirSync(bin, { recursive: true });
   replaceLink(uiTarget, uiLink);
   let backupPath: string | null = null;
-  const desktopSrc = join(opt, "current", "tpui.desktop");
-  if (existsSync(desktopSrc)) {
+  const desktopSrc = releaseDesktopFile(join(opt, "current"));
+  if (desktopSrc !== undefined) {
     const entry = readFileSync(desktopSrc, "utf8")
       .replace(/^Exec=.*$/m, () => `Exec="${uiLink.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%")}"`)
       .replace(/^Icon=.*$/m, () => `Icon=${join(opt, "current", "tpui.png")}`)
@@ -1343,6 +1352,10 @@ function linkUiFiles(ctx: MigrateContext, backupUnmanagedDesktop = false): strin
       backupPath = nextBackupPath(uiEntry);
       replaceFile(backupPath, existing);
       replaceFile(uiEntry, entry);
+    }
+    const legacy = read(legacyUiEntry);
+    if (legacy !== undefined && legacy.includes(UI_MARKER)) {
+      rmSync(legacyUiEntry, { force: true });
     }
   }
   return backupPath;
@@ -1374,7 +1387,8 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
   const paseoLink = join(bin, win ? "paseo-tp.cmd" : "paseo-tp");
   const aliasLink = join(bin, win ? "paseo.cmd" : "paseo");
   const uiLink = join(bin, "tpui");
-  const uiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
+  const uiEntry = join(ctx.prefix, "share", "applications", "turbopaseo.desktop");
+  const legacyUiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
   const installedBinary = installedPaseoIn(ctx);
 
   const addManual = (cmd: string | null) => {
@@ -1825,12 +1839,15 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
     const uiTarget = safeReadlink(uiLink);
     const uiInfo = safeLstat(uiLink);
     const uiForeign = uiInfo !== undefined && (uiTarget === undefined || !uiTarget.startsWith(opt + "/"));
-    const desktopMissing = existsSync(join(opt, "current", "tpui.desktop")) && !existsSync(uiEntry);
+    const hasDesktopTemplate = releaseDesktopFile(join(opt, "current")) !== undefined;
+    const desktopMissing = hasDesktopTemplate && !existsSync(uiEntry);
     const existingDesktop = read(uiEntry);
     const desktopStale =
-      existsSync(join(opt, "current", "tpui.desktop")) &&
+      hasDesktopTemplate &&
       existingDesktop !== undefined &&
       !desktopExecMatches(existingDesktop, uiLink);
+    const legacyDesktop = read(legacyUiEntry);
+    const legacyManagedDesktop = hasDesktopTemplate && legacyDesktop !== undefined && legacyDesktop.includes(UI_MARKER);
     if (uiForeign) {
       const writable = isUserWritablePath(uiLink, ctx);
       const actionId = "links.backup_and_link_tpui";
@@ -1872,8 +1889,11 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
             }
           : undefined,
       );
-    } else if (uiTarget !== expectedUi || desktopMissing || desktopStale) {
-      const writable = isUserWritablePath(uiLink, ctx) && isUserWritablePath(uiEntry, ctx);
+    } else if (uiTarget !== expectedUi || desktopMissing || desktopStale || legacyManagedDesktop) {
+      const writable =
+        isUserWritablePath(uiLink, ctx) &&
+        isUserWritablePath(uiEntry, ctx) &&
+        (!legacyManagedDesktop || isUserWritablePath(legacyUiEntry, ctx));
       const actionId = "links.relink_tpui";
       const needsDesktopBackup = desktopStale && existingDesktop !== undefined && !existingDesktop.includes(UI_MARKER);
       const desktopBackupPreview = needsDesktopBackup ? nextBackupPath(uiEntry) : null;
@@ -1887,9 +1907,11 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
               ? `${uiLink} is missing or stale`
               : desktopMissing
                 ? `Desktop menu entry missing: ${uiEntry}`
-                : `Desktop menu entry ${uiEntry} points outside ${uiLink}`,
-          detail: "Relinking tpui updates bin/tpui and share/applications/tpui.desktop to the active release.",
-          path: uiTarget !== expectedUi ? uiLink : uiEntry,
+                : desktopStale
+                  ? `Desktop menu entry ${uiEntry} points outside ${uiLink}`
+                  : `Legacy managed desktop menu entry still present: ${legacyUiEntry}`,
+          detail: "Relinking tpui updates bin/tpui and share/applications/turbopaseo.desktop to the active release.",
+          path: uiTarget !== expectedUi ? uiLink : desktopMissing || desktopStale ? uiEntry : legacyUiEntry,
           source: "tp",
           fixable: writable,
           action_id: writable ? actionId : null,
@@ -3200,7 +3222,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
     if (existsSync(userAutostartDir)) {
       for (const entry of safeReaddir(userAutostartDir).sort()) {
         const lower = entry.toLowerCase();
-        if (!lower.includes("paseo") || lower.includes("tpui") || !lower.endsWith(".desktop")) continue;
+        if (!lower.includes("paseo") || lower.includes("tpui") || lower.includes("turbopaseo") || !lower.endsWith(".desktop")) continue;
         const full = join(userAutostartDir, entry);
         const content = read(full);
         if (content === undefined) continue;
@@ -3250,7 +3272,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
       if (!existsSync(sysAutoDir)) continue;
       for (const entry of safeReaddir(sysAutoDir).sort()) {
         const lower = entry.toLowerCase();
-        if (!lower.includes("paseo") || lower.includes("tpui") || !lower.endsWith(".desktop")) continue;
+        if (!lower.includes("paseo") || lower.includes("tpui") || lower.includes("turbopaseo") || !lower.endsWith(".desktop")) continue;
         if (hiddenAutostarts.has(entry)) continue;
         const full = join(sysAutoDir, entry);
         addFinding({

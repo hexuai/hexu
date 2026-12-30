@@ -1,4 +1,4 @@
-# Maintainer: Turbopaseo contributors
+# Maintainer: TurboPaseo contributors
 pkgbase=turbopaseo
 pkgname=('turbopaseo' 'tpui')
 pkgver=0.23.0
@@ -45,15 +45,15 @@ package_turbopaseo() {
 }
 
 package_tpui() {
-  pkgdesc='Ultra-fast native desktop UI for the Paseo daemon (fastframe + egui)'
+  pkgdesc='TurboPaseo native desktop UI for the Paseo daemon (fastframe + egui)'
   depends=('glibc' 'gcc-libs' 'libglvnd' 'wayland' 'libxkbcommon' 'libxcb' 'fontconfig')
   optdepends=('turbopaseo: native local Paseo daemon')
 
   local _bin="${_root}/builds/tpui/tpui"
   install -Dm755 "${_bin}" "${pkgdir}/usr/bin/tpui"
   install -Dm644 "${_root}/builds/tpui/tpui-licenses.txt" -t "${pkgdir}/usr/share/licenses/tpui"
-  install -Dm644 "${_root}/native/tpui/assets/tpui.desktop" \
-    "${pkgdir}/usr/share/applications/tpui.desktop"
+  install -Dm644 "${_root}/native/tpui/assets/turbopaseo.desktop" \
+    "${pkgdir}/usr/share/applications/turbopaseo.desktop"
   for _sz in 16x16 32x32 48x48 64x64 128x128 256x256 512x512; do
     install -Dm644 "${_root}/native/tpui/assets/icons/${_sz}/tpui.png" \
       "${pkgdir}/usr/share/icons/hicolor/${_sz}/apps/tpui.png"

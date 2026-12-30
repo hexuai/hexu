@@ -215,7 +215,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-map",
         name: "Map",
-        summary: "Sidebar page with a tile for every workspace, larger after a recent visit.",
+        summary: "See every workspace as a tile, larger after a recent visit.",
         adds: &[(Place::Page, "Page with all workspaces as tiles")],
         page: Some(ActiveView::Map),
         standalone: true,
@@ -223,7 +223,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-sweep",
         name: "Sweep",
-        summary: "Goes through the workspaces that were quiet for a week, to keep or archive them.",
+        summary: "Go through the workspaces that were quiet for a week, and keep or archive them.",
         adds: &[(Place::Page, "Page with one quiet workspace at a time")],
         page: Some(ActiveView::Sweep),
         standalone: true,
@@ -231,7 +231,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-import-sessions",
         name: "Import sessions",
-        summary: "Goes on with conversations from Claude Code, Codex and other apps.",
+        summary: "Go on with conversations from Claude Code, Codex and other apps.",
         adds: &[
             (Place::Page, "Page to find and import sessions"),
             (Place::Page, "Button on the New workspace page"),
@@ -258,7 +258,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: crate::bug_reports::PLUGIN_ID,
         name: "Bug reports",
-        summary: "Keeps crash logs and has an agent take a bug to a pull request.",
+        summary: "Keep crash logs and have an agent take a bug to a pull request.",
         adds: &[
             (Place::Page, "Page with crashes and the bugs you report"),
             (Place::Chat, "Question after a crash"),
@@ -322,7 +322,7 @@ impl<'a> Entry<'a> {
         let own = self.plugin.and_then(|plugin| plugin.description.as_deref());
         let own = own.filter(|text| !text.trim().is_empty());
         if let Some(text) = own.or(self.builtin.map(|ui| ui.summary)) {
-            return single_line_summary(text, 400);
+            return with_period(single_line_summary(text, 400));
         }
         if shown.adds.is_empty() {
             return "No description.".to_owned();
@@ -330,6 +330,14 @@ impl<'a> Entry<'a> {
         let adds: Vec<&str> = shown.adds.iter().map(|(_, text)| text.as_str()).collect();
         adds.join(", ")
     }
+}
+
+/// Some plugins end their description with a period and some do not. Those of settings all do.
+fn with_period(mut text: String) -> String {
+    if text.ends_with(|c: char| c.is_alphanumeric() || c == ')') {
+        text.push('.');
+    }
+    text
 }
 
 fn is_starting(plugin: &PluginListItem) -> bool {
@@ -833,7 +841,7 @@ fn show_row(
         p.foreground,
     );
     let summary = if discover {
-        row.listing(view).unwrap().description.clone()
+        with_period(row.listing(view).unwrap().description.trim().to_owned())
     } else {
         entry.summary(&shown)
     };
@@ -955,7 +963,7 @@ fn show_drawer(
     if let Some(text) = description {
         ui.label(wrapped_galley(
             ui,
-            text,
+            &with_period(text.trim().to_owned()),
             ui_font(Weight::Regular, 13.0),
             p.foreground,
             ui.available_width(),
@@ -1565,7 +1573,7 @@ fn show_compiler(
     card(ui, p, |ui| {
         let title = "Run compiled plugins";
         let folder = home_relative(&AppConfig::aot_cache_dir());
-        setting_row(ui, p, title, &format!("Loads the libraries in {folder}."), |ui| {
+        setting_row(ui, p, title, &format!("Load the libraries in {folder}."), |ui| {
             action.config_changed |=
                 toggle_switch(ui, p, &mut config.experimental_aot_plugins, title);
         });
@@ -1619,7 +1627,7 @@ fn show_plugin_catalog(
         count if count > 0 && config.experimental_plugin_catalog => {
             format!("The daemon reports client bundles for {}.", plural(count, "plugin"))
         }
-        _ => "Lists the client bundles the daemon reports.".to_owned(),
+        _ => "List the client bundles the daemon reports.".to_owned(),
     };
     setting_row(ui, p, title, &subtitle, |ui| {
         if toggle_switch(ui, p, &mut config.experimental_plugin_catalog, title) {
@@ -2176,6 +2184,20 @@ mod tests {
         let plugin = PluginListItem { name: None, ..alias() };
         let section = Section::with_settings(AppConfig::default(), vec![plugin], 660.0);
         assert!(section.has("Aliases details"), "{:?}", section.controls);
+    }
+
+    #[test]
+    fn the_descriptions_of_all_plugins_end_alike() {
+        for (given, shown) in [
+            ("Dark schemes and 3D controls", "Dark schemes and 3D controls."),
+            ("Ends stuck subagents.", "Ends stuck subagents."),
+            ("Cloud agents (beta)", "Cloud agents (beta)."),
+            ("Ready?", "Ready?"),
+        ] {
+            let plugin = PluginListItem { description: Some(given.into()), ..alias() };
+            assert_eq!(Entry::installed(&plugin).summary(&Shown::default()), shown);
+        }
+        assert_eq!(with_period(String::new()), "");
     }
 
     #[test]

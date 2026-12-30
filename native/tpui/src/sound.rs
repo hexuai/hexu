@@ -881,7 +881,7 @@ impl Synth {
 
 /// What to tell the user when [`Player::has_failed`].
 pub const NO_PLAYER: &str = if cfg!(target_os = "linux") {
-    "No program here can play the music. Install PipeWire's pw-cat, or ffplay."
+    "No program here can play the music. Install PipeWire’s pw-cat, or ffplay."
 } else {
     "The music cannot play. Check that this computer has a sound output."
 };
