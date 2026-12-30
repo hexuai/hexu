@@ -1625,10 +1625,10 @@ fn apply_winxp_style(style: &mut egui::Style) {
     style.spacing.menu_margin = egui::Margin::same(3);
     style.spacing.scroll = egui::style::ScrollStyle {
         floating: false,
-        bar_width: 13.0,
+        bar_width: win2k::SCROLL_BAR,
         handle_min_length: 24.0,
-        bar_inner_margin: 1.0,
-        bar_outer_margin: 1.0,
+        bar_inner_margin: 0.0,
+        bar_outer_margin: 0.0,
         foreground_color: false,
         ..egui::style::ScrollStyle::solid()
     };

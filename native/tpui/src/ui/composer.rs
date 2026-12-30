@@ -71,10 +71,10 @@ fn handle_session_drop(response: &egui::Response, ui: &Ui, state: &mut AppState,
     }
 }
 
-/// Space on each side of the conversation and of the message box. The Windows 2000 theme keeps the
-/// text off its wide scroll bar.
+/// Space on each side of the conversation and of the message box. The classic Windows themes keep
+/// the text off their wide scroll bar.
 fn column_margin() -> f32 {
-    if win2k::is_active() { win2k::SCROLL_BAR + 8.0 } else { SIDE_MARGIN }
+    if win2k::scroll_bar_room() > 0.0 { win2k::SCROLL_BAR + 8.0 } else { SIDE_MARGIN }
 }
 
 /// One toolbar select: what it shows, and what it says when there is only room for its icon.

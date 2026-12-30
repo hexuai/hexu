@@ -469,7 +469,7 @@ fn sync_vsync(frame: &mut eframe::Frame, vsync: bool) -> bool {
 impl eframe::App for PaseoApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.state.frame_pacer.begin_frame();
-        if self.state.palette.win2k {
+        if self.state.palette.win2k || self.state.palette.winxp {
             win2k::steer_scroll_bars(ctx, input);
         }
         #[cfg(target_os = "macos")]

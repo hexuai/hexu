@@ -18,6 +18,7 @@ use crate::theme::{Palette, ui_font, ui_px, ui_row};
 use crate::ui::composer::{latest_todos, usage_tone};
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::paint_fade;
+use crate::ui::sidebar::bar_bottom;
 use crate::ui::split;
 use crate::ui::tab_drag::{self, DragSource, TabBarDrag, VerticalTabDrag};
 use crate::ui::widgets::{
@@ -1183,13 +1184,16 @@ fn paint_floating_tab(
 }
 
 /// The ground of a tab of the workspace in classic Windows themes (Win2k beveled, WinXP orange-topped).
-pub(super) fn paint_classic_tab(ui: &Ui, p: &Palette, rect: Rect, active: bool, lit: bool) {
+/// Paints a tab of a header in a classic Windows theme. It reaches down to the sheet, whose color
+/// at the top is `sheet`.
+pub(super) fn paint_classic_tab(ui: &Ui, p: &Palette, rect: Rect, active: bool, lit: bool, sheet: Color32) {
+    let shape = rect.with_max_y(bar_bottom(ui, rect.center().y));
     if p.winxp {
-        let shape = rect.with_min_y(rect.top() + 1.0);
-        crate::winxp::paint_tab(ui.painter(), shape, active, lit && !active);
+        let shape = shape.with_min_y(rect.top() + 1.0);
+        crate::winxp::paint_tab(ui.painter(), shape, active, lit && !active, sheet);
         return;
     }
-    let shape = rect.with_min_y(rect.top() + if active { 1.0 } else { 3.0 });
+    let shape = shape.with_min_y(rect.top() + if active { 1.0 } else { 3.0 });
     crate::win2k::paint_tab(ui.painter(), shape, active);
     if lit {
         crate::win2k::paint_focus(ui.painter(), rect.shrink2(Vec2::new(3.0, 5.0)), p.foreground);
@@ -2759,10 +2763,14 @@ pub(super) const fn title_tail(cut: bool, trailing: f32) -> f32 {
 
 /// Fades out the end of a cut title where the close button shows.
 pub(super) fn cover_title_end(ui: &Ui, tab: Rect, fill: Color32) {
+    let is_classic = crate::win2k::is_active() || crate::winxp::is_active();
+    // The edges of a classic tab stay clear.
+    let tab = if is_classic { tab.shrink2(Vec2::new(2.0, 5.0)) } else { tab };
     let solid = tab.with_min_x(tab.right() - CLOSE_W + 3.0);
+    let right = if is_classic { 0 } else { 6 };
     let radius = CornerRadius {
-        ne: 6,
-        se: 6,
+        ne: right,
+        se: right,
         ..CornerRadius::ZERO
     };
     let fade = Rect::from_x_y_ranges(solid.left() - 14.0..=solid.left(), tab.y_range());
@@ -2883,7 +2891,7 @@ fn show_tab(
         paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), lit && bare && !classic);
     }
     let fill = if classic {
-        paint_classic_tab(ui, p, rect, active, lit);
+        paint_classic_tab(ui, p, rect, active, lit, crate::winxp::WINDOW);
         if p.winxp {
             if active { crate::winxp::WINDOW } else { crate::winxp::FACE }
         } else {

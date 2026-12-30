@@ -40,11 +40,21 @@ use std::hash::{Hash, Hasher};
 /// Panel header height including the bottom rule.
 pub const BAR_HEIGHT: f32 = 40.0;
 
+/// How much lower a header has its controls in the classic Windows themes, whose tabs stand on a
+/// sheet.
+const CLASSIC_DROP: f32 = 3.0;
+
 /// The centre line of a header above its hairline. Controls around it start on whole pixels.
 pub fn bar_center(ui: &Ui, bar: Rect) -> f32 {
     let scale = ui.pixels_per_point();
     let half = CONTROL_HEIGHT * 0.5;
-    ((bar.top() + (BAR_HEIGHT - 1.0) * 0.5 - half) * scale).round() / scale + half
+    let drop = if crate::win2k::is_active() || crate::winxp::is_active() { CLASSIC_DROP } else { 0.0 };
+    ((bar.top() + (BAR_HEIGHT - 1.0) * 0.5 - half + drop) * scale).round() / scale + half
+}
+
+/// The bottom of the header that has a control with this centre.
+pub fn bar_bottom(ui: &Ui, center: f32) -> f32 {
+    center - bar_center(ui, Rect::ZERO) + BAR_HEIGHT
 }
 const FOOTER_CONTROLS_HEIGHT: f32 = 48.0;
 /// Rows are inset from the panel edge so their hover fill has a margin.

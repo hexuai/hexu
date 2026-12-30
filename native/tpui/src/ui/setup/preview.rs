@@ -279,7 +279,7 @@ fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
     let width = text(painter, split + 7.0, middle, main.width() - 14.0, name, Weight::Medium, p.foreground);
     let tab = Rect::from_center_size(Pos2::new(split + 7.0 + width * 0.5, middle), Vec2::new(width + 14.0, ui_row(18.0)));
     if p.winxp {
-        winxp::paint_tab(painter, tab.with_max_y(main.top()), true, false);
+        winxp::paint_tab(painter, tab.with_max_y(main.top()), true, false, winxp::WINDOW);
         text(painter, split + 7.0, middle, main.width() - 14.0, name, Weight::Medium, p.foreground);
     } else {
         painter.set(behind, egui::Shape::rect_filled(tab.round_to_pixels(ui.pixels_per_point()), 4, p.surface3));

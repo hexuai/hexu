@@ -131,7 +131,9 @@ impl Rail {
         let tabs: Vec<Tab> = tabs.collect();
         let layout = Layout::left_to_right(Align::Center);
         let mut row = ui.new_child(UiBuilder::new().max_rect(strip).layout(layout));
-        row.set_clip_rect(strip.intersect(ui.clip_rect()));
+        // A classic tab reaches down to its sheet.
+        let bottom = super::sidebar::bar_bottom(ui, strip.center().y);
+        row.set_clip_rect(strip.with_max_y(bottom).intersect(ui.clip_rect()));
         // A wheel turns the strip sideways.
         row.style_mut().always_scroll_the_only_direction = true;
         // The strip paints its own fades.
@@ -350,7 +352,7 @@ impl Tab<'_> {
             hover_fill(palette)
         };
         if palette.win2k || palette.winxp {
-            super::tabs::paint_classic_tab(ui, palette, rect, self.selected, lit);
+            super::tabs::paint_classic_tab(ui, palette, rect, self.selected, lit, crate::winxp::WINDOW);
         } else if hot {
             if let Some(g) = palette.glass {
                 let style = if self.selected {
