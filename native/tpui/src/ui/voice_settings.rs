@@ -338,8 +338,30 @@ pub fn show_audio_settings(ui: &mut Ui, config: &mut AppConfig, p: &Palette) -> 
 }
 
 /// Renders Settings → Voice and returns any daemon config patch or local model action.
-pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
+pub fn show(
+    ui: &mut Ui,
+    p: &Palette,
+    review_manager_dictation_before_send: &mut bool,
+    voice: VoiceView<'_>,
+) -> VoiceOutcome {
+    dictation_heading(ui, p);
+    card(ui, p, |ui| {
+        setting_row(
+            ui,
+            p,
+            "Review before sending",
+            "Keep Manager Ctrl+Space dictation as a draft until you send it.",
+            |ui| {
+                toggle_switch(ui, p, review_manager_dictation_before_send, "Review before sending");
+            },
+        );
+    });
+    ui.add_space(12.0);
     show_controls(ui, p, voice, false)
+}
+
+fn dictation_heading(ui: &mut Ui, p: &Palette) {
+    section_heading(ui, p, "Dictation", "Speech to text for the message box, Manager, and Vibe mode.");
 }
 
 /// The controls of dictation, and those of voice mode unless `in_setup`. The setup wizard has the
@@ -375,13 +397,9 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, in_s
     let env_overrides = config.env_overrides.clone();
     let features = config.features.as_mut().expect("checked above");
 
-    section_heading(
-        ui,
-        p,
-        "Dictation",
-        "Speech to text for the message box and Vibe mode.",
-    );
-    if !in_setup {
+    if in_setup {
+        dictation_heading(ui, p);
+    } else {
         let stt = &features.dictation.stt;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
@@ -1956,6 +1974,7 @@ mod tests {
                 outcome = show(
                     ui,
                     &Palette::for_theme(ThemeKind::Light),
+                    &mut false,
                     VoiceView {
                         connected: true,
                         supported: true,
@@ -2074,6 +2093,7 @@ mod tests {
                 outcome = show(
                     ui,
                     &Palette::for_theme(ThemeKind::Light),
+                    &mut false,
                     VoiceView {
                         connected: true,
                         supported: true,
