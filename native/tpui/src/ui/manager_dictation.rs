@@ -249,9 +249,11 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| {
+            let mut out = ctx.run_ui(input, |ui| {
                 show_context(ui, &palette, &mut context, &mut preview)
-            })
+            });
+            out.textures_delta.clear();
+            out
         };
         let out = render(vec![]);
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
