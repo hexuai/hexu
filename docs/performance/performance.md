@@ -32,6 +32,14 @@ Use the links in each row to compare changes to the same part of the system.
 
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.
 
+## Workspace picker
+
+The [picker](../../native/tpui/src/ui/workspace_picker.rs) groups workspaces when the menu opens or the query, project data, workspace data or nesting changes. Scrolling visits the visible rows plus one extra row. The schedule trigger remembers the workspace for its current folder until the folder or workspace revision changes.
+
+On a four-core Linux Sortie VM, the original Spydr menu laid out 128 choices per pass in about 1.05 ms in a warm debug build. The work-count test bounds layout to 11 rows in a 640 × 520 window with 154 workspaces.
+
+With 128 project roots and 63 icons, ten icon misses took 43 to 48 µs scanning the roots and 1.79 to 1.86 µs checking ancestors from the closest first. Each of three alternating runs averaged 10,000 batches in an isolated Rust 1.101.0 probe compiled with `-O`. Neither measurement covers release frame time.
+
 ## Settings plugin list
 
 The expanded card separates two fixed-height runs. Only cards intersecting the viewport and the expanded card register controls. The index rebuilds when the query, filter or plugin data changes.
@@ -150,6 +158,10 @@ Changes: palette-only paint on typing/non-theme arrows; `tracked.rs` dirty count
 
 2026-12-29, VM `bench-fast`, `main` vs `cf691e0`, 3 alternating `--bench-scale` (µs, noise): `message.agent` `5.6-6.6→5.6`, `switch.seen` `1,727-1,807→1,754-1,806`, `frame.hover` `1,038-1,060→1,027-1,049`, `frame.scroll` `1,168-1,192→1,161-1,190`, `frame.sidebar` `228-230→228-230`. Setup 0.18 ms; 1st frame `102.1→103.5 ms` (12 Xvfb runs); `--bench-digest` 15/1,345 diffs (`palette.All`/`Commands`, `view.Settings`, deterministic); `strip="debuginfo"` keeps ~14.5 MB symbols in 120.4 MB binary.
 
+## Interface review
+
+2026-12-30, 4-core Xeon VM (no counters, clock switches between two speeds), `bench-fast`, `main` vs `09d327b`, 10 alternating `--bench-scale` (median µs, noise ±1%): `frame.scroll=100` `592→592`, `frame.sidebar=100` `346→344`, `frame.hover=1000` `1,034→1,030`, `frame.board=100` `628→636`, `switch.new=100` `3,265→3,235`, `switch.seen=100` `1,530→1,546`, `compose.type=1000` `874→868`, `palette.type=1000` `2,227→2,295` (stricter title matching), `find.type=10` `954→984`.
+
 ## Favorites in the statistics
 
 2026-12-29, load 44-92, 7.8 GB `paseo.db` (2.0M rows, ~14K messages), `release` (1 run each): full scan (warmed 2nd) `27.4 s` (8,815 prompts) vs `(scope, type)` index `3.3 s` (8,814; +1 arrived; later scans delta-only; ~90 dup-ID drops fixed via `(id, time)`). Fast hasher on 97,630 usage rows (4 alternating, load >100): ins `9.36→8.05G`, cyc `9.07→9.33G` (no time gain).
@@ -252,7 +264,7 @@ Load-independent UI work (before → now; p50 `(p95)` ins, p50 misses, p50 alloc
 ### Native, Porffor, xterm, and CLI improvements
 
 - PTY (`4367359`, `native/pty/pty.c`, `native/porffor/pty.mjs`): 1 MB `415.8→115.4 ms` / `12.88→8.27 ms` CPU / `33→24` events; 10 MB `3,888.9→1,758.8` / `104.4→80.8 ms`; idle `0.067→0.034 ms/s`.
-- `node:sqlite` (`29b99e4`, `patches/porffor/31-runtime-node-sqlite-cache-prepared-statements.patch`): 5K `.run()` `25.2→10.9`, `.get()` `28.3→13.0`, 50K `.all()` `48.0→36.5 ms`.
+- `node:sqlite` (`29b99e4`, `patches/porffor/06-runtime-node-add-node-sqlite-through-node-ffi.patch`, originally patch `31`): 5K `.run()` `25.2→10.9`, `.get()` `28.3→13.0`, 50K `.all()` `48.0→36.5 ms`.
 - `SerializeAddon` (`dcd5cb4`, `native/xterm`, identical hash): 2K `233.8→74.8`, 5K `612.4→179.9 ms`.
 - `tp/{daemon,index}.ts` (`ad67d4c`): dropped redundant `daemon status`, `Buffer.concat` copies, unchanged downloads (`.sha256` pre-check).
 

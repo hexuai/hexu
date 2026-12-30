@@ -5,18 +5,20 @@ use crate::bug_reports::needs::{AgentChoice, Check, Need};
 use crate::bug_reports::prompts::{Confidence, FollowUp, Verdict};
 use crate::bug_reports::{Action, BugReports, Case, Consent, Lack, Level, Progress, Run, Settings, Stage, Step, obstacle};
 use crate::display::{
-    format_duration_secs, home_relative, model_name, plural, provider_name, relative_time,
+    capitalize, format_duration_secs, home_relative, model_name, plural, provider_name, relative_time,
     single_line_summary,
 };
 use crate::icons::{BrandIcon, Icon};
 use crate::protocol::ProviderSnapshotEntry;
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::ui::detail_render::{cached_markdown_doc, code_well_frame};
 use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, checkbox, confirm_dialog, confirm_removal, copy_button,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, badge_width, card, checkbox, command_box, confirm_dialog,
+    confirm_removal, copy_button,
     dialog_backdrop, dialog_buttons, empty_state, growing_field, hairline, icon_line, lines_tooltip, menu_message, menu_row, muted,
-    notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_path, paint_spinner,
+    notice, page, page_header, paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_path, paint_spinner,
     paint_truncated_text,
     segmented_control, select, text_field, toggle_switch, tooltip, wrapped_galley,
 };
@@ -44,7 +46,7 @@ enum Do {
 const fn step_icon(step: Step) -> Icon {
     match step {
         Step::Cause => Icon::Search,
-        Step::Issue => Icon::CircleDot,
+        Step::Issue => Icon::Issue,
         Step::Fix => Icon::Wrench,
         Step::Pull => Icon::GitPullRequest,
     }
@@ -56,6 +58,11 @@ const fn consent_label(consent: Consent) -> &'static str {
         Consent::Ask => "Asks first",
         Consent::Automatic => "Automatic",
     }
+}
+
+/// The title of a case in one line. The message of a crash has names in backticks.
+fn title_line(case: &Case, most: usize) -> String {
+    single_line_summary(&case.title, most).replace('`', "")
 }
 
 /// How a case stands, in one or two words.
@@ -84,7 +91,7 @@ fn agent_name(choice: &AgentChoice, providers: &[ProviderSnapshotEntry]) -> Stri
     let mut name = provider_name(providers, &choice.provider);
     if let Some(model) = &choice.model {
         name.push_str(", ");
-        name.push_str(model_name(providers, &choice.provider, model));
+        name.push_str(&model_name(providers, &choice.provider, model));
     }
     if let Some(thinking) = &choice.thinking {
         name.push_str(", ");
@@ -232,7 +239,7 @@ fn show_overview(
     cases.sort_by_key(|case| std::cmp::Reverse(case.updated));
     let is_new = |case: &Case| case.stage == Stage::New && !case.muted;
     let groups: [(&str, Vec<&Case>); 3] = [
-        ("Waiting for you", cases.iter().copied().filter(|case| case.waits_for_user() || is_new(case) || case.stage == Stage::Stopped).collect()),
+        ("Open", cases.iter().copied().filter(|case| case.waits_for_user() || is_new(case) || case.stage == Stage::Stopped).collect()),
         ("In progress", cases.iter().copied().filter(|case| case.is_under_way()).collect()),
         ("History", cases.iter().copied().filter(|case| case.stage == Stage::Done || (case.stage == Stage::New && case.muted)).collect()),
     ];
@@ -258,12 +265,14 @@ fn show_group(ui: &mut Ui, p: &Palette, state: &AppState, title: &str, cases: &[
         return;
     }
     section_title(ui, p, title, Some(cases.len()));
+    // The dots of all rows stand in one column.
+    let badge_width = cases.iter().map(|case| badge_width(ui, standing(case).0)).fold(0.0, f32::max);
     list_card(ui, p, |ui| {
         for (at, case) in cases.iter().enumerate() {
             if at > 0 {
                 hairline(ui, p);
             }
-            show_row(ui, p, state, case, todo);
+            show_row(ui, p, state, case, badge_width, todo);
         }
     });
     ui.add_space(20.0);
@@ -273,14 +282,18 @@ fn show_group(ui: &mut Ui, p: &Palette, state: &AppState, title: &str, cases: &[
 fn case_facts(state: &AppState, case: &Case) -> String {
     let now = state.frame_now_secs;
     match state.bug_reports.crash(&case.id).filter(|_| case.is_crash) {
-        Some(log) => {
-            let page = if log.page.is_empty() { String::new() } else { format!(", on {}", page_name(&log.page)) };
-            let last = ago(log.last(), now);
-            if log.count < 2 { format!("Crash {last}{page}") } else { format!("Crash, {} times, last {last}{page}", log.count) }
-        }
+        Some(log) if log.count < 2 => format!("Crash {}", seen(log, now)),
+        Some(log) => format!("Crash, {}", seen(log, now)),
         None if case.is_crash => "Crash".into(),
         None => format!("Reported by you {}", ago(case.created, now)),
     }
+}
+
+/// How often and when, such as "3 times, last 2h ago, on Agent graph".
+fn seen(log: &crate::crash::CrashLog, now: i64) -> String {
+    let page = if log.page.is_empty() { String::new() } else { format!(", on {}", page_name(&log.page)) };
+    let last = ago(log.last(), now);
+    if log.count < 2 { format!("{last}{page}") } else { format!("{} times, last {last}{page}", log.count) }
 }
 
 /// Such as "2h ago", or "just now".
@@ -305,30 +318,31 @@ fn page_name(view: &str) -> String {
     name
 }
 
-fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width: f32, todo: &mut Vec<Do>) {
     let height = ui_row(56.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
     paint_hover(ui, p, resp.id, rect, CornerRadius::ZERO, resp.hovered() || resp.has_focus());
-    let icon_at = Pos2::new(rect.left() + 22.0, rect.center().y);
+    // In line with the content of a [`card`].
+    let icon_at = Pos2::new(rect.left() + 24.0, rect.center().y);
     if case.is_under_way() {
-        paint_spinner(ui.painter(), icon_at, 6.0, p.accent, ui.input(|i| i.time));
+        paint_spinner(ui.painter(), icon_at, 6.0, p.accent_text(), ui.input(|i| i.time));
     } else {
         let icon = if case.is_crash { Icon::TriangleAlert } else { Icon::Bug };
-        paint_icon(ui, icon, icon_at, 16.0, standing(case).1.color(p));
+        paint_icon(ui, icon, icon_at, 16.0, p.foreground_muted);
     }
     let (label, tone) = standing(case);
-    let mut right = rect.right() - 14.0;
-    let badge_rect = Rect::from_min_max(Pos2::new(right - 130.0, rect.top()), Pos2::new(right, rect.bottom()));
+    let mut right = rect.right() - 16.0;
+    let badge_rect = Rect::from_min_max(Pos2::new(right - badge_width, rect.top()), Pos2::new(right, rect.bottom()));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(badge_rect).layout(Layout::right_to_left(Align::Center)));
     badge(&mut child, p, tone, label);
-    right = child.min_rect().left() - 14.0;
+    right -= badge_width + 14.0;
     if rect.width() > 460.0 {
         right -= 74.0;
         paint_dots(ui, p, case, Pos2::new(right, rect.center().y));
         right -= 14.0;
     }
-    let left = rect.left() + 42.0;
-    let title = single_line_summary(&case.title, 160);
+    let left = rect.left() + 40.0;
+    let title = title_line(case, 160);
     paint_truncated_text(ui.painter(), left, rect.top() + height * 0.34, right - left, &title, ui_font(Weight::Medium, 13.0), p.foreground);
     let facts = case_facts(state, case);
     paint_truncated_text(ui.painter(), left, rect.top() + height * 0.69, right - left, &facts, ui_font(Weight::Regular, 12.0), p.foreground_muted);
@@ -344,7 +358,7 @@ fn step_look(p: &Palette, case: &Case, step: Step) -> (Color32, bool) {
     let is_now = case.step == step && !matches!(case.stage, Stage::New | Stage::Done);
     match (case.progress(step), case.stage) {
         (_, Stage::Stopped) if is_now => (Tone::Danger.color(p), true),
-        _ if is_now => (p.accent, true),
+        _ if is_now => (p.accent_text(), true),
         (Progress::Done, _) => (Tone::Success.color(p), true),
         _ => (p.foreground_extra_muted, false),
     }
@@ -375,7 +389,7 @@ fn show_flow(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<Do>) {
             let consent = settings.consent(step);
             let color = match consent {
                 Consent::Off => p.foreground_extra_muted,
-                Consent::Ask => p.accent,
+                Consent::Ask => p.accent_text(),
                 Consent::Automatic => Tone::Success.color(p),
             };
             Stop { step, color, is_filled: false, is_moving: false, detail: consent_label(consent), is_dim: consent == Consent::Off }
@@ -404,7 +418,7 @@ fn show_flow(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<Do>) {
                     todo.push(Do::Settings);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let (icon, tint) = if is_problem { (Icon::Info, Tone::Warning.color(p)) } else { (Icon::Bot, p.foreground_muted) };
+                    let (icon, tint) = if is_problem { (Icon::TriangleAlert, Tone::Warning.color(p)) } else { (Icon::Bot, p.foreground_muted) };
                     icon_line(ui, p, icon, tint, &text);
                 });
             });
@@ -472,7 +486,7 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let (icon, tint) = if check.met { (Icon::CircleCheck, Tone::Success.color(p)) } else { (Icon::CircleX, Tone::Warning.color(p)) };
+            let (icon, tint) = if check.met { (Icon::CircleCheck, Tone::Success.color(p)) } else { (Icon::TriangleAlert, Tone::Warning.color(p)) };
             // In line with [`icon_line`] in the card above.
             let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, ui_row(20.0)), Sense::hover());
             paint_icon(ui, icon, rect.center(), 16.0, tint);
@@ -487,7 +501,7 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
         });
         if let Some(command) = check.command.as_ref().filter(|_| !check.met) {
             ui.add_space(6.0);
-            show_command(ui, p, command);
+            command_box(ui, p, command);
         }
     }
     ui.add_space(12.0);
@@ -497,23 +511,6 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
         if again.show(ui, p).clicked() {
             todo.push(Do::Act(Action::Check));
         }
-    });
-}
-
-/// A command for a terminal with a button that copies it.
-fn show_command(ui: &mut Ui, p: &Palette, command: &str) {
-    let frame = egui::Frame::new().corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 4));
-    let frame = if p.win2k { frame.fill(crate::win2k::WINDOW).stroke(Stroke::new(1.0, p.border)) } else { frame.fill(p.surface2) };
-    frame.show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                copy_button(ui, p, "Copy the command", command);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let text = RichText::new(command).font(ui_mono(12.0)).color(p.foreground);
-                    ui.add(egui::Label::new(text).truncate().selectable(true));
-                });
-            });
-        });
     });
 }
 
@@ -647,7 +644,7 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
         todo.push(Do::Open(None));
     }
     ui.add_space(8.0);
-    let title = single_line_summary(&case.title, 200);
+    let title = title_line(case, 200);
     ui.add(egui::Label::new(RichText::new(title).font(ui_font(Weight::SemiBold, 18.0)).color(p.foreground)).wrap().selectable(true));
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
@@ -680,7 +677,7 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
                 _ => consent_label(settings.consent(step)),
             };
             let is_moving = is_now && case.is_under_way();
-            Stop { step, color: if is_next { p.accent } else { color }, is_filled, is_moving, detail, is_dim: !is_filled && !is_next }
+            Stop { step, color: if is_next { p.accent_text() } else { color }, is_filled, is_moving, detail, is_dim: !is_filled && !is_next }
         });
         show_track(ui, p, &stops);
     });
@@ -738,7 +735,7 @@ fn show_fix_offer(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case) -> (S
     let repository = case.repository(&state.config.bug_reports);
     let limit = if case.of_daemon {
         format!(
-            "This crash is in the Paseo daemon. A fix can change what {repository} has of it, such as its native parts and its build. \
+            "This crash is in the daemon. A fix can change what {repository} has of it, such as its native parts and its build. \
              For a change in its paseo folder, which is a repository of its own, TPUI opens no pull request."
         )
     } else if case.triage.as_ref().is_some_and(|triage| !triage.fixable) {
@@ -949,9 +946,11 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
         Stage::Done => {
             let (icon, tone) = match standing(case).1 {
                 Tone::Neutral => (Icon::Info, Tone::Info),
+                Tone::Warning => (Icon::TriangleAlert, Tone::Warning),
                 tone => (Icon::CircleCheck, tone),
             };
-            icon_line(ui, p, icon, tone.color(p), &case.note);
+            let note = if tone == Tone::Warning { format!("{}, and checks failed", case.note) } else { case.note.clone() };
+            icon_line(ui, p, icon, tone.color(p), &note);
             let is_known = case.triage.is_none() && case.is_crash;
             let is_open = case.progress(Step::Fix) != Progress::Done && case.pull_link.is_none();
             let lacks_checkout = is_open && reports.lacks(case, Step::Fix) == Some(Lack::Checkout);
@@ -1058,6 +1057,7 @@ fn show_change(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
     let mut is_open = ui.data(|data| data.get_temp(key)).unwrap_or(false);
     let (added, removed) = change.files.iter().fold((0, 0), |(added, removed), file| (added + file.added, removed + file.removed));
     ui.horizontal(|ui| {
+        ui.set_min_height(ui_row(CONTROL_HEIGHT));
         paint_label_icon(ui, Icon::FileDiff, p.foreground_muted);
         ui.label(RichText::new(plural(change.files.len(), "file")).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
         ui.label(RichText::new(format!("+{added}")).font(ui_mono(12.0)).color(Tone::Success.color(p)));
@@ -1067,6 +1067,9 @@ fn show_change(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
             if TextButton::new(ButtonKind::Ghost, label).icon(Icon::Eye).show(ui, p).clicked() {
                 is_open = !is_open;
                 ui.data_mut(|data| data.insert_temp(key, is_open));
+                if is_open && matches!(state.bug_reports.diff(&case.id), Some(Err(_))) {
+                    todo.push(Do::Act(Action::ShowChange(case.id.clone())));
+                }
                 ui.ctx().request_repaint();
             }
         });
@@ -1086,6 +1089,13 @@ fn show_change(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
         return;
     };
     ui.add_space(6.0);
+    let lines = match lines {
+        Ok(lines) => lines,
+        Err(error) => {
+            icon_line(ui, p, Icon::TriangleAlert, Tone::Warning.color(p), &format!("The change cannot be shown: {error}"));
+            return;
+        }
+    };
     show_lines(ui, p, ("bug_change", &case.id), lines, 380.0, |line| {
         let is_file = line.starts_with("diff ") || line.starts_with("+++") || line.starts_with("---") || line.starts_with("index ");
         match line.as_bytes().first() {
@@ -1114,7 +1124,7 @@ fn show_lines(
 ) {
     let font = ui_mono(12.0);
     let row = ui_row(18.0);
-    egui::Frame::new().fill(p.surface2).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius::same(6)).show(ui, |ui| {
+    code_well_frame(p).inner_margin(Margin::symmetric(0, 6)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let area = egui::ScrollArea::both().id_salt(id).max_height(height.min(row * lines.len() as f32 + 12.0)).auto_shrink([false, true]);
         area.show_rows(ui, row, lines.len(), |ui, range| {
@@ -1170,7 +1180,7 @@ fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mu
         let mut shown = false;
         if let Some(issue) = &case.issue_link {
             let (icon, tone) = match issue.state {
-                LinkState::Open => (Icon::CircleDot, Tone::Success),
+                LinkState::Open => (Icon::Issue, Tone::Success),
                 _ => (Icon::CircleCheck, Tone::Neutral),
             };
             show_link(ui, p, issue, "Issue", state_text(issue.state), (icon, tone), todo);
@@ -1183,7 +1193,7 @@ fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mu
             let text = if case.is_draft() && pull.state == LinkState::Open { "draft" } else { state_text(pull.state) };
             show_link(ui, p, pull, "Pull request", text, pull_look(pull.state, case.is_draft()), todo);
             if pull.state == LinkState::Open {
-                egui::Frame::new().inner_margin(Margin { left: 42, right: 14, top: 0, bottom: 12 }).show(ui, |ui| {
+                egui::Frame::new().inner_margin(Margin { left: 40, right: 16, top: 0, bottom: 12 }).show(ui, |ui| {
                     show_status(ui, p, state, case, todo);
                 });
             }
@@ -1200,7 +1210,7 @@ fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mu
             if shown {
                 hairline(ui, p);
             }
-            egui::Frame::new().inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 10 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
                 show_recheck(ui, p, state, case, todo);
             });
         }
@@ -1279,10 +1289,11 @@ fn show_link(ui: &mut Ui, p: &Palette, link: &Link, what: &str, state: &str, (ic
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(42.0)), Sense::click());
     paint_hover(ui, p, resp.id, rect, CornerRadius::same(8), resp.hovered() || resp.has_focus());
     let y = rect.center().y;
-    paint_icon(ui, icon, Pos2::new(rect.left() + 22.0, y), 16.0, tone.color(p));
+    // In line with the content of a [`card`].
+    paint_icon(ui, icon, Pos2::new(rect.left() + 24.0, y), 16.0, tone.color(p));
     let text = format!("{what} #{}, {state}", link.number);
-    paint_truncated_text(ui.painter(), rect.left() + 42.0, y, rect.width() - 80.0, &text, ui_font(Weight::Medium, 13.0), p.foreground);
-    paint_icon(ui, Icon::ExternalLink, Pos2::new(rect.right() - 20.0, y), 14.0, p.foreground_muted);
+    paint_truncated_text(ui.painter(), rect.left() + 40.0, y, rect.width() - 80.0, &text, ui_font(Weight::Medium, 13.0), p.foreground);
+    paint_icon(ui, Icon::ExternalLink, Pos2::new(rect.right() - 23.0, y), 14.0, p.foreground_muted);
     resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &text));
     let resp = tooltip(resp, p, &link.url, None);
     if resp.clicked() {
@@ -1317,7 +1328,8 @@ fn show_status(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
         if case.status.is_none() {
             ui.label(muted(p, "Not looked at yet"));
         }
-        if IconButton::new(Icon::RefreshCw, "Look again").small().show(ui, p).clicked() {
+        // Otherwise the button below the links checks GitHub.
+        if case.is_under_way() && IconButton::new(Icon::RefreshCw, "Check GitHub").small().show(ui, p).clicked() {
             todo.push(Do::Act(Action::Refresh(case.id.clone())));
         }
     });
@@ -1368,13 +1380,21 @@ fn show_diagnosis(ui: &mut Ui, p: &Palette, case: &Case) {
             }
         });
         ui.add_space(10.0);
-        ui.add(egui::Label::new(RichText::new(&triage.cause).font(ui_font(Weight::Regular, 13.0)).color(p.foreground)).wrap().selectable(true));
+        show_prose(ui, p, &triage.cause, false);
         if !triage.related.is_empty() {
             ui.add_space(8.0);
-            ui.add(egui::Label::new(muted(p, format!("Related: {}", triage.related))).wrap().selectable(true));
+            show_prose(ui, p, &format!("Related: {}", triage.related), true);
         }
     });
     ui.add_space(16.0);
+}
+
+/// What an agent wrote, as Markdown.
+fn show_prose(ui: &mut Ui, p: &Palette, text: &str, muted: bool) {
+    let style = crate::markdown::MdStyle { font_size: 13.0, code_font_size: 12.0, muted };
+    let doc = cached_markdown_doc(text);
+    let mut doc = doc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    ui.push_id(text, |ui| doc.render(ui, &p.on_card(), style, None));
 }
 
 /// `text` without the line breaks inside its paragraphs, which a commit message has. Lists keep theirs.
@@ -1395,7 +1415,7 @@ fn show_fix(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
     let Some(fix) = &case.fix else { return };
     section_title(ui, p, "Fix", None);
     card(ui, p, |ui| {
-        ui.add(egui::Label::new(RichText::new(flowing(&fix.summary)).font(ui_font(Weight::Regular, 13.0)).color(p.foreground)).wrap().selectable(true));
+        show_prose(ui, p, &flowing(&fix.summary), false);
         for check in &fix.checks {
             ui.add_space(6.0);
             let (icon, tone) = if check.passed { (Icon::CircleCheck, Tone::Success) } else { (Icon::CircleX, Tone::Danger) };
@@ -1404,7 +1424,7 @@ fn show_fix(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
         }
         if !fix.risks.is_empty() {
             ui.add_space(8.0);
-            ui.add(egui::Label::new(muted(p, format!("To look at: {}", fix.risks))).wrap());
+            show_prose(ui, p, &format!("To look at: {}", fix.risks), true);
         }
         if case.change.is_some() {
             ui.add_space(10.0);
@@ -1436,8 +1456,8 @@ fn show_evidence(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: 
         ui.add_space(8.0);
         let after = format_duration_secs(log.uptime.cast_signed());
         ui.label(muted(p, match (log.is_of_daemon(), log.ended) {
-            (true, _) if log.version.is_empty() => "The Paseo daemon ended.".to_owned(),
-            (true, _) => format!("The Paseo daemon ended, in version {}.", log.version),
+            (true, _) if log.version.is_empty() => "The daemon ended.".to_owned(),
+            (true, _) => format!("The daemon ended, in version {}.", log.version),
             (_, true) => format!("TPUI ended, {after} after the start, in version {}.", log.version),
             (_, false) => format!("TPUI went on, {after} after the start, in version {}.", log.version),
         }));
@@ -1478,19 +1498,25 @@ fn show_history(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &
             let room = ui.available_width() - 24.0 - 70.0;
             let galley = wrapped_galley(ui, &event.text, font, p.foreground, room);
             let height = (galley.size().y + 10.0).max(ui_row(28.0));
-            let sense = if event.url.is_empty() { Sense::hover() } else { Sense::click() };
+            let is_link = !event.url.is_empty();
+            let sense = if is_link { Sense::click() } else { Sense::hover() };
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), sense);
             let dot = Pos2::new(rect.left() + 6.0, rect.top() + ui_row(14.0));
             if at + 1 < count {
                 ui.painter().vline(dot.x, (dot.y + 6.0)..=(rect.bottom() + ui_row(14.0) - 6.0), Stroke::new(1.0, p.border_accent));
             }
-            ui.painter().circle_filled(dot, 3.0, if at == 0 { p.accent } else { p.foreground_extra_muted });
-            let color = if resp.hovered() && !event.url.is_empty() { p.accent } else { p.foreground };
+            ui.painter().circle_filled(dot, 3.0, if at == 0 { standing(case).1.fill(p) } else { p.foreground_extra_muted });
+            let color = if is_link && (resp.hovered() || resp.has_focus()) { p.accent_text() } else { p.foreground };
             let top = dot.y - galley.rows.first().map_or(8.0, |row| row.height() * 0.5);
             ui.painter().galley_with_override_text_color(Pos2::new(rect.left() + 24.0, top), galley, color);
             let time = relative_time(event.at, state.frame_now_secs);
-            paint_cached_text(ui.painter(), Pos2::new(rect.right(), dot.y), Align2::RIGHT_CENTER, time, ui_font(Weight::Regular, 12.0), p.foreground_muted);
-            if resp.clicked() {
+            paint_cached_text(ui.painter(), Pos2::new(rect.right(), dot.y), Align2::RIGHT_CENTER, &time, ui_font(Weight::Regular, 12.0), p.foreground_muted);
+            resp.widget_info(|| WidgetInfo::labeled(if is_link { Role::Link } else { Role::Label }, true, format!("{}, {time}", event.text)));
+            if !is_link {
+                continue;
+            }
+            paint_focus_ring(ui, p, rect.expand2(Vec2::new(6.0, 0.0)), &resp);
+            if tooltip(resp.on_hover_cursor(egui::CursorIcon::PointingHand), p, &event.url, None).clicked() {
                 todo.push(Do::Url(event.url.clone()));
             }
         }
@@ -1554,7 +1580,7 @@ pub fn show_stop_question(ctx: &egui::Context, state: &mut AppState, is_covered:
         return;
     }
     let p = state.palette;
-    let titles: Vec<String> = state.bug_reports.cases().iter().filter(|case| case.is_under_way()).map(|case| single_line_summary(&case.title, 90)).collect();
+    let titles: Vec<String> = state.bug_reports.cases().iter().filter(|case| case.is_under_way()).map(|case| title_line(case, 90)).collect();
     let content = |ui: &mut Ui| {
         ui.label(muted(&p, "Bug reports is off now, but an agent still works on:"));
         for title in &titles {
@@ -1601,14 +1627,16 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         ui.spacing_mut().item_spacing.y = 4.0;
         let ended = log.is_some_and(|log| log.ended);
         let title = match (case.of_daemon, ended) {
-            (true, _) => "The Paseo daemon crashed",
+            (true, _) => "The daemon crashed",
             (_, true) => "TPUI crashed",
             (_, false) => "Something in TPUI crashed",
         };
         ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 16.0)).color(p.foreground));
-        ui.label(muted(&p, case_facts(state, case)));
+        // The title says that it is a crash.
+        let facts = log.map_or_else(|| case_facts(state, case), |log| capitalize(&seen(log, state.frame_now_secs)));
+        ui.label(muted(&p, facts));
         ui.add_space(8.0);
-        egui::Frame::new().fill(p.surface2).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+        code_well_frame(&p.on_card()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let message = single_line_summary(&case.title, 220);
             ui.add(egui::Label::new(RichText::new(message).font(ui_mono(12.0)).color(p.foreground)).wrap());
@@ -1619,7 +1647,7 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
             ui.add_space(4.0);
         }
         if let Some(issue) = &case.issue_link {
-            icon_line(ui, &p, Icon::CircleDot, Tone::Info.color(&p), &format!("Issue #{} is about this crash. Nobody has opened a pull request yet.", issue.number));
+            icon_line(ui, &p, Icon::Issue, Tone::Info.color(&p), &format!("Issue #{} is about this crash. Nobody has opened a pull request yet.", issue.number));
             ui.add_space(4.0);
         }
         match (&problem, &agent) {
@@ -1704,13 +1732,13 @@ pub fn show_settings(
     let mut todo = Vec::new();
     crate::ui::settings::group_heading(ui, p, Icon::Bug, "Bug reports", "Choose how TPUI handles crashes and reports you file.");
     card(ui, p, |ui| {
-        setting_row(ui, p, "Bug reports", "Keeps a log of each crash and can have an agent look for the cause.", |ui| {
+        setting_row(ui, p, "Bug reports", "Keep a log of each crash, and have an agent look for the cause.", |ui| {
             toggle_switch(ui, p, is_on, "Bug reports");
         });
         if *is_on {
             row_rule(ui, p);
-            setting_row(ui, p, "Crashes of the Paseo daemon", "Looks for them in its log when TPUI connects to the daemon of this computer. Fixes begin only when you say so.", |ui| {
-                toggle_switch(ui, p, &mut settings.daemon, "Crashes of the Paseo daemon");
+            setting_row(ui, p, "Daemon crashes", "Look for them in its log when TPUI connects to the daemon of this computer. Fixes begin only when you say so.", |ui| {
+                toggle_switch(ui, p, &mut settings.daemon, "Daemon crashes");
             });
         }
     });
@@ -1754,7 +1782,7 @@ pub fn show_settings(
     card(ui, p, |ui| {
         show_repository(ui, p, settings);
         row_rule(ui, p);
-        setting_row(ui, p, "Look for known crashes first", "Searches GitHub for the Bug ID. If a pull request is open already, you are not asked.", |ui| {
+        setting_row(ui, p, "Look for known crashes first", "Search GitHub for the Bug ID. If a pull request is open already, you are not asked.", |ui| {
             toggle_switch(ui, p, &mut settings.look_up, "Look for known crashes first");
         });
         row_rule(ui, p);
@@ -1991,11 +2019,11 @@ fn show_model(ui: &mut Ui, p: &Palette, settings: &mut Settings, providers: &[Pr
     let models = provider.models.as_deref().unwrap_or_default();
     row_rule(ui, p);
     setting_row(ui, p, "Model", "Finding a cause takes a strong model.", |ui| {
-        let name = settings.agent.model.as_deref().map_or("Provider default", |id| model_name(providers, &provider.provider, id));
+        let name = settings.agent.model.as_deref().map_or("Provider default".into(), |id| model_name(providers, &provider.provider, id));
         let menu_width = crate::ui::widgets::model_menu_width(ui, &provider.provider, models, true);
         let style = SelectStyle { width: Some(190.0), menu_width, ..SelectStyle::default() };
         let mut picked = None;
-        select(ui, p, "bug_model", name, style, |ui| {
+        select(ui, p, "bug_model", &name, style, |ui| {
             picked = crate::ui::widgets::model_menu(ui, p, &provider.provider, models, settings.agent.model.as_deref(), true, 0.0);
         });
         if let Some(model) = picked {

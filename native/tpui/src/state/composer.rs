@@ -609,6 +609,7 @@ impl AppState {
             model: self.new_workspace.model.clone(),
             mode_id: self.new_workspace.mode_id.clone(),
             thinking_option_id: self.new_workspace.thinking_option_id.clone(),
+            provider_options: self.new_workspace.provider_options.clone(),
             subscription_account_id,
             daybreak,
             initial_prompt,

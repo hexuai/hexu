@@ -1,5 +1,5 @@
 diff --git a/runtime/node/perf_hooks.js b/runtime/node/perf_hooks.js
-index aa67ccf..f161bc9 100644
+index aa67ccf..cb7907e 100644
 --- a/runtime/node/perf_hooks.js
 +++ b/runtime/node/perf_hooks.js
 @@ -1,4 +1,4 @@
@@ -8,73 +8,56 @@ index aa67ccf..f161bc9 100644
  import { DOMException } from './internal/domexception.js';
  import { structuredClone } from './internal/web.js';
  import { codedError, errIllegalConstructor, errInvalidArgValue, errMissingArgs } from './internal/errors.js';
-@@ -234,4 +234,68 @@ Object.assign(perf, {
+@@ -234,4 +234,51 @@ Object.assign(perf, {
    }
  });
  
 -export default { performance: perf, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceObserver };
-+class EventLoopDelayMonitor {
-+  constructor(resolution) {
-+    this._resolution = resolution;
-+    this._timer = null;
-+    this.reset();
-+  }
-+
-+  enable() {
-+    if (this._timer !== null) return false;
-+    let previous = perf.now();
-+    this._timer = setInterval(() => {
-+      const now = perf.now();
-+      const delay = Math.max(1, Math.round((now - previous) * 1e6));
-+      previous = now;
-+      this.max = Math.max(this.max, delay);
-+      this.min = Math.min(this.min, delay);
-+      this.count++;
-+      // Logarithmic buckets keep memory bounded while preserving relative precision.
-+      const bucket = Math.floor(Math.log(delay) / Math.log(1.01));
-+      this._buckets.set(bucket, (this._buckets.get(bucket) ?? 0) + 1);
-+    }, this._resolution).unref();
-+    return true;
-+  }
-+
-+  disable() {
-+    if (this._timer === null) return false;
-+    clearInterval(this._timer);
-+    this._timer = null;
-+    return true;
-+  }
-+
-+  reset() {
-+    this.count = 0;
-+    this.min = 2 ** 63;
-+    this.max = 0;
-+    this._buckets = new Map();
-+  }
-+
-+  percentile(percentile) {
-+    if (typeof percentile !== 'number') throw new TypeError('percentile must be a number');
-+    if (!(percentile > 0 && percentile <= 100)) throw new RangeError('percentile is out of range');
-+    if (this.count === 0) return 0;
-+    if (percentile === 100) return this.max;
-+
-+    const target = Math.ceil(this.count * percentile / 100);
-+    let samples = 0;
-+    for (const bucket of [...this._buckets.keys()].sort((a, b) => a - b)) {
-+      samples += this._buckets.get(bucket);
-+      if (samples >= target) {
-+        return Math.min(this.max, Math.round(1.01 ** (bucket + 1)) - 1);
-+      }
-+    }
-+    return this.max;
-+  }
-+}
-+
 +export function monitorEventLoopDelay({ resolution = 10 } = {}) {
 +  if (typeof resolution !== 'number') throw new TypeError('resolution must be a number');
-+  if (!Number.isInteger(resolution) || resolution < 1) {
-+    throw new RangeError('resolution must be a positive integer');
-+  }
-+  return new EventLoopDelayMonitor(resolution);
++  if (!Number.isInteger(resolution) || resolution < 1) throw new RangeError('resolution must be a positive integer');
++  let timer = null, buckets = new Map();
++  const m = {
++    count: 0, min: 2 ** 63, max: 0,
++    enable() {
++      if (timer !== null) return false;
++      let prev = perf.now();
++      timer = setInterval(() => {
++        const now = perf.now(), d = Math.max(1, Math.round((now - prev) * 1e6));
++        prev = now;
++        m.max = Math.max(m.max, d);
++        m.min = Math.min(m.min, d);
++        m.count++;
++        const b = Math.floor(Math.log(d) / Math.log(1.01));
++        buckets.set(b, (buckets.get(b) ?? 0) + 1);
++      }, resolution).unref();
++      return true;
++    },
++    disable() {
++      if (timer === null) return false;
++      clearInterval(timer);
++      timer = null;
++      return true;
++    },
++    reset() {
++      m.count = 0;
++      m.min = 2 ** 63;
++      m.max = 0;
++      buckets = new Map();
++    },
++    percentile(p) {
++      if (typeof p !== 'number') throw new TypeError('percentile must be a number');
++      if (!(p > 0 && p <= 100)) throw new RangeError('percentile is out of range');
++      if (m.count === 0) return 0;
++      if (p === 100) return m.max;
++      let target = Math.ceil(m.count * p / 100), seen = 0;
++      for (const b of [...buckets.keys()].sort((a, b) => a - b)) {
++        if ((seen += buckets.get(b)) >= target) return Math.min(m.max, Math.round(1.01 ** (b + 1)) - 1);
++      }
++      return m.max;
++    },
++  };
++  return m;
 +}
 +
 +export default { performance: perf, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceObserver, monitorEventLoopDelay };

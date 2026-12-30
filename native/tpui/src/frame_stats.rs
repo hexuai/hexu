@@ -8,6 +8,10 @@ pub const FRAMES: usize = 240;
 /// How many seconds are kept.
 pub const SECONDS: usize = 60;
 pub const TRAFFIC_PREVIEW_SECONDS: usize = 16;
+/// Steady-state interval between bottom-right HUD FPS updates.
+const HUD_WINDOW_SECS: f64 = 0.5;
+/// Shorter first HUD sample window after changing VSync or Max FPS (exact 1/4 s in f64).
+const HUD_FAST_WINDOW_SECS: f64 = 0.25;
 
 /// CPU time of a frame that was drawn, in microseconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,6 +60,7 @@ pub struct FrameStats {
     pub hud: (f32, f64),
     hud_start: f64,
     hud_frame: u64,
+    hud_window: f64,
     pub frames_drawn: u64,
     /// Passes that ran again because the first one was discarded.
     pub extra_passes: u64,
@@ -77,6 +82,7 @@ impl FrameStats {
             hud: (0.0, 0.0),
             hud_start: 0.0,
             hud_frame: 0,
+            hud_window: HUD_WINDOW_SECS,
             frames_drawn: 0,
             extra_passes: 0,
             gpu: None,
@@ -107,12 +113,13 @@ impl FrameStats {
         self.layout_us = 0.0;
         self.frames_drawn += 1;
         let elapsed = now - self.hud_start;
-        if self.hud_frame == 0 || elapsed >= 0.5 {
-            if self.hud_frame != 0 {
+        if self.hud_frame == 0 || elapsed >= self.hud_window {
+            if self.hud_frame != 0 && elapsed > 0.0 {
                 self.hud = (self.ema_cpu_us as f32, (self.frames_drawn - self.hud_frame) as f64 / elapsed);
             }
             self.hud_start = now;
             self.hud_frame = self.frames_drawn;
+            self.hud_window = HUD_WINDOW_SECS;
         }
 
         let passed = self.current.map_or(0.0, |current| now.floor() - current.started.floor());
@@ -150,6 +157,14 @@ impl FrameStats {
             wire_bytes = wire_rate;
         }
         self.current = Some(started);
+    }
+
+    /// Restarts the HUD frame-rate sample window from `now` so a new VSync or Max FPS setting
+    /// is reflected promptly without blending frames from the previous cap.
+    pub fn reset_fps_window(&mut self, now: f64) {
+        self.hud_start = now;
+        self.hud_frame = self.frames_drawn;
+        self.hud_window = HUD_FAST_WINDOW_SECS;
     }
 
     /// Adds a pass of the interface code to the frame in progress.
@@ -280,5 +295,29 @@ mod tests {
         assert_eq!(stats.seconds.len(), 1);
         assert!((stats.seconds[0].wire_bytes - 3072.0).abs() < 1.0);
         crate::turbopaseo::wire_telemetry_reset();
+    }
+
+    #[test]
+    fn reset_fps_window_drops_old_samples_and_fast_tracks_first_update() {
+        let mut stats = FrameStats::new(true);
+        // Run 0.4s at 120 FPS (48 frames after initial frame).
+        for i in 0..=48 {
+            stats.begin_frame(10.0 + i as f64 / 120.0, || None, None, None);
+            stats.record_pass(Duration::from_micros(100), true);
+        }
+        // Switch cap at t = 10.5 to 20 FPS: discard prior 120 FPS frames from the HUD window.
+        stats.reset_fps_window(10.5);
+        for i in 1..=5 {
+            stats.begin_frame(10.5 + i as f64 / 20.0, || None, None, None);
+            stats.record_pass(Duration::from_micros(100), true);
+        }
+        // After 0.25s (5 frames at 20 FPS), HUD already reports 20 FPS instead of blending 120 FPS.
+        assert!((stats.hud.1 - 20.0).abs() < 0.01, "expected 20 fps, got {}", stats.hud.1);
+
+        // Steady-state window returns to 0.5s after the fast update.
+        stats.begin_frame(11.10, || None, None, None);
+        assert!((stats.hud.1 - 20.0).abs() < 0.01);
+        stats.begin_frame(11.25, || None, None, None);
+        assert!((stats.hud.1 - 4.0).abs() < 0.01);
     }
 }

@@ -1,7 +1,7 @@
 //! How the daemon runs agents. These settings apply to every window and phone connected to it.
 
 use crate::display::{plural, provider_entry_name};
-use crate::icons::{BrandIcon, Icon};
+use crate::icons::Icon;
 use crate::protocol::{
     DaemonConfig, ProviderConfigField, ProviderSnapshotEntry, WorkspaceSandboxSettings, browser_tools_patch,
 };
@@ -9,7 +9,7 @@ use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, MenuRow, SelectStyle, TextButton, Tone, card, growing_field, menu_row,
-    muted, notice, paint_brand_icon, paint_icon, select, text_field, toggle_switch,
+    muted, notice, paint_provider, select, text_field, toggle_switch,
 };
 use egui::Ui;
 use serde_json::{Value, json};
@@ -394,7 +394,7 @@ fn show_workspace_sandbox_section(
 
         if let Some(err) = draft.as_ref().and_then(|d| d.error.as_deref()) {
             rows.ui.add_space(12.0);
-            notice(rows.ui, rows.p, Icon::TriangleAlert, Tone::Danger, err);
+            notice(rows.ui, rows.p, Icon::CircleAlert, Tone::Danger, err);
         }
 
         if draft.is_some() {
@@ -470,7 +470,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         return None;
     }
     if !has_agents && !has_prompt && config.tools.is_none() {
-        let why = "This daemon has no settings for running agents. Update Paseo to set them up here.";
+        let why = "This daemon has no settings for running agents. Update the daemon to set them up here.";
         notice(ui, p, Icon::Info, Tone::Warning, why);
     }
     // A gap goes before every section but the first.
@@ -486,7 +486,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         gap(ui);
         crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Changes affect everyone using this daemon.");
         patch = rows(ui, p, |rows| {
-            if level == crate::config::SettingsLevel::Expert
+            if level >= crate::config::SettingsLevel::Expert
                 && let Some(saved) = &mut config.agent_shell
             {
                 let inherited = config.default_agent_shell.as_deref();
@@ -519,7 +519,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
             rows.switch(
                 &mut config.auto_archive_after_merge,
                 "Archive merged workspaces",
-                "Archives a clean workspace once its pull request is merged.",
+                "Archive a clean workspace once its pull request is merged.",
                 |on| json!({ "autoArchiveAfterMerge": on }),
             );
         });
@@ -535,8 +535,8 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         let changed = rows(ui, p, |rows| {
             rows.switch(
                 &mut config.default_system_prompt,
-                "Paseo system prompt",
-                "Tells agents they run in Paseo and how to use enabled tools, including progress reporting.",
+                "Built-in system prompt",
+                "Include built-in instructions for enabled tools, including progress reporting.",
                 |on| json!({ "defaultSystemPrompt": on }),
             );
             if let Some(saved) = &mut config.append_system_prompt {
@@ -555,12 +555,12 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
     let has_legacy_browser_tools = config.browser_tools.is_some();
     if let Some(tools) = &mut config.tools {
         gap(ui);
-        section_heading(ui, p, "Tools", "Choose which Paseo tools agents can use.");
+        section_heading(ui, p, "Tools", "Choose which built-in tools agents can use.");
         let changed = rows(ui, p, |rows| {
             rows.switch(
                 &mut tools.enabled,
                 "Give tools to agents",
-                "Turning this off disables both Paseo and plugin tools.",
+                "Turning this off disables both built-in and plugin tools.",
                 |on| json!({ "tools": { "enabled": on } }),
             );
             if tools.enabled == Some(false) {
@@ -628,10 +628,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
                         toggled = toggle_switch(ui, p, &mut on, &name);
                     });
                     let center = egui::Pos2::new(row.left() + 9.0, text.center().y);
-                    match BrandIcon::for_provider(&entry.provider) {
-                        Some(brand) => paint_brand_icon(ui, brand, center, 18.0),
-                        None => paint_icon(ui, Icon::for_provider(&entry.provider), center, 18.0, p.foreground_muted),
-                    }
+                    paint_provider(ui, p, &entry.provider, center, 18.0);
                 });
                 if toggled {
                     entry.enabled = Some(on);
@@ -987,7 +984,7 @@ mod tests {
     #[test]
     fn a_switch_changes_only_its_own_setting() {
         let mut page = Page::new(Some(full()));
-        for name in ["Resume after a restart", "Release idle agents", "Paseo system prompt", "Browser", "Codex"] {
+        for name in ["Resume after a restart", "Release idle agents", "Built-in system prompt", "Browser", "Codex"] {
             page.click(name);
         }
         let expected = [
@@ -1008,7 +1005,7 @@ mod tests {
         let page = Page::new(Some(DaemonConfig { auto_archive_after_merge: Some(true), ..Default::default() }));
         assert!(page.shows("Archive merged workspaces"));
         assert!(!page.shows("Resume after a restart") && !page.shows("Give tools to agents"));
-        let why = "This daemon has no settings for running agents. Update Paseo to set them up here.";
+        let why = "This daemon has no settings for running agents. Update the daemon to set them up here.";
         assert!(!page.shows(why));
         assert!(Page::new(Some(DaemonConfig::default())).shows(why), "a daemon without any says why");
         let page = Page::new(None);

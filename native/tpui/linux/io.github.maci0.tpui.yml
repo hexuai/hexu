@@ -4,7 +4,7 @@ runtime: org.freedesktop.Platform
 runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: tpui
-rename-desktop-file: tpui.desktop
+rename-desktop-file: turbopaseo.desktop
 rename-icon: tpui
 finish-args:
   - --share=network
@@ -31,7 +31,7 @@ modules:
       - cp -r bin share /app/
       - install -Dm644 io.github.maci0.tpui.metainfo.xml -t /app/share/metainfo
       # The window goes by the ID of the Flatpak.
-      - desktop-file-edit --set-key=StartupWMClass --set-value=$FLATPAK_ID /app/share/applications/tpui.desktop
+      - desktop-file-edit --set-key=StartupWMClass --set-value=$FLATPAK_ID /app/share/applications/turbopaseo.desktop
     sources:
       - type: dir
         path: ../../../builds/tpui/tree
