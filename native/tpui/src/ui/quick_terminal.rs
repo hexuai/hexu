@@ -877,7 +877,13 @@ mod tests {
         window.state.config.animate_interface = false;
         window.toggle();
         window.receive([
-            TerminalFrame::ReplayBegin { rows: 5, cols: 20 },
+            TerminalFrame::ReplayBegin {
+                rows: 5,
+                cols: 20,
+                stream_epoch: None,
+                stream_offset: None,
+                preamble_bytes: 0,
+            },
             TerminalFrame::ReplayData(b"$ ".to_vec()),
             TerminalFrame::ReplayEnd,
         ]);
