@@ -1,0 +1,91 @@
+use super::{TimelineOpts, show_timeline_for};
+use crate::config::{AgentStepsLevel, ChatDisplay, ContentWidthPreset};
+use crate::protocol::ToolCallDetail;
+use crate::state::{ConnectionState, TimelineRow, TimelineRowKind};
+use egui::{Pos2, Rect, Vec2};
+
+pub(super) fn tool_row(kind: &str) -> TimelineRow {
+    TimelineRow {
+        id: 0,
+        time: String::new(),
+        ts_secs: None,
+        turn_id: None,
+        turn_metrics: Vec::new(),
+        last_height: 0.0,
+        kind: TimelineRowKind::ToolCall {
+            call_id: String::new(),
+            name: String::new(),
+            status: "completed".to_owned(),
+            summary: String::new(),
+            detail: Some(ToolCallDetail { kind: kind.to_owned(), ..Default::default() }),
+            error: None,
+            timing: Default::default(),
+            diff_stats: (0, 0),
+            expanded: false,
+        },
+    }
+}
+
+#[test]
+fn pending_timeline_jump_consumes_request_and_expands_running_tool_row() {
+    let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+    state.connection = ConnectionState::Connected(Default::default());
+    state.agents.get_mut("agent-0").unwrap().snapshot.status = "running".into();
+    let mut tl = crate::state::AgentTimeline::new("agent-0");
+    tl.loaded = true;
+    tl.push_item(
+        crate::protocol::TimelineItem::ToolCall {
+            call_id: "jump-sh-1".into(),
+            name: "Bash".into(),
+            mcp: None,
+            status: "running".into(),
+            error: None,
+            detail: Some(ToolCallDetail {
+                kind: "shell".into(),
+                command: Some("cargo test --locked".into()),
+                ..Default::default()
+            }),
+            metadata: None,
+        },
+        "2026-12-30T10:00:00Z",
+        Some(1),
+    );
+    let row_id = tl.rows[0].id;
+    state.timelines.insert("agent-0".into(), tl);
+    state.pending_timeline_jump = Some(("agent-0".into(), row_id));
+
+    let opts = TimelineOpts {
+        content_width: ContentWidthPreset::default(),
+        user_bubble_percent: 82,
+        content_font_size: 14.0,
+        code_font_size: 13.0,
+        auto_expand_reasoning: false,
+        display: ChatDisplay::Full,
+        message_gap: 16.0,
+        tool_gap: 4.0,
+        agent_steps: Some(AgentStepsLevel::Detailed),
+        tool_icons: true,
+        open_failed_calls: false,
+        block_details_panel: false,
+        rich_turn_footer: false,
+        quote_actions: false,
+    };
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 500.0))),
+            ..Default::default()
+        },
+        |ui| {
+            show_timeline_for(ui, &mut state, opts, "agent-0".into(), None, true);
+        },
+    );
+    out.textures_delta.clear();
+    assert!(
+        state.pending_timeline_jump.is_none(),
+        "show_timeline_for must consume pending_timeline_jump"
+    );
+    assert!(matches!(
+        state.timelines["agent-0"].rows[0].kind,
+        TimelineRowKind::ToolCall { expanded: true, .. }
+    ));
+}

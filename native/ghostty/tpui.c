@@ -451,9 +451,10 @@ bool tpui_vt_search_results(TpuiTerminal *terminal, uint16_t cols,
     return true;
   }
 
+  const GhosttySelection init_sel = GHOSTTY_INIT_SIZED(GhosttySelection);
   GhosttySelection stack_buf[64];
   for (size_t i = 0; i < 64; i++) {
-    stack_buf[i] = (GhosttySelection)GHOSTTY_INIT_SIZED(GhosttySelection);
+    stack_buf[i] = init_sel;
   }
   GhosttySelection *matches = stack_buf;
   GhosttySelection *heap_buf = NULL;
@@ -464,7 +465,7 @@ bool tpui_vt_search_results(TpuiTerminal *terminal, uint16_t cols,
     heap_buf = calloc(buf.len, sizeof(GhosttySelection));
     if (!heap_buf) return false;
     for (size_t i = 0; i < buf.len; i++) {
-      heap_buf[i] = (GhosttySelection)GHOSTTY_INIT_SIZED(GhosttySelection);
+      heap_buf[i] = init_sel;
     }
     matches = heap_buf;
     buf.ptr = heap_buf;
