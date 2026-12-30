@@ -250,7 +250,17 @@ fn cli_assets() -> &'static [&'static str] {
     }
 }
 
-pub(crate) fn install_cli(bin: &Path, base: &str) -> Result<(), String> {
+pub(crate) const CLI_DOWNLOAD_PROGRESS: &str = "Downloading tp CLI...";
+
+pub(crate) fn install_local_cli() -> Result<(), String> {
+    if cfg!(test) {
+        return Err("Installing tp on the host is disabled in tests.".into());
+    }
+    let bin = bin_dir().ok_or("Could not determine the local bin directory for tp.")?;
+    install_cli(&bin, "https://github.com")
+}
+
+fn install_cli(bin: &Path, base: &str) -> Result<(), String> {
     static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = INSTALLING.lock().unwrap_or_else(|poison| poison.into_inner());
     let target = bin.join(if cfg!(windows) { "tp.exe" } else { "tp" });
@@ -371,7 +381,7 @@ enum Event {
 
 impl Installer {
     fn spawn(&mut self, ctx: &egui::Context, job: impl FnOnce(&dyn Fn(Event)) + Send + 'static) {
-        if cfg!(test) || self.worker.is_some() {
+        if self.worker.is_some() {
             return;
         }
         self.error = None;
@@ -406,22 +416,29 @@ impl Installer {
     }
 
     pub fn check(&mut self, ctx: &egui::Context) {
-        if !self.checked {
+        if !cfg!(test) && !self.checked && self.worker.is_none() {
             self.checked = true;
             self.spawn(ctx, |send| send(Event::Detected(detect())));
         }
     }
 
     pub fn install(&mut self, ctx: &egui::Context) {
+        if self.progress.is_some() {
+            return;
+        }
         let Some(plan) = self.plan.clone() else {
             return;
         };
+        self.cli_error = None;
         let cli_only = self.installed;
         self.progress = Some(if cli_only {
             "Installing tp CLI…"
         } else {
             "Installing TurboPaseo…"
         });
+        if cfg!(test) {
+            return;
+        }
         self.spawn(ctx, move |send| {
             if !cli_only {
                 if let Err(e) = plan.install() {
@@ -434,7 +451,31 @@ impl Installer {
         });
     }
 
+    pub fn install_missing_cli(&mut self, ctx: &egui::Context) {
+        if self.worker.is_some() && self.progress.is_some() {
+            return;
+        }
+        // A pending desktop location probe can be replaced. It may be retried after installation.
+        if self.worker.take().is_some() {
+            self.checked = false;
+        }
+        self.start_cli_job(ctx, install_local_cli);
+    }
+
+    fn start_cli_job(&mut self, ctx: &egui::Context, install: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        self.cli_error = None;
+        self.progress = Some(CLI_DOWNLOAD_PROGRESS);
+        self.spawn(ctx, move |send| send(Event::Cli(install())));
+        if self.worker.is_none() {
+            self.progress = None;
+            self.cli_error = self.error.take();
+        }
+    }
+
     pub fn launch(&mut self, ctx: &egui::Context, url: String, password: Option<String>, theme: String) {
+        if cfg!(test) || self.worker.is_some() {
+            return;
+        }
         let Some(plan) = self.plan.clone() else {
             return;
         };
@@ -721,6 +762,40 @@ mod tests {
             };
             assert_eq!(latest(vec![old.clone()]), ("v0.23.0-tp-12".to_owned(), names[1]));
             assert_eq!(latest(vec![new, old]), ("tp-v1.0.0".to_owned(), names[0]));
+        }
+
+        #[test]
+        fn cli_only_worker_reports_download_result_and_can_retry_offline() {
+            let (_tmp, plan) = fixture();
+            let ctx = egui::Context::default();
+            let mut installer = Installer::default();
+            let (offline, _) = serve_custom("tp-v1.0.0", None, vec![]);
+            let (online, _) = serve(
+                "tp-v1.0.0",
+                vec![(ASSET.into(), CLI.into()), (format!("{ASSET}.sha256"), checksum(CLI))],
+            );
+
+            for (base, expected_success) in [(offline, false), (online, true)] {
+                let bin = plan.bin.clone();
+                installer.start_cli_job(&ctx, move || install_cli(&bin, &base));
+                assert_eq!(installer.progress, Some(CLI_DOWNLOAD_PROGRESS));
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                loop {
+                    let (changed, refresh) = installer.poll(&ctx);
+                    if changed {
+                        assert_eq!(refresh, expected_success);
+                        break;
+                    }
+                    assert!(std::time::Instant::now() < deadline, "CLI worker did not reply");
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(installer.progress.is_none());
+                assert_eq!(installer.cli_error.is_none(), expected_success);
+                assert_eq!(plan.bin.join("tp").exists(), expected_success);
+                assert!(!plan.destination.exists());
+            }
+            assert_eq!(fs::read(plan.bin.join("tp")).unwrap(), CLI);
+            assert_eq!(plan.bin.read_dir().unwrap().count(), 1);
         }
 
         #[test]

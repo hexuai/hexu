@@ -103,6 +103,7 @@ fn probe() -> Survey {
 enum Event {
     Found(Survey),
     Status(&'static str),
+    CliInstalled,
     Started(String),
     Failed(&'static str),
 }
@@ -162,6 +163,11 @@ impl Daemon {
         while let Some(rx) = &self.worker {
             match rx.try_recv() {
                 Ok(Event::Status(text)) => self.status = Some(text),
+                Ok(Event::CliInstalled) => {
+                    state.tp_updates.cli_installed();
+                    state.daemon_control.cli_installed();
+                    state.changes.everything();
+                }
                 Ok(Event::Found(survey)) => {
                     self.survey = Some(survey);
                     self.worker = None;
@@ -198,7 +204,7 @@ impl Daemon {
             }),
             _ => None,
         };
-        if connected && self.action().is_none() {
+        if connected && self.action().is_none() && !self.offers_cli_install() {
             self.error = None;
         }
         if let Some(deadline) = self.waiting {
@@ -255,6 +261,25 @@ impl Daemon {
         }
     }
 
+    fn offers_cli_install(&self) -> bool {
+        !self.remote && !self.remote_connected
+            && self.survey.as_ref().is_some_and(|survey| survey.launcher_missing)
+            && matches!(self.action(), None | Some(Action::Connect))
+    }
+
+    fn install_cli(&mut self, ctx: &egui::Context) {
+        self.error = None;
+        self.status = Some(crate::self_install::CLI_DOWNLOAD_PROGRESS);
+        self.spawn(ctx, |send| {
+            if crate::self_install::install_local_cli().is_ok() {
+                send(Event::CliInstalled);
+                send(Event::Found(probe()));
+            } else {
+                send(Event::Failed(OFFLINE));
+            }
+        });
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.working() || self.confirm.is_some()
     }
@@ -268,7 +293,7 @@ impl Daemon {
     }
 
     pub(super) fn primary(&self) -> Option<&'static str> {
-        if self.error.is_some() && !self.remote {
+        if self.error.is_some() && !self.remote && self.action().is_some() {
             return Some("Retry");
         }
         if self.working() {
@@ -277,7 +302,11 @@ impl Daemon {
         Some(match self.action()? {
             Action::Remote | Action::Connect => "Connect",
             Action::Switch(_) => "Review switch",
-            Action::Start(Runtime::TurboPaseo) if self.survey.as_ref()?.needs_install() => "Install and start",
+            Action::Start(Runtime::TurboPaseo)
+                if self.survey.as_ref().is_some_and(|survey| survey.needs_install() || survey.launcher_missing) =>
+            {
+                "Install and start"
+            }
             Action::Start(_) => "Start",
         })
     }
@@ -441,6 +470,11 @@ impl Daemon {
                 row_rule(ui, p);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                    if self.offers_cli_install()
+                        && TextButton::new(ButtonKind::Primary, "Download & install tp").show(ui, p).clicked()
+                    {
+                        self.install_cli(ui.ctx());
+                    }
                     let desktop = matches!(&state.connection, ConnectionState::Connected(info) if info.desktop_managed);
                     if let Some(s) = &self.survey {
                         let other = if current == Runtime::StandardPaseo {
@@ -471,7 +505,7 @@ impl Daemon {
             }
         });
         ui.add_space(12.0);
-        if let Some(error) = self.error.filter(|_| self.action().is_some()) {
+        if let Some(error) = self.error.filter(|_| self.action().is_some() || self.offers_cli_install()) {
             notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
         } else if self.action().is_some() {
             ui.label(muted(p, "You can skip this step and connect later in Settings → Connection."));
@@ -507,6 +541,12 @@ fn start(
     }
     let survey = probe();
     let cli = TpCli::default();
+    let starting_local = survey.found.active.is_none() && survey.url.is_none();
+    if survey.launcher_missing && (confirmed || starting_local && choice == Runtime::TurboPaseo) {
+        send(Event::Status(crate::self_install::CLI_DOWNLOAD_PROGRESS));
+        crate::self_install::install_local_cli().map_err(|_| OFFLINE)?;
+        send(Event::CliInstalled);
+    }
     if confirmed {
         let local = tp::look().map_err(|_| START_FAILED)?;
         if expected_pid.is_none() || local.report.pid() != expected_pid || survey.pid != expected_pid {
@@ -519,7 +559,7 @@ fn start(
             _ => return Err(START_FAILED),
         }
         .map_err(|_| START_FAILED)?;
-    } else if survey.found.active.is_none() && survey.url.is_none() {
+    } else if starting_local {
         if choice == Runtime::TurboPaseo && survey.needs_install() {
             send(Event::Status("Downloading and verifying TurboPaseo"));
             tp::install_for_setup(&cli).map_err(|_| OFFLINE)?;
@@ -590,6 +630,25 @@ mod tests {
         assert!(daemon.error.is_some());
         assert_eq!(daemon.primary(), Some("Connect"));
         assert_eq!(daemon.address, "bad address");
+    }
+
+    #[test]
+    fn connected_local_setup_offers_cli_install_and_keeps_offline_error() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.connection = ConnectionState::Connected(Default::default());
+        let mut daemon = Daemon::default();
+        daemon.poll(&ctx, &mut state);
+        daemon.survey.as_mut().unwrap().launcher_missing = true;
+        assert!(daemon.offers_cli_install());
+        assert_eq!(daemon.primary(), None);
+
+        daemon.install_cli(&ctx);
+        assert_eq!(daemon.status, Some(crate::self_install::CLI_DOWNLOAD_PROGRESS));
+        daemon.poll(&ctx, &mut state);
+        assert_eq!(daemon.error, Some(OFFLINE));
+        assert!(daemon.offers_cli_install());
+        daemon.remote = true;
+        assert!(!daemon.offers_cli_install());
     }
 
     #[test]
