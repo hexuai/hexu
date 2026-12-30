@@ -2480,28 +2480,59 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             || crate::plugin_aot::is_dialog_open(ctx)
             || stroll::is_open(ctx)
             || egui::Popup::is_any_open(ctx);
-        if !modal_open && state.quick_terminal.open_id().is_none() {
+        if !modal_open {
             ctx.input_mut(|i| {
-                let split_visible = state.is_split_visible();
-                if split_visible
-                    && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Backslash)
+                if i.consume_key(Modifiers::COMMAND, Key::F) {
+                    state.open_terminal_find_for_focused(ctx);
+                } else if i.consume_key(Modifiers::SHIFT, Key::F3)
+                    || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
                 {
-                    state.unsplit_all(None);
-                } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash)
-                    || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Pipe)
+                    state.step_terminal_find_for_focused(ctx, false);
+                } else if i.consume_key(Modifiers::NONE, Key::F3)
+                    || i.consume_key(Modifiers::COMMAND, Key::G)
                 {
-                    state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
-                } else if i.consume_key(Modifiers::COMMAND, Key::Backslash) {
-                    state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
-                } else if split_visible
-                    && (i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
-                        || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::W))
-                    && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
-                {
-                    state.close_split_pane(pane);
+                    state.step_terminal_find_for_focused(ctx, true);
+                }
+                if state.quick_terminal.open_id().is_none() {
+                    let split_visible = state.is_split_visible();
+                    if split_visible
+                        && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Backslash)
+                    {
+                        state.unsplit_all(None);
+                    } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash)
+                        || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Pipe)
+                    {
+                        state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+                    } else if i.consume_key(Modifiers::COMMAND, Key::Backslash) {
+                        state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
+                    } else if split_visible
+                        && (i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
+                            || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::W))
+                        && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
+                    {
+                        state.close_split_pane(pane);
+                    }
                 }
             });
         }
+        return;
+    }
+    if state.terminal_find_focused_slot(ctx).is_some() {
+        ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::NONE, Key::Escape) {
+                state.close_terminal_find_if_focused(ctx);
+            } else if i.consume_key(Modifiers::COMMAND, Key::F) {
+                state.open_terminal_find_for_focused(ctx);
+            } else if i.consume_key(Modifiers::SHIFT, Key::F3)
+                || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
+            {
+                state.step_terminal_find_for_focused(ctx, false);
+            } else if i.consume_key(Modifiers::NONE, Key::F3)
+                || i.consume_key(Modifiers::COMMAND, Key::G)
+            {
+                state.step_terminal_find_for_focused(ctx, true);
+            }
+        });
         return;
     }
     let editing = ctx.text_edit_focused();

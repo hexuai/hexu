@@ -719,16 +719,43 @@ pub(super) fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
             );
         });
     } else {
-        show_source(ui, &p, view_id(), &path, content, code_size);
+        let jump_line = state
+            .explorer
+            .preview_scroll_line
+            .take_if(|(p, _)| *p == path)
+            .map(|(_, l)| l);
+        let highlight_line = state
+            .explorer
+            .preview_highlight_line
+            .as_ref()
+            .filter(|(p, _)| *p == path)
+            .map(|(_, l)| *l);
+        show_source_at(ui, &p, view_id(), &path, content, code_size, jump_line, highlight_line);
     }
     if back {
         state.explorer.preview_path = None;
         state.explorer.preview_error = None;
+        state.explorer.preview_scroll_line = None;
+        state.explorer.preview_highlight_line = None;
     }
 }
 
 /// Highlighted line-numbered text preview cached under `id`.
 pub fn show_source(ui: &mut Ui, p: &Palette, id: Id, path: &str, content: &str, font_size: f32) {
+    show_source_at(ui, p, id, path, content, font_size, None, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_source_at(
+    ui: &mut Ui,
+    p: &Palette,
+    id: Id,
+    path: &str,
+    content: &str,
+    font_size: f32,
+    scroll_to_line: Option<u32>,
+    highlight_line: Option<u32>,
+) {
     with_explorer_state(id, |view| {
         let cache = &mut view.preview_cache;
         cache.ensure_fresh(path, content);
@@ -738,7 +765,16 @@ pub fn show_source(ui: &mut Ui, p: &Palette, id: Id, path: &str, content: &str, 
         {
             ui.ctx().request_repaint();
         }
-        show_code(ui, p, path, font_size, cache.lines(), cache.max_columns());
+        show_code(
+            ui,
+            p,
+            path,
+            font_size,
+            cache.lines(),
+            cache.max_columns(),
+            scroll_to_line,
+            highlight_line,
+        );
     });
 }
 
@@ -886,6 +922,7 @@ fn visible_line_window<'a>(
 }
 
 /// Line-numbered source (gutter stays fixed during horizontal scroll).
+#[allow(clippy::too_many_arguments)]
 fn show_code(
     ui: &mut Ui,
     p: &Palette,
@@ -893,6 +930,8 @@ fn show_code(
     font_size: f32,
     lines: &[PreviewLine],
     max_columns: usize,
+    scroll_to_line: Option<u32>,
+    highlight_line: Option<u32>,
 ) {
     let metrics = CodeMetrics::new(ui, font_size, 1.5);
     let gutter = metrics.gutter(lines.len());
@@ -900,7 +939,11 @@ fn show_code(
     let view = ui.available_rect_before_wrap();
     let code_w = gutter + max_columns as f32 * metrics.column_width + 16.0;
     let width = view.width().max(code_w.ceil());
-    let area = egui::ScrollArea::both().auto_shrink([false, false]);
+    let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
+    if let Some(target) = scroll_to_line.filter(|&l| l > 0) {
+        let target_y = ((target.saturating_sub(1) as f32) * metrics.row_height - view.height() * 0.35).max(0.0);
+        area = area.vertical_scroll_offset(target_y);
+    }
     tab_scroll(ui, &format!("preview/{path}"), area, |ui, area| {
         show_with_end_fades(ui, area, |ui, viewport| {
             ui.set_min_size(Vec2::new(width, lines.len() as f32 * metrics.row_height));
@@ -914,6 +957,9 @@ fn show_code(
                 }
                 let top = origin.y + top;
                 let row = Rect::from_x_y_ranges(view.x_range(), top..=top + metrics.row_height);
+                if highlight_line == Some((index + 1) as u32) {
+                    ui.painter().rect_filled(row, 0.0, p.surface_selected);
+                }
                 let number_right = view.left() + gutter - 4.0;
                 metrics.paint_number(ui.painter(), number_right, row.center().y, index + 1, p);
                 let rect = row.with_min_x(view.left() + gutter);
