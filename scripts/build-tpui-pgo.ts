@@ -208,7 +208,7 @@ try {
   console.log(`\nBuilt PGO-optimized binary: ${pgoBin}`);
 
   if (macosApp && process.platform === "darwin") {
-    console.log("\n=== Building PGO-optimized macOS TPUI.app bundle ===");
+    console.log("\n=== Building PGO-optimized macOS TurboPaseo.app bundle ===");
     const existing = process.env.RUSTFLAGS ? `${process.env.RUSTFLAGS} ` : "";
     execFileSync("bash", [join(tpuiDir, "macos", "build.sh")], {
       cwd: tpuiDir,

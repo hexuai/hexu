@@ -160,9 +160,33 @@ fn watch_target(exe: &Path) -> PathBuf {
     exe.to_owned()
 }
 
+/// If `target` points inside a legacy `TPUI.app` bundle that has been migrated to `TurboPaseo.app`
+/// in the same folder, returns the corresponding executable inside `TurboPaseo.app`.
+fn resolve_mac_bundle_exe(target: &Path) -> Option<PathBuf> {
+    let exe_name = target.file_name()?;
+    let macos_dir = target.parent()?;
+    if macos_dir.file_name() != Some(std::ffi::OsStr::new("MacOS")) {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name() != Some(std::ffi::OsStr::new("Contents")) {
+        return None;
+    }
+    let bundle = contents_dir.parent()?;
+    if bundle.file_name() != Some(std::ffi::OsStr::new("TPUI.app")) {
+        return None;
+    }
+    let migrated = bundle.with_file_name("TurboPaseo.app").join("Contents").join("MacOS").join(exe_name);
+    migrated.is_file().then_some(migrated)
+}
+
 /// Resolves the on-disk executable for `target`, handling Windows where `opt/turbopaseo/current`
-/// is a text file naming the active release folder rather than a directory symlink.
+/// is a text file naming the active release folder rather than a directory symlink, and macOS
+/// migrations from `TPUI.app` to `TurboPaseo.app`.
 fn resolve_tp_target(target: &Path) -> PathBuf {
+    if let Some(migrated) = resolve_mac_bundle_exe(target) {
+        return migrated;
+    }
     let Some(name) = target.file_name() else {
         return target.to_owned();
     };
@@ -521,6 +545,28 @@ mod tests {
         let standalone = root.join("tpui.AppImage");
         std::fs::write(&standalone, "img").unwrap();
         assert_eq!(watch_target(&standalone), standalone);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn migrated_mac_bundle_resolves_from_tpui_app_to_turbopaseo_app() {
+        let root = std::env::temp_dir().join(format!("tpui-update-mac-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let old_exe = root.join("Applications/TPUI.app/Contents/MacOS/TPUI");
+        let new_exe = root.join("Applications/TurboPaseo.app/Contents/MacOS/TPUI");
+        std::fs::create_dir_all(old_exe.parent().unwrap()).unwrap();
+        std::fs::write(&old_exe, "old").unwrap();
+
+        // Before migration, stays on TPUI.app.
+        assert_eq!(resolve_tp_target(&old_exe), old_exe);
+
+        // After migration creates TurboPaseo.app and removes TPUI.app, resolves to TurboPaseo.app.
+        std::fs::create_dir_all(new_exe.parent().unwrap()).unwrap();
+        std::fs::write(&new_exe, "new").unwrap();
+        std::fs::remove_dir_all(root.join("Applications/TPUI.app")).unwrap();
+        assert_eq!(resolve_tp_target(&old_exe), new_exe);
+        assert_eq!(resolve_tp_target(&new_exe), new_exe);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
