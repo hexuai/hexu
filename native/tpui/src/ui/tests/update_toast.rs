@@ -262,6 +262,27 @@ fn the_notice_follows_a_sidebar_that_hides_and_comes_back() {
 }
 
 #[test]
+fn the_last_workspaces_can_be_scrolled_above_the_notice() {
+    let (ctx, mut state) = state();
+    settle(&ctx, &mut state);
+    assert_eq!(state.update_toast.covers, 0.0);
+    state.update_ready = true;
+    settle(&ctx, &mut state).expect("a notice");
+    let list = state.update_toast.sidebar.expect("a sidebar");
+    let notice = place(&ctx, CARD).expect("the notice");
+    assert!((state.update_toast.covers - (list.bottom() - notice.top())).abs() < 1.0, "{notice:?} in {list:?}");
+
+    state.show_left_sidebar = false;
+    settle(&ctx, &mut state).expect("a notice");
+    assert_eq!(state.update_toast.covers, 0.0, "it is beside the conversation");
+    state.show_left_sidebar = true;
+    settle(&ctx, &mut state).expect("a notice");
+    click(&ctx, &mut state, CLOSE_BUTTON);
+    settle(&ctx, &mut state);
+    assert_eq!(state.update_toast.covers, 0.0, "it was closed");
+}
+
+#[test]
 fn settings_questions_and_zen_hide_the_notice() {
     let (ctx, mut state) = state();
     state.update_ready = true;

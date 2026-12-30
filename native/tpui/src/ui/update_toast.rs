@@ -57,6 +57,8 @@ pub struct UpdateToast {
     /// The list of the sidebar, above its footer, where it was painted last. Most frames show it as
     /// it was before, or not at all.
     pub sidebar: Option<Rect>,
+    /// How much of the end of that list the notice covers. The list ends that much later.
+    pub covers: f32,
     /// What went wrong with an update that the user asked for.
     failure: Option<String>,
     /// What the user has asked for: a release of tpui by itself, and what `tp` installs.
@@ -275,12 +277,14 @@ fn place(sidebar: Option<Rect>, content: Rect, above_composer: f32) -> (Pos2, f3
 /// there is no sidebar. It goes above a toast in its way, so `show_toast` runs first.
 pub(super) fn show(ctx: &egui::Context, state: &mut AppState, sidebar: Option<Rect>, content: Rect, above_composer: f32) {
     // Settings tells the same in full, and Zen keeps the window calm.
-    if state.active_view == ActiveView::Settings || crate::motion::is_calm() {
+    let is_hidden = state.active_view == ActiveView::Settings || crate::motion::is_calm();
+    let Some(notice) = state.update_toast.notice.clone().filter(|_| !is_hidden) else {
+        cover(ctx, state, 0.0);
         return;
-    }
-    let Some(notice) = state.update_toast.notice.clone() else { return };
+    };
     let p = state.palette;
     let (mut corner, width) = place(sidebar, content, above_composer);
+    let in_list = sidebar.filter(|list| list.contains(corner));
     if let Some(toast) = toast_rect(ctx, state).filter(|toast| toast.left() < corner.x + width + 8.0) {
         corner.y = corner.y.min((toast.top() - 8.0).floor());
     }
@@ -295,7 +299,7 @@ pub(super) fn show(ctx: &egui::Context, state: &mut AppState, sidebar: Option<Re
     }
     let anim_time = state.anim_time();
     let (mut is_clicked, mut is_closed) = (false, false);
-    egui::Area::new(Id::unique("paseo_update_toast"))
+    let area = egui::Area::new(Id::unique("paseo_update_toast"))
         .order(egui::Order::Middle)
         .movable(false)
         .pivot(Align2::LEFT_BOTTOM)
@@ -304,10 +308,20 @@ pub(super) fn show(ctx: &egui::Context, state: &mut AppState, sidebar: Option<Re
             ui.set_opacity(opacity);
             (is_clicked, is_closed) = paint(ui, &p, &notice, width, anim_time);
         });
+    cover(ctx, state, in_list.map_or(0.0, |_| area.response.rect.height() + 8.0));
     if is_closed {
         state.dismiss_update(notice.id);
     } else if is_clicked {
         act(ctx, state, notice);
+    }
+}
+
+/// Has the list of the sidebar end `height` later.
+fn cover(ctx: &egui::Context, state: &mut AppState, height: f32) {
+    if state.update_toast.covers != height {
+        state.update_toast.covers = height;
+        state.changes.pane(crate::pane::Pane::Sidebar);
+        ctx.request_repaint();
     }
 }
 

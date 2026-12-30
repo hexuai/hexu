@@ -1999,7 +1999,8 @@ fn show_list(
     let header_h = ui_row(density.sidebar_row_height().min(32.0));
     let row_spacing = density.sidebar_row_spacing();
     let group_gap = density.sidebar_group_gap();
-    let tail_pad = if density == DensityPreset::Compact { 4.0 } else { 8.0 };
+    let covered = state.update_toast.covers;
+    let tail_pad = covered + if density == DensityPreset::Compact { 4.0 } else { 8.0 };
     // A conversation opened elsewhere brings its row into view. Check if selection changed
     // in O(1) before scanning `rows` with `rposition`.
     let reveal = if state.active_view == ActiveView::Conversation
@@ -2084,7 +2085,7 @@ fn show_list(
                 let y = layout.row_tops[i];
                 let h = layout.row_bottoms[i] - y;
                 let top = Pos2::new(origin.x, origin.y + y);
-                scroll_into_view(ui, Rect::from_min_size(top, Vec2::new(1.0, h)));
+                scroll_into_view(ui, Rect::from_min_size(top, Vec2::new(1.0, h + covered)));
             }
             let first = layout.row_bottoms.partition_point(|&b| b < viewport.top());
             let mut glides = flow::Rows::default();
