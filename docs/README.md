@@ -2,11 +2,11 @@
 
 ## Guides (`guides/`)
 
-- [TPUI](guides/tpui.md): install, build and use the native desktop client.
-- [Native daemon](guides/daemon.md): run, migrate to and configure the Porffor daemon (`tp`).
+- [TPUI](guides/tpui.md): install, build, and use the native desktop client.
+- [Native daemon](guides/daemon.md): install, migrate, and configure the Porffor daemon (`tp`).
 - [Porffor port](guides/porffor-port.md): build architecture, compiler patches, verification.
 - [Model usage](guides/model-usage.md): picker rate hints, billing routes, refresh steps.
-- [CUA driver plugin](../plugins/cua-driver/README.md): install and configure `@trycua/cua-driver` for local or private-desktop computer use.
+- [CUA driver plugin](../plugins/cua-driver/README.md): `@trycua/cua-driver` setup for local or private-desktop computer use.
 
 ## Releases (`releases/`)
 
@@ -16,8 +16,8 @@
 
 - [Overview and log](performance/performance.md)
 - [TPUI frame times and scaling](performance/performance-tpui.md)
-- [Runtime, speech and storage](performance/performance-runtime.md)
-- [Benchmark artifacts](performance/benchmarks/): raw JSON, HTML reports, flamegraphs, picker profiles
+- [Runtime, speech, and storage](performance/performance-runtime.md)
+- [Benchmark artifacts](performance/benchmarks/): raw JSON, HTML reports, flamegraphs, picker profiles.
 
 ## Research (`research/`)
 
@@ -28,4 +28,4 @@
 
 ## Images (`images/`)
 
-[Logo](images/logo.png), [screenshots](images/screenshots/), [generated charts and flamegraphs](images/charts/)
+[Logo](images/logo.png), [screenshots](images/screenshots/), [charts and flamegraphs](images/charts/)
