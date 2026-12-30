@@ -11,7 +11,6 @@ use super::{
 };
 use crate::display::{home_relative, plural};
 use crate::icons::Icon;
-use crate::motion;
 use crate::theme::{ui_font, ui_mono, ui_row};
 use crate::tp::{
     self, ConfigChange, ConfigList, ConfigSetting, DaemonLimits, DaemonRuntime, DaemonStatus,
@@ -20,10 +19,9 @@ use crate::tp::{
     SwitchRuntimeOutcome, TpCli, Trouble,
 };
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, FieldStyle, IconButton, Tone, badge, badge_width, command_box, confirm_dialog,
-    copy_button, fact_row, field_fill, fold_row, notice, paint_cached_text, paint_focus_ring,
-    paint_hover, paint_icon, paint_spinner, paint_truncated_text, paint_waiting_ring,
-    segmented_control, text_field,
+    CONTROL_HEIGHT, FieldStyle, IconButton, Tone, badge, badge_width, busy_button, command_box, confirm_dialog,
+    copy_button, fact_row, field_fill, fold_row, loading_row, notice, paint_cached_text, paint_focus_ring,
+    paint_hover, paint_icon, paint_truncated_text, segmented_control, text_field,
 };
 use crossbeam_channel::{Receiver, Sender};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -2090,33 +2088,6 @@ fn show_confirm_dialog(
 
 fn is_entered(ui: &Ui, field: &egui::Response) -> bool {
     field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-}
-
-fn busy_button<'a>(button: TextButton<'a>, busy: bool) -> TextButton<'a> {
-    if !busy {
-        button
-    } else if motion::is_on() {
-        button.busy()
-    } else {
-        button.icon(Icon::Hourglass)
-    }
-}
-
-fn loading_row(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_loading_mark(ui, p, rect.center());
-        ui.label(muted(p, text));
-    });
-}
-
-fn paint_loading_mark(ui: &Ui, p: &Palette, center: Pos2) {
-    if motion::is_on() {
-        paint_spinner(ui.painter(), center, 5.5, p.accent_bright, ui.input(|i| i.time));
-    } else {
-        paint_waiting_ring(ui.painter(), center, 5.5, p.foreground_muted);
-    }
 }
 
 #[cfg(test)]

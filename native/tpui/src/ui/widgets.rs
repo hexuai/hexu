@@ -1532,6 +1532,80 @@ pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
     }
 }
 
+/// The round button of one of several choices, 14 px wide.
+pub fn paint_radio(ui: &Ui, p: &Palette, center: Pos2, picked: bool) {
+    if p.win2k {
+        win2k::paint_radio(ui.painter(), center, picked);
+        return;
+    }
+    if p.winxp {
+        let hovered = ui.rect_contains_pointer(Rect::from_center_size(center, Vec2::splat(13.0)));
+        winxp::paint_radio(ui.painter(), center, picked, hovered);
+        return;
+    }
+    let edge = if picked { p.accent_bright } else { p.foreground_extra_muted };
+    ui.painter().circle_stroke(center, 6.25, Stroke::new(1.5, edge));
+    if picked {
+        ui.painter().circle_filled(center, 3.5, p.accent_bright);
+    }
+}
+
+/// One of several choices: a round button, the mark of `provider`, a title and what it means below.
+/// A click anywhere on the row picks it.
+pub fn radio_row(ui: &mut Ui, p: &Palette, picked: bool, provider: Option<&str>, title: &str, detail: &str) -> Response {
+    let left = if provider.is_some() { 52.0 } else { 26.0 };
+    let width = ui.available_width();
+    let text = wrapped_galley(ui, detail, ui_font(Weight::Regular, 12.0), p.foreground_muted, width - left);
+    let line = text.rows.first().map_or(0.0, |row| row.height());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(36.0) + text.size().y - line), Sense::hover());
+    let around = rect.expand2(Vec2::new(8.0, 6.0));
+    let resp = ui.interact(around, ui.scope_id().with(("radio", title)), Sense::click());
+    crate::render_cache::record_widget(&resp);
+    paint_hover(ui, p, resp.id, around, CornerRadius::same(6), resp.hovered());
+    paint_focus_ring(ui, p, around, &resp);
+    let cy = rect.top() + ui_row(9.0);
+    paint_radio(ui, p, Pos2::new(rect.left() + 7.0, cy), picked);
+    if let Some(provider) = provider {
+        paint_provider(ui, p, provider, Pos2::new(rect.left() + 35.0, cy), 16.0);
+    }
+    let font = ui_font(Weight::Medium, 13.0);
+    paint_truncated_text(ui.painter(), rect.left() + left, cy, width - left, title, font, p.foreground);
+    let top = row_galley_top(ui.painter(), rect.top() + ui_row(27.0), &text);
+    ui.painter().galley(Pos2::new(rect.left() + left, top), text, p.foreground_muted);
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), picked, format!("{title}: {detail}")));
+    resp
+}
+
+/// `button` as it looks while its action runs.
+pub fn busy_button<'a>(button: TextButton<'a>, busy: bool) -> TextButton<'a> {
+    if !busy {
+        button
+    } else if motion::is_on() {
+        button.busy()
+    } else {
+        button.icon(Icon::Hourglass)
+    }
+}
+
+/// A line that says what is being waited for.
+pub fn loading_row(ui: &mut Ui, p: &Palette, text: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        loading_mark(ui, p);
+        ui.label(muted(p, text));
+    });
+}
+
+/// A spinner in a square of 16 px, or a still ring without motion.
+pub fn loading_mark(ui: &mut Ui, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    if motion::is_on() {
+        paint_spinner(ui.painter(), rect.center(), 5.5, p.accent_bright, ui.input(|i| i.time));
+    } else {
+        paint_waiting_ring(ui.painter(), rect.center(), 5.5, p.foreground_muted);
+    }
+}
+
 /// A box to tick with its text, both to be clicked.
 pub fn checkbox(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) {
     let galley = wrapped_galley(ui, label, ui_font(Weight::Regular, 13.0), p.foreground, ui.available_width() - 24.0);
@@ -4917,6 +4991,46 @@ mod tests {
             };
             assert_eq!(draw(ButtonKind::Primary), draw(ButtonKind::Secondary), "{theme:?}");
         }
+    }
+
+    #[test]
+    fn a_click_on_the_description_picks_a_choice() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut picked = 0;
+        let mut frame = |events| {
+            let input = egui::RawInput { events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                for (index, name) in ["Codex", "Grok"].into_iter().enumerate() {
+                    if radio_row(ui, &p, picked == index, Some("codex"), name, "What it does").clicked() {
+                        picked = index;
+                    }
+                    ui.add_space(24.0);
+                }
+            });
+            let at = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "What it does" => Some(text.visual_bounding_rect().center()),
+                _ => None,
+            });
+            let at = at.last().unwrap();
+            let nodes = out.platform_output.accesskit_update.take().unwrap().nodes;
+            out.drop_without_applying_deltas();
+            let chosen = nodes.iter().find(|(_, node)| node.is_selected() == Some(true) || node.toggled() == Some(egui::accesskit::Toggled::True));
+            (at, chosen.and_then(|(_, node)| node.label().map(str::to_owned)))
+        };
+        let (at, name) = frame(vec![]);
+        assert_eq!(name.as_deref(), Some("Codex: What it does"));
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        assert_eq!(frame(vec![]).1.as_deref(), Some("Grok: What it does"));
     }
 
     #[test]

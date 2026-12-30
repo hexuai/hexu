@@ -7,9 +7,9 @@ mod tools;
 use self::preview::{Feature, Scene};
 use super::settings::{row_rule, section_heading, setting_row, setting_row_with, theme_card};
 use super::widgets::{
-    ButtonKind, TextButton, card, muted, neutral_fill, page_column, page_shifted,
-    hairline, paint_focus_ring, paint_icon, paint_truncated_text, segmented_control, toggle_switch,
-    wrapped_galley,
+    ButtonKind, TextButton, busy_button, card, muted, neutral_fill, page_column, page_shifted,
+    hairline, paint_focus_ring, paint_icon, paint_provider, paint_truncated_text, radio_row,
+    segmented_control, toggle_switch, wrapped_galley,
 };
 use crate::config::{AlertMode, AppConfig, DensityPreset, SendShortcut, SettingsLevel};
 use crate::flow;
@@ -147,7 +147,6 @@ pub(crate) struct Wizard {
     advanced: bool,
     import: bool,
     editing: bool,
-    presets: bool,
     /// True when opened directly as the standalone feature tour.
     tour_only: bool,
     daemon: daemon::Daemon,
@@ -290,7 +289,6 @@ impl Wizard {
             advanced: false,
             import: false,
             editing: false,
-            presets: false,
             tour_only: false,
             daemon: daemon::Daemon::default(),
             tools: tools::Tools::default(),
@@ -326,24 +324,6 @@ impl Wizard {
             return state.palette;
         }
         Palette::for_theme_resolved(d.theme, ctx.system_theme() != Some(egui::Theme::Light))
-    }
-
-    fn preset(&mut self, parallel: bool) {
-        let d = &mut self.draft;
-        d.sidebar_show_agents = parallel;
-        d.list_subagents = parallel;
-        d.show_cpu_use = parallel;
-        d.show_overview = parallel;
-        d.density = if parallel {
-            DensityPreset::Compact
-        } else {
-            DensityPreset::Comfortable
-        };
-        d.set_alert_mode(if parallel {
-            AlertMode::Standard
-        } else {
-            AlertMode::NeedsInput
-        });
     }
 
     fn finish(&self, ui: &Ui, state: &mut AppState) {
@@ -490,23 +470,6 @@ impl Wizard {
                 Step::Tools => self.tools.show(ui, p, state),
                 Step::Layout => {
                     theme(ui, p, &mut self.draft, state);
-                    let label = if self.presets { "Hide presets" } else { "Workspace presets" };
-                    if TextButton::new(ButtonKind::Ghost, label).show(ui, p).clicked() {
-                        self.presets = !self.presets;
-                    }
-                    if self.presets {
-                        for (parallel, name, detail) in [
-                            (false, "Focus", "Comfortable rows, no sidebar agents, activity or overview. Alerts only for questions."),
-                            (true, "Multi-agent", "Compact rows, agents and subagents, activity, overview and standard alerts."),
-                        ] {
-                            setting_row(ui, p, name, detail, |ui| {
-                                if TextButton::new(ButtonKind::Secondary, if parallel { "Multi-agent preset" } else { "Focus preset" }).show(ui, p).clicked() {
-                                    self.preset(parallel);
-                                }
-                            });
-                        }
-                    }
-                    ui.add_space(10.0);
                     layout(ui, p, &mut self.draft, &mut self.scene);
                 }
                 Step::Messages => messages(ui, p, &mut self.draft),
@@ -574,10 +537,9 @@ impl Wizard {
                     continue;
                 }
                 if level != SettingsLevel::Simple { row_rule(ui, p); }
-                if ui.radio(self.draft.settings_level == level, level.label()).clicked() {
+                if radio_row(ui, p, self.draft.settings_level == level, None, level.label(), detail).clicked() {
                     self.draft.settings_level = level;
                 }
-                ui.label(muted(p, detail));
             }
         });
         ui.add_space(14.0);
@@ -748,7 +710,8 @@ impl Wizard {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
             let mut advance = false;
             let enabled = !(busy || self.step == Step::Tools && self.tools.installing());
-            let button = TextButton::new(ButtonKind::Primary, next).enabled(enabled).show(ui, p);
+            let works = self.tools.busy() || self.tools.installing() || self.step == Step::Daemon && self.daemon.working();
+            let button = busy_button(TextButton::new(ButtonKind::Primary, next), works).enabled(enabled).show(ui, p);
             if enabled && (button.clicked() || takes_enter(ui.ctx())) {
                 if action.is_some() {
                     if self.step == Step::Daemon {
@@ -770,7 +733,7 @@ impl Wizard {
                     advance = true;
                 }
             } else {
-                let label = if first { "Skip setup" } else { "Discard preferences" };
+                let label = if first { "Skip setup" } else { "Leave without saving" };
                 close |= TextButton::new(ButtonKind::Ghost, label).enabled(!busy).show(ui, p).clicked();
             }
             if advance {
@@ -905,9 +868,9 @@ impl Wizard {
                     Step::Messages,
                     "Messages",
                     format!(
-                        "{} to send · Expand reasoning {} · Alerts {} · Sound {}",
+                        "{} to send · Reasoning {} · Alerts: {} · Sound {}",
                         d.send_shortcut.label(),
-                        on_off(d.auto_expand_reasoning),
+                        if d.auto_expand_reasoning { "expanded" } else { "folded" },
                         d.alert_mode().label(),
                         on_off(d.desktop_alerts && d.alerts.sound)
                     ),
@@ -1062,6 +1025,43 @@ fn feature_card(
     resp
 }
 
+/// Offers the presets, with the one that the choices match now.
+fn preset_row(ui: &mut Ui, p: &Palette, d: &mut AppConfig) {
+    let current = [false, true].into_iter().find(|&parallel| {
+        let mut same = d.clone();
+        apply_preset(&mut same, parallel);
+        same == *d
+    });
+    let detail = match current {
+        Some(false) => "Comfortable rows, only conversations, and alerts only for questions.",
+        Some(true) => "Compact rows with agents, activity and overview, and standard alerts.",
+        None => "Set spacing, sidebar, overview and alerts in one step.",
+    };
+    setting_row(ui, p, "Preset", detail, |ui| {
+        let choices = [(Some(false), "Focus"), (Some(true), "Multi-agent")];
+        if let Some(Some(parallel)) = segmented_control(ui, p, &choices, current) {
+            apply_preset(d, parallel);
+        }
+    });
+}
+
+fn apply_preset(d: &mut AppConfig, parallel: bool) {
+    d.sidebar_show_agents = parallel;
+    d.list_subagents = parallel;
+    d.show_cpu_use = parallel;
+    d.show_overview = parallel;
+    d.density = if parallel {
+        DensityPreset::Compact
+    } else {
+        DensityPreset::Comfortable
+    };
+    d.set_alert_mode(if parallel {
+        AlertMode::Standard
+    } else {
+        AlertMode::NeedsInput
+    });
+}
+
 fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
@@ -1119,6 +1119,8 @@ fn layout(ui: &mut Ui, p: &Palette, d: &mut AppConfig, scene: &mut Scene) {
     let had_home_animation = d.animate_home;
     let mut is_about_home = false;
     let options = card(ui, p, |ui| {
+        preset_row(ui, p, d);
+        compact_rule(ui, p);
         setting_row(ui, p, "Spacing", d.density.description(), |ui| {
             if let Some(v) = segmented_control(
                 ui,
@@ -1188,6 +1190,21 @@ fn toggle(ui: &mut Ui, p: &Palette, title: &str, hint: &str, value: &mut bool) -
     setting_row_with(ui, p, (title, hint, p.foreground_muted), |ui| {
         toggle_switch(ui, p, value, title);
     })
+}
+
+/// A setting row that starts with the mark of a provider.
+fn provider_row(
+    ui: &mut Ui,
+    p: &Palette,
+    provider: &str,
+    (title, detail): (&str, &str),
+    control: impl FnOnce(&mut Ui),
+) {
+    let area = ui.available_rect_before_wrap();
+    let area = area.with_min_x(area.left() + 28.0);
+    let text = (title, detail, p.foreground_muted);
+    let row = ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| setting_row_with(ui, p, text, control));
+    paint_provider(ui, p, provider, Pos2::new(area.left() - 19.0, row.inner.center().y), 18.0);
 }
 
 fn messages(ui: &mut Ui, p: &Palette, d: &mut AppConfig) {
@@ -1315,10 +1332,10 @@ mod tests {
         let (ctx, mut state) = super::super::tests::test_ctx_and_state();
         let original = state.config.clone();
         let mut wizard = Wizard::new(&original);
-        wizard.preset(false);
+        apply_preset(&mut wizard.draft, false);
         assert_eq!(wizard.draft.alert_mode(), AlertMode::NeedsInput);
         assert!(!wizard.draft.sidebar_show_agents);
-        wizard.preset(true);
+        apply_preset(&mut wizard.draft, true);
         assert_eq!(wizard.draft.alert_mode(), AlertMode::Standard);
         assert!(wizard.draft.sidebar_show_agents && wizard.draft.list_subagents);
         assert_eq!(state.config, original);

@@ -740,6 +740,20 @@ pub fn paint_checkbox(painter: &Painter, center: Pos2, checked: bool, hovered: b
     }
 }
 
+/// Paints the round button of one of several choices: white, with a green dot when picked.
+pub fn paint_radio(painter: &Painter, center: Pos2, picked: bool, hovered: bool) {
+    let ppp = painter.ctx().pixels_per_point();
+    let w = line(ppp);
+    let center = Rect::from_center_size(center, Vec2::splat(13.0)).round_to_pixels(ppp).center();
+    painter.circle(center, 6.0, WINDOW, Stroke::new(w, BORDER_DARK));
+    if hovered {
+        painter.circle_stroke(center, 4.75, Stroke::new(1.5 * w, HOVER_GOLD));
+    }
+    if picked {
+        painter.circle_filled(center, 2.75, rgb(0x21_A1_21));
+    }
+}
+
 /// Paints a classic Windows XP Luna segmented glossy progress bar.
 pub fn paint_meter(painter: &Painter, rect: Rect, fraction: f32, semantic_color: Color32) {
     let ppp = painter.ctx().pixels_per_point();

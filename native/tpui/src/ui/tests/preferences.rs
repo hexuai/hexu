@@ -26,13 +26,13 @@ fn setup_wizard_click_through_and_discard() {
     };
     state.config.setup_pending = true;
     state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-    for name in ["Simple", "Continue", "Skip for now", "Skip for now", "Discard preferences"] {
+    for name in ["Simple", "Continue", "Skip for now", "Skip for now", "Leave without saving"] {
         click(name, &mut state);
     }
     assert!(state.setup.is_none());
     assert_eq!(state.config, original);
     state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-    for name in ["Expert", "Continue", "Skip for now", "Skip for now", "Workspace presets", "Multi-agent preset", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
+    for name in ["Expert", "Continue", "Skip for now", "Skip for now", "Multi-agent", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
         click(name, &mut state);
     }
     assert!(state.setup.is_none());

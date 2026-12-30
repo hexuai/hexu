@@ -37,13 +37,13 @@ For the Swift AppKit shell, see [macOS builds](../../native/tpui/macos/).
 The wizard opens on first launch. Reopen it from **Settings → Setup wizard** or the command palette.
 
 1. Choose how many settings to show. This leaves agent permissions unchanged.
-2. Keep the current connection, choose **Install & start** to run TurboPaseo locally, or connect to another computer. **Skip for now** lets you finish offline.
-3. Review the coding tools found on this computer. **Details** shows the install location. If none are installed, select a tool and choose **Install & set up**. Setup checks the download and scans again when installation finishes.
+2. Keep the current connection, choose **Install and start** to run TurboPaseo locally, or connect to another computer. **Skip for now** lets you finish offline.
+3. Review the coding tools found on this computer and where each is installed. If none are installed, select a tool and choose **Install and set up**. **Installation details** shows the command to install it by hand. Setup checks the download and scans again when installation finishes.
 4. For each supported tool, choose **Reuse**, **Sign in fresh** or **Skip**. Reuse copies a file-based sign-in into a private Subscriptions profile on this computer. The original files stay in place. You may need to sign in again when the copy expires. For a Keychain login or an older Subscriptions plugin, use fresh sign-in.
 5. Preview the layout, select a send shortcut and choose when to receive alerts. Where available, **Enable dictation** downloads a model for your language and hardware. **Show advanced settings** lets you select the provider, model and device.
 6. Review the choices and select **Finish** to save desktop preferences. If you chose **Choose sessions**, select past conversations to import next.
 
-Connections, installations, account changes and voice settings take effect immediately. **Discard preferences** leaves those changes in place.
+Connections, installations, account changes and voice settings take effect immediately. **Leave without saving** leaves those changes in place.
 
 If the wizard offers **Review switch**, **confirming the switch stops one daemon and starts the other on the same `~/.paseo`.**
 

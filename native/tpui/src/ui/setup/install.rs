@@ -1,10 +1,12 @@
 //! Installs only a selected, pinned package. Never execute text from a field or display subprocess output.
 
 use crate::accounts::discovery::{self, Tool};
-use crate::theme::Palette;
+use crate::theme::{Palette, ui_mono};
+use super::provider_row;
+use crate::icons::Icon;
 use crate::ui::settings::row_rule;
-use crate::ui::widgets::{ButtonKind, TextButton, card, command_box, muted};
-use egui::Ui;
+use crate::ui::widgets::{ButtonKind, TextButton, Tone, card, command_box, loading_mark, muted, notice, radio_row};
+use egui::{RichText, Ui};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
@@ -142,65 +144,74 @@ impl Installer {
 
     pub fn primary(&self) -> &'static str {
         if self.running() {
-            "Installing…"
+            "Installing"
         } else if self.error.is_some() {
             "Retry"
         } else {
-            "Install & set up"
+            "Install and set up"
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, p: &Palette) {
+    /// Returns whether to look for tools on this computer again. `note` says what was found so far.
+    pub fn show(&mut self, ui: &mut Ui, p: &Palette, note: Option<&str>) -> bool {
+        let agent = AGENTS[self.selected];
         if self.running() {
             card(ui, p, |ui| {
-                ui.strong(format!("Installing {}", AGENTS[self.selected].name));
-                ui.label(muted(p, &self.progress));
-                ui.label(muted(
-                    p,
-                    "You can continue while installation finishes in the background.",
-                ));
+                let title = format!("Installing {}", agent.name);
+                provider_row(ui, p, agent.id, (&title, &self.progress), |ui| loading_mark(ui, p));
             });
-            return;
+            ui.add_space(12.0);
+            ui.label(muted(p, "You can go on with the setup while the installation runs."));
+            return false;
         }
         card(ui, p, |ui| {
             for (index, agent) in AGENTS.iter().enumerate() {
                 if index > 0 {
                     row_rule(ui, p);
                 }
-                if ui.radio(self.selected == index, agent.name).clicked() {
+                if radio_row(ui, p, self.selected == index, Some(agent.id), agent.name, agent.description).clicked() {
                     self.selected = index;
                     self.error = None;
                 }
-                ui.label(muted(p, agent.description));
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         if let Some(reason) = self.error {
-            ui.label(muted(p, reason));
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, reason);
+            ui.add_space(12.0);
         }
-        let agent = AGENTS[self.selected];
-        if TextButton::new(ButtonKind::Ghost, if self.details { "Hide details" } else { "Details" })
-            .show(ui, p)
-            .clicked()
-        {
-            self.details = !self.details;
+        if let Some(note) = note {
+            ui.label(muted(p, note));
+            ui.add_space(12.0);
         }
+        let mut scan = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            scan = TextButton::new(ButtonKind::Secondary, "Scan again").show(ui, p).clicked();
+            let label = if self.details { "Hide details" } else { "Installation details" };
+            self.details ^= TextButton::new(ButtonKind::Ghost, label).show(ui, p).clicked();
+        });
         if self.details {
-            ui.label(muted(
-                p,
-                "Setup checks the download before installing for your user. Equivalent manual command",
-            ));
-            command_box(ui, p, &agent.command());
-            if agent.package.is_some() {
-                ui.label(muted(p, "Setup downloads the named package first, verifies it, then runs npm with ./package.tgz in place of the package name."));
-            }
-            if let Ok((_, sha)) = agent.artifact() {
-                ui.label(muted(p, format!("SHA-256   {sha}")));
-            }
-            if agent.package.is_some() {
-                ui.label(muted(p, "Requires Node.js with npm. If the tool is missing after installation, check that your user programs folder is on PATH."));
-            }
+            ui.add_space(12.0);
+            // The one that is selected now.
+            let agent = AGENTS[self.selected];
+            card(ui, p, |ui| {
+                ui.label(muted(p, "Setup verifies the download before it installs the tool for your user. To install it by hand, run:"));
+                ui.add_space(8.0);
+                command_box(ui, p, &agent.command());
+                ui.add_space(10.0);
+                if agent.package.is_some() {
+                    ui.label(muted(p, "It needs Node.js with npm. Setup runs npm with the verified file in place of the package name. If the tool is missing afterwards, check that your user programs folder is on PATH."));
+                    ui.add_space(10.0);
+                }
+                if let Ok((_, sha)) = agent.artifact() {
+                    ui.label(muted(p, "SHA-256 of the download"));
+                    ui.add_space(2.0);
+                    ui.add(egui::Label::new(RichText::new(sha).font(ui_mono(12.0)).color(p.foreground)).wrap());
+                }
+            });
         }
+        scan
     }
 
     pub fn begin(&mut self, ctx: &egui::Context) {
@@ -211,7 +222,7 @@ impl Installer {
         let (tx, rx) = mpsc::channel();
         self.updates = Some(rx);
         self.error = None;
-        self.progress = "Checking requirements…".into();
+        self.progress = "Checking requirements".into();
         let ctx = ctx.clone();
         let _ = std::thread::Builder::new()
             .name("tpui-agent-install".into())
@@ -265,7 +276,7 @@ fn fetch(agent: Agent, path: &Path, report: &dyn Fn(String)) -> Result<(), Failu
         .timeout_global(Some(Duration::from_secs(300)))
         .timeout_per_read(Some(Duration::from_secs(30)))
         .build();
-    report("Downloading the installer…".into());
+    report("Downloading the installer".into());
     let response = ureq::Agent::new_with_config(config)
         .get(&url)
         .call()
@@ -283,11 +294,11 @@ fn fetch(agent: Agent, path: &Path, report: &dyn Fn(String)) -> Result<(), Failu
         hash.update(&buffer[..n]);
         file.write_all(&buffer[..n]).map_err(|_| WRITE)?;
         if total >> 22 != (total + n) >> 22 {
-            report(format!("Downloaded {} MB…", (total + n) >> 20));
+            report(format!("Downloaded {} MB", (total + n) >> 20));
         }
         total += n;
     }
-    report("Checking the download…".into());
+    report("Checking the download".into());
     let actual: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if actual != expected {
         return Err(VERIFY);
@@ -320,7 +331,7 @@ fn install(agent: Agent, report: &dyn Fn(String)) -> Result<Vec<Tool>, Failure> 
     let file = dir.join(if npm.is_some() { "package.tgz" } else { "grok" });
     let result: Result<(), Failure> = (|| {
         fetch(agent, &file, report)?;
-        report("Installing for your user account…".into());
+        report("Installing for your user account".into());
         if let Some(npm) = npm {
             let path = std::env::var_os("PATH").unwrap_or_default();
             let paths = npm
@@ -375,7 +386,7 @@ fn install(agent: Agent, report: &dyn Fn(String)) -> Result<Vec<Tool>, Failure> 
     let _ = fs::remove_file(&file);
     let _ = fs::remove_dir(&dir);
     result?;
-    report("Looking for your new coding tool…".into());
+    report("Looking for your new coding tool".into());
     Ok(discovery::scan())
 }
 
@@ -405,7 +416,7 @@ mod tests {
         send.send(Update::Status("Checking requirements".into())).unwrap();
         assert!(installer.poll().is_none());
         assert_eq!(installer.progress, "Checking requirements");
-        assert_eq!(installer.primary(), "Installing…");
+        assert_eq!(installer.primary(), "Installing");
         send.send(Update::Finished(Err(NPM))).unwrap();
         assert!(installer.poll().is_none());
         assert!(!installer.running());
@@ -436,7 +447,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| installer.show(ui, &state.palette));
+            let mut output = ctx.run_ui(input, |ui| _ = installer.show(ui, &state.palette, None));
             output.textures_delta.clear();
             output.shapes
         };
