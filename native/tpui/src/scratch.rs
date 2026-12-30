@@ -3,6 +3,7 @@
 //! tool calls in the daemon's history that name them.
 
 use crate::agent_data::session_id;
+use crate::display::single_line_summary;
 use crate::folder_sizes::Measured;
 use crate::paseo_tables;
 use crate::perf;
@@ -11,7 +12,6 @@ use crate::protocol::WorkspaceDescriptor;
 use crate::session::{state_dir, write_private};
 use crate::sidebar_tree::normalize_folder_path;
 use crate::state::{AppState, ConnectionState};
-use crate::ui::widgets::single_line_summary;
 use crossbeam_channel::{Receiver, Sender};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};

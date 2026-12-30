@@ -1,8 +1,9 @@
 //! The last workspaces as cards, while Alt is held after Alt+Q.
 
+use crate::display::relative_time;
 use crate::markdown::{InlineSpan, preview_job};
 use crate::render_cache::record_widget;
-use crate::state::{AppState, relative_time};
+use crate::state::AppState;
 use crate::theme::{Palette, identity_color, ui_font, ui_px, ui_row};
 use crate::ui::widgets::{
     key_hints, paint_cached_text, paint_project_icon, paint_status_badge, paint_truncated_text,

@@ -1,0 +1,319 @@
+#[cfg(test)]
+mod tests;
+
+use super::{AgentTimeline, AppState, Reading, reading_key};
+use crate::client::{TimelinePage, UiCommand};
+use crate::session::recall;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+/// History page size.
+const TIMELINE_PAGE: u32 = 100;
+
+impl AppState {
+    /// Has the daemon send what changes in every open tab, split pane, and broadcast target, and in
+    /// what Vibe Mode follows.
+    pub fn subscribe_timelines(&self) {
+        let mut agent_ids = self.open_tabs.clone();
+        for id in self.split_visible_agents() {
+            if !agent_ids.contains(&id) {
+                agent_ids.push(id);
+            }
+        }
+        if self.broadcast.active {
+            for id in &self.broadcast.targets {
+                if self.agents.contains_key(id) && !agent_ids.contains(id) {
+                    agent_ids.push(id.clone());
+                }
+            }
+        }
+        for id in &self.vibe.following {
+            if !agent_ids.contains(id) {
+                agent_ids.push(id.clone());
+            }
+        }
+        for id in self.arena.followed() {
+            if !agent_ids.iter().any(|known| known == id) {
+                agent_ids.push(id.to_owned());
+            }
+        }
+        self.send_cmd(UiCommand::SubscribeTimelines { agent_ids });
+    }
+
+    pub(crate) fn timeline_cache_stats(
+        &self,
+    ) -> Option<(crate::timeline_cache::CacheStats, [usize; 4])> {
+        self.timeline_cache.as_ref().map(|worker| worker.stats())
+    }
+
+    pub(crate) fn timeline_query_stats(&self) -> crate::timeline_cache::QueryStats {
+        self.timeline_cache
+            .as_ref()
+            .map_or_else(Default::default, |worker| worker.query_stats())
+    }
+
+    fn ensure_timeline_cache(&mut self) -> Option<&crate::timeline_cache::TimelineCacheWorker> {
+        #[cfg(not(test))]
+        if self.timeline_cache.is_none() && !self.daemon_url.is_empty() {
+            self.timeline_cache = Some(crate::timeline_cache::TimelineCacheWorker::spawn(
+                self.daemon_url.clone(),
+            ));
+        }
+        self.timeline_cache.as_ref()
+    }
+
+    fn timeline_fetch_limit(agent_id: &str) -> u32 {
+        let read = recall::<Reading>(&reading_key(agent_id)).map_or(0, |r| r.rows);
+        TIMELINE_PAGE.saturating_add(u32::try_from(read).unwrap_or(u32::MAX))
+    }
+
+    pub(super) fn sync_timeline_cache_daemon(&mut self, server_id: Option<String>) {
+        let url = self.daemon_url.clone();
+        if let Some(worker) = self.ensure_timeline_cache() {
+            worker.set_daemon(url, server_id);
+        }
+    }
+
+    pub(super) fn request_cached_timeline(&mut self, agent_id: &str) {
+        let url = self.daemon_url.clone();
+        let limit = Self::timeline_fetch_limit(agent_id);
+        if let Some(worker) = self.ensure_timeline_cache() {
+            worker.request_urgent(url, agent_id.to_owned(), limit);
+        }
+    }
+
+    pub(super) fn persist_cached_timeline(&mut self, agent_id: &str, page: &TimelinePage) {
+        let url = self.daemon_url.clone();
+        if let Some(worker) = self.ensure_timeline_cache() {
+            worker.persist_page(&url, agent_id, page);
+        }
+    }
+
+    pub(super) fn evict_cached_timeline(&mut self, agent_id: &str) {
+        let url = self.daemon_url.clone();
+        if let Some(worker) = self.timeline_cache.as_ref() {
+            worker.evict(url, agent_id.to_owned());
+        }
+    }
+
+    /// Pre-warms restored conversations from local SQLite / disk cache before the daemon connects.
+    pub fn warm_restored_timelines(&mut self) {
+        let mut urgent = Vec::new();
+        if let Some(id) = self.selected_agent_id.clone() {
+            urgent.push(id);
+        }
+        for id in self.split_visible_agents() {
+            if !urgent.contains(&id) {
+                urgent.push(id);
+            }
+        }
+        for id in urgent.iter().rev() {
+            if !self.timelines.get(id).is_some_and(|tl| tl.loaded) {
+                self.request_cached_timeline(id);
+            }
+        }
+        let open: Vec<(String, u32)> = self
+            .open_tabs
+            .iter()
+            .filter(|id| !urgent.contains(id) && !self.timelines.get(*id).is_some_and(|tl| tl.loaded))
+            .map(|id| (id.clone(), Self::timeline_fetch_limit(id)))
+            .collect();
+        if !open.is_empty() {
+            let url = self.daemon_url.clone();
+            if let Some(worker) = self.ensure_timeline_cache() {
+                worker.enqueue_warmup(&url, open);
+            }
+        }
+    }
+
+    pub fn warm_workspace_timelines(&mut self, workspace_id: &str) {
+        let agents: Vec<(String, u32)> = self
+            .workspace_agents(workspace_id)
+            .into_iter()
+            .filter(|id| !self.timelines.get(id).is_some_and(|tl| tl.loaded))
+            .map(|id| {
+                let limit = Self::timeline_fetch_limit(&id);
+                (id, limit)
+            })
+            .collect();
+        if !agents.is_empty() {
+            let url = self.daemon_url.clone();
+            if let Some(worker) = self.ensure_timeline_cache() {
+                worker.enqueue_warmup(&url, agents);
+            }
+        }
+    }
+
+    pub(super) fn poll_timeline_cache(&mut self, ctx: &egui::Context, max_budget: Duration) -> bool {
+        let Some(worker) = self.timeline_cache.as_ref() else {
+            return false;
+        };
+        worker.bind_ctx(ctx);
+        let start = Instant::now();
+        let mut changed = false;
+        let mut count = 0usize;
+        const MAX_HITS_PER_FRAME: usize = 16;
+        while count < MAX_HITS_PER_FRAME {
+            let Some(hit) = self.timeline_cache.as_ref().and_then(|w| w.try_recv()) else {
+                break;
+            };
+            count += 1;
+            if hit.server_key != self.daemon_url {
+                continue;
+            }
+            let tl = self
+                .timelines
+                .entry(hit.agent_id.clone())
+                .or_insert_with(|| AgentTimeline::new(&hit.agent_id));
+            if tl.apply_cached(&hit.agent_id, hit.timeline) {
+                changed = true;
+                self.note_history(&hit.agent_id);
+            }
+            if start.elapsed() >= max_budget {
+                ctx.request_repaint();
+                break;
+            }
+        }
+        if count >= MAX_HITS_PER_FRAME {
+            ctx.request_repaint();
+        }
+        changed
+    }
+
+    /// Loads history tail back to user's saved reading position.
+    pub fn fetch_timeline(&mut self, agent_id: &str) {
+        let tl = self
+            .timelines
+            .entry(agent_id.to_owned())
+            .or_insert_with(|| AgentTimeline::new(agent_id));
+        tl.fetching = true;
+        tl.fetching_since = Some(Instant::now());
+        tl.error = None;
+        self.changes.rows(agent_id, 0);
+        self.send_cmd(UiCommand::FetchTimeline {
+            agent_id: agent_id.to_owned(),
+            before: None,
+            limit: Self::timeline_fetch_limit(agent_id),
+        });
+    }
+
+    /// Loads the next older page if available.
+    pub fn fetch_older(&mut self, agent_id: &str) {
+        if let Some(tl) = self.timelines.get_mut(agent_id)
+            && !tl.fetching
+            && !tl.fetching_older
+            && let Some(before) = tl.older.clone()
+        {
+            tl.fetching_older = true;
+            self.send_cmd(UiCommand::FetchTimeline {
+                agent_id: agent_id.to_owned(),
+                before: Some(before),
+                limit: TIMELINE_PAGE,
+            });
+        }
+    }
+
+    /// Lines up the conversations likely to be opened next: the open tabs, then those that wait for
+    /// an answer, run, or finished last. Also queues a deeper batch in the worker of the local
+    /// SQLite/disk cache, so that switching across large workspaces stays instant under load.
+    pub(super) fn queue_timelines(&mut self) {
+        const AHEAD: usize = 48;
+        const CACHE_WARMUP_MAX: usize = 128;
+        let mut next: Vec<_> = self
+            .listed_agent_ids
+            .iter()
+            .filter(|id| !self.open_tabs.contains(id))
+            .filter_map(|id| self.agents.get(id))
+            .map(|a| (a.snapshot.agent_status(), std::cmp::Reverse(a.updated_secs), &a.snapshot.id))
+            .collect();
+        next.sort();
+
+        // Warm local SQLite / persistent disk cache off-thread (open tabs -> active workspace -> rest).
+        let mut warm_ids: Vec<String> = Vec::with_capacity(CACHE_WARMUP_MAX);
+        let mut seen: HashSet<String> = HashSet::new();
+        for id in &self.open_tabs {
+            if seen.insert(id.clone()) {
+                warm_ids.push(id.clone());
+            }
+        }
+        if let Some(ws_id) = self.selected_workspace_id.as_deref() {
+            for id in self.workspace_agents(ws_id) {
+                if warm_ids.len() >= CACHE_WARMUP_MAX {
+                    break;
+                }
+                if seen.insert(id.clone()) {
+                    warm_ids.push(id);
+                }
+            }
+        }
+        for (.., id) in &next {
+            if warm_ids.len() >= CACHE_WARMUP_MAX {
+                break;
+            }
+            if seen.insert((*id).clone()) {
+                warm_ids.push((*id).clone());
+            }
+        }
+        let warm_batch: Vec<(String, u32)> = warm_ids
+            .into_iter()
+            .filter(|id| !self.timelines.get(id).is_some_and(|tl| tl.loaded))
+            .map(|id| {
+                let limit = Self::timeline_fetch_limit(&id);
+                (id, limit)
+            })
+            .collect();
+        let next = next.into_iter().take(AHEAD).map(|(.., id)| id);
+        self.timelines_to_load = self.open_tabs.iter().chain(next).cloned().collect();
+
+        if !warm_batch.is_empty() {
+            let url = self.daemon_url.clone();
+            if let Some(worker) = self.ensure_timeline_cache() {
+                worker.enqueue_warmup(&url, warm_batch);
+            }
+        }
+
+        self.load_next_timeline();
+    }
+
+    /// Prefetches one queued chat at a time so newly opened chats don't wait.
+    pub(super) fn load_next_timeline(&mut self) {
+        if self.timelines.values().any(AgentTimeline::is_actively_fetching) {
+            return;
+        }
+        while let Some(id) = self.timelines_to_load.pop_front() {
+            let is_open = self.open_tabs.contains(&id);
+            let is_ready = |tl: &AgentTimeline| tl.loaded && (tl.current || !is_open);
+            if self.agents.contains_key(&id) && !self.timelines.get(&id).is_some_and(is_ready) {
+                self.fetch_timeline(&id);
+                return;
+            }
+        }
+    }
+
+    /// Loads the conversation the pointer rests on, which is often opened next.
+    pub fn load_hovered(&mut self, ctx: &egui::Context, hovered: Option<String>) {
+        const REST: Duration = Duration::from_millis(40);
+        let Some(id) = hovered else {
+            self.hovered_agent = None;
+            return;
+        };
+        match &self.hovered_agent {
+            Some((shown, since)) if *shown == id => {
+                let rested = since.elapsed();
+                if rested < REST {
+                    ctx.request_repaint_after(REST - rested);
+                } else if !self.timelines.get(&id).is_some_and(|tl| tl.loaded || tl.is_actively_fetching()) {
+                    self.fetch_timeline(&id);
+                }
+            }
+            _ => {
+                // Start zero-delay local SQLite / disk cache load immediately on hover entry.
+                if !self.timelines.get(&id).is_some_and(|tl| tl.loaded) {
+                    self.request_cached_timeline(&id);
+                }
+                self.hovered_agent = Some((id, Instant::now()));
+                ctx.request_repaint_after(REST);
+            }
+        }
+    }
+}

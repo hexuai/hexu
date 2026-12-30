@@ -2,10 +2,11 @@ use super::{MARGIN, sub_bar, sub_bar_height, tab_scroll};
 use crate::board::{Board, Draft, Feed, KEPT_POSTS, Member, Post, SwarmBoardInfo};
 use crate::client::UiCommand;
 use crate::config::OwnerAvatarConfig;
+use crate::display::plural;
 use crate::icons::Icon;
 use crate::jrpg_avatar;
 use crate::markdown::{MdStyle, preview_job};
-use crate::state::{self, AppState, ConnectionState, plural};
+use crate::state::{self, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::take_enter;
 use crate::ui::widgets::{
@@ -272,11 +273,11 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                 entry.snapshot.status.as_str()
                             });
                         let mut parts = vec![
-                            state::capitalize(status),
+                            crate::display::capitalize(status),
                             format!("@{}", member.handle),
                         ];
                         if let Some(role) = &member.role {
-                            parts.push(state::capitalize(role));
+                            parts.push(crate::display::capitalize(role));
                         }
                         if let Some(model) = &member.model {
                             parts.push(model.clone());

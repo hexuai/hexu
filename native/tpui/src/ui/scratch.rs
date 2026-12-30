@@ -1,11 +1,12 @@
 //! The tab of the process list with what workspaces left in shared and scratch folders.
 
+use crate::display::{home_relative, plural, relative_time};
 use crate::flow;
 use crate::clipboard::write_clipboard_text;
 use crate::icons::Icon;
 use crate::scratch::{self, Entry, Link, Listing, Owner, Progress};
 use crate::sidebar_tree::identity_initial;
-use crate::state::{AppState, home_relative, plural, relative_time};
+use crate::state::AppState;
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{

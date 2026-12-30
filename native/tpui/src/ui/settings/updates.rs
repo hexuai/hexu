@@ -6,8 +6,8 @@ use super::{
     section_gap, section_heading, setting_row, setting_row_with, status_row_with,
 };
 use crate::config::{AppConfig, SettingsLevel};
+use crate::display::plural;
 use crate::releases::ReleaseStatus;
-use crate::state::plural;
 use crate::theme::ui_font;
 use crate::tp::{self, Local, Trouble, UpdateCheck, UpdateOutcome};
 use crate::ui::widgets::{
@@ -267,6 +267,11 @@ fn inspect_local_tp() -> Result<TpUpdateSnapshot, Trouble> {
     Ok(TpUpdateSnapshot { local, check, checked_at })
 }
 
+pub(super) fn available(build: Build<'_>, state: &TpUpdatesState) -> bool {
+    build.update_ready || matches!(build.status, ReleaseStatus::Available { .. } | ReleaseStatus::Installed { .. })
+        || state.update_check().is_some_and(|check| check.as_ref().is_ok_and(|c| c.update_available))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ui::settings) fn show(
     ui: &mut Ui,
@@ -279,16 +284,17 @@ pub(in crate::ui::settings) fn show(
 ) {
     tp_updates.ensure_checked(ui.ctx());
 
-    let subtitle = "Check for and install updates for TPUI and the local TurboPaseo daemon.";
-    section_heading(ui, p, "Updates", subtitle);
+    let subtitle = "Manage this app and the local daemon separately.";
+    super::group_heading(ui, p, super::Icon::CircleArrowUp, "Updates", subtitle);
     show_tpui_card(ui, config, p, build, tp_updates, action);
 
     section_gap(ui);
-    section_heading(
+    super::group_heading(
         ui,
         p,
+        super::Icon::Server,
         "TurboPaseo daemon",
-        "Update the daemon of this computer (paseo-tp) and its launcher (tp).",
+        "Update the local daemon (paseo-tp) and its launcher (tp).",
     );
     show_daemon_card(ui, p, tp_updates, action);
     show_restart_confirm_dialog(ui, p, tp_updates, working_agents);
@@ -453,10 +459,12 @@ fn show_tpui_card(
             Some(time) => format!("Version {version} ({pkg}), built {time}."),
             None => format!("Version {version} ({pkg})."),
         };
-        setting_row(ui, p, &title, &version_text, |ui| {
-            // Row runs right-to-left.
-            ui.spacing_mut().item_spacing.x = 8.0;
-            action.restart |= TextButton::new(kind, label).show(ui, p).clicked();
+        ui.label(egui::RichText::new(&title).font(super::heading_font()).color(p.foreground));
+        ui.add_space(4.0);
+        ui.label(muted(p, version_text));
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
             if build.updates_itself && !build.update_ready {
                 if available_tag.is_some()
                     && TextButton::new(ButtonKind::Primary, "Install update")
@@ -493,6 +501,7 @@ fn show_tpui_card(
                     tp_updates.check_now(ui.ctx());
                 }
             }
+            action.restart |= TextButton::new(kind, label).show(ui, p).clicked();
         });
     });
 }

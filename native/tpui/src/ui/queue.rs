@@ -1,12 +1,13 @@
 //! The messages that wait for an agent, in a card above the message box.
 
+use crate::display::{provider_name, single_line_summary};
 use crate::icons::Icon;
 use crate::queue::{QueuedMessage, SendState};
-use crate::state::{AppState, provider_name};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
     IconButton, cached_no_wrap_galley, confirm_removal, elided_galley, paint_icon, paint_spinner,
-    paint_truncated_text, row_galley_top, single_line_summary, tooltip,
+    paint_truncated_text, row_galley_top, tooltip,
 };
 use egui::{Align, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
 use fastframe_fonts::Weight;
