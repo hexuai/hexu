@@ -75,7 +75,7 @@ Reload agent skills after install.
 
 ### Computer use (CUA)
 
-[CUA driver plugin](../../plugins/cua-driver/README.md) on daemon host adds right-pane **CUA** tab, composer **CUA** pill, and palette **Explorer: CUA computer use** / **Split with CUA computer use** (splittable):
+[CUA driver plugin](../../plugins/cua-driver/README.md) on daemon host adds right-pane **CUA** tab, active-use composer **CUA** pill, and palette **Explorer: CUA computer use** / **Split with CUA computer use** (splittable):
 - Modes (per-agent or workspace default): **Off**, **Let it choose**, **This computer** (host `cua-driver`; **Enable local control** defaults off; **Take control** pauses agent input, **Hand back** resumes), **Its own desktop** (Podman/Docker Linux container, **Shared**/**Per-agent**, optional RO/RW workspace mount, confirmed **Reset desktop**).
 - **Screen preview** takes on-demand screenshots; **Diagnostics** checks health, permissions, custom socket override.
 

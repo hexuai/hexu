@@ -100,7 +100,10 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let rect = ui.max_rect();
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     match show_tabs(ui, state, p) {
-        TabAction::Switch => state.sync_explorer_for_selected(),
+        TabAction::Switch => {
+            state.sync_explorer_for_selected();
+            state.changes.pane(Pane::Composer);
+        }
         TabAction::Refresh if state.explorer.active_tab == ExplorerTab::Disk => {
             state.worktrees.refresh();
             state.scratch.refresh();

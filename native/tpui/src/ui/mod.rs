@@ -3775,7 +3775,23 @@ mod tests {
                 _ => None,
             })
         };
-        let pill = texts(&mut state, "Sortie").expect("the composer pill");
+        assert!(state.sortie_available());
+        assert!(
+            texts(&mut state, "Sortie").is_none(),
+            "idle Sortie must not render a composer pill"
+        );
+        state.handle_plugin_rpc_response(
+            "sortie",
+            "sessions.list",
+            false,
+            serde_json::json!({
+                "workspace": { "id": "selected" },
+                "pending": false,
+                "snapshot": { "sessions": [{ "id": "s-1", "machine": "running" }] }
+            }),
+        );
+        run_pass(&ctx, &mut state, Vec::new());
+        let pill = texts(&mut state, "Sortie · 1 running").expect("the active Sortie composer pill");
         assert!(pill.x > state.left_sidebar_width && pill.y > 410.0, "{pill:?}");
         click_at(&ctx, &mut state, pill);
         assert!(state.show_right_explorer);
