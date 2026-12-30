@@ -43,6 +43,8 @@ Open via **Settings → Local daemon**, sidebar host switcher, **Settings → Co
 
 Agent, terminal, browser, and CUA tabs split identically: drag to viewport/pane edge or center, right-click (**Split right/down**, **Open in split**, **Move to pane**, **Close pane**), or use pane header selector; supports multiple side-by-side terminals/browsers, shortcuts (`Ctrl+\`, `Ctrl+Shift+\`, `Ctrl+[`, `Ctrl+]`, `Ctrl+Shift+W`, `Ctrl+Alt+\`), and palette split actions.
 
+![Agent conversation with an inline diff split alongside an embedded browser and a terminal](../images/screenshots/tpui-split.png)
+
 Agents use Paseo tools on these tabs (incl. stock daemons): `browser_*` (incl. frames; off until enabled in daemon settings or empty browser tab; agent-clicked popups open as background tabs), `capture_terminal`, `send_terminal_keys`. Page `confirm`/`prompt` works for user clicks/typing; under agent control, auto-denies and reports to agent.
 
 Right-click links to copy or **Open In → Built-in/External Browser**; left-click default in **Settings → Chat → Links** (**Open In → Settings**); Ctrl/Cmd-click opens externally. Defaults to bundled JetBrains Mono; **Settings → Text and layout** sets installed monospace font and terminal size; box/block/arrow glyphs join on pixel edges; low-contrast text flips light/dark.
@@ -76,6 +78,8 @@ Reload agent skills after install.
 [CUA driver plugin](../../plugins/cua-driver/README.md) on daemon host adds right-pane **CUA** tab, composer **CUA** pill, and palette **Explorer: CUA computer use** / **Split with CUA computer use** (splittable):
 - Modes (per-agent or workspace default): **Off**, **Let it choose**, **This computer** (host `cua-driver`; **Enable local control** defaults off; **Take control** pauses agent input, **Hand back** resumes), **Its own desktop** (Podman/Docker Linux container, **Shared**/**Per-agent**, optional RO/RW workspace mount, confirmed **Reset desktop**).
 - **Screen preview** takes on-demand screenshots; **Diagnostics** checks health, permissions, custom socket override.
+
+![CUA panel showing local driver controls, isolated desktop status and a live screen preview beside an active agent](../images/screenshots/tpui-cua.png)
 
 ### Finding a workspace
 
