@@ -11,13 +11,96 @@ use super::widgets::{
 use crate::display::home_relative;
 use crate::icons::Icon;
 use crate::microvm::smol::{self, Action, Status};
-use crate::microvm::{self, CheckStatus, Job, Panel, Runtime, Settings, Setup};
+use crate::microvm::{self, CheckStatus, DEFAULT_IMAGE, DEFAULT_IMAGE_VERSION, Job, Panel, Runtime, Settings, Setup};
 use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_mono, ui_row};
 use egui::{Align, Id, Layout, RichText, Role, Ui, WidgetInfo};
 use std::path::Path;
 
 const GUIDE: &str = "https://github.com/maci0/turbopaseo/blob/main/docs/research/agent-microvms.md";
+const LOGIN_GUIDE: &str = "https://github.com/maci0/turbopaseo/blob/main/docs/research/agent-microvms.md#log-in-inside-the-machine";
+const LOCAL_BUILD: &str = "https://github.com/maci0/turbopaseo/blob/main/docs/research/agent-microvms.md#build-an-image-with-tools";
+const ALPINE_NOTICE: &str = "The default image uses Alpine Linux. glibc-only programs won't run on Alpine. Git, curl and ripgrep are absent.";
+
+fn guide_button(ui: &mut Ui, p: &Palette, label: &str, url: &str) {
+    if TextButton::new(ButtonKind::Secondary, label).icon(Icon::ExternalLink).show(ui, p).clicked()
+        && let Err(reason) = crate::browser::open_link(ui.ctx(), url, None, false)
+    {
+        notice(ui, p, Icon::TriangleAlert, Tone::Warning, &reason);
+    }
+}
+
+fn default_image_details(ui: &mut Ui, p: &Palette) {
+    ui.label(muted(p, format!(
+        "OpenCode {DEFAULT_IMAGE_VERSION} · MIT · 141.5 MB compressed (linux/amd64), 140.2 MB compressed (linux/arm64)"
+    )));
+    ui.add(egui::Label::new(RichText::new(DEFAULT_IMAGE).font(ui_mono(12.0)).color(p.foreground))
+        .wrap().selectable(true));
+}
+
+fn image_field(ui: &mut Ui, p: &Palette, cfg: &mut Settings) -> bool {
+    let is_default = cfg.image == DEFAULT_IMAGE;
+    field_label(ui, p, "Image");
+    let mut custom = String::new();
+    let value = if is_default { &mut custom } else { &mut cfg.image };
+    let changed = text_field(
+        ui, p, "Image", value, "Default image", ui.available_width(),
+        FieldStyle { mono: true, ..Default::default() },
+    ).changed();
+    if changed && is_default && !custom.trim().is_empty() {
+        cfg.image = custom;
+    }
+    let reset = TextButton::new(ButtonKind::Secondary, "Reset to default")
+        .enabled(cfg.image != DEFAULT_IMAGE).show(ui, p).clicked();
+    if reset || (changed && cfg.image.trim().is_empty()) {
+        cfg.reset_image();
+    }
+    changed || reset
+}
+
+fn image_release(ui: &mut Ui, p: &Palette) {
+    let id = ui.make_persistent_id("opencode-release");
+    let job: Option<Job<Option<semver::Version>>> = ui.data(|d| d.get_temp(id));
+    let busy = job.as_ref().is_some_and(|job| job.get().is_none());
+    let button = TextButton::new(ButtonKind::Secondary, "Check for newer OpenCode").enabled(!busy);
+    if busy_button(button, busy).show(ui, p).clicked() {
+        let job = microvm::check_image_release(ui.ctx().clone());
+        ui.data_mut(|d| d.insert_temp(id, job));
+    }
+    match job.as_ref().and_then(|job| job.get()) {
+        Some(Ok(Some(version))) => {
+            ui.label(muted(p, "To use a newer release, verify its OCI digest and enter the pinned reference in Image."));
+            guide_button(ui, p, &format!("OpenCode {version} release"),
+                &format!("https://github.com/anomalyco/opencode/releases/tag/v{version}"));
+        }
+        Some(Ok(None)) => { ui.label(muted(p, "The bundled OpenCode version is current.")); }
+        Some(Err(reason)) => status_line(ui, p, Icon::TriangleAlert, Tone::Warning,
+            &format!("Could not check OpenCode releases: {reason}")),
+        None => {}
+    }
+}
+
+fn alpine_notice(ui: &mut Ui, p: &Palette) {
+    status_line(ui, p, Icon::TriangleAlert, Tone::Warning, ALPINE_NOTICE);
+}
+
+fn image_test(ui: &mut Ui, p: &Palette, cfg: &Settings) {
+    let id = ui.make_persistent_id("opencode-test-run");
+    let job: Option<Job<String>> = ui.data(|d| d.get_temp(id));
+    let busy = job.as_ref().is_some_and(|job| job.get().is_none());
+    let setup: Option<Job<Setup>> = ui.data(|d| d.get_temp(setup_id()));
+    let runtime = setup.as_ref().and_then(|job| job.get())
+        .and_then(|result| result.as_ref().ok()).and_then(|setup| setup.runtime().ok());
+    ui.label(muted(p, "Print the OpenCode version in an empty temporary project with Protect host enabled. No login required."));
+    let button = TextButton::new(ButtonKind::Secondary, "Test run").enabled(runtime.is_some() && !busy);
+    if busy_button(button, busy).show(ui, p).clicked() && let Some(runtime) = runtime {
+        let job = microvm::test_run(ui.ctx().clone(), runtime.clone(), cfg.clone());
+        ui.data_mut(|d| d.insert_temp(id, job));
+    }
+    if let Some(result) = job.as_ref().and_then(|job| job.get()) {
+        output_card(ui, p, result);
+    }
+}
 
 fn inventory_id() -> Id {
     Id::unique("microvm/inventory")
@@ -246,13 +329,19 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, view: &Inst
         &mut cfg.harness,
         "Non-interactive command",
     );
-    field("Image", &mut cfg.image, "Trusted OCI image");
-    ui.label(muted(p, "The machine runs the agent and its tools. Configure authentication in the runtime. Keep secrets out of arguments and the workspace."));
+    action.config_changed |= image_field(ui, p, cfg);
     ui.add_space(8.0);
-    let guide = TextButton::new(ButtonKind::Secondary, "Setup and isolation limits").icon(Icon::ExternalLink);
-    if guide.show(ui, p).clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(GUIDE));
+    alpine_notice(ui, p);
+    if cfg.image == DEFAULT_IMAGE {
+        default_image_details(ui, p);
+        image_test(ui, p, cfg);
+        image_release(ui, p);
     }
+    ui.horizontal_wrapped(|ui| {
+        guide_button(ui, p, "Login guide", LOGIN_GUIDE);
+        guide_button(ui, p, "Optional local build", LOCAL_BUILD);
+        guide_button(ui, p, "Setup and isolation limits", GUIDE);
+    });
 }
 
 fn local_workspace(state: &AppState) -> bool {
@@ -480,7 +569,7 @@ fn machine_card(ui: &mut Ui, p: &Palette, cfg: &mut Settings, running: bool) -> 
         ui.spacing_mut().item_spacing.y = 0.0;
         fact_row(ui, p, "Workspace", if cfg.writable { "Agents can edit its files" } else { "Read-only" });
         fact_row(ui, p, "Network", if cfg.offline { "Offline" } else { "Allowed, private addresses blocked" });
-        fact_row(ui, p, "Image", &cfg.image);
+        fact_row(ui, p, "Image", if cfg.image == DEFAULT_IMAGE { "Default image" } else { &cfg.image });
         let argv = serde_json::from_str::<Vec<String>>(&cfg.harness);
         fact_row(ui, p, "Command", &argv.map_or_else(|_| cfg.harness.clone(), |argv| argv.join(" ")));
         ui.add_space(6.0);
@@ -498,9 +587,16 @@ fn machine_card(ui: &mut Ui, p: &Palette, cfg: &mut Settings, running: bool) -> 
     changed
 }
 
+fn image_download_error(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    ["fetch image:", "pull image:", "image not found in the registry"]
+        .iter().any(|marker| error.contains(marker))
+}
+
 fn output_card(ui: &mut Ui, p: &Palette, result: &Result<String, String>) {
     let (tone, status, text) = match result {
         Ok(text) => (Tone::Success, "Completed", text),
+        Err(text) if image_download_error(text) => (Tone::Danger, "Image download failed", text),
         Err(text) => (Tone::Danger, "Failed", text),
     };
     card(ui, p, |ui| {
@@ -516,6 +612,9 @@ fn output_card(ui: &mut Ui, p: &Palette, result: &Result<String, String>) {
             let text = RichText::new(text).font(ui_mono(12.0)).color(p.foreground);
             ui.add(egui::Label::new(text).wrap().selectable(true));
         });
+        if status == "Image download failed" {
+            guide_button(ui, p, "Optional local build", LOCAL_BUILD);
+        }
     });
 }
 
@@ -577,6 +676,10 @@ pub(super) fn show_panel(ui: &mut Ui, state: &mut AppState) -> Option<f32> {
                 return;
             }
         };
+        if cfg.image == DEFAULT_IMAGE {
+            default_image_details(ui, p);
+            ui.add_space(12.0);
+        }
         if panel.persistent {
             let look_up = settle(panel);
             let mut todo = session_card(ui, p, panel, &rt, cfg);
@@ -646,6 +749,67 @@ pub(super) fn show_panel(ui: &mut Ui, state: &mut AppState) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_field_preserves_custom_value_until_reset_is_clicked() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let mut cfg = Settings { image: "registry.example/guest:v1".into(), ..Settings::default() };
+        let frame = |events, cfg: &mut Settings| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut changed = false;
+            let mut out = ctx.run_ui(input, |ui| changed |= image_field(ui, &state.palette, cfg));
+            out.textures_delta.clear();
+            (changed, out.shapes)
+        };
+        let (changed, shapes) = frame(vec![], &mut cfg);
+        assert!(!changed);
+        assert_eq!(cfg.image, "registry.example/guest:v1");
+        let pos = shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Reset to default" => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        }).unwrap();
+        frame(vec![egui::Event::PointerMoved(pos)], &mut cfg);
+        for pressed in [true, false] {
+            let (changed, _) = frame(vec![egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+            }], &mut cfg);
+            assert_eq!(changed, !pressed);
+        }
+        assert_eq!(cfg.image, DEFAULT_IMAGE);
+        let (_, shapes) = frame(vec![], &mut cfg);
+        assert!(shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == "Default image"
+        )));
+    }
+
+    #[test]
+    fn settings_warn_about_alpine_and_show_download_recovery() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0))),
+            ..Default::default()
+        };
+        let error = "Error: agent operation failed: fetch image: image not found in the registry";
+        let mut out = ctx.run_ui(input, |ui| {
+            alpine_notice(ui, &state.palette);
+            output_card(ui, &state.palette, &Err(error.into()));
+        });
+        out.textures_delta.clear();
+        let visible = |label| out.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text().contains(label)
+        ));
+        assert!(visible("glibc-only programs won't run on Alpine"));
+        assert!(visible("Image download failed"));
+        assert!(visible("Optional local build"));
+        assert!(visible(error));
+        assert!(!image_download_error("Pulling image example:1... done.\nGuest exited with status 1"));
+    }
 
     #[test]
     fn destroy_needs_a_separate_click_for_the_same_machine() {

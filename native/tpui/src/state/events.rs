@@ -426,6 +426,7 @@ impl AppState {
                     self.reset_sidebar_prefetch();
                     self.board.disconnect();
                     self.cua.disconnect();
+                    self.schedule_compression_disconnected();
                     self.manager.disconnect();
                     self.stop_resource_qos(ctx, "Daemon disconnected");
                     self.forget_requests();
@@ -552,7 +553,11 @@ impl AppState {
                     }
                 }
                 DaemonEvent::PluginSubscription { plugin_id, sub, news } => {
-                    self.hear_for_plugin(plugin_id, sub, news);
+                    if plugin_id == crate::manager::PLUGIN && sub >= super::schedules::COMPRESSION_SUB_START {
+                        self.schedule_compression_news(sub, news);
+                    } else {
+                        self.hear_for_plugin(plugin_id, sub, news);
+                    }
                 }
                 DaemonEvent::Rtt(rtt) => {
                     self.rtt = Some(rtt);

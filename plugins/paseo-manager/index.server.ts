@@ -1,5 +1,5 @@
 import { dispatchUi, forgetMemory } from "./server/guards";
-import { scheduleActionHandler } from "./server/schedules";
+import { compressPrompt, scheduleActionHandler } from "./server/schedules";
 import { terminals } from "./server/terminals";
 import { layout, browser, views } from "./server/views";
 import { microvm, system, subscriptions } from "./server/system";
@@ -21,6 +21,7 @@ import {
   agentsBulkAction,
   agentsDetach,
   agentsSearch,
+  compressSchedulePrompt,
   contextSnapshot,
   ensureAgent,
   getStatus,
@@ -158,6 +159,22 @@ export default function contribute(server: PluginServerContext) {
     return () => {
       unsubscribe();
     };
+  });
+
+  server.handle(compressSchedulePrompt, ({ prompt }, { paseo, push, signal }) => {
+    const compress = async () => {
+      try {
+        const { agentId } = await ensureManagerAgent(paseo, store, bridge, {});
+        if (signal.aborted) return;
+        const result = await compressPrompt(paseo.agents.ref(agentId), prompt);
+        if (!signal.aborted) await push({ prompt: result });
+      } catch (error) {
+        if (!signal.aborted) {
+          await push({ error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    };
+    void compress().catch(() => {});
   });
 
   server.handle(contextSnapshot, async (input, { paseo }) => {

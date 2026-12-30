@@ -140,6 +140,7 @@ pub(super) fn direct(rt: &Runtime, cfg: &Settings, path: &str, argv: &[String]) 
     let mut cmd = command(&rt.program);
     cmd.args(["machine", "run"]);
     smol::configure(&mut cmd, cfg, &volume);
+    // An explicit smolvm command replaces the OCI entrypoint and command.
     cmd.arg("--").args(argv);
     Ok(cmd)
 }
@@ -175,4 +176,30 @@ pub(super) async fn launch(rt: Runtime, cfg: Settings, folder: String, prompt: S
     let argv = harness(&cfg, prompt)?;
     let canonical = workspace(&folder)?;
     output(direct(&rt, &cfg, workspace_path(&canonical)?, &argv)?, JOB).await
+}
+
+pub(super) fn test_command(rt: &Runtime, mut cfg: Settings, path: &str) -> Result<Command, String> {
+    cfg.writable = false;
+    cfg.offline = true;
+    direct(rt, &cfg, path, &["opencode".into(), "--version".into()])
+}
+
+pub(super) async fn test_run(rt: Runtime, cfg: Settings) -> Result<String, String> {
+    let folder = std::env::temp_dir().join(format!("tpui-microvm-{}", crate::browser::new_uuid_v4()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(&folder).map_err(|error| format!("Could not create the temporary project: {error}"))?;
+    let result = async {
+        let canonical = workspace(folder.to_str().ok_or("The temporary path must be UTF-8.")?)?;
+        output(test_command(&rt, cfg, workspace_path(&canonical)?)?, SETUP).await
+    }.await;
+    let cleanup = std::fs::remove_dir(&folder);
+    result.and_then(|output| {
+        cleanup.map_err(|error| format!("Could not remove the temporary project: {error}"))?;
+        Ok(output)
+    })
 }

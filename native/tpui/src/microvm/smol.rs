@@ -202,6 +202,15 @@ pub fn submit(
     })
 }
 
+pub(super) fn persistent_workload(cfg: &Settings) -> &[&'static str] {
+    if cfg.image == DEFAULT_IMAGE {
+        // Keep the workspace machine available for exec and interactive guest login.
+        &["--", "/bin/sleep", "infinity"]
+    } else {
+        &[]
+    }
+}
+
 fn named(rt: &Runtime, action: &str, name: &str) -> Command {
     let mut cmd = run::command(&rt.program);
     cmd.args(["machine", action, "--name", name]);
@@ -349,6 +358,7 @@ impl Store<'_> {
         let mut cmd = named(self.rt, "create", &record.name);
         cmd.args(["--label", &format!("tpui={}", record.owner)]);
         configure(&mut cmd, cfg, &volume);
+        cmd.args(persistent_workload(cfg));
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd as _;
