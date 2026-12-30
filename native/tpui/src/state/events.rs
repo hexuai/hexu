@@ -469,6 +469,24 @@ impl AppState {
                     }
                 }
                 DaemonEvent::CuaPicture { call, result } => self.receive_cua_picture(call, result),
+                DaemonEvent::CuaStreamFrame { generation } => {
+                    self.receive_cua_stream_frame(ctx, generation);
+                }
+                DaemonEvent::CuaStreamStatus { generation, ready, shm, error, fallback } => {
+                    self.receive_cua_stream_status(ctx, generation, ready, shm, error, fallback);
+                }
+                DaemonEvent::CuaWireAnswered { error } => {
+                    let prev_error = self.cua.control.error.clone();
+                    if let Some(command) = self.cua.wire_answered(error) {
+                        self.send_cmd(command);
+                    }
+                    if self.cua.control.error != prev_error {
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                        if self.is_split_showing_cua() || self.cua_page_open() {
+                            self.changes.pane(crate::pane::Pane::Conversation);
+                        }
+                    }
+                }
                 DaemonEvent::ManagerEvent { watch, result } => {
                     self.handle_manager_event(watch, result);
                 }

@@ -498,6 +498,7 @@ fn with_vsync(
 }
 
 /// Returns the updated surface config when `vsync` differs from `surface`, or `None` if already in sync.
+#[cfg(test)]
 fn vsync_surface_update(
     surface: Option<eframe::egui_wgpu::SurfaceConfig>,
     vsync: bool,
@@ -507,14 +508,24 @@ fn vsync_surface_update(
     (wanted != surface).then_some(wanted)
 }
 
-/// Applies `vsync` to `frame`'s wgpu surface configuration on the current frame.
-fn sync_vsync(frame: &mut eframe::Frame, vsync: bool) -> bool {
-    let Some(wanted) = vsync_surface_update(frame.wgpu_surface_config(), vsync) else {
+/// Applies `vsync` and CUA low-latency swapchain depth (`desired_maximum_frame_latency = 1`
+/// while the user actively controls a desktop) to `frame`'s wgpu surface configuration.
+fn sync_surface_config(frame: &mut eframe::Frame, vsync: bool, low_latency: bool) -> bool {
+    let Some(surface) = frame.wgpu_surface_config() else {
         return false;
     };
+    let mut wanted = with_vsync(surface, vsync);
+    let default_latency = eframe::egui_wgpu::SurfaceConfig::HIGH_THROUGHPUT.desired_maximum_frame_latency;
+    wanted.desired_maximum_frame_latency = if low_latency { Some(1) } else { default_latency };
+    if wanted == surface {
+        return false;
+    }
+    let vsync_changed = wanted.present_mode != surface.present_mode;
     frame.set_wgpu_surface_config(wanted);
-    perf::set_frame_threads_realtime(vsync);
-    true
+    if vsync_changed {
+        perf::set_frame_threads_realtime(vsync);
+    }
+    vsync_changed
 }
 
 impl eframe::App for PaseoApp {
@@ -528,6 +539,7 @@ impl eframe::App for PaseoApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        ui::cua::forward_raw_input_early(ctx, &mut self.state, input);
         ui::titlebar::reconcile_os_drag_input(ctx, input);
         if self.state.palette.classic_controls() {
             win2k::steer_scroll_bars(ctx, input);
@@ -589,9 +601,15 @@ impl eframe::App for PaseoApp {
         }
         #[cfg(not(target_os = "ios"))]
         ui::render_app(ui, &mut self.state);
-        // Sync after UI runs so VSync and Max FPS changes apply on this exact frame before paint.
+        // Sync after UI runs so VSync, Max FPS, and CUA low-latency swapchain depth apply on this frame.
         self.state.sync_max_fps(&self.ctx);
-        if sync_vsync(frame, self.state.config.vsync) {
+        let cua_low_latency = self
+            .state
+            .cua
+            .status
+            .as_ref()
+            .is_some_and(crate::cua::CuaStatus::controls_desktop);
+        if sync_surface_config(frame, self.state.config.vsync, cua_low_latency) {
             self.state.on_vsync_changed(&self.ctx);
         }
         #[cfg(not(target_os = "ios"))]
@@ -1412,6 +1430,28 @@ fn main() -> eframe::Result {
     let mut wgpu_setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     wgpu_setup.instance_descriptor.backends =
         eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::PRIMARY);
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        let base_desc = std::sync::Arc::clone(&wgpu_setup.device_descriptor);
+        wgpu_setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut desc = base_desc(adapter);
+            #[cfg(target_os = "linux")]
+            if adapter
+                .features()
+                .contains(eframe::wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF)
+            {
+                desc.required_features |= eframe::wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
+            }
+            #[cfg(target_os = "windows")]
+            if adapter
+                .features()
+                .contains(eframe::wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32)
+            {
+                desc.required_features |= eframe::wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32;
+            }
+            desc
+        });
+    }
     let default_wgpu = eframe::egui_wgpu::WgpuConfiguration::default();
     let wgpu_options = eframe::egui_wgpu::WgpuConfiguration {
         wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(wgpu_setup),

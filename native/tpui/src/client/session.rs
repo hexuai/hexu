@@ -714,7 +714,22 @@ pub(super) fn handle_inbound_session_value(
         }
         "plugin.rpc.invoke.response" => {
             let req_id = payload.get("requestId").and_then(Value::as_str).unwrap_or("");
-            if let Some((plugin_id, method, call)) = requests.plugin_calls.remove(req_id) {
+            if requests.cua_wire_calls.remove(req_id).is_some() {
+                let output = payload.get("output");
+                let ok = output.and_then(|v| v.get("ok")).and_then(Value::as_bool).unwrap_or(true);
+                let error = if ok {
+                    None
+                } else {
+                    Some(
+                        output
+                            .and_then(|v| v.get("error"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("The desktop took no input.")
+                            .to_owned(),
+                    )
+                };
+                emit(tx, ctx, DaemonEvent::CuaWireAnswered { error });
+            } else if let Some((plugin_id, method, call)) = requests.plugin_calls.remove(req_id) {
                 let output = payload.get("output").cloned().unwrap_or(Value::Null);
                 if plugin_id == crate::cua::PLUGIN && call & crate::cua::PICTURE != 0 {
                     let (tx, ctx) = (tx.clone(), ctx.clone());
@@ -768,6 +783,15 @@ pub(super) fn handle_inbound_session_value(
                 return None;
             }
             if request.starts_with("cua-") {
+                return Some(vec![build_release_subscription(&next_req_id("unsub"), stream)]);
+            }
+            if let Some(cua_s) =
+                requests.cua_stream.as_mut().filter(|s| s.request_id == request)
+            {
+                cua_s.subscription_id = Some(stream.to_owned());
+                return None;
+            }
+            if request.starts_with("cuas-") {
                 return Some(vec![build_release_subscription(&next_req_id("unsub"), stream)]);
             }
             if let Some(manager) = requests.manager.as_mut().filter(|m| m.request_id == request) {
@@ -830,6 +854,77 @@ pub(super) fn handle_inbound_session_value(
                 Err(payload.get("error").and_then(Value::as_str).unwrap_or("The daemon stopped sending updates.").to_owned())
             };
             emit(tx, ctx, DaemonEvent::CuaStatus { watch, result });
+        }
+        "plugin.rpc.event" | "plugin.rpc.closed"
+            if requests.cua_stream.as_ref().is_some_and(|s| {
+                s.subscription_id.is_some()
+                    && s.subscription_id.as_deref()
+                        == payload.get("subscriptionId").and_then(Value::as_str)
+            }) =>
+        {
+            let generation = requests.cua_stream.as_ref()?.generation;
+            if let Some(event) = payload.get("event") {
+                match event.get("type").and_then(Value::as_str) {
+                    Some("ready") => {
+                        let shm = event.get("shm").and_then(|s| {
+                            Some(crate::cua::shm::ShmEndpoint {
+                                shm_path: s.get("shmPath")?.as_str()?.to_owned(),
+                                in_sock_path: s.get("inSockPath")?.as_str()?.to_owned(),
+                                wake_sock_path: s.get("wakeSockPath")?.as_str()?.to_owned(),
+                                dmabuf_sock_path: s
+                                    .get("dmabufSockPath")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                            })
+                        });
+                        emit(
+                            tx,
+                            ctx,
+                            DaemonEvent::CuaStreamStatus {
+                                generation,
+                                ready: true,
+                                shm,
+                                error: None,
+                                fallback: false,
+                            },
+                        );
+                    }
+                    Some("error") => {
+                        let msg = event
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Desktop stream error.")
+                            .to_owned();
+                        requests.cua_stream = None;
+                        emit(
+                            tx,
+                            ctx,
+                            DaemonEvent::CuaStreamStatus {
+                                generation,
+                                ready: false,
+                                shm: None,
+                                error: Some(msg),
+                                fallback: true,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            } else {
+                let err = payload.get("error").and_then(Value::as_str).map(str::to_owned);
+                requests.cua_stream = None;
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::CuaStreamStatus {
+                        generation,
+                        ready: false,
+                        shm: None,
+                        error: err,
+                        fallback: true,
+                    },
+                );
+            }
         }
         "plugin.rpc.event" | "plugin.rpc.closed"
             if requests.manager.as_ref().is_some_and(|manager| {
@@ -2075,6 +2170,22 @@ pub(super) fn handle_inbound_session_value(
                 emit(tx, ctx, DaemonEvent::BoardFeed { watch: board.watch, result: Err(reason) });
             } else if let Some(cua) = requests.cua.take_if(|c| Some(c.request_id.as_str()) == req_id) {
                 emit(tx, ctx, DaemonEvent::CuaStatus { watch: cua.watch, result: Err(reason) });
+            } else if let Some(cua_s) =
+                requests.cua_stream.take_if(|s| Some(s.request_id.as_str()) == req_id)
+            {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::CuaStreamStatus {
+                        generation: cua_s.generation,
+                        ready: false,
+                        shm: None,
+                        error: Some(reason),
+                        fallback: true,
+                    },
+                );
+            } else if req_id.and_then(|id| requests.cua_wire_calls.remove(id)).is_some() {
+                emit(tx, ctx, DaemonEvent::CuaWireAnswered { error: Some(reason) });
             } else if let Some(manager) = requests.manager.take_if(|m| Some(m.request_id.as_str()) == req_id) {
                 emit(tx, ctx, DaemonEvent::ManagerEvent { watch: manager.watch, result: Err(reason) });
             } else if let Some((plugin_id, method, call)) =

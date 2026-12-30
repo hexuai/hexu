@@ -3187,6 +3187,7 @@ pub fn build_hello_with_device(
         "projected_subagent_timeline": true,
         "project_updates": true,
         "plugin_timeline_items": true,
+        "plugin_binary_payloads": true,
         "owned_subscriptions": true,
         "all_providers": true,
         "projectless_workspaces": true,

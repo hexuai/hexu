@@ -229,6 +229,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
 
+    // Poll zero-copy local SHM before `try_replay`: in-place VRAM dirty rects touch the 1x1
+    // sentinel texture so `egui-wgpu` presents without invalidating `try_replay`; resizes or
+    // cursor/fallback updates set `had_events` so the pane lays out with the new texture.
+    if state.poll_cua_shm(&ctx) {
+        had_events = true;
+    }
+
     // 2c. Fast retained pre-tessellated replay when state, layout, and hover target are unchanged.
     let poll_plugins = state.config.experimental_aot_plugins || state.aot_plugins.compiling() > 0;
     if !phone
@@ -239,6 +246,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         && let Some(has_any_running) =
             crate::render_cache::try_replay(ui, state, input_snap, had_events)
     {
+        super::cua::handle_live_hover_and_cursor(&ctx, state);
         state.frame_stats.record_pass(frame_start.elapsed(), true);
         if has_any_running {
             motion::next_frame(&ctx);
@@ -620,6 +628,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         ctx.request_discard("the view changed");
     }
     state.panes.end(&ctx);
+    super::cua::handle_live_hover_and_cursor(&ctx, state);
 
     if win2k || winxp || macos9 {
         win2k::dress(&ctx);
@@ -659,7 +668,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         );
     }
     frame_stats::show_frame_counter(&ctx, state);
-    let own_motion = [crate::render_cache::hud_layer_id(), quick_terminal::layer_id()];
+    let own_motion = [
+        crate::render_cache::hud_layer_id(),
+        quick_terminal::layer_id(),
+        super::cua::cursor_layer_id(),
+    ];
     motion::pop_in(&ctx, &own_motion);
     flow::end_pass(&ctx, &own_motion);
     if state.next_look.is_some() {

@@ -112,6 +112,7 @@ pub(super) async fn run_client_loop(
     let client_id = format!("tpui-{}", now_millis());
     let mut backoff = Duration::from_millis(250);
     let (browser_reply_tx, mut browser_reply_rx) = mpsc::unbounded_channel::<String>();
+    let (cua_wire_tx, mut cua_wire_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (upload_ready_tx, mut upload_ready_rx) = mpsc::unbounded_channel::<PreparedUploadOutcome>();
     let mut requests = Requests {
         browser_host,
@@ -572,6 +573,44 @@ pub(super) async fn run_client_loop(
                                 }
                                 UiCommand::WatchCua(next) => {
                                     pending_ops.extend(requests.watch_cua(next).into_iter().map(TpC2sOp::RawJson));
+                                }
+                                UiCommand::StreamCuaDesktop(next) => {
+                                    pending_ops.extend(
+                                        requests
+                                            .stream_cua_desktop(next, &cua_wire_tx, &event_tx, &egui_ctx)
+                                            .into_iter()
+                                            .map(TpC2sOp::RawJson),
+                                    );
+                                }
+                                UiCommand::CuaDesktopWire { call, payload } => {
+                                    if !pending_ops.is_empty() {
+                                        if socket.send_ops_batch(&pending_ops).await.is_err() {
+                                            send_failed = true;
+                                            break;
+                                        }
+                                        pending_ops.clear();
+                                    }
+                                    let req_id = next_req_id("cuaw");
+                                    if let Some(frame) = crate::cua::vnc::encode_plugin_input_frame(
+                                        &req_id,
+                                        crate::cua::PLUGIN,
+                                        "desktop_wire",
+                                        &payload,
+                                    ) {
+                                        requests.cua_wire_calls.insert(req_id, call);
+                                        if socket.send(Message::Binary(frame.into())).await.is_err() {
+                                            send_failed = true;
+                                            break;
+                                        }
+                                    } else {
+                                        emit(
+                                            &event_tx,
+                                            &egui_ctx,
+                                            DaemonEvent::CuaWireAnswered {
+                                                error: Some("Desktop wire packet was too large.".into()),
+                                            },
+                                        );
+                                    }
                                 }
                                 UiCommand::WatchManager(next) => {
                                     pending_ops.extend(requests.watch_manager(next).into_iter().map(TpC2sOp::RawJson));
@@ -1077,6 +1116,11 @@ pub(super) async fn run_client_loop(
                                 break;
                             }
                         }
+                        Some(wire_frame) = cua_wire_rx.recv() => {
+                            if socket.send(Message::Binary(wire_frame.into())).await.is_err() {
+                                break;
+                            }
+                        }
                         Some(prepared) = upload_ready_rx.recv() => {
                             match prepared.result {
                                 Err(err) => {
@@ -1508,6 +1552,16 @@ pub(super) async fn run_client_loop(
                             method: req.method,
                             refresh_usage: req.refresh_usage,
                             reason: CONNECTION_DROPPED.into(),
+                        },
+                    );
+                }
+                requests.cua_stream = None;
+                for (_, _) in requests.cua_wire_calls.drain() {
+                    emit(
+                        &event_tx,
+                        &egui_ctx,
+                        DaemonEvent::CuaWireAnswered {
+                            error: Some(CONNECTION_DROPPED.into()),
                         },
                     );
                 }
