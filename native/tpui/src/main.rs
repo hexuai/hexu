@@ -217,6 +217,7 @@ impl StartupPreload {
         let ui_font_size = config.ui_font_size;
         let is_classic = theme.has_classic_font();
         let font_config = config.clone();
+        let (kept_tx, kept_rx) = crossbeam_channel::bounded(1);
         let (text_tx, text_rx) = crossbeam_channel::bounded(1);
         let (fonts_tx, fonts_rx) = crossbeam_channel::bounded(1);
         let _ = std::thread::Builder::new()
@@ -224,6 +225,7 @@ impl StartupPreload {
             .spawn(move || {
                 // The first frame waits for these, so not at a lower priority.
                 let kept = if is_classic { None } else { font_cache::load() };
+                let _ = kept_tx.send(kept.as_ref().map(|(kept, _)| kept.rendering()));
                 let (kept, found) = match kept {
                     Some((kept, fonts)) => (Some(kept), fonts),
                     None => {
@@ -242,7 +244,7 @@ impl StartupPreload {
                 let loaded = load_fonts(fonts, theme, &text_rendering, &font_config, pixels_per_point);
                 let _ = fonts_tx.send(StartupFonts { kept, ..loaded });
                 if is_new {
-                    font_cache::save(&found);
+                    font_cache::save(&found, &text_rendering);
                 }
             });
 
@@ -250,7 +252,7 @@ impl StartupPreload {
         let _ = std::thread::Builder::new()
             .name("tpui-init-meta".into())
             .spawn(move || {
-                let text_rendering = fastframe_text::detect();
+                let text_rendering = kept_rx.recv().ok().flatten().unwrap_or_else(fastframe_text::detect);
                 let _ = text_tx.send(text_rendering);
                 let build_time = update::build_time();
                 let discovered_hosts = AppConfig::discover_hosts(&daemon_url);
