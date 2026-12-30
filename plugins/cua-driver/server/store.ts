@@ -141,6 +141,11 @@ export class CuaStore {
     }
   }
 
+  /** Fast synchronous check when state is already loaded in memory; null before first load. */
+  isPausedCached(): boolean | null {
+    return this.cached ? this.cached.takeover.paused : null;
+  }
+
   async load(): Promise<PersistedCuaState> {
     if (this.cached) return structuredClone(this.cached);
     return this.ordered(async () => {

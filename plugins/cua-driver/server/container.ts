@@ -77,6 +77,8 @@ export function buildContainerRunArgs(input: {
   workspaceCwd?: string | null;
   workspaceId?: string | null;
   agentId?: string | null;
+  shmDir?: string | null;
+  driDevice?: boolean;
 }): string[] {
   const args = [
     "run",
@@ -106,6 +108,12 @@ export function buildContainerRunArgs(input: {
   if (input.workspaceShare !== "off" && input.workspaceCwd?.trim()) {
     const mode = input.workspaceShare === "rw" ? "rw" : "ro";
     args.push("-v", `${input.workspaceCwd.trim()}:/workspace:${mode}`);
+  }
+  if (input.shmDir?.trim()) {
+    args.push("-v", `${input.shmDir.trim()}:/run/paseo-cua-shm:rw`);
+  }
+  if (input.driDevice) {
+    args.push("--device", "/dev/dri");
   }
   args.push(input.image);
   return args;

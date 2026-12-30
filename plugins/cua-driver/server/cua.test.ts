@@ -32,7 +32,13 @@ import { applySessionOpenCua, resolveTarget } from "./resolve";
 import { DESKTOP_IMAGE, prerequisites, type SetupFacts } from "../shared/setup";
 import { DesktopInput, encodeInput, HELLO } from "./desktop-input";
 import { ImagePuller } from "./image-pull";
+import {
+  SHM_CONTROL_ALLOWED_OFFSET,
+  SHM_HEADER_BYTES,
+  ShmBridgeManager,
+} from "./shm-bridge";
 import { CuaStore, defaultConfig, defaultPersistedState } from "./store";
+import { decodeWirePacket, PreviewRfbFilter, VncStreamManager } from "./vnc-stream";
 
 const tempDirs: string[] = [];
 
@@ -1068,5 +1074,208 @@ describe("setup", () => {
     };
     expect(await load("ghcr.io/trycua/cua-ubuntu:latest")).toBe(DESKTOP_IMAGE);
     expect(await load("example.com/mine:2")).toBe("example.com/mine:2");
+  });
+});
+
+describe("VNC desktop streaming and wire security", () => {
+  test("decodes wire packets and rejects malformed headers", () => {
+    const payload = new Uint8Array([5, 1, 0, 10, 0, 20]);
+    const id = Buffer.from("stream-7");
+    const packet = new Uint8Array(1 + id.length + payload.length);
+    packet[0] = id.length;
+    packet.set(id, 1);
+    packet.set(payload, 1 + id.length);
+    const decoded = decodeWirePacket(packet);
+    expect(decoded?.streamId).toBe("stream-7");
+    expect([...decoded!.payload]).toEqual([...payload]);
+
+    expect(decodeWirePacket(new Uint8Array([]))).toBeNull();
+    expect(decodeWirePacket(new Uint8Array([0, 1]))).toBeNull();
+    expect(decodeWirePacket(new Uint8Array([5, 1, 2]))).toBeNull();
+  });
+
+  test("PreviewRfbFilter allows handshake and display control across split chunks, and blocks input", () => {
+    const filter = new PreviewRfbFilter();
+    // Split RFB 3.8 version + security None + ClientInit shared=1
+    expect(filter.validate(Buffer.from("RFB 003."))).toBeNull();
+    expect(filter.validate(Buffer.from("008\n\x01\x01"))).toBeNull();
+    // SetPixelFormat (20B) + SetEncodings (4 + 8B) + FBUR (10B) + ContinuousUpdates (10B) + Fence (9+2B)
+    const pf = new Uint8Array(20);
+    pf[0] = 0;
+    const enc = new Uint8Array(12);
+    enc[0] = 2;
+    enc[3] = 2; // 2 encodings
+    const fbur = new Uint8Array(10);
+    fbur[0] = 3;
+    const cu = new Uint8Array(10);
+    cu[0] = 150;
+    const fence = new Uint8Array(11);
+    fence[0] = 248;
+    fence[8] = 2; // 2 bytes payload
+    expect(filter.validate(Buffer.concat([pf, enc, fbur, cu, fence]))).toBeNull();
+
+    // PointerEvent (5) and KeyEvent (4) must be rejected without corrupting parser state.
+    const ptr = new Uint8Array([5, 1, 0, 50, 0, 60]);
+    expect(filter.validate(ptr)).toContain("input");
+    const key = new Uint8Array([4, 1, 0, 0, 0, 0, 0, 0x61]);
+    expect(filter.validate(key)).toContain("input");
+    // Valid FBUR still works after rejected input.
+    expect(filter.validate(fbur)).toBeNull();
+  });
+
+  test("VncStreamManager forwards binary stdout chunks, enforces control pause, and cleans up on abort", async () => {
+    const children: ReturnType<typeof fakeChild>[] = [];
+    let terminated = 0;
+    const mgr = new VncStreamManager({
+      spawn: (() => {
+        const child = fakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+      terminate: (async () => {
+        terminated += 1;
+      }) as never,
+    });
+
+    const events: unknown[] = [];
+    const controller = new AbortController();
+    const close = mgr.open({
+      streamId: "s1",
+      runtime: "docker",
+      containerName: "desk-1",
+      mode: "control",
+      push: async (ev) => {
+        events.push(ev);
+      },
+      signal: controller.signal,
+    });
+
+    expect(mgr.has("s1")).toBe(true);
+    expect(events[0]).toEqual({ type: "ready", containerName: "desk-1" });
+
+    // Forward binary stdout frame directly.
+    const chunk = Buffer.from("RFB 003.008\n");
+    (children[0].stdout as PassThrough).emit("data", chunk);
+    await Promise.resolve();
+    expect(events[1]).toBeInstanceOf(Uint8Array);
+    expect(Buffer.from(events[1] as Uint8Array).toString()).toBe("RFB 003.008\n");
+
+    // Control stream gates writes on takeover pause.
+    expect(mgr.write("s1", new Uint8Array([5, 1, 0, 1, 0, 2]), () => false)).toContain("Take control");
+    expect(mgr.write("s1", new Uint8Array([5, 1, 0, 1, 0, 2]), () => true)).toBeNull();
+    const written = (children[0].stdin as PassThrough).read() as Buffer;
+    expect([...written]).toEqual([5, 1, 0, 1, 0, 2]);
+
+    // Closing control streams terminates child and rejects further writes.
+    mgr.closeControlStreams();
+    expect(mgr.has("s1")).toBe(false);
+    expect(terminated).toBe(1);
+    expect(mgr.write("s1", new Uint8Array([5, 0, 0, 1, 0, 2]), () => true)).toContain("no active desktop stream");
+    close();
+  });
+
+  test("VncStreamManager pauses stdout under push backpressure and resumes on drain", async () => {
+    let paused = false;
+    const child = fakeChild();
+    const stdout = child.stdout as PassThrough & { pause: () => void; resume: () => void };
+    stdout.pause = () => {
+      paused = true;
+      return stdout;
+    };
+    stdout.resume = () => {
+      paused = false;
+      return stdout;
+    };
+    const mgr = new VncStreamManager({
+      spawn: (() => child) as never,
+      terminate: (async () => {}) as never,
+    });
+    const pending: Array<() => void> = [];
+    const controller = new AbortController();
+    mgr.open({
+      streamId: "bp",
+      runtime: "docker",
+      containerName: "desk-bp",
+      mode: "preview",
+      push: () => new Promise<void>((resolve) => pending.push(resolve)),
+      signal: controller.signal,
+    });
+    // Drain initial ready event promise
+    pending.shift()?.();
+    for (let i = 0; i < 4; i++) {
+      stdout.emit("data", Buffer.from([1, 2, 3, 4]));
+    }
+    expect(paused).toBe(true);
+    // Drain 3 of 4 pushes -> down to low-water (1), resumes stdout
+    pending.shift()?.();
+    pending.shift()?.();
+    pending.shift()?.();
+    await Promise.resolve();
+    expect(paused).toBe(false);
+    controller.abort();
+  });
+
+  test("ShmBridgeManager pre-creates 0600 SHM file, toggles control_allowed, and cleans up on release", async () => {
+    const dir = makeTempDir("cua-shm-test-");
+    let terminated = 0;
+    const children: ReturnType<typeof fakeChild>[] = [];
+    const mgr = new ShmBridgeManager({
+      platform: "linux",
+      shmDir: dir,
+      spawn: (() => {
+        const child = fakeChild();
+        children.push(child);
+        setTimeout(() => {
+          (child.stdout as PassThrough).emit("data", "READY\n");
+        }, 1);
+        return child;
+      }) as never,
+      terminate: (async () => {
+        terminated += 1;
+      }) as never,
+    });
+
+    const lease = await mgr.acquire({
+      runtime: "docker",
+      containerName: "desk-shm",
+      controlAllowed: false,
+    });
+    expect(lease).not.toBeNull();
+    const shmPath = lease!.endpoint.shmPath;
+    expect(statSync(shmPath).size).toBe(SHM_HEADER_BYTES);
+    expect(statSync(shmPath).mode & 0o777).toBe(0o600);
+
+    const readAllowed = () => {
+      const bytes = Bun.file(shmPath);
+      return bytes.arrayBuffer().then((ab) => new DataView(ab).getUint32(SHM_CONTROL_ALLOWED_OFFSET, true));
+    };
+    expect(await readAllowed()).toBe(0);
+    mgr.setControlAllowed(true, "desk-shm");
+    expect(await readAllowed()).toBe(1);
+    mgr.setControlAllowed(false);
+    expect(await readAllowed()).toBe(0);
+
+    lease!.release();
+    expect(terminated).toBe(1);
+  });
+
+  test("ShmBridgeManager returns null when container lacks /run/paseo-cua-shm", async () => {
+    const dir = makeTempDir("cua-shm-missing-");
+    const mgr = new ShmBridgeManager({
+      platform: "linux",
+      shmDir: dir,
+      spawn: (() => {
+        const child = fakeChild();
+        setTimeout(() => child.emit("exit", 42), 1);
+        return child;
+      }) as never,
+      terminate: (async () => {}) as never,
+    });
+    const lease = await mgr.acquire({
+      runtime: "docker",
+      containerName: "old-desk",
+      controlAllowed: true,
+    });
+    expect(lease).toBeNull();
   });
 });

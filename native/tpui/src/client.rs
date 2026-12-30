@@ -16,6 +16,7 @@ mod uploads;
 
 pub use commands::{ArchiveTarget, Presence, TerminalSlot, UiCommand};
 pub(crate) use commands::{CONNECTION_DROPPED, NOT_CONNECTED};
+pub(crate) use events::ExplorerPrefetchResult;
 pub use events::{DaemonEvent, LiveItem, PluginNews, TimelinePage, TurnOutcome, deliver};
 pub use uploads::{UploadSource, UploadTarget};
 

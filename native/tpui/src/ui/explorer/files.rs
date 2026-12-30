@@ -1,5 +1,4 @@
 use crate::browser::open_external_file;
-use crate::client::UiCommand;
 use crate::clipboard::write_clipboard_text;
 use crate::config::FilesViewMode;
 use crate::diff_cache::{FileTreeRow, format_file_size, with_explorer_state};
@@ -171,6 +170,113 @@ enum FilesAction {
     OpenExternally(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileWarmup {
+    Directory,
+    Text,
+    Raster,
+}
+
+fn file_warmup(path: &str, size: Option<u64>) -> Option<FileWarmup> {
+    let size = size?;
+    if is_raster_image_path(path) {
+        return (size <= crate::media::MAX_HOVER_IMAGE_BYTES).then_some(FileWarmup::Raster);
+    }
+    if size > crate::state::MAX_PREFETCH_FILE_BYTES as u64 {
+        return None;
+    }
+    let lang = crate::diff_cache::language_of(path);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let plain = matches!(
+        lang,
+        "txt"
+            | "md"
+            | "mdx"
+            | "rst"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "json"
+            | "jsonl"
+            | "ini"
+            | "cfg"
+            | "csv"
+            | "log"
+            | "svg"
+            | "mmd"
+            | "mermaid"
+            | "lock"
+    ) || matches!(name, "README" | "LICENSE" | "Makefile" | "Dockerfile");
+    (plain || crate::highlight::has_syntax(lang)).then_some(FileWarmup::Text)
+}
+
+struct FilesPrefetch<'a> {
+    state: &'a AppState,
+    request: Option<(String, bool)>,
+    image_bounds: Vec2,
+}
+
+impl FilesPrefetch<'_> {
+    fn hover(
+        &mut self,
+        ui: &Ui,
+        resp: &egui::Response,
+        path: &str,
+        directory: bool,
+        size: Option<u64>,
+    ) {
+        let explorer = &self.state.explorer;
+        let cwd = &explorer.current_cwd;
+        if !resp.hovered() || cwd.is_empty() {
+            return;
+        }
+        let raster = !directory && is_raster_image_path(path);
+        let width = raster.then(|| {
+            (
+                self.image_bounds.x.to_bits(),
+                ui.pixels_per_point().to_bits(),
+            )
+        });
+        let key = resp.id.with((
+            cwd,
+            path,
+            explorer.file_listing_revision,
+            directory,
+            size,
+            width,
+        ));
+        crate::prefetch::on_hover(ui, key, resp.rect, || {
+            let work = if directory {
+                Some(FileWarmup::Directory)
+            } else {
+                file_warmup(path, size)
+            };
+            match work {
+                Some(FileWarmup::Raster) => {
+                    if !crate::local_diff::is_local_daemon(&self.state.daemon_url) {
+                        return true;
+                    }
+                    let ctx = ui.ctx();
+                    crate::media::prefetch_local_thumbnail(
+                        ctx,
+                        crate::media::explorer_image_uri(path, cwd, explorer.file_listing_revision),
+                        self.image_bounds,
+                        ui.pixels_per_point(),
+                    )
+                }
+                Some(work) => {
+                    if !self.state.can_prefetch_explorer() {
+                        return false;
+                    }
+                    self.request = Some((path.to_owned(), work == FileWarmup::Directory));
+                    true
+                }
+                None => true,
+            }
+        });
+    }
+}
+
 pub(crate) fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
     if state.explorer.preview_path.is_some() {
         show_file_preview(ui, state);
@@ -190,6 +296,13 @@ pub(crate) fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
     let cwd = state.explorer.current_cwd.clone();
     let has_expanded = !state.explorer.file_tree.expanded.is_empty();
     let mut action: Option<FilesAction> = None;
+    let mut prefetch = FilesPrefetch {
+        state,
+        request: None,
+        image_bounds: crate::media::explorer_image_bounds(
+            ui.available_width() - 2.0 * super::FILE_PREVIEW_MARGIN,
+        ),
+    };
 
     with_explorer_state(view_id(), |view| {
         if view.last_file_tree_cwd != cwd {
@@ -296,18 +409,25 @@ pub(crate) fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
                     fallback_root,
                     &view.file_filter,
                 );
-                if let Some(tree_action) = show_files_tree_body(ui, state, &p, view, has_expanded) {
+                if let Some(tree_action) =
+                    show_files_tree_body(ui, state, &p, view, has_expanded, &mut prefetch)
+                {
                     action = Some(tree_action);
                 }
             }
             FilesViewMode::Folder => {
-                if let Some(folder_action) = show_files_folder_body(ui, state, &p, view) {
+                if let Some(folder_action) =
+                    show_files_folder_body(ui, state, &p, view, &mut prefetch)
+                {
                     action = Some(folder_action);
                 }
             }
         }
     });
 
+    if let Some((path, directory)) = prefetch.request {
+        state.prefetch_explorer(path, directory);
+    }
     apply_files_action(ui, state, &cwd, action);
 }
 
@@ -317,6 +437,7 @@ fn show_files_tree_body(
     p: &Palette,
     view: &mut crate::diff_cache::ExplorerViewState,
     has_expanded: bool,
+    prefetch: &mut FilesPrefetch<'_>,
 ) -> Option<FilesAction> {
     let root_cached = state.explorer.file_tree.get_dir("");
     let root_error = root_cached
@@ -490,6 +611,7 @@ fn show_files_tree_body(
                     has_expanded,
                     tree_focus_id,
                     &mut clicked_select,
+                    prefetch,
                 ) {
                     action = Some(picked);
                 }
@@ -516,6 +638,7 @@ fn paint_file_tree_row(
     has_expanded: bool,
     tree_focus_id: Id,
     clicked_select: &mut Option<String>,
+    prefetch: &mut FilesPrefetch<'_>,
 ) -> Option<FilesAction> {
     let mut action = None;
     let cy = slot.center().y.round();
@@ -534,6 +657,9 @@ fn paint_file_tree_row(
         } => {
             let id = ui.scope_id().with(("file_tree_dir", path));
             let resp = ui.interact(slot, id, Sense::click());
+            if !*expanded && !*loading {
+                prefetch.hover(ui, &resp, path, true, None);
+            }
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
             let chevron_x = chevron_x(slot, *depth);
             let icon_x = chevron_x + ICON_GAP_FROM_CHEVRON;
@@ -741,6 +867,7 @@ fn paint_file_tree_row(
         } => {
             let id = ui.scope_id().with(("file_tree_file", path));
             let resp = ui.interact(slot, id, Sense::click());
+            prefetch.hover(ui, &resp, path, false, *size);
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
             let chevron_x = chevron_x(slot, *depth);
             let icon_x = chevron_x + ICON_GAP_FROM_CHEVRON;
@@ -977,6 +1104,7 @@ fn show_files_folder_body(
     state: &AppState,
     p: &Palette,
     view: &mut crate::diff_cache::ExplorerViewState,
+    prefetch: &mut FilesPrefetch<'_>,
 ) -> Option<FilesAction> {
     let mut action = None;
     if !normalize_explorer_dir_path(&state.explorer.current_path).is_empty() {
@@ -1014,7 +1142,7 @@ fn show_files_folder_body(
         area.show_rows(ui, row_h, indices.len(), |ui, range| {
             for &index in &indices[range] {
                 let entry = &state.explorer.files[index];
-                if let Some(picked) = folder_file_row(ui, p, entry, row_h) {
+                if let Some(picked) = folder_file_row(ui, p, entry, row_h, prefetch) {
                     action = Some(picked);
                 }
             }
@@ -1098,6 +1226,7 @@ fn folder_file_row(
     p: &Palette,
     entry: &crate::protocol::FileEntry,
     row_h: f32,
+    prefetch: &mut FilesPrefetch<'_>,
 ) -> Option<FilesAction> {
     let is_dir = entry.kind == "directory";
     let size = Vec2::new(ui.available_width(), row_h);
@@ -1147,6 +1276,7 @@ fn folder_file_row(
     } else {
         rel_path
     };
+    prefetch.hover(ui, &resp, &path_for_menu, is_dir, entry.size);
     context_menu(&resp, |ui| {
         if is_dir {
             if menu_row(
@@ -1280,10 +1410,16 @@ fn apply_files_action(
         Some(FilesAction::OpenFolder(path)) => {
             with_explorer_state(view_id(), |view| view.file_filter.clear());
             state.open_explorer_folder(path);
+            if state.explorer.files_loaded {
+                ui.ctx().request_discard("opening the cached directory");
+            }
             ui.ctx().request_repaint();
         }
         Some(FilesAction::ToggleTreeDir(path)) => {
-            state.toggle_explorer_tree_dir(&path);
+            let opened = state.toggle_explorer_tree_dir(&path);
+            if opened && state.explorer.file_tree.get_dir(&path).is_some() {
+                ui.ctx().request_discard("opening the cached directory");
+            }
             ui.ctx().request_repaint();
         }
         Some(FilesAction::ExpandTreeDir(path)) => {
@@ -1307,17 +1443,20 @@ fn apply_files_action(
             ui.ctx().request_repaint();
         }
         Some(FilesAction::Preview(path)) if is_raster_image_path(&path) => {
+            state.explorer.preview_request = None;
             state.explorer.preview_path = Some(path);
             state.explorer.preview_error = None;
             state.explorer.preview_content.clear();
             state.changes.pane(crate::pane::Pane::Explorer);
+            ui.ctx().request_discard("opening the image preview");
+        }
+        Some(FilesAction::Preview(path)) if state.explorer.open_prefetched_file(&path) => {
+            state.changes.pane(crate::pane::Pane::Explorer);
+            ui.ctx().request_discard("showing the prefetched file");
         }
         Some(FilesAction::Preview(path)) => {
             state.explorer.preview_error = None;
-            state.send_cmd(UiCommand::ReadFile {
-                cwd: cwd.to_owned(),
-                path,
-            });
+            state.request_explorer_preview(cwd.to_owned(), path);
         }
         Some(FilesAction::CopyRelative(path)) => {
             write_clipboard_text(ui.ctx(), &path);
@@ -1942,3 +2081,20 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn explorer_prefetch_skips_non_previewable_and_oversized_files() {
+    use crate::state::MAX_PREFETCH_FILE_BYTES;
+    assert!(matches!(
+        file_warmup("src/lib.rs", Some(14)),
+        Some(FileWarmup::Text)
+    ));
+    assert!(matches!(
+        file_warmup("preview.png", Some(14)),
+        Some(FileWarmup::Raster)
+    ));
+    assert!(file_warmup("src/lib.rs", Some(MAX_PREFETCH_FILE_BYTES as u64 + 1)).is_none());
+    assert!(file_warmup("preview.png", Some(crate::media::MAX_HOVER_IMAGE_BYTES + 1)).is_none());
+    assert!(file_warmup("archive.zip", Some(14)).is_none());
+    assert!(file_warmup("unknown.txt", None).is_none());
+}

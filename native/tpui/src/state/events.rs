@@ -417,6 +417,7 @@ impl AppState {
                     self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
                     self.explorer.file_tree.clear_loading();
+                    self.explorer.drop_file_prefetch();
                     self.explorer.committed_diff_files.clear();
                     self.explorer.diff_resync_pending = false;
                     self.checkout_status_requested.clear();
@@ -471,6 +472,24 @@ impl AppState {
                     }
                 }
                 DaemonEvent::CuaPicture { call, result } => self.receive_cua_picture(call, result),
+                DaemonEvent::CuaStreamFrame { generation } => {
+                    self.receive_cua_stream_frame(ctx, generation);
+                }
+                DaemonEvent::CuaStreamStatus { generation, ready, shm, error, fallback } => {
+                    self.receive_cua_stream_status(ctx, generation, ready, shm, error, fallback);
+                }
+                DaemonEvent::CuaWireAnswered { error } => {
+                    let prev_error = self.cua.control.error.clone();
+                    if let Some(command) = self.cua.wire_answered(error) {
+                        self.send_cmd(command);
+                    }
+                    if self.cua.control.error != prev_error {
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                        if self.is_split_showing_cua() || self.cua_page_open() {
+                            self.changes.pane(crate::pane::Pane::Conversation);
+                        }
+                    }
+                }
                 DaemonEvent::ManagerEvent { watch, result } => {
                     self.handle_manager_event(watch, result);
                 }
@@ -1753,18 +1772,26 @@ impl AppState {
                     self.receive_prefetched_files(cwd, entries, error);
                 }
                 DaemonEvent::FileContentLoaded {
+                    request_id,
                     cwd,
                     path,
                     content,
                     error,
                 } => {
-                    if !self.explorer.takes_answer_for(&cwd) {
+                    if !self.explorer.takes_answer_for(&cwd)
+                        || request_id.is_none()
+                        || request_id != self.explorer.preview_request
+                    {
                         continue;
                     }
+                    self.explorer.preview_request = None;
                     self.explorer.preview_path = Some(path);
                     self.explorer.preview_error = error;
                     self.explorer.preview_content = content;
                     self.changes.pane(crate::pane::Pane::Explorer);
+                }
+                DaemonEvent::ExplorerPrefetched { id, result } => {
+                    self.explorer_prefetched(id, result);
                 }
                 DaemonEvent::UploadedImageLoaded { path, bytes, error } => {
                     let state = match (bytes, error) {
@@ -2553,8 +2580,12 @@ impl AppState {
                     self.dictation.on_partial(&dictation_id, text);
                 }
                 DaemonEvent::DictationFinal { dictation_id, text } => {
-                    if let Some(act) = self.dictation.on_final(&dictation_id, text) {
-                        self.apply_dictation_actions(ctx, vec![act]);
+                    if self.dictation.stream_id() == Some(&dictation_id) {
+                        if let Some(act) = self.dictation.on_final(&dictation_id, text) {
+                            self.apply_dictation_actions(ctx, vec![act]);
+                        } else {
+                            self.manager.dictation.auto_send_on_final = false;
+                        }
                     }
                 }
                 DaemonEvent::DictationError {
@@ -2585,6 +2616,7 @@ impl AppState {
                     if error.is_some() {
                         self.forget_manager_prompt(&client_message_id);
                     }
+                    self.finish_manager_message(ctx, &client_message_id, error.as_deref());
                     let sent = self.unanswered.remove(&client_message_id);
                     match (sent, error) {
                         (Some(entry), Some(error)) => {
