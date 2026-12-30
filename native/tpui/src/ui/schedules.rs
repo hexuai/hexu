@@ -710,6 +710,10 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
                 bucket = picked;
                 confirming_delete = None;
             }
+            let gap = (ui.available_rect_before_wrap().width() - search_width).floor();
+            if gap > 0.0 {
+                ui.add_space(gap);
+            }
             search_field(ui, &p, "schedules_filter", &mut filter, "Filter schedules", search_width);
         });
         ui.add_space(12.0);

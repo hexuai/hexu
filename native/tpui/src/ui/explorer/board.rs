@@ -67,6 +67,7 @@ pub(in crate::ui) fn close_focused_reply(ctx: &egui::Context, state: &mut AppSta
         return false;
     }
     state.board.detail = None;
+    state.changes.pane(crate::pane::Pane::Explorer);
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("board focus search", target.workspace)), true));
     true
 }
