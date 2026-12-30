@@ -27,6 +27,7 @@ import {
   spydrRoleSchema,
   spydrStatusFilterSchema,
   publicUiActionKindSchema,
+  statisticsQuery,
   workspaceActionKindSchema,
 } from "../shared/contracts";
 import {
@@ -44,6 +45,7 @@ import {
 } from "./agent-ops";
 import { inboxActionHandler, listInboxAction } from "./inbox";
 import { listSpydrAction, spydrActionHandler } from "./spydr";
+import { queryStatistics } from "./statistics";
 import { buildContextSnapshot, redactSnapshot } from "./context";
 import {
   runPluginSummariesAction,
@@ -104,7 +106,7 @@ export function buildManagerSystemPrompt(
     "",
     "Other controls",
     "manager_workspace_action, manager_inbox_list, manager_inbox_action, manager_detach_subagents, manager_bulk_agent_action, manager_schedule_action, manager_plugin_summaries.",
-    "manager_system_action, manager_resource_action, manager_subscriptions_action, manager_terminal_action, manager_browser_action. Verify the terminal, workspace and command before execution. Browse HTTP(S) only.",
+    "manager_statistics, manager_system_action, manager_resource_action, manager_subscriptions_action, manager_terminal_action, manager_browser_action. Verify the terminal, workspace and command before execution. Browse HTTP(S) only.",
   ];
 
   if (memoryLines.length > 0) {
@@ -198,6 +200,18 @@ export function buildManagerAgentTools(deps: {
           },
         );
         return jsonResult(snapshot);
+      },
+    }),
+
+    defineAgentTool({
+      name: "manager_statistics",
+      title: "Query Usage Statistics",
+      description:
+        "Read-only query of local TPUI statistics.db (works without a TPUI window). Returns tokens, estimated and reported USD cost, request/search counts, code lines added/removed, edit counts, and data timestamps. Group by project, model, effort, agent, provider, or day (UTC). Filter by range (24h, 7d, 30d, 90d, all), since/until, project, model, provider, effort, or agent. Page with limit and offset. Returns explicit \"unavailable\" when the database, table, metric, or price table is missing or unreadable.",
+      input: statisticsQuery.input,
+      execute(input) {
+        const result = queryStatistics(input);
+        return jsonResult(result, !result.ok);
       },
     }),
 

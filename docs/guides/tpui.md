@@ -344,7 +344,7 @@ Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings
 
 **Statistics** (disable in **Settings → Plugins**) tracks local Claude Code, Codex, OpenCode, Antigravity, and microagent tokens, API list-price cost, edit-tool lines by model/thinking/provider/project/agent/subagent + 1-year calendar. **Your favorites**: top agent/model/project/weekday/hour (requests) and most-sent Paseo user prompt (excl. agent/schedule/restart; stored from 2nd send). Click days/rows/favorites to filter.
 
-First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.local/state/tpui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price.
+First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.local/state/tpui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Manager's `manager_statistics` tool reads this database strictly read-only (respecting `XDG_STATE_HOME`, no TPUI window required), querying only `usage`, `contexts`, `agents`, and `projects`.
 
 ![Daily cost by provider and totals for the past 30 days](../images/screenshots/tpui-statistics.png)
 

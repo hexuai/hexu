@@ -13,6 +13,7 @@ server/schedules.ts
 server/settings-guide.ts
 server/sortie-bridge.ts
 server/spydr.ts
+server/statistics.ts
 server/store.ts
 server/surface.ts
 server/system.ts

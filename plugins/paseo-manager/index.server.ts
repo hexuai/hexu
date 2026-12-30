@@ -4,6 +4,7 @@ import { terminals } from "./server/terminals";
 import { layout, browser, views } from "./server/views";
 import { microvm, system, subscriptions } from "./server/system";
 import { resources } from "./server/resources";
+import { queryStatistics } from "./server/statistics";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   terminalAction,
@@ -13,6 +14,7 @@ import {
   microvmAction,
   resourceAction,
   subscriptionsAction,
+  statisticsQuery,
   viewsAction,
   uiReply,
   agentManage,
@@ -88,6 +90,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(resourceAction, (input, { paseo }) => resources(paseo, bridge, input));
   server.handle(systemAction, (input, { paseo }) => system(paseo, bridge, input));
   server.handle(subscriptionsAction, (input, { paseo }) => subscriptions(paseo, bridge, input));
+  server.handle(statisticsQuery, (input) => queryStatistics(input));
   server.handle(viewsAction, (input, { paseo }) => views(paseo, bridge, input));
   server.handle(uiReply, ({ id, result }) => ({ accepted: bridge.requests.reply(id, result) }));
 
