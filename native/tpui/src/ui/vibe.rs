@@ -327,6 +327,11 @@ impl VibeState {
         self.minimized || (motion::is_on() && self.fading_out.as_ref().is_some_and(|f| f.from_minimized))
     }
 
+    /// Records the screen rect of the Vibe toggle button so minimize flies straight into it.
+    pub fn set_dock_rect(&mut self, rect: Rect) {
+        self.dock_rect = Some(rect);
+    }
+
     /// Current mood shown by the dock orb (including while fading out from minimized).
     pub fn dock_mood(&self) -> Mood {
         if self.minimized {
@@ -2405,7 +2410,7 @@ fn paint_transition_disc(painter: &Painter, center: Pos2, radius: f32, c: Colors
     painter.circle_filled(center, (label_r * 0.22).clamp(0.8, 7.0), c.on_label.gamma_multiply(alpha));
 }
 
-/// Renders the minimized Vibe Mode dock orb in the footer (next to `?` and YOLO) or top bar.
+/// Renders the minimized Vibe Mode dock orb in the footer (replacing the Vibe disc button) or top bar.
 pub fn show_dock_orb(ui: &mut Ui, state: &mut AppState, p: &Palette, center: Pos2, id: Id) {
     if !state.vibe.shows_dock_orb() {
         return;
