@@ -107,7 +107,7 @@ try {
     env,
     stdout: "pipe",
     stderr: "inherit",
-    timeout: (seconds * 4 + 120) * 1000,
+    timeout: (seconds * 10 + 180) * 1000,
   });
   running.push(app);
   const out = await new Response(app.stdout).text();
