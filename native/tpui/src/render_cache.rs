@@ -1471,7 +1471,7 @@ pub fn check_cache_eligibility(
         || state.next_look.is_some()
         || state.vibe.is_exiting()
         || state.vibe.is_transitioning()
-        || (state.vibe.shows_dock_orb() && crate::motion::is_on())
+        || (state.vibe.shows_dock_orb() && crate::motion::effect(crate::motion::Effect::AmbientMotion))
         || state.dictation.is_active()
         || state.find.open
         || state.focus_composer
@@ -2085,7 +2085,7 @@ fn try_retained_frame_in_place(
         || state.next_look.is_some()
         || state.vibe.is_exiting()
         || state.vibe.is_transitioning()
-        || (state.vibe.shows_dock_orb() && crate::motion::is_on())
+        || (state.vibe.shows_dock_orb() && crate::motion::effect(crate::motion::Effect::AmbientMotion))
         || state.dictation.is_active()
         || state.find.open
         || state.focus_composer

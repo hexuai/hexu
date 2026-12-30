@@ -63,7 +63,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
 
     let zen_motion_was_on = motion::zen_motion();
-    motion::set_zen_motion(state.config.animate_interface);
+    motion::set_zen_motion(state.config.animate_interface && state.config.animation_effects.zen_transition);
     if motion::set_calm(state.config.zen_mode) {
         theme::apply_calm(&ctx);
         state.changes.everything();
@@ -77,7 +77,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let input_snap = crate::render_cache::snapshot_input(&ctx);
     // Advance before replay, setup and Vibe so all surfaces see the same color on this frame.
     let zen = motion::is_calm();
-    state.zen_panels.update(input_snap.now_time, zen, !phone && state.config.animate_interface);
+    state.zen_panels.update(input_snap.now_time, zen, !phone && motion::zen_transition_on());
     let chrome_moving = state.zen_panels.moving(zen);
     motion::set_desaturation(state.zen_panels.desaturation());
     state.zen_panels.request_frame(&ctx, zen);
@@ -97,7 +97,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         ui.ctx().request_repaint_after(wait);
     }
     state.tick_animations(input_snap.now_time);
-    motion::tick(input_snap.now_time, state.config.animates_interface() && !win2k);
+    if motion::tick_effects(input_snap.now_time, state.config.animates_interface() && !win2k, state.config.animation_effects) {
+        state.changes.everything();
+    }
     ping::begin_frame(&ctx, input_snap.now_time);
 
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
@@ -195,7 +197,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         } else if titlebar::is_active(state) {
             if let Some(g) = state.palette.glass {
                 let window = ui.ctx().viewport_rect();
-                let shape = glass::shell_backdrop_shape(&ctx, window, g, input_snap.pointer_pos, motion::is_on());
+                let shape = glass::shell_backdrop_shape(&ctx, window, g, input_snap.pointer_pos, motion::effect(motion::Effect::GlassLighting));
                 ui.painter().add(shape);
             }
             client = titlebar::show(ui, state);
@@ -344,7 +346,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         && let Some(g) = state.palette.glass
     {
         let window = ui.ctx().viewport_rect();
-        let shape = glass::shell_backdrop_shape(&ctx, window, g, input_snap.pointer_pos, motion::is_on());
+        let shape = glass::shell_backdrop_shape(&ctx, window, g, input_snap.pointer_pos, motion::effect(motion::Effect::GlassLighting));
         ui.painter().set(ground, shape);
     }
     let mut client;
@@ -513,7 +515,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                     CARD_RADIUS,
                     g,
                     input_snap.pointer_pos,
-                    motion::is_on(),
+                    motion::effect(motion::Effect::GlassLighting),
                 );
             } else {
                 paint_card_edge(&painter, shown, p.surface_sidebar, p.border);

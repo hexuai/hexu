@@ -215,7 +215,7 @@ impl AppState {
                 Palette::for_theme_resolved(effective_theme, system_dark),
             ),
         };
-        if crate::motion::is_on() && self.applied_theme.is_some() {
+        if crate::motion::effect(crate::motion::Effect::ThemeTransition) && self.applied_theme.is_some() {
             self.next_look = Some((name.to_owned(), palette));
             ctx.request_repaint();
         } else {

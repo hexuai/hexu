@@ -157,7 +157,7 @@ pub fn show(ctx: &egui::Context, p: &Palette) {
         let part = ((motion::now() - curtain.since) as f32 + 1.0 / 60.0) / TIME;
         let same = curtain.screen == ctx.viewport_rect()
             && (curtain.atlas.is_some() || curtain.glyphs.still_holds(&Glyphs::of(ctx)));
-        if part >= 1.0 || !same || !motion::is_on() {
+        if part >= 1.0 || !same || !motion::effect(motion::Effect::ThemeTransition) {
             *slot = None;
             return;
         }

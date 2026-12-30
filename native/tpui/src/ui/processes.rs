@@ -4607,7 +4607,7 @@ pub(crate) fn paint_interactive_ports(
         }
         if show_spinner {
             let center = Pos2::new(pill.left() + 8.0, cy);
-            if motion::is_on() {
+            if motion::effect(motion::Effect::StatusMotion) {
                 paint_spinner(ui.painter(), center, 4.0, color, ui.input(|i| i.time));
             } else {
                 paint_waiting_ring(ui.painter(), center, 4.0, color);
@@ -4843,7 +4843,7 @@ fn show_port_forward(ui: &mut Ui, p: &Palette, forward: &PortForwardSummary, hos
             ui.painter().circle_filled(mark, 3.5, tone.fill(p));
         }
         PortForwardStatus::Error(_) => paint_icon(ui, Icon::CircleAlert, mark, 14.0, tone.color(p)),
-        _ if motion::is_on() => paint_spinner(ui.painter(), mark, 5.0, tone.fill(p), ui.input(|i| i.time)),
+        _ if motion::effect(motion::Effect::StatusMotion) => paint_spinner(ui.painter(), mark, 5.0, tone.fill(p), ui.input(|i| i.time)),
         _ => paint_waiting_ring(ui.painter(), mark, 5.0, tone.fill(p)),
     }
     let there = if forward.remote_port > 0 { format!("{host}:{}", forward.remote_port) } else { host.to_owned() };
