@@ -1,5 +1,12 @@
-use super::{ButtonKind, Icon, Palette, SettingsSection, TextButton, Tone, Ui, muted, notice};
+use super::{
+    ButtonKind, Icon, Palette, RichText, SettingsSection, TextButton, Tone, Ui, card, muted, notice, row_rule,
+    status_row,
+};
+use crate::display::plural;
 use crate::skills::bundled::Check;
+use crate::theme::ui_font;
+use crate::ui::widgets::busy_button;
+use fastframe_fonts::Weight;
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Default)]
@@ -14,19 +21,19 @@ fn id() -> egui::Id {
 }
 
 impl Job {
-    fn get(ui: &Ui) -> Self {
-        ui.data(|data| data.get_temp::<Self>(id()))
-            .unwrap_or_else(|| Self::start(ui, Arc::default(), false))
+    fn get(ctx: &egui::Context) -> Self {
+        ctx.data(|data| data.get_temp::<Self>(id()))
+            .unwrap_or_else(|| Self::start(ctx, Arc::default(), false))
     }
 
-    fn start(ui: &Ui, previous: Arc<Check>, updating: bool) -> Self {
+    fn start(ctx: &egui::Context, previous: Arc<Check>, updating: bool) -> Self {
         let job = Self {
             previous: previous.clone(),
             updating,
             ..Self::default()
         };
         let result = job.result.clone();
-        let ctx = ui.ctx().clone();
+        let waker = ctx.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("bundled-skills".into())
             .spawn(move || {
@@ -36,7 +43,7 @@ impl Job {
                     previous.recheck()
                 };
                 let _ = result.set(Arc::new(check));
-                crate::pane::wake_panes(&ctx, &[crate::pane::Pane::Conversation]);
+                crate::pane::wake_panes(&waker, &[crate::pane::Pane::Conversation]);
             })
         {
             let mut check = Check::default();
@@ -45,7 +52,7 @@ impl Job {
                 .push(format!("Could not check skills: {error}"));
             let _ = job.result.set(Arc::new(check));
         }
-        ui.data_mut(|data| data.insert_temp(id(), job.clone()));
+        ctx.data_mut(|data| data.insert_temp(id(), job.clone()));
         job
     }
 
@@ -54,80 +61,106 @@ impl Job {
     }
 }
 
-pub(super) fn warning(ui: &Ui) -> bool {
-    let job = Job::get(ui);
-    job.check().warning.is_some() || !job.check().errors.is_empty()
+/// Whether an installed skill is outdated or could not be checked.
+pub(super) fn warning(ctx: &egui::Context) -> bool {
+    let job = Job::get(ctx);
+    !job.check().outdated.is_empty() || !job.check().errors.is_empty()
 }
 
-pub(super) fn refresh(ui: &Ui) {
-    if let Some(check) = Job::get(ui).result.get() {
-        Job::start(ui, check.clone(), false);
+pub(super) fn can_update(ctx: &egui::Context) -> bool {
+    Job::get(ctx).check().can_update()
+}
+
+/// Checks the installed skills again. Does nothing before the first check or during an update,
+/// which ends with a check of its own.
+pub fn refresh(ctx: &egui::Context) {
+    let Some(job) = ctx.data(|data| data.get_temp::<Job>(id())) else {
+        return;
+    };
+    if !job.updating || job.result.get().is_some() {
+        Job::start(ctx, job.check().clone(), false);
     }
 }
 
-pub(super) fn banner(ui: &mut Ui, p: &Palette, doctor: Option<&mut SettingsSection>) {
-    let job = Job::get(ui);
+/// The state of the installed skills with their update.
+pub(super) fn show(ui: &mut Ui, p: &Palette) {
+    let job = Job::get(ui.ctx());
     let check = job.check();
     let busy = job.result.get().is_none();
-    if let Some(message) = &check.warning {
-        notice(ui, p, Icon::TriangleAlert, Tone::Warning, message);
+    let count = check.outdated_count();
+    let (title, detail, color) = if busy && job.updating {
+        ("Updating skills".to_owned(), "A backup of each skill stays beside it.".to_owned(), p.dot_idle)
+    } else if busy {
+        ("Checking skills".to_owned(), "Compares the copies on this computer with this release.".to_owned(), p.dot_idle)
+    } else if count > 0 {
+        let detail = if check.can_update() {
+            "An update replaces the bundled files, including your edits. A backup stays beside each skill."
+        } else {
+            "Their files differ from this release."
+        };
+        let verb = if count == 1 { "is" } else { "are" };
+        (format!("{} {verb} outdated", plural(count, "skill")), detail.to_owned(), p.dot_warning)
+    } else if !check.errors.is_empty() {
+        ("Some skills could not be checked".to_owned(), "Correct the problem and check again.".to_owned(), p.dot_danger)
+    } else if check.updated > 0 {
+        ("Skills updated".to_owned(), "Reload your agent’s skills.".to_owned(), p.dot_success)
+    } else if check.installed == 0 {
+        ("No skills installed".to_owned(), "Choose below where to install them.".to_owned(), p.dot_idle)
+    } else {
+        let copies = plural(check.installed, "installed copy");
+        ("All skills are up to date".to_owned(), format!("Checked {copies} on this computer."), p.dot_success)
+    };
+    card(ui, p, |ui| {
+        status_row(ui, p, (&title, &detail, color), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if check.can_update() {
+                let update = busy_button(TextButton::new(ButtonKind::Primary, "Update"), busy && job.updating);
+                if update.show(ui, p).clicked() && !busy {
+                    Job::start(ui.ctx(), check.clone(), true);
+                }
+            }
+            let again = TextButton::new(ButtonKind::Secondary, "Check again").icon(Icon::RefreshCw);
+            if busy_button(again, busy && !job.updating).show(ui, p).clicked() && !busy {
+                refresh(ui.ctx());
+            }
+        });
+        for (at, folder) in check.outdated.iter().enumerate() {
+            if at == 0 {
+                row_rule(ui, p);
+            } else {
+                ui.add_space(8.0);
+            }
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(&folder.folder).font(ui_font(Weight::Regular, 13.0)).color(p.foreground));
+            ui.label(muted(p, folder.skills.join(", ")));
+        }
+        for error in &check.errors {
+            ui.add_space(12.0);
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
+        }
+    });
+}
+
+/// The same findings as issues of the Doctor page.
+pub(super) fn issues(ui: &mut Ui, p: &Palette, active: &mut SettingsSection) {
+    let job = Job::get(ui.ctx());
+    let check = job.check();
+    if !check.outdated.is_empty() {
+        let mut text = "Outdated skills".to_owned();
+        for folder in &check.outdated {
+            text.push_str(&format!("\n{}: {}", folder.folder, folder.skills.join(", ")));
+        }
+        notice(ui, p, Icon::TriangleAlert, Tone::Warning, &text);
         ui.add_space(8.0);
     }
     for error in &check.errors {
-        notice(ui, p, Icon::TriangleAlert, Tone::Danger, error);
+        notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
         ui.add_space(8.0);
     }
-    if let Some(active) = doctor {
-        if check.warning.is_some() || !check.errors.is_empty() {
-            if TextButton::new(ButtonKind::Secondary, "Open Skills")
-                .show(ui, p)
-                .clicked()
-            {
-                *active = SettingsSection::Skills;
-                ui.ctx().request_repaint();
-            }
-            ui.add_space(12.0);
-        }
-        return;
+    if TextButton::new(ButtonKind::Secondary, "Open Skills").show(ui, p).clicked() {
+        *active = SettingsSection::Skills;
+        ui.ctx().request_repaint();
     }
-    if busy {
-        ui.label(muted(
-            p,
-            if job.updating {
-                "Updating outdated skills…"
-            } else {
-                "Checking local skills…"
-            },
-        ));
-    } else {
-        if check.updated > 0 {
-            ui.label(muted(p, "Skills updated. Reload your agent’s skills."));
-        }
-        if check.can_update() {
-            ui.label(muted(
-                p,
-                "Replaces bundled files, including local edits. Keeps a backup beside each skill.",
-            ));
-            ui.add_space(8.0);
-        }
-        ui.horizontal_wrapped(|ui| {
-            if check.can_update()
-                && TextButton::new(ButtonKind::Primary, "Update outdated skills")
-                    .show(ui, p)
-                    .clicked()
-            {
-                Job::start(ui, check.clone(), true);
-            }
-            if TextButton::new(ButtonKind::Secondary, "Recheck skills")
-                .icon(Icon::RefreshCw)
-                .show(ui, p)
-                .clicked()
-            {
-                refresh(ui);
-            }
-        });
-    }
-    ui.add_space(12.0);
 }
 
 #[cfg(test)]
@@ -147,7 +180,7 @@ mod tests {
         };
         ctx.data_mut(|data| data.insert_temp(id(), job.clone()));
         let render = || {
-            let out = ctx.run_ui(egui::RawInput::default(), |ui| banner(ui, &p, None));
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| show(ui, &p));
             let mut text = String::new();
             for shape in &out.shapes {
                 if let egui::Shape::Text(label) = &shape.shape {
@@ -157,13 +190,13 @@ mod tests {
             out.drop_without_applying_deltas();
             text
         };
-        assert!(render().contains("Updating outdated skills"));
+        assert!(render().contains("Updating skills"));
         let mut failed = Check::default();
         failed.errors.push("Could not update paseo".into());
         assert!(job.result.set(Arc::new(failed)).is_ok());
         let text = render();
         assert!(
-            text.contains("Could not update paseo") && text.contains("Recheck skills"),
+            text.contains("Could not update paseo") && text.contains("Check again"),
             "{text}"
         );
     }
@@ -218,7 +251,7 @@ mod tests {
                     text.push_str(label.galley.text());
                     if matches!(
                         label.galley.text(),
-                        "Open Skills" | "Update outdated skills"
+                        "Open Skills" | "Update"
                     ) {
                         button = Some(label.visual_bounding_rect().center());
                     }
@@ -244,14 +277,14 @@ mod tests {
             }
         };
         let mut section = SettingsSection::Doctor;
-        for expected in ["Open Skills", "Update outdated skills"] {
+        for expected in ["Outdated skills", "2 skills are outdated"] {
             let (text, button, badge) = render(&mut section, vec![]);
             assert!(
-                badge && text.contains("Outdated local skills") && text.contains(expected),
+                badge && text.contains(expected),
                 "{text}"
             );
             assert!(
-                text.contains("paseo") && text.contains("turbopaseo") && text.contains(".cursor")
+                text.contains("paseo") && text.contains("turbopaseo") && text.contains("~/.cursor/skills")
             );
             click(&mut section, button.unwrap());
         }
@@ -263,7 +296,7 @@ mod tests {
         for mut section in [SettingsSection::Skills, SettingsSection::Doctor] {
             let (text, button, badge) = render(&mut section, vec![]);
             assert!(
-                !badge && button.is_none() && !text.contains("Outdated local skills"),
+                !badge && button.is_none() && !text.to_lowercase().contains("outdated"),
                 "{text}"
             );
         }

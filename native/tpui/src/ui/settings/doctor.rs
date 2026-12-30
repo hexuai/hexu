@@ -5,7 +5,7 @@ use super::{
 use crate::display::plural;
 use crate::theme::{ui_font, ui_row};
 use crate::tp::{self, Daemon, Report, Trouble};
-use crate::ui::widgets::paint_cached_text;
+use crate::ui::widgets::{loading_row, paint_cached_text};
 use egui::{Align, Align2, Layout, Sense, UiBuilder, Vec2};
 use fastframe_fonts::Weight;
 use std::sync::{Arc, OnceLock};
@@ -51,7 +51,7 @@ fn start(ctx: egui::Context) -> Check {
 }
 
 pub(super) fn warning(ui: &Ui) -> bool {
-    if super::skills::warning(ui) {
+    if super::skills::warning(ui.ctx()) {
         return true;
     }
     ui.data(|d| d.get_temp::<Check>(egui::Id::unique("settings/doctor")))
@@ -70,7 +70,6 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, active: &mut super::SettingsSection
         "Doctor",
         "Check the local installation and daemon with tp doctor.",
     );
-    super::skills::banner(ui, p, Some(active));
     let id = egui::Id::unique("settings/doctor");
     let check = ui
         .data(|data| data.get_temp::<Check>(id))
@@ -80,9 +79,10 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, active: &mut super::SettingsSection
             check
         });
     let Some(result) = check.get() else {
-        ui.label(muted(p, "Checking the local installation"));
+        loading_row(ui, p, "Checking the local installation");
         return;
     };
+    let has_outdated_skills = super::skills::warning(ui.ctx());
     let (title, detail, color) = match result {
         Err(error) => ("Check failed".to_owned(), error.clone(), p.dot_danger),
         Ok(Snapshot { report, .. }) => {
@@ -94,7 +94,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, active: &mut super::SettingsSection
                 Some(_) => "Daemon stopped".into(),
                 None => "Daemon status unavailable".into(),
             };
-            match report.issues.len() + usize::from(super::skills::warning(ui)) {
+            match report.issues.len() + usize::from(has_outdated_skills) {
                 0 => ("No issues found".to_owned(), detail, p.dot_success),
                 n => (format!("{} found", plural(n, "issue")), detail, p.dot_warning),
             }
@@ -106,21 +106,27 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, active: &mut super::SettingsSection
                 .show(ui, p)
                 .clicked()
             {
-                super::skills::refresh(ui);
+                super::skills::refresh(ui.ctx());
                 let next = start(ui.ctx().clone());
                 ui.data_mut(|data| data.insert_temp(id, next));
                 ui.ctx().request_repaint();
             }
         });
-        if let Ok(Snapshot { report, .. }) = result {
-            for (at, issue) in report.issues.iter().enumerate() {
-                if at == 0 {
-                    row_rule(ui, p);
-                } else {
-                    ui.add_space(8.0);
-                }
-                super::notice(ui, p, super::Icon::TriangleAlert, super::Tone::Warning, issue);
+        let issues = result.as_ref().map_or(&[][..], |snapshot| &snapshot.report.issues);
+        if !issues.is_empty() || has_outdated_skills {
+            row_rule(ui, p);
+        }
+        for (at, issue) in issues.iter().enumerate() {
+            if at > 0 {
+                ui.add_space(8.0);
             }
+            super::notice(ui, p, super::Icon::TriangleAlert, super::Tone::Warning, issue);
+        }
+        if has_outdated_skills {
+            if !issues.is_empty() {
+                ui.add_space(8.0);
+            }
+            super::skills::issues(ui, p, active);
         }
     });
     let Ok(Snapshot {

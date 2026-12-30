@@ -4,7 +4,7 @@ mod keybindings;
 pub(crate) mod pairing;
 mod preview;
 mod search;
-mod skills;
+pub mod skills;
 pub(super) use search::wants_escape as search_wants_escape;
 pub mod updates;
 
@@ -2298,7 +2298,8 @@ fn show_skills_section(
     action: &mut SettingsAction,
 ) {
     group_heading(ui, p, Icon::Blocks, "Skills", "Choose where to install agent instructions.");
-    skills::banner(ui, p, None);
+    skills::show(ui, p);
+    ui.add_space(12.0);
 
     let (destination, status_color) = match connection {
         ConnectionTone::Offline => ("Daemon offline", p.foreground_muted),
@@ -2335,8 +2336,10 @@ fn show_skills_section(
                     "Let agents group open tabs, write plugins for TPUI, and tidy names and project icons.",
                 ));
                 skill_card_footer(ui, p, "This computer", p.accent_bright);
+                // The update above is the main action while there is one.
+                let kind = if skills::can_update(ui.ctx()) { ButtonKind::Secondary } else { ButtonKind::Primary };
                 action.install_tpui_skills |=
-                    TextButton::new(ButtonKind::Primary, "Install TPUI skills")
+                    TextButton::new(kind, "Install TPUI skills")
                         .show(ui, p)
                         .clicked();
             });

@@ -1,6 +1,7 @@
 //! Local copies of the skills shipped by TPUI and the active tp release.
 
 use super::{HOME_ROOTS, ROOTS, SKILL_FILES, exchange};
+use crate::display::home_relative;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -11,10 +12,19 @@ use std::sync::Arc;
 const MANIFEST: &str = ".paseo-managed-files.json";
 type Files = BTreeMap<PathBuf, Vec<u8>>;
 
+/// Installed skills in `folder` whose files differ from the release.
+#[derive(Debug, PartialEq)]
+pub struct Outdated {
+    pub folder: String,
+    pub skills: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct Check {
-    pub warning: Option<String>,
+    pub outdated: Vec<Outdated>,
     pub errors: Vec<String>,
+    /// Copies found, each counted once.
+    pub installed: usize,
     pub updated: usize,
     changes: Vec<Change>,
     #[cfg(test)]
@@ -105,10 +115,14 @@ impl Check {
             .filter_map(|root| root.canonicalize().ok())
             .collect();
         let mut seen = HashSet::new();
-        let mut outdated = Vec::new();
+        let short = |path: &Path| match path.strip_prefix(home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => path.display().to_string(),
+        };
+        let mut outdated = vec![Vec::new(); roots.len()];
         for (name, files) in catalog {
             let files = Arc::new(files);
-            for root in &roots {
+            for (root, outdated) in roots.iter().zip(&mut outdated) {
                 let path = root.join(&name);
                 if !path.join("SKILL.md").is_file() {
                     continue;
@@ -124,7 +138,7 @@ impl Check {
                         .zip(files.values())
                         .any(|(old, bytes)| *old != Some(Sha256::digest(bytes).into()))
                     {
-                        outdated.push(path.display().to_string());
+                        outdated.push(name.clone());
                         if dir.file_name() != path.file_name()
                             || !dir
                                 .parent()
@@ -141,14 +155,23 @@ impl Check {
                     Ok(())
                 })();
                 if let Err(error) = result {
-                    check.errors.push(format!("{}: {error}", path.display()));
+                    check.errors.push(format!("{}: {error}", short(&path)));
                 }
             }
         }
-        if !outdated.is_empty() {
-            check.warning = Some(format!("Outdated local skills\n{}", outdated.join("\n")));
+        check.installed = seen.len();
+        for (root, skills) in roots.iter().zip(outdated) {
+            if !skills.is_empty() {
+                check.outdated.push(Outdated { folder: short(root), skills });
+            }
         }
         check
+    }
+
+    /// How many skills are outdated, however many folders they are in.
+    pub fn outdated_count(&self) -> usize {
+        let names: HashSet<_> = self.outdated.iter().flat_map(|folder| &folder.skills).collect();
+        names.len()
     }
 
     pub fn can_update(&self) -> bool {
@@ -171,12 +194,12 @@ impl Check {
             if !self.changes.contains(change) {
                 errors.push(format!(
                     "{} changed. Review it and try again.",
-                    change.dir.display()
+                    home_relative(&change.dir)
                 ));
             } else if let Err(error) = change.install() {
                 errors.push(format!(
                     "Could not update {}: {error}",
-                    change.dir.display()
+                    home_relative(&change.dir)
                 ));
             } else {
                 updated += 1;

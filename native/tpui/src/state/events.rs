@@ -653,6 +653,7 @@ impl AppState {
                     if !self.skills.busy() {
                         self.skills.refresh(ctx, false);
                     }
+                    crate::ui::settings::skills::refresh(ctx);
                 }
                 DaemonEvent::DaemonConfigLoaded(config) => self.receive_daemon_config(config),
                 DaemonEvent::DaemonConfigSaved { config, profiles } => {

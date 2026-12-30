@@ -167,9 +167,9 @@ In **Settings → Skills**, choose **Install TPUI skills** for the local machine
 - [paseo-tidy](../../native/tpui/skills/paseo-tidy/SKILL.md): names projects/workspaces/agents on online hosts and adds missing icons (needs Bun).
 - [tpui-bug-triage](../../native/tpui/skills/tpui-bug-triage/SKILL.md) & [tpui-bug-fix](../../native/tpui/skills/tpui-bug-fix/SKILL.md): diagnose/fix TPUI bugs (given to **Bug reports** agents).
 
-**Settings → Doctor** and **Settings → Skills** flag installed local copies that differ from TPUI or the active Paseo release. Choose **Open Skills** in Doctor to review the paths.
+**Settings → Doctor** and **Settings → Skills** flag installed local copies that differ from TPUI or the active Paseo release. Choose **Open Skills** in Doctor to review the folders.
 
-**Update outdated skills** replaces bundled files, including local edits, and rechecks the copies. Each previous directory stays beside the skill in `.tpui-backup-<name>-<timestamp>/original`. Reload agent skills after installation or update.
+**Update** replaces bundled files, including local edits, and rechecks the copies. Each previous directory stays beside the skill in `.tpui-backup-<name>-<timestamp>/original`. Reload agent skills after installation or update.
 
 ## Workspaces and agents
 
