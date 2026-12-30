@@ -36,6 +36,8 @@ pub struct NewWorkspaceDraft {
     pub model: Option<String>,
     pub mode_id: Option<String>,
     pub thinking_option_id: Option<String>,
+    #[serde(default)]
+    pub provider_options: serde_json::Map<String, serde_json::Value>,
     pub subscription_account_id: Option<String>,
     /// The Daybreak switch of a Codex draft, once it was used.
     pub daybreak: Option<bool>,
