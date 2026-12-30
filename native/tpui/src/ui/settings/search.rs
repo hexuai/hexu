@@ -61,6 +61,7 @@ const GROUPS: &[Destination] = &[
         group(Sidebar, "Workspace details", "agents subagents cpu use nest projects grouping nested workspaces"),
         Expert,
     ),
+    group(Sidebar, "Manager", "pin chat assistant name dictation shortcut tabs rail"),
     group(
         Chat,
         "Composer",
