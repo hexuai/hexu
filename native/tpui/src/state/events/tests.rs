@@ -364,3 +364,31 @@ fn daemon_hot_reload_reconnect_preserves_drafts_tabs_and_refreshes_timelines() {
     assert!(subscribed, "reconnect must re-subscribe open tabs");
     assert!(fetched_a1, "reconnect must refresh the selected agent timeline");
 }
+
+#[test]
+fn failed_host_settings_roll_back_and_report_the_error() {
+    let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let saved: crate::protocol::DaemonConfig = serde_json::from_value(serde_json::json!({
+        "usage": {"enabled": false}, "enableTerminalAgentHooks": false
+    })).unwrap();
+    events.send(DaemonEvent::DaemonConfigLoaded(saved.clone())).unwrap();
+    state.drain_daemon_events(&ctx);
+    let patch = serde_json::json!({"usage": {"enabled": true}, "enableTerminalAgentHooks": true});
+    state.daemon_config = Some(serde_json::from_value(patch.clone()).unwrap());
+    state.submit_daemon_config_patch(patch.clone());
+    assert!(matches!(commands.try_recv(), Ok(UiCommand::SetDaemonConfig(sent)) if sent == patch));
+    events.send(DaemonEvent::DaemonConfigSaveFailed { error: "read only".into() }).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.daemon_config, Some(saved));
+    assert_eq!(state.toast.unwrap().0, "Settings not saved: read only");
+}
