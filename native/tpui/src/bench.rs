@@ -403,6 +403,12 @@ fn act(name: &str, step: u32, size: egui::Vec2, input: &mut egui::RawInput, stat
             input.events.push(Event::ModifiersChanged(Modifiers::NONE));
         }
         "text" if acts => input.events.push(Event::Text(rest.to_owned())),
+        "graph" if acts => {
+            let n = rest.parse().expect("agent count");
+            add_workspaces(state, n);
+            populate_graph(state, n);
+            crate::pane::changed();
+        }
         "view" if acts => {
             let view = serde_json::from_value(json!(rest)).unwrap_or_else(|_| panic!("no page {rest}"));
             state.open_view(view);
@@ -440,7 +446,7 @@ fn act(name: &str, step: u32, size: egui::Vec2, input: &mut egui::RawInput, stat
             202 => input.events.push(press(place(0), PointerButton::Primary, false)),
             _ => {}
         },
-        "key" | "text" | "view" | "point" | "notch" => {}
+        "key" | "text" | "view" | "point" | "notch" | "graph" => {}
         _ => return false,
     }
     true
@@ -687,29 +693,37 @@ impl App {
     }
 
     fn add_workspaces(&mut self, n: usize) {
-        for i in 0..n {
-            let ws: WorkspaceDescriptor = serde_json::from_value(workspace(i, i)).expect("workspace");
-            self.state().workspaces.insert(ws.id.clone(), ws);
-            let snap: AgentSnapshot = serde_json::from_value(agent(i, i)).expect("agent");
-            self.state().agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        add_workspaces(self.state(), n);
+    }
+
+    /// One workspace with the first tab selected and the others in a collapsed group.
+    fn with_tabs(n: usize) -> Self {
+        let mut app = Self::new();
+        app.add_workspaces(1);
+        let state = app.state();
+        let group = state.tab_groups.create_group(None, None);
+        let group = state.tab_groups.get_mut(&group).unwrap();
+        group.collapsed = true;
+        state.open_tabs.push("ag-0".into());
+        for i in 1..n {
+            let mut snap: AgentSnapshot = serde_json::from_value(agent(i, i)).unwrap();
+            snap.workspace_id = Some("wks_0".into());
+            group.members.push(snap.id.clone());
+            state.open_tabs.push(snap.id.clone());
+            state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
         }
-        self.state().rebuild_sorted_agents();
-        self.state().rebuild_sorted_workspaces();
+        group.members.reverse();
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        state.timelines.insert("ag-0".into(), history(3));
+        state.select_agent("ag-0".into());
+        app
     }
 
     /// The graph of `n` agents that have found their places, half of them written to by others.
     fn with_graph(n: usize) -> Self {
-        use crate::agent_graph::{HistoryRead, Speaker, Talk};
         let mut app = Self::with_workspaces(n);
-        for i in 0..n {
-            let at = 1_796_100_000 + i as i64 * 60;
-            let from = if i % 4 == 0 { Speaker::You } else { Speaker::Agent(format!("ag-{}", i / 3)) };
-            let talks = if i % 2 == 0 { vec![Talk { from, at, text: "Look into it".into() }] } else { Vec::new() };
-            let entries = 40 + (i * 7919 % 97) as u64 * (i * 31 % 89) as u64;
-            let read = HistoryRead { entries, talks, growth: vec![(at, entries)], ..Default::default() };
-            app.state().graph.learn(format!("ag-{i}"), Some(read));
-        }
-        app.state().open_view(ActiveView::AgentGraph);
+        populate_graph(app.state(), n);
         // Another thread draws the textures. The time stands still until then, or the picture would
         // depend on how long that takes.
         let began = app.time;
@@ -1058,6 +1072,19 @@ pub fn run(only: &str) {
         });
     }
 
+    bench.sweep("tabs.grouped", "tabs", &TO_10K, one, App::with_tabs, |app, _| {
+        std::hint::black_box(app.state.visual_workspace_tabs());
+    });
+    bench.sweep("tabs.broadcast", "tabs", &TO_10K, one, App::with_tabs, |app, _| {
+        app.state.set_broadcast_targets(app.state.open_tabs.clone());
+    });
+    bench.sweep("tabs.close_others", "tabs", &TO_10K, one, App::with_tabs, |app, _| {
+        app.state.close_other_tabs("ag-0");
+    });
+    bench.sweep("sort.one_workspace", "agents", &TO_100K, one, App::with_tabs, |app, _| {
+        app.state.rebuild_sorted_agents();
+    });
+
     // The first frame after a click on another tab.
     let switch = |app: &mut App, _: usize| {
         app.state().select_agent("ag-1".into());
@@ -1398,6 +1425,15 @@ pub fn digest() {
             }
         });
     }
+    alone(|| {
+        let mut app = App::with_tabs(360);
+        for collapsed in [true, false, true] {
+            app.state().tab_groups.groups[0].collapsed = collapsed;
+            for i in 0..6 {
+                show("tabs", &mut app, vec![pointer(360.0 + 60.0 * i as f32, 20.0), wheel(-80.0)]);
+            }
+        }
+    });
     for scope in CommandScope::ALL {
         alone(|| {
             let mut app = App::with_workspaces(60);
@@ -1458,4 +1494,29 @@ const MIXED: &str = "# One\n\nWith `code` at a start, a [link](https://example.c
 
 fn file(path: &str) -> FileEntry {
     serde_json::from_value(json!({ "name": path.rsplit('/').next(), "path": path, "kind": "file", "size": 1200, "modifiedAt": STAMP })).expect("file")
+}
+
+fn add_workspaces(state: &mut AppState, n: usize) {
+    for i in 0..n {
+        let ws: WorkspaceDescriptor = serde_json::from_value(workspace(i, i)).expect("workspace");
+        state.workspaces.insert(ws.id.clone(), ws);
+        let snap: AgentSnapshot = serde_json::from_value(agent(i, i)).expect("agent");
+        state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+    }
+    state.rebuild_sorted_agents();
+    state.rebuild_sorted_workspaces();
+}
+
+fn populate_graph(state: &mut AppState, n: usize) {
+    use crate::agent_graph::{HistoryRead, Speaker, Talk};
+
+    for i in 0..n {
+        let at = 1_796_100_000 + i as i64 * 60;
+        let from = if i % 4 == 0 { Speaker::You } else { Speaker::Agent(format!("ag-{}", i / 3)) };
+        let talks = if i % 2 == 0 { vec![Talk { from, at, text: "Look into it".into() }] } else { Vec::new() };
+        let entries = 40 + (i * 7919 % 97) as u64 * (i * 31 % 89) as u64;
+        let read = HistoryRead { entries, talks, growth: vec![(at, entries)], ..Default::default() };
+        state.graph.learn(format!("ag-{i}"), Some(read));
+    }
+    state.open_view(ActiveView::AgentGraph);
 }

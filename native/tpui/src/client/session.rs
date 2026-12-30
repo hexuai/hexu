@@ -17,7 +17,7 @@ use crate::display::parse_iso_secs;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
     AgentFeature, AgentOptionControl, AgentPermissionRequest, AgentSnapshot, AttentionReason,
-    BranchItem, CheckoutStatus, DaemonConfig, DaemonStatus, FileEntry, LanDiscoveredPeer,
+    BranchItem, CheckoutStatus, DaemonConfig, DaemonStatus, FileEntry, HostPresence, LanDiscoveredPeer,
     LanPairingIncoming, LanPairingResult, LanPairingStarted, LocalSpeechModel, PluginNotification,
     ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry, ProviderSubagentDescriptor,
     ScheduleRun, ScheduleSummary, ServerInfo, TerminalInfo, TimelineCursor, TimelineEntryPayload,
@@ -27,7 +27,7 @@ use crate::protocol::{
     build_lan_discovery_list, build_lan_pairing_pending_list, build_plugin_list,
     build_project_icon_get, build_project_list, build_release_subscription,
     build_set_event_subscriptions_with_clipboard, build_speech_local_models_list,
-    controls_from_features, options_from_features,
+    controls_from_features, options_from_features, wrap_session,
 };
 use base64::Engine as _;
 use crossbeam_channel::Sender;
@@ -60,8 +60,13 @@ fn search_result<T: DeserializeOwned>(payload: &Value, key: &str) -> Result<Vec<
     Ok(payload.get(key).and_then(readable).unwrap_or_default())
 }
 
-fn emit_daemon_config(payload: &Value, save: Option<bool>, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
+fn emit_daemon_config(
+    payload: &Value, save: Option<bool>, tx: &Sender<DaemonEvent>, ctx: &egui::Context, requests: &mut Requests,
+) {
     let config = payload.get("config").map(DaemonConfig::deserialize);
+    if let Some(Ok(config)) = &config {
+        requests.use_ugit = config.git.and_then(|git| git.use_ugit) == Some(true);
+    }
     if let Some(profiles) = save {
         let event = match config {
             Some(Ok(config)) => DaemonEvent::DaemonConfigSaved { config: config.normalize(), profiles },
@@ -82,6 +87,77 @@ fn permission_already_answered(request_id: &str, reason: &str) -> bool {
     reason.contains("No pending ") && reason.ends_with(&format!("permission request with id '{request_id}'"))
 }
 
+fn observe_daemon_error(
+    msg_type: &str,
+    payload: &Value,
+    request_id: Option<&str>,
+    requests: &Requests,
+    tx: &Sender<DaemonEvent>,
+    ctx: &egui::Context,
+) {
+    let error = payload.get("error").and_then(Value::as_str)
+        .or_else(|| payload.pointer("/error/message").and_then(Value::as_str));
+    let Some(error) = error.filter(|error| !error.is_empty()) else { return };
+    let checkout = request_id.and_then(|id| requests.checkout_status_requests.get(id));
+    let branch = request_id.and_then(|id| requests.branch_queries.get(id));
+    let diff = requests.diff.as_ref().filter(|_| requests.is_diff(request_id));
+    let fallback_operation = match (msg_type, checkout, diff, branch) {
+        ("rpc_error", Some(_), _, _) => "checkout_status_request",
+        ("rpc_error", _, Some(_), _) => "diff.subscribe.request",
+        ("rpc_error", _, _, Some(_)) => "branch_suggestions_request",
+        _ => msg_type,
+    };
+    let operation = payload.get("requestType").and_then(Value::as_str).unwrap_or(fallback_operation);
+    let git_operation = checkout.is_some() || branch.is_some() || diff.is_some()
+        || ["checkout.", "checkout_", "diff.", "paseo_worktree_", "create_paseo_worktree_", "branch_suggestions_"]
+            .iter().any(|prefix| operation.starts_with(prefix))
+        || (operation.starts_with("workspace.") && error.to_ascii_lowercase().contains("worktree"))
+        || (msg_type == "rpc_error" && request_id.is_some_and(|id| id.starts_with("wscreate-"))
+            && error.to_ascii_lowercase().contains("worktree"));
+    let command = payload.pointer("/error/command").and_then(Value::as_str)
+        .or_else(|| payload.get("command").and_then(Value::as_str));
+    let stderr = payload.pointer("/error/stderr").and_then(Value::as_str)
+        .or_else(|| payload.get("stderr").and_then(Value::as_str));
+
+    let git_operation = requests.use_ugit && git_operation
+        && !matches!(payload.pointer("/error/code").and_then(Value::as_str), Some("NOT_GIT_REPO" | "NOT_ALLOWED"));
+    // Forward Git failures when ugit is active, and explicit ugit errors before config is known.
+    if !git_operation && !error.to_ascii_lowercase().contains("ugit")
+        && !command.is_some_and(|command| command.contains("ugit"))
+        && !stderr.is_some_and(|stderr| stderr.contains("ugit"))
+    {
+        return;
+    }
+    let cwd = payload.get("cwd").and_then(Value::as_str)
+        .or_else(|| checkout.map(String::as_str))
+        .or_else(|| branch.map(|(cwd, _)| cwd.as_str()))
+        .or_else(|| diff.map(|read| read.cwd.as_str()));
+    let mut context = String::new();
+    for (label, value) in [
+        ("Working directory", cwd),
+        ("Workspace", payload.get("workspaceId").and_then(Value::as_str)),
+        ("Project", payload.get("projectId").and_then(Value::as_str)),
+        ("Error code", payload.pointer("/error/code").and_then(Value::as_str)),
+    ] {
+        if let Some(value) = value {
+            context.push_str(&format!("{label}: {value}\n"));
+        }
+    }
+    if let Some(read) = diff {
+        context.push_str(&format!("Comparison: {:?}\n", read.compare));
+    }
+    let mut full_error = error.to_owned();
+    let output = payload.pointer("/error/output").and_then(Value::as_str);
+    for (label, value) in [("Git command failed", command), ("Stderr", stderr), ("Git output", output)] {
+        if let Some(value) = value.filter(|value| !value.is_empty() && !error.contains(value)) {
+            full_error.push_str(&format!("\n{label}: {value}"));
+        }
+    }
+    emit(tx, ctx, DaemonEvent::DaemonGitFailure {
+        operation: operation.to_owned(), git_operation, context, error: full_error,
+    });
+}
+
 pub(super) fn handle_inbound_session_value(
     msg_type: &str,
     payload: &Value,
@@ -90,6 +166,7 @@ pub(super) fn handle_inbound_session_value(
     requests: &mut Requests,
 ) -> Option<Vec<String>> {
     let answered = payload.get("requestId").and_then(Value::as_str);
+    observe_daemon_error(msg_type, payload, answered, requests, tx, ctx);
     if let Some(ask) = answered.and_then(|id| requests.asks.remove(id)) {
         let release = matches!(ask, Ask::Queue { .. })
             .then(|| replace_subscription(&mut requests.queue_subscription, payload))
@@ -188,6 +265,14 @@ pub(super) fn handle_inbound_session_value(
                     }
                 }
                 let lan_pairing = info.features.lan_pairing;
+                requests.hosts_subscription = None;
+                let observe_hosts = info.features.connected_hosts.then(|| {
+                    wrap_session(json!({
+                        "type": "hosts.list.request",
+                        "requestId": next_req_id("hosts"),
+                        "observe": true,
+                    }))
+                });
                 let server_id = info.server_id.clone();
                 requests.connected_server_id = Some(server_id.clone());
                 let force_full = std::mem::take(&mut requests.needs_full_refresh_on_reconnect);
@@ -256,6 +341,7 @@ pub(super) fn handle_inbound_session_value(
                             &host.identity.instance_id,
                         ));
                     }
+                    resume_reqs.extend(observe_hosts);
                     resume_reqs.extend(resend_payloads);
                     return Some(resume_reqs);
                 }
@@ -281,6 +367,7 @@ pub(super) fn handle_inbound_session_value(
                         &host.identity.instance_id,
                     ));
                 }
+                initial.extend(observe_hosts);
                 initial.extend(resend_payloads);
                 return Some(initial);
             } else if status_kind == "plugin_settings_changed" {
@@ -311,7 +398,7 @@ pub(super) fn handle_inbound_session_value(
             } else if status_kind == "plugin_catalog_changed" {
                 return Some(vec![build_plugin_list(&next_req_id("plist"))]);
             } else if status_kind == "daemon_config_changed" {
-                emit_daemon_config(payload, None, tx, ctx);
+                emit_daemon_config(payload, None, tx, ctx, requests);
             }
         }
         "file.upload.response" => {
@@ -394,7 +481,7 @@ pub(super) fn handle_inbound_session_value(
             let save = payload.get("requestId").and_then(Value::as_str)
                 .and_then(|id| requests.daemon_config_sets.remove(id));
             requests.aux_bootstrap_done |= AUX_DAEMON_CONFIG;
-            emit_daemon_config(payload, save, tx, ctx);
+            emit_daemon_config(payload, save, tx, ctx, requests);
         }
         "cancel_agent_response" => {
             let req_id = payload.get("requestId").and_then(Value::as_str);
@@ -747,6 +834,18 @@ pub(super) fn handle_inbound_session_value(
             if let Ok(status) = serde_json::from_value::<DaemonStatus>(payload.clone()) {
                 requests.aux_bootstrap_done |= AUX_DAEMON_STATUS;
                 emit(tx, ctx, DaemonEvent::DaemonStatus(status));
+            }
+        }
+        "hosts.list.response" | "hosts.changed" => {
+            let initial = msg_type == "hosts.list.response";
+            let subscription = payload.get("subscriptionId").and_then(Value::as_str);
+            if (initial || subscription.is_some() && subscription == requests.hosts_subscription.as_deref())
+                && let Some(hosts) = payload.pointer("/directory/hosts").and_then(readable::<HostPresence>)
+            {
+                emit(tx, ctx, DaemonEvent::HostPresenceUpdated(hosts));
+            }
+            if initial {
+                return replace_subscription(&mut requests.hosts_subscription, payload);
             }
         }
         "lan.discovery.list.response" => {

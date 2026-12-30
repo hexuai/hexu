@@ -137,8 +137,12 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     state.sync_board(true);
     state.sync_cua(true);
     let mut well;
-    let ui = if p.win2k || p.winxp {
-        let inside = if p.win2k {
+    let ui = if p.classic_controls() {
+        let inside = if p.macos9 {
+            let frame = sheet.shrink(4.0);
+            crate::macos9::field(ui.painter(), frame, false, false);
+            frame.shrink(2.0)
+        } else if p.win2k {
             let frame = sheet.shrink(4.0);
             crate::win2k::paint_bevel(ui.painter(), frame, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
             frame.shrink(2.0)
@@ -434,7 +438,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             }
         });
     });
-    if !(p.win2k || p.winxp) {
+    if !p.classic_controls() {
         // The rule continues the top edge of the page beside it.
         hairline(ui, p);
     }
@@ -579,9 +583,9 @@ fn tab_button(
     let size = Vec2::new(text.width(style), CONTROL_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let hovered = resp.hovered() || resp.has_focus();
-    if p.win2k || p.winxp {
+    if p.classic_controls() {
         super::tabs::paint_classic_tab(ui, p, rect, active, hovered, p.surface_sidebar);
-        if p.winxp {
+        if p.winxp || p.macos9 {
             paint_focus_ring(ui, p, rect.shrink(2.0), &resp);
         }
     } else {
@@ -704,7 +708,7 @@ pub(super) fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
         show_error(ui, &p, error);
     } else if is_image {
         media_scroll(ui, &path, |ui, width| {
-            crate::media::show_inline_image(ui, "", &path, Some(cwd), &p, width);
+            crate::media::show_inline_image(ui, "", &path, Some(cwd), &p, width, None);
         });
     } else if has_extension(&path, &["svg"]) {
         media_scroll(ui, &path, |ui, _| {
@@ -1256,6 +1260,7 @@ fn show_changes_header_or_turn_edits(ui: &mut Ui, state: &mut AppState) -> bool 
     let rows = &history.rows;
     let Some(at) = rows.iter().rposition(|r| r.id == id) else { return false };
     let style = DetailStyle {
+        images: None,
         p: &p,
         cwd: state.selected_directory(),
         font_size: state.config.content_font_size,

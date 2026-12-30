@@ -2,7 +2,7 @@ use super::DISC;
 use crate::display::plural;
 use crate::icons::Icon;
 use crate::keybindings::ShortcutAction;
-use crate::protocol::AgentStatus;
+use crate::protocol::{AgentSnapshot, AgentStatus};
 use crate::state::AppState;
 use crate::tabs_layout::SplitPreset;
 use crate::theme::{Palette, ui_font, ui_row};
@@ -15,6 +15,7 @@ use crate::ui::widgets::{
 use egui::emath::GuiRounding as _;
 use egui::{Align, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
+use std::collections::{HashMap, HashSet};
 
 pub(super) enum BroadcastAction {
     Toggle(String),
@@ -28,13 +29,44 @@ pub(super) enum BroadcastAction {
     Clear,
 }
 
-/// Shows the active multi-send mission-control strip above the composer frame.
+const MAX_CHIPS: usize = 6;
+
+#[derive(Default)]
+struct BroadcastSummary<'a> {
+    count: usize,
+    running: usize,
+    asking: usize,
+    chips: [Option<(&'a str, &'a AgentSnapshot, AgentStatus)>; MAX_CHIPS],
+}
+
+fn summarize<'a>(targets: impl Iterator<Item = (&'a str, &'a AgentSnapshot)>) -> Option<BroadcastSummary<'a>> {
+    let mut summary = BroadcastSummary::default();
+    for (id, snapshot) in targets {
+        let status = snapshot.agent_status();
+        if let Some(slot) = summary.chips.get_mut(summary.count) {
+            *slot = Some((id, snapshot, status));
+        }
+        summary.count += 1;
+        match status {
+            AgentStatus::Running => summary.running += 1,
+            AgentStatus::NeedsInput => summary.asking += 1,
+            _ => {}
+        }
+    }
+    (summary.count >= 2).then_some(summary)
+}
+
+/// The editor and toolbar share the strip's count of valid multi-send targets.
 pub(super) fn show_broadcast_bar(
     ui: &mut Ui,
     state: &AppState,
     p: &Palette,
-    targets: &[String],
-) -> Option<BroadcastAction> {
+) -> (usize, Option<BroadcastAction>) {
+    let Some(BroadcastSummary { count, running: running_count, asking: asking_count, chips }) =
+        summarize(state.known_broadcast_targets())
+    else {
+        return (0, None);
+    };
     let mut action = None;
     let area = ui.available_rect_before_wrap();
     let mut row = ui.new_child(
@@ -44,25 +76,13 @@ pub(super) fn show_broadcast_bar(
     );
     row.spacing_mut().item_spacing = Vec2::splat(6.0);
 
-    let mut running_count = 0usize;
-    let mut asking_count = 0usize;
-    for id in targets {
-        if let Some(entry) = state.agents.get(id) {
-            match entry.snapshot.agent_status() {
-                AgentStatus::Running => running_count += 1,
-                AgentStatus::NeedsInput => asking_count += 1,
-                _ => {}
-            }
-        }
-    }
-
     // Leading status badge with live cohort pulse
     let header_text = if asking_count > 0 {
-        format!("Multi-send · {}, {asking_count} waiting", plural(targets.len(), "tab"))
+        format!("Multi-send · {}, {asking_count} waiting", plural(count, "tab"))
     } else if running_count > 0 {
-        format!("Multi-send · {}, {running_count} running", plural(targets.len(), "tab"))
+        format!("Multi-send · {}, {running_count} running", plural(count, "tab"))
     } else {
-        format!("Multi-send · {}", plural(targets.len(), "tab"))
+        format!("Multi-send · {}", plural(count, "tab"))
     };
     let font = ui_font(Weight::Medium, 12.0);
     let galley = row
@@ -78,13 +98,9 @@ pub(super) fn show_broadcast_bar(
     );
 
     // Interactive target chips: click body to jump to tab, click X to remove from multi-send
-    const MAX_CHIPS: usize = 6;
-    for id in targets.iter().take(MAX_CHIPS) {
-        let Some(entry) = state.agents.get(id) else {
-            continue;
-        };
-        let is_active = state.selected_agent_id.as_deref() == Some(id.as_str());
-        let title = entry.snapshot.display_title();
+    for (id, snapshot, status) in chips.into_iter().flatten() {
+        let is_active = state.selected_agent_id.as_deref() == Some(id);
+        let title = snapshot.display_title();
         let chip_font = ui_font(if is_active { Weight::Medium } else { Weight::Regular }, 12.0);
         let title_w = row
             .painter()
@@ -95,7 +111,6 @@ pub(super) fn show_broadcast_bar(
         let chip_w = 16.0 + title_w + 18.0;
         let (crect, resp, _) = pill_frame(&mut row, p, chip_w, is_active);
         let ccy = crect.center().y;
-        let status = entry.snapshot.agent_status();
         if status != AgentStatus::Idle {
             paint_status_indicator(
                 row.painter(),
@@ -131,13 +146,13 @@ pub(super) fn show_broadcast_bar(
         };
         paint_icon(&row, Icon::X, close_center, 11.0, close_tint);
         if tooltip(close_resp, p, &format!("Remove {title} from multi-send"), None).clicked() {
-            action = Some(BroadcastAction::Remove(id.clone()));
+            action = Some(BroadcastAction::Remove(id.to_owned()));
         } else if tooltip(resp, p, &format!("Focus {title}"), None).clicked() {
-            action = Some(BroadcastAction::FocusTab(id.clone()));
+            action = Some(BroadcastAction::FocusTab(id.to_owned()));
         }
     }
-    if targets.len() > MAX_CHIPS {
-        let more_text = format!("+{} more", targets.len() - MAX_CHIPS);
+    if count > MAX_CHIPS {
+        let more_text = format!("+{} more", count - MAX_CHIPS);
         let mg = row
             .painter()
             .layout_no_wrap(more_text, ui_font(Weight::Regular, 12.0), p.foreground_muted);
@@ -169,8 +184,8 @@ pub(super) fn show_broadcast_bar(
     }
 
     // Smart Split / Grid button for broadcast targets
-    if targets.len() >= 2 {
-        let (preset, label, icon, tip) = if targets.len() >= 3 {
+    if count >= 2 {
+        let (preset, label, icon, tip) = if count >= 3 {
             (
                 SplitPreset::Grid2x2,
                 "Grid",
@@ -219,7 +234,19 @@ pub(super) fn show_broadcast_bar(
     if h > 0.0 {
         ui.add_space(h + 6.0);
     }
-    action
+    (count, action)
+}
+
+/// Workspace tabs retain their visual order. Add each remaining known tab at its first appearance.
+fn picker_candidates<'a>(
+    open_tabs: &'a [String],
+    others: impl Iterator<Item = &'a String>,
+    mut known: impl FnMut(&str) -> bool,
+) -> Vec<&'a str> {
+    let mut candidates: Vec<_> = open_tabs.iter().map(String::as_str).collect();
+    let mut seen: HashSet<_> = candidates.iter().copied().collect();
+    candidates.extend(others.map(String::as_str).filter(|&id| seen.insert(id) && known(id)));
+    candidates
 }
 
 /// Multi-send button & target checklist popover in the composer toolbar. Returns width consumed.
@@ -326,9 +353,9 @@ pub(super) fn show_broadcast_picker(
                 *action = Some(BroadcastAction::AllOpenTabs);
             }
 
+            let split = state.split_visible_agents();
             if state.is_split() {
-                let split_count = state.split_visible_agents().len();
-                let split_count = plural(split_count, "pane");
+                let split_count = plural(split.len(), "pane");
                 if menu_row(
                     ui,
                     p,
@@ -346,12 +373,16 @@ pub(super) fn show_broadcast_picker(
                 }
             }
 
+            let mut group_colors = HashMap::new();
             for group in &state.tab_groups.groups {
-                let count = group
-                    .members
-                    .iter()
-                    .filter(|id| state.agents.contains_key(*id))
-                    .count();
+                let color = group.color.color(p.dark);
+                let mut count = 0;
+                for id in &group.members {
+                    if state.agents.contains_key(id) {
+                        count += 1;
+                        group_colors.entry(id.as_str()).or_insert(color);
+                    }
+                }
                 if count == 0 {
                     continue;
                 }
@@ -361,7 +392,6 @@ pub(super) fn show_broadcast_picker(
                     group.name.trim()
                 };
                 let tabs = plural(count, "tab");
-                let color = group.color.color(p.dark);
                 if menu_row(
                     ui,
                     p,
@@ -396,33 +426,38 @@ pub(super) fn show_broadcast_picker(
                 }
             }
 
-            // Build candidate checklist: workspace tabs + split panes + active targets + other open tabs
-            let mut candidates: Vec<String> = open_tabs;
-            for id in state
-                .split_visible_agents()
-                .into_iter()
-                .chain(state.broadcast.targets.iter().cloned())
-                .chain(state.open_tabs.iter().cloned())
-            {
-                if state.agents.contains_key(&id) && !candidates.contains(&id) {
-                    candidates.push(id);
-                }
-            }
+            let candidates = picker_candidates(
+                &open_tabs,
+                split.iter().chain(&state.broadcast.targets).chain(&state.open_tabs),
+                |id| state.agents.contains_key(id),
+            );
 
             if !candidates.is_empty() {
                 if ui.min_rect().height() > caption_only {
                     menu_separator(ui, p);
                 }
+                let targeted = state.broadcast.target_lookup(candidates.len());
                 egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    for id in &candidates {
+                    for &id in &candidates {
                         let Some(entry) = state.agents.get(id) else {
                             continue;
                         };
-                        let checked = state.broadcast.is_targeted(id);
+                        let checked = targeted(id);
                         let size = Vec2::new(ui.available_width(), menu_row_height());
                         let (r, r_resp) = ui.allocate_exact_size(size, Sense::click());
                         let r_hot = r_resp.has_focus() || pointer_in(ui, r);
                         paint_hover(ui, p, r_resp.id, r, CornerRadius::same(5), r_hot);
+                        r_resp.widget_info(|| {
+                            let title = entry.snapshot.display_title();
+                            egui::WidgetInfo::selected(egui::Role::CheckBox, true, checked, title)
+                        });
+                        if r_resp.clicked() {
+                            *action = Some(BroadcastAction::Toggle(id.to_owned()));
+                        }
+                        // Keep keyboard navigation and accessibility for clipped rows.
+                        if !ui.is_rect_visible(r) {
+                            continue;
+                        }
                         let rcy = r.center().y;
                         // The box and the name line up with the icons and labels of the rows above.
                         paint_checkbox(ui, p, Pos2::new(r.left() + 15.0, rcy), checked);
@@ -434,9 +469,9 @@ pub(super) fn show_broadcast_picker(
                             paint_status_indicator(ui.painter(), center, status, p, state.anim_time());
                             right -= 22.0;
                         }
-                        if let Some(group) = state.tab_groups.group_of(id) {
+                        if let Some(&color) = group_colors.get(id) {
                             let center = Pos2::new(right - 7.0, rcy);
-                            ui.painter().circle_filled(center, 3.0, group.color.color(p.dark));
+                            ui.painter().circle_filled(center, 3.0, color);
                             right -= 22.0;
                         }
                         paint_truncated_text(
@@ -448,17 +483,60 @@ pub(super) fn show_broadcast_picker(
                             ui_font(Weight::Regular, 13.0),
                             p.foreground,
                         );
-                        r_resp.widget_info(|| {
-                            let title = entry.snapshot.display_title();
-                            egui::WidgetInfo::selected(egui::Role::CheckBox, true, checked, title)
-                        });
-                        if r_resp.clicked() {
-                            *action = Some(BroadcastAction::Toggle(id.clone()));
-                        }
                     }
                 });
             }
         });
 
     width
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AgentEntry;
+
+    #[test]
+    fn summary_visits_each_known_target_once_and_borrows_only_the_first_chips() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.broadcast.targets = vec!["missing".into(), "agent-0".into()];
+        state.broadcast.active = true;
+        assert!(summarize(state.known_broadcast_targets()).is_none());
+        for i in 1..1024 {
+            let snapshot = AgentSnapshot {
+                id: format!("agent-{i}"),
+                status: "running".into(),
+                pending_permissions: (i % 4 == 0).then(|| vec![Default::default()]),
+                ..Default::default()
+            };
+            state.broadcast.targets.push(snapshot.id.clone());
+            state.agents.insert(snapshot.id.clone(), AgentEntry::from_snapshot(snapshot, None));
+        }
+        let expected = state.broadcast_valid_targets();
+        let mut visits = 0;
+        let summary = summarize(state.known_broadcast_targets().inspect(|_| visits += 1)).unwrap();
+        assert_eq!((visits, summary.count), (1024, expected.len()));
+        assert_eq!((summary.running, summary.asking), (769, 255));
+        for (i, chip) in summary.chips.into_iter().enumerate() {
+            let (id, snapshot, status) = chip.unwrap();
+            assert_eq!(id, expected[i]);
+            assert!(std::ptr::eq(id, state.broadcast.targets[i + 1].as_str()));
+            assert_eq!(status, snapshot.agent_status());
+        }
+        state.broadcast.active = false;
+        assert!(summarize(state.known_broadcast_targets()).is_none());
+    }
+
+    #[test]
+    fn picker_checks_each_extra_id_once_in_first_seen_order() {
+        let open = ["b".to_owned(), "a".to_owned()];
+        let more = ["a", "c", "gone", "d", "b"].map(str::to_owned);
+        let mut checks = 0;
+        let candidates = picker_candidates(&open, more.iter().cycle().take(5000), |id| {
+            checks += 1;
+            id != "gone"
+        });
+        assert_eq!(checks, 3);
+        assert_eq!(candidates, ["b", "a", "c", "d"]);
+    }
 }

@@ -339,6 +339,33 @@ kbd {
 
 .proof a:hover { border-color: var(--amber); color: var(--ink) }
 
+.highlights:not([hidden]) {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: 0 clamp(1rem, 3vw, 2.5rem);
+  border-block: 1px solid var(--line);
+  padding-block: .3rem;
+}
+
+.highlights a {
+  display: inline-flex;
+  gap: .55rem;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.highlights a::before {
+  content: "";
+  border-block: .35rem solid transparent;
+  border-left: .55rem solid var(--amber);
+}
+
+.highlights a:is(:hover, :focus-visible) { color: var(--amber) }
+
 .spotlight, .details {
   display: grid;
   gap: clamp(1.5rem, 3vw, 2.5rem) 3rem;
@@ -394,7 +421,7 @@ kbd {
 
 @media (min-width: 62rem) and (prefers-reduced-motion: no-preference) {
   h1 { animation: open 1.1s var(--ease) both }
-  @keyframes open { from { font-stretch: 62%; letter-spacing: -.05em } }
+  @keyframes open { from { font-stretch: 102%; letter-spacing: -.04em } }
 }
 
 /* Recordings. The window frame in each one is TPUI's own. */
@@ -570,6 +597,8 @@ kbd {
   padding-bottom: var(--gap);
 }
 
+.source-note { margin-top: .7rem; color: var(--quiet) }
+
 .filter {
   display: flex;
   flex-wrap: wrap;
@@ -735,6 +764,7 @@ figcaption { margin-top: .75rem }
   visibility: hidden;
 }
 
+.desks:has([value="macos9"]:checked) .macos9,
 .desks:has([value="vista-aero"]:checked) .vista-aero,
 .desks:has([value="liquid-glass"]:checked) .liquid-glass,
 .desks:has([value="winxp"]:checked) .winxp,
@@ -748,6 +778,7 @@ figcaption { margin-top: .75rem }
 @media (prefers-reduced-motion: no-preference) {
   /* The previous theme stays below until the opening covers it. */
   .look { transition: visibility 0s .55s }
+  .desks:has([value="macos9"]:checked) .macos9,
   .desks:has([value="vista-aero"]:checked) .vista-aero,
   .desks:has([value="liquid-glass"]:checked) .liquid-glass,
   .desks:has([value="winxp"]:checked) .winxp,
@@ -830,6 +861,46 @@ figcaption { margin-top: .75rem }
   font: 1rem/1.3 Tahoma, "DejaVu Sans", Verdana, sans-serif;
 }
 .win2k .command button:active { box-shadow: inset 1px 1px #404040, inset -1px -1px #fff }
+
+.macos9 {
+  background: repeating-conic-gradient(#768ab5 0 25%, #8196c0 0 50%) 0 0 / 4px 4px;
+}
+
+.macos9 .dialog {
+  background: #ddd;
+  border: 1px solid #151515;
+  box-shadow: 2px 2px #151515, inset 1px 1px white, inset -1px -1px #888;
+  color: #111;
+  padding: .35rem;
+  font: 1rem/1.45 Geneva, Verdana, sans-serif;
+}
+
+.macos9 h3 {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  padding-bottom: .35rem;
+  font-size: 1.05rem;
+}
+
+.macos9 h3::before, .macos9 h3::after {
+  content: "";
+  flex: 1;
+  height: 16px;
+  background: repeating-linear-gradient(#fff 0 1px, #999 1px 2px, transparent 2px 3px);
+}
+
+.macos9 .shot img { border-radius: 0 }
+.macos9 .body { border: 1px solid #222; background: #eee; padding: 1rem }
+.macos9 .command { background: white; color: #111; border-radius: 0; box-shadow: inset 1px 1px #777 }
+.macos9 .command button {
+  margin: 4px;
+  background: #ddd;
+  color: #111;
+  border: 1px solid #111;
+  border-radius: 4px;
+  box-shadow: inset 1px 1px white, inset -1px -1px #888;
+}
 
 .vista-aero {
   background:
@@ -927,7 +998,7 @@ figcaption { margin-top: .75rem }
   left: 0;
   z-index: 2;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 12.8rem));
+  grid-template-columns: repeat(7, minmax(0, 12.8rem));
   justify-content: center;
   gap: .3rem;
   width: 100%;
@@ -975,12 +1046,31 @@ figcaption { margin-top: .75rem }
   border: 1px solid #808b9b66;
   border-radius: .35rem;
 }
+[data-theme="macos9"]::before { background: repeating-linear-gradient(#fff 0 1px, #888 1px 2px, #ddd 2px 4px) }
 [data-theme="vista-aero"]::before { background: linear-gradient(135deg,#0fc7a8,#032444) }
 [data-theme="liquid-glass"]::before { background: linear-gradient(135deg,white,#a0beff) }
 [data-theme="winxp"]::before { background: linear-gradient(#245edc 50%,#47ac3a 50%) }
 [data-theme="win2k"]::before { background: linear-gradient(#0a246a 33%,#d4d0c8 33%) }
 [data-theme="light"]::before { background: white }
 [data-theme="dark"]::before { background: #181818 }
+
+.desks:has([value="macos9"]:checked) .taskbar {
+  --text: #111;
+  --face: #ddd;
+  --pick: #c4c6ed;
+  background: #ccc;
+  border-top: 1px solid #111;
+  box-shadow: inset 0 1px white;
+}
+
+.desks:has([value="macos9"]:checked) .taskbar label {
+  border: 1px solid #333;
+  box-shadow: inset 1px 1px white, inset -1px -1px #888;
+}
+
+.desks:has([value="macos9"]:checked) .taskbar label:has(:checked) {
+  box-shadow: inset 1px 1px #555, inset -1px -1px white;
+}
 
 .desks:has([value="vista-aero"]:checked) .taskbar {
   background: linear-gradient(#5d7f96d9, #16303fd9 48%, #050f18e6 50%, #0b2431e6);
@@ -1044,9 +1134,10 @@ figcaption { margin-top: .75rem }
 }
 
 @media (max-width: 61.99rem) {
-  .look { align-items: start; padding-bottom: 12.5rem }
+  .look { align-items: start; padding-bottom: 15.5rem }
   .look .dialog { max-width: none }
   .taskbar { grid-template-columns: repeat(2, 1fr); padding: .5rem }
+  .taskbar label:first-of-type { grid-column: 1 / -1 }
   .taskbar label { padding: .3rem .6rem; font-size: .92rem }
 }
 
@@ -1057,7 +1148,7 @@ figcaption { margin-top: .75rem }
   padding-block: var(--gap);
 }
 
-:where(.benchmarks .say) p {
+:where(.benchmarks .say) :is(p, h3) {
   margin-top: 1rem;
 }
 

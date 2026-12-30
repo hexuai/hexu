@@ -16,7 +16,7 @@ use crate::icons::Icon;
 use crate::keybindings::ShortcutAction;
 use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree, identity_initial};
-use crate::protocol::AgentStatus;
+use crate::protocol::{AgentStatus, HostStatus};
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping};
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::composer::DraggedSession;
@@ -49,7 +49,7 @@ const CLASSIC_DROP: f32 = 3.0;
 pub fn bar_center(ui: &Ui, bar: Rect) -> f32 {
     let scale = ui.pixels_per_point();
     let half = CONTROL_HEIGHT * 0.5;
-    let drop = if crate::win2k::is_active() || crate::winxp::is_active() { CLASSIC_DROP } else { 0.0 };
+    let drop = if crate::win2k::is_active() || crate::winxp::is_active() || crate::macos9::is_active() { CLASSIC_DROP } else { 0.0 };
     ((bar.top() + (BAR_HEIGHT - 1.0) * 0.5 - half + drop) * scale).round() / scale + half
 }
 
@@ -86,6 +86,7 @@ struct ListActions {
     remove_project: Option<(String, String)>,
     archive_agent: Option<String>,
     toggle_pin_workspace: Option<String>,
+    reorder_pin: Option<(String, String, bool)>,
     toggle_pin_agent: Option<String>,
     toggle_group: Option<String>,
     copy_dir: Option<String>,
@@ -105,6 +106,8 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
     let p = state.palette;
     let width = state.left_sidebar_width;
     let visibility = if full_width { 1.0 } else { state.zen_panels.visibility() };
+    // The controls that move to the bar of Zen mode are painted on their way there.
+    let controls = full_width || !state.zen_panels.flying();
     let normal_left = ui.available_rect_before_wrap().left();
     let mut body = |ui: &mut Ui| {
         let home_dx = normal_left - ui.max_rect().left();
@@ -123,7 +126,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         if !full_width {
             let key = header_part_key(state);
             pane::row(ui, Part { key, ..part("header") }, |ui| {
-                show_header(ui, state, &p, home_dx, visibility);
+                show_header(ui, state, &p, home_dx, controls);
                 0.0
             });
         }
@@ -215,6 +218,10 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             let well = list.shrink2(Vec2::new(4.0, 0.0));
             crate::win2k::paint_bevel(ui.painter(), well, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
             well.shrink(2.0)
+        } else if p.macos9 {
+            let well = list.shrink2(Vec2::new(4.0, 0.0));
+            crate::macos9::field(ui.painter(), well, false, false);
+            well.shrink(2.0)
         } else if p.winxp {
             let well = list.shrink2(Vec2::new(4.0, 0.0));
             crate::winxp::paint_well(ui.painter(), well);
@@ -242,7 +249,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
             let key = u64::from(super::vibe::orb_listening(state));
             pane::area(ui, Part { place: footer, key, ..part("footer") }, |ui| {
-                show_footer(ui, state, &p, separate_status, home_dx, visibility);
+                show_footer(ui, state, &p, separate_status, home_dx, controls);
             });
         });
         if full_width && (open || state.active_view != initial_view) {
@@ -720,15 +727,15 @@ pub(super) fn show_pinned_manager_row(
 
     let shortcut = super::manager_dictation::shortcut_label();
     let tooltip_text = if let Some(err) = state.manager.error.as_deref() {
-        format!("{display_name} assistant (pinned)\n{err}\nHold {shortcut} anywhere to ask · Shift-click for split pane · Right-click to rename or unpin")
+        format!("{display_name} assistant (pinned)\n{err}\nPress {shortcut} anywhere to ask · Shift-click for split pane · Right-click to rename or unpin")
     } else if state.manager.memory_count > 0 {
         format!(
-            "{display_name} assistant (pinned)\n{} saved {}\nHold {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename",
+            "{display_name} assistant (pinned)\n{} saved {}\nPress {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename",
             state.manager.memory_count,
             if state.manager.memory_count == 1 { "memory" } else { "memories" }
         )
     } else {
-        format!("{display_name} assistant (pinned)\nHold {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename")
+        format!("{display_name} assistant (pinned)\nPress {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename")
     };
     let shift = ui.input(|i| i.modifiers.shift);
     if super::widgets::side_tooltip(resp, p, &tooltip_text).clicked() && action.is_none() {
@@ -760,7 +767,7 @@ fn header_part_key(state: &AppState) -> u64 {
     hasher.finish()
 }
 
-fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette, home_dx: f32, visibility: f32) {
+fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette, home_dx: f32, controls: bool) {
     let tasks_card = tasks_card_menu_state(state);
     let sense = if tasks_card.is_some() { Sense::CLICK } else { Sense::hover() };
     let (bar, bar_resp) = ui.allocate_exact_size(
@@ -933,7 +940,7 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette, home_dx: f32, vis
         .shortcut(&palette_key)
         .active(state.command_center.open);
     state.zen_panels.record_home(ZenControl::Search, Pos2::new(search_center_x + home_dx, cy));
-    if visibility == 1.0
+    if controls
         && search
         .show_at(ui, p, Pos2::new(search_center_x, cy), id.with("search"))
         .clicked()
@@ -1073,7 +1080,7 @@ fn attention_row(
         None
     };
     // One colour is readable on both kinds of row, except where the selection is dark.
-    let on_selection = selected || !(p.win2k || p.winxp);
+    let on_selection = selected || !p.classic_controls();
     let fill = if on_selection { super::widgets::selected_fill(p) } else { egui::Color32::TRANSPARENT };
     let text_color = p.status_text(color, p.surface_sidebar.blend(fill));
     let tag_text = quiet_label
@@ -1251,9 +1258,7 @@ impl ToolGroups {
         if self.last == Some(group) {
             return self.open;
         }
-        if self.last.replace(group).is_some() {
-            ui.add_space(6.0);
-        }
+        self.last = Some(group);
         let (key, title) = match group {
             ToolGroup::Work => ("tools/work/closed", "Tasks & runs"),
             ToolGroup::Setup => ("tools/setup/closed", "Skills & shortcuts"),
@@ -1546,7 +1551,7 @@ fn paint_row_fill(
     compact: bool,
 ) {
     let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
-    if (p.win2k || p.winxp) && selected {
+    if p.classic_controls() && selected {
         // The list well covers the pill drawn beneath the rows.
         pill.select_unpainted(rect);
         let radius = if p.winxp { CornerRadius::same(2) } else { CornerRadius::ZERO };
@@ -1917,6 +1922,36 @@ fn is_shown(state: &AppState, row: &SidebarRow) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PinnedPress {
+    id: egui::Id,
+    row: usize,
+    start_y: f32,
+    dragging: bool,
+}
+
+struct PinnedRow<'a> {
+    press_id: egui::Id,
+    row: usize,
+    dragging: bool,
+    suppress_click: bool,
+    previous: Option<&'a str>,
+    next: Option<&'a str>,
+}
+
+fn workspace_row_id(row: &SidebarRow) -> Option<&str> {
+    match &row.kind {
+        SidebarRowKind::Workspace { workspace_id, .. } => Some(workspace_id),
+        _ => None,
+    }
+}
+
+fn pinned_drop_gap(layout: &crate::sidebar_tree::SidebarLayout, y: f32) -> usize {
+    layout.pinned_workspace_rows.partition_point(|&row| {
+        y >= (layout.row_tops[row] + layout.row_bottoms[row]) * 0.5
+    })
+}
+
 /// Renders visible rows (variable heights due to group gaps).
 fn show_list(
     ui: &mut Ui,
@@ -2020,6 +2055,55 @@ fn show_list(
             }
             let first = layout.row_bottoms.partition_point(|&b| b < viewport.top());
             let mut glides = flow::Rows::default();
+            let pins = &layout.pinned_workspace_rows;
+            let press_id = ui.scope_id().with(("pinned_workspace_press", &state.daemon_url));
+            let mut dragged_row = None;
+            let mut drop_line = None;
+            // Pointer input already wakes the retained pane while a button is down.
+            if pins.len() > 1
+                && let Some(press) = ui.data(|d| d.get_temp::<PinnedPress>(press_id))
+            {
+                let (position, down, released, cancel) = ui.input(|input| (
+                    input.pointer.interact_pos(),
+                    input.pointer.primary_down(),
+                    input.pointer.primary_released(),
+                    !input.focused || input.key_pressed(egui::Key::Escape),
+                ));
+                if !cancel
+                    && let Some(position) = position
+                    && let Ok(source) = pins.binary_search(&press.row)
+                    && let Some(id) = workspace_row_id(&rows[press.row])
+                    && press.id == ui.scope_id().with(("ws", id))
+                {
+                    let dragging = press.dragging || (position.y - press.start_y).abs() >= 5.0;
+                    if dragging {
+                        let gap = pinned_drop_gap(layout, position.y - origin.y);
+                        let after = gap == pins.len();
+                        let anchor = pins[gap.min(pins.len() - 1)];
+                        if released && gap != source && gap != source + 1
+                            && let Some(anchor) = workspace_row_id(&rows[anchor])
+                        {
+                            actions.reorder_pin = Some((id.to_owned(), anchor.to_owned(), after));
+                        } else if down {
+                            let y = if after {
+                                layout.pinned_section_bottom
+                            } else {
+                                layout.row_tops[anchor]
+                            };
+                            drop_line = Some(origin.y + y);
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        }
+                        dragged_row = Some((press.row, down));
+                    }
+                    if down && dragging && !press.dragging {
+                        ui.data_mut(|d| d.insert_temp(press_id, PinnedPress { dragging, ..press }));
+                    }
+                }
+                if !down || cancel {
+                    ui.data_mut(|d| d.remove::<PinnedPress>(press_id));
+                }
+            }
+            let mut pin = pins.partition_point(|&row| row < first);
             for i in first..rows.len() {
                 let y = layout.row_tops[i];
                 if y > viewport.bottom() {
@@ -2031,6 +2115,20 @@ fn show_list(
                     Pos2::new(origin.x, origin.y + y),
                     Vec2::new(width, h),
                 );
+                let pinned = if pins.get(pin) == Some(&i) && pins.len() > 1 {
+                    let pinned = PinnedRow {
+                        press_id,
+                        row: i,
+                        dragging: dragged_row == Some((i, true)),
+                        suppress_click: dragged_row == Some((i, false)),
+                        previous: pin.checked_sub(1).and_then(|j| workspace_row_id(&rows[pins[j]])),
+                        next: pins.get(pin + 1).and_then(|&j| workspace_row_id(&rows[j])),
+                    };
+                    pin += 1;
+                    Some(pinned)
+                } else {
+                    None
+                };
                 let before = pill.place();
                 let key = row_key(row);
                 // The selected row carries the pill, and what is under the pointer is loaded.
@@ -2051,6 +2149,10 @@ fn show_list(
                     row.kind.hash(&mut look);
                     jump.hash(&mut look);
                     lines.hash(&mut look);
+                    if let Some(pinned) = &pinned {
+                        true.hash(&mut look);
+                        pinned.dragging.hash(&mut look);
+                    }
                     let is_changed = match &row.kind {
                         SidebarRowKind::GroupHeader { collapse_key, .. } => {
                             let busy = group_busy.as_ref().and_then(|busy| busy.get(collapse_key));
@@ -2077,13 +2179,25 @@ fn show_list(
                         ..Part::new(Pane::Sidebar, key)
                     };
                     pane::slot(ui, part, || {
-                        draw_row(ui, state, row, jump, group_busy.as_ref(), slot, p, pill, lines, actions);
+                        draw_row(ui, state, row, jump, group_busy.as_ref(), slot, p, pill, lines, pinned, actions);
                     });
                 });
                 if pill.place() != before {
                     pill.carry(Vec2::new(0.0, slip), Rect::EVERYTHING);
                     lit = pill.place();
                 }
+            }
+            if let Some(y) = drop_line {
+                let scale = ui.pixels_per_point();
+                let y = (y * scale).round() / scale;
+                ui.painter().rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(origin.x + ROW_INSET_X, y),
+                        Pos2::new(origin.x + width - ROW_INSET_X, y + 1.0 / scale),
+                    ),
+                    CornerRadius::ZERO,
+                    p.accent_bright,
+                );
             }
         })
     });
@@ -2170,6 +2284,12 @@ fn apply_actions(
         state.ask_to_archive_agent(id);
         tree.mark_dirty();
     }
+    if let Some((id, anchor, after)) = actions.reorder_pin
+        && state.reorder_pinned_workspace(&id, &anchor, after)
+    {
+        tree.mark_dirty();
+        ctx.request_repaint();
+    }
     if let Some(id) = actions.toggle_pin_workspace {
         state.toggle_workspace_pin(id);
         tree.mark_dirty();
@@ -2224,6 +2344,7 @@ fn draw_row(
     p: &Palette,
     pill: &Pill,
     lines: u32,
+    reorder: Option<PinnedRow<'_>>,
     actions: &mut ListActions,
 ) {
     match &row.kind {
@@ -2345,7 +2466,7 @@ fn draw_row(
             }
         }
         SidebarRowKind::Workspace { .. } => {
-            draw_workspace_row(ui, state, row, jump, slot, p, pill, lines, actions);
+            draw_workspace_row(ui, state, row, jump, slot, p, pill, lines, reorder, actions);
         }
         SidebarRowKind::Agent { .. } => draw_agent_row(ui, state, row, jump, slot, p, pill, lines, actions),
         SidebarRowKind::ProviderSubagent { .. } => {
@@ -2468,6 +2589,7 @@ fn draw_workspace_row(
     p: &Palette,
     pill: &Pill,
     lines: u32,
+    reorder: Option<PinnedRow<'_>>,
     actions: &mut ListActions,
 ) {
     let SidebarRowKind::Workspace {
@@ -2493,7 +2615,39 @@ fn draw_workspace_row(
         return;
     };
     let id = ui.scope_id().with(("ws", workspace_id));
-    let resp = ui.interact(slot, id, Sense::click());
+    let sense = if reorder.is_some() { Sense::click_and_drag() } else { Sense::click() };
+    let resp = ui.interact(slot, id, sense);
+    if let Some(reorder) = &reorder {
+        if resp.is_pointer_button_down_on()
+            && let Some(start) = ui.input(|input| {
+                if input.pointer.button_pressed(egui::PointerButton::Primary) {
+                    input.pointer.press_origin()
+                } else {
+                    None
+                }
+            })
+        {
+            resp.request_focus();
+            ui.data_mut(|d| d.insert_temp(reorder.press_id, PinnedPress {
+                id, row: reorder.row, start_y: start.y, dragging: false,
+            }));
+        }
+        if resp.has_focus() {
+            let alt = egui::Modifiers::ALT;
+            let target = ui.input_mut(|input| {
+                if input.consume_key(alt, egui::Key::ArrowUp) {
+                    reorder.previous.map(|id| (id, false))
+                } else if input.consume_key(alt, egui::Key::ArrowDown) {
+                    reorder.next.map(|id| (id, true))
+                } else {
+                    None
+                }
+            });
+            if let Some((target, after)) = target {
+                actions.reorder_pin = Some((workspace_id.clone(), target.to_owned(), after));
+            }
+        }
+    }
     crate::render_cache::record_widget(&resp);
     let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
     if resp.hovered()
@@ -2517,8 +2671,7 @@ fn draw_workspace_row(
     let agents_listed = *expandable && !*collapsed;
     let agent_selected = agents_listed
         && state.selected_agent_id.as_deref().is_some_and(|id| {
-            let agents = state.workspace_agents(workspace_id);
-            state.agent_in_row(ws, &agents) != Some(id)
+            state.agent_in_row(ws, state.agents_in(workspace_id)) != Some(id)
         });
     let density = state.config.density;
     let compact = density == DensityPreset::Compact;
@@ -2526,6 +2679,22 @@ fn draw_workspace_row(
     let p = &p.in_row(selected);
     let lit = hovered || has_open_menu(ui, &resp);
     paint_row_fill(ui, p, pill, id, beside_tree(slot, *guide_depth, p), selected, lit, compact);
+
+    if reorder.as_ref().is_some_and(|row| row.dragging) {
+        ui.painter().rect_filled(
+            slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+            CornerRadius::same(if compact { 5 } else { 6 }),
+            p.accent_bright.gamma_multiply(0.16),
+        );
+    }
+    if reorder.is_some() && resp.has_focus() {
+        ui.painter().rect_stroke(
+            slot.shrink2(Vec2::new(ROW_INSET_X, 1.0)),
+            CornerRadius::same(if compact { 5 } else { 6 }),
+            Stroke::new(1.0, p.accent_bright),
+            egui::StrokeKind::Inside,
+        );
+    }
 
     let two_line = density.is_two_line_sidebar() && !meta.is_empty();
     let title_y = if two_line {
@@ -2643,7 +2812,7 @@ fn draw_workspace_row(
                 right -= paint_diff_stats(ui, p, right, title_y, stats);
             }
             SidebarTrailing::Provider => {
-                if let Some(first_agent) = state.workspace_agents(workspace_id).first()
+                if let Some(first_agent) = state.agents_in(workspace_id).first()
                     && let Some(entry) = state.agents.get(first_agent)
                 {
                     let icon = Icon::for_provider(&entry.snapshot.provider);
@@ -2716,10 +2885,17 @@ fn draw_workspace_row(
     }
     resp.widget_info(|| {
         let role = egui::Role::Button;
-        if waiting_on == 0 {
+        if reorder.is_none() && waiting_on == 0 {
             return egui::WidgetInfo::selected(role, ui.is_enabled(), selected, title);
         }
-        egui::WidgetInfo::selected(role, ui.is_enabled(), selected, format!("{title}, waiting for {waiting_on}"))
+        let mut label = title.to_string();
+        if waiting_on > 0 {
+            label.push_str(&format!(", waiting for {waiting_on}"));
+        }
+        if reorder.is_some() {
+            label.push_str(", pinned workspace. Alt Up or Alt Down to reorder");
+        }
+        egui::WidgetInfo::selected(role, ui.is_enabled(), selected, label)
     });
     let ws_dir = ws.directory();
     context_menu(&resp, |ui| {
@@ -2791,6 +2967,7 @@ fn draw_workspace_row(
         }
     });
     if resp.clicked()
+        && !reorder.as_ref().is_some_and(|row| row.suppress_click)
         && !toggled_expand
         && actions.toggle_pin_workspace.is_none()
         && actions.archive_workspace.is_none()
@@ -3243,7 +3420,7 @@ fn draw_provider_subagent_row(
     }
 }
 
-fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: bool, home_dx: f32, visibility: f32) {
+fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: bool, home_dx: f32, controls: bool) {
     let bar = ui.max_rect();
     ui.painter()
         .hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.border));
@@ -3346,9 +3523,9 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     }
     x -= button_step + extra_gap;
     state.zen_panels.record_home(ZenControl::Vibe, Pos2::new(x + home_dx, cy));
-    if visibility == 1.0 && state.vibe.shows_dock_orb() {
+    if controls && state.vibe.shows_dock_orb() {
         super::vibe::show_dock_orb(ui, state, p, Pos2::new(x, cy), id.with("vibe"));
-    } else if visibility == 1.0 {
+    } else if controls {
         let vibe_key = state.config.keybindings.display_for(ShortcutAction::VibeMode);
         let vibe_resp = IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
             .small()
@@ -3370,7 +3547,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     };
     let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
     state.zen_panels.record_home(ZenControl::Zen, Pos2::new(x + home_dx, cy));
-    if visibility == 1.0
+    if controls
         && zen
         .shortcut(&zen_key)
         .show_at(ui, p, Pos2::new(x, cy), id.with("zen"))
@@ -3532,7 +3709,9 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
     );
     let graph_left = x + width + 12.0;
     let graph_width = (rect.right() - graph_left).min(112.0);
-    let traffic_right = if graph_width >= 52.0 && !crate::motion::is_calm() {
+    // It leaves the window with the sidebar.
+    let has_graph = !motion::is_calm() || state.zen_panels.flying();
+    let traffic_right = if graph_width >= 52.0 && has_graph {
         let graph = Rect::from_min_size(
             Pos2::new(graph_left, cy - 7.0),
             Vec2::new(graph_width, 14.0),
@@ -3606,19 +3785,46 @@ fn footer_host_label(state: &AppState) -> &str {
         .map_or("Select host", |host| host.label.as_str())
 }
 
-/// What a row of the host menu says after its label. `connected` is the name of the current host.
-fn host_detail<'a>(host: &SavedHost, connected: Option<&'a str>) -> &'a str {
-    if host.is_relay {
-        return "relay";
-    }
-    connected.filter(|name| *name != host.label).unwrap_or_default()
+fn show_host_row(ui: &mut Ui, state: &AppState, p: &Palette, host: &SavedHost) -> bool {
+    let at_relay = host.relay_url.as_deref() == Some(state.daemon_url.as_str());
+    let current = host.is_at(&state.daemon_url) || at_relay;
+    let (status, dot) = if current {
+        match &state.connection {
+            ConnectionState::Connected(_) => ("Online", p.status_success),
+            ConnectionState::Connecting(_) => ("Connecting", p.status_warning),
+            ConnectionState::Disconnected(_) if state.reconnecting => ("Reconnecting", p.status_warning),
+            ConnectionState::Disconnected(_) => ("Offline", p.status_danger),
+        }
+    } else {
+        match state.host_presence.get(host.server_id.as_deref().unwrap_or(&host.id)) {
+            Some(HostStatus::Online) => ("Online", p.status_success),
+            Some(HostStatus::Offline) => ("Offline", p.status_danger),
+            Some(HostStatus::Connecting) => ("Connecting", p.status_warning),
+            Some(HostStatus::Unknown) | None => ("Unknown", p.foreground_muted),
+        }
+    };
+    let detail = if host.is_relay || at_relay {
+        format!("relay · {status}")
+    } else if current
+        && let ConnectionState::Connected(info) = &state.connection
+        && !info.hostname.is_empty()
+        && info.hostname != host.label
+    {
+        format!("{status} · {}", info.hostname)
+    } else {
+        status.to_owned()
+    };
+    menu_row(ui, p, MenuRow {
+        dot: Some(dot),
+        label: &host.label,
+        detail: &detail,
+        announce_detail: true,
+        selected: current,
+        ..Default::default()
+    }).clicked() && !current
 }
 
 fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f32) {
-    let connected = match &state.connection {
-        ConnectionState::Connected(info) => Some(info.hostname.as_str()),
-        _ => None,
-    };
     let (label, tip) = match &state.connection {
         ConnectionState::Connected(info) => {
             let host = if info.hostname.is_empty() {
@@ -3647,21 +3853,12 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
         tooltip: &tip,
         width: Some(max_width),
         opens_up: true,
-        menu_width: 220.0,
+        menu_width: 280.0,
         ..Default::default()
     };
     select(ui, p, "sidebar_host_switcher", &label, style, |ui| {
         for host in &state.config.hosts {
-            let current = host.is_at(&state.daemon_url)
-                || host.relay_url.as_deref() == Some(state.daemon_url.as_str());
-            let row = MenuRow {
-                icon: Some(Icon::Server),
-                label: &host.label,
-                detail: host_detail(host, connected.filter(|_| current)),
-                selected: current,
-                ..Default::default()
-            };
-            if menu_row(ui, p, row).clicked() && !current {
+            if show_host_row(ui, state, p, host) {
                 switch_to = Some(host.clone());
             }
         }
@@ -3767,20 +3964,144 @@ mod tests {
         }
     }
 
+    fn assert_host_row(state: &AppState, host: &SavedHost, detail: &str, dot: egui::Color32) {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(270.0);
+            show_host_row(ui, state, &state.palette, host);
+        });
+        out.textures_delta.clear();
+        assert!(out.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == detail)
+        }), "missing visible status {detail}");
+        assert!(out.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Circle(circle) if circle.fill == dot)
+        }), "missing status dot for {detail}");
+        let name = format!("{}, {detail}", host.label);
+        let update = out.platform_output.accesskit_update.expect("accessible names");
+        assert!(update.nodes.iter().any(|(_, node)| node.label() == Some(name.as_str())));
+    }
+
     #[test]
-    fn the_host_menu_names_the_computer_behind_a_label() {
-        let host = |label: &str, is_relay| SavedHost {
-            id: "h".into(),
-            label: label.into(),
-            ws_url: "ws://127.0.0.1:6767/ws".into(),
-            password: None,
-            is_relay,
-            ..SavedHost::default()
+    fn host_row_shows_live_online_status_and_hostname() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.connection = ConnectionState::Connected(crate::protocol::ServerInfo {
+            hostname: "devbox".into(),
+            ..Default::default()
+        });
+        let host = SavedHost {
+            label: "Local daemon".into(),
+            ws_url: state.daemon_url.clone(),
+            ..Default::default()
         };
-        assert_eq!(host_detail(&host("Local daemon", false), Some("devbox")), "devbox");
-        assert_eq!(host_detail(&host("devbox", false), Some("devbox")), "");
-        assert_eq!(host_detail(&host("Office", false), None), "");
-        assert_eq!(host_detail(&host("Office", true), Some("devbox")), "relay");
+        assert_host_row(&state, &host, "Online · devbox", state.palette.status_success);
+    }
+
+    #[test]
+    fn host_row_shows_offline_connecting_and_reconnecting() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        let host = SavedHost {
+            label: "Local daemon".into(),
+            ws_url: state.daemon_url.clone(),
+            ..Default::default()
+        };
+        state.connection = ConnectionState::Connecting(state.daemon_url.clone());
+        assert_host_row(&state, &host, "Connecting", state.palette.status_warning);
+        state.connection = ConnectionState::Disconnected("Connection refused".into());
+        assert_host_row(&state, &host, "Offline", state.palette.status_danger);
+        state.reconnecting = true;
+        assert_host_row(&state, &host, "Reconnecting", state.palette.status_warning);
+    }
+
+    #[test]
+    fn host_row_shows_reported_relay_presence() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        let host = SavedHost {
+            id: "relay-host".into(),
+            server_id: Some("remote".into()),
+            label: "Remote".into(),
+            is_relay: true,
+            ..Default::default()
+        };
+        assert_host_row(&state, &host, "relay · Unknown", state.palette.foreground_muted);
+        state.host_presence.insert("remote".into(), HostStatus::Online);
+        assert_host_row(&state, &host, "relay · Online", state.palette.status_success);
+        state.host_presence.insert("remote".into(), HostStatus::Offline);
+        assert_host_row(&state, &host, "relay · Offline", state.palette.status_danger);
+    }
+
+    #[test]
+    fn sidebar_pinned_workspace_drag_clamps_and_keeps_click_and_keyboard_activation() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.sidebar_grouping = SidebarGrouping::ByProject;
+        state.config.sidebar_sort = crate::config::SidebarSort::AlphabeticalAsc;
+        state.config.sidebar_show_agents = false;
+        for (id, title, pinned) in [
+            ("a", "First pin", true),
+            ("b", "Second pin", true),
+            ("c", "Unpinned workspace", false),
+        ] {
+            let ws = crate::protocol::WorkspaceDescriptor {
+                id: id.into(),
+                name: title.into(),
+                title: Some(title.into()),
+                workspace_directory: Some(format!("/tmp/{id}")),
+                pinned_at: pinned.then(|| "2026-12-01T00:00:00Z".into()),
+                ..Default::default()
+            };
+            state.workspaces.insert(id.into(), ws);
+        }
+        state.rebuild_sorted_workspaces();
+        let frame = |state: &mut AppState, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            out.textures_delta.clear();
+            out
+        };
+        let normal = egui::Modifiers::NONE;
+        let before = frame(&mut state, Vec::new());
+        let sidebar_width = state.left_sidebar_width;
+        let at = |out: &egui::FullOutput, title| {
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == title
+                    && text.pos.x < sidebar_width => Some(text.visual_bounding_rect().center()),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing row {title}"))
+        };
+        let first = at(&before, "First pin");
+        let below = at(&before, "Unpinned workspace");
+        let pointer = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: normal,
+        };
+        frame(&mut state, vec![egui::Event::PointerMoved(first), pointer(first, true)]);
+        let jitter = first + Vec2::new(0.0, 2.0);
+        frame(&mut state, vec![egui::Event::PointerMoved(jitter), pointer(jitter, false)]);
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("a"));
+        assert_eq!(state.sorted_workspace_ids, ["a", "b", "c"]);
+
+        frame(&mut state, vec![egui::Event::PointerMoved(first), pointer(first, true)]);
+        frame(&mut state, vec![egui::Event::PointerMoved(below)]);
+        assert_eq!(state.sorted_workspace_ids, ["a", "b", "c"]);
+        frame(&mut state, vec![pointer(below, false)]);
+        assert_eq!(state.sorted_workspace_ids, ["b", "a", "c"]);
+
+        let alt = egui::Modifiers::ALT;
+        frame(&mut state, vec![egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: alt,
+        }]);
+        assert_eq!(state.sorted_workspace_ids, ["a", "b", "c"]);
     }
 
     #[test]

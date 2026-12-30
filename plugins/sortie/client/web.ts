@@ -20,3 +20,15 @@ export function focusElement(target: View | null | undefined) {
 export function markDisabled(target: View | null, disabled: boolean) {
   element(target)?.setAttribute("aria-disabled", String(disabled));
 }
+
+// Reserve the tab during the click, before the Manager download outlasts browser user activation.
+export function managerTab() {
+  if (Platform.OS !== "web" || typeof window === "undefined") return null;
+  const tab = window.open("about:blank", "_blank");
+  if (tab) {
+    tab.opener = null;
+    tab.document.title = "Starting Sortie Manager";
+    tab.document.body.textContent = "Starting Sortie Manager…";
+  }
+  return tab;
+}

@@ -73,11 +73,14 @@ test("reads a sample and turns the traffic counters into rates", () => {
 test("combines machines and leaves gaps where nothing was read", () => {
   const now = 1_000 * timing.slotMs - 1;
   const at = (cpu: number, age: number, machine: string) => readingOf(line(cpu, 0, 0, machine), now - age)!;
-  const { machines, series } = loadOf(
+  const { machines, series, history } = loadOf(
     [[at(10, 9_000, id), at(20, 0, id)], [at(60, 0, other)], [at(90, 60_000, stopped)], []],
     now
   );
   expect(machines.map(({ id, cpu }) => [id, cpu])).toEqual([[id, 20], [other, 60]]);
+  expect(history?.[0].cpu.slice(-3)).toEqual([10, 10, 20]);
+  expect(history?.[1].cpu.slice(-2)).toEqual([null, 60]);
+  expect(history?.[0].memory).toHaveLength(timing.slots);
   expect(series.cpu).toHaveLength(timing.slots);
   expect(series.cpu.slice(-3)).toEqual([10, 10, 40]);
   expect(series.memory.at(-1)).toBe(25);
@@ -125,3 +128,14 @@ test("starts Sortie Manager once, without opening a browser, and starts it again
   await until(async () => (await openManager()).url === "");
   expect((await openManager()).error).toEqual({ summary: "Sortie Manager could not start.", details: "sortie: install Bun" });
 }, 15_000);
+
+test("rejects a different Manager port and keeps sign-in links out of errors", async () => {
+  fake(`
+    console.log("open http://127.0.0.1:0/login#private");
+    console.error("open http://127.0.0.1:0/login#private");
+    process.exit(1);
+  `);
+  const result = await openManager();
+  expect(result.url).toBe("");
+  expect(result.error?.details).toBe("");
+});

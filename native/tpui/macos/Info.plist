@@ -19,7 +19,9 @@
             <key>CFBundleURLName</key><string>sh.paseo.tpui.url</string>
             <key>CFBundleURLSchemes</key>
             <array>
+                <string>turbopaseo</string>
                 <string>paseo</string>
+                <string>tp</string>
             </array>
         </dict>
     </array>

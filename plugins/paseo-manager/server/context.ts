@@ -4,6 +4,7 @@ import type { PluginServerContext, PluginServerHost } from "@getpaseo/plugin/ser
 export type PaseoApi = PluginServerContext["api"];
 export type PaseoScheduleCreateOptions = Parameters<PaseoApi["schedules"]["create"]>[0];
 export type PaseoScheduleUpdateOptions = Parameters<PaseoApi["schedules"]["update"]>[1];
+import { uiStateSnapshotSchema } from "../shared/contracts";
 import type { UiBridge } from "./actions";
 import { agentSnapshot, extractParentAgentId } from "./agent-ops";
 import { buildInboxStateFromRaw } from "./inbox";
@@ -56,6 +57,7 @@ export async function buildContextSnapshot(
     sortieRes,
     state,
     memoriesRes,
+    liveRes,
   ] = await Promise.allSettled([
     deps.paseo.workspaces.list({ page: { limit: 100 } }),
     deps.paseo.projects.list(),
@@ -75,6 +77,7 @@ export async function buildContextSnapshot(
     memoryLimit > 0
       ? deps.store.listMemories({ limit: memoryLimit })
       : Promise.resolve({ entries: [], totalCount: 0 }),
+    deps.bridge.request("settings", { action: "context" }),
   ]);
 
   const errors: Record<string, string> = {};
@@ -152,7 +155,10 @@ export async function buildContextSnapshot(
   }
   const managerState = state.status === "fulfilled" ? state.value : null;
   const inboxState = buildInboxStateFromRaw(rawAgentEntries, workspaceNames, managerState?.agentId ?? null);
-  const uiState = deps.bridge.getUiState();
+  const live = liveRes.status === "fulfilled" && liveRes.value.ok
+    ? uiStateSnapshotSchema.safeParse(liveRes.value.data) : null;
+  const uiState = live?.success ? live.data : deps.bridge.getUiState();
+  if (!live?.success) errors.uiState = "Live TPUI unavailable. UI state may be stale.";
   const spydrSection = includeSpydr
     ? buildSpydrContextSection(
         uiState?.spydr ?? null,
@@ -165,12 +171,10 @@ export async function buildContextSnapshot(
   if (cfgData.error) errors.config = cfgData.error;
   const daemonConfig = (cfgData.value as { config?: Record<string, unknown> } | null)?.config ?? null;
   const rawPlugins = (daemonConfig?.plugins as Record<string, Record<string, unknown>> | undefined) ?? {};
-  const plugins = Object.entries(rawPlugins)
+  const plugins = uiState?.installedPlugins ?? Object.entries(rawPlugins)
     .map(([id, entry]) => ({
       id,
       enabled: entry?.enabled !== false,
-      source: typeof entry?.source === "string" ? entry.source : "unknown",
-      path: typeof entry?.path === "string" ? entry.path : null,
       required: entry?.required === true,
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -183,7 +187,7 @@ export async function buildContextSnapshot(
       return {
         provider: p.provider ?? "",
         available: Boolean(p.available),
-        error: p.error ?? null,
+        hasError: Boolean(p.error),
       };
     },
   );
@@ -254,7 +258,7 @@ export async function buildContextSnapshot(
       : {}),
   };
 
-  return {
+  return redactSnapshot({
     capturedAt: new Date().toISOString(),
     host: hostInfo,
     manager: {
@@ -310,5 +314,18 @@ export async function buildContextSnapshot(
     sortie: sortieData.value,
     memories: memData.entries,
     ...(Object.keys(errors).length > 0 ? { partialErrors: errors } : {}),
-  };
+  });
+}
+
+export function redactSnapshot<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value, (key, item) => {
+    if (/(password|secret|api[_-]?key|token|authorization|privateKey|daemonUrl)$/i.test(key))
+      return undefined;
+    if (typeof item !== "string") return item;
+    return item
+      .replace(/([a-z]+:\/\/)[^/\s]*@/gi, "$1")
+      .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g, "[redacted]")
+      .replace(/\bBearer\s+[^\s,]+/gi, "[redacted]")
+      .replace(/(password|token|secret|api[_-]?key)\s*[:=]\s*[^&\s,]+/gi, "$1=[redacted]");
+  }));
 }

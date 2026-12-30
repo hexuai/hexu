@@ -281,6 +281,7 @@ pub(super) fn show_rows(
                     ui.ctx(),
                     md,
                     ctx.cwd,
+                    ctx.images(),
                     avail_w,
                     ui.pixels_per_point(),
                 );
@@ -321,7 +322,9 @@ pub(super) fn show_rows(
         let live = jumping || flying.is_some() || cold_offscreen;
         let has_images = match &rows[i].kind {
             TimelineRowKind::Assistant { md, .. } => md.has_image_blocks(),
-            TimelineRowKind::User { text, .. } => text.contains("!["),
+            TimelineRowKind::User { text, images, .. } => !images.is_empty() || text.contains("!["),
+            TimelineRowKind::Reasoning { md, .. } => md.has_image_blocks(),
+            TimelineRowKind::ToolCall { expanded: true, .. } => true,
             _ => false,
         };
         let img_gen = if has_images { crate::media::inline_preview_generation() } else { 0 };
@@ -745,7 +748,7 @@ fn show_row(
             let top = ui.cursor().left_top();
             let width = ui.available_width();
             find::enter_row(Some(row.id));
-            md.render(ui, p, ctx.md_style(), ctx.cwd);
+            md.render_with_images(ui, p, ctx.md_style(), ctx.cwd, None, Some(ctx.images()));
             find::enter_row(None);
             if ctx.opts.quote_actions {
                 let body = Rect::from_min_max(top, Pos2::new(top.x + width, ui.cursor().top()));

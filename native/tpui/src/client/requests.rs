@@ -2,7 +2,7 @@
 mod tests;
 
 use super::events::emit;
-use super::snapshot::{CachedAgentRow, CachedWorkspaceRow};
+use super::snapshot::CachedDirectory;
 use super::uploads::PendingFileUpload;
 use super::{ArchiveTarget, DaemonEvent, Presence, TerminalSlot, next_req_id, now_millis};
 use crate::ask::Ask;
@@ -102,6 +102,7 @@ pub(super) struct Requests {
     pub(super) queue_subscription: Option<String>,
     pub(super) browser_host_subscription: Option<String>,
     pub(super) lan_discovery_subscription: Option<String>,
+    pub(super) hosts_subscription: Option<String>,
     pub(super) lan_pairing_subscription: Option<String>,
     pub(super) lan_pairing_starts: HashMap<String, ()>,
     pub(super) lan_pairing_submits: HashMap<String, String>,
@@ -123,8 +124,9 @@ pub(super) struct Requests {
     pub(super) had_workspaces_snapshot: bool,
     /// Non-journaled bootstrap replies already received on this host connection.
     pub(super) aux_bootstrap_done: u8,
-    pub(super) cached_agents: Vec<CachedAgentRow>,
-    pub(super) cached_workspaces: Vec<CachedWorkspaceRow>,
+    /// Effective Git executable in the daemon's last config response.
+    pub(super) use_ugit: bool,
+    pub(super) cached_directory: CachedDirectory,
     /// Project icon revisions already loaded into the UI (`project_id` -> revision key).
     pub(super) project_icon_revisions: HashMap<String, String>,
     /// In-flight project icon fetches (`project_id` -> expected revision key).
@@ -325,8 +327,8 @@ impl Requests {
             had_workspaces_snapshot: self.had_workspaces_snapshot,
             // Plugin availability can change while the directory journal is disconnected.
             aux_bootstrap_done: self.aux_bootstrap_done & !super::bootstrap::PLUGIN_BOOTSTRAP,
-            cached_agents: std::mem::take(&mut self.cached_agents),
-            cached_workspaces: std::mem::take(&mut self.cached_workspaces),
+            use_ugit: self.use_ugit,
+            cached_directory: self.cached_directory.clone(),
             project_icon_revisions: std::mem::take(&mut self.project_icon_revisions),
             ..Self::default()
         };
@@ -342,8 +344,8 @@ impl Requests {
         self.had_agents_snapshot = false;
         self.had_workspaces_snapshot = false;
         self.aux_bootstrap_done = 0;
-        self.cached_agents.clear();
-        self.cached_workspaces.clear();
+        self.use_ugit = false;
+        self.cached_directory = CachedDirectory::default();
         self.project_icon_revisions.clear();
         self.pending_project_icon_revisions.clear();
         if host_changed {

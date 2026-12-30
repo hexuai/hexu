@@ -21,6 +21,21 @@ fn requests(sent: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>) -> (Vec<
 }
 
 #[test]
+fn subscriptions_keep_open_duplicates_and_only_the_first_additional_occurrence() {
+    let open = ["a", "b", "a"].map(String::from);
+    let extras = ["c", "a", "c", "b", "f", "a", "g", "h", "c", "b", "h", "d", "d", "e"];
+    for n in 0..=extras.len() {
+        let mut expected = open.to_vec();
+        for &id in &extras[..n] {
+            if !expected.iter().any(|known| known == id) {
+                expected.push(id.into());
+            }
+        }
+        assert_eq!(super::subscription_ids(&open, extras[..n].iter().copied()), expected);
+    }
+}
+
+#[test]
 fn timeline_ranking_keeps_only_the_prefix_for_both_queues() {
     let next = super::first_candidates((0..10_000).rev());
     assert!(next.capacity() <= 128);
@@ -89,6 +104,47 @@ fn timeline_queues_match_a_full_sort_with_overlapping_tabs_and_workspaces() {
         expected.retain(|id| !state.timelines.get(*id).is_some_and(|tl| tl.loaded));
         assert!(warm.iter().map(|(id, _)| id).eq(expected), "{tabs} tabs, {workspace:?}");
     }
+}
+
+#[test]
+fn prefetch_checks_tabs_only_for_stale_rows_and_bounds_repeat_scans() {
+    let mut agents = super::Agents::default();
+    let mut timelines = std::collections::HashMap::new();
+    let ids: Vec<_> = (0..256).map(|i| format!("agent-{i}")).collect();
+    for id in &ids {
+        let snapshot = AgentSnapshot { id: id.clone(), ..Default::default() };
+        agents.insert(id.clone(), AgentEntry::from_snapshot(snapshot, None));
+        let mut tl = AgentTimeline::new(id);
+        tl.loaded = true;
+        tl.current = true;
+        timelines.insert(id.clone(), tl);
+    }
+    let visits = std::cell::Cell::new(0);
+    let tabs = |_: &&String| visits.set(visits.get() + 1);
+    let mut queue = ids.iter().cloned().collect();
+    assert_eq!(super::next_prefetch(&mut queue, &agents, &timelines, ids.iter().inspect(tabs)), None);
+    assert_eq!(visits.get(), 0);
+    assert!(queue.is_empty());
+
+    for tl in timelines.values_mut() {
+        tl.current = false;
+    }
+    queue.extend(ids.iter().cloned());
+    let open = &ids[128..];
+    let next = super::next_prefetch(&mut queue, &agents, &timelines, open.iter().inspect(tabs));
+    assert_eq!(next.as_ref(), Some(&ids[128]));
+    assert!(visits.get() <= 9 * open.len());
+    assert!(queue.iter().eq(&ids[129..]));
+
+    // An in-flight request leaves the queue intact. Recheck tab membership on the next call.
+    timelines.get_mut(&ids[128]).unwrap().fetching = true;
+    assert_eq!(super::next_prefetch(&mut queue, &agents, &timelines, ids.iter()), None);
+    assert!(queue.iter().eq(&ids[129..]));
+    timelines.get_mut(&ids[128]).unwrap().fetching = false;
+    timelines.remove(&ids[170]);
+    let next = super::next_prefetch(&mut queue, &agents, &timelines, std::iter::empty());
+    assert_eq!(next.as_ref(), Some(&ids[170]));
+    assert!(queue.iter().eq(&ids[171..]));
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Centered Manager Dictation prompt overlay triggered by holding Ctrl+Space from anywhere in the app.
+//! Centered Manager Dictation prompt overlay opened with Ctrl+Space from anywhere in the app.
 
 use super::SpaceHold;
 use super::composer::{DISC, dictation_disc, select_all, show_dictation_strip, take_send_key};
@@ -12,7 +12,7 @@ use egui::{Id, Key, Modifiers, Pos2, RichText, Role, Ui, WidgetInfo};
 use fastframe_fonts::Weight;
 
 /// Hold duration beyond which releasing the shortcut auto-finalizes and sends to Manager.
-/// A quick tap opens the Manager chat.
+/// A quick tap keeps dictation recording until explicitly stopped.
 pub const HOLD_TO_SEND_THRESHOLD_SECS: f64 = 0.16;
 
 /// Shortcut label shown in tooltips, Settings, and the Onboarding Wizard.
@@ -37,16 +37,20 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     }
     let p = state.palette;
     let recording = state.dictation.is_recording();
-    let partial = state.dictation.partial_text.trim().to_owned();
+    let transcribing = state.dictation.is_transcribing();
     let title = format!("Ask {}", state.manager_display_name());
     let has_text = !state.manager.dictation.text.trim().is_empty();
     let is_held = matches!(state.space_hold, Some(SpaceHold::ManagerHeld { .. }));
     let mut entered = false;
     let mut toggle_mic = false;
     let content = |ui: &mut Ui| {
-        let listening = is_held.then(|| format!("Listening. Release {} to send.", shortcut_label()));
+        let listening = if is_held {
+            format!("Listening. Release {} to send.", shortcut_label())
+        } else {
+            format!("Listening. Press {} to stop.", shortcut_label())
+        };
         // Escape closes the whole prompt.
-        show_dictation_strip(ui, state, &p, listening.as_deref(), false);
+        show_dictation_strip(ui, state, &p, Some(&listening), false);
         entered = take_send_key(ui, state.config.send_shortcut);
         let hint = format!("Message to {}", state.manager_display_name());
         let row = ui.available_rect_before_wrap();
@@ -61,19 +65,18 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     };
     let send = TextButton::new(ButtonKind::Primary, "Send")
         .icon(Icon::ArrowUp)
-        .enabled(has_text || (recording && !partial.is_empty()));
+        .enabled(!transcribing && (has_text || recording));
     let answer = confirm_dialog(ctx, &p, "manager_dictation", 520.0, &title, content, send);
 
     if answer == Some(false) {
         state.cancel_manager_dictation(ctx);
     } else if toggle_mic {
         state.toggle_dictation(ctx);
-    } else if entered && recording {
+    } else if entered && state.dictation.is_recording() {
         state.finish_dictation(ctx);
     } else if answer == Some(true) || entered {
-        if recording && !has_text {
-            state.manager.dictation.auto_send_on_final = true;
-            state.finish_dictation(ctx);
+        if state.dictation.is_recording() {
+            state.finish_and_send_manager_dictation(ctx);
         } else {
             state.submit_manager_dictation(ctx);
         }

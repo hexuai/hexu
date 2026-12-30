@@ -72,8 +72,6 @@ fn make_uniforms(
     motion_on: bool,
     is_srgb: bool,
 ) -> GlassUniforms {
-    let calm = crate::motion::is_calm();
-    let g = if calm { g.desaturated() } else { g };
     let w = screen.width().max(1.0);
     let h = screen.height().max(1.0);
     let (px, py) = match pointer.filter(|_| motion_on) {
@@ -96,7 +94,8 @@ fn make_uniforms(
         view: [w, h, screen.min.x, screen.min.y],
         state: [px, py, f32::from(is_srgb), f32::from(motion_on)],
         card: card_vec,
-        metrics: [radius, style, f32::from(calm), 0.0],
+        // Only the shader takes the colour out, so that the baked backdrop holds for every share of it.
+        metrics: [radius, style, crate::motion::desaturation(), 0.0],
         base: gamma_rgb(g.aurora_base),
         teal: gamma_rgb(g.aurora_teal),
         cyan: gamma_rgb(g.aurora_cyan),
@@ -2008,33 +2007,28 @@ mod tests {
     }
 
     #[test]
-    fn zen_glass_desaturates_liquid_glass_palette_and_enables_shader_grayscale() {
-        let glass = GlassMaterial::liquid_glass();
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
-        crate::motion::set_calm(false);
-        let normal = make_uniforms(screen, glass, None, None, false, false);
-        assert_ne!(normal.base[0], normal.base[2]);
-        assert_eq!(normal.metrics[2], 0.0);
+    fn zen_glass_and_mesh_shaders_validate() {
+        use wgpu::naga::{front::wgsl, valid::{Capabilities, ValidationFlags, Validator}};
 
-        crate::motion::set_calm(true);
-        let calm = make_uniforms(screen, glass, None, None, false, false);
-        crate::motion::set_calm(false);
-        for [r, g, b, _] in [calm.base, calm.teal, calm.cyan, calm.emerald] {
-            assert_eq!(r, g);
-            assert_eq!(g, b);
+        for shader in [include_str!("glass.wgsl"), include_str!("../../vendor/egui-wgpu/src/egui.wgsl")] {
+            let module = wgsl::parse_str(shader).unwrap();
+            Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
         }
-        assert_eq!(calm.metrics[2], 1.0);
-        let gray = glass.desaturated();
-        for (before, after) in [
-            (glass.tint_top, gray.tint_top),
-            (glass.tint_bottom, gray.tint_bottom),
-            (glass.rim_top, gray.rim_top),
-            (glass.rim_bottom, gray.rim_bottom),
-            (glass.glow_accent, gray.glow_accent),
-        ] {
-            assert_eq!(after.r(), after.g());
-            assert_eq!(after.g(), after.b());
-            assert_eq!(before.a(), after.a());
+    }
+
+    #[test]
+    fn zen_glass_fades_without_baking_the_backdrop_again() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        for glass in [GlassMaterial::liquid_glass(), GlassMaterial::vista_aero()] {
+            let uniforms = [0.0, 0.25, 0.5, 1.0].map(|amount| {
+                crate::motion::set_desaturation(amount);
+                let uniforms = make_uniforms(screen, glass, None, None, false, false);
+                assert_eq!(uniforms.metrics[2], amount);
+                uniforms
+            });
+            crate::motion::set_desaturation(0.0);
+            let keys = uniforms.map(|uniforms| BackdropKey::from([800, 600], &uniforms));
+            assert!(keys.iter().all(|key| *key == keys[0]));
         }
     }
 

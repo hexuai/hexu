@@ -14,15 +14,15 @@ Open **Sortie** in the sidebar. In TurboPaseo, enable **Settings → Plugins →
 
 ## Session data
 
-Running sessions sort first. Header shows list age; failed refreshes keep the prior list marked stale.
+Running sessions sort first. Fleet counts follow the search filter. Cards show the backend and any saved hardware and network details from `sortie libvirt`. Saved details can be stale. Header shows the refresh time; failed refreshes keep the prior list marked stale.
 
 ## Live stats
 
-**Show live stats** graphs CPU, memory, disk, and network (last 2 min) for running machines on the current page (and in details) using one `sortie stats` SSH stream per machine (wakes sleeping machines; stops 15 s after last panel closes; persists until **Stop stats** or app close in native clients).
+**Show live stats** graphs CPU, memory, disk, and network (last 2 min) for running machines on the current page (and in details) with per-machine CPU and RAM histories using one `sortie stats` SSH stream per machine (wakes sleeping machines; stops 15 s after last panel closes; persists until **Stop stats** or app close in native clients).
 
 ## Sortie Manager
 
-Globe button launches `sortie manager` on loopback (own free port; stops with plugin) and opens it signed in (built-in browser in TurboPaseo/Paseo desktop workspace view, else system browser; daemon host only). Needs its release-pinned Bun (`~/.bun/bin` checked before PATH).
+**Open Sortie Manager** launches `sortie manager` on loopback (own free port; stops with plugin) and opens it signed in (built-in browser in TurboPaseo, new tab on web, otherwise system browser; daemon host only). Needs its release-pinned Bun (`~/.bun/bin` checked before PATH).
 
 ## Saved logs
 

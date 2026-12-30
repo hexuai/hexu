@@ -201,8 +201,6 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
 
     let mut pill_action = None;
     let mut broadcast_action: Option<BroadcastAction> = None;
-    let broadcast_targets = state.broadcast_valid_targets();
-    let broadcast_count = broadcast_targets.len();
 
     let in_overview = !state.is_split() && overview::is_shown(state, ui.available_width());
     let column = composer_column(ui, state);
@@ -261,13 +259,9 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 show_alias_preview(ui, &p, preview);
             }
             show_dictation_strip(ui, state, &p, None, true);
-            let broadcasting = state.broadcast.active && !broadcast_targets.is_empty();
-            if broadcasting {
-                if let Some(act) = show_broadcast_bar(ui, state, &p, &broadcast_targets) {
-                    broadcast_action = Some(act);
-                }
-            }
-            let base_frame = if broadcasting {
+            let (broadcast_count, action) = show_broadcast_bar(ui, state, &p);
+            broadcast_action = action;
+            let base_frame = if broadcast_count > 1 {
                 let mut f = composer_frame(&p, is_focused, pad_v);
                 f.stroke = Stroke::new(1.0, p.accent_bright.gamma_multiply(if is_focused { 0.85 } else { 0.55 }));
                 f
@@ -279,7 +273,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     ui.set_width(ui.available_width());
                     let keys = composer_text_well(ui, &p, |ui| {
                         show_attachments(ui, &mut state.pasted_images, &p, composer_id);
-                        show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd)
+                        show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd, broadcast_count)
                     });
                     trigger_send = trigger_send.or(keys);
                     ui.add_space(8.0);
@@ -529,7 +523,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         Some(BroadcastAction::Clear) => state.clear_broadcast(),
         None => {}
     }
-    if let Some(behavior) = trigger_send {
+    if trigger_send.is_some() && state.dictation.is_recording() {
+        state.finish_dictation(ui.ctx());
+    } else if let Some(behavior) = trigger_send
+        && !state.dictation.is_transcribing()
+    {
         let has_text = !state.composer_text.trim().is_empty() && !state.composer_text.trim_start().starts_with('/');
         state.send_composer_message_as(behavior);
         if advance && has_text && state.composer_text.is_empty() {

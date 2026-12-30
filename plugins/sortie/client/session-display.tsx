@@ -6,6 +6,7 @@ import {
   type TerminalAction,
   readSavedLog,
   type Failure,
+  type Load,
   type MachineLoad,
   type SavedLog,
   type Session,
@@ -25,6 +26,18 @@ import {
 import { unreachable, FailureNotice } from "./failure-notice";
 import { SessionActions } from "./terminal-form";
 
+import { Sparkline, bytes } from "./machine-load";
+
+export function backendLabel(name: string) {
+  switch (name.toLowerCase()) {
+    case "libvirt": return "Libvirt";
+    case "kvm": return "KVM";
+    case "ssh": return "SSH";
+    case "runpod": return "RunPod";
+    default: return machineLabel(name) || "Unknown";
+  }
+}
+
 const machineIcons: Record<string, string> = {
   running: "CirclePlay",
   stopped: "CircleStop",
@@ -43,13 +56,6 @@ export function utc(time: string) {
     : time;
 }
 
-export function age(time: string) {
-  const minutes = Math.floor((Date.now() - Date.parse(time)) / 60_000);
-  if (!(minutes >= 1)) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h ago`;
-  return `${Math.floor(minutes / 1440)} days ago`;
-}
 
 function stateColor(state: string, theme: Theme) {
   if (state === "running") return theme.colors.statusSuccess;
@@ -61,9 +67,11 @@ function stateColor(state: string, theme: Theme) {
 function Meter({
   theme,
   label,
+  points,
   value,
 }: {
   theme: Theme;
+  points?: (number | null)[];
   label: string;
   value: number;
 }) {
@@ -80,6 +88,7 @@ function Meter({
       >
         {label + " " + percent + "%"}
       </Text>
+      {points ? <Sparkline theme={theme} points={points} memory={label === "RAM"} /> : null}
       <View
         style={{ height: 5, backgroundColor: colors.border, borderRadius: 3 }}
       >
@@ -87,7 +96,7 @@ function Meter({
           style={{
             height: 5,
             width: `${percent}%`,
-            backgroundColor: colors.accent,
+            backgroundColor: label === "RAM" ? colors.statusSuccess : colors.accent,
             borderRadius: 3,
           }}
         />
@@ -100,14 +109,14 @@ export function SessionRow({
   theme,
   session,
   load,
-  showRepo,
+  history,
   rowRef,
   onPress,
 }: {
   theme: Theme;
   session: Session;
   load?: MachineLoad;
-  showRepo: boolean;
+  history?: NonNullable<Load["history"]>[number];
   rowRef: (row: View | null) => void;
   onPress: () => void;
 }) {
@@ -160,6 +169,11 @@ export function SessionRow({
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View style={{ backgroundColor: colors.surface2, borderRadius: 5, paddingHorizontal: 7, paddingVertical: 3 }}>
+            <Text style={{ color: colors.accent, fontWeight: "600", fontSize: small(theme) }}>
+              {backendLabel(session.backend)}
+            </Text>
+          </View>
           <Text
             numberOfLines={1}
             style={{
@@ -168,11 +182,12 @@ export function SessionRow({
               fontSize: small(theme),
             }}
           >
-            {[session.backend, session.profile].filter(Boolean).join(" · ")}
+            {session.profile || "No profile"}
           </Text>
-          <Note theme={theme}>{age(session.created)}</Note>
+          <Note theme={theme}>{utc(session.created).slice(5)}</Note>
         </View>
-        {showRepo && session.repo ? (
+        {session.specs ? <Note theme={theme}>{session.specs}</Note> : null}
+        {session.repo ? (
           <Text
             numberOfLines={1}
             style={{ color: colors.foregroundMuted, fontSize: small(theme) }}
@@ -182,15 +197,22 @@ export function SessionRow({
         ) : null}
         {load ? (
           <View style={{ flexDirection: "row", gap: 12 }}>
-            <Meter theme={theme} label="CPU" value={load.cpu} />
+            <Meter theme={theme} points={history?.cpu} label="CPU" value={load.cpu} />
             {load.memoryTotal > 0 ? (
               <Meter
                 theme={theme}
                 label="RAM"
+                points={history?.memory}
                 value={(100 * load.memoryUsed) / load.memoryTotal}
               />
             ) : null}
           </View>
+        ) : null}
+        {load ? (
+          <Note theme={theme}>
+            {bytes(load.memoryUsed) + " / " + bytes(load.memoryTotal) + " RAM · " +
+              bytes(load.diskUsed) + " / " + bytes(load.diskTotal) + " disk"}
+          </Note>
         ) : null}
       </View>
       <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
@@ -340,7 +362,8 @@ export function SessionDetails({
   }
 
   const facts = [
-    ["Backend", session.backend || "Unknown"],
+    ["Backend", backendLabel(session.backend)],
+    ["Machine", session.specs || ""],
     ["Profile", session.profile || "Unknown"],
     ["Repository", session.repo],
     ["Branch", session.branch],

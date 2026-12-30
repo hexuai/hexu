@@ -1,7 +1,8 @@
 export function detectSystem({ userAgentData, platform, userAgent }) {
-  for (const hint of [platform, userAgentData?.platform, userAgent]) {
+  const hints = [platform, userAgentData?.platform, userAgent];
+  if (hints.some(hint => /android|iphone|ipad|ipod/i.test(hint))) return;
+  for (const hint of hints) {
     if (!hint) continue;
-    if (/android|iphone|ipad|ipod/i.test(hint)) return;
     if (/windows|^win/i.test(hint)) return "windows";
     if (/^mac|macintosh|mac os x/i.test(hint)) return "macos";
     if (/linux/i.test(hint)) return "linux";

@@ -1,3 +1,4 @@
+import { libvirtSpecs, savedMachines } from "./libvirt";
 import { execCommand } from "@getpaseo/plugin/server";
 import type { Failure, Session, Snapshot } from "../shared/contracts";
 import { limits, SortieError, stopping, field, hideHome, describe, run } from "./command";
@@ -69,13 +70,24 @@ async function readSnapshot(): Promise<Snapshot> {
   }
 
   const sessions: Session[] = [];
+  const saved = await savedMachines();
   const seen = new Set<string>();
   for (const item of items) {
     const id = item?.id;
     if (typeof id !== "string" || !sessionId.test(id) || seen.has(id)) continue;
     seen.add(id);
     rememberListedId(id);
+    const size = (value: unknown, unit: string) =>
+      typeof value === "number" && Number.isFinite(value) && value > 0 ? value + " " + unit : "";
+    const specs = libvirtSpecs(saved[id]) || [
+      size(item.vcpus, "vCPU"),
+      size(item.memory_mib, "MiB RAM"),
+      size(item.disk_gib, "GiB disk"),
+      field(item.ip || item.host, 120),
+      field(item.network, 60),
+    ].filter(Boolean).join(" · ");
     sessions.push({
+      ...(specs ? { specs } : {}),
       id,
       name: field(item.name),
       machine: machineState(item.machine),

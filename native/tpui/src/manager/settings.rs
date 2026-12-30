@@ -84,6 +84,20 @@ fn local_document(config: &AppConfig, vibe_mode: bool) -> Value {
     doc
 }
 
+fn local_key_matches(name: &str, key: &str) -> bool {
+    let alias = match name {
+        "animateInterface" => "motion",
+        "zenMode" => "zen",
+        "vibeMode" => "vibe",
+        _ => name,
+    };
+    alias.eq_ignore_ascii_case(key)
+        || name.bytes().map(|c| c.to_ascii_lowercase()).eq(key
+            .bytes()
+            .filter(|&c| c != b'_')
+            .map(|c| c.to_ascii_lowercase()))
+}
+
 fn local_keys(doc: &Value) -> impl Iterator<Item = (&'static str, String)> + '_ {
     SECTIONS.iter().flat_map(move |&(section, keys)| {
         keys.split_whitespace().flat_map(move |key| {
@@ -177,6 +191,18 @@ fn value_type(key: &str, value: &Value) -> &'static str {
     }
 }
 
+fn displayed_value<'a>(key: &str, value: &'a Value) -> &'a Value {
+    if matches!(
+        key,
+        "bugReports.words" | "bugReports.instructions" | "microvm.harness"
+    ) && value.as_str().is_some_and(|s| !s.is_empty())
+    {
+        &Value::Null
+    } else {
+        value
+    }
+}
+
 fn local_rows(doc: &Value, plugin_themes: &[String], query: &str) -> Vec<Value> {
     local_keys(doc)
         .filter_map(|(section, key)| {
@@ -190,8 +216,9 @@ fn local_rows(doc: &Value, plugin_themes: &[String], query: &str) -> Vec<Value> 
                 return None;
             }
             let value = node(doc, &key)?;
+            let shown = displayed_value(&key, value);
             Some(json!({
-                "key": key, "section": section, "scope": "tpui", "value": value,
+                "key": key, "section": section, "scope": "tpui", "value": shown, "redacted": shown != value,
                 "type": value_type(&key, value), "validValues": choices(&key, plugin_themes),
                 "range": range(&key), "supportsUnset": true,
             }))
@@ -352,6 +379,7 @@ type Job = crossbeam_channel::Receiver<Result<Answer, String>>;
 #[derive(Default)]
 pub(super) struct SettingsRequests {
     job: Option<(String, Job)>,
+    context: Option<(String, u64, crossbeam_channel::Receiver<Option<bool>>)>,
     live_save: Option<(String, LiveSetting, Value, Value)>,
 }
 
@@ -362,8 +390,12 @@ enum LiveSetting {
 }
 
 fn git_change(old: Value, new: Value, effective: Option<bool>) -> Value {
-    json!({"key": "ugit", "scope": "daemon", "oldValue": old, "newValue": new,
-        "effectiveValue": effective, "restartRequired": false})
+    let mut reply = json!({"key": "ugit", "scope": "daemon", "oldValue": old, "newValue": new,
+        "effectiveValue": effective, "restartRequired": false});
+    if reply["newValue"] == true || effective == Some(true) {
+        reply["warning"] = json!(crate::ui::settings::UGIT_WARNING);
+    }
+    reply
 }
 
 fn run_tp_config(cli: TpCli, work: Work, effective: Option<bool>) -> Result<Answer, String> {
@@ -423,6 +455,45 @@ impl AppState {
         self.confirmed_daemon_config.as_ref()?.git?.use_ugit
     }
 
+    fn manager_local_pid(&self) -> Option<u64> {
+        let local_daemon = crate::local_diff::is_local_daemon(&self.daemon_url)
+            && matches!(&self.connection, crate::state::ConnectionState::Connected(info) if info.is_turbopaseo_daemon());
+        local_daemon
+            .then(|| self.daemon_status.as_ref()?.pid)
+            .flatten()
+    }
+
+    fn request_manager_context(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+    ) -> Result<Value, &'static str> {
+        let Some(pid) = self.manager_local_pid() else {
+            return Ok(live_manager_context(self, None));
+        };
+        if cfg!(test) || self.manager.settings_requests.context.is_some() {
+            return Ok(live_manager_context(self, None));
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("manager-tp-status".into())
+            .spawn(move || {
+                let managed = TpCli::default().status().ok().map(|status| {
+                    status
+                        .daemon
+                        .and_then(|d| d.worker_pid.or(d.pid))
+                        .map(u64::from)
+                        == Some(pid)
+                });
+                let _ = tx.send(managed);
+                ctx.request_repaint();
+            })
+            .map_err(|_| "Could not check daemon status.")?;
+        self.manager.settings_requests.context = Some((id.to_owned(), pid, rx));
+        Ok(Value::Null)
+    }
+
     pub(super) fn manager_settings(
         &mut self,
         ctx: &egui::Context,
@@ -430,6 +501,9 @@ impl AppState {
         input: &Value,
         id: &str,
     ) -> Result<Value, &'static str> {
+        if action == "context" {
+            return self.request_manager_context(ctx, id);
+        }
         let vibe = self.vibe.active || self.vibe.minimized;
         let doc = local_document(&self.config, vibe);
         let themes = self
@@ -473,14 +547,16 @@ impl AppState {
                 };
                 if scope != "daemon"
                     && let Some((_, key)) =
-                        local_keys(&doc).find(|(_, name)| name.eq_ignore_ascii_case(key))
+                        local_keys(&doc).find(|(_, name)| local_key_matches(name, key))
                 {
                     let old = node(&doc, &key).cloned().ok_or("Unknown TPUI setting.")?;
                     self.change_manager_local(ctx, &key, value, &themes)?;
                     let new_doc =
                         local_document(&self.config, self.vibe.active || self.vibe.minimized);
-                    return Ok(json!({"key": key, "scope": "tpui", "oldValue": old,
-                        "newValue": node(&new_doc, &key), "restartRequired": false}));
+                    return Ok(
+                        json!({"key": key, "scope": "tpui", "oldValue": displayed_value(&key, &old),
+                        "newValue": node(&new_doc, &key).map(|v| displayed_value(&key, v)), "restartRequired": false}),
+                    );
                 }
                 if scope == "tpui" {
                     return Err("Unknown TPUI setting.");
@@ -522,11 +598,7 @@ impl AppState {
             return Ok(Value::Null);
         }
         let effective = self.manager_effective_ugit();
-        let local_daemon = crate::local_diff::is_local_daemon(&self.daemon_url)
-            && matches!(&self.connection, crate::state::ConnectionState::Connected(info) if info.is_turbopaseo_daemon());
-        let expected_pid = local_daemon
-            .then(|| self.daemon_status.as_ref()?.pid)
-            .flatten();
+        let expected_pid = self.manager_local_pid();
         let Some(expected_pid) = expected_pid else {
             return match work {
                 Work::List { mut local, query } => {
@@ -635,6 +707,17 @@ impl AppState {
     }
 
     pub(super) fn finish_manager_settings(&mut self) {
+        if let Some((_, _, rx)) = &self.manager.settings_requests.context
+            && let result = rx.try_recv()
+            && !matches!(result, Err(crossbeam_channel::TryRecvError::Empty))
+        {
+            let (id, pid, _) = self.manager.settings_requests.context.take().unwrap();
+            let managed = result
+                .ok()
+                .flatten()
+                .filter(|_| self.manager_local_pid() == Some(pid));
+            self.surface_reply(&id, Ok(live_manager_context(self, managed)));
+        }
         let Some((_, job)) = &self.manager.settings_requests.job else {
             return;
         };
@@ -752,6 +835,66 @@ fn daemon_fallback(work: Work, effective: Option<bool>, error: String) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_warns_when_ugit_is_enabled() {
+        let warning = json!(crate::ui::settings::UGIT_WARNING);
+        assert_eq!(git_change(json!(false), json!(true), Some(true))["warning"], warning);
+        assert_eq!(git_change(json!(true), json!(true), None)["warning"], warning);
+        assert!(git_change(json!(true), json!(false), Some(false)).get("warning").is_none());
+        assert!(git_change(json!(true), json!("auto"), None).get("warning").is_none());
+    }
+
+    #[test]
+    fn manager_covers_preferences_and_cli_catalog() {
+        let doc = local_document(&AppConfig::default(), false);
+        let rows = local_rows(&doc, &[], "");
+        for row in &rows {
+            let key = row["key"].as_str().unwrap();
+            if key != "vibeMode" {
+                change_config(&AppConfig::default(), key, &Value::Null, &[])
+                    .unwrap_or_else(|e| panic!("{key}: {e}"));
+            }
+        }
+        assert_eq!(
+            local_rows(&doc, &[], "motion")[0]["key"],
+            "animateInterface"
+        );
+        assert_eq!(
+            local_rows(&doc, &[], "microvm.harness")[0]["redacted"],
+            true
+        );
+        for key in doc.as_object().unwrap().keys() {
+            if matches!(
+                key.as_str(),
+                "hosts" | "daemonUrl" | "setupPending" | "dismissSelfInstall" | "managerSeenOn"
+            ) {
+                continue;
+            }
+            let listed = rows
+                .iter()
+                .any(|row| row["key"].as_str().unwrap().split('.').next() == Some(key.as_str()));
+            assert!(listed, "{key}");
+        }
+        let items: Vec<ConfigSetting> =
+            serde_json::from_str(include_str!("../../../../src/tp/src/settings.json")).unwrap();
+        for item in &items {
+            let rows = daemon_rows(&items, None, &item.name);
+            assert!(
+                rows.iter().any(|row| row["key"] == item.name),
+                "{}",
+                item.name
+            );
+        }
+    }
+
+    #[test]
+    fn manager_lists_and_sets_macos9_theme() {
+        let value = json!("macOs9");
+        assert!(choices("theme", &[]).as_array().unwrap().contains(&value));
+        let config = change_config(&AppConfig::default(), "theme", &value, &[]).unwrap();
+        assert_eq!(config.theme, ThemeKind::MacOs9);
+    }
 
     #[test]
     fn manager_lists_and_filters_live_settings() {

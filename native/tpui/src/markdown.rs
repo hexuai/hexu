@@ -457,12 +457,16 @@ pub enum BlockKind {
 struct TableCache {
     natural_key: Option<TableMeasureKey>,
     measured_rows: usize,
+    /// Maxima for the first `measured_rows`, excluding the final row whose markup can shrink.
     natural_cols: Vec<f32>,
+    appended: bool,
     layout_key: Option<(LayoutCacheKey, u32, u32, u32)>,
     widths: Vec<f32>,
     row_heights: Vec<f32>,
     #[cfg(test)]
     laid_out: usize,
+    #[cfg(test)]
+    measured: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -2216,7 +2220,7 @@ impl CachedMarkdown {
     /// Each body row of a top-level pipe table is a single line. Give the parser the original
     /// header and separator for column handling, then only the unfinished line and new rows.
     fn extend_table(&mut self, incoming: Option<f64>) -> bool {
-        let [block] = &mut self.blocks[self.settled.blocks..] else { return false };
+        let Some((block, after)) = self.blocks[self.settled.blocks..].split_first_mut() else { return false };
         let BlockKind::Table { alignments, has_header: true, rows } = &mut block.kind else { return false };
         let table = &self.source[self.settled.len..];
         let old = &self.source[self.settled.len..self.parsed_len];
@@ -2229,9 +2233,22 @@ impl CachedMarkdown {
         let header = &old[..=end];
         let start = last + 1;
         let tail = &table[start..];
-        // An extra line could be a blank, a reference definition, or an incomplete row such as "|".
+        // A lone pipe and trailing spaces form a paragraph until the first cell arrives.
+        // Keep showing that paragraph, but exclude it from the table's row count.
+        let valid_end = |after: &[MdBlock], text: &str| match after {
+            [] => true,
+            [MdBlock { kind: BlockKind::Paragraph { .. }, .. }] => {
+                text.rsplit('\n').next().is_some_and(|line| line.trim_end_matches([' ', '\t']) == "|")
+            }
+            _ => false,
+        };
+        if !valid_end(after, old) {
+            return false;
+        }
+        let had_pipe = !after.is_empty();
+        // An extra line could be a blank or a reference definition.
         // The prefix includes one separator line that doesn't produce a row.
-        let keep = rows.len() - usize::from(!old.ends_with('\n'));
+        let keep = rows.len() - usize::from(!had_pipe && !old.ends_with('\n'));
         if keep <= 1 || memchr::memchr_iter(b'\n', &old.as_bytes()[..start]).count() != keep + 1 {
             return false;
         }
@@ -2247,20 +2264,26 @@ impl CachedMarkdown {
             return false;
         }
         let mut parsed = parse_markdown(&[header, tail].concat());
-        let [next] = parsed.blocks.as_mut_slice() else { return false };
+        let Some((next, rest)) = parsed.blocks.split_first_mut() else { return false };
         let BlockKind::Table { alignments: new_alignments, rows: new, .. } = &mut next.kind else { return false };
-        if parsed.has_definitions || alignments != new_alignments || new.len() != count + 1 {
+        if parsed.has_definitions || alignments != new_alignments || !valid_end(rest, tail)
+            || new.len() + rest.len() != count + 1
+        {
             return false;
         }
         reuse_table_cells(&mut new[1..], &mut rows[keep..], incoming);
         rows.truncate(keep);
         rows.extend(new.drain(1..));
         if let Some(cache) = &mut block.table_cache {
-            // A partial cell can shrink as markup closes. Recompute column maxima from
-            // the cells, but keep finished heights until render_table checks the widths.
-            cache.measured_rows = 0;
-            cache.natural_cols.fill(0.0);
+            debug_assert!(cache.measured_rows <= keep);
+            cache.appended = true;
             cache.row_heights.truncate(keep);
+        }
+        if had_pipe && rest.is_empty() {
+            self.blocks.pop();
+        } else if !had_pipe && let Some(pipe) = rest.first_mut() {
+            pipe.note_incoming(0, incoming);
+            self.blocks.extend(parsed.blocks.into_iter().skip(1));
         }
         true
     }
@@ -2462,6 +2485,18 @@ impl CachedMarkdown {
         cwd: Option<&str>,
         on_task_toggle: Option<&mut dyn FnMut(TaskToggle)>,
     ) {
+        self.render_with_images(ui, p, style, cwd, on_task_toggle, None);
+    }
+
+    pub(crate) fn render_with_images(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        style: MdStyle,
+        cwd: Option<&str>,
+        on_task_toggle: Option<&mut dyn FnMut(TaskToggle)>,
+        images: Option<crate::media::DaemonImages<'_>>,
+    ) {
         const QUOTE_INSET: f32 = 16.0;
         self.ensure_parsed();
         ui.ctx().plugin_or_default::<MdSelectionPlugin>();
@@ -2534,10 +2569,10 @@ impl CachedMarkdown {
                     UiBuilder::new()
                         .max_rect(rect)
                         .layout(Layout::top_down(Align::Min)),
-                    |ui| block.render(ui, p, idx, block_style, cwd, &mut doc_ctx),
+                    |ui| block.render(ui, p, idx, block_style, cwd, images, &mut doc_ctx),
                 );
             } else {
-                block.render(ui, p, idx, block_style, cwd, &mut doc_ctx);
+                block.render(ui, p, idx, block_style, cwd, images, &mut doc_ctx);
             }
             block.height = (ui.cursor().top() - top).max(1.0);
         }
@@ -2660,6 +2695,7 @@ impl MdBlock {
         idx: usize,
         style: MdStyle,
         cwd: Option<&str>,
+        images: Option<crate::media::DaemonImages<'_>>,
         doc_ctx: &mut DocRenderCtx<'_>,
     ) {
         let cache = &mut self.cache;
@@ -2696,7 +2732,7 @@ impl MdBlock {
             BlockKind::Image { alt, src } => {
                 let top = ui.cursor().left_top();
                 let width = ui.available_width();
-                crate::media::show_inline_image(ui, alt, src, cwd, p, width);
+                crate::media::show_inline_image(ui, alt, src, cwd, p, width, images);
                 let bottom = ui.cursor().top();
                 if bottom > top.y && doc_ctx.tracking {
                     let rect = Rect::from_min_max(top, pos2(top.x + width, bottom));
@@ -2870,6 +2906,8 @@ fn paint_interactive_task_checkbox(
         if focused {
             win2k::paint_focus(painter, box_rect.expand(2.0), Color32::BLACK);
         }
+    } else if p.macos9 {
+        crate::macos9::choice(painter, rect.center(), visual_done, false, hovered || focused, down);
     } else if p.winxp {
         winxp::paint_checkbox(painter, rect.center(), visual_done, hovered || focused, down);
     } else {
@@ -3438,31 +3476,28 @@ pub fn code_area(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, t
 
 /// Gives each column its natural width, or shares `available` out when they do not all fit:
 /// narrow columns keep their width and the rest split what is left, down to `min` each.
-fn column_widths(natural: &[f32], available: f32, min: f32) -> Vec<f32> {
-    if natural.iter().sum::<f32>() <= available {
-        return natural.to_vec();
+fn column_widths(mut widths: Vec<f32>, available: f32, min: f32) -> Vec<f32> {
+    if widths.iter().sum::<f32>() <= available {
+        return widths;
     }
-    let mut widths = vec![0.0; natural.len()];
-    let mut open: Vec<usize> = (0..natural.len()).collect();
+    let mut open: Vec<usize> = (0..widths.len()).collect();
     let mut left = available;
     while !open.is_empty() {
         let share = (left / open.len() as f32).max(min).floor();
-        let fits: Vec<usize> = open
-            .iter()
-            .copied()
-            .filter(|&i| natural[i] <= share)
-            .collect();
-        if fits.is_empty() {
+        let before = open.len();
+        open.retain(|&i| {
+            if widths[i] <= share {
+                left -= widths[i];
+                return false;
+            }
+            true
+        });
+        if open.len() == before {
             for i in open {
                 widths[i] = share;
             }
             break;
         }
-        for i in fits {
-            widths[i] = natural[i];
-            left -= natural[i];
-        }
-        open.retain(|&i| widths[i] == 0.0);
     }
     widths
 }
@@ -3507,17 +3542,29 @@ fn render_table(
         tc.natural_cols.resize(columns, 0.0);
         tc.row_heights.clear();
     }
-    let start_row = tc.measured_rows.min(rows.len());
+    let last = rows.len() - 1;
+    let start_row = tc.measured_rows.min(last);
     // Preserve the full layout on append for active selection, navigation and screen
     // readers. Win2k draws dividers inside the row instead of allocating a hairline.
-    if start_row == 0 && rows.len() > 1 && !tc.row_heights.is_empty()
+    if std::mem::take(&mut tc.appended) && rows.len() > 1 && !tc.row_heights.is_empty()
         && (p.win2k || doc_ctx.tracking || find::is_active()
             || ui.ctx().accesskit_node_builder(Id::NULL, |_| ()).is_some())
     {
         tc.row_heights.clear();
     }
+    let mut natural = Vec::new();
+    #[cfg(test)]
+    { tc.measured = 0; }
     for (r, row) in rows.iter_mut().enumerate().skip(start_row) {
-        for (cell, widest) in row.iter_mut().zip(&mut tc.natural_cols) {
+        #[cfg(test)]
+        { tc.measured += 1; }
+        let maxima = if r == last {
+            natural.clone_from(&tc.natural_cols);
+            &mut natural
+        } else {
+            &mut tc.natural_cols
+        };
+        for (cell, widest) in row.iter_mut().zip(maxima) {
             let width = match cell.natural_width {
                 Some((k, width)) if k == measure_key => width,
                 _ => {
@@ -3536,12 +3583,11 @@ fn render_table(
             *widest = widest.max(width + 2.0 * PAD_X);
         }
     }
-    // Keep the last row unmeasured if rows are still streaming so partial last-row edits re-measure.
-    tc.measured_rows = rows.len().saturating_sub(1);
+    tc.measured_rows = last;
 
     let avail_w = ui.available_width() - if p.win2k { 4.0 } else { 2.0 };
     let layout_key = (key, avail_w.to_bits(), ppp_bits, atlas_resets);
-    let widths = column_widths(&tc.natural_cols, avail_w, MIN_COLUMN);
+    let widths = column_widths(natural, avail_w, MIN_COLUMN);
     if tc.layout_key != Some(layout_key) || tc.widths != widths {
         tc.layout_key = Some(layout_key);
         tc.widths = widths;
@@ -4921,6 +4967,28 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_pipe_after_a_table_does_not_reparse_finished_rows() {
+        let header = "| name | value |\n|---|---|\n";
+        let mut md = CachedMarkdown::from_text(format!("{header}{}", "| a | b |\n".repeat(512)));
+        for (delta, tail, blocks) in [
+            ("|", "|", 2),
+            (" ", "| ", 2),
+            ("x | y |\n| ", "| x | y |\n| ", 2),
+            ("next", "| next", 1),
+            (" | value |\n", "| next | value |\n", 1),
+        ] {
+            PARSED_BYTES.set(0);
+            md.append(delta);
+            md.ensure_parsed();
+            assert_eq!(PARSED_BYTES.get(), header.len() + tail.len());
+            assert_eq!(md.blocks.len(), blocks);
+            let whole = parse_markdown(&md.source).blocks;
+            assert_eq!(whole.len(), blocks);
+            assert!(md.blocks.iter().zip(whole).all(|(a, b)| block_kind_eq(&a.kind, &b.kind)));
+        }
+    }
+
+    #[test]
     fn table_appends_match_whole_documents_at_every_split() {
         let table = "| [ref] | b |\n|:---|---:|\n| 1 | 2 |\n| 3 | 4 |\n";
         for suffix in [
@@ -4980,6 +5048,8 @@ mod tests {
         for (delta, width, size, theme, reuse) in [
             (" |\n", 480.0, 14.0, PaseoDark, true),
             (row, 480.0, 14.0, PaseoDark, true),
+            ("| a | [b](https://example.com/a/very/long/path/that/will/disappear", 480.0, 14.0, PaseoDark, false),
+            (") |\n", 480.0, 14.0, PaseoDark, false),
             ("| a | a new widest value in the second column |\n", 480.0, 14.0, PaseoDark, false),
             (row, 300.0, 14.0, PaseoDark, false),
             (row, 300.0, 17.0, PaseoDark, false),
@@ -4991,6 +5061,8 @@ mod tests {
             assert_eq!(layout, fresh);
             if reuse {
                 assert!(work < 20, "laid out {work} rows");
+                let measured = md.blocks[0].table_cache.as_ref().unwrap().measured;
+                assert!(measured <= 2, "rechecked widths of {measured} rows");
             }
         }
     }
@@ -5076,14 +5148,14 @@ mod tests {
 
     #[test]
     fn columns_shrink_only_when_they_must() {
-        assert_eq!(column_widths(&[50.0, 60.0], 200.0, 40.0), [50.0, 60.0]);
+        assert_eq!(column_widths(vec![50.0, 60.0], 200.0, 40.0), [50.0, 60.0]);
         // The narrow column keeps its width; the wide ones split the rest.
         assert_eq!(
-            column_widths(&[50.0, 400.0, 300.0], 450.0, 40.0),
+            column_widths(vec![50.0, 400.0, 300.0], 450.0, 40.0),
             [50.0, 200.0, 200.0]
         );
         // Too many columns: each stops at the minimum and the table scrolls.
-        assert_eq!(column_widths(&[90.0; 5], 200.0, 60.0), [60.0; 5]);
+        assert_eq!(column_widths(vec![90.0; 5], 200.0, 60.0), [60.0; 5]);
     }
 
     #[test]

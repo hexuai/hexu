@@ -295,6 +295,7 @@ fn case_facts(state: &AppState, case: &Case) -> String {
         Some(log) if log.count < 2 => format!("Crash {}", seen(log, now)),
         Some(log) => format!("Crash, {}", seen(log, now)),
         None if case.is_crash => "Crash".into(),
+        None if case.is_ugit_failure() => format!("Detected by TPUI {}", ago(case.created, now)),
         None => format!("Reported by you {}", ago(case.created, now)),
     }
 }
@@ -753,7 +754,9 @@ fn show_fix_offer(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case) -> (S
     ui.add_space(4.0);
     ui.label(muted(p, "It adds a test that fails without the fix, and runs the checks of the repository. Nothing is published yet."));
     let repository = case.repository(&state.config.bug_reports);
-    let limit = if case.is_daemon() {
+    let limit = if case.is_ugit_failure() {
+        format!("TPUI opens fix pull requests in {repository}. Changes inside the Paseo submodule or ugit need a pull request in their own repository.")
+    } else if case.is_daemon() {
         format!(
             "This crash is in the daemon. A fix can change what {repository} has of it, such as its native parts and its build. \
              For a change in its paseo folder, which is a repository of its own, TPUI opens no pull request."
@@ -1649,13 +1652,13 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         ui.spacing_mut().item_spacing.y = 4.0;
         let ended = log.is_some_and(|log| log.ended);
         let title = match (case.component, ended) {
+            _ if case.is_ugit_failure() => "ugit encountered a problem",
             (Component::Paseo, _) => "paseo-tp crashed",
             (Component::Tp, _) => "tp CLI crashed",
             (Component::Tpui, true) => "TPUI crashed",
             (Component::Tpui, false) => "Something in TPUI crashed",
         };
         ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 16.0)).color(p.foreground));
-        // The title says that it is a crash.
         let facts = log.map_or_else(|| case_facts(state, case), |log| capitalize(&seen(log, state.frame_now_secs)));
         ui.label(muted(&p, facts));
         ui.add_space(8.0);
@@ -1670,7 +1673,7 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
             ui.add_space(4.0);
         }
         if let Some(issue) = &case.issue_link {
-            icon_line(ui, &p, Icon::Issue, Tone::Info.color(&p), &format!("Issue #{} is about this crash. Nobody has opened a pull request yet.", issue.number));
+            icon_line(ui, &p, Icon::Issue, Tone::Info.color(&p), &format!("Issue #{} tracks this problem. Nobody has opened a pull request yet.", issue.number));
             ui.add_space(4.0);
         }
         match (&problem, &agent) {
@@ -1681,7 +1684,8 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         ui.add_space(4.0);
         icon_line(ui, &p, Icon::Lock, p.foreground_muted, what_follows(settings));
         ui.add_space(10.0);
-        checkbox(ui, &p, &mut mute, "Don’t ask again for this crash");
+        let mute_label = if case.is_ugit_failure() { "Don’t ask again for this failure" } else { "Don’t ask again for this crash" };
+        checkbox(ui, &p, &mut mute, mute_label);
         ui.add_space(10.0);
         dialog_buttons(ui, |ui| {
             if in_settings {
@@ -1753,15 +1757,16 @@ pub fn show_settings(
     use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
     let before = (*is_on, settings.clone());
     let mut todo = Vec::new();
-    crate::ui::settings::group_heading(ui, p, Icon::Bug, "Bug reports", "Choose how TPUI handles crashes and reports you file.");
+    crate::ui::settings::group_heading(ui, p, Icon::Bug, "Bug reports", "Choose how TPUI handles crashes, Git failures, and reports you file.");
     card(ui, p, |ui| {
         setting_row(ui, p, "Bug reports", "Show TPUI, paseo-tp, and tp CLI crashes and have an agent look for the cause.", |ui| {
             toggle_switch(ui, p, is_on, "Bug reports");
         });
         if *is_on {
             row_rule(ui, p);
-            setting_row(ui, p, "paseo-tp crashes", "Look for crashes in the local daemon log on reconnect. Fixes begin only when you say so.", |ui| {
-                toggle_switch(ui, p, &mut settings.daemon, "paseo-tp crashes");
+            let label = "Daemon crashes and ugit failures";
+            setting_row(ui, p, label, "Look for crashes on reconnect and investigate ugit failures that TPUI receives. Fixes require your approval.", |ui| {
+                toggle_switch(ui, p, &mut settings.daemon, label);
             });
         }
     });

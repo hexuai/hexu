@@ -16,8 +16,8 @@ struct Locals {
     /// See also https://github.com/emilk/egui/issues/5295
     predictable_texture_filtering: u32,
 
-    /// 1 to draw in shades of grey, 0 otherwise
-    greyscale: u32,
+    /// The share of the color that is gone: 1 draws in shades of grey
+    greyscale: f32,
 };
 @group(0) @binding(0) var<uniform> r_locals: Locals;
 
@@ -178,13 +178,14 @@ fn sample_texture(in: VertexOutput) -> vec4<f32> {
     }
 }
 
-// The luma of a color with premultiplied alpha. It is linear, so what is blended out of shades of grey
-// is the shade of the blended colors.
+// A color with premultiplied alpha on its way to its luma. Both are linear, so blending what is shown is
+// the same as showing the blended colors.
 fn shown_color(color: vec4<f32>) -> vec4<f32> {
-    if r_locals.greyscale == 0 {
+    if r_locals.greyscale == 0.0 {
         return color;
     }
-    return vec4<f32>(vec3<f32>(dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114))), color.a);
+    let luma = vec3<f32>(dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114)));
+    return vec4<f32>(mix(color.rgb, luma, r_locals.greyscale), color.a);
 }
 
 @fragment

@@ -16,7 +16,7 @@ concurrency:
 jobs:
   tp:
     name: Build and verify ${{ matrix.label }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.host == 'windows-x64' && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -27,7 +27,6 @@ jobs:
             runner: ubuntu-24.04
           - host: windows-x64
             label: Windows x64
-            runner: windows-2022
     steps: &build_steps
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -42,7 +41,12 @@ jobs:
           version=$(tr -d '\r\n' < tp/VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$GITHUB_REF_NAME" =~ ^"tp-v$version"(-[1-9][0-9]*)?$ ]]
+      - uses: ./.github/actions/cross-rust
+        if: matrix.host == 'windows-x64'
+        with:
+          target: x86_64-pc-windows-msvc
       - name: Prepare Rust for tp
+        if: matrix.host != 'windows-x64'
         shell: bash
         run: |
           rustup toolchain install 1.101.0 --profile minimal
@@ -56,9 +60,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: src/tp/target
-          key: tp-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-${{ hashFiles('src/tp/Cargo.lock', 'native/single/Cargo.lock') }}
+          key: tp-cargo-${{ matrix.host == 'windows-x64' && matrix.host || format('{0}-{1}', runner.os, runner.arch) }}-1.101.0-${{ hashFiles('src/tp/Cargo.lock', 'native/single/Cargo.lock') }}
           restore-keys: |
-            tp-cargo-${{ runner.os }}-${{ runner.arch }}-1.101.0-
+            tp-cargo-${{ matrix.host == 'windows-x64' && matrix.host || format('{0}-{1}', runner.os, runner.arch) }}-1.101.0-
       - uses: ./.github/actions/cargo-cache
         with:
           crate: tp
@@ -69,23 +73,23 @@ jobs:
           HOST_NAME: ${{ matrix.host }}
           TP_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
+          if [[ "$HOST_NAME" == windows-x64 ]]; then
+            target=x86_64-pc-windows-msvc
+            (cd src/tp && cargo xwin build --release --locked --target "$target")
+            mkdir -p dist
+            cp "src/tp/target/$target/release/tp.exe" dist/tp-windows-x64.exe
+            bash scripts/ci-verify-cross.sh "$target" dist/tp-windows-x64.exe
+            (cd dist && sha256sum tp-windows-x64.exe > tp-windows-x64.exe.sha256 && sha256sum -c tp-windows-x64.exe.sha256)
+            exit 0
+          fi
           target=()
           if [ -n "$TP_RUST_TARGET" ]; then target=(--target "$TP_RUST_TARGET"); fi
           (cd src/tp && cargo test --locked && cargo build --release --locked "${target[@]}")
-          exe=""
-          python=python3
-          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; python=python; fi
-          file="tp-$HOST_NAME$exe"
+          file="tp-$HOST_NAME"
           mkdir -p builds
-          cp "src/tp/target/${TP_RUST_TARGET:+$TP_RUST_TARGET/}release/tp$exe" "builds/$file"
-          if [ "$RUNNER_OS" = Windows ]; then
-            objdump -p "builds/$file" > "$RUNNER_TEMP/tp-imports.txt"
-            if grep -iE 'DLL Name: (vcruntime|msvcp|libgcc|libstdc)' "$RUNNER_TEMP/tp-imports.txt"; then
-              exit 1
-            fi
-          fi
-          "$python" scripts/tp-check.py "builds/$file"
-          if [ "$RUNNER_OS" != Windows ]; then node --test scripts/install.test.ts; fi
+          cp "src/tp/target/${TP_RUST_TARGET:+$TP_RUST_TARGET/}release/tp" "builds/$file"
+          python3 scripts/tp-check.py "builds/$file"
+          node --test scripts/install.test.ts
           expected=$(tr -d '\r\n' < tp/VERSION)
           if [ "$GITHUB_REF_TYPE" = tag ]; then expected="$GITHUB_REF_NAME"; fi
           test "$("builds/$file" --version | tr -d '\r')" = "$expected"

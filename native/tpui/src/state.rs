@@ -284,6 +284,8 @@ pub struct AppState {
     /// Last hostname reported by the active daemon URL, kept across transient reconnects
     /// so the sidebar layout does not jump when the connection flickers.
     last_connected_hostname: Option<String>,
+    pub(crate) reconnecting: bool,
+    pub(crate) host_presence: HashMap<String, crate::protocol::HostStatus>,
     pub rtt: Option<Duration>,
     subscriptions_asked: Option<Instant>,
     /// Recent round trips, oldest first.
@@ -364,6 +366,7 @@ pub struct AppState {
     provider_subagent_rate_limited: HashSet<(String, String)>,
     pub viewing_provider_subagent: Option<(String, String)>,
     pub pinned_ids: HashSet<String>,
+    pub(crate) pinned_workspace_order: crate::host_layout::PinnedWorkspaceOrder,
     pub sidebar_grouping: SidebarGrouping,
     pub collapsed_groups: HashSet<String>,
     pub sidebar_filter: String,
@@ -703,6 +706,8 @@ impl AppState {
             settings_password_draft: daemon_password.clone().unwrap_or_default(),
             connection: ConnectionState::Connecting(daemon_url.clone()),
             last_connected_hostname: None,
+            reconnecting: false,
+            host_presence: HashMap::new(),
             daemon_url,
             daemon_password,
             rtt: None,
@@ -764,6 +769,7 @@ impl AppState {
             provider_subagent_rate_limited: HashSet::new(),
             viewing_provider_subagent: None,
             pinned_ids: HashSet::new(),
+            pinned_workspace_order: Default::default(),
             sidebar_grouping: SidebarGrouping::ByProject,
             collapsed_groups: HashSet::new(),
             sidebar_filter: String::new(),
@@ -1000,6 +1006,7 @@ impl AppState {
             self.show_toast("Refreshing");
         } else {
             let (url, password) = (self.daemon_url.clone(), self.daemon_password.clone());
+            self.reconnecting = false;
             self.connection = ConnectionState::Connecting(url.clone());
             self.send_cmd(UiCommand::Reconnect { url, password });
         }
@@ -1211,6 +1218,8 @@ impl AppState {
         let shown = self.selected_agent_id.clone();
         self.swap_draft(shown.as_deref(), None);
         self.clear_host_state();
+        self.reconnecting = false;
+        self.host_presence.clear();
         self.lan.peers.clear();
         self.lan.incoming.clear();
         self.lan.starting_discovery_id = None;
@@ -1475,6 +1484,7 @@ impl AppState {
         self.daybreak_in_flight.clear();
         self.in_flight_switches.clear();
         self.pinned_ids.clear();
+        self.pinned_workspace_order.clear();
         self.toast_undo = None;
         self.queue = Default::default();
         self.stopping_work.clear();

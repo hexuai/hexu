@@ -47,7 +47,7 @@ pub const TASKS: RangeInclusive<usize> = 5..=500;
 /// Entries of the activity that are kept.
 const MAX_LOG: usize = 400;
 const MAX_ATTEMPTS_PER_TASK: usize = 128;
-const STORE_VERSION: u32 = 1;
+const STORE_VERSION: u32 = 2;
 
 pub type TaskId = u32;
 
@@ -300,13 +300,16 @@ enum Stage {
     Reading { request: String, asked: i64, since: i64 },
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attempt {
     pub role: Role,
     pub seat: usize,
     pub began: i64,
     pub ended: i64,
     pub outcome: Outcome,
+    /// The associated daemon session, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -1692,7 +1695,9 @@ fn record_attempt(task: Option<&mut Task>, call: &Call, end: i64, outcome: Outco
         task.attempts.pop_front();
     }
     let (role, seat) = call.seat();
-    task.attempts.push_back(Attempt { role, seat, began, ended: end.max(began), outcome });
+    task.attempts.push_back(Attempt {
+        role, seat, began, ended: end.max(began), outcome, agent_id: Some(call.agent_id().to_owned()),
+    });
 }
 
 fn now() -> i64 {
@@ -1819,11 +1824,31 @@ mod tests {
             self.saved.tasks[&id].children.clone()
         }
 
+        pub(crate) fn add_test_attempt(&mut self, id: TaskId, attempt: Attempt) {
+            self.saved.tasks.get_mut(&id).unwrap().attempts.push_back(attempt);
+            self.touch();
+        }
+
+        pub(crate) fn fail_test_task(&mut self, id: TaskId) {
+            self.fail(id, "Attempt failed");
+        }
+
         /// Puts a result before the user.
         pub fn offer(&mut self, id: TaskId, result: &str) {
             self.submit_result(id, result.to_owned());
             self.set_status(id, Status::AwaitingApproval);
         }
+    }
+
+    #[test]
+    fn spydr_attempt_chat_is_optional_in_saved_runs() {
+        let legacy = r#"{"role":"worker","seat":0,"began":100,"ended":120,"outcome":"completed"}"#;
+        let mut attempt: Attempt = serde_json::from_str(legacy).unwrap();
+        assert!(attempt.agent_id.is_none());
+        attempt.agent_id = Some("worker-attempt".into());
+        let encoded = serde_json::to_string(&attempt).unwrap();
+        let decoded: Attempt = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.agent_id, attempt.agent_id);
     }
 
     #[test]

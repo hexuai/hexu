@@ -102,6 +102,29 @@ impl Subagents {
         self.owners.get(id).map(String::as_str)
     }
 
+    /// Owned descendants in depth-first order, oldest sibling first.
+    pub(crate) fn descendants<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a str> + use<'a> {
+        let mut next = self.of(id);
+        // Each child has one parent. A branch is either rooted throughout or entirely ownerless.
+        if next.first().is_some_and(|child| self.owner(child).is_none()) {
+            next = &[];
+        }
+        let mut pending = Vec::new();
+        std::iter::from_fn(move || {
+            let (child, siblings) = next.split_first()?;
+            let children = self.of(child);
+            next = if children.is_empty() {
+                if siblings.is_empty() { pending.pop().unwrap_or_default() } else { siblings }
+            } else {
+                if !siblings.is_empty() {
+                    pending.push(siblings);
+                }
+                children
+            };
+            Some(child.as_str())
+        })
+    }
+
     /// Whether `id` is a subagent that no agent here leads to.
     pub fn is_orphan(&self, id: &str) -> bool {
         !self.orphans.is_empty() && self.orphans.contains(id)
@@ -124,47 +147,40 @@ impl Subagents {
 pub fn order_provider_subagents_tree<'a>(
     descs: &'a [ProviderSubagentDescriptor],
 ) -> Vec<(usize, &'a ProviderSubagentDescriptor)> {
-    let by_id: HashSet<&str> = descs.iter().map(|d| d.id.as_str()).collect();
-    let mut children_of: HashMap<&str, Vec<&'a ProviderSubagentDescriptor>> = HashMap::new();
-    let mut roots: Vec<&'a ProviderSubagentDescriptor> = Vec::new();
-    for desc in descs {
+    // Newest sibling first, so popping the stack restores input order. Removing the head
+    // when visiting an ID also cuts cycles and duplicate descriptors.
+    let end = descs.len();
+    let mut heads: HashMap<&str, usize> = descs.iter().map(|d| (d.id.as_str(), end)).collect();
+    let mut sibling = vec![end; end];
+    let mut roots = Vec::new();
+    for (index, desc) in descs.iter().enumerate() {
         let parent = desc
             .parent_subagent_id
             .as_deref()
             .map(str::trim)
-            .filter(|pid| !pid.is_empty() && *pid != desc.id.as_str() && by_id.contains(*pid));
-        if let Some(pid) = parent {
-            children_of.entry(pid).or_default().push(desc);
+            .filter(|pid| !pid.is_empty() && *pid != desc.id.as_str());
+        if let Some(head) = parent.and_then(|pid| heads.get_mut(pid)) {
+            sibling[index] = std::mem::replace(head, index);
         } else {
-            roots.push(desc);
+            roots.push(index);
         }
     }
-    let mut ordered = Vec::with_capacity(descs.len());
-    let mut visited = HashSet::with_capacity(descs.len());
-    fn visit<'a>(
-        node: &'a ProviderSubagentDescriptor,
-        depth: usize,
-        children_of: &HashMap<&str, Vec<&'a ProviderSubagentDescriptor>>,
-        visited: &mut HashSet<&'a str>,
-        out: &mut Vec<(usize, &'a ProviderSubagentDescriptor)>,
-    ) {
-        if !visited.insert(node.id.as_str()) {
-            return;
+    let mut ordered = Vec::with_capacity(heads.len());
+    let mut pending = Vec::new();
+    // After the roots, start any remaining cycles in input order.
+    for root in roots.into_iter().chain(0..end) {
+        if heads.is_empty() {
+            break;
         }
-        out.push((depth, node));
-        if let Some(children) = children_of.get(node.id.as_str()) {
-            for child in children {
-                visit(child, depth + 1, children_of, visited, out);
+        pending.push((root, 0));
+        while let Some((index, depth)) = pending.pop() {
+            let node = &descs[index];
+            let Some(mut child) = heads.remove(node.id.as_str()) else { continue };
+            ordered.push((depth, node));
+            while child != end {
+                pending.push((child, depth + 1));
+                child = sibling[child];
             }
-        }
-    }
-    for root in roots {
-        visit(root, 0, &children_of, &mut visited, &mut ordered);
-    }
-    // Include any cycle remnants so no subagent is ever silently dropped.
-    for desc in descs {
-        if !visited.contains(desc.id.as_str()) {
-            visit(desc, 0, &children_of, &mut visited, &mut ordered);
         }
     }
     ordered
@@ -618,6 +634,7 @@ mod tests {
         assert_eq!(links.owner("grandchild"), Some("main"));
         assert_eq!(links.of("main"), ["child", "sibling"]);
         assert_eq!(links.of("child"), ["grandchild"]);
+        assert!(links.descendants("main").eq(["child", "grandchild", "sibling"]));
         for id in ["main", "child"] {
             assert_eq!(links.status(id, AgentStatus::Idle), AgentStatus::Running);
         }
@@ -674,6 +691,8 @@ mod tests {
         assert_eq!(links.owner("tail"), None);
         assert_eq!(links.status("loop", AgentStatus::Idle), AgentStatus::Idle);
         assert_eq!(links.of("loop"), ["loop", "tail"]);
+        assert_eq!(links.descendants("root").count(), 2049);
+        assert_eq!(links.descendants("loop").next(), None);
     }
 
     #[test]
@@ -882,6 +901,28 @@ mod tests {
             provider_status(AgentStatus::NeedsInput, &[mk("running", false)]),
             AgentStatus::NeedsInput
         );
+    }
+
+    #[test]
+    fn provider_order_keeps_the_first_visit_of_duplicates_and_cycle_remnants() {
+        let node = |id: &str, parent: &str| ProviderSubagentDescriptor {
+            id: id.into(),
+            parent_subagent_id: Some(parent.into()),
+            ..Default::default()
+        };
+        let nodes = [
+            node("a", "b"), node("b", "a"), node("child", " root "), node("root", "missing"),
+            node("next", "root"), node("child", "child"), node("leaf", "b"),
+        ];
+        let order = order_provider_subagents_tree(&nodes);
+        assert!(std::ptr::eq(order[1].1, &nodes[2]));
+        assert!(order.iter().map(|(depth, node)| (*depth, node.id.as_str())).eq([
+            (0, "root"), (1, "child"), (1, "next"), (0, "a"), (1, "b"), (2, "leaf"),
+        ]));
+        let chain: Vec<_> = (1..=4096).map(|i| node(&i.to_string(), &(i - 1).to_string())).collect();
+        let order = order_provider_subagents_tree(&chain);
+        assert_eq!(order.len(), chain.len());
+        assert!(order.iter().enumerate().all(|(i, (depth, node))| *depth == i && std::ptr::eq(*node, &chain[i])));
     }
 
     #[test]

@@ -1169,8 +1169,48 @@ impl QosFilter {
     }
 }
 
-fn qos_agent_name<'a>(state: &'a AppState, id: &'a str) -> &'a str {
-    state.agents.get(id).map_or(id, |agent| agent.snapshot.display_title())
+fn qos_agent_name(state: &AppState, id: &str) -> String {
+    let short_id = id.get(..8).unwrap_or(id);
+    if let Some(agent) = state.agents.get(id) {
+        let title = agent.snapshot.display_title();
+        let ws_title = agent
+            .snapshot
+            .workspace_id
+            .as_deref()
+            .and_then(|wid| state.workspaces.get(wid))
+            .and_then(|ws| ws.title.as_deref())
+            .filter(|t| !t.is_empty());
+        let project = (!agent.project_label.is_empty()).then_some(agent.project_label.as_str());
+        let workspace = match (project, ws_title) {
+            (Some(proj), Some(ws)) if ws != proj => Some(format!("{proj} / {ws}")),
+            (Some(proj), _) => Some(proj.to_owned()),
+            (None, Some(ws)) => Some(ws.to_owned()),
+            (None, None) => None,
+        }
+            .or_else(|| {
+                std::path::Path::new(&agent.snapshot.cwd)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+            });
+        return match workspace {
+            Some(ws) => format!("{title} · {ws} ({short_id})"),
+            None => format!("{title} ({short_id})"),
+        };
+    }
+    if let Some(folder) = state.processes.snapshot.processes.iter().find_map(|proc| match &proc.owner {
+        Owner::Agent { id: owner_id, cwd: Some(cwd), .. } if owner_id == id => {
+            std::path::Path::new(cwd)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+        }
+        _ => None,
+    }) {
+        return format!("{folder} ({short_id})");
+    }
+    id.to_owned()
 }
 
 fn show_qos_log(
@@ -1265,7 +1305,10 @@ fn show_qos_log(
             DecisionKind::Error => (Icon::CircleX, "Error"),
             DecisionKind::PolicyChanged => (Icon::ListChecks, "Policy changed"),
         };
-        let title = event.agent.as_deref().map_or("System policy", |id| qos_agent_name(state, id));
+        let title = event
+            .agent
+            .as_deref()
+            .map_or_else(|| "System policy".to_owned(), |id| qos_agent_name(state, id));
         let timestamp = jiff::Timestamp::from_second(event.timestamp).unwrap_or_default()
             .to_zoned_datetime(zone.clone()).strftime("%b %-d, %H:%M:%S");
         let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), row_height));
@@ -5696,6 +5739,24 @@ mod tests {
             RowKind::Process { info, .. } => info.name.clone(),
         };
         page.rows.iter().map(|r| (r.depth, name(r), r.cpu)).collect()
+    }
+
+    #[test]
+    fn qos_agent_name_includes_workspace_or_project_and_short_id() {
+        let mut st = state();
+        let label = qos_agent_name(&st, "a");
+        assert!(label.contains("a"), "got {label}");
+        assert!(label.contains("app"), "expected workspace/project info, got {label}");
+
+        // Archived/unknown agent falls back to folder from process owner cwd + short UUID.
+        let mut leftover = process(777, 1, "deadbeef-1234-5678", "cargo", 10.0);
+        leftover.owner = Owner::Agent {
+            id: "deadbeef-1234-5678".into(),
+            workspace: None,
+            cwd: Some("/home/maci/Projects/guild-rebrew".into()),
+        };
+        st.processes.snapshot.processes.push(leftover);
+        assert_eq!(qos_agent_name(&st, "deadbeef-1234-5678"), "guild-rebrew (deadbeef)");
     }
 
     #[test]

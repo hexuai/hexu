@@ -11,7 +11,7 @@ use eframe::wgpu;
 use egui::{Color32, Pos2, Rect, Vec2};
 use std::fmt::Write as _;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// How bright the line of a message is, compared with the lights on it.
 pub(super) const WROTE: f32 = 0.42;
@@ -226,6 +226,11 @@ impl Picture {
     }
 
     #[cfg(test)]
+    pub(super) fn work(&self) -> (usize, usize) {
+        (self.draws.len(), self.lists.iter().map(Vec::len).sum())
+    }
+
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.draws.is_empty()
     }
@@ -252,6 +257,7 @@ pub(super) struct LinkLook {
 
 /// What stays on the GPU from frame to frame.
 pub struct Press {
+    fast: Option<[wgpu::RenderPipeline; 2]>,
     marks: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     corners: wgpu::Buffer,
@@ -262,7 +268,29 @@ pub struct Press {
     scene: wgpu::Buffer,
     binding: wgpu::BindGroup,
     /// The marks of the current frame. A window shows the graph once.
-    list: Mutex<wgpu::Buffer>,
+    list: Mutex<Upload>,
+}
+
+struct Upload {
+    buffer: wgpu::Buffer,
+    uploaded: Uploaded,
+}
+
+#[derive(Default)]
+struct Uploaded {
+    last: Weak<Picture>,
+    scene: Option<[f32; 20]>,
+}
+
+impl Uploaded {
+    fn needs_marks(&self, next: &Arc<Picture>) -> bool {
+        // The weak reference keeps the allocation unique even after Picture::over takes the lists.
+        !self.last.ptr_eq(&Arc::downgrade(next))
+    }
+
+    fn needs_scene(&self, next: &Picture) -> bool {
+        self.scene != Some(next.scene)
+    }
 }
 
 /// The shader, with the numbers it shares with the rest of the graph.
@@ -279,6 +307,7 @@ fn shader() -> String {
     let [width, height] = [atlas::WIDTH, atlas::HEIGHT];
     let _ = writeln!(code, "const WIDTH = {width}.0;\nconst HEIGHT = {height}.0;\nconst TURN = {}.0;", atlas::TURN);
     let _ = writeln!(code, "const SURFACE_HEIGHT = {}u;\nconst SKY_STEPS = {}u;", atlas::SURFACE_HEIGHT, skybox::STEPS);
+    let _ = writeln!(code, "const TOP = {}u;\nconst STRIDE = {}.0;", atlas::TOP, atlas::STRIDE);
     let _ = writeln!(code, "const WROTE = {WROTE:?};");
     code + include_str!("graph.wgsl")
 }
@@ -314,6 +343,9 @@ impl Press {
             .collect();
         let (scene, binding) = shader.numbers();
         Some(Self {
+            fast: shader.fast_pipeline("vs_sky", &[]).and_then(|sky| {
+                Some([sky, shader.fast_pipeline("vs_mark", &[Some(corner.clone()), Some(entry.clone())])?])
+            }),
             marks: shader.pipeline("vs_mark", &[Some(corner), Some(entry)]),
             sky: shader.pipeline("vs_sky", &[]),
             corners: shader.filled(bytemuck::cast_slice(&corners), wgpu::BufferUsages::VERTEX),
@@ -322,7 +354,10 @@ impl Press {
             dust: shader.filled(bytemuck::cast_slice(&dust), wgpu::BufferUsages::VERTEX),
             scene,
             binding,
-            list: Mutex::new(buffer(&render.device, LABEL, 1024 * size_of::<Mark>() as u64, wgpu::BufferUsages::VERTEX)),
+            list: Mutex::new(Upload {
+                buffer: buffer(&render.device, LABEL, 1024 * size_of::<Mark>() as u64, wgpu::BufferUsages::VERTEX),
+                uploaded: Uploaded::default(),
+            }),
         })
     }
 }
@@ -366,22 +401,31 @@ impl egui_wgpu::CallbackTrait for Paint {
         _: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let press = &self.press;
-        queue.write_buffer(&press.scene, 0, bytemuck::cast_slice(&self.picture.scene));
-        let size = u64::from(self.picture.starts()[4]) * size_of::<Mark>() as u64;
         let mut list = press.list.lock().unwrap_or_else(PoisonError::into_inner);
-        if list.size() < size {
-            *list = buffer(device, LABEL, size.next_power_of_two(), wgpu::BufferUsages::VERTEX);
+        if !list.uploaded.needs_marks(&self.picture) {
+            return Vec::new();
+        }
+        if list.uploaded.needs_scene(&self.picture) {
+            queue.write_buffer(&press.scene, 0, bytemuck::cast_slice(&self.picture.scene));
+            list.uploaded.scene = Some(self.picture.scene);
+        }
+        let size = u64::from(self.picture.starts()[4]) * size_of::<Mark>() as u64;
+        list.uploaded.last = Weak::new();
+        if list.buffer.size() < size {
+            list.buffer = buffer(device, LABEL, size.next_power_of_two(), wgpu::BufferUsages::VERTEX);
         }
         let Some(size) = wgpu::BufferSize::new(size) else {
             return Vec::new();
         };
-        if let Some(mut room) = queue.write_buffer_with(&list, 0, size) {
+        if let Some(mut room) = queue.write_buffer_with(&list.buffer, 0, size) {
             let mut at = 0;
             for marks in &self.picture.lists {
                 let bytes: &[u8] = bytemuck::cast_slice(marks);
                 room.slice(at..at + bytes.len()).copy_from_slice(bytes);
                 at += bytes.len();
             }
+            drop(room);
+            list.uploaded.last = Arc::downgrade(&self.picture);
         }
         Vec::new()
     }
@@ -392,25 +436,63 @@ impl egui_wgpu::CallbackTrait for Paint {
         let by = (info.viewport.min - self.home) * info.pixels_per_point;
         pass.set_viewport(by.x.round(), by.y.round(), width as f32, height as f32, 0.0, 1.0);
         // The renderer has bound its own numbers, such as the size of the window, as the first group.
+        pass.set_index_buffer(press.triangles.slice(..), wgpu::IndexFormat::Uint32);
+        let (sky_pipeline, marks) = match &press.fast {
+            Some([sky, marks]) if !egui_wgpu::is_greyscale() => (sky, marks),
+            _ => (&press.sky, &press.marks),
+        };
         if let Some(sky) = &self.textures.sky {
-            pass.set_pipeline(&press.sky);
+            pass.set_pipeline(sky_pipeline);
             pass.set_bind_group(1, sky, &[]);
             pass.set_bind_group(2, &press.binding, &[]);
-            pass.draw(0..6, 0..(skybox::STEPS * skybox::STEPS) as u32);
+            // A strip starts with the two triangles of one grid field, sharing the diagonal.
+            let first = press.shapes[Shape::Strip.at()].1.start;
+            pass.draw_indexed(first..first + 6, 0, 0..(skybox::STEPS * skybox::STEPS) as u32);
         }
-        pass.set_pipeline(&press.marks);
+        pass.set_pipeline(marks);
         pass.set_bind_group(1, &self.textures.atlas, &[]);
         pass.set_bind_group(2, &press.binding, &[]);
         pass.set_vertex_buffer(0, press.corners.slice(..));
-        pass.set_index_buffer(press.triangles.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_vertex_buffer(1, press.dust.slice(..));
         let (first, triangles) = &press.shapes[Shape::Quad.at()];
         pass.draw_indexed(triangles.clone(), *first, 0..(press.dust.size() / size_of::<Mark>() as u64) as u32);
-        pass.set_vertex_buffer(1, press.list.lock().unwrap_or_else(PoisonError::into_inner).slice(..));
+        pass.set_vertex_buffer(1, press.list.lock().unwrap_or_else(PoisonError::into_inner).buffer.slice(..));
         let starts = self.picture.starts();
         for Draw { shape, list, marks } in &self.picture.draws {
             let (first, triangles) = &press.shapes[shape.at()];
             pass.draw_indexed(triangles.clone(), *first, starts[*list] + marks.start..starts[*list] + marks.end);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_picture_skips_both_writes_and_recycled_storage_does_not() {
+        let first = Arc::new(Picture::default());
+        let mut sent = Uploaded::default();
+        assert!(sent.needs_marks(&first) && sent.needs_scene(&first));
+        sent.last = Arc::downgrade(&first);
+        sent.scene = Some(first.scene);
+        assert!(!sent.needs_marks(&first) && !sent.needs_scene(&first));
+        let mut reused = Picture::over(first);
+        reused.sprite(atlas::BALL, Pos2::ZERO, Vec2::splat(8.0), (1.0, 0.0), Color32::WHITE);
+        let changed = Arc::new(reused.finish());
+        assert!(sent.needs_marks(&changed) && !sent.needs_scene(&changed));
+        for i in 0..changed.scene.len() {
+            let mut next = Picture::default();
+            next.scene[i] = 1.0;
+            assert!(sent.needs_scene(&next), "scene field {i}");
+        }
+    }
+
+    #[test]
+    fn graph_shader_validates() {
+        use wgpu::naga::{front::wgsl, valid::{Capabilities, ValidationFlags, Validator}};
+        let source = [include_str!("../../../vendor/egui-wgpu/src/egui.wgsl"), &shader()].concat();
+        let module = wgsl::parse_str(&source).unwrap();
+        Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
     }
 }

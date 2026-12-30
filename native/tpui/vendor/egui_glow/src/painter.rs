@@ -74,11 +74,11 @@ impl From<String> for PainterError {
     }
 }
 
-static GREYSCALE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static GREYSCALE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// Draws every mesh in shades of grey from the next frame on, in all windows.
-pub fn set_greyscale(on: bool) {
-    GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
+/// Takes this share of the colour, from 0 to 1, out of every mesh from the next frame on, in all windows.
+pub fn set_greyscale(amount: f32) {
+    GREYSCALE.store(amount.to_bits(), core::sync::atomic::Ordering::Relaxed);
 }
 
 /// An OpenGL painter using [`glow`].
@@ -444,7 +444,7 @@ impl Painter {
                 .uniform_2_f32(Some(&self.u_screen_size), width_in_points, height_in_points);
             self.gl.uniform_1_i32(Some(&self.u_sampler), 0);
             let greyscale = GREYSCALE.load(core::sync::atomic::Ordering::Relaxed);
-            self.gl.uniform_1_f32(Some(&self.u_greyscale), f32::from(u8::from(greyscale)));
+            self.gl.uniform_1_f32(Some(&self.u_greyscale), f32::from_bits(greyscale));
             self.gl.active_texture(glow::TEXTURE0);
 
             self.vao.bind(&self.gl);
@@ -572,8 +572,8 @@ impl Painter {
         }
 
         // Pack all surviving meshes into a single VBO + single EBO upload per frame (rebased indices).
-        let greyscale = GREYSCALE.load(core::sync::atomic::Ordering::Relaxed);
-        let use_solid_sw = self.solid_program.is_some() && !greyscale;
+        let greyscale = f32::from_bits(GREYSCALE.load(core::sync::atomic::Ordering::Relaxed));
+        let use_solid_sw = self.solid_program.is_some() && greyscale == 0.0;
         self.vertex_staging.clear();
         self.index_staging.clear();
         self.mesh_ranges.clear();

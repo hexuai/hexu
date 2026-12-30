@@ -69,6 +69,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub lan_pairing: bool,
     #[serde(default)]
+    pub connected_hosts: bool,
+    #[serde(default)]
     pub relay_controls: bool,
     #[serde(default)]
     pub daemon_status_rpc: bool,
@@ -2874,6 +2876,25 @@ pub struct DaemonRelayStatus {
     pub last_error: Option<String>,
     pub locked_by: Option<String>,
     pub locked_by_source: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostStatus {
+    Offline,
+    Connecting,
+    Online,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostPresence {
+    pub server_id: Option<String>,
+    #[serde(default)]
+    pub status: HostStatus,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]

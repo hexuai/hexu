@@ -10,7 +10,7 @@ use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
     AgentMetric, AgentOptionControl, AgentPermissionRequest, AgentSnapshot, AttentionReason,
     BackgroundWorkItem, BranchItem, CheckoutStatus, DaemonConfig, DaemonStatus, DiffCompare,
-    DiffHunk, FileEntry, GithubRepoItem, LanDiscoveredPeer, LanPairingIncoming, LanPairingResult,
+    DiffHunk, FileEntry, GithubRepoItem, HostPresence, LanDiscoveredPeer, LanPairingIncoming, LanPairingResult,
     LanPairingStarted, LocalSpeechModel, ParsedDiffFile, PluginNotification, ProjectDescriptor,
     ProjectPlacement, ProviderControlsKey, ProviderSnapshotEntry, ProviderSubagentDescriptor,
     ScheduleRun, ScheduleSummary, ServerInfo, TerminalInfo, TimelineCursor, TimelineEntryPayload,
@@ -103,6 +103,7 @@ pub enum DaemonEvent {
         url: String,
     },
     Connected(ServerInfo),
+    HostPresenceUpdated(Vec<HostPresence>),
     Disconnected {
         reason: String,
     },
@@ -520,6 +521,12 @@ pub enum DaemonEvent {
         label: String,
     },
     ErrorBanner(String),
+    DaemonGitFailure {
+        operation: String,
+        git_operation: bool,
+        context: String,
+        error: String,
+    },
 }
 
 pub(super) fn emit_uploaded_image_result(
