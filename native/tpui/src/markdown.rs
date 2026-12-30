@@ -187,6 +187,7 @@ fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> La
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LayoutCacheKey {
     dark: bool,
+    eink: bool,
     surface0: Color32,
     code_fill: Color32,
     foreground: Color32,
@@ -198,6 +199,7 @@ impl LayoutCacheKey {
     fn new(p: &Palette, font_size: f32) -> Self {
         Self {
             dark: p.dark,
+            eink: p.eink,
             surface0: p.surface0,
             code_fill: p.surface2,
             foreground: p.foreground,
@@ -5092,6 +5094,12 @@ mod tests {
                 assert!(measured <= 2, "rechecked widths of {measured} rows");
             }
         }
+    }
+
+    #[test]
+    fn code_is_laid_out_anew_for_a_theme_with_bold_tokens() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        assert_ne!(LayoutCacheKey::new(&p, 14.0), LayoutCacheKey::new(&Palette { eink: true, ..p }, 14.0));
     }
 
     #[test]

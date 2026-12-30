@@ -194,7 +194,7 @@ pub fn show(ctx: &egui::Context, p: &Palette) {
             }
         };
         let fade = 1.0 - part;
-        let light = p.accent_bright.gamma_multiply(0.32 * fade);
+        let light = p.accent_bright.gamma_multiply(if p.eink { 0.0 } else { 0.32 * fade });
         let frame_stroke = Stroke::new(1.0, p.accent_bright.gamma_multiply(0.65 * fade));
         let layer = LayerId::new(Order::Debug, Id::unique("paseo_curtain"));
         let draw = || ctx.graphics_mut(|g| {

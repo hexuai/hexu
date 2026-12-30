@@ -2477,7 +2477,7 @@ fn show_group_chip(
             } else {
                 dot_color(p, status)
             };
-            ui.painter().circle_filled(Pos2::new(px, cy), 2.5, fill);
+            crate::ui::widgets::paint_status_pip(ui.painter(), Pos2::new(px, cy), status, p, fill);
         }
     }
 

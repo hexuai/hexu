@@ -53,6 +53,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     win2k::set_active(win2k);
     winxp::set_active(winxp);
     glass::set_active(state.palette.glass.is_some());
+    crate::eink::set_active(state.palette.eink);
     if titlebar::sync(&ctx, state) {
         state.changes.everything();
     }

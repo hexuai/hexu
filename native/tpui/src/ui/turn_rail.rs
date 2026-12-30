@@ -460,7 +460,7 @@ fn paint_turn_preview(
         spread: 0,
         color: Color32::from_black_alpha(if p.dark { 96 } else { 24 }),
     };
-    painter.add(Shape::from(shadow.as_shape(card, CornerRadius::same(10))));
+    painter.add(Shape::from(p.shadow(shadow).as_shape(card, CornerRadius::same(10))));
     painter.rect(
         card,
         CornerRadius::same(10),

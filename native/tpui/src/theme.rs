@@ -1,4 +1,5 @@
 use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
+use crate::eink;
 use crate::macos9;
 use crate::win2k;
 use crate::winxp;
@@ -97,11 +98,13 @@ pub enum ThemeKind {
         alias = "os9"
     )]
     MacOs9,
+    #[serde(alias = "eink", alias = "e-ink", alias = "paper")]
+    EInk,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -119,6 +122,7 @@ impl ThemeKind {
         Self::Windows2000,
         Self::WinXp,
         Self::MacOs9,
+        Self::EInk,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -140,6 +144,7 @@ impl ThemeKind {
             Self::Windows2000 => "Windows 2000",
             Self::WinXp => "Windows XP",
             Self::MacOs9 => "Mac OS 9",
+            Self::EInk => "E-ink",
         }
     }
 
@@ -161,7 +166,8 @@ impl ThemeKind {
             Self::LiquidGlass => Self::Windows2000,
             Self::Windows2000 => Self::WinXp,
             Self::WinXp => Self::MacOs9,
-            Self::MacOs9 => Self::Light,
+            Self::MacOs9 => Self::EInk,
+            Self::EInk => Self::Light,
         }
     }
 
@@ -196,6 +202,7 @@ impl ThemeKind {
             | "tahoe" => Some(Self::LiquidGlass),
             "win2k" | "windows-2000" | "windows2000" | "windows 2000" => Some(Self::Windows2000),
             "mac os 9" | "macos9" | "macos-9" | "mac-os-9" | "platinum" | "classic-mac" | "os9" => Some(Self::MacOs9),
+            "e-ink" | "eink" | "paper" => Some(Self::EInk),
             "winxp"
             | "xp"
             | "win-xp"
@@ -235,6 +242,7 @@ impl ThemeKind {
             Self::Windows2000 => win2k::DESKTOP,
             Self::WinXp => winxp::LUNA_BLUE,
             Self::MacOs9 => macos9::THUMB,
+            Self::EInk => eink::PAPER,
         }
     }
 
@@ -261,6 +269,7 @@ impl ThemeKind {
                 | Self::Windows2000
                 | Self::WinXp
                 | Self::MacOs9
+                | Self::EInk
         )
     }
 }
@@ -366,6 +375,8 @@ pub struct Palette {
     /// Draws Windows XP Luna chrome, rounded glossy buttons, orange-topped tabs and blue titlebars.
     pub winxp: bool,
     pub macos9: bool,
+    /// Lies flat, marks a state with its shape and sets code in weights of grey, see [`eink`].
+    pub eink: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -513,6 +524,9 @@ impl Palette {
                 Color32::from_rgb(0xF2, 0xF2, 0xF2), // Bright White
             ];
         }
+        if self.eink {
+            return eink::ANSI;
+        }
         let (black, bright_black, white, bright_white) = if self.dark {
             let white = Color32::from_rgb(0xD4, 0xD4, 0xD8);
             (self.surface4, self.foreground_extra_muted, white, Color32::from_rgb(0xF0, 0xF0, 0xF2))
@@ -563,6 +577,7 @@ impl Palette {
             ThemeKind::Windows2000 => Self::windows_2000(),
             ThemeKind::WinXp => Self::windows_xp(),
             ThemeKind::MacOs9 => Self::platinum(),
+            ThemeKind::EInk => eink::palette(Self::light()),
         }
     }
 
@@ -785,6 +800,16 @@ impl Palette {
         self.classic_controls()
     }
 
+    /// `shadow` as this theme casts it.
+    pub const fn shadow(&self, shadow: egui::Shadow) -> egui::Shadow {
+        if self.eink { egui::Shadow::NONE } else { shadow }
+    }
+
+    /// Whether states differ in shape and not only in color.
+    pub fn has_shaped_states(&self) -> bool {
+        self.eink || crate::motion::is_calm()
+    }
+
     /// Whether buttons and thin marks have different hues, as the amber and blue of Afterburner.
     pub const fn has_two_accents(&self) -> bool {
         let [r, _, b, _] = self.accent.to_array();
@@ -885,6 +910,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            eink: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1395,6 +1421,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            eink: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -1637,6 +1664,8 @@ pub fn apply_palette(
             }
         } else if p.winxp {
             apply_winxp_style(style);
+        } else if p.eink {
+            eink::style(style, &p);
         }
     });
     apply_calm(ctx);
@@ -1992,7 +2021,7 @@ mod tests {
             .into_iter()
             .filter(|kind| Palette::for_theme(*kind).underlines_links())
             .collect();
-        assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000]);
+        assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000, ThemeKind::EInk]);
     }
 
     #[test]
@@ -2053,7 +2082,7 @@ mod tests {
     fn macos9_aliases_and_contrast() {
         let kind = ThemeKind::MacOs9;
         assert_eq!(ThemeKind::WinXp.next(), kind);
-        assert_eq!(kind.next(), ThemeKind::Light);
+        assert_eq!(kind.next(), ThemeKind::EInk);
         assert_eq!(serde_json::to_value(kind).unwrap(), "macOs9");
         for name in ["macos9", "macos-9", "mac-os-9", "platinum", "classic-mac", "os9", "macOs9"] {
             assert_eq!(ThemeKind::from_name(name), Some(kind));

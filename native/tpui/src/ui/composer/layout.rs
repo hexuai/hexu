@@ -96,12 +96,12 @@ pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(box_radius(p)))
-        .shadow(egui::Shadow {
+        .shadow(p.shadow(egui::Shadow {
             offset: [0, 0],
             blur: if focused { 6 } else { 0 },
             spread: 4,
             color: ring,
-        })
+        }))
         .inner_margin(egui::Margin {
             left: 8,
             right: 8,

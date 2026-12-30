@@ -24,6 +24,8 @@ const CLOSING: f32 = 0.45;
 /// How far outside the border each vertex of a row is, and how much of the light shows there.
 const ACROSS: [(f32, f32); 6] =
     [(8.0, 0.0), (1.25, 0.3), (0.5, 1.0), (-0.5, 1.0), (-1.25, 0.3), (-8.0, 0.0)];
+/// The least share of the light that still shows without a glow, which leaves the line on the border.
+const LINE: f32 = 1.0;
 
 /// Rounded border centerline, clockwise from the send button at bottom right.
 #[derive(Clone, Copy)]
@@ -77,7 +79,7 @@ impl Track {
     }
 
     /// A light with its head at `head`. `shade` gives its color from the head, 0, to the end, 1.
-    fn light(&self, head: f32, tail: f32, steps: u32, shade: impl Fn(f32) -> Color32) -> Mesh {
+    fn light(&self, head: f32, tail: f32, steps: u32, glows: bool, shade: impl Fn(f32) -> Color32) -> Mesh {
         let across = ACROSS.len() as u32;
         let mut mesh = Mesh::default();
         mesh.reserve_vertices(((steps + 1) * across) as usize);
@@ -85,6 +87,7 @@ impl Track {
         for i in 0..=steps {
             let color = shade(i as f32 / steps as f32);
             for (_, share) in ACROSS {
+                let share = if glows || share >= LINE { share } else { 0.0 };
                 mesh.colored_vertex(Pos2::ZERO, color.gamma_multiply(share));
             }
         }
@@ -108,6 +111,7 @@ pub struct Circling {
     color: Color32,
     /// When it left the send button.
     since: f64,
+    glows: bool,
 }
 
 impl Circling {
@@ -121,7 +125,7 @@ impl Circling {
     pub fn mesh(&self, now: f64) -> Mesh {
         let (head, tail) = self.run(now);
         let longest = TAIL * self.track.length();
-        self.track.light(head, tail, steps(longest), |part| {
+        self.track.light(head, tail, steps(longest), self.glows, |part| {
             let rise = (part * longest / HEAD).min(1.0);
             self.color.gamma_multiply(rise * (1.0 - part).powi(2))
         })
@@ -142,7 +146,7 @@ impl Circling {
         let tail = egui::lerp(tail..=length, closed);
         let met = 1.0 - ((length - tail) / ENDS).min(1.0);
         let color = self.color.lerp_to_gamma(color, closed).gamma_multiply(left);
-        self.track.light(head, tail, steps(tail), |part| {
+        self.track.light(head, tail, steps(tail), self.glows, |part| {
             let rise = (part * tail / HEAD).min(1.0);
             let ends = (part.min(1.0 - part) * tail / ENDS).min(1.0);
             let ring = egui::lerp(ends..=1.0, met);
@@ -192,7 +196,7 @@ pub fn show(ui: &Ui, p: &Palette, agent: &str, status: AgentStatus, rect: Rect, 
         return;
     }
     let track = Track { rect: rect.shrink(0.5), radius: f32::from(radius) - 0.5 };
-    let light = Circling { track, color: p.dot_running.gamma_multiply(shown), since };
+    let light = Circling { track, color: p.dot_running.gamma_multiply(shown), since, glows: !p.eink };
     let painter = ui.painter();
     if let Some((color, part)) = motion::outcome(p, agent).filter(|_| !works) {
         let light = Circling { color: p.dot_running, ..light };
@@ -210,7 +214,7 @@ pub fn show(ui: &Ui, p: &Palette, agent: &str, status: AgentStatus, rect: Rect, 
 /// The light of an agent that works, on the message box of a picture of the window.
 pub fn show_sample(painter: &egui::Painter, p: &Palette, rect: Rect, radius: u8) {
     let track = Track { rect: rect.shrink(0.5), radius: f32::from(radius) - 0.5 };
-    let light = Circling { track, color: p.dot_running, since: 0.0 };
+    let light = Circling { track, color: p.dot_running, since: 0.0, glows: !p.eink };
     let now = painter.ctx().input(|i| i.time);
     let mesh = RefCell::new(light.mesh(now));
     pane::moving(painter, light.bounds(), now, move |painter, now| {
@@ -227,7 +231,7 @@ mod tests {
         Track { rect: Rect { min: Pos2::new(100.0, 50.0), max: Pos2::new(900.0, 150.0) }, radius: 17.5 };
 
     fn circling(since: f64) -> Circling {
-        Circling { track: TRACK, color: Color32::WHITE, since }
+        Circling { track: TRACK, color: Color32::WHITE, since, glows: true }
     }
 
     #[test]
@@ -268,6 +272,17 @@ mod tests {
             light.advance(&mut moved, now);
             assert!(moved == light.mesh(now), "at {now}");
             assert!(moved.vertices.iter().all(|v| light.bounds().expand(0.01).contains(v.pos)));
+        }
+    }
+
+    #[test]
+    fn without_a_glow_only_the_line_on_the_border_shows() {
+        let light = Circling { glows: false, ..circling(0.0) };
+        for mesh in [light.mesh(20.0), light.ring(20.0, Color32::GREEN, CLOSING)] {
+            assert!(mesh.vertices.iter().any(|v| v.color.a() > 200));
+            for row in mesh.vertices.chunks(ACROSS.len()) {
+                assert!([0, 1, 4, 5].iter().all(|&i| row[i].color == Color32::TRANSPARENT), "{row:?}");
+            }
         }
     }
 
