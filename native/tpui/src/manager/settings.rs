@@ -379,7 +379,7 @@ type Job = crossbeam_channel::Receiver<Result<Answer, String>>;
 #[derive(Default)]
 pub(super) struct SettingsRequests {
     job: Option<(String, Job)>,
-    context: Option<(String, u64, crossbeam_channel::Receiver<Option<bool>>)>,
+    context: Option<(String, u64, bool, crossbeam_channel::Receiver<Option<bool>>)>,
     live_save: Option<(String, LiveSetting, Value, Value)>,
 }
 
@@ -463,12 +463,13 @@ impl AppState {
         &mut self,
         ctx: &egui::Context,
         id: &str,
+        include_spydr: bool,
     ) -> Result<Value, &'static str> {
         let Some(pid) = self.manager_local_pid() else {
-            return Ok(live_manager_context(self, None));
+            return Ok(live_manager_context(self, None, include_spydr));
         };
         if cfg!(test) || self.manager.settings_requests.context.is_some() {
-            return Ok(live_manager_context(self, None));
+            return Ok(live_manager_context(self, None, include_spydr));
         }
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
@@ -486,7 +487,7 @@ impl AppState {
                 ctx.request_repaint();
             })
             .map_err(|_| "Could not check daemon status.")?;
-        self.manager.settings_requests.context = Some((id.to_owned(), pid, rx));
+        self.manager.settings_requests.context = Some((id.to_owned(), pid, include_spydr, rx));
         Ok(Value::Null)
     }
 
@@ -498,7 +499,7 @@ impl AppState {
         id: &str,
     ) -> Result<Value, &'static str> {
         if action == "context" {
-            return self.request_manager_context(ctx, id);
+            return self.request_manager_context(ctx, id, input["includeSpydr"] != false);
         }
         let vibe = self.vibe.active || self.vibe.minimized;
         let doc = local_document(&self.config, vibe);
@@ -703,16 +704,16 @@ impl AppState {
     }
 
     pub(super) fn finish_manager_settings(&mut self) {
-        if let Some((_, _, rx)) = &self.manager.settings_requests.context
+        if let Some((_, _, _, rx)) = &self.manager.settings_requests.context
             && let result = rx.try_recv()
             && !matches!(result, Err(crossbeam_channel::TryRecvError::Empty))
         {
-            let (id, pid, _) = self.manager.settings_requests.context.take().unwrap();
+            let (id, pid, include_spydr, _) = self.manager.settings_requests.context.take().unwrap();
             let managed = result
                 .ok()
                 .flatten()
                 .filter(|_| self.manager_local_pid() == Some(pid));
-            self.surface_reply(&id, Ok(live_manager_context(self, managed)));
+            self.surface_reply(&id, Ok(live_manager_context(self, managed, include_spydr)));
         }
         let Some((_, job)) = &self.manager.settings_requests.job else {
             return;

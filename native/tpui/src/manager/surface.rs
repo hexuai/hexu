@@ -55,6 +55,16 @@ impl AppState {
         let p = &request.payload;
         let domain = p["domain"].as_str().unwrap_or_default();
         let action = p["action"].as_str().unwrap_or_default();
+        if domain == "ui" {
+            let result = match action {
+                "active" => Ok(json!(active_ui::ActiveUiContext::capture(self))),
+                "agent_selection" => Ok(active_ui::agent_selection(self, p)),
+                _ => Err("Unknown UI inspection."),
+            };
+            let applied = result.is_ok();
+            self.surface_reply(&request.id, result);
+            return applied;
+        }
         let guarded = matches!(
             (domain, action),
             ("microvm", "destroy")

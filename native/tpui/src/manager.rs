@@ -1,3 +1,5 @@
+mod active_ui;
+pub(crate) use active_ui::{Attachment, DictationContext};
 mod bundle;
 pub(crate) use bundle::digest as plugin_digest;
 mod resources;
@@ -443,7 +445,8 @@ pub struct ManagerUiStateSnapshot {
     pub settings_level: &'static str,
     pub manager_pinned: bool,
     pub manager_name: String,
-    pub spydr: ManagerSpydrSnapshot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spydr: Option<ManagerSpydrSnapshot>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -451,8 +454,27 @@ pub struct ManagerDictationState {
     pub open: bool,
     pub text: String,
     pub auto_send_on_final: bool,
-    pub pending_prompt: Option<String>,
+    pending_prompt: Option<ManagerPrompt>,
     pub focus_input: bool,
+    pub context: DictationContext,
+    pub preview: Option<Attachment>,
+}
+
+#[derive(Clone, Debug)]
+struct ManagerPrompt {
+    text: String,
+    context: DictationContext,
+}
+
+impl ManagerDictationState {
+    fn restore(&mut self, prompt: ManagerPrompt) {
+        self.text = prompt.text;
+        self.context = prompt.context;
+        self.preview = None;
+        self.auto_send_on_final = false;
+        self.open = true;
+        self.focus_input = true;
+    }
 }
 
 struct PendingChatSplit {
@@ -537,8 +559,7 @@ impl ManagerState {
             self.open_beside_on_ready = false;
             self.ensure_call = None;
             if let Some(prompt) = self.dictation.pending_prompt.take() {
-                self.dictation.text = prompt;
-                self.dictation.open = true;
+                self.dictation.restore(prompt);
             }
             self.error = Some("Connection dropped before Manager chat could open".into());
         }
@@ -1141,14 +1162,15 @@ pub fn build_spydr_snapshot(state: &AppState) -> ManagerSpydrSnapshot {
     }
 }
 
-fn live_manager_context(state: &AppState, managed: Option<bool>) -> Value {
-    let mut ui = json!(build_ui_state_snapshot(state));
+fn live_manager_context(state: &AppState, managed: Option<bool>, include_spydr: bool) -> Value {
+    let mut ui = json!(build_ui_state(state, include_spydr));
     ui["zenMode"] = json!(state.config.zen_mode);
     ui["tabsOnLeft"] = json!(state.config.tabs_on_left);
-    ui["tabGroups"] = json!(state.tab_groups.groups);
     ui["vibeMinimized"] = json!(state.vibe.minimized);
-    ui["spydr"]["workspaceTabOpen"] = json!(state.has_spydr_tab());
-    ui["spydr"]["timelineOpen"] = json!(state.spydr.view.timeline_open());
+    if include_spydr {
+        ui["spydr"]["workspaceTabOpen"] = json!(state.has_spydr_tab());
+        ui["spydr"]["timelineOpen"] = json!(state.spydr.view.timeline_open());
+    }
     ui["resources"] = json!({
         "view": state.process_page.view(),
         "qosAvailable": state.resource_qos_available(),
@@ -1168,6 +1190,10 @@ fn live_manager_context(state: &AppState, managed: Option<bool>) -> Value {
 }
 
 pub fn build_ui_state_snapshot(state: &AppState) -> ManagerUiStateSnapshot {
+    build_ui_state(state, true)
+}
+
+fn build_ui_state(state: &AppState, include_spydr: bool) -> ManagerUiStateSnapshot {
     let theme = state
         .config
         .active_plugin_theme
@@ -1205,7 +1231,7 @@ pub fn build_ui_state_snapshot(state: &AppState) -> ManagerUiStateSnapshot {
         settings_level,
         manager_pinned: state.config.manager_pinned,
         manager_name: state.manager_display_name().to_owned(),
-        spydr: build_spydr_snapshot(state),
+        spydr: include_spydr.then(|| build_spydr_snapshot(state)),
     }
 }
 
@@ -1512,6 +1538,16 @@ impl AppState {
             self.show_toast("Manager plugin is not enabled or connected");
             return;
         }
+        let selection = crate::ui::manager_dictation::selected_chat_text(ctx, |agent| {
+            self.active_view == ActiveView::Conversation
+                && self.split_layout.as_ref().map_or_else(
+                    || self.selected_agent_id.as_deref() == Some(agent),
+                    |layout| layout.pane_for_agent(agent)
+                        .is_some_and(|id| layout.maximized_pane().is_none_or(|pane| pane == id)),
+                )
+        });
+        self.manager.dictation.context = DictationContext::capture(self, selection.as_deref());
+        self.manager.dictation.preview = None;
         self.manager.dictation.open = true;
         self.manager.dictation.text.clear();
         self.manager.dictation.auto_send_on_final = false;
@@ -1523,16 +1559,16 @@ impl AppState {
     }
 
     /// Handles releasing the Manager dictation shortcut (`Ctrl+Space`).
-    /// When held long enough (`held_to_talk`), finalizes dictation and auto-sends to Manager.
+    /// Releasing a hold finishes transcription so the user can review attachments.
     pub(crate) fn release_manager_dictation_hold(&mut self, ctx: &egui::Context, held_to_talk: bool) {
         if !self.manager.dictation.open {
             return;
         }
         if held_to_talk {
             if self.dictation.is_recording() {
-                self.manager.dictation.auto_send_on_final = true;
+                self.manager.dictation.auto_send_on_final = self.manager.dictation.context.is_empty();
                 self.finish_dictation(ctx);
-            } else if !self.manager.dictation.text.trim().is_empty() {
+            } else if self.manager.dictation.context.is_empty() {
                 self.submit_manager_dictation(ctx);
             }
         } else {
@@ -1570,6 +1606,8 @@ impl AppState {
         self.manager.dictation.text.clear();
         self.manager.dictation.auto_send_on_final = false;
         self.manager.dictation.focus_input = false;
+        self.manager.dictation.context = Default::default();
+        self.manager.dictation.preview = None;
         self.changes.everything();
     }
 
@@ -1586,20 +1624,25 @@ impl AppState {
         self.manager.dictation.text.clear();
         self.manager.dictation.auto_send_on_final = false;
         self.manager.dictation.focus_input = false;
-        self.send_prompt_to_manager(ctx, prompt);
+        let context = std::mem::take(&mut self.manager.dictation.context);
+        self.manager.dictation.preview = None;
+        self.send_manager_prompt(ctx, ManagerPrompt { text: prompt, context });
         true
     }
 
     /// Sends `prompt` straight to the Manager agent, ensuring the agent exists first if needed.
     pub(crate) fn send_prompt_to_manager(&mut self, ctx: &egui::Context, prompt: String) {
+        self.send_manager_prompt(ctx, ManagerPrompt { text: prompt, context: Default::default() });
+    }
+
+    fn send_manager_prompt(&mut self, ctx: &egui::Context, prompt: ManagerPrompt) {
         if !self.manager_available() {
-            self.manager.dictation.text = prompt;
-            self.manager.dictation.open = true;
+            self.manager.dictation.restore(prompt);
             self.show_toast("Could not send to Manager: plugin is not connected");
             return;
         }
         if let Some(agent_id) = self.manager.agent_id.clone() {
-            self.dispatch_manager_message(ctx, agent_id, prompt);
+            self.dispatch_manager_message(ctx, agent_id, prompt.context.attach(&prompt.text));
             return;
         }
         self.manager.dictation.pending_prompt = Some(prompt);
@@ -1814,7 +1857,7 @@ impl AppState {
                             }
                             self.changes.pane(Pane::Sidebar);
                             if let Some(prompt) = pending_prompt {
-                                self.dispatch_manager_message(ctx, reply.agent_id.clone(), prompt);
+                                self.dispatch_manager_message(ctx, reply.agent_id.clone(), prompt.context.attach(&prompt.text));
                             }
                             if open {
                                 self.show_manager_chat(reply.agent_id, beside);
@@ -1824,8 +1867,7 @@ impl AppState {
                             let msg = "Manager plugin returned an empty agent ID";
                             self.manager.error = Some(msg.to_owned());
                             if let Some(prompt) = pending_prompt {
-                                self.manager.dictation.text = prompt;
-                                self.manager.dictation.open = true;
+                                self.manager.dictation.restore(prompt);
                             }
                             if open || self.manager.dictation.open {
                                 self.show_toast(msg);
@@ -1835,8 +1877,7 @@ impl AppState {
                             let msg = format!("Invalid Manager reply: {err}");
                             self.manager.error = Some(msg.clone());
                             if let Some(prompt) = pending_prompt {
-                                self.manager.dictation.text = prompt;
-                                self.manager.dictation.open = true;
+                                self.manager.dictation.restore(prompt);
                             }
                             if open || self.manager.dictation.open {
                                 self.show_toast(msg);
@@ -1847,8 +1888,7 @@ impl AppState {
                         let msg = format!("Could not open Manager chat: {reason}");
                         self.manager.error = Some(msg.clone());
                         if let Some(prompt) = pending_prompt {
-                            self.manager.dictation.text = prompt;
-                            self.manager.dictation.open = true;
+                            self.manager.dictation.restore(prompt);
                         }
                         if open || self.manager.dictation.open {
                             self.show_toast(msg);
@@ -4341,12 +4381,87 @@ mod tests {
         state.daemon_url = "wss://user:secret@localhost/?token=secret".into();
         state.config.zen_mode = true;
         state.plugins[0].path = "secret".into();
-        let ui = live_manager_context(&state, Some(true));
+        let ui = live_manager_context(&state, Some(true), true);
         assert!(!ui.to_string().contains("secret"));
         assert_eq!(ui["zenMode"], true);
         assert_eq!(ui["daemon"]["tpManaged"], true);
         assert_eq!(ui["installedPlugins"][0]["id"], PLUGIN);
         assert_eq!(ui["spydr"]["timelineOpen"], false);
+    }
+
+    #[test]
+    fn manager_active_ui_reports_live_tab_selection_and_visible_splits() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.workspaces.insert("ws".into(), crate::protocol::WorkspaceDescriptor {
+            id: "ws".into(), name: "Feature".into(), project_id: Some("project".into()),
+            project_display_name: Some("Project".into()), workspace_directory: Some("/repo/feature".into()),
+            ..Default::default()
+        });
+        state.selected_workspace_id = Some("ws".into());
+        for id in ["review", "draft"] {
+            let agent = AgentSnapshot { id: id.into(), title: Some(format!("{id} chat")),
+                workspace_id: Some("ws".into()), status: "idle".into(), ..Default::default() };
+            state.agents.insert(id.into(), crate::state::AgentEntry::from_snapshot(agent, None));
+        }
+        state.open_tabs = (0..300).map(|i| format!("chat-{i}")).collect();
+        state.open_tabs.extend(["review".into(), "draft".into()]);
+        state.selected_agent_id = Some("review".into());
+        let group = state.tab_groups.create_group(Some("review".into()), None);
+        state.tab_groups.toggle_pin("review");
+        state.split_layout = crate::tabs_layout::SplitLayout::from_contents(
+            &[PaneContent::agent("review"), PaneContent::browser(Some("docs".into()))],
+            SplitAxis::Horizontal,
+        );
+        state.browser.tabs.push(crate::browser::BrowserTabSummary {
+            browser_id: "docs".into(), title: "Documentation".into(), ..Default::default()
+        });
+
+        let inspect = request(json!({"domain": "ui", "action": "active"}));
+        assert!(state.apply_manager_action(&ctx, &inspect));
+        let ui = response(&mut rx)["data"].clone();
+        assert_eq!(ui["activeView"], "conversation");
+        assert_eq!(ui["selectedWorkspace"], json!({
+            "id": "ws", "name": "Feature", "projectId": "project", "projectName": "Project", "cwd": "/repo/feature",
+        }));
+        assert_eq!(ui["selectedAgent"], json!({
+            "id": "review", "title": "review chat", "status": "idle", "workspaceId": "ws",
+        }));
+        assert_eq!(ui["activeTab"]["id"], "review");
+        assert_eq!(ui["activeTab"]["groupId"], group);
+        assert_eq!(ui["activeTab"]["pinned"], true);
+        assert_eq!(ui["openTabs"][0]["active"], true);
+        assert_eq!(ui["openTabs"][1]["id"], "docs");
+        assert_eq!(ui["openTabs"][1]["active"], false);
+        assert_eq!(ui["openTabs"][1]["splitPane"], 2);
+        assert_eq!(ui["focusedPane"], 1);
+        assert_eq!(ui["visibleSplits"].as_array().unwrap().len(), 2);
+        assert_eq!(ui["visibleSplits"][1]["content"]["title"], "Documentation");
+        assert!(ui.to_string().len() < 3_000);
+
+        let selection = request(json!({"domain": "ui", "action": "agent_selection",
+            "agentIds": ["review", "draft", "closed"]}));
+        assert!(state.apply_manager_action(&ctx, &selection));
+        let reply = response(&mut rx);
+        assert_eq!(reply["data"], json!({"selectedAgentId": "review", "openTabs": ["review", "draft"]}));
+
+        assert!(state.split_layout.as_mut().unwrap().toggle_maximize(Some(2)));
+        assert!(state.apply_manager_action(&ctx, &inspect));
+        let ui = response(&mut rx)["data"].clone();
+        assert_eq!(ui["focusedPane"], 2);
+        assert_eq!(ui["visibleSplits"].as_array().unwrap().len(), 1);
+        assert_eq!(ui["activeTab"]["kind"], "browser");
+        assert_eq!(ui["activeTab"]["title"], "Documentation");
+        assert!(state.apply_manager_action(&ctx, &selection));
+        assert_eq!(response(&mut rx)["data"]["selectedAgentId"], Value::Null);
+
+        state.active_view = ActiveView::Settings;
+        assert!(state.apply_manager_action(&ctx, &inspect));
+        let ui = response(&mut rx)["data"].clone();
+        assert_eq!(ui["activeTab"]["title"], "Settings");
+        assert_eq!(ui["focusedPane"], Value::Null);
+        assert_eq!(ui["visibleSplits"], json!([]));
+        assert!(live_manager_context(&state, None, false).get("spydr").is_none());
     }
 
     #[test]
@@ -5466,18 +5581,19 @@ mod tests {
 
         // Snapshot includes Spydr run details, settings, and counts.
         let snap = build_ui_state_snapshot(&state);
-        assert!(snap.spydr.enabled);
-        assert_eq!(snap.spydr.total_run_count, 1);
-        assert_eq!(snap.spydr.runs.len(), 1);
-        assert_eq!(snap.spydr.runs[0].id, root_id);
-        assert_eq!(snap.spydr.runs[0].workspace_id.as_deref(), Some("ws-tp"));
-        assert_eq!(snap.spydr.settings.workers, 2);
-        assert_eq!(snap.spydr.settings.merge, "reconcile");
+        let spydr = snap.spydr.unwrap();
+        assert!(spydr.enabled);
+        assert_eq!(spydr.total_run_count, 1);
+        assert_eq!(spydr.runs.len(), 1);
+        assert_eq!(spydr.runs[0].id, root_id);
+        assert_eq!(spydr.runs[0].workspace_id.as_deref(), Some("ws-tp"));
+        assert_eq!(spydr.settings.workers, 2);
+        assert_eq!(spydr.settings.merge, "reconcile");
         assert!(state.apply_manager_action(
             &ctx,
             &request(json!({"domain":"views","action":"spydr_timeline"})),
         ));
-        assert_eq!(live_manager_context(&state, None)["spydr"]["timelineOpen"], true);
+        assert_eq!(live_manager_context(&state, None, true)["spydr"]["timelineOpen"], true);
 
         // Grow subtasks and verify focus_task selects the subtask and triggers spydr.task.<id> ping.
         let children = state.spydr.grow(root_id, &["Cold start", "Frame timing"]);

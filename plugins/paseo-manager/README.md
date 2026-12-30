@@ -1,6 +1,6 @@
 # Paseo Manager
 
-Operates workspaces, agents, schedules, and live TPUI controls from a persistent chat (`tp` enables it by default). Open from the pinned sidebar/vertical-tabs row (Shift-click opens beside current view). Dictate anywhere: hold `Cmd+Space` (macOS) or `Alt+Space` (Linux/Windows).
+Operates workspaces, agents, schedules, and live TPUI controls from a persistent chat (`tp` enables it by default). Open from the pinned sidebar/vertical-tabs row (Shift-click opens beside current view). Hold `Ctrl+Space` to dictate. Review the captured UI context, remove any attachments, then send.
 
 ## Using Manager
 
@@ -50,6 +50,7 @@ Window actions need exactly one connected TPUI window sending `replies: true` on
 
 - Chat: `manager.status`, `manager.ensure_agent`, `manager.set_pinned`, `manager.set_name` / `manager_set_name` (updates title, pinned row, dictation prompt; also row menu / **Settings → Sidebar**; unpin in same places).
 - Memory (<=200 entries): `manager.memory.{remember,recall,list,forget}`; Memory tab supports editing, confirmed delete, **Compress**; atomic `0600` writes to `state.json` and `memory.json`.
-- `manager.context.snapshot`, `manager.agents.{search,detach,bulk_action,manage}`, `manager.workspaces.action`.
+- Context: `manager_active_ui` reads current focus. `manager.context.snapshot` summarizes the host and TPUI and includes short Spydr previews when requested.
+- `manager.agents.{search,detach,bulk_action,manage}`, `manager.workspaces.action`.
 - `manager.inbox.{list,action}`, `manager.spydr.{list,action}`.
 - `manager.plugins.set_enabled`, `manager.sortie.{sessions,profiles,action}`.

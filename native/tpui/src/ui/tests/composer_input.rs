@@ -513,7 +513,7 @@ fn ctrl_c_and_ctrl_x_translate_to_copy_and_cut_events() {
 }
 
 #[test]
-fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits_or_cancels() {
+fn manager_dictation_shortcut_captures_context_and_reviews_before_sending() {
     let (ctx, mut state) = test_ctx_and_state();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let (_ev_tx, ev_rx) = crossbeam_channel::unbounded();
@@ -594,7 +594,12 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
     assert!(matches!(state.space_hold, Some(SpaceHold::ManagerHeld { .. })));
     assert_eq!(state.composer_text, "draft text ");
 
-    // 3. Releasing after hold threshold finalizes dictation and auto-sends to Manager agent.
+    let captured = state.manager.dictation.context.items()
+        .find(|(kind, _, _)| *kind == crate::manager::Attachment::Active).unwrap().2;
+    assert_eq!(captured["activeView"], "conversation");
+    state.active_view = crate::state::ActiveView::Settings;
+
+    // Releasing after the hold threshold transcribes and leaves the attachments available for review.
     run_frame(
         2.35,
         vec![egui::Event::Key {
@@ -606,8 +611,10 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
         }],
         &mut state,
     );
-    assert!(state.manager.dictation.auto_send_on_final);
+    assert!(!state.manager.dictation.auto_send_on_final);
     state.handle_manager_dictation_final(&ctx, "pin workspace api to top".into());
+    assert!(state.manager.dictation.open);
+    assert!(state.submit_manager_dictation(&ctx));
     assert!(!state.manager.dictation.open);
     let mut cmds = Vec::new();
     while let Ok(cmd) = rx.try_recv() {
@@ -617,7 +624,8 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
         cmds.iter().any(|c| matches!(
             c,
             UiCommand::SendMessage { agent_id, text, .. }
-                if agent_id == "mgr-agent-1" && text == "pin workspace api to top"
+                if agent_id == "mgr-agent-1" && text.starts_with("pin workspace api to top\n\n<tpui-context>")
+                    && text.contains("\"activeView\":\"conversation\"")
         )),
         "expected SendMessage directly to Manager agent, got {cmds:?}"
     );

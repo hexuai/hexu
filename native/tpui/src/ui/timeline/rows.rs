@@ -750,11 +750,12 @@ fn show_row(
             find::enter_row(Some(row.id));
             md.render_with_images(ui, p, ctx.md_style(), ctx.cwd, None, Some(ctx.images()));
             find::enter_row(None);
+            let selection = md.active_selection_text(ui, ctx.agent_id);
             if ctx.opts.quote_actions {
                 let body = Rect::from_min_max(top, Pos2::new(top.x + width, ui.cursor().top()));
                 let row_quote = AssistantQuote::row_id(ui, ctx.agent_id, row.id);
-                AssistantQuote::observe_row(ui, row_quote, body);
-                if let Some(selected) = md.active_selection_text(ui) {
+                AssistantQuote::observe_row(ui, row_quote, body, ctx.agent_id);
+                if let Some(selected) = selection {
                     AssistantQuote::set_markdown_selection(ui, row_quote, selected);
                 }
             }
