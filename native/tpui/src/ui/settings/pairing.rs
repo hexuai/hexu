@@ -180,7 +180,7 @@ impl Pairing {
                         )
                     });
                     if let Some(texture) = texture {
-                        paint(ui, texture);
+                        paint(ui, p, texture);
                     } else {
                         ui.label(muted(
                             p,
@@ -231,7 +231,7 @@ fn image(qr: &Qr) -> ColorImage {
     ColorImage::new([n, n], pixels)
 }
 
-fn paint(ui: &mut Ui, texture: &TextureHandle) {
+fn paint(ui: &mut Ui, p: &Palette, texture: &TextureHandle) {
     let scale = ui.ctx().pixels_per_point();
     let n = texture.resolution()[0] as f32;
     let module = (ui.available_width().min(320.0) * scale / n)
@@ -243,12 +243,10 @@ fn paint(ui: &mut Ui, texture: &TextureHandle) {
     let origin = (rect.min.to_vec2() * scale).round() / scale;
     let rect = Rect::from_min_size(origin.to_pos2(), size);
     if ui.is_rect_visible(rect) {
-        ui.painter().image(
-            texture.id(),
-            rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let radius = if p.win2k { 0.0 } else { 6.0 };
+        ui.painter()
+            .add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture.id(), uv));
     }
 }
 
@@ -355,7 +353,7 @@ mod tests {
             state.config.theme = theme;
             let out = frame(&ctx, &mut state, vec![]);
             assert_eq!(first, texture_id(&state));
-            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id == first && m.vertices.iter().all(|v| v.color == Color32::WHITE))), "{theme:?}");
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill_texture_id() == first && r.fill == Color32::WHITE)), "{theme:?}");
         }
         let copy = click(&ctx, &mut state, "Copy pairing link");
         assert!(
@@ -473,14 +471,14 @@ mod tests {
             ctx.set_pixels_per_point(scale);
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.add_space(3.5);
-                paint(ui, &texture);
+                paint(ui, &Palette::for_theme(ThemeKind::Light), &texture);
             });
             out.textures_delta.clear();
             let rect = out
                 .shapes
                 .iter()
                 .find_map(|s| match &s.shape {
-                    egui::Shape::Mesh(m) if m.texture_id == texture.id() => Some(m.calc_bounds()),
+                    egui::Shape::Rect(r) if r.fill_texture_id() == texture.id() => Some(r.rect),
                     _ => None,
                 })
                 .unwrap();
