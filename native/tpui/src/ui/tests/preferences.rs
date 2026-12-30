@@ -490,3 +490,46 @@ fn a_preview_matches_fresh_paint_after_scrolling_or_changing_the_grid() {
         assert!(replay == fresh);
     }
 }
+
+#[test]
+fn a_preview_follows_colors_that_change_under_the_same_name() {
+    use crate::pane::{Changes, Panes, take_counts};
+    let (ctx, state) = test_ctx_and_state();
+    let mut panes = Panes::for_renderer();
+    let mut paint = |colors: &[Palette], fresh: bool| {
+        let mut changes = Changes::default();
+        if fresh {
+            changes.everything();
+        }
+        take_counts();
+        let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| {
+            flow::begin_pass(false);
+            motion::begin_pass();
+            panes.begin(&ctx, &state, std::mem::take(&mut changes));
+            let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 160.0));
+            let mut card = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            settings::theme_card(&mut card, "Auto", colors, false, 200.0, &state.palette);
+            panes.end(&ctx);
+        });
+        out.textures_delta.clear();
+        let paints = take_counts().get("Appearance painted").copied().unwrap_or(0);
+        let meshes = ctx.tessellate(out.shapes, out.pixels_per_point).into_iter().map(|job| {
+            let egui::epaint::Primitive::Mesh(mesh) = job.primitive else { panic!("expected a mesh") };
+            (job.clip_rect, mesh)
+        });
+        (paints, meshes.collect::<Vec<_>>())
+    };
+    let [light, dark, zinc] = [ThemeKind::Light, ThemeKind::PaseoDark, ThemeKind::Zinc].map(Palette::for_theme);
+    for colors in [&[light, dark][..], &[light, zinc], &[zinc, light], &[zinc]] {
+        let (painted, first) = paint(colors, false);
+        assert_eq!(painted, 1);
+        let (_, fresh) = paint(colors, true);
+        assert!(first == fresh);
+        for _ in 0..8 {
+            paint(colors, false);
+        }
+        let (painted, replay) = paint(colors, false);
+        assert_eq!(painted, 0);
+        assert!(replay == fresh);
+    }
+}
