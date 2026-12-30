@@ -263,8 +263,12 @@ impl Stage {
         } else {
             sight.draw_lines(&painter);
         }
+        let has_active_ping = crate::ui::ping::active_target(ui.ctx()).is_some();
         for (id, rect) in rects.iter().filter(|(_, rect)| scene.view.intersects(**rect)) {
             sight.draw_card(ui, &painter, *id, *rect, &responses[id]);
+            if has_active_ping {
+                crate::ui::ping::mark_viewport(ui, &format!("spydr.task.{id}"), *rect);
+            }
         }
         let mut lights = scene.texture.map(Canvas::new);
         for (id, rect) in &rects {
