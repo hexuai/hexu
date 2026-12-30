@@ -5,10 +5,11 @@
 //! waterfall with time ruler, vertical gridlines, synchronized hover crosshair, category
 //! breakdown bar, filter pills, and chronological vs. slowest-first ranking.
 
+use crate::display::{format_duration_secs, plural};
 use crate::icons::Icon;
 use crate::motion;
 use crate::pane;
-use crate::state::{TimelineRow, TimelineRowKind, format_duration_secs, plural};
+use crate::state::{TimelineRow, TimelineRowKind};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::widgets::{
     cached_no_wrap_galley, hover_fill, paint_cached_text, paint_hover,

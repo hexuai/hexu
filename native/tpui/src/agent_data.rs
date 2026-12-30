@@ -1,6 +1,7 @@
 //! Read-only inventory of agent sessions, memories and other files by project in folders such as
 //! `~/.claude` and `~/.codex`.
 
+use crate::display::single_line_summary;
 use crate::folder_sizes::Measured;
 use crate::perf;
 use crate::places::{self, Places};
@@ -8,7 +9,6 @@ use crate::scratch::{History, encode_claude_cwd, own_use, size_of, spread, unix_
 use crate::session::{state_dir, write_private};
 use crate::sidebar_tree::normalize_folder_path;
 use crate::state::{AppState, ConnectionState};
-use crate::ui::widgets::single_line_summary;
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -2,11 +2,11 @@
 
 use crate::ask::Ask;
 use crate::client::UiCommand;
+use crate::display::{plural, single_line_summary};
 use crate::icons::Icon;
 use crate::processes::terminal_is_idle;
 use crate::protocol::BackgroundWorkItem;
-use crate::state::{AppState, ConnectionState, plural};
-use crate::ui::widgets::single_line_summary;
+use crate::state::{AppState, ConnectionState};
 use crossbeam_channel::{Receiver, TryRecvError};
 use serde_json::Value;
 use std::path::Path;

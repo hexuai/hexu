@@ -9,10 +9,11 @@ mod skybox;
 use crate::agent_graph::{
     AgentGraph, BUCKETS, Body, Galaxy, Link, LinkKind, MOST_LINES, NameSide, System, Vec3, chance, radius_of,
 };
+use crate::display::{format_compact_count, plural, relative_time};
 use crate::icons::Icon;
 use crate::motion;
 use crate::protocol::AgentStatus;
-use crate::state::{AppState, ConnectionState, format_compact_count, plural, relative_time};
+use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
 use crate::ui::frame_stats::STRIP;
 use crate::ui::widgets::{

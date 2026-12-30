@@ -4,13 +4,14 @@ use crate::alerts::{self, Alert, AlertTarget};
 use crate::ask::{Ask, CommandTarget, RenameTarget};
 use crate::client::{Presence, UiCommand};
 use crate::config::{AlertMode, SendBehavior};
+use crate::display::home_relative;
 use crate::protocol::{
     AttentionReason, BackgroundWorkItem, PluginNotification, PluginNotificationTarget,
     ProjectDescriptor, WorkspaceDescriptor,
 };
 use crate::plugin_aot::{AotPluginCommand, PluginUiEvent};
 use crate::queue::{MessageQueue, Sender};
-use crate::state::{ActiveView, AppState, ConnectionState, StagedProviderSwitch, TimelineRowKind, home_relative};
+use crate::state::{ActiveView, AppState, ConnectionState, StagedProviderSwitch, TimelineRowKind};
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;

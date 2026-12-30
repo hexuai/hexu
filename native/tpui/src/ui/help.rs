@@ -1,8 +1,9 @@
 //! The help button of the sidebar: how the connection and this window are doing, and where to ask.
 
+use crate::display::format_latency;
 use crate::icons::Icon;
 use crate::protocol::ServerInfo;
-use crate::state::{AppState, ConnectionState, RTT_HISTORY, format_latency};
+use crate::state::{AppState, ConnectionState, RTT_HISTORY};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
     IconButton, MenuRow, lines_tooltip, menu_row, menu_separator, muted, neutral_fill,

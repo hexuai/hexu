@@ -213,7 +213,7 @@ pub struct Outcome {
 }
 
 fn change(group: Group, percent: Option<u32>, all: usize) -> Outcome {
-    use crate::state::error_text;
+    use crate::display::error_text;
     if let Err(error) = apply(&group, percent, all) {
         let message = format!("Could not change the CPU limit: {}", error_text(&error));
         return Outcome { message, applied: None };

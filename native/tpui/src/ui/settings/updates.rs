@@ -6,8 +6,8 @@ use super::{
     section_gap, section_heading, setting_row, setting_row_with, status_row_with,
 };
 use crate::config::{AppConfig, SettingsLevel};
+use crate::display::plural;
 use crate::releases::ReleaseStatus;
-use crate::state::plural;
 use crate::theme::ui_font;
 use crate::tp::{self, Local, Trouble, UpdateCheck, UpdateOutcome};
 use crate::ui::widgets::{
