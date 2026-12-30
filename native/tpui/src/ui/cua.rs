@@ -530,7 +530,7 @@ fn show_private_desktop_card(
             });
         });
 
-        option_row(ui, p, "Workspace folder", |ui| {
+        option_row(ui, p, "Workspace", |ui| {
             ui.add_enabled_ui(!busy, |ui| {
                 if let Some(share) = segmented_control(
                     ui,
