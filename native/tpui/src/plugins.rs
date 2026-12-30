@@ -483,6 +483,8 @@ pub struct AgentRoute {
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionsStateView {
     #[serde(default)]
+    pub local_sign_in_import: bool,
+    #[serde(default)]
     pub accounts: Vec<SubscriptionAccount>,
     #[serde(default)]
     pub agents: Vec<AgentRoute>,

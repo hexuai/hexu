@@ -533,6 +533,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         };
         if !wizard.show(ui, state) {
             state.setup = Some(wizard);
+            accounts::show_account_dialog(&ctx, state);
         }
         show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0));
         if win2k || winxp {
@@ -4406,24 +4407,25 @@ mod tests {
         };
         state.config.setup_pending = true;
         state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-        for name in ["Focus", "Discard desktop changes"] {
+        for name in ["Simple", "Continue", "Skip for now", "Skip for now", "Discard preferences"] {
             click(name, &mut state);
         }
         assert!(state.setup.is_none());
         assert_eq!(state.config, original);
         state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-        for name in ["Multi-agent", "Continue", "Continue", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
+        for name in ["Expert", "Continue", "Skip for now", "Skip for now", "Workspace presets", "Multi-agent preset", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
             click(name, &mut state);
         }
         assert!(state.setup.is_none());
         assert!(state.config.sidebar_show_agents && state.config.list_subagents);
+        assert_eq!(state.config.settings_level, crate::config::SettingsLevel::Expert);
         assert_ne!(state.active_view, ActiveView::ImportSessions);
 
         let (mut state, mut sent) = crate::session_import::tests::connected(&["claude"]);
         state.active_view = ActiveView::Settings;
         state.config.builtin_plugin_uis.import_sessions = false;
         state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-        for name in ["Customize", "Continue", "Continue", "Continue", "Continue", "Choose sessions", "Review"] {
+        for name in ["Continue", "Continue", "Skip for now", "Continue", "Continue", "Choose sessions", "Review"] {
             click(name, &mut state);
         }
         assert!(crate::session_import::tests::asks(&mut sent).is_empty());

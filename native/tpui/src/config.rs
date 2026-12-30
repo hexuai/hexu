@@ -1382,6 +1382,23 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Apply only the preferences edited in setup so background updates survive.
+    pub(crate) fn apply_setup(&mut self, draft: &Self) {
+        self.settings_level = draft.settings_level;
+        self.density = draft.density;
+        self.tabs_on_left = draft.tabs_on_left;
+        self.sidebar_show_agents = draft.sidebar_show_agents;
+        self.list_subagents = draft.list_subagents;
+        self.show_cpu_use = draft.show_cpu_use;
+        self.show_overview = draft.show_overview;
+        self.animate_interface = draft.animate_interface;
+        self.animate_home = draft.animate_home;
+        self.auto_expand_reasoning = draft.auto_expand_reasoning;
+        self.send_shortcut = draft.send_shortcut;
+        self.set_alert_mode(draft.alert_mode());
+        self.alerts.sound = draft.alerts.sound;
+    }
+
     /// Whether the interface moves: Zen mode overrides the setting without changing it.
     pub const fn animates_interface(&self) -> bool {
         self.animate_interface && !self.zen_mode
