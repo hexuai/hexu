@@ -321,7 +321,7 @@ pub fn set_calm(calm: bool) -> bool {
     CALM.replace(calm) != calm
 }
 
-/// Sets the share of the colour that is gone from the window, from 0 to 1.
+/// Sets mesh desaturation from full color (0) to grayscale (1).
 pub fn set_desaturation(amount: f32) {
     let amount = amount.clamp(0.0, 1.0);
     // One amount for the whole process, while tests that compare colours run side by side.
@@ -334,7 +334,7 @@ pub fn set_desaturation(amount: f32) {
     DESATURATION.set(amount);
 }
 
-/// The share of the colour that is gone from the window.
+/// Current mesh desaturation, also used by glass callbacks.
 pub fn desaturation() -> f32 {
     DESATURATION.get()
 }
@@ -362,27 +362,25 @@ pub(crate) enum ZenControl {
     Search,
 }
 
-/// Where a control is on its way from `slot` (0) to `home` (1). It keeps to the edge of the window and
-/// passes over the page instead of across its text.
+/// A quadratic arc from the Zen slot (0) to the normal position (1) bends toward the top edge.
 pub(crate) fn zen_control_position(home: Pos2, slot: Pos2, flight: f32) -> Pos2 {
     let bend = home.lerp(slot, 0.5).lerp(Pos2::new(home.x, slot.y), 0.6);
     slot.lerp(bend, flight).lerp(bend.lerp(home, flight), flight)
 }
 
-/// How strongly a control shows on its way: faint in the middle of a long one.
+/// Long flights dim at the midpoint. Stationary controls stay opaque.
 pub(crate) fn zen_control_opacity(home: Pos2, slot: Pos2, flight: f32) -> f32 {
     let far = (home.distance(slot) / 240.0).min(1.0);
     1.0 - 2.0 * flight * (1.0 - flight) * far
 }
 
-/// How long the window takes into Zen mode or out of it, in seconds.
+/// Duration of a full transition in either direction, in seconds.
 const ZEN_TIME: f64 = 1.2;
 
-/// The transition into Zen mode and out of it. Each part of the window follows its own stretch of one
-/// way, so leaving is entering played backwards, and turning back midway goes on from the same picture.
+/// All curves share one clock so reversing midway retraces the same path.
 #[derive(Default)]
 pub struct ZenPanels {
-    /// The time of the last frame, and how far the window was: 0 is normal and 1 is Zen mode.
+    /// Last frame time and linear progress from normal (0) to Zen (1).
     last: Option<(f64, f64)>,
     homes: [Option<Pos2>; 4],
 }
@@ -414,8 +412,7 @@ impl ZenPanels {
         (part * part * (3.0 - 2.0 * part)) as f32
     }
 
-    /// The share of the side panels that is in the window. Both follow the same curve: one after the
-    /// other, they would push the text to one side and back.
+    /// Both docks move together to avoid pushing the conversation from side to side.
     pub fn visibility(&self) -> f32 {
         1.0 - self.eased(0.05, 0.85)
     }
@@ -425,7 +422,7 @@ impl ZenPanels {
         1.0 - self.eased(0.0, 0.4)
     }
 
-    /// The share of the colour that is gone, for [`set_desaturation`].
+    /// Grayscale blend for [`set_desaturation`].
     pub fn desaturation(&self) -> f32 {
         self.eased(0.0, 0.8)
     }
@@ -448,18 +445,17 @@ impl ZenPanels {
         1.0 - self.eased(start, start + 0.8)
     }
 
-    /// Whether pages leave out what Zen mode hides. Not at once, or it would be gone before the window
-    /// begins to move.
+    /// Hide the home illustration halfway through the transition.
     pub fn page_is_zen(&self) -> bool {
         self.depth() >= 0.5
     }
 
-    /// Whether the window is between the two.
+    /// Whether the controls are in transit.
     pub fn flying(&self) -> bool {
         self.depth() > 0.0 && self.depth() < 1.0
     }
 
-    /// Whether the window is all the way in Zen mode.
+    /// Whether the controls have settled in Zen mode.
     pub fn in_zen(&self) -> bool {
         self.depth() == 1.0
     }
@@ -975,7 +971,7 @@ mod tests {
         [1.0 - panels.visibility(), 1.0 - panels.tabs(), panels.desaturation(), panels.bar(), zen, vibe, search, focus]
     }
 
-    /// The looks of a window that turns to `zen` before the frames in `turns`, 60 frames a second.
+    /// Sample at 60 Hz, reversing direction after each frame listed in `turns`.
     fn zen_looks(frames: usize, turns: &[usize]) -> Vec<[f32; 8]> {
         let mut panels = ZenPanels::default();
         panels.update(0.0, false, true);
