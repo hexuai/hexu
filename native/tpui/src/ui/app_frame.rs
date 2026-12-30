@@ -566,6 +566,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.scrolling.stop();
     }
     handle_file_drag_drop(&ctx, state);
+    if let Some(reference) = crate::board::take_pending_reference(&ctx)
+        && let Err(error) = state.open_board_reference(reference)
+    {
+        state.show_toast(error);
+    }
     tab_drag::finish_frame(&ctx, state);
     if let Some(notice) = media::take_notice(&ctx) {
         state.show_toast(notice);
