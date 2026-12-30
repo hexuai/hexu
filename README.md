@@ -66,6 +66,15 @@ Experimental Porffor build on `main` uses [Paseo v0.23.2](https://github.com/mac
 - [`tp status` / `tp doctor`](docs/guides/daemon.md#diagnostics); review Standard Paseo warning before [switching local daemons](docs/guides/tpui.md#local-daemon-control) or setting [resource limits](docs/guides/daemon.md#memory-and-cpu-limits)
 - [`tp ssh`](docs/guides/daemon.md#connect-over-ssh-tp-ssh), [`tp term` / `tp events`](docs/guides/daemon.md#scriptable-terminals-and-events), [`tp update --only ui|daemon`](docs/guides/daemon.md#updates-and-rollback)
 
+### Service management
+
+Keep `paseo-tp` starting automatically after a reboot with `tp service`:
+
+- `tp service install`: registers the user service (`~/.config/systemd/user/paseo.service` on Linux, LaunchAgent on macOS, Scheduled Task on Windows) without stopping a running daemon. On Linux, run `loginctl enable-linger "$USER"` if you want it to start before login.
+- `tp service status`: checks whether the user service is registered, enabled, and active.
+- `tp service remove`: disables and removes the TurboPaseo user service.
+- `tp start` / `tp stop` / `tp restart` / `tp reload`: manage the running daemon directly (see [daemon guide](docs/guides/daemon.md)).
+
 ## Performance
 
 Paseo v0.23.0 vs TurboPaseo v0.23.0-tp-6, 4-core Linux VM, 3 alternating rounds, 1200×800 Xvfb with software rendering ([setup](docs/performance/performance-tpui.md#full-stack-comparison-electron-ui-vs-tpui-sortie-vm)):
