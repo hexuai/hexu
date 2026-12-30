@@ -625,6 +625,9 @@ impl AppState {
             return;
         }
         layout.active_pane = pane_id;
+        if layout.maximized_pane.is_some() {
+            layout.maximized_pane = Some(pane_id);
+        }
         let focused_term = match layout.content_of_pane(pane_id) {
             Some(PaneContent::Terminal { id, .. }) => id.clone(),
             _ => None,
@@ -635,6 +638,25 @@ impl AppState {
         }
         self.changes.pane(crate::pane::Pane::Conversation);
         self.changes.pane(crate::pane::Pane::Tabs);
+    }
+
+    /// Returns whether a pane in the active split layout is non-destructively maximized.
+    pub fn is_split_pane_maximized(&self) -> bool {
+        self.split_layout
+            .as_ref()
+            .is_some_and(SplitLayout::is_maximized)
+    }
+
+    /// Toggles non-destructive maximize for `pane_id` (or the active split pane when `None`).
+    /// Preserves the split tree and all ratios. Returns `true` when maximized.
+    pub fn toggle_maximize_split_pane(&mut self, pane_id: Option<u64>) -> bool {
+        let Some(layout) = &mut self.split_layout else {
+            return false;
+        };
+        let maximized = layout.toggle_maximize(pane_id);
+        self.sync_selection_to_active_pane();
+        self.changes.everything();
+        maximized
     }
 
     /// Cycles focus across split panes by `delta` (+1 or -1).

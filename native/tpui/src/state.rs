@@ -365,6 +365,8 @@ pub struct AppState {
     pub focus_set: Option<String>,
     pub visits: crate::navigate::Visits,
     pub jump_hints: crate::navigate::JumpHints,
+    pub chord_state: crate::keybindings::ChordState,
+    pub keybinding_recorder: Option<crate::keybindings::ShortcutRecorder>,
     pub switcher: Option<crate::navigate::Switcher>,
     pub sweep_later: crate::navigate::SweepLater,
     /// Monotonic counter bumped whenever `sweep_later` or workspace visits change so the Sweep
@@ -744,6 +746,8 @@ impl AppState {
             focus_set: None,
             visits: crate::navigate::Visits::default(),
             jump_hints: crate::navigate::JumpHints::default(),
+            chord_state: crate::keybindings::ChordState::default(),
+            keybinding_recorder: None,
             switcher: None,
             sweep_later: crate::navigate::SweepLater::default(),
             workspace_map: crate::ui::workspace_map::WorkspaceMap::default(),

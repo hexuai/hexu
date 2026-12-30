@@ -48,6 +48,7 @@ mod icons;
 #[cfg(target_os = "linux")]
 mod io_throttle;
 mod jrpg_avatar;
+mod keybindings;
 mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
