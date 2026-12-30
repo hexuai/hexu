@@ -62,7 +62,11 @@ host=$(rustc -vV | sed -n 's/^host: //p')
 cargo fetch --locked --target "$target" --target "$host" --manifest-path "$manifest"
 if [[ "$product" == tpui ]]; then
     if [[ -z "${TPUI_GHOSTTY_PREFIX:-}" ]]; then
-        make tpui-ghostty TPUI_GHOSTTY_DIR="ghostty-vt-$cpu" TPUI_ZIG_TARGET="$ZIG_TARGET"
+        # Retry once if fetching Ghostty's pinned Zig packages fails.
+        args=(tpui-ghostty "TPUI_GHOSTTY_DIR=ghostty-vt-$cpu" "TPUI_ZIG_TARGET=$ZIG_TARGET")
+        if ! make "${args[@]}"; then
+            make "${args[@]}"
+        fi
     fi
     ghostty=$(cd "${TPUI_GHOSTTY_PREFIX:-$root/builds/ghostty-vt-$cpu}" && pwd)
     export TPUI_GHOSTTY_PREFIX="$tools/ghostty"
@@ -113,6 +117,10 @@ export "CXXFLAGS_$env_target=-fsanitize-trap=undefined"
 export "CARGO_TARGET_${env_target^^}_LINKER=rust-lld"
 export "CARGO_TARGET_${env_target^^}_RUSTFLAGS=-C linker-flavor=ld64.lld"
 export SDKROOT=$sdk
+if [[ "$profile" == check ]]; then
+    cargo check --locked --manifest-path "$manifest" --target "$target" --tests
+    exit 0
+fi
 cargo build --locked --manifest-path "$manifest" --target "$target" --profile "$profile" --bin "$product"
 output=$profile
 if [[ "$profile" == dev ]]; then output=debug; fi

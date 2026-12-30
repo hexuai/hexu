@@ -12,6 +12,8 @@ on:
       - 'native/ghostty/**'
       - 'scripts/ci-source-times.sh'
       - '.github/actions/cargo-cache/**'
+      - '.github/actions/macos-cross/**'
+      - 'Makefile'
       - '.github/workflows/tpui-check-macos.yml'
   pull_request:
     paths: *paths
@@ -91,69 +93,53 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   sdk-free-build:
-    name: Link ${{ inputs.sdk_free_product }} on Linux (${{ matrix.cpu }})
-    if: github.event_name == 'workflow_dispatch' && inputs.sdk_free_product != 'native'
-    runs-on: ${{ fromJSON('["self-hosted","Linux","X64","sortie"]') }}
+    name: Check ${{ inputs.sdk_free_product != 'native' && inputs.sdk_free_product || 'tpui' }} on Linux for macOS (${{ matrix.cpu }})
+    if: github.event_name != 'workflow_dispatch' || inputs.sdk_free_product != 'native'
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 90
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         cpu: [aarch64, x86_64]
     env:
-      PRODUCT: ${{ inputs.sdk_free_product }}
+      PRODUCT: ${{ inputs.sdk_free_product || 'tpui' }}
       TARGET: ${{ format('{0}-apple-darwin', matrix.cpu) }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/builds/sdk-free
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
-      - name: Install the Linux tools and target
-        shell: bash
-        run: |
-          if ! test -x /usr/lib/llvm-18/bin/llvm-ar || ! test -x /usr/lib/llvm-18/bin/llvm-objcopy || ! command -v cmake >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends llvm-18 cmake
-          fi
-          rustup toolchain install 1.101.0 --profile minimal
-          rustup default 1.101.0
-          rustup target add "$TARGET"
-          cd "$RUNNER_TEMP"
-          archive=zig-x86_64-linux-0.17.1.tar.xz
-          curl -fsSL --retry 3 "https://ziglang.org/download/0.17.1/$archive" -o "$archive"
-          printf '%s  %s\n' 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a "$archive" | sha256sum -c -
-          tar -xf "$archive"
-          printf '%s\n' /usr/lib/llvm-18/bin "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/macos-cross
+        with:
+          target: ${{ env.TARGET }}
       - uses: ./.github/actions/cargo-cache
         with:
-          crate: ${{ inputs.sdk_free_product }}
+          crate: ${{ env.PRODUCT }}
           lock-hash: ${{ hashFiles('native/tpui/Cargo.lock', 'src/tp/Cargo.lock') }}
-      - name: Install Bun for app bundling
-        if: inputs.sdk_free_product == 'tpui'
+      - uses: ./.github/actions/zig-cache
+        if: env.PRODUCT == 'tpui'
+        with:
+          workload: tpui-macos-${{ matrix.cpu }}
+      - name: Compile the macOS tests
+        if: github.event_name != 'workflow_dispatch'
         shell: bash
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o bun.zip
-          printf '%s  %s\n' a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e bun.zip | sha256sum -c -
-          unzip -q bun.zip
-          printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
-      - name: Link and stage the candidate
+        run: bash native/tpui/macos/cross-build.sh tpui "$TARGET" check
+      - name: Link and stage the release candidate
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           bash native/tpui/macos/cross-build.sh "$PRODUCT" "$TARGET"
           mkdir -p candidate
           cp "$CARGO_TARGET_DIR/tools/$TARGET/apple_stubs.py" candidate/
           if [[ "$PRODUCT" == tpui ]]; then
-            bun native/tpui/macos/bundle.ts candidate/TurboPaseo.app "$CARGO_TARGET_DIR/$TARGET/release/tpui" 13.0
-            rcodesign="$RUNNER_TEMP/rcodesign.tar.gz"
-            curl -fsSL --retry 3 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o "$rcodesign"
-            printf '%s  %s\n' dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002 "$rcodesign" | sha256sum -c -
-            tar -xf "$rcodesign" -C "$RUNNER_TEMP"
-            "$RUNNER_TEMP/apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign" sign candidate/TurboPaseo.app
+            bash native/tpui/macos/package-cross.sh candidate/TurboPaseo.app "$CARGO_TARGET_DIR/$TARGET/release/tpui"
           else
             cp "$CARGO_TARGET_DIR/$TARGET/release/tp" candidate/
           fi
           tar -C candidate -czf candidate.tar.gz .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: sdk-free-${{ inputs.sdk_free_product }}-${{ matrix.cpu }}
           path: candidate.tar.gz
@@ -162,6 +148,7 @@ jobs:
   sdk-free-launch:
     name: Launch ${{ inputs.sdk_free_product }} on macOS (${{ matrix.arch }})
     needs: sdk-free-build
+    if: github.event_name == 'workflow_dispatch' && inputs.sdk_free_product != 'native'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     continue-on-error: true
@@ -192,14 +179,14 @@ jobs:
           mkdir candidate
           tar -xzf candidate.tar.gz -C candidate
           if [[ "$PRODUCT" == tp ]]; then
-            lipo candidate/tp -verify_arch "$ARCH"
+            test "$(lipo -archs candidate/tp)" = "$ARCH"
             python3 candidate/apple_stubs.py probe candidate/tp
             test "$(candidate/tp --version)" = "$(tr -d '\r\n' < tp/VERSION)"
             candidate/tp schema | jq -e '.commands | length > 0'
           else
             app="$PWD/candidate/TurboPaseo.app"
             exe="$app/Contents/MacOS/TPUI"
-            lipo "$exe" -verify_arch "$ARCH"
+            test "$(lipo -archs "$exe")" = "$ARCH"
             codesign --verify --strict --deep "$app"
             python3 candidate/apple_stubs.py probe "$exe"
             version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
