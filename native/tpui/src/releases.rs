@@ -965,7 +965,8 @@ fn check_with(
     let keep = || {
         let Some(versions) = versions else { return Ok(()) };
         is_expected.set(true);
-        versions.expect(&tag, release_tag().unwrap_or(own)).map_err(failed("the present version could not be kept"))
+        let present = if own.is_empty() { release_tag().unwrap_or("") } else { own };
+        versions.expect(&tag, present).map_err(failed("the present version could not be kept"))
     };
     let done = package.install(base, &tag, keep);
     if let Err(error) = done {

@@ -1840,3 +1840,65 @@ fn pane_chrome_and_titlebar_retain_and_invalidate_on_key_change() {
     window.frame(Vec::new(), body);
     assert_eq!(titlebar_paints.get(), t0 + 1, "changing Titlebar key must repaint Titlebar");
 }
+
+#[test]
+fn sliding_dock_retains_across_horizontal_slide_and_repaints_on_key_change() {
+    let mut window = Window::new();
+    let paints = Cell::new(0);
+    let key = Cell::new(1u64);
+    let visible = Cell::new(200.0_f32);
+    let body = |ui: &mut Ui| {
+        let vis = visible.get();
+        let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(vis, 300.0));
+        let shifted = Rect::from_min_max(pos2(vis - 200.0, 0.0), pos2(vis, 300.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(shifted));
+        child.shrink_clip_rect(clip);
+        show_sliding(&mut child, Pane::Sidebar, key.get(), shifted, |ui| {
+            paints.set(paints.get() + 1);
+            ui.painter().rect_filled(shifted, 0, Color32::DARK_GRAY);
+            write(ui, shifted.min + vec2(12.0, 12.0), "Sidebar");
+            0.0
+        });
+    };
+    window.settle(body);
+    let settled = paints.get();
+    // Slide out from 200 -> 140 -> 80 -> 20 and back to 120 without repainting.
+    for w in [140.0, 80.0, 20.0, 120.0] {
+        visible.set(w);
+        window.frame(Vec::new(), body);
+    }
+    assert_eq!(paints.get(), settled, "sliding dock must stay retained across whole-pixel slide");
+
+    // Key change (e.g. Zen flying controls toggle) must repaint once.
+    key.set(2);
+    window.frame(Vec::new(), body);
+    assert_eq!(paints.get(), settled + 1, "sliding dock must repaint when key changes");
+}
+
+#[test]
+fn row_with_contained_shapes_retains_when_horizontal_clip_widens() {
+    let mut window = Window::new();
+    let paints = Cell::new(0);
+    let clip_right = Cell::new(300.0_f32);
+    let moving = Cell::new(false);
+    let body = |ui: &mut Ui| {
+        if moving.get() {
+            motion::keep_moving();
+        }
+        let clip = Rect::from_min_max(pos2(0.0, 0.0), pos2(clip_right.get(), 300.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(40.0, 20.0), vec2(120.0, 60.0))));
+        child.set_clip_rect(clip);
+        text_row(&mut child, row_part("centered_row"), 30.0, &paints, "Hello");
+    };
+    window.settle(body);
+    let settled = paints.get();
+    moving.set(true);
+    for right in [320.0, 360.0, 400.0] {
+        clip_right.set(right);
+        window.frame(Vec::new(), body);
+    }
+    assert_eq!(paints.get(), settled, "row strictly inside both clips must stay retained while moving");
+    moving.set(false);
+    window.frame(Vec::new(), body);
+    assert_eq!(paints.get(), settled + 1, "row must repaint once at rest with exact clip");
+}

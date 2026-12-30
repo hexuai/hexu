@@ -366,16 +366,29 @@ impl Canvas {
             return;
         }
         let first = self.mesh.vertices.len() as u32;
-        for (x, y) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-            let (dx, dy) = (x * half.x, y * half.y);
-            self.mesh.vertices.push(Vertex {
-                pos: at + Vec2::new(dx * cos - dy * sin, dx * sin + dy * cos),
-                uv: cell.uv(x * 0.5 + 0.5, y * 0.5 + 0.5),
-                color,
-            });
+        let u0 = (cell.x as f32 + 1.0) / WIDTH as f32;
+        let u1 = (cell.x as f32 + cell.size as f32 - 1.0) / WIDTH as f32;
+        let v0 = (cell.y as f32 + 1.0) / HEIGHT as f32;
+        let v1 = (cell.y as f32 + cell.size as f32 - 1.0) / HEIGHT as f32;
+        let (hx, hy) = (half.x, half.y);
+        if turn == 0.0 {
+            self.mesh.vertices.extend_from_slice(&[
+                Vertex { pos: at + Vec2::new(-hx, -hy), uv: Pos2::new(u0, v0), color },
+                Vertex { pos: at + Vec2::new(hx, -hy), uv: Pos2::new(u1, v0), color },
+                Vertex { pos: at + Vec2::new(hx, hy), uv: Pos2::new(u1, v1), color },
+                Vertex { pos: at + Vec2::new(-hx, hy), uv: Pos2::new(u0, v1), color },
+            ]);
+        } else {
+            let (hc_x, hs_x) = (hx * cos, hx * sin);
+            let (hc_y, hs_y) = (hy * cos, hy * sin);
+            self.mesh.vertices.extend_from_slice(&[
+                Vertex { pos: at + Vec2::new(-hc_x - (-hs_y), -hs_x + (-hc_y)), uv: Pos2::new(u0, v0), color },
+                Vertex { pos: at + Vec2::new(hc_x - (-hs_y), hs_x + (-hc_y)), uv: Pos2::new(u1, v0), color },
+                Vertex { pos: at + Vec2::new(hc_x - hs_y, hs_x + hc_y), uv: Pos2::new(u1, v1), color },
+                Vertex { pos: at + Vec2::new(-hc_x - hs_y, -hs_x + hc_y), uv: Pos2::new(u0, v1), color },
+            ]);
         }
-        self.mesh.add_triangle(first, first + 1, first + 2);
-        self.mesh.add_triangle(first, first + 2, first + 3);
+        self.mesh.indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
     }
 
     pub fn glow(&mut self, at: Pos2, radius: f32, color: Color32) {
@@ -393,30 +406,41 @@ impl Canvas {
 
     /// A line of light through `points`, each with its width and colour.
     pub fn beam(&mut self, points: &[(Pos2, f32, Color32)]) {
-        let last = points.len().saturating_sub(1);
-        let edges = points.iter().enumerate().map(|(i, &(at, width, color))| {
+        if points.len() < 2 {
+            return;
+        }
+        let last = points.len() - 1;
+        let edge_at = |i: usize| {
+            let (at, width, color) = points[i];
             let way = points[(i + 1).min(last)].0 - points[i.saturating_sub(1)].0;
             let far = length(way);
             let way = if far > 0.0 { way / far } else { way };
             // The texture is dark at its edges, so the quad is wider than the line.
             let side = way.rot90() * width * 1.4;
             ([at + side, at - side], color)
-        });
+        };
         if let Some(picture) = &mut self.picture {
-            for (from, to) in edges.clone().zip(edges.skip(1)) {
-                picture.piece(from, to);
+            let mut prev = edge_at(0);
+            for i in 1..points.len() {
+                let next = edge_at(i);
+                picture.piece(prev, next);
+                prev = next;
             }
             return;
         }
         let first = self.mesh.vertices.len() as u32;
         let ends = [BEAM.uv(0.5, 0.0), BEAM.uv(0.5, 1.0)];
-        self.mesh.vertices.extend(edges.flat_map(|([left, right], color)| {
-            [Vertex { pos: left, uv: ends[0], color }, Vertex { pos: right, uv: ends[1], color }]
-        }));
-        self.mesh.indices.extend((1..points.len() as u32).flat_map(|i| {
+        self.mesh.vertices.reserve(points.len() * 2);
+        for i in 0..points.len() {
+            let ([left, right], color) = edge_at(i);
+            self.mesh.vertices.push(Vertex { pos: left, uv: ends[0], color });
+            self.mesh.vertices.push(Vertex { pos: right, uv: ends[1], color });
+        }
+        self.mesh.indices.reserve(last * 6);
+        for i in 1..points.len() as u32 {
             let at = first + i * 2;
-            [at - 2, at - 1, at, at - 1, at, at + 1]
-        }));
+            self.mesh.indices.extend_from_slice(&[at - 2, at - 1, at, at - 1, at, at + 1]);
+        }
     }
 
     /// A turning ball. `heat` makes it shine by itself. `wrap` keeps what only its spin moves.
@@ -430,24 +454,42 @@ impl Canvas {
         let left = surface_origin(look.surface).0 as f32;
         let spin = look.spin.rem_euclid(1.0);
         let first = self.mesh.vertices.len() as u32;
+        self.mesh.vertices.reserve(face.points.len());
+        self.mesh.indices.reserve(face.triangles.len());
         let rings = face.points.chunks_exact(face.sectors).zip(wrap.points.chunks_exact(face.sectors));
+        let cool = look.heat == 0.0;
         for (ring, (points, wrapped)) in rings.enumerate() {
             // One more ring outside, clear, makes the edge soft.
             let is_edge = ring == RINGS.len();
-            let reach = if is_edge { radius + 1.0 } else { radius * RINGS[ring] };
-            self.mesh.vertices.extend(points.iter().zip(wrapped).map(|(point, &(across, v, day))| {
-                let color = if is_edge {
-                    Color32::TRANSPARENT
-                } else if look.heat == 0.0 {
-                    day.gamma_multiply(look.presence)
-                } else {
-                    // White in the middle, its own colour towards the edge.
+            if is_edge {
+                let reach = radius + 1.0;
+                for (point, &(across, v, _)) in points.iter().zip(wrapped) {
+                    let uv = Pos2::new((left + (across + spin) * TURN as f32) / WIDTH as f32, v);
+                    self.mesh.vertices.push(Vertex {
+                        pos: at + point.way * reach,
+                        uv,
+                        color: Color32::TRANSPARENT,
+                    });
+                }
+            } else if cool {
+                let reach = radius * RINGS[ring];
+                for (point, &(across, v, day)) in points.iter().zip(wrapped) {
+                    let uv = Pos2::new((left + (across + spin) * TURN as f32) / WIDTH as f32, v);
+                    self.mesh.vertices.push(Vertex {
+                        pos: at + point.way * reach,
+                        uv,
+                        color: day.gamma_multiply(look.presence),
+                    });
+                }
+            } else {
+                let reach = radius * RINGS[ring];
+                for (point, &(across, v, day)) in points.iter().zip(wrapped) {
                     let own = look.color.lerp_to_gamma(Color32::WHITE, point.white);
-                    day.lerp_to_gamma(own, look.heat).gamma_multiply(look.presence)
-                };
-                let uv = Pos2::new((left + (across + spin) * TURN as f32) / WIDTH as f32, v);
-                Vertex { pos: at + point.way * reach, uv, color }
-            }));
+                    let color = day.lerp_to_gamma(own, look.heat).gamma_multiply(look.presence);
+                    let uv = Pos2::new((left + (across + spin) * TURN as f32) / WIDTH as f32, v);
+                    self.mesh.vertices.push(Vertex { pos: at + point.way * reach, uv, color });
+                }
+            }
         }
         self.mesh.indices.extend(face.triangles.iter().map(|corner| first + corner));
     }

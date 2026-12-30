@@ -227,37 +227,14 @@ struct Batch<B> {
     indices: Vec<u32>,
     /// The triangles are in here, with what `clip` cuts off.
     bounds: Pixels,
-    /// Where it draws.
-    areas: Vec<Pixels>,
+    /// Where each appended primitive draws, paired with its slice in `indices`.
+    areas: Vec<(Pixels, Range<usize>)>,
 }
 
 impl<B> Default for Batches<B> {
     fn default() -> Self {
         Self { vertices: Vec::new(), all: Vec::new() }
     }
-}
-
-/// Exact triangle-vs-rects overlap test in physical pixel space (returns `true` if any triangle in
-/// `indices`, clipped to `clip`, touches any rect in `areas`).
-fn tris_overlap_areas(vertices: &[Vertex], indices: &[u32], scale: f32, clip: Pixels, areas: &[Pixels]) -> bool {
-    for &[i0, i1, i2] in indices.as_chunks::<3>().0 {
-        let p0 = vertices[i0 as usize].pos;
-        let p1 = vertices[i1 as usize].pos;
-        let p2 = vertices[i2 as usize].pos;
-        let tb = overlap(
-            [
-                (p0.x.min(p1.x).min(p2.x) * scale).floor() as i32,
-                (p0.y.min(p1.y).min(p2.y) * scale).floor() as i32,
-                (p0.x.max(p1.x).max(p2.x) * scale).ceil() as i32,
-                (p0.y.max(p1.y).max(p2.y) * scale).ceil() as i32,
-            ],
-            clip,
-        );
-        if !is_empty(tb) && areas.iter().any(|&a| !is_empty(overlap(a, tb))) {
-            return true;
-        }
-    }
-    false
 }
 
 /// Exact triangle-vs-single-rect overlap test in physical pixel space.
@@ -283,6 +260,52 @@ fn tris_overlap_rect(vertices: &[Vertex], indices: &[u32], scale: f32, clip: Pix
     false
 }
 
+/// Checks exact triangle overlap between an incoming primitive (`indices`, clipped to `clip`, bbox
+/// `seen`) and a batch's sub-areas, inspecting only the index slices of sub-areas whose coarse
+/// bounding box overlaps `seen`.
+fn prim_overlaps_batch<B>(
+    vertices: &[Vertex],
+    indices: &[u32],
+    scale: f32,
+    clip: Pixels,
+    seen: Pixels,
+    batch: &Batch<B>,
+) -> bool {
+    if is_empty(overlap(overlap(batch.bounds, batch.clip), seen)) {
+        return false;
+    }
+    for (other, slice) in &batch.areas {
+        let hit = overlap(*other, seen);
+        if is_empty(hit) {
+            continue;
+        }
+        if tris_overlap_rect(vertices, indices, scale, clip, *other)
+            && tris_overlap_rect(vertices, &batch.indices[slice.clone()], scale, batch.clip, seen)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks exact triangle overlap between two batches, inspecting only overlapping sub-area pairs.
+fn batches_overlap<B>(vertices: &[Vertex], scale: f32, a: &Batch<B>, b: &Batch<B>) -> bool {
+    for (ra, sa) in &a.areas {
+        for (rb, sb) in &b.areas {
+            if is_empty(overlap(*ra, *rb)) {
+                continue;
+            }
+            if vertices.is_empty()
+                || (tris_overlap_rect(vertices, &a.indices[sa.clone()], scale, a.clip, *rb)
+                    && tris_overlap_rect(vertices, &b.indices[sb.clone()], scale, b.clip, *ra))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 impl<B: Clone + PartialEq> Batches<B> {
     /// Add triangles to a batch at or after `start`. They can go below earlier triangles only if disjoint.
     fn add(
@@ -300,7 +323,9 @@ impl<B: Clone + PartialEq> Batches<B> {
                 found = Some(i);
                 break;
             }
-            if batch.areas.iter().any(|other| !is_empty(overlap(*other, seen))) {
+            if !is_empty(overlap(overlap(batch.bounds, batch.clip), seen))
+                && batch.areas.iter().any(|(other, _)| !is_empty(overlap(*other, seen)))
+            {
                 break;
             }
         }
@@ -310,9 +335,11 @@ impl<B: Clone + PartialEq> Batches<B> {
             self.all.len() - 1
         });
         let batch = &mut self.all[i];
+        let from = batch.indices.len();
         batch.indices.extend(indices);
+        let to = batch.indices.len();
         batch.bounds = around(batch.bounds, area);
-        batch.areas.push(seen);
+        batch.areas.push((seen, from..to));
     }
 
     /// Like [`Self::add`], but when a coarse bounding box overlaps an earlier batch, verifies exact
@@ -334,11 +361,7 @@ impl<B: Clone + PartialEq> Batches<B> {
                 found = Some(i);
                 break;
             }
-            let coarse = batch.areas.iter().any(|other| !is_empty(overlap(*other, seen)));
-            if coarse
-                && tris_overlap_areas(&self.vertices, indices, scale, clip, &batch.areas)
-                && tris_overlap_rect(&self.vertices, &batch.indices, scale, batch.clip, seen)
-            {
+            if prim_overlaps_batch(&self.vertices, indices, scale, clip, seen, batch) {
                 break;
             }
         }
@@ -348,9 +371,11 @@ impl<B: Clone + PartialEq> Batches<B> {
             self.all.len() - 1
         });
         let batch = &mut self.all[i];
+        let from = batch.indices.len();
         batch.indices.extend_from_slice(indices);
+        let to = batch.indices.len();
         batch.bounds = around(batch.bounds, area);
-        batch.areas.push(seen);
+        batch.areas.push((seen, from..to));
     }
 }
 
@@ -377,17 +402,7 @@ fn reorder_and_merge_batches<B: PartialEq>(
             if is_empty(overlap(vis[i], vis[j])) {
                 continue;
             }
-            let coarse = batches[i]
-                .areas
-                .iter()
-                .any(|&a| batches[j].areas.iter().any(|&b| !is_empty(overlap(a, b))));
-            if !coarse {
-                continue;
-            }
-            let overlaps = vertices.is_empty()
-                || (tris_overlap_areas(vertices, &batches[i].indices, scale, batches[i].clip, &batches[j].areas)
-                    && tris_overlap_areas(vertices, &batches[j].indices, scale, batches[j].clip, &batches[i].areas));
-            if overlaps {
+            if batches_overlap(vertices, scale, &batches[i], &batches[j]) {
                 deps[i].push(j);
                 in_deg[j] += 1;
             }
@@ -422,9 +437,15 @@ fn reorder_and_merge_batches<B: PartialEq>(
             && prev.bind_group == batch.bind_group
             && prev.clip == batch.clip
         {
+            let offset = prev.indices.len();
             prev.indices.extend_from_slice(&batch.indices);
             prev.bounds = around(prev.bounds, batch.bounds);
-            prev.areas.extend_from_slice(&batch.areas);
+            prev.areas.extend(
+                batch
+                    .areas
+                    .into_iter()
+                    .map(|(r, s)| (r, (s.start + offset)..(s.end + offset))),
+            );
         } else {
             out.push(batch);
         }

@@ -373,7 +373,8 @@ fn show_rows(
     let ruler = ruler.with_max_x(area.inner_rect.right() - 12.0);
     let (left, right) = split(ruler);
     let painter = ui.painter();
-    painter.text(
+    crate::ui::widgets::paint_cached_text(
+        painter,
         ruler.left_center(),
         Align2::LEFT_CENTER,
         "Task",
@@ -401,7 +402,14 @@ fn show_rows(
         };
         let x = left + (right - left) * fraction as f32;
         let label = if tick == 0 { "0".to_owned() } else { duration(ms) };
-        painter.text(pos2(x, ruler.center().y), anchor, label, ui_mono(10.0), p.foreground_muted);
+        crate::ui::widgets::paint_cached_text(
+            painter,
+            pos2(x, ruler.center().y),
+            anchor,
+            label,
+            ui_mono(10.0),
+            p.foreground_muted,
+        );
     }
     painter.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0, p.border));
     if let Some(cursor) = cursor {
@@ -482,7 +490,8 @@ fn show_row(ui: &mut Ui, look: &Look, axis: Axis, row: &Span, task_title: &str, 
     if let Some(bar) = bar {
         painter.rect_filled(bar, identity.radius(bar), ink);
     }
-    painter.text(
+    crate::ui::widgets::paint_cached_text(
+        painter,
         rect.right_center(),
         Align2::RIGHT_CENTER,
         &timing,

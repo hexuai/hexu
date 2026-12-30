@@ -1661,11 +1661,12 @@ fn post_list(
                     }
                     Row::New => divider(ui, p, rect, "New", p.accent_text(), true),
                     Row::Post { index, is_first } => {
-                        let post = board.feed.as_ref().unwrap().posts[*index].clone();
-                        let members = board.feed.as_ref().unwrap().members.clone();
-                        let is_pinned = board.is_pinned(post.id);
-                        let expanded = board.expanded.contains(&post.id);
-                        let reply_count = board.reply_count(post.id);
+                        let feed = board.feed.as_ref().unwrap();
+                        let post = &feed.posts[*index];
+                        let post_id = post.id;
+                        let is_pinned = board.is_pinned(post_id);
+                        let expanded = board.expanded.contains(&post_id);
+                        let reply_count = board.reply_count(post_id);
                         if let Some(root) = attachment_root
                             && (reply_count > 0 || (!expanded && post.rich_body.is_some()))
                             && ui.rect_contains_pointer(rect)
@@ -1674,25 +1675,25 @@ fn post_list(
                                 "board thumbnail",
                                 workspace,
                                 root,
-                                post.id,
+                                post_id,
                                 board.feed_revision,
                                 ui.pixels_per_point().to_bits(),
                             ));
                             crate::prefetch::on_hover(ui, key, rect, || {
-                                content::prefetch_thread(ui, root, &post, board.replies(post.id));
+                                content::prefetch_thread(ui, root, post, board.replies(post_id));
                                 true
                             });
                         }
                         let participants = if reply_count > 0 {
-                            board.thread_participants(post.id, 4)
+                            board.thread_participants(post_id, 4)
                         } else {
                             Vec::new()
                         };
                         let (measured_h, row_action) = post_row(
                             ui,
                             p,
-                            &members,
-                            &post,
+                            &feed.members,
+                            post,
                             rect,
                             *is_first,
                             width,
@@ -1708,7 +1709,7 @@ fn post_list(
                             owner_rev,
                             &mut board.md_cache,
                         );
-                        let prev_h = board.heights.1.insert((post.id, expanded), measured_h);
+                        let prev_h = board.heights.1.insert((post_id, expanded), measured_h);
                         if prev_h.is_none_or(|old| (old - measured_h).abs() > 1.0) {
                             height_changed = true;
                         }
