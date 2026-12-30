@@ -1387,6 +1387,10 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         viewport,
+        #[cfg(windows)]
+        window_builder: (args.size.is_none() && window.size.is_none() && window.position.is_none()
+            && !window.maximized && !window.fullscreen)
+            .then(|| Box::new(host::fit_initial_window) as eframe::WindowBuilderHook),
         clipboard_shortcuts: false,
         ..Default::default()
     };
