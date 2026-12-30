@@ -309,7 +309,7 @@ fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &AppState) {
             None => (
                 Icon::FolderGit2,
                 "Separate Git checkout",
-                "Paseo creates its own worktree",
+                "The daemon creates its own worktree",
                 false,
             ),
         }

@@ -51,8 +51,8 @@ const UPDATE_APPLY: Arg = {
 const ONLY: Arg = {
   name: "--only",
   type: "string",
-  enum: ["tp", "paseo-tp", "tpui"],
-  description: "update only one component",
+  enum: ["tp", "paseo-tp", "tpui", "daemon", "ui"],
+  description: "update only one component (daemon aliases paseo-tp; ui aliases tpui)",
 };
 const APPIMAGE: Arg = {
   name: "--appimage",
@@ -201,19 +201,27 @@ export const COMMANDS: Command[] = [
   {
     name: "install",
     description: "Install the latest release, or a local build",
-    notes: "Installs the native CLI as paseo-tp, seeds bundled plugins in PASEO_HOME/plugins, and on Linux x64 and Windows x64 installs the tpui desktop client. Pass --appimage on Linux x64 to install tpui as an AppImage. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
+    notes: "Installs the native CLI as paseo-tp, seeds bundled plugins in PASEO_HOME/plugins on fresh or TurboPaseo-managed homes (leaving unmigrated existing Paseo homes untouched until you run tp migrate or tp plugins sync), and on Linux x64 and Windows x64 installs the tpui desktop client. Pass --appimage on Linux x64 to install tpui as an AppImage. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
     examples: ["tp install", "tp install --appimage", "tp install dist/paseo-tp-linux-x64"],
     effects: "idempotent",
     args: [{ name: "file", type: "path", description: "paseo-tp from make dist" }, APPIMAGE],
     errors: [...INSTALL, "unsupported"],
-    output: { cardinality: "single", fields: [{ name: "tag", type: "string" }, { name: "path", type: "string" }, CHANGED] },
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "tag", type: "string" },
+        { name: "tpui_tag", type: "string", nullable: true, description: "release tag installed for tpui when remote" },
+        { name: "path", type: "string" },
+        CHANGED,
+      ],
+    },
   },
   {
     name: "update",
     aliases: ["upgrade"],
-    description: "Update tp, paseo-tp and tpui to the latest release",
-    notes: "Pass --check to inspect available updates without installing, --only to update one component, --apply to hand over a running daemon without interrupting agents or terminals, or --appimage on Linux x64 to use the AppImage. Run tp reload or tp restart to switch a running daemon to the installed release.",
-    examples: ["tp update", "tp update --apply", "tp update --check", "tp update --only tpui", "tp update --only paseo-tp", "tp update --appimage"],
+    description: "Update tp, paseo-tp and tpui to the latest releases",
+    notes: "Resolves the latest daemon release (v*-tp-*) and latest TPUI release (tpui-v* or v*-tp-*) independently. Pass --check to inspect available updates without installing, --only to update one component (ui, daemon, tp, paseo-tp, or tpui), --apply to hand over a running daemon without interrupting agents or terminals, or --appimage on Linux x64 to use the AppImage. Run tp reload or tp restart to switch a running daemon to the installed release.",
+    examples: ["tp update", "tp update --apply", "tp update --check", "tp update --only ui", "tp update --only daemon", "tp update --only tpui", "tp update --appimage"],
     effects: "idempotent",
     args: [CHECK, ONLY, APPIMAGE, UPDATE_APPLY, HOME],
     errors: [...INSTALL, "unsupported", "daemon"],
@@ -221,6 +229,7 @@ export const COMMANDS: Command[] = [
       cardinality: "single",
       fields: [
         { name: "tag", type: "string" },
+        { name: "tpui_tag", type: "string", description: "latest resolved release tag for tpui" },
         { name: "tp_changed", type: "boolean" },
         { name: "paseo_changed", type: "boolean" },
         { name: "tpui_changed", type: "boolean" },

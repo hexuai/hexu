@@ -199,7 +199,7 @@ pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
             }
             for (icon, label, url) in [
                 (Icon::Bug, "Report a TPUI issue", "https://github.com/maci0/turbopaseo/issues"),
-                (Icon::BookOpen, "Paseo documentation", "https://paseo.sh/docs"),
+                (Icon::BookOpen, "Documentation", "https://paseo.sh/docs"),
             ] {
                 let row = MenuRow { icon: Some(icon), label, ..Default::default() };
                 if menu_row(ui, p, row).clicked() {
@@ -496,21 +496,29 @@ mod tests {
     #[test]
     fn formats_ui_version_with_release_tag_or_revision() {
         assert_eq!(
+            format_ui_version(Some("tpui-v1.0.0"), "1.0.0", "abcdef123456"),
+            "tpui-v1.0.0"
+        );
+        assert_eq!(
+            format_ui_version(Some("v0.23.0-tp-12"), "1.0.0", "abcdef123456"),
+            "1.0.0 · v0.23.0-tp-12"
+        );
+        assert_eq!(
             format_ui_version(Some("v0.23.0-tp-12"), "0.23.0", "abcdef123456"),
             "v0.23.0-tp-12"
         );
         assert_eq!(
-            format_ui_version(Some("nightly"), "0.23.0", "abcdef123456"),
-            "0.23.0 · nightly"
+            format_ui_version(Some("nightly"), "1.0.0", "abcdef123456"),
+            "1.0.0 · nightly"
         );
         assert_eq!(
-            format_ui_version(None, "0.23.0", "510f7c4abcdef"),
-            "0.23.0 (510f7c4)"
+            format_ui_version(None, "1.0.0", "510f7c4abcdef"),
+            "1.0.0 (510f7c4)"
         );
         assert_eq!(
-            format_ui_version(Some(""), "0.23.0", "510f7c4abcdef-dirty"),
-            "0.23.0 (510f7c4-dirty)"
+            format_ui_version(Some(""), "1.0.0", "510f7c4abcdef-dirty"),
+            "1.0.0 (510f7c4-dirty)"
         );
-        assert_eq!(format_ui_version(None, "0.23.0", ""), "0.23.0");
+        assert_eq!(format_ui_version(None, "1.0.0", ""), "1.0.0");
     }
 }

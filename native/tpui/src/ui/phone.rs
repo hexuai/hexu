@@ -26,7 +26,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
     let (connection_label, connection_color) = match &state.connection {
         ConnectionState::Connected(_) => ("Change connection", palette.dot_success),
         ConnectionState::Connecting(_) => ("Connecting · Change connection", palette.dot_running),
-        ConnectionState::Disconnected(_) => ("Connect to Paseo", palette.foreground_muted),
+        ConnectionState::Disconnected(_) => ("Connect to daemon", palette.foreground_muted),
     };
     if button(
         ui,

@@ -735,7 +735,7 @@ fn show_fix_offer(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case) -> (S
     let repository = case.repository(&state.config.bug_reports);
     let limit = if case.of_daemon {
         format!(
-            "This crash is in the Paseo daemon. A fix can change what {repository} has of it, such as its native parts and its build. \
+            "This crash is in the daemon. A fix can change what {repository} has of it, such as its native parts and its build. \
              For a change in its paseo folder, which is a repository of its own, TPUI opens no pull request."
         )
     } else if case.triage.as_ref().is_some_and(|triage| !triage.fixable) {
@@ -1456,8 +1456,8 @@ fn show_evidence(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: 
         ui.add_space(8.0);
         let after = format_duration_secs(log.uptime.cast_signed());
         ui.label(muted(p, match (log.is_of_daemon(), log.ended) {
-            (true, _) if log.version.is_empty() => "The Paseo daemon ended.".to_owned(),
-            (true, _) => format!("The Paseo daemon ended, in version {}.", log.version),
+            (true, _) if log.version.is_empty() => "The daemon ended.".to_owned(),
+            (true, _) => format!("The daemon ended, in version {}.", log.version),
             (_, true) => format!("TPUI ended, {after} after the start, in version {}.", log.version),
             (_, false) => format!("TPUI went on, {after} after the start, in version {}.", log.version),
         }));
@@ -1627,7 +1627,7 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         ui.spacing_mut().item_spacing.y = 4.0;
         let ended = log.is_some_and(|log| log.ended);
         let title = match (case.of_daemon, ended) {
-            (true, _) => "The Paseo daemon crashed",
+            (true, _) => "The daemon crashed",
             (_, true) => "TPUI crashed",
             (_, false) => "Something in TPUI crashed",
         };
@@ -1737,8 +1737,8 @@ pub fn show_settings(
         });
         if *is_on {
             row_rule(ui, p);
-            setting_row(ui, p, "Crashes of the Paseo daemon", "Look for them in its log when TPUI connects to the daemon of this computer. Fixes begin only when you say so.", |ui| {
-                toggle_switch(ui, p, &mut settings.daemon, "Crashes of the Paseo daemon");
+            setting_row(ui, p, "Daemon crashes", "Look for them in its log when TPUI connects to the daemon of this computer. Fixes begin only when you say so.", |ui| {
+                toggle_switch(ui, p, &mut settings.daemon, "Daemon crashes");
             });
         }
     });

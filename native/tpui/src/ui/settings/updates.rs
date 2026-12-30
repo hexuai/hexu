@@ -354,8 +354,8 @@ fn show_tpui_card(
             let tpui_update_tag = tp_updates
                 .update_check()
                 .and_then(|res| res.as_ref().ok())
-                .filter(|check| check.tpui_update_available || check.update_available)
-                .map(|check| check.tag.clone());
+                .filter(|check| check.tpui_update_available)
+                .map(|check| check.effective_tpui_tag().to_owned());
             let detail = if tp_updates.is_updating() {
                 tp_updates
                     .progress
@@ -560,6 +560,9 @@ fn show_daemon_card(
         let check_ok = snapshot.check.as_ref().and_then(|res| res.as_ref().ok());
         let check_err = snapshot.check.as_ref().and_then(|res| res.as_ref().err());
         let has_release = report.has_release();
+        let daemon_update_available = check_ok.is_some_and(|check| {
+            check.tp_update_available || check.paseo_update_available
+        });
         let update_available = check_ok.is_some_and(|check| check.update_available);
         let up_to_date = if tp_updates.daemon_needs_restart() {
             "The newest release is installed"
@@ -596,8 +599,13 @@ fn show_daemon_card(
             } else {
                 format!(" Replaces {}.", parts.join(", "))
             };
+            let heading = if daemon_update_available {
+                format!("{} is available", check.tag)
+            } else {
+                format!("{} is available", check.effective_tpui_tag())
+            };
             (
-                format!("{} is available", check.tag),
+                heading,
                 format!("{installed} is installed.{replaces}\n{}", snapshot.checked_at),
                 p.dot_warning,
                 p.foreground_muted,
@@ -734,23 +742,38 @@ fn show_daemon_card(
 }
 
 fn outcome_summary(done: &UpdateOutcome) -> String {
+    let tpui_tag = done.tpui_tag.as_deref().filter(|t| !t.is_empty()).unwrap_or(&done.tag);
     if !done.changed {
-        return format!("Already at {}", done.tag);
+        return if tpui_tag != done.tag {
+            format!("Already at {} (tpui {})", done.tag, tpui_tag)
+        } else {
+            format!("Already at {}", done.tag)
+        };
     }
     let mut parts = Vec::new();
     if done.tp_changed {
-        parts.push("tp");
+        parts.push(format!("tp ({})", done.tag));
     }
     if done.paseo_changed {
-        parts.push("paseo-tp");
+        parts.push(format!("paseo-tp ({})", done.tag));
     }
     if done.tpui_changed {
-        parts.push("tpui");
+        parts.push(format!("tpui ({tpui_tag})"));
     }
     if parts.is_empty() {
         format!("Updated to {}", done.tag)
+    } else if tpui_tag == done.tag {
+        let names: Vec<&str> = [
+            done.tp_changed.then_some("tp"),
+            done.paseo_changed.then_some("paseo-tp"),
+            done.tpui_changed.then_some("tpui"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        format!("Updated {} to {}", names.join(", "), done.tag)
     } else {
-        format!("Updated {} to {}", parts.join(", "), done.tag)
+        format!("Updated {}", parts.join(", "))
     }
 }
 
@@ -825,7 +848,9 @@ mod tests {
             local,
             check: Some(Ok(UpdateCheck {
                 tag: latest.into(),
+                tpui_tag: None,
                 current_tag: Some(tag.into()),
+                current_tpui_tag: None,
                 tp_version: Some(tag.into()),
                 tp_update_available: update_available,
                 paseo_update_available: update_available,
@@ -854,6 +879,7 @@ mod tests {
 
         tx.send(UpdateEvent::Done(Ok(UpdateOutcome {
             tag: "v0.23.0-tp-9".into(),
+            tpui_tag: None,
             tp_changed: true,
             paseo_changed: true,
             tpui_changed: true,

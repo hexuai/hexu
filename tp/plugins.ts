@@ -20,6 +20,82 @@ import { acquireLockFile, flushDir, flushFile, flushTree } from "./files.ts";
 
 export const BUNDLED_MARKER = ".turbopaseo-bundled";
 export const SEEDED_STATE_FILE = ".turbopaseo-seeded.json";
+export const LEGACY_BUNDLED_STATE_FILE = ".turbopaseo-bundled-plugins.json";
+
+const EXISTING_PASEO_HOME_MARKERS = [
+  "config.json",
+  "paseo.db",
+  "daemon.sqlite",
+  "daemon.pid",
+  "paseo.pid",
+  "daemon.sock",
+  "paseo.sock",
+];
+
+function pathExists(filePath: string): boolean {
+  try {
+    lstatSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true when `paseoHome` already has TurboPaseo bundled-plugin tracking
+ * state or any plugin directory marked with `.turbopaseo-bundled`.
+ */
+export function hasTurboPaseoPluginState(paseoHome: string): boolean {
+  const home = resolve(paseoHome);
+  const pluginsDir = join(home, "plugins");
+  if (
+    existsSync(join(pluginsDir, SEEDED_STATE_FILE)) ||
+    existsSync(join(home, SEEDED_STATE_FILE)) ||
+    existsSync(join(pluginsDir, LEGACY_BUNDLED_STATE_FILE)) ||
+    existsSync(join(home, LEGACY_BUNDLED_STATE_FILE))
+  ) {
+    return true;
+  }
+  if (!existsSync(pluginsDir)) return false;
+  let entries: string[];
+  try {
+    entries = readdirSync(pluginsDir);
+  } catch {
+    return false;
+  }
+  for (const name of entries) {
+    if (name.startsWith(".")) continue;
+    const entryDir = join(pluginsDir, name);
+    try {
+      if (lstatSync(entryDir).isDirectory() && existsSync(join(entryDir, BUNDLED_MARKER))) {
+        return true;
+      }
+    } catch {
+      // Ignore disappearing or unreadable entries.
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true when `paseoHome` already has regular Paseo data (`config.json`,
+ * `paseo.db`, `daemon.sqlite`, `daemon.pid`, `paseo.pid`, `daemon.sock`, or
+ * `paseo.sock`) and does not yet carry TurboPaseo bundled-plugin markers.
+ */
+export function isUnmigratedExistingPaseoHome(paseoHome: string): boolean {
+  const home = resolve(paseoHome);
+  if (!existsSync(home)) return false;
+  if (hasTurboPaseoPluginState(home)) return false;
+  for (const name of EXISTING_PASEO_HOME_MARKERS) {
+    if (pathExists(join(home, name))) return true;
+  }
+  return false;
+}
+
+/** Returns true when `releaseDir` contains at least one bundled plugin. */
+export function hasBundledPlugins(releaseDir: string): boolean {
+  return discoverBundledPlugins(releaseDir).length > 0;
+}
 
 const PLUGIN_ID_RE = /^[a-z][a-z0-9-]*$/;
 const IS_WIN = process.platform === "win32";
@@ -740,7 +816,10 @@ export function syncBundledPlugins(options: SyncBundledPluginsOptions): SyncBund
 
   const nextSeededList = [...seededSet].sort();
   const nextSeededKey = nextSeededList.join("\n");
-  if (seededSet.size > 0 && (!seededStateExisted || nextSeededKey !== initialSeededKey)) {
+  const shouldWriteState =
+    (seededSet.size > 0 && (!seededStateExisted || nextSeededKey !== initialSeededKey)) ||
+    (skippedUser.length > 0 && !seededStateExisted && !configParseError);
+  if (shouldWriteState) {
     ensurePrivateDir(paseoHome);
     ensurePrivateDir(pluginsDir);
     writePrivateFile(

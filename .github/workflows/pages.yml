@@ -9,7 +9,7 @@ on:
   pull_request:
     paths: ['site/**', 'docs/**', 'README.md', '.github/workflows/pages.yml']
   workflow_run:
-    workflows: ['Porffor release']
+    workflows: ['Porffor release', 'TPUI release']
     types: [completed]
   workflow_dispatch:
 
