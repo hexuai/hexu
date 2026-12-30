@@ -1267,6 +1267,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .collect();
     let previous_budgets = state.config.budgets;
     let previous_alert_mode = state.config.alert_mode();
+    let previous_terminal_theme = state.config.terminal_theme;
     let paseo_skills_host = match &state.connection {
         ConnectionState::Connected(info) if info.features.skill_management => {
             Some(if info.hostname.is_empty() {
@@ -1427,6 +1428,10 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     if action.config_changed {
         if previous_budgets != state.config.budgets {
             state.refresh_agent_budgets();
+        }
+        if previous_terminal_theme != state.config.terminal_theme {
+            state.changes.everything();
+            ui.ctx().request_repaint();
         }
         state.sync_compiled_plugin_uis();
         state.enforce_active_view_enabled();

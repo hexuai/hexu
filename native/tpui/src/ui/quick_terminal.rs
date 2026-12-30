@@ -3,7 +3,6 @@
 use crate::motion;
 use crate::protocol::{QUICK_TERMINAL_NAME, QuickTerminalTarget, TerminalInfo};
 use crate::state::{AppState, ConnectionState, TerminalDock};
-use crate::theme::{Palette, ThemeKind};
 use std::collections::{HashMap, HashSet};
 
 /// How long it takes all the way down or up, in seconds. It moves at one speed, as in Quake.
@@ -33,11 +32,6 @@ impl QuickTerminalTarget {
     pub fn allows_tab(&self, id: &str) -> bool {
         !id.starts_with(ID_PREFIX) || id == self.id
     }
-}
-
-/// The palette of the console. It is dark on a light page too, to stand out from it.
-fn palette(page: &Palette) -> Palette {
-    if page.has_dark_terminal() { *page } else { Palette::for_theme(ThemeKind::PaseoDark) }
 }
 
 pub fn layer_id() -> egui::LayerId {
@@ -300,7 +294,7 @@ pub fn toggle(ctx: &egui::Context, state: &mut AppState) {
             .iter()
             .any(|terminal| terminal.id == target.id);
     if !exists && state.quick_terminal.pending.insert(target.workspace.clone()) {
-        let colors = crate::protocol::TerminalColors::from(&palette(&state.palette));
+        let colors = crate::protocol::TerminalColors::from(&state.terminal_palette());
         // The shell starts in its final size: one that is resized under its first prompt draws it twice.
         let (rows, cols) = first_size(ctx, state).unwrap_or((24, 80));
         let workspace = state
@@ -359,8 +353,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, page: egui::Rect, shown: 
     let view = pane.intersect(shown);
     let win2k = state.palette.win2k;
     let radius = if win2k { 0 } else { super::CARD_RADIUS as u8 };
+    let term = state.terminal_palette();
     let look = Look {
-        palette: palette(&state.palette),
+        terminal: term,
         opacity: if win2k { 1.0 } else { OPACITY },
         corners: egui::CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 },
     };
@@ -386,11 +381,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, page: egui::Rect, shown: 
                     terminal::show_session(&mut ui, state, true, target.id, look);
                 }
                 Some(_) => {
-                    look.fill(ui.painter(), pane, look.palette.surface0);
+                    look.fill(ui.painter(), pane, term.background);
                     // At the place of the prompt, which slides in last.
                     let (text, color) = match &state.quick_terminal.error {
-                        Some(error) => (error.as_str(), look.palette.status_danger),
-                        None => ("Starting a shell", look.palette.foreground_muted),
+                        Some(error) => (
+                            error.as_str(),
+                            state.palette.status_text(state.palette.status_danger, term.background),
+                        ),
+                        None => ("Starting a shell", term.muted_foreground()),
                     };
                     let area = terminal::cell_area(ctx, pane);
                     let font = CodeMetrics::new(ctx, state.config.terminal_font_size).font;
@@ -402,7 +400,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, page: egui::Rect, shown: 
             if win2k {
                 crate::win2k::paint_bevel(ui.painter(), view, egui::Color32::TRANSPARENT, crate::win2k::Edge::Window);
             } else {
-                let edge = egui::Stroke::new(1.0, look.palette.border_focus);
+                let edge = egui::Stroke::new(1.0, state.palette.border_focus);
                 ui.painter().hline(view.x_range(), view.bottom() - 0.5, edge);
             }
         });
@@ -417,6 +415,7 @@ mod tests {
     use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
     use crate::protocol::{ServerFeatures, ServerInfo, TerminalFrame};
     use crate::state::{ActiveView, ConnectionState, TerminalTabs};
+    use crate::theme::{Palette, ThemeKind};
 
     /// A window on a daemon that runs the shell of the console and one with a tab.
     struct Window {
@@ -802,5 +801,34 @@ mod tests {
         .textures_delta
         .clear();
         assert_eq!(state.quick_terminal.open_id(), Some("term_daemon_1"));
+    }
+
+    #[test]
+    fn quick_terminal_follows_independent_terminal_theme_setting() {
+        use crate::config::TerminalTheme;
+        let mut window = Window::new();
+        window.state.config.animate_interface = false;
+
+        // Default White on Black stays dark on Light app theme.
+        window.state.palette = Palette::for_theme(ThemeKind::Light);
+        let (_, dark_fill) = window
+            .toggle()
+            .or_else(|| window.frame(Vec::new()))
+            .expect("quick terminal opens");
+        assert!(dark_fill.r() < 40 && dark_fill.g() < 40 && dark_fill.b() < 40, "{dark_fill:?}");
+
+        // Switching to Light terminal theme renders a light canvas even on a dark app theme.
+        window.state.palette = Palette::for_theme(ThemeKind::PaseoDark);
+        window.state.config.terminal_theme = TerminalTheme::Light;
+        let (_, light_fill) = window.frame(Vec::new()).expect("quick terminal visible");
+        assert!(light_fill.r() > 200 && light_fill.g() > 200 && light_fill.b() > 200, "{light_fill:?}");
+
+        // MatchApp follows the active app palette.
+        window.state.config.terminal_theme = TerminalTheme::MatchApp;
+        let (_, matched_dark) = window.frame(Vec::new()).expect("quick terminal visible");
+        assert!(matched_dark.r() < 60, "{matched_dark:?}");
+        window.state.palette = Palette::for_theme(ThemeKind::Light);
+        let (_, matched_light) = window.frame(Vec::new()).expect("quick terminal visible");
+        assert!(matched_light.r() > 200, "{matched_light:?}");
     }
 }

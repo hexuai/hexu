@@ -11282,7 +11282,7 @@ impl AppState {
                 .workspace
                 .clone()
                 .filter(|id| self.workspaces.contains_key(id));
-            let colors = crate::protocol::TerminalColors::from(&self.palette);
+            let colors = crate::protocol::TerminalColors::from(&self.terminal_palette());
             self.send_cmd(UiCommand::CreateTerminal {
                 cwd,
                 workspace,
@@ -12160,9 +12160,14 @@ impl AppState {
             self.terminal_tabs.error = None;
             // The daemon rejects unknown workspace IDs and looks up workspaces by folder.
             let workspace = self.terminal_tabs.workspace.clone().filter(|id| self.workspaces.contains_key(id));
-            let colors = crate::protocol::TerminalColors::from(&self.palette);
+            let colors = crate::protocol::TerminalColors::from(&self.terminal_palette());
             self.send_cmd(UiCommand::CreateTerminal { cwd, workspace, rows: 24, cols: 80, colors, quick: None });
         }
+    }
+
+    /// Resolves the active terminal color scheme (independent of the app theme unless `MatchApp`).
+    pub fn terminal_palette(&self) -> crate::theme::TerminalPalette {
+        crate::theme::TerminalPalette::resolve(self.config.terminal_theme, &self.palette)
     }
 
     pub fn terminal_has_focus(&self, ctx: &egui::Context) -> bool {
