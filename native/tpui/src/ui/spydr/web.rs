@@ -154,6 +154,7 @@ pub struct Scene<'a> {
     /// Full canvas rect and uncovered rect.
     pub view: Rect,
     pub free: Rect,
+    pub replay_time: Option<f64>,
 }
 
 impl Stage {
@@ -184,7 +185,7 @@ impl Stage {
 
     /// Paints the run. Returns what was clicked.
     pub(super) fn show(&mut self, ui: &mut Ui, scene: &Scene<'_>, folded: &HashSet<TaskId>, state: &AppState) -> (Option<Clicked>, Option<Action>) {
-        let time = ui.input(|i| i.time);
+        let time = scene.replay_time.unwrap_or_else(|| ui.input(|i| i.time));
         let moves = motion::is_on();
         let resp = ui.interact(scene.view, ui.scope_id().with("web"), Sense::click_and_drag());
         self.place(scene, folded);
@@ -200,7 +201,9 @@ impl Stage {
         for (id, goal) in &self.places.at {
             let from = scene.tasks[id].parent.and_then(|parent| nodes.get(parent)).map_or(*goal, |node| node.at);
             let key = ui.scope_id().with(("node", *id));
-            let glide = |axis: &str, from, to| flow::toward_from(key.with(axis), from, to, 0.5);
+            let glide = |axis: &str, from, to| {
+                if scene.replay_time.is_some() { to } else { flow::toward_from(key.with(axis), from, to, 0.5) }
+            };
             let at = Pos2::new(glide("x", from.x, goal.x), glide("y", from.y, goal.y));
             nodes.push(*id, at, camera.node(scene.free, at));
         }
@@ -227,7 +230,7 @@ impl Stage {
             if node.clicked() {
                 clicked = Some(Clicked { task: Some(*id), is_double: node.double_clicked() });
             }
-            if menu_open || node.secondary_clicked() {
+            if scene.replay_time.is_none() && (menu_open || node.secondary_clicked()) {
                 action = task_menu::show(ui, &node, state, *id, task_menu::ChatTarget::Task).or(action);
             }
             let node = if node.hovered() && !resp.dragged() && !menu_open {
@@ -243,13 +246,14 @@ impl Stage {
         let near = near(scene, hovered);
         let clear = |id: &TaskId| {
             let is_near = near.as_ref().is_none_or(|near| near.contains(id));
-            flow::toward(ui.scope_id().with(("clear", *id)), if is_near { 1.0 } else { 0.3 }, 0.01)
+            let target = if is_near { 1.0 } else { 0.3 };
+            if scene.replay_time.is_some() { target } else { flow::toward(ui.scope_id().with(("clear", *id)), target, 0.01) }
         };
         for node in &mut nodes.rows {
             node.clear = clear(&node.id);
         }
 
-        let is_alive = self.watch(scene, time);
+        let is_alive = scene.replay_time.is_none() && self.watch(scene, time);
         let painter = ui.painter().clone();
         painter.rect_filled(scene.view, crate::ui::CARD_RADIUS, scene.look.p.surface0);
         let sight = Sight {
@@ -283,8 +287,12 @@ impl Stage {
         for node in &nodes.rows {
             let id = &node.id;
             for spider in &scene.cards[id].spiders {
-                let since = self.spiders.get(&(*id, spider.role, spider.seat)).copied().unwrap_or(time);
-                sight.draw_spider(&painter, lights.as_mut(), node, spider, (time - since) as f32);
+                let age = if scene.replay_time.is_some() {
+                    time + 3.0
+                } else {
+                    time - self.spiders.get(&(*id, spider.role, spider.seat)).copied().unwrap_or(time)
+                };
+                sight.draw_spider(&painter, lights.as_mut(), node, spider, age as f32);
             }
         }
         if let Some(lights) = lights {
@@ -340,7 +348,9 @@ impl Stage {
         } else {
             Camera::fitting(free, whole)
         };
-        let glide = |axis: &str, to, grain| flow::toward(key(axis), to, grain);
+        let glide = |axis: &str, to, grain| {
+            if scene.replay_time.is_some() { to } else { flow::toward(key(axis), to, grain) }
+        };
         let mut camera = Camera {
             target: Pos2::new(glide("x", goal.target.x, 0.5), glide("y", goal.target.y, 0.5)),
             zoom: glide("zoom", goal.zoom, 0.0005),
@@ -1002,7 +1012,7 @@ impl Sight<'_> {
         let y = rect.bottom() - 4.0..=rect.bottom() - 2.0;
         let track = Rect::from_x_y_ranges(rect.left() + pad..=rect.right() - pad, y);
         painter.rect_filled(track, 1.0, look.p.foreground.gamma_multiply(0.12));
-        let done = flow::toward(ui.scope_id().with(("done", id)), done, 0.002);
+        let done = if self.scene.replay_time.is_some() { done } else { flow::toward(ui.scope_id().with(("done", id)), done, 0.002) };
         painter.rect_filled(track.with_max_x(egui::lerp(track.x_range(), done)), 1.0, look.done);
     }
 
@@ -1265,11 +1275,11 @@ mod tests {
         let look = Look::new(p);
         let mut view = std::mem::take(&mut state.spydr.view);
         let page = super::super::Page { state: &state, p, look, texture: None, view: &mut view };
-        let cards = page.cards(root);
+        let cards = page.cards(root, state.spydr.tasks(), None, None);
         let area = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
         let scene = Scene {
             tasks: state.spydr.tasks(), root, cards: &cards, selected: None, mode: Mode::Web,
-            stretch: 1.0, look: &look, texture: None, view: area, free: area,
+            stretch: 1.0, look: &look, texture: None, view: area, free: area, replay_time: None,
         };
         let vertices = |x: f32| {
             let mut nodes = Nodes::new(&cards);
