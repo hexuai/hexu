@@ -130,7 +130,7 @@ const GROUPS: &[Destination] = &[
         group(
             Agents,
             "Workspace limits",
-            "sandbox keep together memory ram cpu processes resource limits cgroup systemd job",
+            "sandbox keep together memory ram cpu swap tasks processes threads resource limits cgroup systemd job process group containment",
         ),
         Expert,
     ),
@@ -204,7 +204,7 @@ const GROUPS: &[Destination] = &[
     group(LocalDaemon, "Installed releases", "local versions release history roll back rollback"),
     group(Doctor, "Doctor", "health check issues warnings report json run again"),
     group(Doctor, "Daemon", "endpoint listener port executable"),
-    group(Doctor, "Installation", "release prefix paseo home folders"),
+    group(Doctor, "Installation", "release prefix paseo home folders executable another installation restart reload"),
     group(
         SettingsSection::Experimental,
         "Experimental",
@@ -487,7 +487,8 @@ mod tests {
             ("turbopaseo build", "Daemon runtime", SettingsLevel::Simple),
             ("daemon runtime", "Daemon runtime", SettingsLevel::Simple),
             ("websocket port", "Daemon", SettingsLevel::Simple),
-            ("workspace-sandbox", "Resource limits and tp config", SettingsLevel::Simple),
+            ("workspace-sandbox", "Workspace limits", Expert),
+            ("tp workspace-sandbox", "Resource limits and tp config", SettingsLevel::Simple),
             ("var-tmp-mount", "Resource limits and tp config", SettingsLevel::Simple),
             ("tp worktrees-root", "Resource limits and tp config", SettingsLevel::Simple),
         ] {

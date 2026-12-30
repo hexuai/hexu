@@ -141,13 +141,13 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
         fact(ui, p, "Target endpoint", &report.endpoint);
         fact(ui, p, "Configured endpoint", &report.configured_endpoint);
         fact(ui, p, "Listener", listener);
-        fact(ui, p, "Executable", executable);
+        fact(ui, p, "Running executable", executable);
     });
     section_gap(ui);
     section_heading(ui, p, "Installation", "The release and the folders it uses.");
     card(ui, p, |ui| {
         fact(ui, p, "Release", release);
-        fact(ui, p, "Prefix", &report.prefix);
+        fact(ui, p, "Installation prefix", &report.prefix);
         fact(ui, p, "Paseo home", &report.home);
     });
 }

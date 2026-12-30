@@ -75,6 +75,22 @@ impl Report {
             })
     }
 
+    fn explain_legacy_installation_issue(&mut self) {
+        for issue in &mut self.issues {
+            if issue == "daemon belongs to another installation" {
+                let executable = self.executable.as_deref().unwrap_or("unknown");
+                let releases = Path::new(&self.prefix).join("opt").join("turbopaseo");
+                *issue = format!(
+                    "The daemon belongs to another installation. Its executable is {executable}. \
+                     This tp uses prefix {} and loads releases from {}. To restart when work can pause, \
+                     stop the daemon with its current launcher or service, then run tp start for the same home. \
+                     A reload only replaces the worker.",
+                    self.prefix, releases.display(),
+                );
+            }
+        }
+    }
+
     fn is_ready(&self) -> bool {
         self.daemon.as_ref().is_some_and(|daemon| daemon.pid.is_some() && daemon.listen.is_some())
     }
@@ -1019,7 +1035,8 @@ impl TpCli {
         let mut args = vec!["doctor".to_owned(), "--json".to_owned()];
         self.push_home_arg(&mut args);
         let text = self.run_raw(&args, CHECK, false)?;
-        let report = parse_json(&text, "tp doctor")?;
+        let mut report: Report = parse_json(&text, "tp doctor")?;
+        report.explain_legacy_installation_issue();
         Ok((report, text))
     }
 
@@ -2036,6 +2053,23 @@ mod tests {
         let mut command = in_shell(OsStr::new("/bin/sh"), "TP_PREFIX=/my tools", &words);
         let text = cpu_limit::run_within(&mut command, CHECK).unwrap();
         assert_eq!(text.lines().last(), Some("/my tools two words $HOME \"x\""));
+    }
+
+    #[test]
+    fn legacy_doctor_explains_the_running_executable_and_current_prefix() {
+        let mut report = Report {
+            prefix: "/home/me/.local".into(),
+            executable: Some("/home/me/.local/turbopaseo/opt/turbopaseo/v1/paseo-daemon".into()),
+            issues: vec!["daemon belongs to another installation".into(), "other issue".into()],
+            ..Report::default()
+        };
+        report.explain_legacy_installation_issue();
+        let message = &report.issues[0];
+        assert!(message.contains(report.executable.as_deref().unwrap()));
+        assert!(message.contains("prefix /home/me/.local "));
+        assert!(message.contains("tp start"));
+        assert_eq!(report.issues[1], "other issue");
+        assert!(!report.daemon_needs_restart());
     }
 
     #[test]

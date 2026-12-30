@@ -77,6 +77,7 @@ These settings affect everyone on the connected daemon. TPUI shows each control 
 - **Agents → Check provider usage** allows the daemon to check account usage.
 - **Agents → Terminal agent hooks** reports activity from agents started in terminals. Confirming installation or removal edits agent configuration files on the daemon host.
 - At Expert level, **Agents → Metadata generation** sets instructions for workspace titles, branch names, commit messages and pull request drafts. Save an empty field to restore the default.
+- At Expert level, **Agents → Workspace limits** sets [per-workspace containment](daemon.md#per-workspace-containment). Leave a cap blank for no limit.
 - At Expert level, **Git** limits how many Git processes start per second and how many run at once. Save each limit separately.
 
 ## Connect to a daemon
@@ -104,15 +105,15 @@ TPUI connects to upstream Standard Paseo over JSON WebSocket. Check **Settings �
 
 ### Local daemon control
 
-Open **Settings → Local daemon** from Settings, the sidebar host switcher or Command Center (`Ctrl+K`, `Cmd+K` on macOS). Check the PID, listen address, release and active Linux limits before making changes.
+Open **Settings → Local daemon** from Settings, the sidebar host switcher or Command Center (`Ctrl+K`, `Cmd+K` on macOS). Check the daemon home, PID, listen address, release and active Linux limits before making changes.
 
 1. Under **Daemon runtime**, compare the path and version for **TurboPaseo (native)** and **Standard Paseo**. The active badge shows which is running.
 2. **Switching interrupts work.** Review the [compatibility warning](#daemon-compatibility) and confirm to stop the running daemon and start the selected one on port 6767.
 3. Check the active badge again. If startup fails, retry or restore the previous runtime. Manage Standard Paseo from a shell with `paseo daemon`.
 
-For TurboPaseo, **Start**, **Restart** and **Stop** use the [launcher](daemon.md#commands). Restart and Stop ask for confirmation and warn about active agents. Changes to [limits](daemon.md#memory-and-cpu-limits) apply at the next start or restart. [Mount changes](daemon.md#temporary-filesystem) require a full stop and start.
+For TurboPaseo, **Start**, **Reload**, **Restart** and **Stop** use the [launcher](daemon.md#commands). Reload, Restart and Stop ask for confirmation. Reload replaces only the worker. If your launcher lacks Reload, update it or choose Restart separately. Changes to [limits](daemon.md#memory-and-cpu-limits) apply at the next start or restart. [Mount changes](daemon.md#temporary-filesystem) require a full stop and start.
 
-Use **Diagnostics** to copy logs, run `tp doctor` or preview migration. Confirmed migration fixes here exclude daemon switches. **Installed releases** lists retained versions and asks before rollback.
+Use **Logs and diagnostics** to copy logs, run [`tp doctor`](daemon.md#diagnostics) or preview migration. Confirmed migration fixes here exclude daemon switches. **Installed releases** lists retained versions and asks before rollback.
 
 ## Terminals and browser tabs
 

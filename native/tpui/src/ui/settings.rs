@@ -3549,7 +3549,7 @@ fn show_git_section(
         let mut unavailable = false;
         let (offered, use_ugit) = (offered.is_some(), offered.unwrap_or(&mut unavailable));
         setting_row(ui, p, "Use ugit", subtitle, |ui| {
-            ui.add_enabled_ui(offered, |ui| {
+            ui.add_enabled_ui(offered && !saving, |ui| {
                 if toggle_switch(ui, p, use_ugit, "Use ugit") {
                     action.daemon_patch = Some(json!({ "git": { "useUgit": *use_ugit } }));
                 }
@@ -3562,7 +3562,7 @@ fn show_git_section(
         }
     });
     section_gap(ui);
-    show_worktree_settings(ui, p, daemon_url, worktrees.as_ref(), action);
+    show_worktree_settings(ui, p, daemon_url, worktrees.as_ref(), saving, action);
 }
 
 fn show_worktree_settings(
@@ -3570,6 +3570,7 @@ fn show_worktree_settings(
     p: &Palette,
     daemon_url: &str,
     worktrees: Option<&WorktreeSettings>,
+    saving: bool,
     action: &mut SettingsAction,
 ) {
     group_heading(ui, p, Icon::FolderGit2, "Worktrees", "Where the daemon creates managed worktrees.");
@@ -3601,7 +3602,7 @@ fn show_worktree_settings(
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
             let value = draft.trim();
             let root = if value.is_empty() { None } else { Some(value) };
-            ui.add_enabled_ui(root != worktrees.root.as_deref(), |ui| {
+            ui.add_enabled_ui(!saving && root != worktrees.root.as_deref(), |ui| {
                 if TextButton::new(ButtonKind::Primary, "Save").show(ui, p).clicked() {
                     action.daemon_patch = Some(json!({ "worktrees": { "root": root } }));
                 }

@@ -748,16 +748,20 @@ function targetSystemdExec(ctx: MigrateContext): string {
 }
 
 function isTargetSystemdExec(execValue: string, ctx: MigrateContext): boolean {
-  const normalized = execValue.replace(/%h/g, ctx.homeDir);
+  const normalized = execValue.replace(/%%|%h|\$\$/g, (token) => token === "%h" ? ctx.homeDir : token[0]);
   const expectedLink = join(binDir(ctx), "paseo-tp");
   const expectedOpt = join(optDir(ctx), "current", "paseo-tp");
   return normalized.includes(expectedLink) || normalized.includes(expectedOpt);
 }
 
+function systemdEscape(value: string): string {
+  const literal = value.startsWith("%h/") ? value : value.replace(/%/g, "%%").replace(/\$/g, "$$$$");
+  return literal.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r");
+}
+
 function systemdQuoteIfNeeded(value: string): string {
-  if (!/[\s"'\\]/.test(value)) return value;
-  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  return `"${escaped}"`;
+  const escaped = systemdEscape(value);
+  return /[\s"'\\]/.test(value) ? `"${escaped}"` : escaped;
 }
 
 /** Rewrites an ExecStart value pointing at regular Paseo/Node/Bun to point at paseo-tp. Returns null if unsafe/unknown. */
@@ -773,13 +777,15 @@ export function rewriteSystemdExecStart(value: string, targetExec: string): stri
   // Pattern 1: tpui-style quoted shell argv: "/bin/zsh" "-ilc" "exec \"$$0\" \"$$@\"" "<old>" "daemon" ...
   const tpuiShell = /^("(?:[^"\\]|\\.)*"\s+"-[a-z]*c"\s+"(?:[^"\\]|\\.)*exec(?:[^"\\]|\\.)*"\s+)"((?:[^"\\]|\\.)*)"(\s+"daemon"[\s\S]*)$/.exec(body);
   if (tpuiShell) {
-    const escaped = targetExec.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const escaped = systemdEscape(targetExec);
     return `${modifier}${tpuiShell[1]}"${escaped}"${tpuiShell[3]}`;
   }
 
   // Pattern 2: shell -ilc "exec <old> daemon ..." or -lc 'exec <old> daemon ...'
   const shellCmd = /^(\S+\s+-[a-z]*c\s+)(["'])(\s*exec\s+)([\s\S]*?)\2$/.exec(body);
   if (shellCmd) {
+    // A path embedded in shell source needs different quoting from an argv element.
+    if (!/^(?:%h)?[a-zA-Z0-9_.+/-]+$/.test(targetExec)) return null;
     const inner = shellCmd[4].trim();
     const rewrittenInner = rewriteDirectCommand(inner, targetExec);
     if (!rewrittenInner) return null;
@@ -865,6 +871,12 @@ function updateSystemdFileContent(content: string, targetExec: string): string |
   const rewritten = rewriteSystemdExecStart(rawValue, targetExec);
   if (!rewritten) return null;
   lines[lastExecIndex] = `ExecStart=${rewritten}`;
+  for (let i = 0; i < lines.length; i++) {
+    const reload = /^\s*ExecReload\s*=(.+)$/.exec(lines[i]);
+    if (!reload || !/\bdaemon\s+restart\b/.test(reload[1])) continue;
+    const command = rewriteSystemdExecStart(reload[1], targetExec);
+    if (command) lines[i] = `ExecReload=${command}`;
+  }
   return lines.join("\n");
 }
 
@@ -962,7 +974,10 @@ function renderSystemdKillModeDropIn(): string {
   ].join("\n");
 }
 
-function renderNewSystemdUserUnit(ctx: MigrateContext): string {
+function renderNewSystemdUserUnit(ctx: MigrateContext, managerEnv: string): string {
+  const managerPath = /^PATH=(.*)$/m.exec(managerEnv)?.[1] ?? "";
+  const dirs = [binDir(ctx), ...managerPath.split(":"), "/usr/local/bin", "/usr/bin", "/bin"];
+  const path = [...new Set(dirs.filter((dir) => dir.startsWith("/") && !/[:\r\n"'\\]/.test(dir)))].join(":");
   const execBin = systemdQuoteIfNeeded(targetSystemdExec(ctx));
   const defaultHome = join(ctx.homeDir, ".paseo");
   const homeArg = samePath(ctx.paseoHome, defaultHome, false)
@@ -978,6 +993,7 @@ function renderNewSystemdUserUnit(ctx: MigrateContext): string {
     "[Service]",
     "Type=simple",
     "KillMode=process",
+    `Environment="PATH=${path.replace(/%/g, "%%")}"`,
     `ExecStart=${execBin} daemon run --home ${homeArg}`,
     `ExecReload=${execBin} daemon restart --home ${homeArg}`,
     "Restart=on-failure",
@@ -1154,6 +1170,9 @@ function parseLaunchdProgramStrings(content: string): string[] {
 
 export function rewriteLaunchdPlist(content: string, targetExec: string): string | null {
   const escaped = xmlEscape(targetExec);
+  const program = /(<key>\s*Program\s*<\/key>\s*<string>)([^<]+)(<\/string>)/;
+  const explicit = program.exec(content)?.[2].trim();
+  const withProgram = (text: string) => text.replace(program, (_, start, _path, end) => start + escaped + end);
   const argsMatch = /(<key>\s*ProgramArguments\s*<\/key>\s*<array>)([\s\S]*?)(<\/array>)/.exec(content);
   if (argsMatch) {
     const body = argsMatch[2];
@@ -1164,32 +1183,24 @@ export function rewriteLaunchdPlist(content: string, targetExec: string): string
       items.push({ full: m[0], value: m[1].trim(), index: m.index });
     }
     if (items.length > 0) {
-      if (looksLikePaseoCommand(items[0].value)) {
+      if (explicit && !looksLikePaseoCommand(explicit) && !looksLikeJsRuntime(explicit)) return null;
+      if (looksLikePaseoCommand(items[0].value) && (!explicit || looksLikePaseoCommand(explicit))) {
         const updatedBody =
           body.slice(0, items[0].index) +
           `<string>${escaped}</string>` +
           body.slice(items[0].index + items[0].full.length);
-        return content.slice(0, argsMatch.index) + argsMatch[1] + updatedBody + argsMatch[3] + content.slice(argsMatch.index + argsMatch[0].length);
+        return withProgram(content.slice(0, argsMatch.index) + argsMatch[1] + updatedBody + argsMatch[3] + content.slice(argsMatch.index + argsMatch[0].length));
       }
       if (items.length >= 2 && looksLikeJsRuntime(items[0].value) && looksLikePaseoCommand(items[1].value)) {
         const updatedBody =
           body.slice(0, items[0].index) +
           `<string>${escaped}</string>` +
           body.slice(items[1].index + items[1].full.length);
-        return content.slice(0, argsMatch.index) + argsMatch[1] + updatedBody + argsMatch[3] + content.slice(argsMatch.index + argsMatch[0].length);
+        return withProgram(content.slice(0, argsMatch.index) + argsMatch[1] + updatedBody + argsMatch[3] + content.slice(argsMatch.index + argsMatch[0].length));
       }
     }
   }
-  const progMatch = /(<key>\s*Program\s*<\/key>\s*<string>)([^<]+)(<\/string>)/.exec(content);
-  if (progMatch && looksLikePaseoCommand(progMatch[2].trim())) {
-    return (
-      content.slice(0, progMatch.index) +
-      progMatch[1] +
-      escaped +
-      progMatch[3] +
-      content.slice(progMatch.index + progMatch[0].length)
-    );
-  }
+  if (explicit && looksLikePaseoCommand(explicit)) return withProgram(content);
   return null;
 }
 
@@ -2734,9 +2745,9 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                       if (safeLstat(overridePath)) {
                         const prev = readFileSync(overridePath, "utf8");
                         backupPath = nextBackupPath(overridePath);
-                        replaceFile(backupPath, prev);
+                        replaceFile(backupPath, prev, 0o600);
                       }
-                      replaceFile(overridePath, renderSystemdDropIn(rewritten, execReload));
+                      replaceFile(overridePath, renderSystemdDropIn(rewritten, execReload), 0o600);
                       let reloadNote = `wrote ${overridePath}`;
                       if (liveSystemd) {
                         const reload = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
@@ -2823,8 +2834,8 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                           ? rewrittenContent
                           : upsertSystemdKillModeProcess(rewrittenContent);
                       const backupPath = nextBackupPath(effective.file);
-                      replaceFile(backupPath, before);
-                      replaceFile(effective.file, updated);
+                      replaceFile(backupPath, before, 0o600);
+                      replaceFile(effective.file, updated, 0o600);
                       let reloadNote = "updated ExecStart";
                       if (liveSystemd) {
                         const reload = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
@@ -2923,15 +2934,15 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                   if (targetIsUserUnit) {
                     const before = readFileSync(editTarget, "utf8");
                     backupPath = nextBackupPath(editTarget);
-                    replaceFile(backupPath, before);
-                    replaceFile(editTarget, upsertSystemdKillModeProcess(before));
+                    replaceFile(backupPath, before, 0o600);
+                    replaceFile(editTarget, upsertSystemdKillModeProcess(before), 0o600);
                   } else {
                     if (safeLstat(editTarget)) {
                       const prev = readFileSync(editTarget, "utf8");
                       backupPath = nextBackupPath(editTarget);
-                      replaceFile(backupPath, prev);
+                      replaceFile(backupPath, prev, 0o600);
                     }
-                    replaceFile(editTarget, renderSystemdKillModeDropIn());
+                    replaceFile(editTarget, renderSystemdKillModeDropIn(), 0o600);
                   }
                   let reloadNote = "set KillMode=process";
                   if (liveSystemd) {
@@ -3144,7 +3155,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                     fail("conflict", `refusing to overwrite existing unit ${newUnitPath}`);
                   }
                   mkdirSync(userSystemdDir, { recursive: true });
-                  replaceFile(newUnitPath, renderNewSystemdUserUnit(ctx));
+                  replaceFile(newUnitPath, renderNewSystemdUserUnit(ctx, userMgr.stdout), 0o600);
                   const reload = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
                   if (reload.status !== 0) {
                     rmSync(newUnitPath, { force: true });
@@ -3266,8 +3277,8 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                 apply: () => {
                   const before = readFileSync(full, "utf8");
                   const backupPath = nextBackupPath(full);
-                  replaceFile(backupPath, before);
-                  replaceFile(full, disableDesktopEntryContent(before));
+                  replaceFile(backupPath, before, 0o600);
+                  replaceFile(full, disableDesktopEntryContent(before), 0o600);
                   return { backupPath, detail: `backed up to ${backupPath} and set Hidden=true` };
                 },
               }
@@ -3358,7 +3369,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
         const content = read(full);
         if (!content) continue;
         const programs = parseLaunchdProgramStrings(content);
-        const usesTp = programs.some((p) => p === paseoLink || p === join(opt, "current", "paseo-tp"));
+        const usesTp = programs[0] === xmlEscape(paseoLink) || programs[0] === xmlEscape(join(opt, "current", "paseo-tp"));
         if (!usesTp && programs.length > 0) {
           const rewrittenPreview = rewriteLaunchdPlist(content, paseoLink);
           const writable = isUserWritablePath(full, ctx);
@@ -3393,9 +3404,9 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                     const updated = rewriteLaunchdPlist(before, paseoLink);
                     if (!updated) fail("io", `could not rewrite LaunchAgent ${full}`);
                     const backupPath = nextBackupPath(full);
-                    replaceFile(backupPath, before);
-                    replaceFile(full, updated);
-                    return { backupPath, detail: `updated plist; reload with: launchctl kickstart -k gui/$(id -u)/${entry.replace(/\.plist$/, "")}` };
+                    replaceFile(backupPath, before, 0o600);
+                    replaceFile(full, updated, 0o600);
+                    return { backupPath, detail: "updated plist on disk. Reload the LaunchAgent when it is safe to interrupt work." };
                   },
                 }
               : undefined,

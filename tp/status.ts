@@ -436,17 +436,20 @@ export function healthUrlForListen(listen: string | null): string | null {
   if (!trimmed || trimmed.startsWith("/") || trimmed.startsWith("unix:")) return null;
   if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
     try {
-      return new URL("/api/health", trimmed).toString();
+      const url = new URL("/api/health", trimmed);
+      return url.port === "0" || url.username || url.password ? null : url.toString();
     } catch {
       return null;
     }
   }
+  const port = Number(trimmed.slice(trimmed.lastIndexOf(":") + 1));
+  if (!(port > 0 && port <= 65535)) return null;
   const ipv6 = /^\[([^\]]+)\]:(\d+)$/.exec(trimmed);
   if (ipv6) {
     const host = ipv6[1] === "::" ? "::1" : ipv6[1];
     return `http://[${host}]:${ipv6[2]}/api/health`;
   }
-  const hostPort = /^([^:]+):(\d+)$/.exec(trimmed);
+  const hostPort = /^([^:\s@/?#\\]+):(\d+)$/.exec(trimmed);
   if (!hostPort) return null;
   const host = hostPort[1] === "0.0.0.0" ? "127.0.0.1" : hostPort[1];
   return `http://${host}:${hostPort[2]}/api/health`;
@@ -530,11 +533,11 @@ export function detectServiceStatus(opts?: {
 }): ServiceStatus | null {
   const platform = opts?.platform ?? process.platform;
   const home = opts?.homeDir ?? homedir();
-  const configHome = opts?.xdgConfigHome ?? process.env.XDG_CONFIG_HOME ?? join(home, ".config");
+  const configHome = opts?.xdgConfigHome || process.env.XDG_CONFIG_HOME || join(home, ".config");
   const runCmd =
     opts?.runCommand ??
     ((cmd: string, args: string[]) => {
-      const res = spawnSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      const res = spawnSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 1500 });
       return { status: res.status, stdout: res.stdout ?? "" };
     });
 
@@ -695,6 +698,13 @@ function isStandardPaseo(executable: string | null): boolean {
 
 export function standardPaseoWarning(executable: string | null): string[] {
   return isStandardPaseo(executable) ? [`Warning: ${STANDARD_PASEO_NOTICE}`] : [];
+}
+
+export function installationMismatch(prefix: string, executable: string | null, desktopManaged: boolean): string {
+  const running = executable ? `The daemon runs ${executable}.` : "The running executable is unknown.";
+  const installed = `This tp uses prefix ${prefix} and loads releases from ${join(prefix, "opt", "turbopaseo")}.`;
+  const owner = desktopManaged ? "the desktop app that manages it" : "its current launcher or service";
+  return `The daemon belongs to another installation. ${running} ${installed} To restart when work can pause, stop the daemon with ${owner}, then run tp start for the same home. A reload only replaces the worker.`;
 }
 
 /** Formats human-readable `tp status` output for interactive terminals. */

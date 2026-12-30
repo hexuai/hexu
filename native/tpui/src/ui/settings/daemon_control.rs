@@ -512,16 +512,15 @@ impl DaemonControlState {
         }
         let Some(setting) = self.find_setting_mut(&name) else { return };
         let next = value.as_ref().unwrap_or(&setting.default).clone();
-        let previous_value = std::mem::replace(&mut setting.value, next);
-        let typed_draft = self.config_drafts.remove(&name);
-        self.saving_config = true;
-        self.config_errors.remove(&name);
+        let previous_value = setting.value.clone();
+        let typed_draft = self.config_drafts.get(&name).cloned();
         self.config_notice = None;
 
         let cli = self.cli.clone();
         let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        spawn_worker("tp-config-update", move || {
+        let repaint = ctx.clone();
+        let key = name.clone();
+        let spawn = std::thread::Builder::new().name("tp-config-update".into()).spawn(move || {
             let result = match value {
                 Some(value) => cli.config_set(&name, &value),
                 None => cli.config_unset(&name),
@@ -532,8 +531,19 @@ impl DaemonControlState {
                 typed_draft,
                 result,
             });
-            ctx.request_repaint();
+            repaint.request_repaint();
         });
+        if let Err(error) = spawn {
+            self.config_errors.insert(key, format!("Could not save the setting: {error}"));
+        } else {
+            self.saving_config = true;
+            self.config_drafts.remove(&key);
+            self.config_errors.remove(&key);
+            if let Some(setting) = self.find_setting_mut(&key) {
+                setting.value = next;
+            }
+        }
+        ctx.request_repaint();
     }
 
     #[cfg(test)]
