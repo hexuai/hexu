@@ -715,35 +715,12 @@ fn show_appearance_section(
     action: &mut SettingsAction,
 ) {
     section_heading(ui, p, "Theme", "Auto follows the system appearance.");
-    const GAP: f32 = 12.0;
-    let width = ui.available_width();
-    let cols = if width >= 460.0 { 3 } else { 2 };
-    // Whole-point edges align the final card with the column.
-    let left = |col: usize| ((width + GAP) * col as f32 / cols as f32).floor();
-    ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-    for row in ThemeKind::ALL.chunks(cols) {
-        ui.horizontal(|ui| {
-            for (col, &kind) in row.iter().enumerate() {
-                let selected =
-                    config.active_plugin_theme.is_none() && config.theme == kind;
-                let card_w = left(col + 1) - left(col) - GAP;
-                let preview: &[Palette] = if kind == ThemeKind::Auto {
-                    &[
-                        Palette::for_theme(ThemeKind::Light),
-                        Palette::for_theme(ThemeKind::PaseoDark),
-                    ]
-                } else {
-                    &[Palette::for_theme(kind)]
-                };
-                if theme_card(ui, kind.name(), preview, selected, card_w, p).clicked() && !selected
-                {
-                    config.theme = kind;
-                    config.active_plugin_theme = None;
-                    action.theme_changed = Some(kind);
-                    action.config_changed = true;
-                }
-            }
-        });
+    let current = config.active_plugin_theme.is_none().then_some(config.theme);
+    if let Some(kind) = theme_grid(ui, p, &ThemeKind::ALL, current) {
+        config.theme = kind;
+        config.active_plugin_theme = None;
+        action.theme_changed = Some(kind);
+        action.config_changed = true;
     }
     if !plugin_themes.is_empty() {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -754,13 +731,13 @@ fn show_appearance_section(
             "Plugin themes",
             "Themes from loaded plugins.",
         );
-        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-        for row in plugin_themes.chunks(cols) {
+        ui.spacing_mut().item_spacing = Vec2::splat(THEME_GAP);
+        let widths = theme_columns(ui.available_width());
+        for row in plugin_themes.chunks(widths.len()) {
             ui.horizontal(|ui| {
-                for (col, (_, theme)) in row.iter().enumerate() {
+                for (&card_w, (_, theme)) in widths.iter().zip(row) {
                     let selected =
                         config.active_plugin_theme.as_deref() == Some(theme.id.as_str());
-                    let card_w = left(col + 1) - left(col) - GAP;
                     let preview = [Palette::from_plugin_theme(theme)];
                     if theme_card(ui, &theme.name, &preview, selected, card_w, p).clicked()
                         && !selected
@@ -872,6 +849,47 @@ fn show_max_fps_rows(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
 
 /// A miniature of the app in the colours of a theme above its name. A theme that is light or dark
 /// has both side by side.
+const THEME_GAP: f32 = 12.0;
+
+/// The widths of the cards beside each other in `width`.
+fn theme_columns(width: f32) -> Vec<f32> {
+    let cols = if width >= 460.0 { 3 } else { 2 };
+    // Whole-point edges align the final card with the column.
+    let left = |col: usize| ((width + THEME_GAP) * col as f32 / cols as f32).floor();
+    (0..cols).map(|col| left(col + 1) - left(col) - THEME_GAP).collect()
+}
+
+/// Cards of `themes` in rows. Returns the one picked instead of `current`.
+pub(super) fn theme_grid(
+    ui: &mut Ui,
+    p: &Palette,
+    themes: &[ThemeKind],
+    current: Option<ThemeKind>,
+) -> Option<ThemeKind> {
+    let mut picked = None;
+    let widths = theme_columns(ui.available_width());
+    ui.spacing_mut().item_spacing = Vec2::splat(THEME_GAP);
+    for row in themes.chunks(widths.len()) {
+        ui.horizontal(|ui| {
+            for (&width, &kind) in widths.iter().zip(row) {
+                let selected = current == Some(kind);
+                let preview: &[Palette] = if kind == ThemeKind::Auto {
+                    &[
+                        Palette::for_theme(ThemeKind::Light),
+                        Palette::for_theme(ThemeKind::PaseoDark),
+                    ]
+                } else {
+                    &[Palette::for_theme(kind)]
+                };
+                if theme_card(ui, kind.name(), preview, selected, width, p).clicked() && !selected {
+                    picked = Some(kind);
+                }
+            }
+        });
+    }
+    picked
+}
+
 pub(super) fn theme_card(
     ui: &mut Ui,
     name: &str,

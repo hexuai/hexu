@@ -3772,15 +3772,15 @@ mod tests {
         // Re-open Feature tour from Settings header button, try Vista Aero, then discard.
         click("Feature tour", &mut state);
         assert!(state.setup.is_some());
-        click("Vista Aero", &mut state);
+        click("Windows Vista Aero", &mut state);
         click("Discard theme", &mut state);
         assert!(state.setup.is_none());
         assert_eq!(state.config.theme, crate::theme::ThemeKind::PaseoDark);
 
         // Re-open, switch to Liquid Glass, click another feature card, and save via Done.
         click("Feature tour", &mut state);
-        click("Liquid Glass", &mut state);
-        click("Multi-agent orchestration", &mut state);
+        click("macOS Liquid Glass", &mut state);
+        click("Several agents", &mut state);
         click("Done", &mut state);
         assert!(state.setup.is_none());
         assert_eq!(state.config.theme, crate::theme::ThemeKind::LiquidGlass);
