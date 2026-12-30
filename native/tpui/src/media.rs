@@ -1904,6 +1904,14 @@ fn collect_tab_images(inputs: Vec<TabImageInput>) -> TabImages {
     TabImages { images, user_docs }
 }
 
+#[cfg(test)]
+pub(crate) fn hold_tab_image_worker() -> crossbeam_channel::Receiver<()> {
+    let (done, wait) = crossbeam_channel::bounded(0);
+    let worker = InlineRasterLoader::global().worker().unwrap();
+    worker.send(InlineRasterJob::TestBarrier(done)).unwrap();
+    wait
+}
+
 #[cfg(any(test, feature = "bench"))]
 pub(crate) fn wait_for_tab_image_worker() {
     let (done, wait) = crossbeam_channel::bounded(0);
