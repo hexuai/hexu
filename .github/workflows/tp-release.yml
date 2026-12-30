@@ -25,13 +25,9 @@ jobs:
           - host: linux-x64
             label: Linux x64
             runner: ubuntu-24.04
-            zig: x86_64-linux-0.17.1.tar.xz
-            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
           - host: windows-x64
             label: Windows x64
             runner: windows-2022
-            zig: x86_64-windows-0.17.1.zip
-            zig_sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
     steps: &build_steps
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -46,108 +42,34 @@ jobs:
           version=$(tr -d '\r\n' < tp/VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$GITHUB_REF_NAME" =~ ^"tp-v$version"(-[1-9][0-9]*)?$ ]]
-      - name: Install Zig
-        shell: bash
-        env:
-          ZIG_ARCHIVE: zig-${{ matrix.zig }}
-          ZIG_SHA256: ${{ matrix.zig_sha256 }}
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL "https://ziglang.org/download/0.17.1/$ZIG_ARCHIVE" -o "$ZIG_ARCHIVE"
-          sum=$(command -v shasum >/dev/null && echo shasum -a 256 || echo sha256sum) # Windows has only this
-          printf '%s  %s\n' "$ZIG_SHA256" "$ZIG_ARCHIVE" | $sum -c -
-          case "$ZIG_ARCHIVE" in
-            *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$ZIG_ARCHIVE" ;; # bash has no unzip here
-            *) tar -xf "$ZIG_ARCHIVE" ;;
-          esac
-          folder=${ZIG_ARCHIVE%.zip}
-          printf '%s\n' "$RUNNER_TEMP/${folder%.tar.xz}" >> "$GITHUB_PATH"
-      - name: Install native build dependencies (Linux)
-        if: runner.os == 'Linux'
+      - name: Prepare Rust for tp
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential clang cmake pkg-config zstd libuv1-dev libssl-dev libbrotli-dev libzstd-dev zlib1g-dev libsqlite3-dev libsqlite3-0
-      - name: Install native build dependencies (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
-        run: |
-          pkgs=()
-          for pkg in libuv openssl@3 brotli zstd pkg-config; do
-            brew list --formula "$pkg" >/dev/null 2>&1 || pkgs+=("$pkg")
-          done
-          if [ "${#pkgs[@]}" -gt 0 ]; then
-            brew install "${pkgs[@]}"
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y musl-tools
+            rustup target add x86_64-unknown-linux-musl
+            echo TP_RUST_TARGET=x86_64-unknown-linux-musl >> "$GITHUB_ENV"
           fi
-          mkdir -p "$RUNNER_TEMP/pkgconfig"
-          cat > "$RUNNER_TEMP/pkgconfig/zlib.pc" <<'EOF'
-          Name: zlib
-          Description: macOS system zlib
-          Version: 1.2.12
-          Libs: -lz
-          EOF
-          printf 'PKG_CONFIG_PATH=%s\n' \
-            "$RUNNER_TEMP/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig:$(brew --prefix brotli)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig" \
-            >> "$GITHUB_ENV"
-      - name: Setup MSYS2 (Windows)
-        id: msys2
-        if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
-        with:
-          msystem: CLANG64
-          update: false
-          path-type: inherit
-          install: >-
-            mingw-w64-clang-x86_64-clang
-            mingw-w64-clang-x86_64-pkgconf
-            mingw-w64-clang-x86_64-libuv
-            mingw-w64-clang-x86_64-openssl
-            mingw-w64-clang-x86_64-brotli
-            mingw-w64-clang-x86_64-zstd
-            mingw-w64-clang-x86_64-zlib
-            mingw-w64-clang-x86_64-sqlite3
-            make
-            unzip
-      - name: Configure Windows toolchain environment
-        if: runner.os == 'Windows'
-        shell: msys2 {0}
-        run: |
-          clang64=$(cygpath -m /clang64)
-          usrbin=$(cygpath -w /usr/bin)
-          clang64w=$(cygpath -w /clang64/bin)
-          printf '%s\n%s\n' "$clang64w" "$usrbin" >> "$GITHUB_PATH"
-          printf 'CC=%s/bin/clang\nCXX=%s/bin/clang++\n' "$clang64" "$clang64" >> "$GITHUB_ENV"
-          printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig\n' "$clang64" >> "$GITHUB_ENV"
-          printf 'PYTHON=python\n' >> "$GITHUB_ENV"
-          "$clang64/bin/clang" --version
-      # Porffor recompiles only the C units whose content changed.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/porffor
-          key: tp-porffor-units-${{ matrix.host }}-${{ hashFiles('porffor-revision', 'patches/**', 'Makefile') }}
-          restore-keys: tp-porffor-units-${{ matrix.host }}-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: runner.os == 'Linux'
-        with:
-          path: builds/static
-          key: static-${{ matrix.host }}-${{ hashFiles('native/static/sources.sha256', 'native/static/*.patch', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
       - name: Build and verify portable tp
         shell: bash
         env:
           HOST_NAME: ${{ matrix.host }}
+          TP_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
-          # Zig uses the musl baseline. Clang defaults to the platform target on Windows and macOS.
-          if [ "$RUNNER_OS" = Linux ]; then
-            make tp-check PORFFOR_OPT="-Oz -s -j=4 --march=baseline"
-          else
-            make tp-check
-          fi
-          file="tp-$HOST_NAME"
-          if [ "$RUNNER_OS" = Windows ]; then file="$file.exe"; fi
+          target=()
+          if [ -n "$TP_RUST_TARGET" ]; then target=(--target "$TP_RUST_TARGET"); fi
+          (cd src/tp && cargo test --locked && cargo build --release --locked "${target[@]}")
+          exe=""
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; python=python; fi
+          file="tp-$HOST_NAME$exe"
+          mkdir -p builds
+          cp "src/tp/target/${TP_RUST_TARGET:+$TP_RUST_TARGET/}release/tp$exe" "builds/$file"
+          "$python" scripts/tp-check.py "builds/$file"
+          if [ "$RUNNER_OS" != Windows ]; then node --test scripts/install.test.ts; fi
           expected=$(tr -d '\r\n' < tp/VERSION)
           if [ "$GITHUB_REF_TYPE" = tag ]; then expected="$GITHUB_REF_NAME"; fi
           test "$("builds/$file" --version | tr -d '\r')" = "$expected"
@@ -175,13 +97,9 @@ jobs:
           - host: darwin-arm64
             label: macOS arm64
             runner: macos-15
-            zig: aarch64-macos-0.17.1.tar.xz
-            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
           - host: darwin-x64
             label: macOS x64
             runner: macos-15-intel
-            zig: x86_64-macos-0.17.1.tar.xz
-            zig_sha256: 9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7
     steps: *build_steps
 
   publish:
