@@ -104,7 +104,7 @@ fn thumbnail(ui: &mut Ui, p: &Palette, root: &str, file: &Attachment) {
     }
     ui.allocate_ui_with_layout(bounds, egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.set_min_height(bounds.y);
-        match thumbnail_path(ui.ctx(), root, file).get() {
+        match thumbnail_path(ui.ctx(), root, file, None).get() {
             Some(Ok(path)) => crate::media::show_board_thumbnail(ui, p, path, &file.name, bounds),
             Some(Err(error)) => {
                 ui.label(muted(p, "Image unavailable")).on_hover_text(error);
@@ -119,7 +119,12 @@ fn thumbnail(ui: &mut Ui, p: &Palette, root: &str, file: &Attachment) {
 type ResolvedPath = Arc<OnceLock<Result<PathBuf, String>>>;
 type PreviewPaths = VecDeque<((String, Attachment), ResolvedPath)>;
 
-fn thumbnail_path(ctx: &egui::Context, root: &str, file: &Attachment) -> ResolvedPath {
+fn thumbnail_path(
+    ctx: &egui::Context,
+    root: &str,
+    file: &Attachment,
+    warm: Option<f32>,
+) -> ResolvedPath {
     let id = Id::unique("board preview paths");
     let (result, start) = ctx.data_mut(|data| {
         let paths = data.get_temp_mut_or_default::<PreviewPaths>(id);
@@ -140,18 +145,75 @@ fn thumbnail_path(ctx: &egui::Context, root: &str, file: &Attachment) -> Resolve
         let root = root.to_owned();
         let file = file.clone();
         let path = result.clone();
-        let ctx = ctx.clone();
-        if let Err(error) = std::thread::Builder::new()
+        let worker_ctx = ctx.clone();
+        let resolve = move || {
+            let _ = path.set(file.resolve(&root));
+            if let (Some(scale), Some(Ok(path))) = (warm, path.get()) {
+                warm_thumbnail(&worker_ctx, path, scale);
+            }
+            crate::media::wake_preview_panes(&worker_ctx);
+        };
+        if warm.is_some() {
+            if !crate::prefetch::submit(resolve) {
+                ctx.data_mut(|data| {
+                    data.get_temp_mut_or_default::<PreviewPaths>(id)
+                        .retain(|(_, path)| !Arc::ptr_eq(path, &result));
+                });
+            }
+        } else if let Err(error) = std::thread::Builder::new()
             .name("board thumbnail path".into())
-            .spawn(move || {
-                let _ = path.set(file.resolve(&root));
-                crate::media::wake_preview_panes(&ctx);
-            })
+            .spawn(resolve)
         {
             let _ = result.set(Err(error.to_string()));
         }
+    } else if let (Some(scale), Some(Ok(path))) = (warm, result.get()) {
+        warm_thumbnail(ctx, path, scale);
     }
     result
+}
+
+const THREAD_PREFETCH_REPLIES: usize = 8;
+const THREAD_PREFETCH_EXTRAS: usize = 16;
+const THREAD_PREFETCH_IMAGES: usize = 4;
+
+fn hover_thumbnails<'a>(
+    post: &'a Post,
+    replies: impl Iterator<Item = &'a Post>,
+) -> impl Iterator<Item = &'a Attachment> {
+    std::iter::once(post)
+        .chain(replies.take(THREAD_PREFETCH_REPLIES))
+        .filter_map(|post| post.rich_body.as_deref())
+        .flat_map(|(_, extras)| extras.iter().take(THREAD_PREFETCH_EXTRAS))
+        .filter_map(|extra| match extra {
+            Extra::Attachment(file)
+                if file.size <= crate::media::MAX_HOVER_IMAGE_BYTES
+                    && crate::ui::explorer::is_raster_image_path(&file.name) =>
+            {
+                Some(file)
+            }
+            _ => None,
+        })
+        .take(THREAD_PREFETCH_IMAGES)
+}
+
+pub(super) fn prefetch_thread<'a>(
+    ui: &Ui,
+    root: &str,
+    post: &'a Post,
+    replies: impl Iterator<Item = &'a Post>,
+) {
+    for file in hover_thumbnails(post, replies) {
+        thumbnail_path(ui.ctx(), root, file, Some(ui.pixels_per_point()));
+    }
+}
+
+fn warm_thumbnail(ctx: &egui::Context, path: &std::path::Path, scale: f32) {
+    crate::media::prefetch_local_thumbnail(
+        ctx,
+        format!("file://{}", path.display()),
+        crate::media::BOARD_THUMBNAIL_BOUNDS,
+        scale,
+    );
 }
 
 pub(super) struct ReferencePicker<'a> {
@@ -306,10 +368,35 @@ mod tests {
     fn board_thumbnail_path_cache_reuses_the_same_resolution() {
         let file = Attachment::stage("/unused", "image.png", b"test").unwrap();
         let ctx = egui::Context::default();
-        let first = thumbnail_path(&ctx, "/unused/workspace-a", &file);
-        let hit = thumbnail_path(&ctx, "/unused/workspace-a", &file);
-        let other_workspace = thumbnail_path(&ctx, "/unused/workspace-b", &file);
+        let first = thumbnail_path(&ctx, "/unused/workspace-a", &file, None);
+        let hit = thumbnail_path(&ctx, "/unused/workspace-a", &file, None);
+        let other_workspace = thumbnail_path(&ctx, "/unused/workspace-b", &file, None);
         assert!(Arc::ptr_eq(&first, &hit));
         assert!(!Arc::ptr_eq(&first, &other_workspace));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn board_prefetch_thread_thumbnail_work_is_bounded() {
+    let path = |n: usize| format!(".paseo/board-attachments/{}/image-{n}.png", "a".repeat(64));
+    let post = |n: usize, size: u64| {
+        let mut post = Post {
+            text: format!("![image]({} \"tpui-attachment:{size}\")", path(n)),
+            ..Default::default()
+        };
+        post.read_time();
+        post
+    };
+    let root = post(0, crate::media::MAX_HOVER_IMAGE_BYTES + 1);
+    let replies: Vec<_> = (1..20).map(|n| post(n, n as u64)).collect();
+    assert_eq!(
+        hover_thumbnails(&root, replies.iter())
+            .map(|image| image.size)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4],
+    );
+    let mut replies = vec![Post::default(); THREAD_PREFETCH_REPLIES];
+    replies.push(post(9, 9));
+    assert_eq!(hover_thumbnails(&root, replies.iter()).count(), 0);
 }

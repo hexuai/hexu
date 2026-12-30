@@ -29,6 +29,7 @@ use egui::{Color32, Rect, Ui, Vec2};
 use std::time::{Duration, Instant};
 
 pub fn render_app(ui: &mut Ui, state: &mut AppState) {
+    crate::prefetch::begin_pass(ui.ctx());
     let frame_start = Instant::now();
     link_card::set_local(crate::local_diff::is_local_daemon(&state.daemon_url));
     let ctx = ui.ctx().clone();

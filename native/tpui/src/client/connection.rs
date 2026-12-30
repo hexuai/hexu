@@ -887,13 +887,18 @@ pub(super) async fn run_client_loop(
                                         is_file: false,
                                     });
                                 }
-                                UiCommand::ReadFile { cwd, path } => {
+                                UiCommand::ReadFile { request_id, cwd, path } => {
                                     pending_ops.push(TpC2sOp::FileExplorer {
-                                        request_id: next_req_id("fsc"),
+                                        request_id,
                                         cwd,
                                         path: Some(path),
                                         is_file: true,
                                     });
+                                }
+                                UiCommand::PrefetchExplorer { id, cwd, path, directory } => {
+                                    pending_ops.push(TpC2sOp::RawJson(
+                                        super::commands::encode_explorer_prefetch(id, &cwd, &path, directory),
+                                    ));
                                 }
                                 UiCommand::FetchUploadedImage { path } => {
                                     let p = std::path::Path::new(&path);

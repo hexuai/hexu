@@ -21,6 +21,12 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[derive(Clone, Debug)]
+pub(crate) enum ExplorerPrefetchResult {
+    Directory(Vec<FileEntry>),
+    Text(String),
+}
+
 /// A stretch of an agent's history.
 #[derive(Clone, Debug, Default)]
 pub struct TimelinePage {
@@ -267,10 +273,15 @@ pub enum DaemonEvent {
         error: Option<String>,
     },
     FileContentLoaded {
+        request_id: Option<String>,
         cwd: String,
         path: String,
         content: String,
         error: Option<String>,
+    },
+    ExplorerPrefetched {
+        id: u64,
+        result: Option<ExplorerPrefetchResult>,
     },
     UploadedImageLoaded {
         path: String,

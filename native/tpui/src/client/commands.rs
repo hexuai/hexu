@@ -212,8 +212,15 @@ pub enum UiCommand {
         path: Option<String>,
     },
     ReadFile {
+        request_id: String,
         cwd: String,
         path: String,
+    },
+    PrefetchExplorer {
+        id: u64,
+        cwd: String,
+        path: String,
+        directory: bool,
     },
     FetchUploadedImage {
         path: String,
@@ -460,9 +467,13 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
             DaemonEvent::TerminalCreated { cwd, quick, result: Err(error()) }
         }
         UiCommand::CloseTerminal { terminal_id } => DaemonEvent::TerminalClosed { terminal_id, success: false },
-        UiCommand::ReadFile { cwd, path } => {
-            DaemonEvent::FileContentLoaded { cwd, path, content: String::new(), error: Some(error()) }
+        UiCommand::ReadFile { request_id, cwd, path } => {
+            DaemonEvent::FileContentLoaded { request_id: Some(request_id), cwd, path, content: String::new(), error: Some(error()) }
         }
+        UiCommand::PrefetchExplorer { id, .. } => DaemonEvent::ExplorerPrefetched {
+            id,
+            result: None,
+        },
         UiCommand::FetchUploadedImage { path } => {
             DaemonEvent::UploadedImageLoaded { path, bytes: None, error: Some(error()) }
         }
@@ -579,6 +590,26 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
 }
 
 /// `send_id` correlates messages and tracked mutations with daemon replies.
+pub(super) fn explorer_prefetch_id(id: &str) -> Option<u64> {
+    id.strip_prefix("fsprefetch-")?.parse().ok()
+}
+
+pub(super) fn encode_explorer_prefetch(id: u64, cwd: &str, path: &str, directory: bool) -> String {
+    let mut message = json!({
+        "type": "file_explorer_request",
+        "requestId": format!("fsprefetch-{id}"),
+        "cwd": cwd,
+        "path": path,
+        "mode": if directory { "list" } else { "file" },
+    });
+    if directory {
+        message["page"] = json!({ "limit": crate::state::MAX_PREFETCH_DIRECTORY_ENTRIES + 1 });
+    } else {
+        message["maxBytes"] = json!(crate::state::MAX_PREFETCH_FILE_BYTES);
+    }
+    crate::protocol::wrap_session(message)
+}
+
 pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
     match cmd {
         UiCommand::SubscribeTimelines { agent_ids } => {
@@ -730,8 +761,11 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             &cwd,
             path.as_deref(),
         )),
-        UiCommand::ReadFile { cwd, path } => {
-            Some(build_file_explorer_read(&next_req_id("fsc"), &cwd, &path))
+        UiCommand::ReadFile { request_id, cwd, path } => {
+            Some(build_file_explorer_read(&request_id, &cwd, &path))
+        }
+        UiCommand::PrefetchExplorer { id, cwd, path, directory } => {
+            Some(encode_explorer_prefetch(id, &cwd, &path, directory))
         }
         UiCommand::ListTerminals { cwd } => {
             Some(build_list_terminals(&next_req_id("terms"), cwd.as_deref()))

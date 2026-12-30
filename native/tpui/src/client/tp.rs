@@ -503,8 +503,33 @@ pub(super) fn handle_inbound_tp_message(
                 emit_uploaded_image_result(tx, ctx, full_path, content, error);
                 return None;
             }
+            if let Some(id) = request_id
+                .as_deref()
+                .and_then(super::commands::explorer_prefetch_id)
+            {
+                use super::events::ExplorerPrefetchResult;
+                let result = error.is_none().then(|| {
+                    if is_file {
+                        ExplorerPrefetchResult::Text(content)
+                    } else {
+                        ExplorerPrefetchResult::Directory(entries)
+                    }
+                });
+                emit(tx, ctx, DaemonEvent::ExplorerPrefetched { id, result });
+                return None;
+            }
             if is_file {
-                emit(tx, ctx, DaemonEvent::FileContentLoaded { cwd, path, content, error });
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::FileContentLoaded {
+                        request_id,
+                        cwd,
+                        path,
+                        content,
+                        error,
+                    },
+                );
             } else {
                 emit(tx, ctx, DaemonEvent::FileListLoaded { cwd, path, entries, error });
             }

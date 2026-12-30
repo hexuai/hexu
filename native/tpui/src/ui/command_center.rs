@@ -3780,10 +3780,11 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
                     path: Some(path),
                 });
             } else if is_image_path(&path) {
+                state.explorer.preview_request = None;
                 state.explorer.preview_path = Some(path);
                 state.explorer.preview_content.clear();
-            } else {
-                state.send_cmd(UiCommand::ReadFile { cwd, path });
+            } else if !state.explorer.open_prefetched_file(&path) {
+                state.request_explorer_preview(cwd, path);
             }
             return;
         }
