@@ -31,7 +31,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, context_menu,
     hairline,
     has_open_menu, hover_fill, lines_tooltip, menu_row, menu_separator, muted, paint_cached_text, paint_hover, paint_icon, paint_project_icon,
-    paint_status_badge, paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, search_field,
+    paint_status_badge, paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, scroll_into_view, search_field,
     select, menu_caption,
 };
 use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -1146,7 +1146,7 @@ fn reveal_page(ui: &Ui, page: Option<egui::Id>, pill: &Pill) {
         && before != page
         && let Some(row) = pill.place()
     {
-        ui.scroll_to_rect(row, None);
+        scroll_into_view(ui, row);
     }
 }
 
@@ -2016,7 +2016,7 @@ fn show_list(
                 let y = layout.row_tops[i];
                 let h = layout.row_bottoms[i] - y;
                 let top = Pos2::new(origin.x, origin.y + y);
-                ui.scroll_to_rect(Rect::from_min_size(top, Vec2::new(1.0, h)), None);
+                scroll_into_view(ui, Rect::from_min_size(top, Vec2::new(1.0, h)));
             }
             let first = layout.row_bottoms.partition_point(|&b| b < viewport.top());
             let mut glides = flow::Rows::default();

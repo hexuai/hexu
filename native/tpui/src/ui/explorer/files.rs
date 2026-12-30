@@ -16,7 +16,7 @@ use crate::ui::widgets::{
     ButtonKind, IconButton, MenuRow, ScrollKey, TextButton, context_menu, empty_state,
     has_open_menu, menu_row, menu_separator, middle_elided_galley, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_vertical_rule,
-    paint_selection, row_galley_top, search_field, segmented_control, selected_fill, tooltip,
+    paint_selection, row_galley_top, scroll_into_view, search_field, segmented_control, selected_fill, tooltip,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, Id, Key, Layout, Pos2, Rect, Response, Sense, Stroke,
@@ -458,10 +458,7 @@ fn show_files_tree_body(
 
             if let Some(idx) = reveal_idx {
                 let y = origin.y + (idx as f32 * row_h).round();
-                ui.scroll_to_rect(
-                    Rect::from_min_size(Pos2::new(origin.x, y), Vec2::new(1.0, row_h)),
-                    None,
-                );
+                scroll_into_view(ui, Rect::from_min_size(Pos2::new(origin.x, y), Vec2::new(1.0, row_h)));
             }
 
             let first = ((viewport.top() / row_h).floor().max(0.0) as usize).min(rows.len());

@@ -978,6 +978,17 @@ pub fn paint_edge_fade(ui: &Ui, view: Rect, direction: egui::Direction, hidden: 
     ui.painter().add(egui::Shape::gradient_rect(edge, direction, colors));
 }
 
+/// `rect` with the room it needs above and below to be clear of the fades of its scroll area.
+pub fn clear_of_fades(ui: &Ui, rect: Rect) -> Rect {
+    let egui::style::ScrollFadeStyle { strength, size } = ui.spacing().scroll.fade;
+    rect.expand2(Vec2::new(0.0, if strength > 0.0 { size } else { 0.0 }))
+}
+
+/// Scrolls a row of a list to where all of it is readable.
+pub fn scroll_into_view(ui: &Ui, row: Rect) {
+    ui.scroll_to_rect(clear_of_fades(ui, row), None);
+}
+
 /// Fades horizontal `text` overflow at `view` edges against background `fill`.
 pub fn paint_text_fades(ui: &Ui, view: Rect, text: Rangef, fill: Color32) {
     let fill = ui.stack().bg_color().blend(fill);
@@ -4992,6 +5003,40 @@ pub fn text_baselines(ppp: f32, mut content: impl FnMut(&mut Ui)) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_scrolled_to_is_clear_of_the_fades() {
+        let ctx = egui::Context::default();
+        let spacing = ctx.global_style().spacing.clone();
+        let clear = spacing.scroll.fade.size..=spacing.scroll.fade.size + spacing.item_spacing.y;
+        let row_of = |shown: usize| {
+            let mut place = (Rect::NOTHING, Rect::NOTHING);
+            for pass in 0..40 {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let list = egui::ScrollArea::vertical().max_height(120.0).animated(false).show(ui, |ui| {
+                        for i in 0..20 {
+                            let (row, _) = ui.allocate_exact_size(Vec2::new(100.0, 30.0), Sense::hover());
+                            if i == shown {
+                                place.0 = row;
+                                if pass == 1 {
+                                    scroll_into_view(ui, row);
+                                }
+                            }
+                        }
+                    });
+                    place.1 = list.inner_rect;
+                });
+                output.drop_without_applying_deltas();
+            }
+            place
+        };
+        let (row, view) = row_of(10);
+        assert!(clear.contains(&(view.bottom() - row.bottom())), "{row:?} in {view:?}");
+        let (row, view) = row_of(4);
+        assert!(clear.contains(&(row.top() - view.top())), "{row:?} in {view:?}");
+        let (row, view) = row_of(0);
+        assert_eq!(row.top(), view.top());
+    }
 
     #[test]
     fn a_disabled_button_wraps_like_an_enabled_one() {
