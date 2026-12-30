@@ -63,6 +63,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let Some(agent_id) = state.selected_agent_id.clone() else {
         return;
     };
+    super::microvm::update(ui, state, &agent_id);
     let p = state.palette;
     let pad_v = state.config.density.composer_pad_v();
 
@@ -336,6 +337,25 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         &mut broadcast_action,
                     );
 
+                    let settings = Rect::from_min_max(
+                        Pos2::new(bar.left() + DISC + 2.0, bar.top()),
+                        Pos2::new((bar.right() - 2.0 * DISC - bc_width - 14.0).max(bar.left() + DISC + 2.0), bar.bottom()),
+                    );
+                    let mut toolbar = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(settings)
+                            .layout(egui::Layout::left_to_right(Align::Center)),
+                    );
+                    toolbar.spacing_mut().item_spacing.x = 2.0;
+                    let vm_button = super::microvm::button(state);
+                    let mut wrapped_vm_button = None;
+                    if let Some(button) = vm_button {
+                        if button.fits(&toolbar) {
+                            super::microvm::show(&mut toolbar, state, button);
+                        } else {
+                            wrapped_vm_button = Some(button);
+                        }
+                    }
                     let entry = state.providers.iter().find(|e| e.provider == provider);
                     let staged_cloud_account = staged_switch
                         .as_ref()
@@ -368,16 +388,6 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     let daybreak = (!is_staged && provider == "codex")
                         .then(|| state.chat_daybreak(&agent_id))
                         .flatten();
-                    let settings = Rect::from_min_max(
-                        Pos2::new(bar.left() + DISC + 2.0, bar.top()),
-                        Pos2::new((bar.right() - 2.0 * DISC - bc_width - 14.0).max(bar.left() + DISC + 2.0), bar.bottom()),
-                    );
-                    let mut toolbar = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(settings)
-                            .layout(egui::Layout::left_to_right(Align::Center)),
-                    );
-                    toolbar.spacing_mut().item_spacing.x = 2.0;
                     show_agent_settings(
                         &mut toolbar,
                         &p,
@@ -421,6 +431,10 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                         &mut refresh_usage,
                         &mut aot_event,
                     );
+                    if let Some(button) = wrapped_vm_button {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| super::microvm::show(ui, state, button));
+                    }
                 });
             let status = state.agent_status(&agent_id);
             let edge = frame.response.rect;

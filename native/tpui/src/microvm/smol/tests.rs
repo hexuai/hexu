@@ -85,9 +85,7 @@ impl Fixture {
         Self {
             root,
             rt: Runtime {
-                backend: SmolVm,
                 program,
-                resource: None,
                 smol: Support {
                     allow: true,
                     sessions: true,
@@ -294,10 +292,6 @@ async fn access_network_image_and_runtime_are_checked_on_reuse() {
         },
         Settings {
             image: "other".into(),
-            ..cfg.clone()
-        },
-        Settings {
-            backend: Firecracker,
             ..cfg.clone()
         },
         Settings {

@@ -10,7 +10,7 @@ Written 2026-12-29. Next steps: [dictation roadmap](dictation-roadmap.md). Sourc
 - **ZH / mixed (CPU):** SenseVoice Small int8 (Measured: 97.3% char acc on 20 s ZH talk, 0.017 s compute/s; mixed: 1 synthetic clip).
 - **ZH (GPU):** Cohere Transcribe 2.0 Nano (Benchmark; uncompared vs SenseVoice).
 - **Decoding / SenseVoice ITN:** Greedy (beam+hints <=0.01 general-speech diff); number formatting on (`6502`, `12%`).
-- **Threads / step:** Streaming 2t (beat 4t), 160 ms step (320 ms matched first text and acc at -12% compute); whole-phrase threads open (4t beat 2t @ 11 s, lost @ 3.6/35/56 s); CPU for small streaming (26 ms/160 ms audio; audio-bound); transcribe at pauses (2 s 41 ms, 18 s 683 ms; diff models/langs).
+- **Threads / step:** Streaming 2t (beat 4t), 160 ms step (320 ms matched first text and acc at -12% compute); whole-phrase threads open (4t beat 2t @ 11 s, lost @ 3.6/35/56 s); CPU for small streaming (26 ms/160 ms audio; audio-bound); transcribe at pauses (different models/langs; see [Text while speaking](#text-while-speaking)).
 
 Pinned Paseo uses `sherpa-onnx` CPU only; GPU needs `transcribe.cpp`.
 
