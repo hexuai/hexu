@@ -5,6 +5,7 @@ use super::{
 use crate::ask::Ask;
 use crate::qr::Qr;
 use crate::state::AppState;
+use crate::ui::widgets::{CONTROL_HEIGHT, command_box, loading_mark};
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Ui, Vec2};
 use serde_json::Value;
 use std::cell::OnceCell;
@@ -32,12 +33,10 @@ enum View {
     Ready {
         link: String,
         texture: OnceCell<Option<TextureHandle>>,
-        copied: bool,
     },
 }
 
-const DISABLED: &str =
-    "Relay pairing is off. To enable it, run tp pair --relay on the daemon host and reconnect.";
+const DISABLED: &str = "Relay pairing is off. To enable it, run this command on the daemon host and reconnect.";
 
 impl Pairing {
     pub fn hide(&mut self) {
@@ -61,7 +60,6 @@ impl Pairing {
                     View::Ready {
                         link: link.to_owned(),
                         texture: OnceCell::new(),
-                        copied: false,
                     }
                 } else {
                     View::Failed("The daemon did not return a valid pairing link.")
@@ -78,7 +76,9 @@ impl Pairing {
         tone: ConnectionTone,
         supported: bool,
         relay: Option<&DaemonRelayStatus>,
+        standard_paseo: bool,
     ) -> Option<Action> {
+        let enable = if standard_paseo { "paseo daemon pair --relay" } else { "tp pair --relay" };
         section_heading(
             ui,
             p,
@@ -101,6 +101,10 @@ impl Pairing {
             if let Some(reason) = unavailable {
                 self.hide();
                 ui.label(muted(p, reason));
+                if reason == DISABLED {
+                    ui.add_space(8.0);
+                    command_box(ui, p, enable);
+                }
                 return;
             }
             notice(
@@ -122,7 +126,11 @@ impl Pairing {
             match &self.view {
                 View::Hidden | View::Failed(_) => {
                     if let View::Failed(message) = self.view {
-                        notice(ui, p, Icon::TriangleAlert, Tone::Danger, message);
+                        notice(ui, p, Icon::CircleAlert, Tone::Danger, message);
+                        if message == DISABLED {
+                            ui.add_space(8.0);
+                            command_box(ui, p, enable);
+                        }
                         ui.add_space(12.0);
                     }
                     if TextButton::new(ButtonKind::Secondary, "Show pairing QR code")
@@ -133,8 +141,11 @@ impl Pairing {
                     }
                 }
                 View::Waiting(_) => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(muted(p, "Requesting pairing link…"));
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(CONTROL_HEIGHT);
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        loading_mark(ui, p);
+                        ui.label(muted(p, "Requesting pairing link"));
                         if TextButton::new(ButtonKind::Secondary, "Cancel")
                             .show(ui, p)
                             .clicked()
@@ -143,11 +154,7 @@ impl Pairing {
                         }
                     });
                 }
-                View::Ready {
-                    link,
-                    texture,
-                    copied,
-                } => {
+                View::Ready { link, texture } => {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                         if TextButton::new(ButtonKind::Secondary, "Hide pairing QR code")
@@ -157,14 +164,11 @@ impl Pairing {
                             action = Some(Action::Hide);
                         }
                         if TextButton::new(ButtonKind::Secondary, "Copy pairing link")
-                            .icon(Icon::Copy)
+                            .icon(Icon::Link)
                             .show(ui, p)
                             .clicked()
                         {
                             action = Some(Action::Copy);
-                        }
-                        if *copied {
-                            ui.label(muted(p, "Copied"));
                         }
                     });
                     ui.add_space(12.0);
@@ -200,11 +204,11 @@ impl AppState {
             }
             Action::Hide if !matches!(self.pairing.view, View::Hidden) => self.pairing.hide(),
             Action::Copy => {
-                let View::Ready { link, copied, .. } = &mut self.pairing.view else {
+                let View::Ready { link, .. } = &self.pairing.view else {
                     return;
                 };
                 crate::clipboard::write_clipboard_text(ctx, link);
-                *copied = true;
+                self.show_toast("Copied pairing link");
             }
             _ => return,
         }
@@ -360,6 +364,7 @@ mod tests {
                 .iter()
                 .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == LINK))
         );
+        assert_eq!(state.toast.as_ref().map(|(text, _)| text.as_str()), Some("Copied pairing link"));
         state.config.clipboard_sync.enabled = true;
         state.config.clipboard_sync.exclude_sensitive = false;
         assert!(matches!(
@@ -379,7 +384,9 @@ mod tests {
         let (ctx, mut state, mut sent) = connected();
         state.daemon_status =
             Some(serde_json::from_value(json!({"relay":{"enabled":false}})).unwrap());
-        assert!(label(&frame(&ctx, &mut state, vec![]), "Relay pairing is off").is_some());
+        let off = frame(&ctx, &mut state, vec![]);
+        assert!(label(&off, "Relay pairing is off").is_some());
+        assert!(label(&off, "pair --relay").is_some());
         state.connection = ConnectionState::Connected(serde_json::from_value(json!({})).unwrap());
         assert!(
             label(

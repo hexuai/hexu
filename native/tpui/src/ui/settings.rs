@@ -2996,7 +2996,14 @@ fn show_connection_section(
     });
 
     section_gap(ui);
-    action.pairing = lan_view.pairing.show(ui, p, tone, lan_view.pairing_supported, lan_view.relay_status);
+    action.pairing = lan_view.pairing.show(
+        ui,
+        p,
+        tone,
+        lan_view.pairing_supported,
+        lan_view.relay_status,
+        lan_view.standard_paseo,
+    );
 
     // Cross-host clipboard sync (opt-in, off by default for privacy)
     section_gap(ui);
