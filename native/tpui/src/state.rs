@@ -42,9 +42,9 @@ pub(crate) use explorer::{
 pub(crate) use index::{AgentEntry, WorkspaceIndex};
 pub(crate) use permissions::{ApprovalKey, PendingPermissionResponse, YoloAuditEntry, YoloPlugin};
 pub(crate) use resources::RemoteResourcesState;
-pub(crate) use schedules::{
-    ScheduleDerivedState, ScheduleDraft, ScheduleLogsState, SchedulesState,
-};
+#[cfg(test)]
+pub(crate) use schedules::ScheduleLogsState;
+pub(crate) use schedules::{ScheduleDerivedState, ScheduleDraft, SchedulesState};
 pub(crate) use terminal::{TerminalDock, TerminalTabs};
 pub(crate) use timeline::{
     AgentTimeline, Reading, TaskStatus, TimelineRow, TimelineRowKind, open_key, reading_key,
