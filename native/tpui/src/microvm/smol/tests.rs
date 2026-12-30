@@ -7,18 +7,22 @@ set -eu
 cd "$(dirname "$0")"
 test "$1" = machine
 echo "$2" >> calls
+if test "$2" = create; then cp -p store/*/machine.json intent-at-create; fi
 if test -f fail && test "$(cat fail)" = "$2"; then echo failed >&2; exit 1; fi
 if test "$2" = ls; then
     test "$3" = --json
     if test -f override; then cat override; exit; fi
     if ! test -f state; then echo '[]'; exit; fi
-    printf '[{"name":"%s","state":"%s","branchable":%s,"labels":{"tpui":"%s"},"image":"guest",%s,"shared_folders":[{"host":"%s","guest":"/workspace","mode":"%s"}],"network":%s}]\n' \
-        "$(cat name)" "$(cat state)" "$(cat branchable)" "$(cat owner)" "$(cat limits)" "$PWD/my repo" "$(cat mode)" "$(cat network)"
+    image=guest
+    if test -f inventory-image; then image=$(cat inventory-image); fi
+    printf '[{"name":"%s","state":"%s","branchable":%s,"labels":{"tpui":"%s"},"image":"%s",%s,"shared_folders":[{"host":"%s","guest":"/workspace","mode":"%s"}],"network":%s}]\n' \
+        "$(cat name)" "$(cat state)" "$(cat branchable)" "$(cat owner)" "$image" "$(cat limits)" "$PWD/my repo" "$(cat mode)" "$(cat network)"
     exit
 fi
 test "$3" = --name
 if test "$2" = create; then
     test ! -e state
+    if test -f interrupt-create; then kill -TERM "$$"; fi
     echo "$4" > name
     test "$5" = --label
     echo "${6#tpui=}" > owner
@@ -40,6 +44,7 @@ if test "$2" = create; then
     esac
     echo false > branchable
     echo created > state
+    if test -f fail-after-create; then echo failed >&2; exit 1; fi
     exit
 fi
 test "$4" = "$(cat name)"
@@ -139,6 +144,88 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.root).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn create_publishes_private_intent_then_promotes_it() {
+    let f = Fixture::new();
+    let name = f.create().await;
+    let path = f.root.join("intent-at-create");
+    let intent: Record = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(intent.phase, Phase::Creating);
+    assert_eq!(intent.name, name);
+    assert_eq!(intent.owner, fs::read_to_string(f.root.join("owner")).unwrap().trim());
+    assert_eq!(Path::new(&intent.folder), f.root.join("my repo"));
+    assert_eq!(intent.image, f.cfg.image);
+    assert_eq!(intent.writable, f.cfg.writable);
+    assert_eq!(intent.offline, f.cfg.offline);
+    assert_eq!(intent.limits, Some(f.cfg.limits));
+    let live: Record = serde_json::from_slice(&fs::read(f.record()).unwrap()).unwrap();
+    assert_eq!(live.phase, Phase::Live);
+    assert_eq!(live.name, intent.name);
+    assert_eq!(live.owner, intent.owner);
+}
+
+#[tokio::test]
+async fn refresh_adopts_matching_machine_after_interrupted_create() {
+    let f = Fixture::new();
+    let fail = f.root.join("fail");
+    fs::write(&fail, "ls").unwrap();
+    assert!(f.call(None, Action::Create).await.is_err());
+    let path = f.record();
+    let saved = fs::read(&path).unwrap();
+    let intent: Record = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(intent.phase, Phase::Creating);
+    fs::remove_file(fail).unwrap();
+
+    fs::write(f.root.join("owner"), "someone-else").unwrap();
+    assert!(f.call(None, Action::Refresh).await.is_err());
+    fs::write(f.root.join("owner"), &intent.owner).unwrap();
+    fs::write(f.root.join("mode"), "rw").unwrap();
+    assert!(f.call(None, Action::Refresh).await.is_err());
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    fs::write(f.root.join("mode"), "ro").unwrap();
+    fs::write(f.root.join("inventory-image"), "local:resolved").unwrap();
+
+    let adopted = f.call(None, Action::Refresh).await.unwrap().machine.unwrap();
+    assert_eq!(adopted.name(), intent.name);
+    assert_eq!(adopted.status, Status::Stopped);
+    let live: Record = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(live.phase, Phase::Live);
+    assert_eq!(f.calls(), ["create"]);
+}
+
+#[tokio::test]
+async fn refresh_clears_interrupted_intent_when_machine_is_absent() {
+    let f = Fixture::new();
+    fs::write(f.root.join("interrupt-create"), "").unwrap();
+    assert!(f.call(None, Action::Create).await.is_err());
+    let path = f.record();
+    let intent: Record = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(intent.phase, Phase::Creating);
+
+    assert!(f.call(None, Action::Refresh).await.unwrap().machine.is_none());
+    assert!(!path.exists());
+    assert_eq!(f.calls(), ["create"]);
+}
+
+#[tokio::test]
+async fn failed_create_clears_intent_and_removes_owned_partial_machine() {
+    for partial in [false, true] {
+        let f = Fixture::new();
+        if partial {
+            fs::write(f.root.join("fail-after-create"), "").unwrap();
+        } else {
+            fs::write(f.root.join("fail"), "create").unwrap();
+        }
+        let err = f.call(None, Action::Create).await.unwrap_err();
+        assert!(err.contains("failed"), "{err}");
+        assert!(!f.record().exists());
+        assert!(!f.root.join("state").exists());
+        let calls = f.calls();
+        assert_eq!(calls, if partial { &["create", "rm"][..] } else { &["create"][..] });
     }
 }
 
@@ -270,7 +357,12 @@ async fn unsupported_inventory_or_newer_metadata_cannot_create_or_replace_a_mach
     f.create().await;
     let path = f.record();
     let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    record["version"] = 2.into();
+    record["version"] = 1.into();
+    record.as_object_mut().unwrap().remove("phase");
+    record.as_object_mut().unwrap().remove("limits");
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    assert!(f.call(None, Action::Refresh).await.unwrap().machine.is_some());
+    record["version"] = 3.into();
     let future = serde_json::to_vec(&record).unwrap();
     fs::write(&path, &future).unwrap();
     assert!(f.call(None, Action::Create).await.is_err());
