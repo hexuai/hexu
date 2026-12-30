@@ -1131,7 +1131,14 @@ impl AppState {
             DeepLink::Settings { section } => {
                 self.pending_deep_link = None;
                 if let Some(name) = section {
-                    let _ = crate::ui::settings::open_section_by_name(&name);
+                    let prev_level = self.config.settings_level;
+                    let _ = crate::ui::settings::open_section_by_name(
+                        &name,
+                        &mut self.config.settings_level,
+                    );
+                    if self.config.settings_level != prev_level {
+                        self.config.save();
+                    }
                 }
                 self.open_view(ActiveView::Settings);
             }
