@@ -25,6 +25,10 @@ Desktop startup, memory, frame costs, and scaling bottlenecks.
 
 No GPU → Mesa `llvmpipe` OpenGL (adds software RSS/CPU). Real-GPU figures follow.
 
+## Cold start
+
+2026-12-31, PGO release builds on the default host. The first frame is drawn 23.9 ms after launch with the files in memory (51.2 ms before), and after 41.3 ms with the binary and the fonts read from disk (300.4 ms before). [Method, changes and limits](performance.md#tpui-cold-start).
+
 ## Methodology and Invariants
 
 1 ms p50/p95 UI budget (layout, tessellation, upload, submit). `perf_event_open` (`instructions:u`, `cycles:u`, `cache-misses:u`, `branch-misses:u`) + global allocator on Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`, RX 7900). Exactness: `--bench-digest`, per-key cache tests, `TPUI_SHOTS` pairs.

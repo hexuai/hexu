@@ -324,7 +324,7 @@ Use the links in each row to compare changes to the same part of the system.
 | Area | Measurements |
 | --- | --- |
 | Desktop scaling | [Tab groups, agent trees and Find](#tab-groups-agent-trees-and-find) · [Tab drawing and agent lists](#tab-drawing-and-agent-lists) · [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
-| Frame costs | [Sub-1 ms Zen, Find, Settings, Platinum and Agent Graph](#sub-1-ms-zen-find-settings-platinum-and-agent-graph-frames) · [UI interactions](#ui-interaction-benchmark) · [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
+| Frame costs | [Cold start](#tpui-cold-start) · [Sub-1 ms Zen, Find, Settings, Platinum and Agent Graph](#sub-1-ms-zen-find-settings-platinum-and-agent-graph-frames) · [UI interactions](#ui-interaction-benchmark) · [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Zen mode transition](#zen-mode-transition) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
 | Diagnostics | [Process sampler](#process-sampler) · [Manager resource history](#manager-resource-history) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
 | Computer Use | [CUA desktop streaming and input](#cua-desktop-streaming-and-input) |
@@ -1568,6 +1568,29 @@ Both scenes exceed the 1 ms UI budget on this VM while open. The scene draws not
 
 2026-12-29, 4-core Xeon VM (no counters), `bench-fast`, `8ba5b39` alternating (2 runs, `--bench-scale sort.sidebar,frame.sidebar`): hover 100 ws `203-208→206-211`, 1K `245-262→239-252 µs` (noise); rebuild 100 `179-200→197-281 µs`, 1K `1.46-1.92→1.72-1.77 ms`. Name pass +32 B/ws on rebuild; Activity grouping rebuilds all per update; bench forms no bundles; upload/GPU unmeasured.
 
+## TPUI cold start
+
+2026-12-31, `f989f8b0` vs the changes below, both PGO `release` builds as CI makes them (portable x86-64, glibc 2.28), alternating starts of `--bench-startup-json` in a private headless KWin on the default host (btrfs on NVMe, load 3-6). Times are medians from the launch of the process:
+
+| Files | Runs | First frame drawn | Window shown and closed |
+| --- | ---: | ---: | ---: |
+| In memory | 21 | `51.2 → 23.9 ms` (-53%) | `56.9 → 40.4 ms` |
+| Binary and `/usr/share/fonts` evicted | 15 | `300.4 → 41.3 ms` (-86%) | `304.9 → 55.4 ms` |
+| Only the binary evicted | 15 | `96.1 → 45.5 ms` (-53%) | `100.7 → 62.0 ms` |
+| `drop_caches` before each start, `sortie` VM, Xvfb, software Vulkan | 11 | `131.9 → 96.9 ms` (-27%) | `180.8 → 145.7 ms` |
+
+Evicted means `posix_fadvise(POSIX_FADV_DONTNEED)`, which leaves pages that another process maps. Shared libraries, the GPU driver and its shader cache stay in memory, so a start after a reboot takes longer. The host of the VM may keep the disk of the VM in memory.
+
+- **Fonts:** a start read the headers of all installed fonts (279 of 373 ms with cold files). [`font_cache.rs`](../../native/tpui/src/font_cache.rs) keeps the chosen files, their sizes and times, and how the desktop draws text in `~/.cache/tpui/fonts.json`. 5 s after the start a thread looks again and applies what is new. The first start, one after a change of version, language or a chosen font file, and classic themes search as before. A chosen installed monospaced font also searches all fonts.
+- **Order of work:** the Vulkan instance, device and pipelines start before the window ([`early.rs`](../../native/tpui/vendor/egui-wgpu/src/early.rs)), and the letters of the first frame are drawn on the font thread. With a graphics card, the loader skips the software driver of Mesa and its LLVM. Title bar settings and the clipboard no longer hold up the window.
+- **File layout:** [`tpui-link.ts`](../../scripts/tpui-link.ts) puts the 12.0 MB of functions that recorded starts run next to each other, and embedded files of 32 KB or more apart from small constants. Without it these functions lie all over 80 MB of code, and btrfs reads up to 4 MB around each page fault. Unprofiled builds, only the binary evicted: first draw `73.7 → 54.7 ms`.
+- **Floor:** the Vulkan loader and driver alone take 11-15 ms in a C program, so a new process with a GPU window cannot start in 1% of the time before.
+- **Rejected:** reading the start functions ahead with `posix_fadvise` (`47.4 → 47.3-48.1 ms`; the request itself costs 1-3 ms); starting `tp`, `git` and `bwrap` later (`98 → 99 ms`); packed relocations (need glibc 2.36; relocating takes 0.6-1.5 ms); a fixed load address (gives up address randomization).
+- **Checks:** 2,842 desktop and 50 mobile tests passed on Linux; six planted faults in the font cache and driver choice each failed a test. Screenshots of a first and a second start match pixel for pixel with Vulkan, OpenGL, `WGPU_BACKEND=gl` and no Vulkan driver. All 1,363 `--bench-digest` frames match when both builds run in the same folder (5 of 5 repeats each). An earlier run of the new build on a busy VM had 1 different frame (`chat.CollapseTurns.Detailed 3`), which did not come back; its cause is unknown.
+- **Not measured:** other GPUs, a reboot, Windows and macOS. Only the window and font thread changes apply there: the font cache, the early GPU setup, the driver choice and the file layout are for Linux.
+
+Run: `TPUI_LAUNCH_NS=<monotonic ns> tpui --bench-startup-json --url ws://127.0.0.1:9/ws`.
+
 ## TPUI frame time with a thread that draws
 
 2026-12-29, headless KWin @ 60 Hz, 2419×1595, 1 ms UI budget; 320 agents (24 working), 300-row chat, 12 changed files. 3 parallel PGO `release` builds (8 s/part, 3 runs, load 9-13): *Before* (`cf691e0`, own profile), *Draw thread* (`31c1a82`), *Now* (+pointer changes, pre-`31c1a82` profile); last: 3 runs @ load 8-10 on `ea02afb` (UI CPU ms, median p50/p95/p99):
@@ -1599,7 +1622,7 @@ Load-independent UI work (before → now; p50 `(p95)` ins, p50 misses, p50 alloc
 
 ### Profile-guided build
 
-`make tpui TPUI_PGO=1` trains on `scripts/tpui-session.ts` (Xvfb + stand-in daemon) & `--bench-digest` (needs Bun, Xvfb, Vulkan/Mesa, `llvm-profdata` via `rustup component add llvm-tools`; 23 vs 14 min on 4-core VM; portable x86-64, unlike host-CPU `scripts/build-tpui-pgo.ts`).
+`make tpui TPUI_PGO=1` trains on `scripts/tpui-session.ts` (Xvfb + stand-in daemon) & `--bench-digest` (needs Bun, Xvfb, Weston, Vulkan/Mesa, `llvm-profdata` via `rustup component add llvm-tools`; 23 vs 14 min on 4-core VM; portable x86-64, unlike host-CPU `scripts/build-tpui-pgo.ts`). On Linux it also records starts under X11 and Wayland, and [`tpui-link.ts`](../../scripts/tpui-link.ts) puts what they run [together in the file](#tpui-cold-start).
 - `4576ccc` no-PGO → PGO (2 pairs, load 18-37; p50, p95 ms, ins): spinners `0.65-1.05→0.51-0.88`, `1.16-1.66→0.89-1.47`, `1.46→1.33M`; chat hover `0.93-1.02→0.79-0.84`, `1.41-1.59→1.17-1.35`, `2.17→1.97M`; scroll `0.93-1.39→0.80-1.23`, `1.44-2.39→1.23-2.10`, `2.78→2.53M`; sidebar `1.27-1.43→1.12-1.25`, `1.98-2.50→1.78-2.14`, `2.56→2.34M`; typing `0.84-1.19→0.69-0.94`, `1.46-2.01→1.18-1.59`, `1.91→1.69M`.
 - Calmest 2 runs (load 11-16, `4576ccc` vs `dd98f21` + VM profile; p50, p95): spinners `0.53-0.59→0.32-0.54`, `0.75-1.38→0.54-1.02`; chat hover `0.57-1.26→0.45-1.09`, `0.90-2.25→0.80-1.77`; scroll `0.94-1.18→0.80-1.08`, `1.66-2.10→1.53-1.93`; sidebar `0.64-0.88→0.65-0.85`, `0.93-1.51→0.97-1.62`; typing `0.60-0.62→0.51-0.61`, `0.95-0.98→0.83-0.98`.
 - `0b30706` + PGO (1 run, load 12-14): p50 `0.50-0.79`, p95 `0.74` (typing) to `1.32 ms` (chat hover); 1st-16 s p99 `4.36-4.44→3.69-3.79 ms` (load 18-37). VM Mesa profiles match GPU ins savings; binary `107→92 MB`; Linux CI uses PGO.
