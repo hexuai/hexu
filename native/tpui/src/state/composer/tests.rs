@@ -632,3 +632,65 @@ fn draft_chat_caches_controls_reconciles_on_model_switch_and_sends_options_acros
         UiCommand::ListProviderControls { ref key, legacy: true, .. } if key == &cursor_key
     ));
 }
+
+#[test]
+fn timeline_keeps_stream_intact_when_a_sent_message_is_queued() {
+    use crate::client::LiveItem;
+    use crate::config::SendBehavior;
+    use crate::state::test_support::{at, item, said};
+
+    let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.agents.insert("a".into(), AgentEntry::from_snapshot(AgentSnapshot {
+        id: "a".into(),
+        status: "running".into(),
+        ..Default::default()
+    }, None));
+    let mut timeline = AgentTimeline::new("a");
+    timeline.loaded = true;
+    state.timelines.insert("a".into(), timeline);
+
+    let ctx = egui::Context::default();
+    let stream = |state: &mut AppState, live| {
+        events.send(DaemonEvent::TimelineStreamItem { agent_id: "a".into(), live }).unwrap();
+        state.drain_daemon_events(&ctx);
+    };
+    stream(&mut state, said(1, "zero-`node_"));
+    state.dispatch_message_to_agent(
+        "a".into(),
+        "FIX THIS".into(),
+        Vec::new(),
+        crate::state::ComposerDraft::default(),
+        SendBehavior::Queue,
+    );
+    let UiCommand::SendMessage { client_message_id, active_turn_behavior, .. } = sent.try_recv().unwrap()
+    else {
+        panic!("expected a queued send");
+    };
+    assert_eq!(active_turn_behavior, "queue");
+    stream(&mut state, said(2, "modules` bundle"));
+    assert_eq!(texts(&state.timelines["a"]), ["zero-`node_modules` bundle", "FIX THIS"]);
+
+    events.send(DaemonEvent::MessageAnswered {
+        client_message_id: client_message_id.clone(),
+        queued: true,
+        error: None,
+    }).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(texts(&state.timelines["a"]), ["zero-`node_modules` bundle"]);
+
+    stream(&mut state, LiveItem::new(
+        item(json!({"type": "user_message", "text": "FIX THIS", "clientMessageId": client_message_id})),
+        String::new(),
+        Some(at(3)),
+    ));
+    assert_eq!(texts(&state.timelines["a"]), ["zero-`node_modules` bundle", "FIX THIS"]);
+}
