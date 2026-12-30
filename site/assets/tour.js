@@ -284,6 +284,12 @@
     for (const outside of document.querySelectorAll("body > :not(main, script), main > :not(#tour)")) outside.inert = open;
     tour.classList.toggle("theater", open);
     tour.classList.toggle("night", open);
+    for (const image of stage.querySelectorAll("img")) {
+      if (open) {
+        image.dataset.inlineSizes = image.sizes;
+        image.sizes = "100vw";
+      } else image.sizes = image.dataset.inlineSizes;
+    }
     tour.role = open ? "dialog" : null;
     tour.ariaModal = open ? "true" : null;
     close.hidden = !open;

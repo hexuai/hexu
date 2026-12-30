@@ -95,7 +95,10 @@ async function writePicture(name: string): Promise<{ full: string; srcset: strin
   const { width, height } = await new Bun.Image(data).metadata();
   const sizes = [640, 1000, width].filter((size, i, all) => size <= width && all.indexOf(size) === i);
   for (const size of sizes) {
-    await Bun.write(join(OUT, `images/${name}-${size}.webp`), await new Bun.Image(data).resize(size).webp({ quality: 84 }).bytes());
+    const output = join(OUT, `images/${name}-${size}.webp`);
+    if (size === width && file.endsWith(".webp")) await Bun.write(output, data);
+    else if (size === width) await Bun.write(output, await new Bun.Image(data).webp({ lossless: true }).bytes());
+    else await Bun.write(output, await new Bun.Image(data).resize(size).webp({ quality: 94 }).bytes());
   }
   const url = (size: number) => `images/${name}-${size}.webp`;
   return { full: url(width), srcset: sizes.map((size) => `${url(size)} ${size}w`).join(", "), width, height };
@@ -122,7 +125,7 @@ export function demo(name: string, inTour = false) {
   checkDemo(name);
   const path = `demos/${name}`;
   const label = escapeHtml(demos[name]);
-  const video = `<video width="1152" height="752" muted playsinline loop preload="none" poster="${path}.webp" data-src="${path}.webm" aria-label="${label}"></video>`;
+  const video = `<video width="2304" height="1504" muted playsinline loop preload="none" poster="${path}.webp" data-src="${path}.webm" aria-label="${label}"></video>`;
   if (inTour) return video;
   return `<div class="demo">${video}
     <div class="controls">
@@ -329,13 +332,13 @@ export function themeNote(release: Release): string {
 
 /** Numbers that index.html quotes, with the file that has to contain them. */
 const QUOTED: [string, string][] = [
-  ["README.md", "43.25–43.31 ms on native versus 436.7–438.8 ms on Node"],
-  ["README.md", "Node handled more concurrent `fetchAgents` requests and had lower median `checkoutStatus` latency"],
-  ["README.md", "Medians from three alternating rounds with a 1200×800 window and software rendering under Xvfb"],
-  ["tpui.md", "The picker includes 15 themes plus **Auto**"],
-  ["performance-tpui.md", "PGO @ load 9-13: UI CPU median p50 `0.37-0.63 ms`"],
-  ["performance-tpui.md", "503.7 MB / 1,132.3 MB"],
-  ["performance-tpui.md", "98.2 MB / 379.7 MB"],
+  ["README.md", "`43.25–43.31` ms native vs `436.7–438.8` ms Node"],
+  ["README.md", "Node led concurrent `fetchAgents` and median `checkoutStatus`"],
+  ["README.md", "3 alternating rounds, 1200×800 Xvfb with software rendering"],
+  ["tpui.md", "15 themes + **Auto**"],
+  ["performance-tpui.md", "PGO @ load 9-13: UI CPU med p50 `0.37-0.63`"],
+  ["performance-tpui.md", "503.7 / 1,132.3 MB"],
+  ["performance-tpui.md", "98.2 / 379.7 MB"],
 ];
 
 async function latestReleases(): Promise<Releases> {
@@ -395,7 +398,7 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
     const file = name === "README.md" ? join(ROOT, name) : findDoc(name);
     if (!file || !readFileSync(file, "utf8").includes(text)) throw new Error(`${name} no longer says "${text}". Update site/index.html`);
   }
-  const versions = readme.match(/Paseo (v[\d.]+) and TurboPaseo (v[\w.-]+) on a four-core Linux VM/);
+  const versions = readme.match(/Paseo (v[\d.]+) vs TurboPaseo (v[\w.-]+), 4-core Linux VM/);
   if (!versions) throw new Error("README.md no longer names the measured versions");
 
   rmSync(OUT, { recursive: true, force: true });
