@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { CuaConfig, PreviewResult, PrivateDesktopStatus } from "../shared/contracts";
 import { defaultExecRunner, readPngDimensions, type ExecRunner } from "./driver";
 import {
@@ -38,18 +39,31 @@ export interface PrivateDesktopDependencies {
   platform?: NodeJS.Platform;
   exec?: ExecRunner;
   now?: () => number;
+  shmDir?: string | null;
 }
 
 export class PrivateDesktopManager {
   private readonly platform: NodeJS.Platform;
   private readonly exec: ExecRunner;
   private readonly now: () => number;
+  private readonly shmDir: string | null;
   private readonly containerQueues = new Map<string, Promise<unknown>>();
+  private cachedRuntime: {
+    preference: CuaConfig["privateDesktopRuntime"];
+    runtime: ContainerRuntime;
+    checkedAt: number;
+  } | null = null;
+  private readonly runtimeCacheTtlMs = 30_000;
 
   constructor(deps: PrivateDesktopDependencies = {}) {
     this.platform = deps.platform ?? process.platform;
     this.exec = deps.exec ?? defaultExecRunner;
     this.now = deps.now ?? Date.now;
+    this.shmDir = deps.shmDir ?? null;
+  }
+
+  invalidateRuntimeCache(): void {
+    this.cachedRuntime = null;
   }
 
   private withContainerLock<T>(containerName: string, run: () => Promise<T>): Promise<T> {
@@ -80,6 +94,18 @@ export class PrivateDesktopManager {
     ready: boolean;
     error: string | null;
   }> {
+    if (
+      this.cachedRuntime &&
+      this.cachedRuntime.preference === preference &&
+      this.now() - this.cachedRuntime.checkedAt < this.runtimeCacheTtlMs
+    ) {
+      return {
+        runtime: this.cachedRuntime.runtime,
+        available: true,
+        ready: true,
+        error: null,
+      };
+    }
     let installedButStopped: { runtime: ContainerRuntime; error: string } | null = null;
     for (const candidate of this.candidateRuntimes(preference)) {
       const versionRes = await this.exec(candidate, ["--version"], { timeout: 5_000 });
@@ -90,11 +116,13 @@ export class PrivateDesktopManager {
         timeout: 8_000,
       });
       if (infoRes.exitCode === 0) {
+        this.cachedRuntime = { preference, runtime: candidate, checkedAt: this.now() };
         return { runtime: candidate, available: true, ready: true, error: null };
       }
       // Fallback: plain `info` works across Podman & Docker versions where template fields differ.
       const fallbackInfo = await this.exec(candidate, ["info"], { timeout: 8_000 });
       if (fallbackInfo.exitCode === 0) {
+        this.cachedRuntime = { preference, runtime: candidate, checkedAt: this.now() };
         return { runtime: candidate, available: true, ready: true, error: null };
       }
       if (!installedButStopped) {
@@ -107,6 +135,7 @@ export class PrivateDesktopManager {
         };
       }
     }
+    this.cachedRuntime = null;
     if (installedButStopped) {
       return {
         runtime: installedButStopped.runtime,
@@ -343,6 +372,8 @@ export class PrivateDesktopManager {
         workspaceCwd: scope.workspaceCwd,
         workspaceId: scope.workspaceId,
         agentId: scope.agentId,
+        shmDir: this.shmDir,
+        driDevice: this.platform === "linux" && Boolean(this.shmDir) && existsSync("/dev/dri"),
       });
       const runRes = await this.exec(status.runtime, runArgs, { timeout: 30_000 });
       if (runRes.exitCode !== 0) {

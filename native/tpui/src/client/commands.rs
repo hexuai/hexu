@@ -308,6 +308,13 @@ pub enum UiCommand {
     },
     WatchBoard(Option<(u64, String)>),
     WatchCua(Option<(u64, crate::cua::CuaWatchTarget)>),
+    /// Opens or closes the live binary VNC desktop stream for the CUA panel.
+    StreamCuaDesktop(Option<(u64, crate::cua::CuaStreamSpec)>),
+    /// Sends raw binary `desktop_wire` RFB input bytes without waiting on previous acks.
+    CuaDesktopWire {
+        call: u64,
+        payload: Vec<u8>,
+    },
     WatchManager(Option<u64>),
     /// Changes the settings of the daemon that are in the patch.
     SetDaemonConfig(Value),
@@ -409,6 +416,17 @@ pub(super) fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent>
         UiCommand::WatchBoard(None) => return None,
         UiCommand::WatchCua(Some((watch, _))) => DaemonEvent::CuaStatus { watch, result: Err(error()) },
         UiCommand::WatchCua(None) => return None,
+        UiCommand::StreamCuaDesktop(Some((generation, _))) => DaemonEvent::CuaStreamStatus {
+            generation,
+            ready: false,
+            shm: None,
+            error: Some(error()),
+            fallback: false,
+        },
+        UiCommand::StreamCuaDesktop(None) => return None,
+        UiCommand::CuaDesktopWire { .. } => DaemonEvent::CuaWireAnswered {
+            error: Some(error()),
+        },
         UiCommand::WatchManager(Some(watch)) => DaemonEvent::ManagerEvent { watch, result: Err(error()) },
         UiCommand::WatchManager(None) => return None,
         UiCommand::Ask(ask) => DaemonEvent::Answered { ask, output: Err(error()) },
@@ -828,6 +846,8 @@ pub(super) fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::WatchTerminals(_)
         | UiCommand::WatchBoard(_)
         | UiCommand::WatchCua(_)
+        | UiCommand::StreamCuaDesktop(_)
+        | UiCommand::CuaDesktopWire { .. }
         | UiCommand::WatchManager(_)
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)

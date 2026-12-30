@@ -379,6 +379,22 @@ pub enum DaemonEvent {
         call: u64,
         result: Result<crate::cua::Picture, String>,
     },
+    /// New dirty-rect patches or cursor sprite decoded into the active VNC mailbox.
+    CuaStreamFrame {
+        generation: u64,
+    },
+    /// Lifecycle update for the active VNC/SHM stream (`ready`, error, or fallback).
+    CuaStreamStatus {
+        generation: u64,
+        ready: bool,
+        shm: Option<crate::cua::shm::ShmEndpoint>,
+        error: Option<String>,
+        fallback: bool,
+    },
+    /// Acknowledgement/error for a pipelined binary `desktop_wire` RPC.
+    CuaWireAnswered {
+        error: Option<String>,
+    },
     PluginCallAnswered {
         plugin_id: String,
         method: String,

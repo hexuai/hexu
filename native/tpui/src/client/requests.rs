@@ -72,6 +72,9 @@ pub(super) struct Requests {
     pub(super) plugin_streams: HashMap<String, (String, u64)>,
     pub(super) board: Option<BoardWatch>,
     pub(super) cua: Option<BoardWatch>,
+    pub(super) cua_stream: Option<CuaStreamState>,
+    /// In-flight pipelined binary `desktop_wire` RPCs (`requestId` -> client call id).
+    pub(super) cua_wire_calls: HashMap<String, u64>,
     pub(super) manager: Option<BoardWatch>,
     /// Agent by request.
     pub(super) timelines: HashMap<String, String>,
@@ -185,6 +188,14 @@ pub(super) struct BoardWatch {
     pub(super) subscription_id: Option<String>,
 }
 
+pub(super) struct CuaStreamState {
+    pub(super) generation: u64,
+    pub(super) request_id: String,
+    pub(super) subscription_id: Option<String>,
+    /// Dropping this channel cleanly terminates the dedicated VNC decoder thread.
+    pub(super) decoder_tx: crossbeam_channel::Sender<Vec<u8>>,
+}
+
 /// The subscription to a workspace's list of terminals.
 pub(super) struct TerminalsWatch {
     pub(super) request_id: String,
@@ -281,6 +292,60 @@ impl Requests {
                 Value::Object(input),
             ));
             self.cua = Some(BoardWatch { watch, request_id, subscription_id: None });
+        }
+        messages
+    }
+
+    pub(super) fn stream_cua_desktop(
+        &mut self,
+        next: Option<(u64, crate::cua::CuaStreamSpec)>,
+        wire_tx: &mpsc::UnboundedSender<Vec<u8>>,
+        event_tx: &Sender<DaemonEvent>,
+        ctx: &egui::Context,
+    ) -> Vec<String> {
+        let mut messages = Vec::new();
+        if let Some(id) = self.cua_stream.take().and_then(|s| s.subscription_id) {
+            messages.push(build_release_subscription(&next_req_id("unsub"), &id));
+        }
+        if let Some((generation, spec)) = next {
+            let request_id = next_req_id("cuas");
+            let mut input = serde_json::Map::new();
+            if let Some(ws) = spec.workspace_id {
+                input.insert("workspaceId".into(), Value::String(ws));
+            }
+            if let Some(agent) = spec.agent_id {
+                input.insert("agentId".into(), Value::String(agent));
+            }
+            input.insert("streamId".into(), Value::String(spec.stream_id.clone()));
+            let mode_str = match spec.mode {
+                crate::cua::vnc::RfbMode::Control => "control",
+                crate::cua::vnc::RfbMode::Preview => "preview",
+            };
+            input.insert("mode".into(), Value::String(mode_str.into()));
+            if spec.prefer_shm {
+                input.insert("preferShm".into(), Value::Bool(true));
+            }
+            messages.push(build_plugin_rpc_subscribe(
+                &request_id,
+                crate::cua::PLUGIN,
+                "stream_desktop",
+                Value::Object(input),
+            ));
+            let decoder_tx = spawn_cua_vnc_decoder(
+                generation,
+                spec.stream_id,
+                spec.mode,
+                spec.mailbox,
+                wire_tx.clone(),
+                event_tx.clone(),
+                ctx.clone(),
+            );
+            self.cua_stream = Some(CuaStreamState {
+                generation,
+                request_id,
+                subscription_id: None,
+                decoder_tx,
+            });
         }
         messages
     }
@@ -484,6 +549,117 @@ impl Requests {
             );
         }
     }
+}
+
+/// Spawns one persistent background decoder thread for an active CUA VNC stream.
+/// Exits automatically when its input channel closes.
+fn spawn_cua_vnc_decoder(
+    generation: u64,
+    stream_id: String,
+    mode: crate::cua::vnc::RfbMode,
+    mailbox: crate::cua::vnc::VncMailbox,
+    wire_tx: mpsc::UnboundedSender<Vec<u8>>,
+    event_tx: Sender<DaemonEvent>,
+    ctx: egui::Context,
+) -> crossbeam_channel::Sender<Vec<u8>> {
+    use crate::cua::vnc::{
+        RfbDecoder, RfbMode, coalesce_dirty_rects, encode_plugin_input_frame, encode_wire_packet,
+    };
+    const PREVIEW_INTERVAL: Duration = Duration::from_millis(200);
+
+    let (tx, rx) = crossbeam_channel::unbounded::<Vec<u8>>();
+    let send_wire = move |rfb: &[u8]| {
+        if rfb.is_empty() {
+            return;
+        }
+        if let Some(wire) = encode_wire_packet(&stream_id, rfb)
+            && let Some(frame) = encode_plugin_input_frame(
+                &next_req_id("cuaw"),
+                crate::cua::PLUGIN,
+                "desktop_wire",
+                &wire,
+            )
+        {
+            let _ = wire_tx.send(frame);
+        }
+    };
+
+    let _ = std::thread::Builder::new()
+        .name(format!("cua-vnc-{generation}"))
+        .spawn(move || {
+            let mut decoder = RfbDecoder::new(mode);
+            let mut next_preview_at: Option<Instant> = None;
+
+            loop {
+                let msg = match next_preview_at {
+                    Some(deadline) => {
+                        let wait = deadline.saturating_duration_since(Instant::now());
+                        match rx.recv_timeout(wait) {
+                            Ok(bytes) => Some(bytes),
+                            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                                next_preview_at = None;
+                                let req = decoder.encode_incremental_request();
+                                send_wire(&req);
+                                continue;
+                            }
+                            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    None => match rx.recv() {
+                        Ok(bytes) => Some(bytes),
+                        Err(_) => break,
+                    },
+                };
+
+                let Some(bytes) = msg else { continue };
+                match decoder.feed(&bytes) {
+                    Ok(step) => {
+                        if !step.outbound.is_empty() {
+                            send_wire(&step.outbound);
+                        }
+                        let mut notify = false;
+                        if let Some(cursor) = step.cursor {
+                            mailbox.publish_cursor(cursor);
+                            notify = true;
+                        }
+                        if step.resized {
+                            mailbox.publish_full(decoder.snapshot_full());
+                            notify = true;
+                        } else if step.frame_completed && !step.dirty_rects.is_empty() {
+                            let merged = coalesce_dirty_rects(&step.dirty_rects, 8);
+                            let patches: Vec<_> =
+                                merged.into_iter().map(|r| decoder.snapshot_rect(r)).collect();
+                            mailbox.publish_patches(decoder.resolution(), patches, || {
+                                decoder.snapshot_full()
+                            });
+                            notify = true;
+                        }
+                        if step.frame_completed && mode == RfbMode::Preview {
+                            next_preview_at = Some(Instant::now() + PREVIEW_INTERVAL);
+                        }
+                        if notify {
+                            emit(&event_tx, &ctx, DaemonEvent::CuaStreamFrame { generation });
+                        }
+                    }
+                    Err(err) => {
+                        mailbox.publish_error(err.clone());
+                        emit(
+                            &event_tx,
+                            &ctx,
+                            DaemonEvent::CuaStreamStatus {
+                                generation,
+                                ready: false,
+                                shm: None,
+                                error: Some(err),
+                                fallback: true,
+                            },
+                        );
+                        break;
+                    }
+                }
+            }
+        });
+    tx
 }
 
 /// Notes the subscription a response opened. Returns the message that ends the one before it.
