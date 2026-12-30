@@ -4700,6 +4700,7 @@ pub fn icon_line(ui: &mut Ui, p: &Palette, icon: Icon, tint: Color32, text: &str
 
 /// Widest line of an empty state's hint.
 const EMPTY_STATE_WIDTH: f32 = 440.0;
+const EMPTY_STATE_MARGIN: f32 = 16.0;
 
 /// An icon, a title and a hint in the middle of the remaining space. Returns whether the action
 /// button was clicked.
@@ -4742,7 +4743,7 @@ pub fn empty_state(
         if !detail.is_empty() {
             ui.add_space(4.0);
             ui.scope(|ui| {
-                ui.set_max_width(ui.available_width().min(EMPTY_STATE_WIDTH));
+                ui.set_max_width((ui.available_width() - 2.0 * EMPTY_STATE_MARGIN).min(EMPTY_STATE_WIDTH));
                 ui.add(egui::Label::new(muted(p, detail)).selectable(true));
             });
         }
