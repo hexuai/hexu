@@ -7,7 +7,7 @@ use super::settings::{
 };
 use super::status::{PillAction, pill_rows, show_cpu_pill, show_status_pills};
 use super::{
-    BOX_RADIUS, DISC, DraggedSession, attach_button, composer_column, composer_frame, composer_id,
+    DISC, DraggedSession, attach_button, box_radius, composer_column, composer_frame, composer_id,
     composer_text_well, dictation_disc, show_alias_preview, show_attachments, show_dictation_strip,
     space_below_composer, take_enter,
 };
@@ -419,12 +419,12 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 crate::ui::glass::paint_glass_overlay_chrome(
                     ui.painter(),
                     edge,
-                    f32::from(BOX_RADIUS),
+                    f32::from(box_radius(&p)),
                     g,
                     if is_focused { 1.0 } else { 0.72 },
                 );
             }
-            composer_light::show(ui, &p, &agent_id, status, edge, BOX_RADIUS, state.anim_time());
+            composer_light::show(ui, &p, &agent_id, status, edge, box_radius(&p), state.anim_time());
             handle_session_drop(&frame.response, ui, state, &agent_id);
             if let Some((pid, ev)) = aot_event {
                 let ctx = ui.ctx().clone();

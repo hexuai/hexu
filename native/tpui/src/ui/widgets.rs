@@ -3802,15 +3802,12 @@ pub fn card<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui) -> R) -> 
     let shown = egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(if p.macos9 { CornerRadius::ZERO } else { CornerRadius::same(8) })
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             content(ui)
         });
-    if p.macos9 {
-        macos9::group(ui.painter(), shown.response.rect);
-    }
     if let Some(g) = p.glass {
         super::glass::paint_glass_overlay_chrome(ui.painter(), shown.response.rect, 8.0, g, 0.78);
     }

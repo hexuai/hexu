@@ -1992,6 +1992,7 @@ pub(super) fn slider(
         }
     }
     *value = value.clamp(*range.start(), *range.end());
+    resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label));
     let x = egui::remap_clamp(*value, range, track);
     if p.win2k {
         let cy = rect.center().y;
@@ -2003,9 +2004,10 @@ pub(super) fn slider(
         if resp.has_focus() {
             win2k::paint_focus(ui.painter(), rect, Color32::BLACK);
         }
-        resp.widget_info(|| {
-            egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label)
-        });
+        return resp;
+    }
+    if p.macos9 {
+        crate::macos9::slider(ui.painter(), rect, x, &resp);
         return resp;
     }
     let rail = |from: f32, to: f32| {
@@ -2039,9 +2041,6 @@ pub(super) fn slider(
             },
         ),
     );
-    resp.widget_info(|| {
-        egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label)
-    });
     resp
 }
 
