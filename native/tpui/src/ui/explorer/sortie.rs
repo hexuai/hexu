@@ -32,7 +32,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             return;
         }
         AotLoadStatus::Compiling => {
-            super::show_loading(ui, p, "Compiling Sortie");
+            crate::ui::plugins::compiling_page(ui, p, "Sortie");
             return;
         }
         AotLoadStatus::Idle => {

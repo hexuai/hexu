@@ -3524,6 +3524,7 @@ pub struct AotPluginHost {
     entries: BTreeMap<String, AotPluginEntry>,
     compile_tx: Sender<CompileResult>,
     compile_rx: Receiver<CompileResult>,
+    compiling: usize,
     build_seq: u64,
     /// To the plugin thread, which starts with the first run.
     #[cfg(target_os = "linux")]
@@ -3556,6 +3557,7 @@ impl Default for AotPluginHost {
             entries: BTreeMap::new(),
             compile_tx,
             compile_rx,
+            compiling: 0,
             build_seq: 0,
             #[cfg(target_os = "linux")]
             job_tx: None,
@@ -3849,6 +3851,10 @@ impl AotPluginHost {
         }
     }
 
+    pub fn compiling(&self) -> usize {
+        self.compiling
+    }
+
     /// Spawns a background compilation of a plugin's real client `.tsx`/`.ts` file via Porffor.
     pub fn start_compile(
         &mut self,
@@ -3858,6 +3864,9 @@ impl AotPluginHost {
     ) -> Result<(), String> {
         // Drop old handle before building so we never overwrite or reuse a stale dlopen mapping.
         let entry = self.entries.entry(plugin_id.clone()).or_default();
+        if entry.status == AotLoadStatus::Compiling {
+            return Err("Already compiling".into());
+        }
         entry.drop_library();
         entry.status = AotLoadStatus::Compiling;
         entry.cached_checked = true;
@@ -3931,7 +3940,10 @@ impl AotPluginHost {
                 ctx.request_repaint();
             });
         match worker {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                self.compiling += 1;
+                Ok(())
+            }
             Err(error) => {
                 let error = format!("the build thread did not start: {error}");
                 entry.status = AotLoadStatus::Failed(error.clone());
@@ -3940,14 +3952,18 @@ impl AotPluginHost {
         }
     }
 
-    /// Drains finished background compilations and `dlopen`s any newly built `.so`.
-    pub fn poll_compiles(&mut self) -> Vec<(String, Result<(), String>)> {
+    /// Drains finished builds. Loads their libraries only if compiled plugins are still enabled.
+    pub fn poll_compiles(&mut self, load: bool) -> Vec<(String, Result<(), String>)> {
         let mut results = Vec::new();
-        let cache_dir = AppConfig::aot_cache_dir();
         while let Ok(done) = self.compile_rx.try_recv() {
+            self.compiling -= 1;
             match done.result {
+                Ok(_) if !load => {
+                    self.unload(&done.plugin_id);
+                    results.push((done.plugin_id, Ok(())));
+                }
                 Ok(so_path) => {
-                    cleanup_old_so_files(&cache_dir, &done.plugin_id, &so_path);
+                    cleanup_old_so_files(&AppConfig::aot_cache_dir(), &done.plugin_id, &so_path);
                     let res = self.load_so(&done.plugin_id, so_path);
                     results.push((done.plugin_id, res));
                 }
@@ -4170,6 +4186,33 @@ impl AotPluginHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_that_finishes_after_plugins_are_disabled_clears_progress_without_loading() {
+        use crate::pane::{Changes, Pane};
+        let mut state = crate::state::AppState::new(
+            String::new(), None, crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(), None, AppConfig::default(),
+        );
+        state.config.experimental_aot_plugins = false;
+        let host = &mut state.aot_plugins;
+        host.entries.entry("demo".into()).or_default().status = AotLoadStatus::Compiling;
+        host.compiling = 1;
+        host.compile_tx.send(CompileResult {
+            plugin_id: "demo".into(),
+            result: Ok("should-not-load.so".into()),
+        }).unwrap();
+        let ctx = egui::Context::default();
+        state.changes = Changes::default();
+        state.poll_aot_plugins(&ctx, false);
+        let mut changed = Changes::default();
+        changed.pane(Pane::Conversation);
+        assert_eq!(std::mem::take(&mut state.changes), changed);
+        assert_eq!(state.aot_plugins.status("demo"), &AotLoadStatus::Idle);
+        assert_eq!(state.aot_plugins.compiling(), 0);
+        state.poll_aot_plugins(&ctx, false);
+        assert_eq!(state.changes, Changes::default());
+    }
 
     #[test]
     fn a_hidden_plugin_that_keeps_asking_waits_for_its_answers() {

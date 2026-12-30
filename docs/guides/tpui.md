@@ -337,6 +337,8 @@ In **Settings → Voice**, **Test input** checks the system microphone locally f
 - A daemon plugin’s switch controls the plugin on the host. Open its details to restart it or read its log. A standalone page’s switch controls its visibility in this app. Use **Remove** and confirm to uninstall a plugin. Required plugins stay enabled and installed.
 - In **Discover**, select **Install** and review the source. Choose **Trust and install** only if you trust the plugin to run with the daemon’s permissions.
 - Choose **Check for updates** on supported daemons. **Updates** lists available changes. **Update** applies the revision proposed by the daemon. Local checkouts stay under your control. Bundled plugins update with TurboPaseo.
+- **Update all** applies all current proposals one at a time, including plugins hidden by search or filters. If an update fails, the manager names the plugin and continues with the next one.
+- While Porffor builds a plugin’s client code, its card shows **Compiling…**. The spinner stays still when **Motion** is off.
 
 ### Plugin controls
 
