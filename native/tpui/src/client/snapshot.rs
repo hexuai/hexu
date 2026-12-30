@@ -3,7 +3,15 @@ mod tests;
 
 use super::now_millis;
 use crate::protocol::{AgentSnapshot, WorkspaceDescriptor};
+use std::sync::Arc;
 use std::time::Duration;
+
+/// The writer shares the last complete lists while a reconnect can replace either one.
+#[derive(Clone, Default)]
+pub(super) struct CachedDirectory {
+    pub(super) agents: Arc<Vec<CachedAgentRow>>,
+    pub(super) workspaces: Arc<Vec<CachedWorkspaceRow>>,
+}
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct CachedAgentRow {
@@ -188,19 +196,19 @@ fn open_snapshot_cache_db_ro() -> Option<rusqlite::Connection> {
     Some(conn)
 }
 
-fn deflate_bytes(raw: &[u8]) -> Option<Vec<u8>> {
-    use std::io::Write as _;
-    let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-    enc.write_all(raw).ok()?;
-    enc.finish().ok()
+fn deflate_rows<T: serde::Serialize>(rows: &[T]) -> Option<Vec<u8>> {
+    let enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut out = std::io::BufWriter::with_capacity(64 * 1024, enc);
+    serde_json::to_writer(&mut out, rows).ok()?;
+    out.into_inner().ok()?.finish().ok()
 }
 
-fn inflate_bytes(z: &[u8]) -> Option<Vec<u8>> {
+fn inflate_rows<T: serde::de::DeserializeOwned>(z: &[u8], raw: &mut Vec<u8>) -> Option<Vec<T>> {
     use std::io::Read as _;
     let mut dec = flate2::read::DeflateDecoder::new(z);
-    let mut out = Vec::new();
-    dec.read_to_end(&mut out).ok()?;
-    Some(out)
+    raw.clear();
+    dec.read_to_end(raw).ok()?;
+    serde_json::from_slice(raw).ok()
 }
 
 pub(super) fn load_sqlite_snapshot(
@@ -217,10 +225,9 @@ pub(super) fn load_sqlite_snapshot(
     if now_millis().saturating_sub(saved_at_ms.max(0) as u64) > 10 * 60 * 1000 {
         return None;
     }
-    let agents_raw = inflate_bytes(&agents_z)?;
-    let ws_raw = inflate_bytes(&ws_z)?;
-    let agents: Vec<CachedAgentRow> = serde_json::from_slice(&agents_raw).ok()?;
-    let workspaces: Vec<CachedWorkspaceRow> = serde_json::from_slice(&ws_raw).ok()?;
+    let mut raw = Vec::new();
+    let agents = inflate_rows(&agents_z, &mut raw)?;
+    let workspaces = inflate_rows(&ws_z, &mut raw)?;
     Some((epoch, seq.max(0) as u64, agents, workspaces))
 }
 
@@ -228,18 +235,16 @@ pub(super) fn save_sqlite_snapshot_async(
     url: String,
     epoch: Option<String>,
     seq: u64,
-    agents: Vec<CachedAgentRow>,
-    workspaces: Vec<CachedWorkspaceRow>,
+    directory: CachedDirectory,
 ) {
     let Some(epoch) = epoch else { return };
-    if seq == 0 || (agents.is_empty() && workspaces.is_empty()) {
+    if seq == 0 || (directory.agents.is_empty() && directory.workspaces.is_empty()) {
         return;
     }
     std::thread::spawn(move || {
         let Some(conn) = open_snapshot_cache_db() else { return };
-        let Ok(a_raw) = serde_json::to_vec(&agents) else { return };
-        let Ok(w_raw) = serde_json::to_vec(&workspaces) else { return };
-        let (Some(a_z), Some(w_z)) = (deflate_bytes(&a_raw), deflate_bytes(&w_raw)) else { return };
+        let Some(a_z) = deflate_rows(&directory.agents) else { return };
+        let Some(w_z) = deflate_rows(&directory.workspaces) else { return };
         let _ = conn.execute(
             "INSERT INTO tp3_snapshots (url, epoch, seq, saved_at_ms, agents_z, workspaces_z)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)

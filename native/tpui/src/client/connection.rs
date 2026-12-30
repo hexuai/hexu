@@ -10,7 +10,7 @@ use super::requests::{
     PluginRpcRequest, Requests, ScheduleRequest, TerminalObservation, TerminalsWatch,
     UnansweredMessage, is_subscriptions_usage_refresh,
 };
-use super::snapshot::{CachedWorkspaceRow, load_sqlite_snapshot, save_sqlite_snapshot_async};
+use super::snapshot::{CachedDirectory, CachedWorkspaceRow, load_sqlite_snapshot, save_sqlite_snapshot_async};
 use super::streams::handle_inbound_frame;
 use super::tp::handle_inbound_tp_ref;
 use super::uploads::{
@@ -122,16 +122,17 @@ pub(super) async fn run_client_loop(
         requests.resume_epoch = Some(epoch);
         requests.resume_seq = seq;
         if !agents.is_empty() || !workspaces.is_empty() {
-            requests.cached_agents = agents.clone();
-            requests.cached_workspaces = workspaces.clone();
+            let directory = CachedDirectory { agents: agents.into(), workspaces: workspaces.into() };
             requests.had_agents_snapshot = true;
             requests.had_workspaces_snapshot = true;
             let hydrated_ws: Vec<WorkspaceDescriptor> =
-                workspaces.into_iter().map(CachedWorkspaceRow::into_descriptor).collect();
-            let hydrated_ag: Vec<(AgentSnapshot, Option<ProjectPlacement>)> = agents
-                .into_iter()
+                directory.workspaces.iter().cloned().map(CachedWorkspaceRow::into_descriptor).collect();
+            let hydrated_ag: Vec<(AgentSnapshot, Option<ProjectPlacement>)> = directory.agents
+                .iter()
+                .cloned()
                 .map(|a| (a.into_snapshot(), None))
                 .collect();
+            requests.cached_directory = directory;
             emit(
                 &event_tx,
                 &egui_ctx,
@@ -1207,8 +1208,7 @@ pub(super) async fn run_client_loop(
                                         url.clone(),
                                         requests.resume_epoch.clone(),
                                         requests.resume_seq,
-                                        requests.cached_agents.clone(),
-                                        requests.cached_workspaces.clone(),
+                                        requests.cached_directory.clone(),
                                     );
                                     let reason = frame
                                         .map(|f| f.reason.to_string())

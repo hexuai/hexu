@@ -22,7 +22,7 @@ Use the links in each row to compare changes to the same part of the system.
 
 | Area | Measurements |
 | --- | --- |
-| Desktop scaling | [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
+| Desktop scaling | [Tab drawing and agent lists](#tab-drawing-and-agent-lists) · [Tabs and agent indexes](#large-tab-sets-and-agent-indexes) · [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
 | Frame costs | [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
 | Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
@@ -32,6 +32,101 @@ Use the links in each row to compare changes to the same part of the system.
 | Earlier comparisons | [v0.22.4-8](#paseo-v0224-8) · [Alpha 28](#paseo-v0224-on-porffor-alpha-28) · [v0.20.0](#paseo-v0200) · [Paseo Bun](#paseo-bun-performance-port) |
 
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.
+
+## Tab drawing and agent lists
+
+The [tab strip](../../native/tpui/src/ui/tabs.rs) borrows IDs for layout, indexes groups once per pass and builds a new drag order only when a tab or group moves. Settled tabs beyond the 48-pixel margin around the clip skip title and icon painting unless active, focused, hovered or showing a menu. Keyboard actions, drag geometry, accessibility and selection still run.
+
+Fitting skips sorting when all widths exceed the first share and the minimum width is at least that share. The Linux x86-64 release emits vector `minps` instructions for clamping.
+
+### Release frame measurements
+
+Arrows compare the baseline to the optimized build. The baseline is [#249](https://github.com/maci0/turbopaseo/pull/249) at `fc5f9cde`. The shared host runs Linux 7.3.10 with a Ryzen 9 7950X, Radeon RX 7900 XTX, Mesa 26.3.2 and Rust 1.100.1. Locked release builds use the `bench` feature. Each run starts with 40 warmup frames. Frame comparisons use medians of three alternating pairs except for the 1,920-frame LongChat check, which uses four pairs, two in each order. Benchmark processes have a 3 GiB limit and no swap. The 960-frame pairs start with the optimized build.
+
+The [render cases](../../native/tpui/src/bench/render.rs) use four logical CPUs and 1280×820 pixels. CPU covers layout through submission. GPU covers only the render pass. Triples give p50/p95/p99.
+
+| Scene | Frames | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| OpenTabs | 150 | 690/764/857 → 407/515/628 | 16/17/17 → 16/17/17 | 6.88/7.28/7.45 → 4.17/4.58/4.75 | 3.53/3.91/4.38 → 2.04/2.54/2.73 |
+| GroupedTabs | 150 | 606/695/781 → 511/596/653 | 16/17/17 → 16/17/17 | 7.70/8.11/8.28 → 6.41/6.75/6.92 | 3.08/3.53/3.95 → 2.60/3.02/3.33 |
+| LongChat | 150 | 662/779/861 → 620/762/817 | 17/18/18 → 17/18/18 | 6.36/6.64/6.76 → 6.35/6.63/6.75 | 3.25/3.86/4.28 → 3.08/3.62/4.07 |
+| LongFind | 150 | 571/650/720 → 551/648/694 | 21/22/22 → 21/22/22 | 5.15/5.23/5.23 → 5.15/5.23/5.23 | 2.89/3.25/3.70 → 2.81/3.11/3.52 |
+| OpenTabs | 480 | 701/817/1,008 → 413/497/582 | 16/17/17 → 16/33/34 | 6.88/7.29/7.46 → 4.17/4.59/4.75 | 3.59/4.14/4.52 → 2.09/2.51/2.86 |
+| GroupedTabs | 480 | 616/733/912 → 505/644/785 | 16/17/17 → 16/17/17 | 7.71/8.12/8.29 → 6.34/6.75/6.92 | 3.15/3.58/4.15 → 2.58/3.20/3.95 |
+| LongChat | 480 | 595/699/825 → 594/777/881 | 17/18/18 → 17/18/18 | 5.94/6.52/6.65 → 5.94/6.51/6.64 | 2.99/3.39/3.93 → 2.97/3.78/4.47 |
+| LongFind | 480 | 545/676/807 → 533/600/706 | 21/22/22 → 21/22/22 | 4.76/5.21/5.23 → 4.77/5.21/5.23 | 2.79/3.30/3.97 → 2.73/3.05/3.52 |
+| OpenTabs | 960 | 704/843/1,081 → 412/493/582 | 16/17/17 → 16/17/17 | 6.88/7.29/7.46 → 4.18/4.59/4.75 | 3.60/4.28/5.49 → 2.08/2.48/2.85 |
+| LongChat | 960 | 579/742/893 → 570/732/1,232 | 17/18/18 → 17/35/36 | 5.40/6.43/6.63 → 5.39/6.42/6.62 | 2.87/3.66/4.42 → 2.85/3.62/6.00 |
+| LongChat | 1920 | 282/659/847 → 285/682/815 | 17/26/27 → 17/34/35 | 2.58/6.28/6.55 → 2.58/6.28/6.55 | 1.39/3.20/4.01 → 1.41/3.34/3.99 |
+| Conversation | 150 | 158/215/233 → 158/208/248 | 17/17/18 → 17/17/18 | 0.74/1.20/1.22 → 0.74/1.20/1.21 | 0.75/1.02/1.13 → 0.74/0.97/1.04 |
+| Sidebar | 150 | 127/199/225 → 122/197/224 | 14/14/14 → 14/14/14 | 0.57/1.00/1.17 → 0.57/1.00/1.17 | 0.57/0.97/1.10 → 0.55/0.95/1.09 |
+
+- OpenTabs redraws 500 ungrouped tabs. Allocation calls per frame went from 4,493/4,626/4,795 to 1,450/1,583/1,752 over 480 frames. GroupedTabs redraws 2,000 tabs with all but one collapsed into one chip. Its median allocation count went from 4,408 to 2,404 over 480 frames. Geometry and input still visit the full strip.
+- The 480-frame OpenTabs GPU p95 increased from 17 to 33 µs despite unchanged shape, job and mesh byte percentiles. LongChat CPU p95 increased from 699 to 777 µs with nearly identical instruction counts. The OpenTabs GPU increase disappeared in the 960-frame repeat. LongChat CPU p99 rose from 893 to 1,232 µs in that run. Over 1,920 frames its p99 fell slightly, but p95 remained higher for both CPU and GPU. The data show no consistent LongChat gain. Compare builds at equal run lengths because the proportion of frames repainting the conversation varies.
+- Peak RSS was 187,112 → 185,140 KiB across the six scenes, 187,452 → 185,728 KiB across the four 480-frame scenes and 145,592 → 144,112 KiB across the two 960-frame scenes. The separate LongChat check used 145,142 → 144,398 KiB.
+- All 1,363 frame digests matched. The task board and command palette screenshots matched byte for byte across builds and between retained and fresh draws under Xvfb/glow. Both X11 sessions logged two BadWindow messages on exit. Seven guards caught seven deliberately introduced faults in a separate test copy. Disabling the culling guard painted 256 titles in a 920-pixel strip and failed the visibility test.
+
+### Tab operations at scale
+
+[Scale cases](../../native/tpui/src/bench.rs) run on one logical CPU and measure the calling thread. Allocated bytes include reallocations across the process. The fixture uses synthetic data, with no live sessions. The first two sizes alternate three times per build, interleaved with render runs. Size counts tabs for tab operations, agents for sorting and chain construction, workspaces and files for the palette, and rows for chat hover. The 100K repeat uses five alternating pairs, starting with the optimized binary, without interleaved rendering.
+
+| Operation | Size | CPU ms | Instructions (M) | Cycles (M) | Cache misses | Allocated bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tabs.grouped` | 10K | 2.53 → 1.97 | 30.89 → 23.68 | 13.39 → 10.36 | 139,322 → 76,777 | 1,495,125 → 1,186,235 |
+| `tabs.broadcast` | 10K | 0.86 → 0.83 | 12.39 → 12.44 | 4.48 → 4.27 | 61,932 → 61,918 | 775,252 → 775,252 |
+| `tabs.close_others` | 10K | 3.61 → 2.75 | 40.32 → 27.59 | 19.13 → 14.54 | 232,484 → 149,946 | 1,399,529 → 970,088 |
+| `sort.one_workspace` | 10K | 2.48 → 2.57 | 29.02 → 29.04 | 13.10 → 13.61 | 288,261 → 286,091 | 272,000 → 272,000 |
+| `sort.agents` | 10K | 5.12 → 5.10 | 25.91 → 25.86 | 27.38 → 27.26 | 272,619 → 264,608 | 272,000 → 272,000 |
+| `subagents.chain` | 10K | 5.31 → 5.65 | 57.94 → 57.92 | 28.21 → 30.00 | 360,487 → 368,764 | 5,756,838 → 5,756,838 |
+| `palette.type` | 10K | 4.37 → 4.18 | 20.08 → 20.08 | 23.55 → 22.25 | 185,184 → 186,885 | 2,145,287 → 2,145,287 |
+| `frame.hover` | 10K | 0.45 → 0.44 | 5.68 → 5.67 | 2.39 → 2.32 | 70,645 → 72,717 | 1,034,555 → 1,034,549 |
+| `tabs.grouped` | 100K | 74.08 → 44.89 | 300.94 → 227.89 | 373.42 → 227.78 | 1,980,163 → 1,419,244 | 14,034,517 → 10,845,627 |
+| `tabs.broadcast` | 100K | 24.87 → 25.40 | 122.85 → 122.53 | 127.60 → 132.69 | 709,435 → 708,824 | 7,657,444 → 7,657,444 |
+| `tabs.close_others` | 100K | 92.99 → 64.62 | 385.16 → 262.51 | 502.31 → 349.38 | 3,058,257 → 2,097,804 | 12,432,649 → 8,685,512 |
+| `sort.one_workspace` | 100K | 73.29 → 75.32 | 346.56 → 346.53 | 392.64 → 402.59 | 4,352,042 → 4,440,011 | 2,720,000 → 2,720,000 |
+| `subagents.chain` | 10K repeat | 6.18 → 5.64 | 58.02 → 58.02 | 32.86 → 29.97 | 380,275 → 372,423 | 5,756,838 → 5,756,838 |
+| `tabs.grouped` | 100K repeat | 69.94 → 45.89 | 300.97 → 228.32 | 352.11 → 231.24 | 1,962,379 → 1,349,011 | 14,034,517 → 10,845,627 |
+| `tabs.broadcast` | 100K repeat | 26.27 → 27.21 | 122.84 → 123.34 | 135.79 → 137.14 | 695,516 → 646,899 | 7,657,444 → 7,657,444 |
+| `tabs.close_others` | 100K repeat | 98.23 → 66.01 | 385.16 → 262.52 | 524.35 → 353.41 | 3,082,728 → 2,159,499 | 12,432,649 → 8,685,512 |
+| `sort.one_workspace` | 100K repeat | 75.88 → 76.04 | 346.50 → 346.70 | 402.87 → 406.66 | 4,181,034 → 4,352,103 | 2,720,000 → 2,720,000 |
+
+Ordering 100,000 tabs used 200,009 → 100,008 allocation calls and 12,054,853 → 9,665,963 bytes of peak extra heap. Closing other tabs used 200,019 → 100,019 calls. Its peak extra heap increased from 5,338,241 to 6,386,809 bytes because the closed set now fills before pruning open tabs and groups. Peak process RSS across all four 100K operations in the separate sweep was 358,716 → 359,452 KiB.
+
+An earlier version halved allocation calls for ordering but left its cycles flat at 327.53M → 328.07M. Closing other tabs regressed in five pairs from 88.48 to 104.19 ms (469.36M → 551.83M cycles, 385.14M → 388.75M instructions). The final version skips redundant lookups for grouped tabs, checks filtering and activity in one pass, reuses one reading-position key and uses the closed set for pruning when it was empty. Older closed tabs keep their pins.
+
+Building the 10K subagent tree used approximately 58M instructions in both builds. Its timing moved in opposite directions across runs. The tree traversal changes affect queries after construction. At 100K, setting multi-send targets took 3.6% longer in the separate sweep with unchanged allocation counts. This case includes subscription setup. The composer models below cover the summary and picker separately.
+
+Run the large tab operations and frame comparison with the [instrumented build](#whole-frames).
+
+```sh
+native/tpui/target/release/tpui --bench-scale tabs.grouped=100000,tabs.broadcast=100000,tabs.close_others=100000,sort.one_workspace=100000
+TPUI_FRAMES=480 TPUI_SCENES=GroupedTabs,OpenTabs,LongChat,LongFind native/tpui/target/release/tpui --bench-render
+```
+
+### Isolated work and storage
+
+The following Linux `rustc -O` models use synthetic records. Times are per operation, with the median across three alternating pairs unless noted. They exclude GPU work, network traffic and disk I/O.
+
+| Operation | Size | Before → after |
+| --- | --- | ---: |
+| Resolve each tab group ID once, including index construction | 10K groups | 113,115 → 624 µs |
+| [List tabs](../../native/tpui/src/tabbar.rs), including JSON construction, five pairs | 10K tabs, one per group | 222,287 → 11,969 µs |
+| Split-pane picker membership checks, all agents already open | 10K tabs | 95,946 → 261 µs |
+| [Drain prefetch queue](../../native/tpui/src/state/history.rs), already current | 10K tabs | 97,940 → 375 µs |
+| Drain prefetch queue, stale and closed | 10K tabs | 210,950 → 1,022 µs |
+| [Check pending archives](../../native/tpui/src/state/archive.rs), all direct children pending | 10K requests | 120,478 → 296 µs |
+| Check pending provider archives | 10K requests | 198,373 → 348 µs |
+| [Check requested cleanup IDs](../../native/tpui/src/state/cleanup.rs) against fresh results | 10K requested, 10K candidates | 96,569 → 315 µs |
+| [Select four recent agents](../../native/tpui/src/ui/timeline/empty.rs) | 10K agents | 3,674 → 165 µs |
+| [Refresh workspace totals](../../native/tpui/src/state/index.rs) on agent update, five pairs | 10K agents | 440 → 176 µs |
+| Find the latest open agent, five pairs | 10K agents | 496 → 183 µs |
+| Move one changed creation time from the middle to the end, five pairs | 10K agents | 511 → 11.8 µs |
+
+- The tab list matched the original JSON or error and resulting groups across 8,192 generated requests. Indexing eight tabs in the split picker cost 205 ns versus 72 ns scanning them. Lists up to 16 still use the scan. Deferring the order until a drag commits avoids a 208 µs copy of 10,000 IDs on intermediate frames.
+- History prefetch builds a membership index only after eight stale rows in the same drain. Warming 10,000 loaded conversations took 561 → 230 µs and avoided 10,000 ID copies. Unconditional filtering slowed the empty-cache case from 178 to 243 µs. The final cold case took 178 µs versus 184 µs initially.
+- [Multi-send](../../native/tpui/src/ui/composer/broadcast.rs) counts statuses and borrows up to six chips. Two pairs at 10,000 targets took 1,331–1,372 → 230–239 µs and removed 20,000 ID copies. At 1,024 targets the picker membership model took 3,513–3,635 → 95–148 µs. Clipped rows still register keyboard and accessibility interactions.
+- [Agent trees](../../native/tpui/src/subagents.rs) use iterative traversal. In a 100,000-node tree with eight children per full branch and every fourth agent running, a full count took 25.64 → 15.56 ms. The best-case yes/no check found work on the first child, visiting one descendant instead of 99,999. It took 23.52 ms → 61 ns with four old and 100,000 new checks per run. This measures a warm early exit only. Confirmation still counts every unfinished descendant and cancellation retains depth-first order. Provider ordering took 42.33 → 27.19 ms and matched 10,000 generated trees including cycles and duplicate IDs.
+- [Disconnect snapshots](../../native/tpui/src/client/snapshot.rs) share immutable directories with the writer. Five pairs with 10,000 agents and 10,000 workspaces measured the handoff alone at 7.59 ms → 110 ns, near the timer floor. Encoding and compression on the writer took 15.09 → 12.48 ms. Save peak RSS fell from 36,604 to 16,900 KiB. The load path reuses one JSON buffer and took 18.68 → 17.66 ms with overlapping times and 23,576 → 20,732 KiB peak RSS. Freeing each buffer separately was rejected after peak RSS rose from 23,564 to 25,684 KiB. These tests exclude SQLite and thread scheduling.
 
 ## Large tab sets and agent indexes
 
