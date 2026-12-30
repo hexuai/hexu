@@ -26,6 +26,7 @@ import {
   scheduleActionHandler,
   workspaceActionHandler,
 } from "./agent-ops";
+import { inboxActionHandler, listInboxAction } from "./inbox";
 import { buildContextSnapshot } from "./context";
 import { searchSettingsGuide, SETTINGS_GUIDE_CATALOG } from "./settings-guide";
 import {
@@ -69,6 +70,12 @@ function createFakePaseo(overrides: {
   const detachedAgents: string[] = [];
   const archivedAgents: string[] = [];
   const cancelledAgents: string[] = [];
+  const clearedAttentionAgents: string[] = [];
+  const permissionResponses: Array<{
+    agentId: string;
+    requestId: string;
+    response: Record<string, unknown>;
+  }> = [];
   const updatedAgents: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const pinnedWorkspaces: Array<{ id: string; pinned: boolean }> = [];
   const archivedWorkspaces: Array<{ id: string; force: boolean }> = [];
@@ -193,6 +200,30 @@ function createFakePaseo(overrides: {
           const existing = agentMap.get(id);
           if (existing) existing.status = "idle";
         },
+        clearAttention: async () => {
+          clearedAttentionAgents.push(id);
+          const existing = agentMap.get(id);
+          if (existing) {
+            existing.requiresAttention = false;
+            existing.attentionReason = null;
+          }
+        },
+        respondToPermission: async (args: {
+          requestId: string;
+          response: Record<string, unknown>;
+        }) => {
+          permissionResponses.push({
+            agentId: id,
+            requestId: args.requestId,
+            response: args.response,
+          });
+          const existing = agentMap.get(id);
+          if (existing && Array.isArray(existing.pendingPermissions)) {
+            existing.pendingPermissions = (
+              existing.pendingPermissions as Array<Record<string, unknown>>
+            ).filter((p) => p.id !== args.requestId);
+          }
+        },
       }),
       create: (opts: Record<string, unknown>) => createAgentIn(opts),
     },
@@ -251,6 +282,8 @@ function createFakePaseo(overrides: {
     detachedAgents,
     archivedAgents,
     cancelledAgents,
+    clearedAttentionAgents,
+    permissionResponses,
     updatedAgents,
     pinnedWorkspaces,
     archivedWorkspaces,
@@ -820,6 +853,8 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(handlers.has("manager.agents.manage")).toBe(true);
     expect(handlers.has("manager.workspaces.action")).toBe(true);
     expect(handlers.has("manager.schedules.action")).toBe(true);
+    expect(handlers.has("manager.inbox.list")).toBe(true);
+    expect(handlers.has("manager.inbox.action")).toBe(true);
     expect(handlers.has("manager.plugins.set_enabled")).toBe(true);
     expect(handlers.has("manager.sortie.sessions")).toBe(true);
     expect(handlers.has("manager.sortie.profiles")).toBe(true);
@@ -1214,5 +1249,340 @@ describe("Bulk subagent detach, workspace agent commands, and Manager self-prote
     expect(prompt).toContain("manager_detach_subagents");
     expect(prompt).toContain("manager_bulk_agent_action");
     expect(prompt).toContain("manager_workspace_action");
+    expect(prompt).toContain("manager_inbox_list");
+    expect(prompt).toContain("manager_inbox_action");
+  });
+});
+
+describe("Inbox awareness, triage, mark-read, archive-finished, and permission responses", () => {
+  test("populates live Inbox, Working, and Waiting summary in context snapshot and filters via manager_inbox_list", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    await store.updateState((d) => {
+      d.agentId = "mgr-1";
+      d.workspaceId = "ws-a";
+    });
+    const bridge = new UiBridge();
+    const fake = createFakePaseo({
+      workspaces: [
+        { id: "ws-a", name: "alpha", projectDisplayName: "Core", workspaceDirectory: "/repo/a" },
+        { id: "ws-b", name: "beta", projectDisplayName: "Web", workspaceDirectory: "/repo/b" },
+      ],
+      agents: [
+        {
+          id: "mgr-1",
+          workspaceId: "ws-a",
+          title: "Manager",
+          provider: "claude",
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "finished",
+          labels: { role: "paseo-manager" },
+        },
+        {
+          id: "a-fin",
+          workspaceId: "ws-a",
+          title: "Finished PR",
+          provider: "codex",
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "finished",
+          attentionTimestamp: "2026-12-30T04:00:00Z",
+          labels: {},
+        },
+        {
+          id: "a-err",
+          workspaceId: "ws-a",
+          title: "Broken test",
+          provider: "claude",
+          status: "error",
+          requiresAttention: true,
+          attentionReason: "error",
+          lastError: "cargo build failed",
+          attentionTimestamp: "2026-12-30T04:01:00Z",
+          labels: {},
+        },
+        {
+          id: "a-perm",
+          workspaceId: "ws-b",
+          title: "Deploy script",
+          provider: "claude",
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "permission",
+          attentionTimestamp: "2026-12-30T04:02:00Z",
+          pendingPermissions: [
+            {
+              id: "perm-1",
+              kind: "tool",
+              name: "bash",
+              title: "Run deploy.sh",
+              description: "Deploy to staging",
+              actions: [
+                { id: "allow-once", label: "Allow", behavior: "allow" },
+                { id: "deny-once", label: "Deny", behavior: "deny" },
+              ],
+            },
+          ],
+          labels: {},
+        },
+        {
+          id: "a-q",
+          workspaceId: "ws-b",
+          title: "Design question",
+          provider: "claude",
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "permission",
+          attentionTimestamp: "2026-12-30T04:03:00Z",
+          pendingPermissions: [
+            {
+              id: "q-1",
+              kind: "question",
+              name: "ask_user",
+              title: "Pick DB engine",
+              input: { questions: [{ question: "Which database?" }] },
+            },
+          ],
+          labels: {},
+        },
+        {
+          id: "a-work",
+          workspaceId: "ws-a",
+          title: "Long build",
+          provider: "codex",
+          status: "running",
+          waitingOn: 2,
+          labels: {},
+        },
+      ],
+    });
+
+    const snap = await buildContextSnapshot(
+      { paseo: fake.paseo, host: { id: "h", label: "local" }, store, bridge },
+      { includeSortie: false },
+    );
+    const snapSummary = snap.summary as Record<string, number>;
+    expect(snapSummary.inboxCount).toBe(4);
+    expect(snapSummary.workingCount).toBe(1);
+    expect(snapSummary.waitingCount).toBe(1);
+    expect(snapSummary.pendingPermissionCount).toBe(1);
+    expect(snapSummary.pendingQuestionCount).toBe(1);
+    const snapInbox = snap.inbox as { items: Array<{ agentId: string; reason: string }> };
+    // Priority order: question/permission (0) -> errored (1) -> finished (2); Manager excluded.
+    expect(snapInbox.items.map((i) => i.agentId)).toEqual(["a-q", "a-perm", "a-err", "a-fin"]);
+
+    const needsInput = await listInboxAction(fake.paseo, store, { reason: "needs_input" });
+    expect(needsInput.ok).toBe(true);
+    expect(needsInput.items.map((i) => i.agentId)).toEqual(["a-q", "a-perm"]);
+
+    const alphaOnly = await listInboxAction(fake.paseo, store, { workspace: "alpha" });
+    expect(alphaOnly.ok).toBe(true);
+    expect(alphaOnly.workspace?.id).toBe("ws-a");
+    expect(alphaOnly.items.map((i) => i.agentId)).toEqual(["a-err", "a-fin"]);
+    expect(alphaOnly.summary.workingCount).toBe(1);
+  });
+
+  test("triages next_attention, marks read, archives finished safely with dryRun, and answers permissions/questions", async () => {
+    const dir = makeTempDir();
+    const store = new ManagerStore(dir);
+    await store.updateState((d) => {
+      d.agentId = "mgr-self";
+      d.workspaceId = "ws-1";
+    });
+    const bridge = new UiBridge();
+    const fake = createFakePaseo({
+      workspaces: [
+        { id: "ws-1", name: "xyz-app", projectDisplayName: "TurboPaseo", workspaceDirectory: "/repo/xyz" },
+      ],
+      agents: [
+        {
+          id: "mgr-self",
+          workspaceId: "ws-1",
+          title: "Manager",
+          provider: "claude",
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "finished",
+          labels: { role: "paseo-manager" },
+        },
+        {
+          id: "a-q",
+          workspaceId: "ws-1",
+          title: "Schema question",
+          provider: "claude",
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "permission",
+          pendingPermissions: [
+            {
+              id: "req-q1",
+              kind: "question",
+              name: "ask_user",
+              title: "Choose migration strategy",
+              input: { questions: [{ question: "Migration mode?" }] },
+            },
+          ],
+          labels: {},
+        },
+        {
+          id: "a-perm",
+          workspaceId: "ws-1",
+          title: "Release script",
+          provider: "claude",
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "permission",
+          pendingPermissions: [
+            {
+              id: "req-p1",
+              kind: "tool",
+              name: "bash",
+              title: "Run tests",
+            },
+          ],
+          labels: {},
+        },
+        {
+          id: "a-fin-1",
+          workspaceId: "ws-1",
+          title: "Refactor done",
+          provider: "codex",
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "finished",
+          labels: {},
+        },
+        {
+          id: "a-fin-2",
+          workspaceId: "ws-1",
+          title: "Docs done",
+          provider: "codex",
+          status: "idle",
+          requiresAttention: true,
+          attentionReason: "finished",
+          labels: {},
+        },
+        {
+          id: "a-running",
+          workspaceId: "ws-1",
+          title: "Active compile",
+          provider: "codex",
+          status: "running",
+          requiresAttention: false,
+          labels: {},
+        },
+      ],
+    });
+
+    // 1. next_attention opens highest-priority item and advances past currently selected item.
+    const next1 = await inboxActionHandler(fake.paseo, store, bridge, {
+      action: "next_attention",
+    });
+    expect(next1.ok).toBe(true);
+    expect(next1.openedItem?.agentId).toBe("a-perm");
+
+    bridge.updateUiState({
+      activeView: "conversation",
+      selectedWorkspaceId: "ws-1",
+      selectedAgentId: "a-perm",
+      openTabs: ["a-perm"],
+      splitPaneCount: 1,
+      theme: "paseo-dark",
+      density: "compact",
+      terminalFont: "",
+      explorerOpen: false,
+      explorerTab: "files",
+      sidebarOpen: true,
+      focusMode: false,
+      yoloMode: false,
+      vibeMode: false,
+      settingsLevel: "standard",
+      managerPinned: true,
+      managerName: "Manager",
+      daemonUrl: "ws://127.0.0.1:6767/ws",
+    });
+    const next2 = await inboxActionHandler(fake.paseo, store, bridge, {
+      action: "next_attention",
+    });
+    expect(next2.ok).toBe(true);
+    expect(next2.openedItem?.agentId).toBe("a-q");
+
+    // 2. respond_permission refuses without explicit behavior, then approves cleanly.
+    const missingBehavior = await inboxActionHandler(fake.paseo, store, bridge, {
+      action: "respond_permission",
+      query: "Release script",
+    });
+    expect(missingBehavior.ok).toBe(false);
+
+    const approved = await inboxActionHandler(fake.paseo, store, bridge, {
+      action: "respond_permission",
+      query: "Release script",
+      behavior: "allow",
+    });
+    expect(approved.ok).toBe(true);
+    expect(fake.permissionResponses[0]).toEqual({
+      agentId: "a-perm",
+      requestId: "req-p1",
+      response: { behavior: "allow" },
+    });
+
+    // 3. answer_question populates updatedInput.answers cleanly from answerText.
+    const answered = await inboxActionHandler(fake.paseo, store, bridge, {
+      action: "answer_question",
+      agentId: "a-q",
+      answerText: "Incremental rollout",
+    });
+    expect(answered.ok).toBe(true);
+    expect(fake.permissionResponses[1]).toEqual({
+      agentId: "a-q",
+      requestId: "req-q1",
+      response: {
+        behavior: "allow",
+        updatedInput: {
+          questions: [{ question: "Migration mode?" }],
+          answers: { "Migration mode?": "Incremental rollout" },
+        },
+      },
+    });
+
+    // 4. mark_read by query clears attention via SDK and emits subtle UI action.
+    const marked = await inboxActionHandler(fake.paseo, store, bridge, {
+      action: "mark_read",
+      query: "Refactor done",
+    });
+    expect(marked.ok).toBe(true);
+    expect(fake.clearedAttentionAgents).toEqual(["a-fin-1"]);
+
+    // 5. archive_finished dryRun lists remaining finished items without archiving, never touches Manager or running.
+    const dry = await inboxActionHandler(fake.paseo, store, bridge, {
+      action: "archive_finished",
+      workspace: "xyz",
+      dryRun: true,
+    });
+    expect(dry.ok).toBe(true);
+    expect(dry.dryRun).toBe(true);
+    expect(dry.targets.map((t) => t.agentId)).toEqual(["a-fin-2"]);
+    expect(dry.skipped.some((s) => s.agentId === "mgr-self" && s.reason === "protected_manager")).toBe(true);
+    expect(fake.archivedAgents).toEqual([]);
+
+    const archived = await inboxActionHandler(fake.paseo, store, bridge, {
+      action: "archive_finished",
+      workspace: "xyz",
+    });
+    expect(archived.ok).toBe(true);
+    expect(archived.succeeded.map((t) => t.agentId)).toEqual(["a-fin-2"]);
+    expect(fake.archivedAgents).toEqual(["a-fin-2"]);
+
+    // 6. Explicitly trying to archive running agent or Manager via archive_finished is refused.
+    const refusedRunning = await inboxActionHandler(fake.paseo, store, bridge, {
+      action: "archive_finished",
+      agentIds: ["a-running", "mgr-self"],
+    });
+    expect(refusedRunning.ok).toBe(false);
+    expect(refusedRunning.skipped).toEqual([
+      { agentId: "a-running", title: "Active compile", reason: "running_requires_include_running" },
+      { agentId: "mgr-self", title: "Manager", reason: "protected_manager" },
+    ]);
   });
 });

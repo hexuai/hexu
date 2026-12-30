@@ -204,9 +204,9 @@ export async function listAllWorkspaces(paseo: PaseoApi): Promise<RawWorkspaceRe
   return out;
 }
 
-export async function listAllAgents(paseo: PaseoApi): Promise<RawAgentRecord[]> {
+export async function listRawAgents(paseo: PaseoApi): Promise<Array<Record<string, unknown>>> {
   const seen = new Set<string>();
-  const out: RawAgentRecord[] = [];
+  const out: Array<Record<string, unknown>> = [];
   let cursor: string | undefined;
 
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
@@ -217,9 +217,10 @@ export async function listAllAgents(paseo: PaseoApi): Promise<RawAgentRecord[]> 
       pageInfo?: { hasMore?: boolean; endCursor?: string | null; nextCursor?: string | null };
     };
     for (const entry of res?.entries ?? []) {
-      const rec = toAgentRecord((entry ?? {}) as Record<string, unknown>);
-      if (rec && !seen.has(rec.id)) {
-        seen.add(rec.id);
+      const rec = (entry ?? {}) as Record<string, unknown>;
+      const id = typeof rec.id === "string" ? rec.id.trim() : "";
+      if (id && !seen.has(id)) {
+        seen.add(id);
         out.push(rec);
       }
     }
@@ -228,6 +229,16 @@ export async function listAllAgents(paseo: PaseoApi): Promise<RawAgentRecord[]> 
     cursor = nextCursor;
   }
 
+  return out;
+}
+
+export async function listAllAgents(paseo: PaseoApi): Promise<RawAgentRecord[]> {
+  const rawList = await listRawAgents(paseo);
+  const out: RawAgentRecord[] = [];
+  for (const entry of rawList) {
+    const rec = toAgentRecord(entry);
+    if (rec) out.push(rec);
+  }
   return out;
 }
 
