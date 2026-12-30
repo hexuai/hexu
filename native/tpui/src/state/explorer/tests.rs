@@ -746,3 +746,115 @@ fn stale_diff_finished_from_previous_epoch_after_force_refresh_is_dropped() {
     assert!(state.explorer.diff_files[0].is_loading());
     assert!(!state.explorer.diff_loaded);
 }
+
+#[test]
+fn explorer_prefetch_warms_directory_and_file_without_selecting_them() {
+    use super::MAX_PREFETCH_DIRECTORY_ENTRIES;
+    use crate::client::ExplorerPrefetchResult;
+    use crate::protocol::{FileEntry, ServerInfo};
+    use crate::state::ConnectionState;
+
+    let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.connection = ConnectionState::Connected(ServerInfo::default());
+    state.explorer.current_cwd = "/work".into();
+
+    state.prefetch_explorer("src".into(), true);
+    state.prefetch_explorer("other".into(), true);
+    let UiCommand::PrefetchExplorer {
+        id,
+        directory: true,
+        ..
+    } = sent.try_recv().unwrap()
+    else {
+        panic!("expected one speculative directory request");
+    };
+    assert!(sent.try_recv().is_err());
+
+    let file = FileEntry {
+        name: "lib.rs".into(),
+        kind: "file".into(),
+        size: Some(4),
+        ..Default::default()
+    };
+    events
+        .send(DaemonEvent::ExplorerPrefetched {
+            id,
+            result: Some(ExplorerPrefetchResult::Directory(vec![file.clone()])),
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.explorer.current_path, "");
+    assert!(!state.explorer.file_tree.is_expanded("src"));
+    state.open_explorer_folder(Some("src".into()));
+    assert_eq!(state.explorer.files[0].path, "src/lib.rs");
+    assert!(sent.try_recv().is_err());
+
+    state.request_explorer_preview("/work".into(), "old.rs".into());
+    let UiCommand::ReadFile { request_id, .. } = sent.try_recv().unwrap() else {
+        panic!("expected foreground preview request");
+    };
+    state.prefetch_explorer("src/lib.rs".into(), false);
+    let UiCommand::PrefetchExplorer {
+        id,
+        directory: false,
+        ..
+    } = sent.try_recv().unwrap()
+    else {
+        panic!("expected speculative file request");
+    };
+    events
+        .send(DaemonEvent::ExplorerPrefetched {
+            id,
+            result: Some(ExplorerPrefetchResult::Text("code".into())),
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(state.explorer.preview_path.is_none());
+    assert!(state.explorer.open_prefetched_file("src/lib.rs"));
+    events
+        .send(DaemonEvent::FileContentLoaded {
+            request_id: Some(request_id),
+            cwd: "/work".into(),
+            path: "old.rs".into(),
+            content: "late".into(),
+            error: None,
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.explorer.preview_path.as_deref(), Some("src/lib.rs"));
+    assert_eq!(state.explorer.preview_content, "code");
+    assert!(sent.try_recv().is_err());
+
+    state.prefetch_explorer("huge".into(), true);
+    let UiCommand::PrefetchExplorer { id, .. } = sent.try_recv().unwrap() else {
+        unreachable!()
+    };
+    state.explorer_prefetched(
+        id,
+        Some(ExplorerPrefetchResult::Directory(vec![
+            file;
+            MAX_PREFETCH_DIRECTORY_ENTRIES
+                + 1
+        ])),
+    );
+    assert!(state.explorer.file_tree.get_dir("huge").is_none());
+
+    state.prefetch_explorer("old-dir".into(), true);
+    let UiCommand::PrefetchExplorer { id, .. } = sent.try_recv().unwrap() else {
+        unreachable!()
+    };
+    state.explorer.invalidate_prefetched_files();
+    state.explorer_prefetched(id, Some(ExplorerPrefetchResult::Directory(Vec::new())));
+    assert!(state.explorer.file_tree.get_dir("old-dir").is_none());
+    assert!(!state.explorer.open_prefetched_file("src/lib.rs"));
+}

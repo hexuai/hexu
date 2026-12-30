@@ -1015,6 +1015,12 @@ Linux X11, Mesa 26.3.3, RX 7900 XTX or software, VSync off, disconnected window,
 
 2026-12-29, `release`, 2322×1528 @ 120 Hz headless KWin, 320 agents (24 working), ABBA (on/off/off/on), 6 s/part, load 3-23 (on → off): FPS spinners `120, 120 → 7,277, 5,241`, chat hover `120, 120 → 5,676, 3,858`, scroll `120, 120 → 3,373, 4,155`, sidebar `120, 120 → 2,522, 3,119`, typing `120, 120 → 2,629, 2,671`; CPU `7, 6% → 143, 147%` core; GPU `drm-engine-gfx` `2, 2% → 41, 40%`. Display stays 120 Hz; draw threads non-RT (avoids core starvation); unfocused Wayland keeps refresh pace; live toggle works both ways; power/input latency unmeasured.
 
+## Explorer row and tool diff hover prefetch
+
+The Linux work-count fixtures simulate a sweep across 128 targets at 20 ms per row. The sweep starts zero prefetches. A 51 ms dwell starts one job per target revision. Revisiting a retained key starts zero jobs.
+
+An Explorer cache hit opens the directory listing or text preview with zero further daemon requests. The board fixture selects at most four attachments from the root and first eight replies. The diff fixture checks the first draw against the expected syntax spans and counts UI-thread tokenization separately.
+
 ## Drawing only what changed
 
 2026-12-30, RX 7900 XTX (Mesa 26.3.3), `release`, 2419×1623 @ 60 fps headless KWin, `0bc0550` vs [`damage.rs`](../../native/tpui/vendor/egui-wgpu/src/damage.rs): swapchain images retain prior pixels and redraw changed rects only (>30% full redraw; Linux Mesa Vulkan only, tested Radeon only; `TPUI_DAMAGE=0` disables).

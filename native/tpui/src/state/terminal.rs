@@ -553,14 +553,14 @@ impl AppState {
         self.explorer.preview_scroll_line = line.map(|l| (rel_path.clone(), l));
         self.explorer.preview_highlight_line = line.map(|l| (rel_path.clone(), l));
         if crate::ui::explorer::is_raster_image_path(&rel_path) {
+            self.explorer.preview_request = None;
             self.explorer.preview_path = Some(rel_path);
             self.explorer.preview_content.clear();
         } else {
             self.explorer.preview_path = Some(rel_path.clone());
-            self.send_cmd(UiCommand::ReadFile {
-                cwd,
-                path: rel_path,
-            });
+            if !self.explorer.open_prefetched_file(&rel_path) {
+                self.request_explorer_preview(cwd, rel_path);
+            }
         }
         self.changes.pane(crate::pane::Pane::Explorer);
         true

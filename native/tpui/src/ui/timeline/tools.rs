@@ -1,6 +1,6 @@
 use super::activity::tool_counts;
 use super::details::detail_repeats;
-use super::headers::{expandable, expandable_with_menu, static_row_header};
+use super::headers::{expandable, expandable_with_hover, expandable_with_menu, static_row_header};
 use super::scroll::scrolling_body;
 use super::{
     CARD_PAD, LinkedSubagent, RowContext, RowHeader, TimelineAction, format_running_tool_badge,
@@ -219,13 +219,26 @@ pub(super) fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContex
     {
         copy_payload = desc;
     }
-    let clicked = expandable_with_menu(
+    let clicked = expandable_with_hover(
         ui,
         ctx,
         &header,
         effective_open,
         row_id,
         copy_payload,
+        |ui, resp| {
+            if let Some(detail) = detail.filter(|detail| super::details::has_diff(detail))
+                && let Some(revision) = crate::diff_highlight::detail_prefetch_key(
+                    detail,
+                    super::details::MAX_DETAIL_LINES,
+                )
+            {
+                let key = resp.id.with((ctx.agent_id, row_id, revision));
+                crate::prefetch::on_hover(ui, key, resp.rect, || {
+                    crate::diff_highlight::prefetch_detail_diff(detail, revision)
+                });
+            }
+        },
         |ui| {
             let style = ctx.detail_style();
             if !linked.is_empty() {
@@ -253,6 +266,9 @@ pub(super) fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContex
     );
     if clicked {
         *expanded = !effective_open;
+        if !effective_open && detail.is_some_and(super::details::has_diff) {
+            ui.ctx().request_discard("opening the tool diff");
+        }
         // Without a choice a failed call opens by itself.
         if failed {
             remember(&open_key(row_id), *expanded);

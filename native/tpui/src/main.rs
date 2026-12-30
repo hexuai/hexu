@@ -75,6 +75,7 @@ mod plugin_aot;
 mod plugin_facts;
 mod plugins;
 mod port_forward;
+mod prefetch;
 mod processes;
 mod protocol;
 mod prompt_image;

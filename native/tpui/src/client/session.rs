@@ -1662,6 +1662,31 @@ pub(super) fn handle_inbound_session_value(
                 emit_uploaded_image_result(tx, ctx, full_path, content, error);
                 return None;
             }
+            if let Some(id) = request_id.and_then(super::commands::explorer_prefetch_id) {
+                use super::events::ExplorerPrefetchResult;
+                let directory = payload.get("directory");
+                let file = payload.get("file");
+                let result = if error.is_some() {
+                    None
+                } else if mode == "list" {
+                    directory
+                        .and_then(|d| d.get("entries"))
+                        .and_then(readable::<FileEntry>)
+                        .map(ExplorerPrefetchResult::Directory)
+                } else {
+                    file.filter(|f| {
+                        matches!(
+                            f.get("encoding").and_then(Value::as_str),
+                            None | Some("utf-8")
+                        )
+                    })
+                    .and_then(|f| f.get("content"))
+                    .and_then(Value::as_str)
+                    .map(|content| ExplorerPrefetchResult::Text(content.to_owned()))
+                };
+                emit(tx, ctx, DaemonEvent::ExplorerPrefetched { id, result });
+                return None;
+            }
             if mode == "list" {
                 let entries = payload
                     .get("directory")
@@ -1687,6 +1712,7 @@ pub(super) fn handle_inbound_session_value(
                     tx,
                     ctx,
                     DaemonEvent::FileContentLoaded {
+                        request_id: request_id.map(str::to_owned),
                         cwd,
                         path,
                         content,

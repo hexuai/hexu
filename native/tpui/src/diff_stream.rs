@@ -4,6 +4,40 @@
 use crate::protocol::{DiffCompare, DiffHunk, DiffLine, ParsedDiffFile, build_release_subscription};
 use std::borrow::Cow;
 
+pub(crate) const PREFETCH_DIFF_BYTES: usize = 64 * 1024;
+pub(crate) const PREFETCH_DIFF_LINES: usize = 512;
+
+/// Tests the same bounded input for streamed file diffs and tool edits.
+pub(crate) fn prefetchable_diff_lines<'a>(lines: impl Iterator<Item = &'a str>) -> bool {
+    let mut bytes = 0;
+    for (i, line) in lines.enumerate() {
+        if i >= PREFETCH_DIFF_LINES
+            || line.len() > crate::diff_highlight::MAX_WRAPPED_DIFF_LINE_BYTES
+            || line.contains('\0')
+        {
+            return false;
+        }
+        bytes += line.len();
+        if bytes > PREFETCH_DIFF_BYTES {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn prefetchable_file(file: &ParsedDiffFile) -> bool {
+    !file.is_loading()
+        && !file.is_binary
+        && !file.hunks.is_empty()
+        && file.path.len() <= 4096
+        && file.hunks.len() <= PREFETCH_DIFF_LINES
+        && prefetchable_diff_lines(
+            file.hunks
+                .iter()
+                .flat_map(|h| h.lines.iter().map(|l| l.content.as_str())),
+        )
+}
+
 pub const MALFORMED_DIFF: &str = "The daemon sent changes that cannot be read";
 
 const BEGIN: u8 = 0x40;
@@ -393,4 +427,37 @@ mod tests {
             Some(DiffProgress::Finished { error: Some(_), .. })
         ));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn diff_prefetch_rejects_binary_minified_and_oversized_bodies() {
+    let mut file = ParsedDiffFile {
+        path: "src/prefetch.rs".into(),
+        hunks: vec![DiffHunk {
+            lines: vec![DiffLine {
+                kind: "add".into(),
+                content: "let n = 42;".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(prefetchable_file(&file));
+    file.is_binary = true;
+    assert!(!prefetchable_file(&file));
+    file.is_binary = false;
+    file.hunks[0].lines[0].content =
+        "x".repeat(crate::diff_highlight::MAX_WRAPPED_DIFF_LINE_BYTES + 1);
+    assert!(!prefetchable_file(&file));
+    let line = "x".repeat(1024);
+    assert!(!prefetchable_diff_lines(std::iter::repeat_n(
+        line.as_str(),
+        PREFETCH_DIFF_BYTES / 1024 + 1
+    )));
+    assert!(!prefetchable_diff_lines(std::iter::repeat_n(
+        "",
+        PREFETCH_DIFF_LINES + 1
+    )));
 }
