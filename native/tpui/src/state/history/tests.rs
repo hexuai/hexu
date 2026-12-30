@@ -183,7 +183,7 @@ fn likely_conversations_load_ahead_one_at_a_time() {
         assert!(fetched.len() <= 1);
         for agent_id in fetched {
             order.push(agent_id.clone());
-            events.send(DaemonEvent::TimelineLoaded { agent_id, page: page(1, 2, false) }).unwrap();
+            events.send(DaemonEvent::TimelineLoaded { prepared: None, agent_id, page: page(1, 2, false) }).unwrap();
         }
     }
     assert_eq!(order, ["busy", "new", "old"]);
@@ -192,7 +192,7 @@ fn likely_conversations_load_ahead_one_at_a_time() {
     state.select_agent("old".into());
     assert_eq!(texts(&state.timelines["old"]), ["1", "2"]);
     assert_eq!(requests(&mut sent), (vec!["old".into()], Some(vec!["old".into()])));
-    events.send(DaemonEvent::TimelineLoaded { agent_id: "old".into(), page: page(1, 3, false) }).unwrap();
+    events.send(DaemonEvent::TimelineLoaded { prepared: None, agent_id: "old".into(), page: page(1, 3, false) }).unwrap();
     state.drain_daemon_events(&ctx);
     state.select_agent("new".into());
     requests(&mut sent);
@@ -250,7 +250,7 @@ fn compactions_mark_the_context_bar_from_live_entries_and_from_the_history() {
         end: None,
         has_older: false,
     };
-    events.send(DaemonEvent::TimelineLoaded { agent_id: "b".into(), page }).unwrap();
+    events.send(DaemonEvent::TimelineLoaded { prepared: None, agent_id: "b".into(), page }).unwrap();
     state.drain_daemon_events(&ctx);
 
     // Unopened agent whose provider doesn't report compaction.

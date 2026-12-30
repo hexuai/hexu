@@ -2063,6 +2063,15 @@ impl CachedMarkdown {
         })
     }
 
+    pub(crate) fn parsed_tail_image_sources(&self, blocks: usize) -> Option<impl Iterator<Item = &str>> {
+        (self.parsed_len == self.source.len()).then(|| {
+            self.blocks.iter().rev().take(blocks).filter_map(|block| match &block.kind {
+                BlockKind::Image { src, .. } => Some(src.as_str()),
+                _ => None,
+            })
+        })
+    }
+
     /// Adds a block parsed from another format. The document must not have markdown source.
     pub fn push_block(&mut self, kind: BlockKind, quoted: bool) {
         let indent = if matches!(kind, BlockKind::ListItem { .. }) {
