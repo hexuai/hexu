@@ -131,7 +131,7 @@
   isolation: isolate;
   position: relative;
   align-self: center;
-  aspect-ratio: 1152 / 752;
+  aspect-ratio: 72 / 47;
   width: 100%;
   min-height: 100%;
   background: #060b18;
@@ -239,16 +239,16 @@ html:has(#tour.theater) { overflow: hidden }
 }
 
 /* Too narrow for all chapters: the rail scrolls and follows the current one. */
-@media (max-width: 62rem) {
+@media (max-width: 78rem) {
   .chapters {
-    grid-auto-columns: minmax(6.4rem, max-content);
+    grid-auto-columns: max-content;
     margin-inline: -4vw;
     padding: 0 4vw;
     overflow-x: auto;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
   }
-  #tour .chapters button { min-height: 2.75rem; font-stretch: 92%; padding-right: .5rem }
+  #tour .chapters button { min-width: 6.4rem; min-height: 2.75rem; font-stretch: 92%; padding-right: .5rem }
 }
 
 @media (max-width: 54rem) {
@@ -291,7 +291,7 @@ html:has(#tour.theater) { overflow: hidden }
 }
 
 .vibe { background: #141615 }
-.vibe-frame { position: relative; width: 100%; aspect-ratio: 1152 / 752 }
+.vibe-frame { position: relative; width: 100%; aspect-ratio: 72 / 47 }
 .vibe-frame > * { position: absolute; inset: 0; visibility: hidden }
 .vibe-frame img { width: 100% }
 .vibe:is([data-mode="full"], [data-mode="restore"]) .disc,
@@ -308,9 +308,9 @@ html:has(#tour.theater) { overflow: hidden }
 #tour .vibe-frame button:is(:hover,:focus-visible) { box-shadow: 0 0 0 2px var(--amber) }
 .vibe .minimize { width: 4%; height: 6%; top: 4%; right: 3.5% }
 .vibe .orb { width: 4%; height: 5%; left: 11%; bottom: 3.5%; transform: translate(-50%,50%) }
-.orb-menu button { width: 12%; left: 11%; height: 3.7% }
-.orb-menu [data-vibe="restore"] { bottom: 7.5% }
-.orb-menu [data-vibe="end"] { top: 92.5% }
+.orb-menu button { width: 22.5%; left: 10.2%; height: 3.7%; transform: translateY(-50%) }
+.orb-menu [data-vibe="restore"] { top: 60.2% }
+.orb-menu [data-vibe="end"] { top: 92.4% }
 .vibe .sound { position: absolute; bottom: 4%; right: 3% }
 
 #tour:is(.asleep,.paused) .numbers .bar { animation-play-state: paused }

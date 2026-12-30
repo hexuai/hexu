@@ -44,7 +44,7 @@ export const tour: Chapter[] = [
       { label: "Minimize to the footer", seconds: 4, vibe: "dock" },
       { label: "Open the orb menu", seconds: 3, vibe: "menu" },
       { label: "Restore", seconds: 3, vibe: "restore" },
-      { label: "End with a fade", seconds: 2, vibe: "end" },
+      { label: "Exit Vibe Mode", seconds: 2, vibe: "end" },
       { label: "Local dictation", seconds: 5, shot: "tpui-voice", gallery: true, alt: "Voice settings with a microphone test and the hold-to-dictate delay" },
     ],
   },
@@ -79,7 +79,7 @@ export const tour: Chapter[] = [
       { label: "Drag to split", seconds: 4, shot: "tpui-split-pane", alt: "Dragging a chat tab to the edge of the current pane" },
       { label: "Swap panes", seconds: 4, shot: "tpui-reorder-pane", alt: "Two chats side by side after swapping pane positions" },
       { label: "Quake-style Quick Terminal", seconds: 12, demo: "quick-terminal" },
-      { label: "Review the checkout fix", seconds: 5, shot: "tpui-split", alt: "Reviewing a checkout diff with the browser above a White on Black libghostty-vt terminal" },
+      { label: "Review the checkout fix", seconds: 5, shot: "tpui-split", alt: "A checkout conversation beside the order summary in a browser and the passing tests in a terminal" },
     ],
   },
   {
@@ -91,7 +91,27 @@ export const tour: Chapter[] = [
       { label: "Agent Graph", seconds: 5, demo: "graph" },
       { label: "Agent Arena", seconds: 10, demo: "arena" },
       { label: "Spydr", seconds: 18, demo: "spydr" },
-      { label: "Workspace Board", seconds: 6, shot: "tpui-board", alt: "A conversation beside the workspace board with posts from the team" },
+      { label: "Workspace Board", seconds: 9, demo: "board" },
+      { label: "Stroll", seconds: 7, demo: "stroll" },
+    ],
+  },
+  {
+    label: "MicroVM Isolation",
+    title: "Run an agent in a workspace VM",
+    summary: "Opt in under Settings → Experimental. On Linux, macOS and Windows, smolvm can keep a workspace VM running between prompts. Set network and file access, CPU, memory and disk limits. Compatible machines can suspend and resume with RAM intact.",
+    guide: "agent-microvms.md#keep-a-smolvm-machine",
+    steps: [
+      { label: "Configure, suspend and resume", seconds: 17, demo: "microvm" },
+    ],
+  },
+  {
+    label: "Workspaces",
+    title: "Manage recurring work",
+    summary: "Schedules start new agents. Heartbeats return to an existing agent. When a workspace has been quiet for a week, review it in Sweep.",
+    guide: "tpui.md#schedules",
+    steps: [
+      { label: "Schedules and heartbeats", seconds: 9, demo: "schedules" },
+      { label: "Sweep idle workspaces", seconds: 8, demo: "sweep" },
     ],
   },
   {
@@ -163,8 +183,8 @@ export const tour: Chapter[] = [
     guide: "performance-tpui.md#full-stack-comparison-electron-ui-vs-tpui-sortie-vm",
     steps: [
       { label: "Daemon handover", seconds: 7, demo: "reload" },
-      { label: "File explorer", seconds: 5, shot: "tpui-explorer", gallery: true, alt: "Source files and tests expanded in the Files tab beside the checkout chat" },
-      { label: "Tasks", seconds: 4, shot: "tpui-tasks", alt: "Tasks grouped by status from waiting to done" },
+      { label: "File explorer", seconds: 7, demo: "explorer" },
+      { label: "Tasks", seconds: 4, shot: "tpui-tasks", gallery: true, alt: "Tasks grouped by status from waiting to done" },
       { label: "Linux benchmarks", seconds: 7, chart: true },
     ],
   },

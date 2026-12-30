@@ -128,7 +128,7 @@ Drag agent, terminal, browser, or Computer Use tab to pane edge to split; drop h
 | Maximize / restore | `Ctrl+Shift+Enter` |
 | Close pane / all splits | `Ctrl+Shift+W` / `Ctrl+Alt+\` |
 
-![Agent conversation with an inline diff split alongside an embedded browser and a terminal](../images/screenshots/tpui-split.png)
+![Checkout conversation beside a browser preview and a terminal showing passing tests](../images/screenshots/tpui-split.png)
 
 ### Terminal controls
 
@@ -167,7 +167,7 @@ Agents can call `capture_terminal` and `send_terminal_keys`. Enable `browser_*` 
 
 Sidebar switches workspaces and shows attention state; header shows workspace/worktree (hover: branch/path; click: switch).
 
-![A conversation with its tool calls, tasks and background work](../images/screenshots/tpui-chat.png)
+![A checkout conversation with a shipping calculation and a test run](../images/screenshots/tpui-chat.png)
 
 - **Inbox**: questions, permissions, failures, rate limits, unread replies (excl. finished). **Finished**: unread only.
 - **Working**: marks quiet after 3 min silence (check before confirming **Stop**). **Unfinished**: open tool calls on idle agents.
@@ -198,7 +198,7 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 
 **Board** (right pane) posts workspace updates (<=4,000 chars, `Shift+Enter` newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install built-in skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.2-tp/skills/paseo-board/SKILL.md).
 
-![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](../images/screenshots/tpui-board.png)
+![Workspace board with a pinned shipping question, a reply and a New divider](../images/screenshots/tpui-board.png)
 
 ### Computer Use
 
@@ -317,7 +317,7 @@ Off/disconnect/quit restores; post-crash checks private restore journal (skips r
 
 First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.local/state/tpui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price.
 
-![Cost per day, favorites, a calendar of activity and totals for 30 days](../images/screenshots/tpui-statistics.png)
+![Daily cost by provider and totals for the past 30 days](../images/screenshots/tpui-statistics.png)
 
 ## Budgets and voice
 
@@ -379,7 +379,7 @@ Checks on startup, in the background for `tp` CLI crashes, and on local daemon r
 - Missing prereqs (Git, Rust, authenticated [GitHub CLI](https://cli.github.com)) listed with commands.
 - Local daemon required. Fatal TPUI crashes prompt next start (Windows: panics only). Unexpected `tp` CLI crashes record redacted crash metadata without free-form error text. **Settings → Bug reports → paseo-tp crashes** scans `daemon.log` on reconnect; daemon fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports or **Settings → Plugins**.
 
-![A fix that waits for approval, with its files and the text of the pull request](../images/screenshots/tpui-bug-reports.png)
+![A proposed fix with its diff and draft pull request](../images/screenshots/tpui-bug-reports.png)
 
 ## Ambient views
 
