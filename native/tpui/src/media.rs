@@ -3979,7 +3979,7 @@ mod tests {
         };
         let cache_key_matches = |key: &InlinePreviewKey| key.ctx_id == ctx_id && key.uri == uri;
         let (key, texture) = (0..400).find_map(|_| {
-            frame(&mut state);
+            frame(&mut state).textures_delta.clear();
             let guard = InlineRasterLoader::global().state.lock().unwrap();
             let uploaded = guard.entries.iter().find_map(|(key, entry)| match entry {
                 InlinePreviewEntry::Uploaded { handle, .. } if cache_key_matches(key) => {
@@ -3994,9 +3994,11 @@ mod tests {
             uploaded
         }).expect("initial chat image uploads");
 
-        let image_rect = |out: egui::FullOutput| {
-            assert!(out.textures_delta.set.iter().all(|(id, _)| *id != texture));
-            assert!(!out.textures_delta.free.contains(&texture));
+        let image_rect = |mut out: egui::FullOutput| {
+            let uploaded = out.textures_delta.set.iter().any(|(id, _)| *id == texture);
+            let freed = out.textures_delta.free.contains(&texture);
+            out.textures_delta.clear();
+            assert!(!uploaded && !freed, "chat image texture changed");
             let guard = InlineRasterLoader::global().state.lock().unwrap();
             assert_eq!(guard.entries.keys().filter(|other| cache_key_matches(other)).count(), 1);
             assert!(guard.entries.contains_key(&key));
