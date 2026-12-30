@@ -328,13 +328,39 @@ pub fn used_paths() -> Result<Vec<PathBuf>> {
         {
             use std::os::unix::fs::MetadataExt;
             let stat = e.path().join("stat");
+            let uid = unsafe { libc::getuid() };
             if let Some(s) = read(&stat)
                 && let Some((_, tail)) = s.rsplit_once(") ")
                 && !tail.starts_with(['Z', 'X', 'I'])
-                && stat
-                    .metadata()
-                    .is_ok_and(|m| m.uid() == unsafe { libc::getuid() })
+                && stat.metadata().is_ok_and(|m| m.uid() == uid)
             {
+                let exe_err = fs::read_link(e.path().join("exe")).err();
+                if exe_err
+                    .as_ref()
+                    .is_some_and(|err| err.kind() == io::ErrorKind::NotFound)
+                {
+                    continue;
+                }
+                // Processes with elevated capabilities or PR_SET_DUMPABLE=0
+                // (such as `systemd --user` or `ssh-agent`) deny readlink on
+                // /proc/<pid>/exe even for the same UID, while leaving cmdline
+                // readable. Skip them when /proc/self/exe works and cmdline
+                // clearly belongs to another program.
+                if exe_err
+                    .as_ref()
+                    .is_some_and(|err| err.kind() == io::ErrorKind::PermissionDenied)
+                    && fs::read_link("/proc/self/exe").is_ok()
+                {
+                    let cmd = fs::read(e.path().join("cmdline")).unwrap_or_default();
+                    let text = String::from_utf8_lossy(&cmd);
+                    if !cmd.is_empty()
+                        && !text.contains("turbopaseo")
+                        && !text.contains("paseo")
+                        && !text.contains("tpui")
+                    {
+                        continue;
+                    }
+                }
                 return Err(error(
                     "unsupported",
                     format!("cannot inspect process {pid}; release usage is unknown"),

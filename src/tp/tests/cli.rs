@@ -476,9 +476,18 @@ fn doctor_reports_foreign_executable_and_computer_use() {
         std::process::id()
     ));
     let driver = f.exe("prefix/bin/cua-driver", "echo 'cua-driver 1.2.3'");
+    // Put a deterministic container runtime ahead of host podman/docker so a
+    // cold host podman startup cannot flip the runtime between the two calls.
+    f.exe("fakebin/podman", "case \"$1\" in info) exit 0;; *) exit 1;; esac");
+    let path_env = format!(
+        "{}:{}",
+        f.path("fakebin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     let doctor = data(
         f.cmd(&["doctor"])
             .env("CUA_DRIVER_PATH", &driver)
+            .env("PATH", &path_env)
             .output()
             .unwrap(),
     );
@@ -492,6 +501,7 @@ fn doctor_reports_foreign_executable_and_computer_use() {
     let checks = data(
         f.cmd(&["computer-use"])
             .env("CUA_DRIVER_PATH", driver)
+            .env("PATH", &path_env)
             .output()
             .unwrap(),
     );

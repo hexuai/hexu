@@ -143,14 +143,14 @@ impl Paths {
             arg.or(var("PASEO_HOME").as_deref()).unwrap_or("~/.paseo"),
         ));
         Self {
-            opt: prefix.join("opt/turbopaseo"),
+            opt: prefix.join("opt").join("turbopaseo"),
             bin: prefix.join("bin"),
             prefix,
             home: dir,
         }
     }
     fn lock(&self) -> Result<Lock> {
-        Lock::acquire(&self.prefix.join("opt/.turbopaseo.lock"), &self.opt)
+        Lock::acquire(&self.prefix.join("opt").join(".turbopaseo.lock"), &self.opt)
     }
     fn link(&self, name: &str) -> PathBuf {
         self.bin.join(if cfg!(windows) {
