@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{BufRead, BufReader, Write},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -102,7 +102,8 @@ impl Fixture {
             .env("XDG_DATA_HOME", self.path("data"))
             .env("XDG_RUNTIME_DIR", self.path("run"))
             .env("TP_GITHUB", "http://127.0.0.1:9")
-            .env("TP_START_WINDOW", "3")
+            // A release that works is only confirmed after 2 of these seconds.
+            .env("TP_START_WINDOW", "8")
             .env_remove("TP_UPDATED")
             .env_remove("TP_APPIMAGE_PATH");
         c
@@ -381,6 +382,32 @@ struct GitHub {
     files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     asked: Arc<Mutex<Vec<String>>>,
 }
+fn answer(
+    mut stream: TcpStream,
+    files: &Mutex<HashMap<String, Vec<u8>>>,
+    asked: &Mutex<Vec<String>>,
+) {
+    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+    let line = lines.next().unwrap().unwrap();
+    while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+    let path = line.split([' ', '?']).nth(1).unwrap().to_owned();
+    let body = files.lock().unwrap().get(&path).cloned();
+    asked.lock().unwrap().push(path.clone());
+    let head = if path.ends_with("/latest") {
+        "302 Found\r\nLocation: http://x/releases/tag/v1"
+    } else if body.is_some() {
+        "200 OK"
+    } else {
+        "404 Not Found"
+    };
+    let body = body.unwrap_or_default();
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(&body);
+}
 impl GitHub {
     fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -392,27 +419,8 @@ impl GitHub {
         let (files, asked) = (hub.files.clone(), hub.asked.clone());
         thread::spawn(move || {
             for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                let line = lines.next().unwrap().unwrap();
-                while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
-                let path = line.split([' ', '?']).nth(1).unwrap().to_owned();
-                let body = files.lock().unwrap().get(&path).cloned();
-                asked.lock().unwrap().push(path.clone());
-                let head = if path.ends_with("/latest") {
-                    "302 Found\r\nLocation: http://x/releases/tag/v1"
-                } else if body.is_some() {
-                    "200 OK"
-                } else {
-                    "404 Not Found"
-                };
-                let body = body.unwrap_or_default();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(&body);
+                let (stream, files, asked) = (stream.unwrap(), files.clone(), asked.clone());
+                thread::spawn(move || answer(stream, &files, &asked));
             }
         });
         hub
@@ -460,6 +468,16 @@ impl Fixture {
         let mut command = self.with(self.tp(), argv);
         command.env("TP_GITHUB", &hub.base);
         output(command)
+    }
+    /// Looks for updates. A busy computer can need more than the second that `tp` takes for that.
+    fn check(&self, hub: &GitHub) -> Value {
+        for _ in 0..20 {
+            let done = self.update(hub, &["update", "--check"]);
+            if done.status.success() || !message(&done).ends_with("no answer") {
+                return parse(&done);
+            }
+        }
+        panic!("no check in time");
     }
     fn is_original(&self) -> bool {
         fs::read(self.tp()).unwrap() == fs::read(env!("CARGO_BIN_EXE_tp")).unwrap()
@@ -515,7 +533,7 @@ fn a_tp_that_does_not_work_is_replaced_by_the_one_before_it() {
             String::from_utf8_lossy(&again.stderr).contains("tp-v99.0.0 is skipped"),
             "{again:?}"
         );
-        let check = parse(&f.update(&hub, &["update", "--check"]));
+        let check = f.check(&hub);
         assert_eq!(check["tp_update_available"], false);
         assert_eq!(check["skipped"]["tp"]["tag"], "tp-v99.0.0");
         assert_eq!(hub.downloads(), before);
@@ -568,7 +586,7 @@ fn a_daemon_or_tpui_that_was_rolled_back_is_not_installed_again() {
             "{says}"
         );
     }
-    let check = parse(&f.update(&hub, &["update", "--check"]));
+    let check = f.check(&hub);
     assert_eq!(check["paseo_update_available"], false);
     assert_eq!(check["tpui_update_available"], false);
     assert_eq!(f.current(), "paseo-1");
