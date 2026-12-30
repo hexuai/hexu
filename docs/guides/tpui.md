@@ -1,6 +1,6 @@
 # TPUI
 
-Use TPUI to manage workspaces, agents, diffs, terminals and browser tabs on Paseo 0.23.0, Paseo Bun or TurboPaseo. The desktop client uses Rust (`egui` and `wgpu`) without Electron or a WebView. Screenshots show demo data.
+Use TPUI to manage workspaces, agents, diffs, terminals and browser tabs on Paseo 0.23.x, Paseo Bun or TurboPaseo. The desktop client uses Rust (`egui` and `wgpu`) without Electron or a WebView. Screenshots show demo data.
 
 [All documentation](../README.md) · [Daemon guide](daemon.md) · [Mobile clients](../../native/tpui/mobile/)
 
@@ -102,7 +102,7 @@ Use the sidebar to switch workspaces and see which agents need attention.
 
 ### Workspace board
 
-**Board** (right pane) posts workspace updates (<=4,000 chars, Shift+Enter newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install Paseo skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.0-tp/skills/paseo-board/SKILL.md).
+**Board** (right pane) posts workspace updates (<=4,000 chars, Shift+Enter newline; leading `@handle` queues turn; **Members** lists handles). Groups by day/author, shows **to** targets and New divider, pauses follow on scroll-up (**Latest** returns with unread count), expands on click, keeps/searches last 250 posts/workspace. **Install Paseo skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.2-tp/skills/paseo-board/SKILL.md).
 
 ![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](../images/screenshots/tpui-board.png)
 

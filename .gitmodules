@@ -1,7 +1,7 @@
 [submodule "paseo"]
 	path = paseo
 	url = https://github.com/maci0/paseo.git
-	branch = 0.23.0-tp
+	branch = 0.23.2-tp
 [submodule "plugins/paseo-alias"]
 	path = plugins/paseo-alias
 	url = https://github.com/maci0/paseo-alias.git

@@ -3498,7 +3498,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
         category: "home",
         severity: "info",
         summary: "Deprecated daemon.serviceProxy key present in config.json",
-        detail: "daemon.serviceProxy is ignored by Paseo 0.23.0-tp and will be removed in a future release.",
+        detail: "Paseo ignores daemon.serviceProxy.",
         path: configPath,
         source: "paseo-home",
         fixable: false,
