@@ -202,6 +202,7 @@ pub enum DaemonEvent {
     TimelineLoaded {
         agent_id: String,
         page: TimelinePage,
+        prepared: Option<Box<crate::state::AgentTimeline>>,
     },
     TimelineFailed {
         agent_id: String,
@@ -576,14 +577,18 @@ pub(super) fn emit_timeline_result(
     agent_id: String,
     result: Result<TimelinePage, String>,
 ) {
-    if let Ok(page) = &result {
+    let hover = request_id.is_some_and(|id| id.starts_with("tlhover-"));
+    if !hover && let Ok(page) = &result {
         page.prepare_code();
     }
     let event = if let Some(request_id) = request_id.filter(|id| id.starts_with("arenaread-")) {
         DaemonEvent::ArenaRead { request_id: request_id.to_owned(), result }
     } else {
         match result {
-            Ok(page) => DaemonEvent::TimelineLoaded { agent_id, page },
+            Ok(page) => {
+                let prepared = hover.then(|| Box::new(crate::state::AgentTimeline::build_prepared(&agent_id, page.clone())));
+                DaemonEvent::TimelineLoaded { agent_id, page, prepared }
+            }
             Err(reason) => DaemonEvent::TimelineFailed { agent_id, reason },
         }
     };

@@ -258,6 +258,7 @@ impl Restoring {
 #[derive(Clone, Debug)]
 pub struct AgentTimeline {
     pub rows: Vec<TimelineRow>,
+    pub(super) revision: u64,
     pub loaded: bool,
     /// Why the history could not be loaded.
     pub error: Option<String>,
@@ -272,6 +273,7 @@ pub struct AgentTimeline {
     seed: u64,
     /// Whether the daemon has sent every change since the history was loaded.
     pub(super) current: bool,
+    pub(super) hover_restore_limited: bool,
     pub(super) fetching: bool,
     /// When the current `FetchTimeline` request was sent, so a stalled request cannot wedge preloading.
     pub(super) fetching_since: Option<Instant>,
@@ -316,9 +318,15 @@ enum ItemSource {
 }
 
 impl AgentTimeline {
+    fn bump_revision(&mut self) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.revision = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn new(agent_id: &str) -> Self {
         Self {
             rows: Vec::new(),
+            revision: 0,
             loaded: false,
             error: None,
             stick_to_bottom: true,
@@ -327,6 +335,7 @@ impl AgentTimeline {
             restoring: None,
             seed: fnv_bytes(FNV_OFFSET, agent_id.as_bytes()),
             current: false,
+            hover_restore_limited: false,
             fetching: false,
             fetching_since: None,
             meanwhile: Vec::new(),
@@ -354,6 +363,7 @@ impl AgentTimeline {
 
     /// Recomputes auxiliary row indices after bulk replacement, prepending, or removal.
     pub fn rebuild_indices(&mut self) {
+        self.bump_revision();
         self.unconfirmed_sent = 0;
         self.call_id_index.clear();
         self.running_tool_rows.clear();
@@ -527,6 +537,10 @@ impl AgentTimeline {
         self.fetching && self.fetching_since.is_none_or(|since| since.elapsed() < FETCH_STALL)
     }
 
+    pub(super) fn has_tail_or_fetching(&self) -> bool {
+        self.is_actively_fetching() || (self.loaded && self.current && !self.hover_restore_limited)
+    }
+
     /// Whether the page above the rows is on its way.
     pub const fn is_fetching_older(&self) -> bool {
         self.fetching_older
@@ -591,6 +605,7 @@ impl AgentTimeline {
             }
             prepared.rebuild_indices();
         }
+        self.bump_revision();
         self.rows = prepared.rows;
         self.unconfirmed_sent = prepared.unconfirmed_sent;
         self.call_id_index = prepared.call_id_index;
@@ -646,6 +661,10 @@ impl AgentTimeline {
     /// Replaces the rows with `page`, or puts it above them. Rows that stay keep what was worked
     /// out for them.
     pub(super) fn load(&mut self, agent_id: &str, page: TimelinePage) {
+        self.load_page(agent_id, page, None);
+    }
+
+    pub(super) fn load_page(&mut self, agent_id: &str, page: TimelinePage, prepared: Option<Box<Self>>) {
         if page.is_older && !std::mem::take(&mut self.fetching_older) {
             return; // The rows it belongs above are gone.
         }
@@ -680,10 +699,25 @@ impl AgentTimeline {
                 |row: &mut TimelineRow| row.is_sent() && !page.entries.iter().any(|e| row.is_confirmed_by(&e.item));
             old.extract_if(.., is_missing).collect()
         };
-        for entry in page.entries {
-            self.push_measured_item(
-                entry.item, &entry.timestamp, Some(entry.seq_start), entry.turn_id, entry.turn_metrics,
-            );
+        if let Some(prepared) = prepared {
+            self.rows = prepared.rows;
+            self.last_ts_raw = prepared.last_ts_raw;
+            self.last_timestamp = prepared.last_timestamp;
+            self.last_clock = prepared.last_clock;
+            self.last_activity_secs = self.last_activity_secs.max(prepared.last_activity_secs);
+            for row in &mut self.rows {
+                if let TimelineRowKind::ToolCall { expanded, .. }
+                | TimelineRowKind::Reasoning { expanded, .. } = &mut row.kind
+                {
+                    *expanded = crate::session::recall_open_flag(row.id);
+                }
+            }
+        } else {
+            for entry in page.entries {
+                self.push_measured_item(
+                    entry.item, &entry.timestamp, Some(entry.seq_start), entry.turn_id, entry.turn_metrics,
+                );
+            }
         }
         self.rows.extend(sent);
         let page_start = page.start.clone();
@@ -797,6 +831,7 @@ impl AgentTimeline {
             }
             self.end = Some(at);
         }
+        self.bump_revision();
         if matches!(live.item, TimelineItem::Other) && !live.turn_metrics.is_empty() {
             self.complete_turn_metrics(live.turn_id.as_deref(), &live.timestamp, live.turn_metrics);
         } else {
@@ -967,6 +1002,7 @@ impl AgentTimeline {
     }
 
     pub(super) fn push_row(&mut self, timestamp: &str, kind: TimelineRowKind, seq: Option<u64>) {
+        self.bump_revision();
         self.resolve_timestamp(timestamp);
         self.push_row_at_last_timestamp(kind, seq, true);
     }
@@ -1025,6 +1061,7 @@ impl AgentTimeline {
     }
 
     pub fn push_item(&mut self, item: TimelineItem, timestamp: &str, seq: Option<u64>) {
+        self.bump_revision();
         self.push_measured_item(item, timestamp, seq, None, Vec::new());
     }
 

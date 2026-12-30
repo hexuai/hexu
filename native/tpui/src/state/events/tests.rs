@@ -293,7 +293,7 @@ fn a_loaded_history_concerns_only_what_shows_it() {
     state.select_agent("shown".into());
     for (id, panes) in [("shown", &[Pane::Composer, Pane::Explorer, Pane::Tabs][..]), ("other", &[])] {
         for event in [
-            DaemonEvent::TimelineLoaded { agent_id: id.into(), page: TimelinePage::default() },
+            DaemonEvent::TimelineLoaded { prepared: None, agent_id: id.into(), page: TimelinePage::default() },
             DaemonEvent::TimelineFailed { agent_id: id.into(), reason: "a test".into() },
         ] {
             state.changes = Changes::default();

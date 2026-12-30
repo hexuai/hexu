@@ -413,6 +413,13 @@ impl InlineRasterState {
 }
 
 enum InlineRasterJob {
+    #[cfg(test)]
+    TestBarrier(crossbeam_channel::Sender<()>),
+    TabImages {
+        inputs: Vec<TabImageInput>,
+        result: crossbeam_channel::Sender<TabImages>,
+        ctx: egui::Context,
+    },
     Base64 {
         data: String,
         result: InlineData,
@@ -623,6 +630,13 @@ pub(crate) fn wake_preview_panes(ctx: &egui::Context) {
 
 fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRasterJob) {
     match job {
+        #[cfg(test)]
+        InlineRasterJob::TestBarrier(done) => { let _ = done.send(()); }
+        InlineRasterJob::TabImages { inputs, result, ctx } => {
+            if result.send(collect_tab_images(inputs)).is_ok() {
+                wake_tab_prefetch(&ctx);
+            }
+        }
         InlineRasterJob::Base64 { data, result, ctx } => {
             use base64::Engine as _;
             let decoded = base64::engine::general_purpose::STANDARD.decode(data)
@@ -630,6 +644,7 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
                 .map_err(|_| "Invalid base64 image");
             let _ = result.set(decoded);
             wake_preview_panes(&ctx);
+            wake_tab_prefetch(&ctx);
         }
         InlineRasterJob::Probe { uri, bytes, ctx } => {
             let res = probe_raster_dimensions(&uri, bytes.as_deref());
@@ -691,6 +706,11 @@ enum InlineRasterPoll {
     Pending { natural: Option<Vec2> },
     Error(String),
     Fallback,
+}
+
+fn inline_raster_natural_size(uri: &str) -> Option<Vec2> {
+    InlineRasterLoader::global().state.lock().unwrap_or_else(|e| e.into_inner())
+        .natural_sizes.get(uri).copied()
 }
 
 fn preview_target_dims(bounds: Vec2, scale: f32) -> (u32, u32) {
@@ -1046,6 +1066,7 @@ pub fn user_images_width(
         let tile_w = if let Some((uri, _)) = img.load_source(remote_bytes) {
             let known = (img.width > 0 && img.height > 0)
                 .then(|| vec2(img.width as f32, img.height as f32))
+                .or_else(|| inline_raster_natural_size(&uri))
                 .or_else(|| {
                     match ui.data(|d| d.get_temp::<PreviewGeometry>(Id::unique(("user_img_size", &uri)))) {
                         Some(PreviewGeometry::Image(s)) => Some(s),
@@ -1164,10 +1185,18 @@ pub fn show_user_images(
                 .maintain_aspect_ratio(true)
                 .corner_radius(radius);
 
-            match image.load_for_size(ui.ctx(), preview_bounds) {
+            let (loaded, natural) =
+                match poll_inline_raster(ui.ctx(), &uri, bytes.as_ref(), preview_bounds, ui.pixels_per_point()) {
+                    InlineRasterPoll::Ready { texture, natural } => (Ok(TexturePoll::Ready { texture }), Some(natural)),
+                    InlineRasterPoll::Pending { natural } => (Ok(TexturePoll::Pending { size: natural }), natural),
+                    InlineRasterPoll::Error(error) => (Err(egui::load::LoadError::Loading(error)), None),
+                    InlineRasterPoll::Fallback => (image.load_for_size(ui.ctx(), preview_bounds), None),
+                };
+            match loaded {
                 Ok(TexturePoll::Ready { texture }) => {
-                    ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Image(texture.size)));
-                    let content = fit_within(texture.size, bounds);
+                    let natural = natural.unwrap_or(texture.size);
+                    ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Image(natural)));
+                    let content = fit_within(natural, bounds);
                     let tile = vec2(content.x.max(48.0), content.y.max(48.0));
                     let (rect, resp) = ui.allocate_exact_size(tile, Sense::click());
                     let resp = resp.on_hover_cursor(CursorIcon::ZoomIn);
@@ -1195,7 +1224,7 @@ pub fn show_user_images(
                     }
                     let tip = format!(
                         "{name} · {} · Click to view",
-                        format_dimensions(texture.size, false)
+                        format_dimensions(natural, false)
                     );
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &tip)
@@ -1614,7 +1643,7 @@ impl<'a> DaemonImages<'a> {
 }
 
 // The window bounds cover every chat width as the docks slide in and out of Zen.
-fn chat_preview_bounds(ctx: &egui::Context) -> Vec2 {
+pub(crate) fn chat_preview_bounds(ctx: &egui::Context) -> Vec2 {
     vec2(ctx.viewport_rect().width().max(64.0), MAX_INLINE_IMAGE_HEIGHT)
 }
 
@@ -1626,12 +1655,137 @@ pub fn prefetch_markdown_images(
     images: DaemonImages<'_>,
     scale: f32,
 ) {
-    let bounds = chat_preview_bounds(ctx);
     for src in md.image_sources() {
-        if let Ok((uri, bytes)) = images.source(ctx, src, cwd)
-            && !uri.is_empty()
-        {
-            prefetch_inline_raster(ctx, &uri, bytes.as_ref(), bounds, scale, true);
+        prefetch_markdown_image(ctx, src, cwd, images, scale);
+    }
+}
+
+/// Returns whether the source still needs bytes before it can be sent to the preview worker.
+fn prefetch_markdown_image(
+    ctx: &egui::Context,
+    src: &str,
+    cwd: Option<&str>,
+    images: DaemonImages<'_>,
+    scale: f32,
+) -> bool {
+    match images.source(ctx, src, cwd) {
+        Ok((uri, bytes)) if !uri.is_empty() => {
+            prefetch_inline_raster(ctx, &uri, bytes.as_ref(), chat_preview_bounds(ctx), scale, true);
+            false
+        }
+        Err(None) => true,
+        _ => false,
+    }
+}
+
+pub(crate) const TAB_PREFETCH_IMAGES: usize = 8;
+pub(crate) const TAB_PREFETCH_MARKDOWN_BYTES: usize = 64 * 1024;
+
+pub(crate) enum TabImageInput {
+    Markdown { text: String, cache_user_doc: bool },
+    Image(TabImage),
+}
+
+pub(crate) enum TabImage {
+    Markdown(String),
+    Attachment(crate::state::UserImage, usize),
+}
+
+pub(crate) struct TabImages {
+    pub images: Vec<TabImage>,
+    pub user_docs: Vec<CachedMarkdown>,
+}
+
+fn collect_tab_images(inputs: Vec<TabImageInput>) -> TabImages {
+    let mut images = Vec::new();
+    let mut user_docs = Vec::new();
+    for input in inputs {
+        match input {
+            TabImageInput::Image(image) => images.push(image),
+            TabImageInput::Markdown { text, cache_user_doc } => {
+                let md = CachedMarkdown::from_text(text);
+                images.extend(md.image_sources().take(TAB_PREFETCH_IMAGES - images.len())
+                    .map(|src| TabImage::Markdown(src.to_owned())));
+                if cache_user_doc {
+                    user_docs.push(md);
+                }
+            }
+        }
+        if images.len() == TAB_PREFETCH_IMAGES {
+            break;
+        }
+    }
+    TabImages { images, user_docs }
+}
+
+#[cfg(test)]
+pub(crate) fn wait_for_tab_image_worker() {
+    let (done, wait) = crossbeam_channel::bounded(0);
+    InlineRasterLoader::global().worker().unwrap().send(InlineRasterJob::TestBarrier(done)).unwrap();
+    wait.recv().unwrap();
+}
+
+#[cfg(test)]
+pub(crate) fn tab_preview_natural(ctx: &egui::Context, uri: &str, attachment_count: Option<usize>) -> Option<Vec2> {
+    let bounds = attachment_count.map_or_else(
+        || chat_preview_bounds(ctx),
+        |count| user_image_tile_bounds(count, f32::INFINITY),
+    );
+    let ctx_id = preview_ctx_id(ctx);
+    let (max_w, max_h) = preview_target_dims(bounds, ctx.pixels_per_point());
+    let key = InlinePreviewKey { ctx_id, uri: uri.to_owned(), max_w, max_h };
+    let loader = InlineRasterLoader::global();
+    let state = loader.state.lock().unwrap();
+    match state.entries.get(&key) {
+        Some(InlinePreviewEntry::Decoded { natural, .. } | InlinePreviewEntry::Uploaded { natural, .. }) => Some(*natural),
+        None => None,
+    }
+}
+
+pub(crate) fn wake_tab_prefetch(ctx: &egui::Context) {
+    use crate::pane::Pane;
+    crate::pane::wake_panes(ctx, &[Pane::Chrome, Pane::Tabs]);
+}
+
+pub(crate) fn prepare_tab_images(
+    ctx: &egui::Context,
+    inputs: Vec<TabImageInput>,
+) -> Option<crossbeam_channel::Receiver<TabImages>> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    InlineRasterLoader::global().worker()?.try_send(InlineRasterJob::TabImages {
+        inputs, result: tx, ctx: ctx.clone(),
+    }).ok()?;
+    Some(rx)
+}
+
+impl TabImage {
+    /// A pending daemon or base64 source stays in the batch until its bytes arrive.
+    pub(crate) fn prefetch(
+        &self,
+        ctx: &egui::Context,
+        cwd: Option<&str>,
+        remote: DaemonImages<'_>,
+        scale: f32,
+    ) -> bool {
+        match self {
+            Self::Markdown(src) => prefetch_markdown_image(ctx, src, cwd, remote, scale),
+            Self::Attachment(image, count) => {
+                use crate::state::RemoteImageState;
+                let cached = remote.cache.get(&image.path);
+                let bytes = match cached {
+                    Some(RemoteImageState::Loaded(bytes, _)) => Some(bytes),
+                    _ => None,
+                };
+                if let Some((uri, bytes)) = image.load_source(bytes) {
+                    let bounds = user_image_tile_bounds(*count, f32::INFINITY);
+                    prefetch_inline_raster(ctx, &uri, bytes.as_ref(), bounds, scale, true);
+                    return false;
+                }
+                if !image.path.is_empty() && cached.is_none() {
+                    remote.requests.borrow_mut().push(image.path.clone());
+                }
+                !image.path.is_empty() && matches!(cached, None | Some(RemoteImageState::Pending))
+            }
         }
     }
 }
@@ -1745,7 +1899,7 @@ fn show_image(
         let probed = if bytes.is_none() || near {
             prefetch_inline_raster(ui.ctx(), &uri, bytes, preview_bounds, scale, near && bytes.is_none())
         } else {
-            None
+            inline_raster_natural_size(&uri)
         };
         let size = probed
             .map(|natural| {
