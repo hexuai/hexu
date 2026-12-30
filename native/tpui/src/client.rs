@@ -247,6 +247,7 @@ pub enum UiCommand {
         compare: DiffCompare,
         ignore_whitespace: bool,
         force: bool,
+        epoch: u64,
     },
     ReleaseDiff,
     ListTerminals {
@@ -839,18 +840,23 @@ impl Requests {
         compare: DiffCompare,
         ignore_whitespace: bool,
         force: bool,
+        epoch: u64,
     ) -> Vec<String> {
         let same = |read: &DiffRead| {
             read.cwd == cwd && read.compare == compare && read.ignore_whitespace == ignore_whitespace
         };
-        if !force && self.diff.as_ref().is_some_and(same) {
+        if !force
+            && let Some(read) = self.diff.as_mut()
+            && same(read)
+        {
+            read.epoch = epoch;
             return Vec::new();
         }
         let request_id = next_req_id("diff");
         let start = build_subscribe_diff(&request_id, &cwd, &compare, ignore_whitespace);
         let previous = self
             .diff
-            .replace(DiffRead::new(request_id, cwd, compare, ignore_whitespace));
+            .replace(DiffRead::new(request_id, cwd, compare, ignore_whitespace, epoch));
         let stop = previous.and_then(|read| read.release(&next_req_id("unsub")));
         stop.into_iter().chain([start]).collect()
     }
@@ -866,9 +872,13 @@ impl Requests {
     }
 
     fn fail_diff(&mut self, tx: &Sender<DaemonEvent>, ctx: &egui::Context, error: String) {
-        if let Some(DiffRead { cwd, compare, .. }) = self.diff.take() {
+        if let Some(DiffRead { cwd, compare, epoch, .. }) = self.diff.take() {
             let (files, error) = (Vec::new(), Some(error));
-            emit(tx, ctx, DaemonEvent::DiffLoaded { cwd, compare, files, error, complete: true });
+            emit(
+                tx,
+                ctx,
+                DaemonEvent::DiffLoaded { cwd, compare, epoch, files, error, complete: true },
+            );
         }
     }
 }
@@ -919,13 +929,15 @@ fn handle_inbound_frame(
         DiffProgress::Listed { files, incremental } => {
             let cwd = read.cwd.clone();
             let compare = read.compare.clone();
-            emit(tx, ctx, DaemonEvent::DiffListed { cwd, compare, files, incremental });
+            let epoch = read.epoch;
+            emit(tx, ctx, DaemonEvent::DiffListed { cwd, compare, epoch, files, incremental });
             None
         }
         DiffProgress::Bodies(updates) => {
             let cwd = read.cwd.clone();
             let compare = read.compare.clone();
-            emit(tx, ctx, DaemonEvent::DiffBodies { cwd, compare, updates });
+            let epoch = read.epoch;
+            emit(tx, ctx, DaemonEvent::DiffBodies { cwd, compare, epoch, updates });
             None
         }
         DiffProgress::Finished { omitted, error } => {
@@ -938,6 +950,7 @@ fn handle_inbound_frame(
                     DaemonEvent::DiffFinished {
                         cwd: read.cwd,
                         compare: read.compare,
+                        epoch: read.epoch,
                         omitted,
                         error,
                     },
@@ -946,7 +959,12 @@ fn handle_inbound_frame(
             } else {
                 let cwd = read.cwd.clone();
                 let compare = read.compare.clone();
-                emit(tx, ctx, DaemonEvent::DiffFinished { cwd, compare, omitted, error: None });
+                let epoch = read.epoch;
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::DiffFinished { cwd, compare, epoch, omitted, error: None },
+                );
                 None
             }
         }
@@ -1344,6 +1362,7 @@ pub enum DaemonEvent {
     DiffLoaded {
         cwd: String,
         compare: DiffCompare,
+        epoch: u64,
         files: Vec<ParsedDiffFile>,
         error: Option<String>,
         /// The lines of the files are there too, not only their names.
@@ -1352,17 +1371,20 @@ pub enum DaemonEvent {
     DiffListed {
         cwd: String,
         compare: DiffCompare,
+        epoch: u64,
         files: Vec<ParsedDiffFile>,
         incremental: bool,
     },
     DiffBodies {
         cwd: String,
         compare: DiffCompare,
+        epoch: u64,
         updates: Vec<(String, Vec<DiffHunk>)>,
     },
     DiffFinished {
         cwd: String,
         compare: DiffCompare,
+        epoch: u64,
         omitted: Vec<String>,
         error: Option<String>,
     },
@@ -2306,10 +2328,16 @@ async fn run_client_loop(
                                     requests.checkout_status_requests.insert(req_id, cwd);
                                     pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
-                                UiCommand::FetchDiff { cwd, compare, ignore_whitespace, force } => {
+                                UiCommand::FetchDiff {
+                                    cwd,
+                                    compare,
+                                    ignore_whitespace,
+                                    force,
+                                    epoch,
+                                } => {
                                     pending_ops.extend(
                                         requests
-                                            .read_diff(cwd, compare, ignore_whitespace, force)
+                                            .read_diff(cwd, compare, ignore_whitespace, force, epoch)
                                             .into_iter()
                                             .map(TpC2sOp::RawJson),
                                     );
@@ -6697,7 +6725,7 @@ mod tests {
 
     /// Asks for the changes in `cwd` and returns the ID of the request.
     fn start_diff(requests: &mut Requests, cwd: &str) -> String {
-        assert!(!requests.read_diff(cwd.to_owned(), DiffCompare::uncommitted(), false, false).is_empty());
+        assert!(!requests.read_diff(cwd.to_owned(), DiffCompare::uncommitted(), false, false, 1).is_empty());
         requests.diff.as_ref().unwrap().request_id.clone()
     }
 
@@ -6748,7 +6776,7 @@ mod tests {
         let mut requests = Requests::default();
         let request_id = start_diff(&mut requests, "/w");
         assert!(
-            requests.read_diff("/w".to_owned(), DiffCompare::uncommitted(), false, false).is_empty(),
+            requests.read_diff("/w".to_owned(), DiffCompare::uncommitted(), false, false, 1).is_empty(),
             "the folder is being read already"
         );
         let (events, replies) = receive(&mut requests, &diff_response(&request_id, "sub-1"));
@@ -6779,13 +6807,13 @@ mod tests {
         // Live subscription stays open so re-opening Changes is instant and edits stream incrementally.
         assert!(reply.is_none());
         assert!(requests.diff.is_some());
-        assert!(requests.read_diff("/w".to_owned(), DiffCompare::uncommitted(), false, false).is_empty());
+        assert!(requests.read_diff("/w".to_owned(), DiffCompare::uncommitted(), false, false, 4).is_empty());
 
-        // Incremental revision reuses committed base without tearing down subscription.
+        // Incremental revision reuses committed base without tearing down subscription and carries latest epoch.
         let (events, reply) = receive_frame(&mut requests, &samples::incremental_begin());
         assert!(matches!(
             events.as_slice(),
-            [DaemonEvent::DiffListed { cwd, files, incremental: true, .. }]
+            [DaemonEvent::DiffListed { cwd, epoch: 4, files, incremental: true, .. }]
                 if cwd == "/w" && files.len() == 2 && !files[0].is_loading() && files[1].is_loading()
         ));
         assert!(reply.is_none());
@@ -6796,6 +6824,7 @@ mod tests {
             DiffCompare::all("refs/remotes/origin/main".into()),
             false,
             false,
+            2,
         );
         assert!(
             messages.len() == 2
@@ -6813,6 +6842,7 @@ mod tests {
             DiffCompare::all("refs/remotes/origin/main".into()),
             false,
             true,
+            3,
         );
         assert!(messages.len() == 2 && messages[0].contains("sub-2"), "{messages:?}");
     }
@@ -6822,12 +6852,12 @@ mod tests {
         let mut requests = Requests::default();
         let first = start_diff(&mut requests, "/a");
         receive(&mut requests, &diff_response(&first, "sub-a"));
-        let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), false, false);
+        let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), false, false, 2);
         assert!(messages.len() == 2 && messages[0].contains("sub-a"), "{messages:?}");
 
         // Daemon hadn't replied yet.
         let second = requests.diff.as_ref().unwrap().request_id.clone();
-        let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), true, false);
+        let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), true, false, 3);
         assert!(messages.len() == 1 && messages[0].contains(r#""ignoreWhitespace":true"#), "{messages:?}");
         let (events, replies) = receive(&mut requests, &diff_response(&second, "sub-b"));
         assert!(events.is_empty());
@@ -6872,7 +6902,7 @@ mod tests {
             [DaemonEvent::DiffFinished { cwd, error: None, .. }] if cwd == "/a"));
         assert!(reply.is_none());
 
-        let forgotten = requests.read_diff("/a".to_owned(), DiffCompare::uncommitted(), false, true);
+        let forgotten = requests.read_diff("/a".to_owned(), DiffCompare::uncommitted(), false, true, 2);
         assert_eq!(forgotten.len(), 2);
         let forgotten_id = requests.diff.as_ref().unwrap().request_id.clone();
         requests.forget_requests();

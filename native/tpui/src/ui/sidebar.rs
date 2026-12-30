@@ -179,6 +179,10 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             let well = list.shrink2(Vec2::new(4.0, 0.0));
             crate::win2k::paint_bevel(ui.painter(), well, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
             well.shrink(2.0)
+        } else if p.winxp {
+            let well = list.shrink2(Vec2::new(4.0, 0.0));
+            crate::winxp::paint_well(ui.painter(), well);
+            well.shrink(2.0)
         } else {
             list
         };
@@ -817,7 +821,7 @@ fn attention_row(
         None
     };
     // One colour is readable on both kinds of row, except where the selection is dark.
-    let on_selection = selected || !p.win2k;
+    let on_selection = selected || !(p.win2k || p.winxp);
     let fill = if on_selection { super::widgets::selected_fill(p) } else { egui::Color32::TRANSPARENT };
     let text_color = p.status_text(color, p.surface_sidebar.blend(fill));
     let tag_text = quiet_label
@@ -1267,10 +1271,11 @@ fn paint_row_fill(
     compact: bool,
 ) {
     let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
-    if p.win2k && selected {
-        // The beveled list background covers the pill drawn beneath the rows.
-        ui.painter().rect_filled(rect, 0.0, p.surface_sidebar_selected);
-        if hovered {
+    if (p.win2k || p.winxp) && selected {
+        // The list well covers the pill drawn beneath the rows.
+        let radius = if p.winxp { CornerRadius::same(2) } else { CornerRadius::ZERO };
+        ui.painter().rect_filled(rect, radius, p.surface_sidebar_selected);
+        if p.win2k && hovered {
             crate::win2k::paint_focus(ui.painter(), rect.shrink(2.0), p.foreground);
         }
         return;

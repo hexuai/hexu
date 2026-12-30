@@ -50,17 +50,14 @@ thread_local! {
     static COUNTER: Cell<Option<Pos2>> = const { Cell::new(None) };
 }
 
-/// Reads the state of the window, and trades the desktop's caption for the one drawn here when the
-/// theme is picked. A preview of a theme leaves the window as it is.
+/// Reads the state of the window for the Windows 2000 frame.
+/// OS decoration toggling is coordinated by `ui::sync_custom_decorations`.
 pub fn sync(ctx: &Context, state: &AppState) {
     let before = LOOK.get();
     let bare = match &state.command_center.preview_theme {
         Some(_) => before.bare,
         None => state.palette.win2k,
     };
-    if bare != before.bare {
-        ctx.send_viewport_cmd(ViewportCommand::Decorations(!bare));
-    }
     LOOK.set(ctx.input(|i| {
         let viewport = i.viewport();
         Look {
@@ -193,6 +190,9 @@ fn show_caption(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: Look) {
 pub fn dialog_caption(ui: &mut Ui, title: &str, pad: f32) -> bool {
     /// Space between the outline that egui lays out and the inside of the window edge.
     const EDGE: f32 = 2.0;
+    if crate::winxp::is_active() {
+        return super::winxp_window::dialog_caption(ui, title, pad);
+    }
     if !win2k::is_active() {
         return false;
     }

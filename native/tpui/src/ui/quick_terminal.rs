@@ -37,7 +37,7 @@ impl QuickTerminalTarget {
 
 /// The palette of the console. It is dark on a light page too, to stand out from it.
 fn palette(page: &Palette) -> Palette {
-    if page.dark { *page } else { Palette::for_theme(ThemeKind::PaseoDark) }
+    if page.has_dark_terminal() { *page } else { Palette::for_theme(ThemeKind::PaseoDark) }
 }
 
 pub fn layer_id() -> egui::LayerId {

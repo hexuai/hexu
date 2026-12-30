@@ -213,7 +213,7 @@ All except Classic track local **Resources** (CPU accents, RAM stereo width, dis
 
 ## Appearance and motion
 
-Sidebar palette icon previews themes on hover (click saves, Esc cancels); also **Settings → Appearance**. **Afterburner**: navy panels, amber buttons, ice-blue links. **Windows 2000** (`tpui --theme win2k`): own window controls, menu/status bars, beveled controls, scroll arrows, [win2kcss](https://github.com/maci0/win2kcss) icons.
+Sidebar palette icon previews themes on hover (click saves, Esc cancels); also **Settings → Appearance**. **Afterburner**: navy panels, amber buttons, ice-blue links. **Windows 2000** (`tpui --theme win2k`): own window controls, menu/status bars, beveled controls, scroll arrows, [win2kcss](https://github.com/maci0/win2kcss) icons, dark Command Prompt terminal. **Windows XP** (`tpui --theme winxp`): Luna cream chrome, glossy royal-blue titlebar with coral-red close button, rounded controls with amber hover glow, orange-topped tabs, green primary accents, dark Command Prompt terminal.
 
 ![A conversation and its changes in the Windows 2000 theme](../images/screenshots/tpui-windows-2000.png)
 
