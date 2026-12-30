@@ -1245,6 +1245,15 @@ The release run allows 12 s for histories, then measures 4 s idle and 4 s hover.
 - **Left out:** SDF rect shader (max ~340k cyc / 0.06 ms Settings, 195k / 0.04 ms board; pipeline switches with text or altered rounded corners; tessellation ~12% UI); Arena/Spydr <=150 items (idle only).
 - **Checks:** 0/1,345 `--bench-digest`; Mesa software 6-sky test max 1-2/255 on 5 views, @ 4,000 s mean 0.0075 & 370/4.1M >3 (catches star phase, lens, sheen, light ink, rocks, >=1K CPU verts); wgpu+OpenGL dark/light screenshots match (corona wgpu-only).
 
+## Stroll with animals, bubbles, and reflections
+
+2026-12-31, 4-core `sortie` VM, Xvfb 1280×836, software Vulkan, 15 invented agents, `bench-fast` on `b1fed96`, old and new scene alternating (2 runs of 6 s, 55-66 frames each; p50 per run):
+- UI-thread CPU: `1.83, 1.94→2.15, 2.31 ms`
+- Layout: `0.90, 1.31→1.08, 1.42 ms`
+- Allocations: `1,597, 1,642→2,120, 2,160`
+
+Both scenes exceed the 1 ms UI budget on this VM while open. The scene draws nothing while closed. Reserving vertex and index space for each mesh cut `2,369-2,584` allocations to `2,120-2,160`. The software renderer dominates the whole-frame time (`13.7, 14.2→13.7, 18.7 ms`), and the VM has no instruction counters. Unmeasured: GPU time, `release` builds, and other platforms.
+
 ## Sidebar with one-row projects and bundles
 
 2026-12-29, 4-core Xeon VM (no counters), `bench-fast`, `8ba5b39` alternating (2 runs, `--bench-scale sort.sidebar,frame.sidebar`): hover 100 ws `203-208→206-211`, 1K `245-262→239-252 µs` (noise); rebuild 100 `179-200→197-281 µs`, 1K `1.46-1.92→1.72-1.77 ms`. Name pass +32 B/ws on rebuild; Activity grouping rebuilds all per update; bench forms no bundles; upload/GPU unmeasured.
