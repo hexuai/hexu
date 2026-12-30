@@ -3664,6 +3664,80 @@ mod tests {
     }
 
     #[test]
+    fn settings_paints_only_visible_previews_and_reuses_them() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.open_view(ActiveView::Settings);
+        let mut show = |height| {
+            crate::pane::take_counts();
+            let mut input = raw_input(Vec::new());
+            input.screen_rect = Some(input.screen_rect.unwrap().with_max_y(height));
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, &mut state));
+            out.textures_delta.clear();
+            crate::pane::take_counts().get("Appearance painted").copied().unwrap_or(0)
+        };
+        for height in [460.0, 600.0, 460.0] {
+            let count = show(height);
+            assert!(count > 0 && count < ThemeKind::ALL.len() as u32, "{count} previews at height {height}");
+            for _ in 0..6 {
+                show(height);
+            }
+            assert_eq!(show(height), 0);
+        }
+    }
+
+    #[test]
+    fn a_preview_matches_fresh_paint_after_scrolling_or_changing_the_grid() {
+        use crate::pane::{Changes, Panes, take_counts};
+        let (ctx, state) = test_ctx_and_state();
+        let mut panes = Panes::for_renderer();
+        let mut paint = |x, y, width, bottom, theme, fresh: bool| {
+            let mut changes = Changes::default();
+            if fresh {
+                changes.everything();
+            }
+            take_counts();
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| {
+                flow::begin_pass(false);
+                motion::begin_pass();
+                panes.begin(&ctx, &state, std::mem::take(&mut changes));
+                let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, 160.0));
+                let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                grid.set_clip_rect(ui.clip_rect().with_max_y(bottom));
+                settings::theme_grid(&mut grid, &state.palette, &[theme], None);
+                panes.end(&ctx);
+            });
+            out.textures_delta.clear();
+            let paints = take_counts().get("Appearance painted").copied().unwrap_or(0);
+            let triangles = ctx.tessellate(out.shapes, out.pixels_per_point).into_iter().map(|job| {
+                let egui::epaint::Primitive::Mesh(mesh) = job.primitive else { panic!("expected a mesh") };
+                (job.clip_rect, mesh)
+            }).collect::<Vec<_>>();
+            (paints, triangles)
+        };
+        let dark = ThemeKind::PaseoDark;
+        for (x, y, width, bottom, theme) in [
+            (10.0, 20.0, 420.0, 300.0, dark),
+            (11.0, 20.0, 420.0, 300.0, dark),
+            (11.0, 28.0, 420.0, 300.0, dark),
+            (11.0, 28.0, 404.0, 300.0, dark),
+            (11.0, 28.0, 404.0, 300.0, ThemeKind::Light),
+            (11.0, 28.0, 404.0, 56.0, ThemeKind::Light),
+        ] {
+            let mut draw = |fresh| paint(x, y, width, bottom, theme, fresh);
+            let (painted, first) = draw(false);
+            assert_eq!(painted, u32::from(bottom == 300.0));
+            let (_, fresh) = draw(true);
+            assert!(first == fresh);
+            for _ in 0..8 {
+                draw(false);
+            }
+            let (painted, replay) = draw(false);
+            assert_eq!(painted, 0);
+            assert!(replay == fresh);
+        }
+    }
+
+    #[test]
     fn composer_keeps_focus_across_idle_passes_while_agent_runs() {
         let (ctx, mut state) = test_ctx_and_state();
         state.focus_composer = true;
