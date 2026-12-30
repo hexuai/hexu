@@ -1,178 +1,28 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   capturePreview,
   controlCua,
-  getStatus,
   sendInput,
   setConfig,
   setTarget,
-  watchCua,
-  type CuaStatus,
   type PreviewResult,
 } from "./shared/contracts";
-import { packageManagers, prerequisites } from "./shared/setup";
 import { CuaDriverManager } from "./server/driver";
 import { DesktopInput } from "./server/desktop-input";
-import { ImagePuller } from "./server/image-pull";
 import { containerNameFor, PrivateDesktopManager } from "./server/private-desktop";
-import {
-  applySessionOpenCua,
-  buildStatusHints,
-  resolveTarget,
-} from "./server/resolve";
+import { applySessionOpenCua, resolveTarget } from "./server/resolve";
 import { CuaStore } from "./server/store";
+import { registerStatus } from "./server/status";
 import { resolveWorkspaceCwd } from "./server/workspace";
-
-type Paseo = PluginServerContext["paseo"];
-
-interface Watcher {
-  workspaceId?: string;
-  agentId?: string;
-  paseo: Paseo;
-  push: (event: CuaStatus) => Promise<void>;
-  signal: AbortSignal;
-}
-
-function findPackageManager(): string | null {
-  if (process.platform !== "linux") return null;
-  return (
-    packageManagers.find((name) => existsSync(`/usr/bin/${name}`) || existsSync(`/sbin/${name}`)) ??
-    null
-  );
-}
-
-function sessionDisplay(): string | null {
-  if (process.env.WAYLAND_DISPLAY) return "Wayland";
-  return process.env.DISPLAY ? "X11" : null;
-}
 
 export default function contribute(server: PluginServerContext) {
   const store = new CuaStore(server.dataDir);
   const driver = new CuaDriverManager(server.dataDir);
   const privateDesktop = new PrivateDesktopManager();
   const desktopInput = new DesktopInput();
-  const watchers = new Set<Watcher>();
-  const puller = new ImagePuller(() => void notifyWatchers(false));
-  const packageManager = findPackageManager();
-
-  async function buildStatus(
-    input: { workspaceId?: string; agentId?: string; refresh?: boolean },
-    paseo: Paseo,
-  ): Promise<CuaStatus> {
-    const state = await store.load();
-    const workspaceCwd = await resolveWorkspaceCwd(paseo, input.workspaceId);
-    const [local, desktop] = await Promise.all([
-      driver.inspect(state.config, input.refresh === true),
-      privateDesktop.inspect(state.config, {
-        workspaceId: input.workspaceId,
-        agentId: input.agentId,
-        workspaceCwd,
-      }),
-    ]);
-    const resolution = resolveTarget({
-      state,
-      agentId: input.agentId,
-      workspaceId: input.workspaceId,
-      local,
-      privateDesktop: desktop,
-    });
-    const hints = buildStatusHints({
-      state,
-      resolution,
-      local,
-      privateDesktop: desktop,
-    });
-    return {
-      agentId: input.agentId ?? null,
-      workspaceId: input.workspaceId ?? null,
-      config: state.config,
-      resolution,
-      local,
-      privateDesktop: { ...desktop, pull: puller.status(desktop.image) },
-      takeover: state.takeover,
-      hints,
-      prerequisites: prerequisites({
-        platform: process.platform,
-        packageManager,
-        driverVersion: local.version,
-        driverInstalled: local.available || local.usingCustomSocket,
-        displayServer: local.permissions.displayServer ?? sessionDisplay(),
-        permissions: local.available ? local.permissions : null,
-        runtime: desktop.runtime,
-        runtimeReady: desktop.runtimeReady,
-        runtimeError: desktop.error,
-        image: desktop.image,
-        imageReady: desktop.imageReady,
-      }),
-      updatedAt: new Date().toISOString(),
-    };
-  }
-
-  // One round at a time: an older status must not arrive after a newer one.
-  let notifying = false;
-  let notifyAgain = false;
-  async function notifyWatchers(refresh = false): Promise<void> {
-    if (notifying) {
-      notifyAgain = true;
-      return;
-    }
-    notifying = true;
-    try {
-      do {
-        notifyAgain = false;
-        await pushStatus(refresh);
-      } while (notifyAgain);
-    } finally {
-      notifying = false;
-    }
-  }
-
-  async function pushStatus(refresh: boolean): Promise<void> {
-    const active = [...watchers].filter((w) => !w.signal.aborted);
-    await Promise.allSettled(
-      active.map(async (watcher) => {
-        const status = await buildStatus(
-          {
-            workspaceId: watcher.workspaceId,
-            agentId: watcher.agentId,
-            refresh,
-          },
-          watcher.paseo,
-        );
-        if (!watcher.signal.aborted) {
-          await watcher.push(status);
-        }
-      }),
-    );
-  }
-
-  const unsubscribeStore = store.subscribe(() => {
-    void notifyWatchers(false);
-  });
-
-  server.handle(watchCua, async (input, { paseo, push, signal }) => {
-    const watcher: Watcher = {
-      workspaceId: input.workspaceId,
-      agentId: input.agentId,
-      paseo,
-      push,
-      signal,
-    };
-    watchers.add(watcher);
-    const initial = await buildStatus(input, paseo);
-    if (!signal.aborted) {
-      await push(initial);
-    }
-    return () => {
-      watchers.delete(watcher);
-    };
-  });
-
-  server.handle(getStatus, async (input, { paseo }) => {
-    return buildStatus(input, paseo);
-  });
+  const { buildStatus, inspectTargets, notifyWatchers, puller, disposeStatus } =
+    registerStatus(server, store, driver, privateDesktop);
 
   server.handle(setTarget, async (input, { paseo }) => {
     await store.setTarget({
@@ -297,23 +147,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(capturePreview, async (input, { paseo }): Promise<PreviewResult> => {
-    const state = await store.load();
-    const scope = {
-      workspaceId: input.workspaceId,
-      agentId: input.agentId,
-      workspaceCwd: await resolveWorkspaceCwd(paseo, input.workspaceId),
-    };
-    const [local, desktop] = await Promise.all([
-      driver.inspect(state.config, false),
-      privateDesktop.inspect(state.config, scope),
-    ]);
-    const resolution = resolveTarget({
-      state,
-      agentId: input.agentId,
-      workspaceId: input.workspaceId,
-      local,
-      privateDesktop: desktop,
-    });
+    const { state, scope, desktop, resolution } = await inspectTargets(input, paseo, false);
 
     const wanted = input.target ?? "auto";
     const target = wanted === "auto" ? resolution.effective : wanted;
@@ -444,8 +278,7 @@ export default function contribute(server: PluginServerContext) {
 
   return () => {
     removeHook();
-    unsubscribeStore();
-    watchers.clear();
+    disposeStatus();
     desktopInput.close();
     void puller.dispose();
     void driver.dispose();

@@ -1,0 +1,177 @@
+import { existsSync } from "node:fs";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { getStatus, watchCua, type CuaStatus } from "../shared/contracts";
+import { packageManagers, prerequisites } from "../shared/setup";
+import type { CuaDriverManager } from "./driver";
+import { ImagePuller } from "./image-pull";
+import type { PrivateDesktopManager } from "./private-desktop";
+import { buildStatusHints, resolveTarget } from "./resolve";
+import type { CuaStore } from "./store";
+import { resolveWorkspaceCwd } from "./workspace";
+
+type Paseo = PluginServerContext["paseo"];
+
+interface Watcher {
+  workspaceId?: string;
+  agentId?: string;
+  paseo: Paseo;
+  push: (event: CuaStatus) => Promise<void>;
+  signal: AbortSignal;
+}
+
+function findPackageManager(): string | null {
+  if (process.platform !== "linux") return null;
+  return (
+    packageManagers.find((name) => existsSync(`/usr/bin/${name}`) || existsSync(`/sbin/${name}`)) ??
+    null
+  );
+}
+
+function sessionDisplay(): string | null {
+  if (process.env.WAYLAND_DISPLAY) return "Wayland";
+  return process.env.DISPLAY ? "X11" : null;
+}
+
+export function registerStatus(
+  server: PluginServerContext,
+  store: CuaStore,
+  driver: CuaDriverManager,
+  privateDesktop: PrivateDesktopManager,
+) {
+  const watchers = new Set<Watcher>();
+  const puller = new ImagePuller(() => void notifyWatchers());
+  const packageManager = findPackageManager();
+
+  async function inspectTargets(
+    input: { workspaceId?: string; agentId?: string },
+    paseo: Paseo,
+    refresh: boolean,
+  ) {
+    const state = await store.load();
+    const scope = {
+      workspaceId: input.workspaceId,
+      agentId: input.agentId,
+      workspaceCwd: await resolveWorkspaceCwd(paseo, input.workspaceId),
+    };
+    const [local, desktop] = await Promise.all([
+      driver.inspect(state.config, refresh),
+      privateDesktop.inspect(state.config, scope),
+    ]);
+    const resolution = resolveTarget({
+      state,
+      agentId: input.agentId,
+      workspaceId: input.workspaceId,
+      local,
+      privateDesktop: desktop,
+    });
+    return { state, scope, local, desktop, resolution };
+  }
+
+  async function buildStatus(
+    input: { workspaceId?: string; agentId?: string; refresh?: boolean },
+    paseo: Paseo,
+  ): Promise<CuaStatus> {
+    const { state, local, desktop, resolution } = await inspectTargets(input, paseo, input.refresh === true);
+    const hints = buildStatusHints({
+      state,
+      resolution,
+      local,
+      privateDesktop: desktop,
+    });
+    return {
+      agentId: input.agentId ?? null,
+      workspaceId: input.workspaceId ?? null,
+      config: state.config,
+      resolution,
+      local,
+      privateDesktop: { ...desktop, pull: puller.status(desktop.image) },
+      takeover: state.takeover,
+      hints,
+      prerequisites: prerequisites({
+        platform: process.platform,
+        packageManager,
+        driverVersion: local.version,
+        driverInstalled: local.available || local.usingCustomSocket,
+        displayServer: local.permissions.displayServer ?? sessionDisplay(),
+        permissions: local.available ? local.permissions : null,
+        runtime: desktop.runtime,
+        runtimeReady: desktop.runtimeReady,
+        runtimeError: desktop.error,
+        image: desktop.image,
+        imageReady: desktop.imageReady,
+      }),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  // One round at a time: an older status must not arrive after a newer one.
+  let notifying = false;
+  let notifyAgain = false;
+  async function notifyWatchers(refresh = false): Promise<void> {
+    if (notifying) {
+      notifyAgain = true;
+      return;
+    }
+    notifying = true;
+    try {
+      do {
+        notifyAgain = false;
+        await pushStatus(refresh);
+      } while (notifyAgain);
+    } finally {
+      notifying = false;
+    }
+  }
+
+  async function pushStatus(refresh: boolean): Promise<void> {
+    const active = [...watchers].filter((w) => !w.signal.aborted);
+    await Promise.allSettled(
+      active.map(async (watcher) => {
+        const status = await buildStatus(
+          {
+            workspaceId: watcher.workspaceId,
+            agentId: watcher.agentId,
+            refresh,
+          },
+          watcher.paseo,
+        );
+        if (!watcher.signal.aborted) {
+          await watcher.push(status);
+        }
+      }),
+    );
+  }
+
+  const unsubscribeStore = store.subscribe(() => {
+    void notifyWatchers(false);
+  });
+
+  server.handle(watchCua, async (input, { paseo, push, signal }) => {
+    const watcher: Watcher = {
+      workspaceId: input.workspaceId,
+      agentId: input.agentId,
+      paseo,
+      push,
+      signal,
+    };
+    watchers.add(watcher);
+    const initial = await buildStatus(input, paseo);
+    if (!signal.aborted) {
+      await push(initial);
+    }
+    return () => {
+      watchers.delete(watcher);
+    };
+  });
+
+  server.handle(getStatus, async (input, { paseo }) => {
+    return buildStatus(input, paseo);
+  });
+
+  function disposeStatus() {
+    unsubscribeStore();
+    watchers.clear();
+  }
+
+  return { buildStatus, inspectTargets, notifyWatchers, puller, disposeStatus };
+}
