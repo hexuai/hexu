@@ -236,6 +236,10 @@ impl AppState {
                     let connected_server_id = (!info.server_id.is_empty()).then(|| info.server_id.clone());
                     self.connection = ConnectionState::Connected(info);
                     self.sync_port_forward_connection();
+                    if self.config.clipboard_sync.enabled && !self.clipboard_sync.paused {
+                        self.sync_clipboard_subscription();
+                    }
+                    self.changes.pane(crate::pane::Pane::Sidebar);
                     // The daemon ended them with the connection before.
                     self.aot_subs.clear();
                     self.aot_subs_lost.clear();
@@ -1703,6 +1707,129 @@ impl AppState {
                     };
                     self.remote_images.insert(path, state);
                 }
+                DaemonEvent::FileUploadProgress {
+                    upload_id,
+                    file_name,
+                    bytes_sent,
+                    total_bytes,
+                } => {
+                    if !self.active_uploads.contains_key(&upload_id) {
+                        continue;
+                    }
+                    if total_bytes > 0 {
+                        let pct = ((bytes_sent as f64 / total_bytes as f64) * 100.0)
+                            .round()
+                            .clamp(0.0, 100.0) as u32;
+                        self.show_toast(format!("Uploading {file_name} ({pct}%)"));
+                    } else {
+                        self.show_toast(format!("Uploading {file_name}..."));
+                    }
+                }
+                DaemonEvent::FileUploadFinished {
+                    upload_id,
+                    target,
+                    result,
+                } => {
+                    let fallback_name = self.active_uploads.remove(&upload_id);
+                    match result {
+                        Ok(file) => match target {
+                            crate::client::UploadTarget::Terminal { terminal_id } => {
+                                let escaped = crate::clipboard::shell_escape_path(&file.path);
+                                self.paste_text_into_terminal(&terminal_id, &escaped);
+                                self.show_toast(format!("Uploaded {} to terminal", file.file_name));
+                            }
+                            crate::client::UploadTarget::Composer { in_new_workspace } => {
+                                let remote_path = std::path::PathBuf::from(&file.path);
+                                if self.insert_composer_path(&remote_path, in_new_workspace) {
+                                    if !in_new_workspace {
+                                        self.active_view = ActiveView::Conversation;
+                                    }
+                                    self.focus_composer = true;
+                                    self.cursor_to_end = true;
+                                }
+                                self.show_toast(format!("Uploaded {}", file.file_name));
+                            }
+                        },
+                        Err(err) => {
+                            let label = fallback_name.as_deref().unwrap_or("file");
+                            self.show_toast(format!("Failed to upload {label}: {err}"));
+                        }
+                    }
+                }
+                DaemonEvent::DroppedLocalImagesRead {
+                    images,
+                    non_image_paths,
+                    in_new_workspace,
+                    in_report,
+                } => {
+                    let mut attached_imgs = 0usize;
+                    for (raw, is_png) in images {
+                        if self.attach_image_bytes(raw, is_png) {
+                            attached_imgs += 1;
+                        }
+                    }
+                    let mut attached_paths = 0usize;
+                    if !in_report && !self.is_remote_host() {
+                        for path in &non_image_paths {
+                            if self.insert_composer_path(path, in_new_workspace) {
+                                attached_paths += 1;
+                            }
+                        }
+                    }
+                    if attached_imgs > 0 || attached_paths > 0 {
+                        if !in_new_workspace && !in_report {
+                            self.active_view = ActiveView::Conversation;
+                        }
+                        if !in_report {
+                            self.focus_composer = true;
+                            self.cursor_to_end |= attached_paths > 0;
+                        }
+                        let img_label = plural(attached_imgs, "image");
+                        let file_label = plural(attached_paths, "file");
+                        self.show_toast(match (attached_imgs, attached_paths) {
+                            (_, 0) => format!("Attached {img_label}"),
+                            (0, _) => format!("Attached {file_label}"),
+                            _ => format!("Attached {img_label} and {file_label}"),
+                        });
+                    }
+                }
+                DaemonEvent::ClipboardSyncReceived {
+                    origin_id,
+                    origin_label,
+                    content_hash,
+                    text,
+                    byte_length,
+                    sent_at_ms,
+                } => {
+                    let decision = self.clipboard_sync.evaluate_inbound(
+                        crate::clipboard_sync::InboundClipboardUpdate {
+                            origin_id,
+                            origin_label,
+                            content_hash,
+                            text,
+                            byte_length,
+                            sent_at_ms,
+                        },
+                        &self.config.clipboard_sync,
+                    );
+                    match decision {
+                        crate::clipboard_sync::InboundDecision::Apply {
+                            text,
+                            origin_label,
+                            ..
+                        } => {
+                            ctx.copy_text(text.clone());
+                            self.clipboard_sync_worker.write_remote_text(text);
+                            self.changes.pane(crate::pane::Pane::Sidebar);
+                            self.show_toast(format!("Clipboard synced from {origin_label}"));
+                        }
+                        crate::clipboard_sync::InboundDecision::SkipOversized { .. }
+                        | crate::clipboard_sync::InboundDecision::SkipSensitive { .. } => {
+                            self.changes.pane(crate::pane::Pane::Sidebar);
+                        }
+                        _ => {}
+                    }
+                }
                 DaemonEvent::CheckoutStatus(status) => {
                     let cwd = status.cwd.clone();
                     self.checkout_status_requested.remove(&cwd);
@@ -2155,7 +2282,7 @@ impl AppState {
                     } else if method == "yolo.disable" {
                         self.show_toast(format!("The paseo-yolo plugin is still on: {reason}"));
                     } else if plugin_id == crate::accounts::PLUGIN && method == "subscriptions.agents.account" {
-                        self.account_changes.switching_agents.clear();
+                        self.finish_account_switch(true);
                         self.show_toast(format!("Account switch failed: {reason}"));
                         if matches!(self.connection, ConnectionState::Connected(_)) {
                             self.send_cmd(UiCommand::PluginRpc {

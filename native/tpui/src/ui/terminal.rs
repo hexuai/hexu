@@ -452,6 +452,7 @@ fn show_session_in_slot(
         })
         .unwrap_or_default();
     let anim_time = state.anim_time();
+    let next_paste_id = state.next_pasted_image_id;
     let dock = state.dock_for_slot_mut(slot);
     let reconnecting = !connected || dock.reconnecting;
     if reconnecting {
@@ -673,6 +674,7 @@ fn show_session_in_slot(
             .show(|ui| tooltip_text(ui, &chrome, &tip, None));
     }
 
+    let mut deferred_pastes: Vec<crate::clipboard::ClipboardTerminalPaste> = Vec::new();
     let Some(grid) = &mut dock.grid else { return };
     if dragging_tab || to_program || pointer_in_find_bar {
         dock.anchor = None;
@@ -807,10 +809,16 @@ fn show_session_in_slot(
         };
         let row = ui.add_enabled_ui(dock.ready, |ui| menu_row(ui, &chrome, paste)).inner;
         if row.clicked()
-            && let Some(text) = crate::clipboard::read_clipboard_text()
-            && let Some(bytes) = grid.paste(&text)
+            && let Some(pasted) = crate::clipboard::read_clipboard_for_terminal(next_paste_id)
         {
-            output.push(bytes);
+            match pasted {
+                crate::clipboard::ClipboardTerminalPaste::Text(text) => {
+                    if let Some(bytes) = grid.paste(&text) {
+                        output.push(bytes);
+                    }
+                }
+                other => deferred_pastes.push(other),
+            }
         }
         let select_all = MenuRow {
             icon: Some(Icon::ListChecks),
@@ -854,7 +862,14 @@ fn show_session_in_slot(
             &events,
             &mut output,
             |text| write_clipboard_text(&ctx, text),
-            crate::clipboard::read_clipboard_text,
+            || match crate::clipboard::read_clipboard_for_terminal(next_paste_id) {
+                Some(crate::clipboard::ClipboardTerminalPaste::Text(text)) => Some(text),
+                Some(other) => {
+                    deferred_pastes.push(other);
+                    None
+                }
+                None => None,
+            },
         );
     } else {
         dock.held_keys.clear();
@@ -1061,6 +1076,12 @@ fn show_session_in_slot(
     }
     if gained_focus_now {
         state.focus_terminal_tab(&id);
+    }
+    for pasted in deferred_pastes {
+        if matches!(pasted, crate::clipboard::ClipboardTerminalPaste::Image(_)) {
+            state.next_pasted_image_id += 1;
+        }
+        state.handle_terminal_paste(id.clone(), pasted);
     }
 }
 

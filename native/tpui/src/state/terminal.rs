@@ -562,6 +562,68 @@ impl AppState {
         true
     }
 
+    /// Returns the terminal ID currently targeted by the user (quick terminal, main terminal tab,
+    /// or active/focused split terminal pane).
+    pub fn active_terminal_id(&self, ctx: Option<&egui::Context>) -> Option<String> {
+        if let Some(id) = self.quick_terminal.open_id() {
+            return Some(id.to_owned());
+        }
+        if self.active_view == ActiveView::Terminal {
+            return self.terminal_dock.observing.clone();
+        }
+        if self.is_split_visible() {
+            if let Some(ctx) = ctx {
+                for dock in self.split_terminal_docks.values() {
+                    if dock
+                        .focus
+                        .is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
+                        && let Some(tid) = dock.observing.as_ref()
+                    {
+                        return Some(tid.clone());
+                    }
+                }
+            }
+            if let Some(layout) = self.split_layout.as_ref()
+                && let Some(dock) = self.split_terminal_docks.get(&layout.active_pane)
+                && let Some(tid) = dock.observing.as_ref()
+            {
+                return Some(tid.clone());
+            }
+        }
+        None
+    }
+
+    /// Sends pasted text into a terminal, respecting bracketed paste mode when the terminal grid
+    /// is attached.
+    pub fn paste_text_into_terminal(&mut self, terminal_id: &str, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        #[cfg(tpui_ghostty)]
+        let encoded = {
+            let dock = if self.quick_terminal.dock.observing.as_deref() == Some(terminal_id) {
+                Some(&mut self.quick_terminal.dock)
+            } else if self.terminal_dock.observing.as_deref() == Some(terminal_id) {
+                Some(&mut self.terminal_dock)
+            } else {
+                self.split_terminal_docks
+                    .values_mut()
+                    .find(|d| d.observing.as_deref() == Some(terminal_id))
+            };
+            dock.and_then(|d| d.grid.as_mut())
+                .and_then(|g| g.paste(text))
+                .unwrap_or_else(|| text.to_owned())
+        };
+        #[cfg(not(tpui_ghostty))]
+        let encoded = text.to_owned();
+
+        self.send_cmd(UiCommand::SendTerminalInput {
+            terminal_id: terminal_id.to_owned(),
+            data: encoded,
+        });
+        true
+    }
+
     /// The dock of the Quick Terminal, or of the terminal tabs.
     pub fn dock_mut(&mut self, quick: bool) -> &mut TerminalDock {
         if quick { &mut self.quick_terminal.dock } else { &mut self.terminal_dock }

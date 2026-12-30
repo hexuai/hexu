@@ -2311,6 +2311,14 @@ fn apply_text_edit_menu_action(
                         pasted_images.extend(imgs);
                         None
                     }
+                    Some(crate::clipboard::ClipboardPaste::Files(paths)) => {
+                        let joined = paths
+                            .iter()
+                            .map(|p| format!("@{}", p.display()))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        (!joined.is_empty()).then_some(joined)
+                    }
                     Some(crate::clipboard::ClipboardPaste::Text(s)) => Some(s),
                     None => None,
                 }
@@ -4369,6 +4377,23 @@ pub fn confirm_dialog(
     content: impl FnOnce(&mut Ui),
     confirm: TextButton,
 ) -> Option<bool> {
+    dialog_with_actions(ctx, p, id, width, title, content, |ui| {
+        let response = confirm.show(ui, p);
+        let cancel = TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked();
+        let accepted = response.clicked() && !response.double_clicked();
+        (accepted || cancel).then_some(accepted)
+    })
+}
+
+pub fn dialog_with_actions(
+    ctx: &egui::Context,
+    p: &Palette,
+    id: &'static str,
+    width: f32,
+    title: &str,
+    content: impl FnOnce(&mut Ui),
+    actions: impl FnOnce(&mut Ui) -> Option<bool>,
+) -> Option<bool> {
     const PAD: f32 = 20.0;
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         return Some(false);
@@ -4390,10 +4415,10 @@ pub fn confirm_dialog(
         content(ui);
         ui.add_space(12.0);
         dialog_buttons(ui, |ui| {
-            let confirm = confirm.show(ui, p);
-            // The dialog can open under the pointer, so the second half of a double click is no answer.
-            confirmed = confirm.clicked() && !confirm.double_clicked();
-            cancel |= TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked();
+            if let Some(answer) = actions(ui) {
+                confirmed = answer;
+                cancel |= !answer;
+            }
         });
     };
     egui::Area::new(panel)

@@ -264,57 +264,290 @@ impl AppState {
         true
     }
 
-    /// Handles dropped files (images -> thumbnail chips; other files -> `@path`).
+    fn enqueue_remote_upload(
+        &mut self,
+        target: crate::client::UploadTarget,
+        source: crate::client::UploadSource,
+        display_name: String,
+    ) {
+        let upload_id = self.next_upload_id;
+        self.next_upload_id += 1;
+        self.active_uploads.insert(upload_id, display_name);
+        self.send_cmd(UiCommand::UploadFile {
+            upload_id,
+            target,
+            source,
+        });
+    }
+
+    /// Handles a clipboard paste targeted at an active terminal (text, copied files, or images).
+    pub fn handle_terminal_paste(
+        &mut self,
+        terminal_id: String,
+        paste: crate::clipboard::ClipboardTerminalPaste,
+    ) {
+        match paste {
+            crate::clipboard::ClipboardTerminalPaste::Text(text) => {
+                self.paste_text_into_terminal(&terminal_id, &text);
+            }
+            crate::clipboard::ClipboardTerminalPaste::Files(paths) => {
+                self.handle_dropped_paths_for_target(&paths, Some(terminal_id));
+            }
+            crate::clipboard::ClipboardTerminalPaste::Image(img) => {
+                if !self.is_remote_host() {
+                    self.show_toast("Clipboard images attach in the message box or remote terminals");
+                    return;
+                }
+                if !self.features().uploaded_image_attachments {
+                    self.show_toast("Remote host does not support file uploads");
+                    return;
+                }
+                let file_name = format!("clipboard-{}.png", img.id);
+                self.enqueue_remote_upload(
+                    crate::client::UploadTarget::Terminal { terminal_id },
+                    crate::client::UploadSource::Bytes {
+                        file_name: file_name.clone(),
+                        mime_type: "image/png".to_owned(),
+                        bytes: img.png_bytes,
+                    },
+                    file_name.clone(),
+                );
+                self.show_toast(format!("Uploading {file_name}..."));
+            }
+        }
+    }
+
+    /// Handles dropped image bytes (Wayland DnD or `Event::PasteImage`), routing to a remote
+    /// terminal upload when targeted at a remote terminal or attaching to the composer otherwise.
+    pub fn handle_dropped_image_bytes_for_target(
+        &mut self,
+        bytes: Vec<u8>,
+        is_png: bool,
+        terminal_target: Option<String>,
+    ) {
+        if let Some(terminal_id) = terminal_target {
+            if !self.is_remote_host() {
+                self.show_toast("Image drops attach in the message box or remote terminals");
+                return;
+            }
+            if !self.features().uploaded_image_attachments {
+                self.show_toast("Remote host does not support file uploads");
+                return;
+            }
+            let ext = if is_png { "png" } else { "bin" };
+            let mime = if is_png {
+                "image/png"
+            } else {
+                "application/octet-stream"
+            };
+            let file_name = format!("dropped-{}.{ext}", self.next_upload_id);
+            self.enqueue_remote_upload(
+                crate::client::UploadTarget::Terminal { terminal_id },
+                crate::client::UploadSource::Bytes {
+                    file_name: file_name.clone(),
+                    mime_type: mime.to_owned(),
+                    bytes: Arc::from(bytes),
+                },
+                file_name.clone(),
+            );
+            self.show_toast(format!("Uploading {file_name}..."));
+            return;
+        }
+
+        let in_new_workspace = self.active_view == ActiveView::NewWorkspace && !self.creating;
+        if self.attach_image_bytes(bytes, is_png) {
+            if !in_new_workspace {
+                self.active_view = ActiveView::Conversation;
+            }
+            self.focus_composer = true;
+            self.show_toast("Attached 1 image");
+        }
+    }
+
+    pub(super) fn insert_composer_path(
+        &mut self,
+        path: &std::path::Path,
+        in_new_workspace: bool,
+    ) -> bool {
+        let agent = self
+            .selected_agent_id
+            .as_ref()
+            .and_then(|id| self.agents.get(id))
+            .filter(|_| !in_new_workspace);
+        // An agent knows the files of its own folder by a shorter path.
+        let home = agent
+            .map(|agent| agent.snapshot.cwd.clone())
+            .filter(|cwd| !cwd.is_empty());
+        let within = home.as_ref().and_then(|home| path.strip_prefix(home).ok());
+        let s = within
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(path)
+            .to_string_lossy();
+        if s.is_empty() {
+            return false;
+        }
+        let text = if in_new_workspace {
+            &mut self.new_workspace.prompt
+        } else {
+            &mut self.composer_text
+        };
+        if !text.is_empty() && !text.ends_with(' ') {
+            text.push(' ');
+        }
+        text.push('@');
+        text.push_str(&s);
+        text.push(' ');
+        true
+    }
+
+    /// Handles dropped files (images -> thumbnail chips; other files -> `@path`, or remote upload
+    /// when connected to a remote host).
     pub fn handle_dropped_paths(&mut self, paths: &[std::path::PathBuf]) {
-        let mut attached_imgs = 0usize;
-        let mut attached_paths = 0usize;
+        self.handle_dropped_paths_for_target(paths, None);
+    }
+
+    /// Handles dropped or pasted local file paths with an optional active terminal target.
+    pub fn handle_dropped_paths_for_target(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        terminal_target: Option<String>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+
+        if let Some(terminal_id) = terminal_target {
+            if !self.is_remote_host() {
+                let raw: Vec<String> = paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !raw.is_empty() {
+                    let escaped = crate::clipboard::shell_escape_paths(&raw);
+                    self.paste_text_into_terminal(&terminal_id, &escaped);
+                    self.show_toast(format!(
+                        "Inserted {} into terminal",
+                        plural(raw.len(), "path")
+                    ));
+                }
+                return;
+            }
+            if !self.features().uploaded_image_attachments {
+                self.show_toast("Remote host does not support file uploads");
+                return;
+            }
+            let count = paths.len();
+            let first_name = paths
+                .first()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_owned();
+            for path in paths {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_owned();
+                self.enqueue_remote_upload(
+                    crate::client::UploadTarget::Terminal {
+                        terminal_id: terminal_id.clone(),
+                    },
+                    crate::client::UploadSource::Path(path.clone()),
+                    name,
+                );
+            }
+            self.show_toast(if count == 1 {
+                format!("Uploading {first_name}...")
+            } else {
+                format!("Uploading {}...", plural(count, "file"))
+            });
+            return;
+        }
+
         let in_new_workspace = self.active_view == ActiveView::NewWorkspace && !self.creating;
         let in_report = self.active_view == ActiveView::BugReports && self.bug_reports.form.open;
-        let agent = self.selected_agent_id.as_ref().and_then(|id| self.agents.get(id)).filter(|_| !in_new_workspace);
-        // An agent knows the files of its own folder by a shorter path.
-        let home = agent.map(|agent| agent.snapshot.cwd.clone()).filter(|cwd| !cwd.is_empty());
+        let remote = self.is_remote_host();
 
+        let mut image_paths = Vec::new();
+        let mut other_paths = Vec::new();
         for path in paths {
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif");
-            if is_img
-                && let Ok(raw) = std::fs::read(path)
-                && self.attach_image_bytes(raw, ext == "png")
-            {
-                attached_imgs += 1;
-                continue;
+            if crate::clipboard::is_image_path(path) {
+                image_paths.push(path.clone());
+            } else {
+                other_paths.push(path.clone());
             }
-            if in_report {
-                continue;
-            }
-            let within = home.as_ref().and_then(|home| path.strip_prefix(home).ok());
-            let s = within.filter(|path| !path.as_os_str().is_empty()).unwrap_or(path).to_string_lossy();
-            if !s.is_empty() {
-                let text = if in_new_workspace {
-                    &mut self.new_workspace.prompt
-                } else {
-                    &mut self.composer_text
-                };
-                if !text.is_empty() && !text.ends_with(' ') {
-                    text.push(' ');
+        }
+
+        let mut attached_imgs = 0usize;
+        let mut attached_paths = 0usize;
+        let mut queued_uploads = 0usize;
+        let mut first_upload_name = None;
+
+        if !image_paths.is_empty() {
+            if self.client.is_some() {
+                // Keep all local filesystem I/O off the UI thread.
+                self.send_cmd(UiCommand::ReadDroppedLocalImages {
+                    paths: image_paths,
+                    in_new_workspace,
+                    in_report,
+                });
+            } else {
+                for path in &image_paths {
+                    let is_png = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+                    if let Ok(raw) = std::fs::read(path)
+                        && self.attach_image_bytes(raw, is_png)
+                    {
+                        attached_imgs += 1;
+                    } else if !in_report && self.insert_composer_path(path, in_new_workspace) {
+                        attached_paths += 1;
+                    }
                 }
-                text.push('@');
-                text.push_str(&s);
-                text.push(' ');
-                attached_paths += 1;
             }
         }
 
         if in_report {
-            if attached_imgs < paths.len() {
+            if !other_paths.is_empty() {
                 self.show_toast("Only pictures can go with a bug report");
             }
             return;
         }
+
+        if !other_paths.is_empty() {
+            if remote {
+                if !self.features().uploaded_image_attachments {
+                    self.show_toast("Remote host does not support file uploads");
+                } else {
+                    for path in &other_paths {
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file")
+                            .to_owned();
+                        if first_upload_name.is_none() {
+                            first_upload_name = Some(name.clone());
+                        }
+                        self.enqueue_remote_upload(
+                            crate::client::UploadTarget::Composer { in_new_workspace },
+                            crate::client::UploadSource::Path(path.clone()),
+                            name,
+                        );
+                        queued_uploads += 1;
+                    }
+                }
+            } else {
+                for path in &other_paths {
+                    if self.insert_composer_path(path, in_new_workspace) {
+                        attached_paths += 1;
+                    }
+                }
+            }
+        }
+
         if attached_imgs > 0 || attached_paths > 0 {
             if !in_new_workspace {
                 self.active_view = ActiveView::Conversation;
@@ -328,11 +561,20 @@ impl AppState {
                 (0, _) => format!("Attached {files}"),
                 _ => format!("Attached {images} and {files}"),
             });
+        } else if queued_uploads > 0 {
+            self.show_toast(if queued_uploads == 1 {
+                format!(
+                    "Uploading {}...",
+                    first_upload_name.as_deref().unwrap_or("file")
+                )
+            } else {
+                format!("Uploading {}...", plural(queued_uploads, "file"))
+            });
         }
     }
 
     /// Drains native Wayland drag-and-drop events (zero cost when idle).
-    pub fn drain_wayland_dnd_events(&mut self) {
+    pub fn drain_wayland_dnd_events(&mut self, terminal_target: Option<String>) {
         let events: Vec<_> = match &self.wayland_dnd_rx {
             Some(rx) => std::iter::from_fn(|| rx.try_recv().ok()).collect(),
             None => return,
@@ -345,20 +587,23 @@ impl AppState {
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedPaths(paths) => {
                     self.wayland_dnd_hovering = false;
-                    self.handle_dropped_paths(&paths);
+                    self.handle_dropped_paths_for_target(&paths, terminal_target.clone());
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedImage { bytes, mime } => {
                     self.wayland_dnd_hovering = false;
-                    if self.attach_image_bytes(bytes, mime == "image/png") {
-                        if !in_new_workspace {
-                            self.active_view = ActiveView::Conversation;
-                        }
-                        self.focus_composer = true;
-                        self.show_toast("Attached 1 image");
-                    }
+                    self.handle_dropped_image_bytes_for_target(
+                        bytes,
+                        mime == "image/png",
+                        terminal_target.clone(),
+                    );
                 }
                 crate::wayland_dnd::WaylandDndEvent::DroppedText(text) => {
                     self.wayland_dnd_hovering = false;
+                    if let Some(terminal_id) = terminal_target.clone() {
+                        self.paste_text_into_terminal(&terminal_id, text.trim());
+                        self.show_toast("Inserted dropped text into terminal");
+                        continue;
+                    }
                     let target = if in_new_workspace {
                         &mut self.new_workspace.prompt
                     } else {

@@ -2439,6 +2439,263 @@ impl AppState {
                     _ => false,
                 }
             }
+            "inbox_action" => {
+                let Some(action) = payload.get("action").and_then(Value::as_str) else {
+                    return false;
+                };
+                let already_executed = payload
+                    .get("alreadyExecuted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match action.trim().to_ascii_lowercase().as_str() {
+                    "open_inbox" | "expand_inbox" => {
+                        self.show_left_sidebar = true;
+                        self.inbox_open = true;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                        true
+                    }
+                    "collapse_inbox" => {
+                        self.inbox_open = false;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                        true
+                    }
+                    "expand_working" => {
+                        self.show_left_sidebar = true;
+                        self.working_open = true;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.working", None);
+                        true
+                    }
+                    "collapse_working" => {
+                        self.working_open = false;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.working", None);
+                        true
+                    }
+                    "next_attention" => {
+                        if payload.get("expandInbox").and_then(Value::as_bool) != Some(false) {
+                            self.show_left_sidebar = true;
+                            self.inbox_open = true;
+                        }
+                        let before = self.selected_agent_id.clone();
+                        crate::ui::sidebar::next_attention(self);
+                        self.changes.pane(Pane::Sidebar);
+                        if self.selected_agent_id != before
+                            && let Some(id) = self.selected_agent_id.as_deref()
+                        {
+                            crate::ui::ping::trigger_subtle(ctx, format!("agent.{id}"), None);
+                        } else {
+                            crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                        }
+                        true
+                    }
+                    "open_item" => {
+                        let Some(agent_id) = payload.get("agentId").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        if !self.agents.contains_key(agent_id) {
+                            return false;
+                        }
+                        if payload.get("expandInbox").and_then(Value::as_bool) == Some(true) {
+                            self.show_left_sidebar = true;
+                            self.inbox_open = true;
+                        }
+                        if payload.get("openBeside").and_then(Value::as_bool) == Some(true)
+                            && self.selected_agent_id.is_some()
+                        {
+                            self.active_view = ActiveView::Conversation;
+                            self.split_active(SplitAxis::Horizontal, Some(agent_id.to_owned()));
+                        } else {
+                            self.active_view = ActiveView::Conversation;
+                            self.select_agent(agent_id.to_owned());
+                        }
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{agent_id}"), None);
+                        true
+                    }
+                    "mark_read" => {
+                        let ids: Vec<String> = payload
+                            .get("agentIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if already_executed {
+                            if let Some(summary) = payload
+                                .get("summary")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                self.show_toast(summary.to_owned());
+                            }
+                            let target = if ids.len() == 1 {
+                                format!("agent.{}", ids[0])
+                            } else {
+                                "sidebar.fold.inbox".to_owned()
+                            };
+                            crate::ui::ping::trigger_subtle(ctx, target, None);
+                            return true;
+                        }
+                        let mut cleared = 0usize;
+                        for id in &ids {
+                            if self.is_manager_agent_id(id) || !self.agents.contains_key(id) {
+                                continue;
+                            }
+                            if let Some(entry) = self.agents.get_mut(id) {
+                                entry.snapshot.requires_attention = Some(false);
+                                entry.snapshot.attention_reason = None;
+                            }
+                            self.send_cmd(UiCommand::ClearAttention {
+                                agent_id: id.clone(),
+                            });
+                            cleared += 1;
+                        }
+                        if cleared > 0 {
+                            self.rebuild_sorted_agents();
+                            self.rebuild_sorted_workspaces();
+                            self.sidebar_tree.mark_dirty();
+                            self.changes.pane(Pane::Sidebar);
+                            let noun = if cleared == 1 { "item" } else { "items" };
+                            self.show_toast(format!("Marked {cleared} inbox {noun} as read"));
+                            let target = if cleared == 1 && ids.len() == 1 {
+                                format!("agent.{}", ids[0])
+                            } else {
+                                "sidebar.fold.inbox".to_owned()
+                            };
+                            crate::ui::ping::trigger_subtle(ctx, target, None);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "archive_finished" => {
+                        let ws_id = payload
+                            .get("workspaceId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty());
+                        let ids: Vec<String> = payload
+                            .get("agentIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if already_executed {
+                            if let Some(summary) = payload
+                                .get("summary")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                self.show_toast(summary.to_owned());
+                            }
+                            crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                            return true;
+                        }
+                        let candidates: Vec<String> = if !ids.is_empty() {
+                            ids
+                        } else {
+                            self.agents
+                                .iter()
+                                .filter(|(id, entry)| {
+                                    !self.is_manager_agent_id(id)
+                                        && self.agent_status(id) == AgentStatus::Unread
+                                        && ws_id.is_none_or(|ws| {
+                                            entry.snapshot.workspace_id.as_deref() == Some(ws)
+                                        })
+                                })
+                                .map(|(id, _)| id.clone())
+                                .collect()
+                        };
+                        let mut archived = 0usize;
+                        for id in candidates {
+                            if self.is_manager_agent_id(&id)
+                                || !self.agents.contains_key(&id)
+                                || self.agent_is_actively_working(&id)
+                            {
+                                continue;
+                            }
+                            self.archive_agent(id);
+                            archived += 1;
+                        }
+                        if archived > 0 {
+                            crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "respond_permission" | "answer_question" => {
+                        let agent_id = payload.get("agentId").and_then(Value::as_str);
+                        if already_executed {
+                            if let Some(summary) = payload
+                                .get("summary")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                self.show_toast(summary.to_owned());
+                            }
+                            let target = agent_id.map_or_else(
+                                || "sidebar.fold.inbox".to_owned(),
+                                |id| format!("agent.{id}"),
+                            );
+                            crate::ui::ping::trigger_subtle(ctx, target, None);
+                            return true;
+                        }
+                        let Some(agent_id) = agent_id else {
+                            return false;
+                        };
+                        let Some(request_id) = payload.get("requestId").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        let Some(behavior) = payload.get("behavior").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        if !self.agents.contains_key(agent_id) {
+                            return false;
+                        }
+                        let action_id = payload
+                            .get("selectedActionId")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        let answer = if behavior == "allow" {
+                            crate::protocol::PermissionAnswer::Allow {
+                                action_id,
+                                updated_input: payload.get("updatedInput").cloned(),
+                            }
+                        } else if behavior == "deny" {
+                            crate::protocol::PermissionAnswer::Deny {
+                                action_id,
+                                message: payload
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .map(ToOwned::to_owned),
+                            }
+                        } else {
+                            return false;
+                        };
+                        self.respond_permission(agent_id, request_id, answer);
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{agent_id}"), None);
+                        true
+                    }
+                    _ => false,
+                }
+            }
             "open_feature_tour" => {
                 crate::ui::setup::open_tour(self);
                 true
@@ -3576,6 +3833,202 @@ mod tests {
         assert!(cmds.iter().any(|c| matches!(
             c,
             UiCommand::PauseSchedule { schedule_id } if schedule_id == "s-1"
+        )));
+    }
+
+    #[test]
+    fn inbox_actions_triage_expand_mark_read_archive_finished_and_respond_permissions() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+
+        let mut ws = crate::protocol::WorkspaceDescriptor::default();
+        ws.id = "ws-inbox".into();
+        ws.name = "inbox-ws".into();
+        state.workspaces.insert("ws-inbox".into(), ws);
+
+        let mut mgr = AgentSnapshot::default();
+        mgr.id = "mgr-1".into();
+        mgr.workspace_id = Some("ws-inbox".into());
+        mgr.status = "idle".into();
+        mgr.requires_attention = Some(true);
+        mgr.attention_reason = Some("finished".into());
+        mgr.labels = Some([("role".to_owned(), PLUGIN.to_owned())].into_iter().collect());
+        state
+            .agents
+            .insert("mgr-1".into(), crate::state::AgentEntry::from_snapshot(mgr, None));
+        state.manager.agent_id = Some("mgr-1".into());
+
+        let mut perm_agent = AgentSnapshot::default();
+        perm_agent.id = "a-perm".into();
+        perm_agent.workspace_id = Some("ws-inbox".into());
+        perm_agent.status = "idle".into();
+        perm_agent.requires_attention = Some(true);
+        perm_agent.attention_reason = Some("permission".into());
+        perm_agent.pending_permissions = Some(vec![crate::protocol::AgentPermissionRequest {
+            id: "req-1".into(),
+            kind: "tool".into(),
+            name: "bash".into(),
+            title: Some("Run tests".into()),
+            ..Default::default()
+        }]);
+        state
+            .agents
+            .insert("a-perm".into(), crate::state::AgentEntry::from_snapshot(perm_agent, None));
+
+        let mut done_agent = AgentSnapshot::default();
+        done_agent.id = "a-done".into();
+        done_agent.workspace_id = Some("ws-inbox".into());
+        done_agent.status = "idle".into();
+        done_agent.requires_attention = Some(true);
+        done_agent.attention_reason = Some("finished".into());
+        state
+            .agents
+            .insert("a-done".into(), crate::state::AgentEntry::from_snapshot(done_agent, None));
+
+        let mut run_agent = AgentSnapshot::default();
+        run_agent.id = "a-run".into();
+        run_agent.workspace_id = Some("ws-inbox".into());
+        run_agent.status = "running".into();
+        state
+            .agents
+            .insert("a-run".into(), crate::state::AgentEntry::from_snapshot(run_agent, None));
+
+        state.rebuild_sorted_agents();
+
+        // Expand/collapse Inbox & Working emit subtle pings on the sidebar fold targets.
+        state.inbox_open = false;
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-1".into(),
+                kind: "inbox_action".into(),
+                payload: json!({ "action": "open_inbox" }),
+            }
+        ));
+        assert!(state.inbox_open);
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("sidebar.fold.inbox")
+        );
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-2".into(),
+                kind: "inbox_action".into(),
+                payload: json!({ "action": "collapse_working" }),
+            }
+        ));
+        assert!(!state.working_open);
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("sidebar.fold.working")
+        );
+
+        // next_attention selects highest-priority item (a-perm) and pings agent.a-perm.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-next".into(),
+                kind: "inbox_action".into(),
+                payload: json!({ "action": "next_attention" }),
+            }
+        ));
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a-perm"));
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("agent.a-perm")
+        );
+
+        // Drain commands from selection.
+        while rx.try_recv().is_ok() {}
+
+        // respond_permission dispatches RespondPermission and pings agent.a-perm.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-perm".into(),
+                kind: "inbox_action".into(),
+                payload: json!({
+                    "action": "respond_permission",
+                    "agentId": "a-perm",
+                    "requestId": "req-1",
+                    "behavior": "allow"
+                }),
+            }
+        ));
+        let mut perm_cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            perm_cmds.push(cmd);
+        }
+        assert!(perm_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::RespondPermission { agent_id, request_id, .. }
+                if agent_id == "a-perm" && request_id == "req-1"
+        )));
+
+        // mark_read clears attention on a-done, skips mgr-1, and sends ClearAttention.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-read".into(),
+                kind: "inbox_action".into(),
+                payload: json!({
+                    "action": "mark_read",
+                    "agentIds": ["a-done", "mgr-1"]
+                }),
+            }
+        ));
+        assert_eq!(
+            state
+                .agents
+                .get("a-done")
+                .and_then(|a| a.snapshot.requires_attention),
+            Some(false)
+        );
+        let mut read_cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            read_cmds.push(cmd);
+        }
+        assert!(read_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::ClearAttention { agent_id } if agent_id == "a-done"
+        )));
+        assert!(!read_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::ClearAttention { agent_id } if agent_id == "mgr-1"
+        )));
+
+        // Re-mark a-done unread and verify archive_finished archives a-done only (never mgr-1 or a-run).
+        if let Some(entry) = state.agents.get_mut("a-done") {
+            entry.snapshot.requires_attention = Some(true);
+            entry.snapshot.attention_reason = Some("finished".into());
+        }
+        state.rebuild_sorted_agents();
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-arch".into(),
+                kind: "inbox_action".into(),
+                payload: json!({
+                    "action": "archive_finished",
+                    "workspaceId": "ws-inbox"
+                }),
+            }
+        ));
+        let mut arch_cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            arch_cmds.push(cmd);
+        }
+        assert!(arch_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::Archive(crate::client::ArchiveTarget::Agent(id)) if id == "a-done"
+        )));
+        assert!(!arch_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::Archive(crate::client::ArchiveTarget::Agent(id))
+                if id == "mgr-1" || id == "a-run"
         )));
     }
 }

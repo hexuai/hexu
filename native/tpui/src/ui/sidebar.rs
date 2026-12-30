@@ -936,7 +936,7 @@ fn priority(status: AgentStatus) -> u8 {
     AppState::attention_priority(status)
 }
 
-pub(super) fn next_attention(state: &mut AppState) {
+pub(crate) fn next_attention(state: &mut AppState) {
     let fallback;
     let rows: &[(String, AgentStatus)] = if state.attention_rows_fresh() {
         &state.attention_rows
@@ -996,6 +996,11 @@ fn attention_row(
     let p = &p.when_selected(selected);
     let hot = resp.hovered() || resp.has_focus();
     paint_row_fill(ui, p, pill, resp.id, slot, selected, hot, compact);
+    super::ping::mark_viewport(
+        ui,
+        &format!("agent.{id}"),
+        slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+    );
     let tasks = super::composer::latest_todos(state, id).unwrap_or_default();
     let agent_progress = agent.progress();
     let running = status == AgentStatus::Running;
@@ -1461,11 +1466,12 @@ impl<'a> NavRow<'a> {
         let p = &p.in_row(active);
         paint_row_fill(ui, p, pill, resp.id, slot, active, hot, compact);
         if indent == 0.0 {
-            super::ping::mark(
-                ui,
-                &format!("sidebar.fold.{}", label.to_ascii_lowercase()),
-                slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
-            );
+            let fold_rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
+            let lower = label.to_ascii_lowercase();
+            super::ping::mark(ui, &format!("sidebar.fold.{lower}"), fold_rect);
+            if lower == "finished" {
+                super::ping::mark(ui, "sidebar.fold.inbox", fold_rect);
+            }
         }
         let tint = if active || hot { p.foreground } else { p.foreground_muted };
         let cy = slot.center().y;
@@ -3398,11 +3404,35 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         }
     }
 
-    let host_right = if crate::alerts::SUPPORTED {
+    let mut host_right = if crate::alerts::SUPPORTED {
         alert_x - 16.0
     } else {
         bar.right() - ROW_INSET_X
     };
+    if state.config.clipboard_sync.enabled {
+        let clip_x = host_right - 14.0;
+        let supported = state.features().clipboard_sync;
+        let paused = state.clipboard_sync.paused;
+        let summary = state
+            .clipboard_sync
+            .summary_text(&state.config.clipboard_sync, supported);
+        let action_hint = if paused {
+            "Click to resume."
+        } else {
+            "Click to pause."
+        };
+        let tooltip = format!("Clipboard sync · {summary}. {action_hint}");
+        if IconButton::new(Icon::ClipboardPaste, &tooltip)
+            .small()
+            .accent(!paused && supported)
+            .active(paused)
+            .show_at(ui, p, Pos2::new(clip_x, host_y), id.with("clipboard_sync"))
+            .clicked()
+        {
+            state.toggle_clipboard_sync_paused();
+        }
+        host_right = clip_x - 16.0;
+    }
     let host = Rect::from_min_max(
         Pos2::new(bar.left() + ROW_INSET_X, host_y - ui_row(28.0) * 0.5),
         Pos2::new(host_right, host_y + ui_row(28.0) * 0.5),
