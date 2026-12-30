@@ -68,6 +68,7 @@ try {
     HOME: work,
     DISPLAY: `:${display}`,
     TPUI_SCRIPT: script,
+    TPUI_SCRIPT_PROGRESS: "1",
     XDG_CONFIG_HOME: dir("config"),
     XDG_STATE_HOME: dir("state"),
     XDG_CACHE_HOME: dir("cache"),
@@ -102,16 +103,39 @@ try {
     selectedWorkspace: "ws-0",
   });
   const seconds = script.split(",").reduce((sum, part) => sum + Number(part.split("=")[1]), 0);
+  const startedAt = Date.now();
   const app = Bun.spawn([resolve(bin), "--url", url], {
     cwd: "/",
     env,
     stdout: "pipe",
-    stderr: "inherit",
-    timeout: (seconds * 10 + 180) * 1000,
+    stderr: "pipe",
+    timeout: (seconds * 6 + 120) * 1000,
   });
   running.push(app);
+  let lastProgress = "";
+  const stderrDone = (async () => {
+    const decoder = new TextDecoder();
+    let carry = "";
+    for await (const chunk of app.stderr) {
+      process.stderr.write(chunk);
+      carry += decoder.decode(chunk, { stream: true });
+      const lines = carry.split("\n");
+      carry = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line.startsWith("tpui-script:")) lastProgress = line;
+      }
+    }
+    carry += decoder.decode();
+    if (carry.startsWith("tpui-script:")) lastProgress = carry;
+  })();
   const out = await new Response(app.stdout).text();
-  if ((await app.exited) !== 0) throw new Error(`tpui ended with ${app.exitCode ?? app.signalCode}`);
+  await stderrDone;
+  if ((await app.exited) !== 0) {
+    const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+    throw new Error(
+      `tpui ended with ${app.exitCode ?? app.signalCode} after ${elapsed}s (last progress: ${lastProgress || "none"})`,
+    );
+  }
   const missing = JSON.parse(out).filter((part: { frames: number }) => part.frames === 0);
   if (missing.length) throw new Error(`no frames in ${missing.map((part: { part: string }) => part.part)}`);
   console.log(out);

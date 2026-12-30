@@ -362,6 +362,7 @@ pub struct Script {
     counts: std::collections::BTreeMap<String, u32>,
     frame_ns: u64,
     report: Vec<serde_json::Value>,
+    progress: bool,
 }
 
 /// The step in which a part acts. The costs of a frame are known two frames later.
@@ -488,6 +489,7 @@ impl Script {
             frame_ns: 0,
             counts: std::collections::BTreeMap::new(),
             report: Vec::new(),
+            progress: std::env::var_os("TPUI_SCRIPT_PROGRESS").is_some(),
         })
     }
 
@@ -511,6 +513,9 @@ impl Script {
         let Some((name, seconds)) = self.parts.get(self.part).cloned() else {
             return;
         };
+        if self.began.is_none() && self.progress {
+            eprintln!("tpui-script: start {}/{} {name} ({seconds}s)", self.part + 1, self.parts.len());
+        }
         let began = *self.began.get_or_insert_with(Instant::now);
         let now = Instant::now();
         let before = self.frame_at.replace(now);
@@ -528,12 +533,24 @@ impl Script {
             self.allocs_seen.push((allocs - self.allocs) as f64);
         }
         if began.elapsed().as_secs_f64() >= seconds {
+            let elapsed = began.elapsed().as_secs_f64();
+            let frame_count = self.frames.len();
             let counts = std::mem::take(&mut self.counts);
-            self.finish_part(&name, began.elapsed().as_secs_f64(), counts);
+            self.finish_part(&name, elapsed, counts);
+            if self.progress {
+                eprintln!(
+                    "tpui-script: done {}/{} {name} frames={frame_count} elapsed={elapsed:.1}s",
+                    self.part + 1,
+                    self.parts.len(),
+                );
+            }
             self.part += 1;
             self.step = 0;
             self.began = None;
             if self.part == self.parts.len() {
+                if self.progress {
+                    eprintln!("tpui-script: closing");
+                }
                 println!("{}", json!(self.report));
                 self.slow.drain(..).for_each(|line| eprintln!("{line}"));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -606,14 +623,16 @@ impl Script {
             // `idle` and actions draw only what the app itself asks for.
             _ => busy = self.step <= ACTS_AT + 1 || name.starts_with("drag."),
         }
-        if is_action || name == "idle" {
-            // The part ends even if nothing moves.
+        if !busy {
+            // Every non-busy part (including `warm`, `idle`, and actions) must wake to finish even
+            // if nothing in the app is animating.
             let left = seconds - began.elapsed().as_secs_f64();
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.001)));
         }
         if busy {
             ctx.request_repaint();
         }
+        let _ = is_action;
         self.cpu_us = thread_cpu_us();
         self.frame_ns = monotonic_ns();
         self.allocs = ALLOCS.load(Relaxed);
@@ -1530,4 +1549,47 @@ fn populate_graph(state: &mut AppState, n: usize) {
         state.graph.learn(format!("ag-{i}"), Some(read));
     }
     state.open_view(ActiveView::AgentGraph);
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::*;
+
+    #[test]
+    fn warm_stage_schedules_wake_after_initial_steps() {
+        let mut app = App::new();
+        let mut script = Script {
+            parts: vec![("warm".into(), 16.0)],
+            part: 0,
+            began: None,
+            step: 0,
+            counters: None,
+            frames: Vec::new(),
+            cpu_us: 0.0,
+            allocs: 0,
+            allocs_seen: Vec::new(),
+            frame_at: None,
+            gaps: Vec::new(),
+            refresh_ms: 1000.0 / 60.0,
+            slow_us: None,
+            slow: Vec::new(),
+            counts: std::collections::BTreeMap::new(),
+            frame_ns: 0,
+            report: Vec::new(),
+            progress: false,
+        };
+        for _ in 0..=ACTS_AT + 3 {
+            let mut input = egui::RawInput::default();
+            let mut out = app.ctx.run_ui(input.clone(), |_| {
+                script.drive(&app.ctx, &mut input, &mut app.state);
+            });
+            out.textures_delta.clear();
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert!(
+                delay <= std::time::Duration::from_secs(17),
+                "warm stage must schedule a finite wake-up instead of idling forever (step={}, delay={delay:?})",
+                script.step,
+            );
+        }
+    }
 }
