@@ -5326,6 +5326,7 @@ dependencies = [
  "ring",
  "rusqlite",
  "ruzstd",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
