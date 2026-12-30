@@ -1402,7 +1402,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         let clock = format_clock(hour);
         let time_line =
             if scene.hour_override.is_some() { format!("{clock} · T cycle · R live") } else { format!("{clock} · T / ← → time") };
-        let hint = [(time_line.as_str(), 12.0, Color32::WHITE), ("F fireworks · Esc back", 11.5, soft)];
+        let keys = if still { "Esc back" } else { "F fireworks · Esc back" };
+        let hint = [(time_line.as_str(), 12.0, Color32::WHITE), (keys, 11.5, soft)];
         paint_note(&painter, screen.right_top(), screen.shrink(8.0), 210.0, &hint);
     });
     ctx.data_mut(|d| d.insert_temp(scene_id(), scene));

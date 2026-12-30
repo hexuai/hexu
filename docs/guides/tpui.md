@@ -439,7 +439,7 @@ Sky and light follow the local time, and the moon shows its real phase.
 | `F` | Fireworks |
 | `Esc` | Go back |
 
-With **Settings → Appearance → Motion** off, the scene stands still.
+With **Settings → Appearance → Motion** off, the scene stands still and `F` does nothing.
 
 ![Agents walking and dozing on a promenade by the sea](../images/screenshots/tpui-stroll.png)
 
