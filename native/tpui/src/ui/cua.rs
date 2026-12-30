@@ -7,7 +7,7 @@ use crate::pane::Pane;
 use crate::session::kept_scroll;
 use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
-use crate::ui::explorer::{MARGIN, tab_scroll};
+use crate::ui::explorer::{MARGIN, show_waiting, tab_scroll};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, MenuRow, TextButton, Tone, badge, card, checkbox, command_box,
     confirm_removal, copy_button, empty_state, fold_row, hairline, menu_row, menu_row_height, middle_elided_galley, muted,
@@ -41,14 +41,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 
 pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Option<u64>) {
     if !matches!(state.connection, ConnectionState::Connected(_)) {
-        empty_state(
-            ui,
-            p,
-            Icon::Monitor,
-            "Computer use (CUA)",
-            "Waiting for the daemon to reconnect.",
-            None,
-        );
+        show_waiting(ui, p, &state.connection, "Loading CUA status");
         return;
     }
     if !state.cua_available() {
@@ -83,7 +76,7 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
     }
 
     let Some(status) = state.cua.status.clone() else {
-        empty_state(ui, p, Icon::Monitor, "Loading CUA status", "", None);
+        show_waiting(ui, p, &state.connection, "Loading CUA status");
         return;
     };
 
@@ -884,6 +877,12 @@ mod tests {
         // Plugin present -> renders across off / this-computer / private-desktop / missing-driver.
         let mut state = make_state(true);
         assert!(state.cua_available());
+        state.sync_cua(true);
+        assert!(render_texts(&ctx, &mut state).iter().any(|t| t == "Loading CUA status"));
+        let connected = std::mem::replace(&mut state.connection, ConnectionState::Disconnected("gone".into()));
+        let texts = render_texts(&ctx, &mut state);
+        assert!(texts.iter().any(|t| t == "Not connected") && texts.iter().any(|t| t == "gone"), "{texts:?}");
+        state.connection = connected;
         state.sync_cua(true);
 
         // 1. Off + missing driver

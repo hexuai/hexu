@@ -15,12 +15,14 @@ use fastframe_fonts::Weight;
 
 pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let Some(workspace) = state.board.workspace.clone() else {
-        let hint = match state.connection {
-            ConnectionState::Connected(_) if !state.features().workspace_board => {
-                "Update the daemon to use the board."
-            }
-            ConnectionState::Connected(_) => "Select a workspace to see its posts.",
-            _ => "Waiting for the daemon to reconnect.",
+        if !matches!(state.connection, ConnectionState::Connected(_)) {
+            super::show_waiting(ui, p, &state.connection, "Loading board");
+            return;
+        }
+        let hint = if state.features().workspace_board {
+            "Select a workspace to see its posts."
+        } else {
+            "Update the daemon to use the board."
         };
         empty_state(ui, p, Icon::MessageSquare, "Messaging board", hint, None);
         return;
@@ -57,7 +59,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         return;
     }
     let Some(feed) = &board.feed else {
-        empty_state(ui, p, Icon::MessageSquare, "Loading board", "", None);
+        super::show_waiting(ui, p, &state.connection, "Loading board");
         return;
     };
 
@@ -620,6 +622,11 @@ mod tests {
         state.connection = ConnectionState::Connected(
             serde_json::from_value(json!({"features":{"workspaceBoard":true}})).unwrap(),
         );
+        state.sync_board(true);
+        assert!(render(&mut state).iter().any(|s| s == "Loading board"));
+        let connected = std::mem::replace(&mut state.connection, ConnectionState::Disconnected("gone".into()));
+        assert!(render(&mut state).iter().any(|s| s == "Not connected"));
+        state.connection = connected;
         state.sync_board(true);
         state.board.feed = Some(
             serde_json::from_value(json!({

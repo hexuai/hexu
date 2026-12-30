@@ -440,6 +440,16 @@ fn show_error(ui: &mut Ui, p: &Palette, message: &str) {
     empty_state(ui, p, Icon::CircleAlert, "Could not load", message, None);
 }
 
+/// Says what is loading, or why nothing can load.
+pub(super) fn show_waiting(ui: &mut Ui, p: &Palette, connection: &ConnectionState, text: &str) {
+    match connection {
+        ConnectionState::Disconnected(reason) => {
+            empty_state(ui, p, Icon::Plug, "Not connected", reason, None);
+        }
+        _ => show_loading(ui, p, text),
+    }
+}
+
 pub(super) fn show_loading(ui: &mut Ui, p: &Palette, text: &str) {
     ui.add_space((ui.available_height() * 0.46 - 20.0).max(24.0));
     ui.vertical_centered(|ui| {
@@ -490,14 +500,7 @@ fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
             return;
         }
         if !state.explorer.files_loaded && state.explorer.files.is_empty() {
-            ui.add_space((ui.available_height() * 0.46 - 20.0).max(24.0));
-            ui.vertical_centered(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                let time = ui.input(|i| i.time);
-                paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, time);
-                ui.add_space(8.0);
-                ui.label(muted(&p, "Loading files"));
-            });
+            show_waiting(ui, &p, &state.connection, "Loading files");
             return;
         }
         view.file_filter_cache.ensure_fresh(
@@ -1309,12 +1312,9 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
             empty_state(ui, &p, Icon::FileDiff, "No workspace open", hint, None);
             return;
         }
-        if let ConnectionState::Disconnected(reason) = &state.connection {
-            empty_state(ui, &p, Icon::Plug, "Not connected", reason, None);
-            return;
-        }
-        if !state.explorer.diff_loaded {
-            show_loading(ui, &p, "Loading changes");
+        let is_offline = matches!(state.connection, ConnectionState::Disconnected(_));
+        if is_offline || !state.explorer.diff_loaded {
+            show_waiting(ui, &p, &state.connection, "Loading changes");
             return;
         }
         if let Some(error) = &state.explorer.diff_error {
@@ -3563,6 +3563,10 @@ mod tests {
         state.connection = ConnectionState::Disconnected("gone".into());
         state.refresh_explorer_for_selected();
         assert!(shows(&mut state, "Not connected"));
+        state.explorer.active_tab = ExplorerTab::Files;
+        assert!(shows(&mut state, "Not connected") && !shows(&mut state, "Loading files"));
+        state.connection = ConnectionState::Connecting(String::new());
+        assert!(shows(&mut state, "Loading files"));
     }
 
     #[test]
