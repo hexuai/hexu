@@ -1608,6 +1608,7 @@ impl AppConfig {
             self.better_paseo.details_zoom_percent.clamp(60, 190);
         self.bug_reports.clamp();
         self.clipboard_sync.clamp();
+        self.microvm.limits.clamp();
         if self.daemon_url.trim().is_empty() {
             self.daemon_url = DEFAULT_DAEMON_URL.to_owned();
         }

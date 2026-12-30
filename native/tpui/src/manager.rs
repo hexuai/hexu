@@ -1,5 +1,6 @@
 mod bundle;
 mod surface;
+mod microvm;
 
 use crate::arena::ModelChoice;
 use crate::ask::RenameTarget;
@@ -474,6 +475,7 @@ pub struct ManagerState {
     last_ui_push: Option<Instant>,
     pub pending_actions: VecDeque<ManagerUiAction>,
     pending_surface: HashMap<u64, String>,
+    pending_microvm: Option<microvm::Pending>,
     pending_board: Option<(String, String)>,
     pub dictation: ManagerDictationState,
     pub rename_open: bool,
@@ -495,6 +497,7 @@ impl ManagerState {
         self.last_ui_push = None;
         self.pending_actions.clear();
         self.pending_surface.clear();
+        self.pending_microvm = None;
         self.pending_board = None;
         self.memory.loading = false;
         self.memory.list_call = None;
@@ -519,6 +522,7 @@ impl ManagerState {
     }
 
     pub fn reset_watch(&mut self) {
+        self.pending_microvm = None;
         self.watched = false;
         self.last_ui_digest = None;
         self.last_ui_push = None;
@@ -1665,6 +1669,7 @@ impl AppState {
             }
         }
 
+        self.finish_manager_microvm();
         while let Some(action) = self.manager.pending_actions.pop_front() {
             if self.apply_manager_action(ctx, &action) {
                 ctx.request_repaint();
@@ -5472,6 +5477,7 @@ mod tests {
         let (mut state, mut rx) = connected_state_with_manager();
         let ctx = egui::Context::default();
         for (domain, action) in [
+            ("microvm", "destroy"),
             ("ports", "forward"),
             ("ports", "reverse"),
             ("ports", "stop_forward"),
@@ -5497,6 +5503,42 @@ mod tests {
             assert!(!state.apply_manager_action(&ctx, &raw));
         }
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn manager_microvm_config_is_atomic_and_inspection_omits_launcher_secrets() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        state.config.microvm.custom = "private launcher".into();
+        let configure = |patch| request(json!({"domain":"microvm","action":"configure","settings":patch}));
+        let patch = json!({"enabled":true, "backend":"smolVm", "persistent":true, "image":"guest",
+            "network":"offline", "mount":"read-only", "cpus":4, "memoryMiB":4096, "diskGiB":12});
+        assert!(state.apply_manager_action(&ctx, &configure(patch.clone())));
+        assert_eq!(response(&mut rx)["data"]["settings"], patch);
+        let saved = state.config.microvm.clone();
+        for bad in [
+            json!({"enabled":false,"cpus":0}), json!({"memoryMiB":-1}), json!({"diskGiB":129}),
+            json!({"mount":"rw"}), json!({"network":"public"}), json!({"image":"--net"}),
+            json!({"backend":"custom"}), json!({"backend":"other"}), json!({"harness":"host"}),
+            json!({"persistent":42}), json!({"backend":"tart"}), json!({}),
+        ] {
+            assert!(!state.apply_manager_action(&ctx, &configure(bad)));
+            assert_eq!(response(&mut rx)["ok"], false);
+            assert_eq!(state.config.microvm, saved);
+        }
+        let inspect = request(json!({"domain":"microvm","action":"inspect"}));
+        assert!(state.apply_manager_action(&ctx, &inspect));
+        let pending = state.manager.pending_microvm.as_ref().unwrap();
+        pending.wait_for_test();
+        state.finish_manager_microvm();
+        let reply = response(&mut rx);
+        assert_eq!(reply["data"]["settings"], patch);
+        assert!(reply["data"]["runtimes"].is_array());
+        assert!(!reply.to_string().contains("private launcher"));
+        state.daemon_url = "wss://remote.test/ws".into();
+        assert!(!state.apply_manager_action(&ctx, &configure(json!({"enabled":false}))));
+        assert_eq!(response(&mut rx)["ok"], false);
+        assert_eq!(state.config.microvm, saved);
     }
 
     #[test]

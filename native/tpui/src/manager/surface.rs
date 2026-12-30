@@ -39,7 +39,7 @@ pub(super) fn open_web(ctx: &egui::Context, url: &str) -> Reply {
 }
 
 impl AppState {
-    fn surface_reply(&self, id: &str, result: Reply) {
+    pub(super) fn surface_reply(&self, id: &str, result: Result<Value, &str>) {
         let result = match result {
             Ok(data) => json!({"ok":true,"message":"TPUI accepted the request.","data":data}),
             Err(message) => json!({"ok":false,"message":message}),
@@ -57,7 +57,8 @@ impl AppState {
         let action = p["action"].as_str().unwrap_or_default();
         let guarded = matches!(
             (domain, action),
-            ("layout", "close_tab")
+            ("microvm", "destroy")
+                | ("layout", "close_tab")
                 | ("browser", "close")
                 | ("ports", "forward" | "reverse" | "stop_forward")
                 | ("views", "archive" | "arena_launch" | "board_post")
@@ -78,6 +79,7 @@ impl AppState {
                 "ports" => self.manager_ports(ctx, action, p),
                 "views" => self.manager_views(ctx, action, p, &request.id),
                 "system" => self.manager_system(ctx, action, p),
+                "microvm" => self.manager_microvm(ctx, action, p, &request.id),
                 "subscriptions" => self.manager_accounts(action, p, &request.id),
                 _ => Err("Unknown Manager domain."),
             }
@@ -88,6 +90,7 @@ impl AppState {
                 action,
                 "list"
                     | "list_ports"
+                    | "inspect"
                     | "skills"
                     | "plugins"
                     | "diagnostics"

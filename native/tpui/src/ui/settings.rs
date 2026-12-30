@@ -222,7 +222,7 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     ExperimentalFeature {
         id: "microvm",
         title: "Run agents in microVMs",
-        description: "Offer one-shot VM jobs in New agent for local workspaces. Normal chats stay on the daemon.",
+        description: "Offer disposable jobs and persistent smolvm sessions in local workspaces. Normal chats stay on the daemon.",
         get: |config| config.microvm.enabled,
         set: |config, enabled| config.microvm.enabled = enabled,
         on_toggle: |_, _| {},
@@ -1915,7 +1915,7 @@ fn font_size_row(
 }
 
 /// A setting with a slider, buttons for one step and a reset.
-fn slider_row(
+pub(super) fn slider_row(
     ui: &mut Ui,
     p: &Palette,
     (title, subtitle): (&str, &str),
