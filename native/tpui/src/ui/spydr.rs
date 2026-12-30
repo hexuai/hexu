@@ -2636,7 +2636,7 @@ mod tests {
             app.click_at(find(&menu, "Inspect task").unwrap().center());
             assert_eq!(app.state.spydr.view.selected, Some(task));
 
-            let title = find(&app.settle(), "Install").unwrap().center();
+            let title = app.reset_button("Install", true);
             let menu = app.click_with(title, PointerButton::Secondary);
             app.click_at(find(&menu, "Stop task").unwrap().center());
             assert!(!app.state.spydr.tasks()[&task].paused);
@@ -2669,7 +2669,7 @@ mod tests {
         assert_eq!(app.state.spydr.tasks()[&task].verdict.as_ref().unwrap().notes, "Include prerequisites.");
 
         app.state.spydr.offer(task, "Updated instructions");
-        let title = find(&app.settle(), "Install").unwrap().center();
+        let title = app.reset_button("Install", true);
         let menu = app.click_with(title, PointerButton::Secondary);
         app.click_at(find(&menu, "Approve").unwrap().center());
         assert_eq!(app.state.spydr.tasks()[&task].status, Status::Closed);
@@ -2692,26 +2692,30 @@ mod tests {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
         let task = app.state.spydr.tasks()[&root].children[0];
         let start = app.state.spydr.tasks()[&task].created.unwrap();
-        for (agent_id, offset) in [("first-attempt", 0), ("second-attempt", 10)] {
+        for (agent_id, offset, length) in [("first-attempt", 0, 5), ("second-attempt", 10, 6)] {
             let snapshot = crate::protocol::AgentSnapshot {
                 id: agent_id.into(), workspace_id: Some("ws".into()), ..Default::default()
             };
             app.state.agents.insert(agent_id.into(), crate::state::AgentEntry::from_snapshot(snapshot, None));
             app.state.spydr.add_test_attempt(task, crate::spydr::Attempt {
-                role: Role::Worker, seat: 0, began: start + offset, ended: start + offset + 5,
+                role: Role::Worker, seat: 0, began: start + offset, ended: start + offset + length,
                 outcome: crate::spydr::Outcome::Completed, agent_id: Some(agent_id.into()),
             });
         }
         app.state.spydr.view.open_timeline(root);
-        let texts = app.settle();
-        let first = texts.iter().find(|(text, _)| text == "Worker 1").unwrap().1;
+        app.settle();
+        let timing = super::super::execution_timeline::duration(5_000);
+        let y = app.reset_button(&format!("Install, Worker 1, Completed, {timing}"), true).y;
         let palette = app.state.palette;
         let fill = role_style::Style::new(Role::Worker, &palette).ink;
         let output = app.render(Vec::new());
-        let bar = output.shapes.iter().find_map(|shape| match &shape.shape {
-            Shape::Rect(bar) if bar.fill == fill && (bar.rect.center().y - first.center().y - ui_row(8.0)).abs() < 3.0
-                => Some(bar.rect.center()),
-            _ => None,
+        let bar = output.shapes.iter().find_map(|shape| {
+            let bounds = match &shape.shape {
+                Shape::Rect(bar) if bar.fill == fill => bar.rect,
+                Shape::Path(path) if path.fill == fill => path.visual_bounding_rect(),
+                _ => return None,
+            };
+            ((bounds.center().y - y).abs() < 2.0).then_some(bounds.center())
         }).expect("first recorded attempt bar");
         let menu = app.click_with(bar, PointerButton::Secondary);
         assert!(find(&menu, "Inspect task").is_some());
