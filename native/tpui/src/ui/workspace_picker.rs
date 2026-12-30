@@ -265,6 +265,15 @@ pub(super) fn directory(ui: &mut Ui, state: &AppState, p: &Palette, id: &str, wi
     ui.data_mut(|data| data.insert_temp(key, selection));
 }
 
+fn companion(p: &Palette, mark: ProjectMark<'_>, kind: Icon) -> Option<Icon> {
+    // The Windows 2000 project fallback is itself a folder.
+    if p.win2k && mark.image.is_none() && matches!(kind, Icon::Folder) {
+        None
+    } else {
+        Some(kind)
+    }
+}
+
 fn picker(
     ui: &mut Ui,
     state: &AppState,
@@ -290,7 +299,9 @@ fn picker(
         menu_width: 420.0,
         inner_scroll: true,
         project,
-        companion: current.filter(|_| project.is_some()).map(|row| row.kind(state)),
+        companion: current
+            .zip(project)
+            .and_then(|(row, mark)| companion(p, mark, row.kind(state))),
         icon: project.is_none().then_some(Icon::Folder),
         tooltip: &label,
         ..Default::default()
@@ -399,8 +410,10 @@ fn header(ui: &mut Ui, state: &AppState, p: &Palette, row: &Row, first: &Row, he
             let Some(project) = first.mark(state) else { return };
             x += f32::from((*depth).min(5)) * 12.0;
             project.paint(ui, pos2(x, cy));
-            paint_icon(ui, Icon::Folder, pos2(x + 22.0, cy), 14.0, p.foreground_muted);
-            x += 22.0;
+            if let Some(icon) = companion(p, project, Icon::Folder) {
+                x += 22.0;
+                paint_icon(ui, icon, pos2(x, cy), 14.0, p.foreground_muted);
+            }
             project.name
         }
         _ => return,
@@ -486,8 +499,11 @@ fn option(
     let mut x = left;
     if let Some(mark) = project {
         mark.paint(ui, pos2(left + 8.0, cy));
-        paint_icon(ui, row.kind(state), pos2(left + 30.0, cy), 15.0, p.foreground_muted);
-        x += 48.0;
+        x += 26.0;
+        if let Some(icon) = companion(p, mark, row.kind(state)) {
+            paint_icon(ui, icon, pos2(left + 30.0, cy), 15.0, p.foreground_muted);
+            x += 22.0;
+        }
         let branch = ws
             .and_then(|ws| ws.branch.as_deref())
             .filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case(name));
