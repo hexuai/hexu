@@ -815,7 +815,8 @@ fn paint_window_frame(
 fn show_drag_and_menu(ui: &Ui, p: &Palette, drag_rect: Rect, look: WindowLook) {
     let ctx = ui.ctx();
     let id = ui.scope_id().with("tpui_titlebar_drag");
-    let grip = ui.interact(drag_rect, id, Sense::click_and_drag());
+    // Not `Sense::click_and_drag`: it does nothing for the keyboard, so Tab goes past it.
+    let grip = ui.interact(drag_rect, id, Sense::CLICK | Sense::DRAG);
     crate::render_cache::record_widget(&grip);
 
     handle_titlebar_grip(ctx, &grip, look);
@@ -856,7 +857,7 @@ fn show_resize_edges(ui: &Ui, window: Rect) {
     .into_iter()
     .enumerate()
     {
-        let resp = ui.interact(side, id.with(i), Sense::drag());
+        let resp = ui.interact(side, id.with(i), Sense::DRAG);
         crate::render_cache::record_widget(&resp);
         let Some(pos) = resp.interact_pointer_pos().or_else(|| resp.hover_pos()) else {
             continue;

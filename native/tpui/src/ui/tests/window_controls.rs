@@ -1055,3 +1055,35 @@ fn clicking_or_dragging_titlebar_caption_buttons_never_starts_window_drag() {
         }
     }
 }
+
+#[test]
+fn tab_goes_past_the_window_edges_and_rings_every_control() {
+    let (ctx, mut state, _) = setup_custom_titlebar(theme::ThemeKind::HighContrastDark);
+    let ink = state.palette.border_focus;
+    let bar = titlebar::top_offset(&state);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..80 {
+        run_pass(&ctx, &mut state, super::key_press(Key::Tab));
+        let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+        out.textures_delta.clear();
+        let shapes = std::mem::take(&mut out.shapes);
+        let Some(control) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) else {
+            continue;
+        };
+        let place = control.rect;
+        assert!(place.size().min_elem() > titlebar::RESIZE_BORDER, "an edge of the window: {place:?}");
+        assert!(place.bottom() > bar || !control.sense.senses_drag(), "the title bar: {place:?}");
+        if ctx.text_edit_focused() || !control.interact_rect.is_positive() {
+            continue;
+        }
+        seen.insert(control.id);
+        let is_ring = |shape: &egui::Shape| match shape {
+            egui::Shape::Rect(rect) => {
+                rect.stroke.color == ink && rect.stroke.width >= 3.0 && rect.rect.expand(0.5).contains_rect(place)
+            }
+            _ => false,
+        };
+        assert!(shapes.iter().any(|clipped| is_ring(&clipped.shape)), "no ring around {place:?}");
+    }
+    assert!(seen.len() >= 10, "only {} controls", seen.len());
+}
