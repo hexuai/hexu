@@ -3,7 +3,8 @@
 //!
 //! Text colors have a contrast of at least 4.5 on the page, cards, the sidebar and chips. An official
 //! color that falls short is moved toward `light0` in the dark theme and toward black in the light one,
-//! and has `_TEXT` in its name. Other dots and fills keep the official color.
+//! and has `_TEXT` in its name. Labels and counts have the colors of the status dots, so those are readable on
+//! hovered and selected rows of the sidebar too. The ones moved further to stay apart have `_STATUS`.
 
 use crate::highlight::Token;
 use crate::theme::{Palette, TerminalPalette, ThemeKind, rgba_translucent};
@@ -25,11 +26,9 @@ const LIGHT2: Color32 = Color32::from_rgb(0xD5, 0xC4, 0xA1);
 const LIGHT3: Color32 = Color32::from_rgb(0xBD, 0xAE, 0x93);
 const LIGHT4: Color32 = Color32::from_rgb(0xA8, 0x99, 0x84);
 
-const BRIGHT_RED: Color32 = Color32::from_rgb(0xFB, 0x49, 0x34);
 const BRIGHT_GREEN: Color32 = Color32::from_rgb(0xB8, 0xBB, 0x26);
 const BRIGHT_YELLOW: Color32 = Color32::from_rgb(0xFA, 0xBD, 0x2F);
 const BRIGHT_BLUE: Color32 = Color32::from_rgb(0x83, 0xA5, 0x98);
-const BRIGHT_PURPLE: Color32 = Color32::from_rgb(0xD3, 0x86, 0x9B);
 const BRIGHT_AQUA: Color32 = Color32::from_rgb(0x8E, 0xC0, 0x7C);
 pub const BRIGHT_ORANGE: Color32 = Color32::from_rgb(0xFE, 0x80, 0x19);
 const NEUTRAL_RED: Color32 = Color32::from_rgb(0xCC, 0x24, 0x1D);
@@ -49,6 +48,12 @@ pub const FADED_ORANGE: Color32 = Color32::from_rgb(0xAF, 0x3A, 0x03);
 const BRIGHT_RED_TEXT: Color32 = Color32::from_rgb(0xFB, 0x7D, 0x62);
 const BRIGHT_BLUE_TEXT: Color32 = Color32::from_rgb(0x89, 0xA9, 0x9A);
 const BRIGHT_PURPLE_TEXT: Color32 = Color32::from_rgb(0xD6, 0x8E, 0x9E);
+const RATE_LIMIT_STATUS: Color32 = Color32::from_rgb(0xD5, 0x8E, 0xA6);
+const FADED_BLUE_STATUS: Color32 = Color32::from_rgb(0x07, 0x62, 0x74);
+const FADED_PURPLE_STATUS: Color32 = Color32::from_rgb(0x8C, 0x3E, 0x6F);
+const FADED_YELLOW_STATUS: Color32 = Color32::from_rgb(0x7F, 0x4F, 0x0A);
+/// Greener than the official one, which is close to the yellow once both are dark enough for text.
+const FADED_GREEN_STATUS: Color32 = Color32::from_rgb(0x3D, 0x62, 0x0C);
 const FADED_GREEN_TEXT: Color32 = Color32::from_rgb(0x67, 0x63, 0x0C);
 const FADED_YELLOW_TEXT: Color32 = Color32::from_rgb(0x86, 0x57, 0x0F);
 const FADED_AQUA_TEXT: Color32 = Color32::from_rgb(0x39, 0x6B, 0x4D);
@@ -87,8 +92,8 @@ pub const fn dark(base: Palette) -> Palette {
         status_merged: BRIGHT_PURPLE_TEXT,
         dot_running: BRIGHT_BLUE_TEXT,
         dot_warning: BRIGHT_YELLOW,
-        dot_rate_limit: BRIGHT_PURPLE,
-        dot_danger: BRIGHT_RED,
+        dot_rate_limit: RATE_LIMIT_STATUS,
+        dot_danger: BRIGHT_RED_TEXT,
         dot_success: BRIGHT_GREEN,
         dot_idle: DARK4,
         diff_add_text: BRIGHT_GREEN,
@@ -127,16 +132,15 @@ pub const fn light(base: Palette) -> Palette {
         accent_bright: FADED_BLUE,
         accent_foreground: LIGHT0,
         destructive: NEUTRAL_RED,
-        status_success: FADED_GREEN_TEXT,
+        status_success: FADED_GREEN_STATUS,
         status_danger: FADED_RED,
-        status_warning: FADED_YELLOW_TEXT,
-        status_merged: FADED_PURPLE,
-        dot_running: FADED_BLUE,
-        dot_warning: FADED_YELLOW,
-        dot_rate_limit: FADED_PURPLE,
-        dot_danger: NEUTRAL_RED,
-        // The official green is too close to the yellow for the roles that Spydr mixes from the two.
-        dot_success: FADED_GREEN_TEXT,
+        status_warning: FADED_YELLOW_STATUS,
+        status_merged: FADED_PURPLE_STATUS,
+        dot_running: FADED_BLUE_STATUS,
+        dot_warning: FADED_YELLOW_STATUS,
+        dot_rate_limit: FADED_PURPLE_STATUS,
+        dot_danger: FADED_RED,
+        dot_success: FADED_GREEN_STATUS,
         dot_idle: GRAY,
         diff_add_text: FADED_GREEN_TEXT,
         diff_del_text: FADED_RED,
@@ -256,6 +260,49 @@ mod tests {
             let ring = contrast(p.border_focus, segment);
             assert!(ring >= 3.0, "{kind:?} ring on a segment: {ring}");
         }
+    }
+
+    #[test]
+    fn status_colors_are_readable_as_text_on_every_row_and_stay_apart() {
+        use crate::ui::widgets::{hover_fill, selected_fill};
+        for kind in BOTH {
+            let p = Palette::for_theme(kind);
+            let side = p.surface_sidebar;
+            let surfaces = [
+                p.surface0,
+                p.surface1,
+                p.surface2,
+                side,
+                p.surface_hover,
+                p.surface_selected,
+                p.surface_sidebar_hover,
+                p.surface_sidebar_selected,
+                p.surface0.blend(hover_fill(&p)),
+                p.surface1.blend(hover_fill(&p)),
+                side.blend(hover_fill(&p)),
+                side.blend(selected_fill(&p)),
+            ];
+            for row in [p, p.in_row(true)] {
+                for color in [row.dot_running, row.dot_warning, row.dot_danger, row.dot_rate_limit, row.dot_success] {
+                    for surface in surfaces {
+                        let ratio = contrast(color, surface);
+                        assert!(ratio >= 4.5, "{kind:?} {color:?} on {surface:?}: {ratio:.2}");
+                    }
+                }
+            }
+        }
+        crate::theme::assert_apart(|p| {
+            if !p.gruvbox {
+                return Vec::new();
+            }
+            vec![
+                ("running", p.dot_running),
+                ("waiting", p.dot_warning),
+                ("failed", p.dot_danger),
+                ("rate limited", p.dot_rate_limit),
+                ("success", p.dot_success),
+            ]
+        });
     }
 
     #[test]
