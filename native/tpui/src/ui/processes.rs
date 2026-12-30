@@ -1211,7 +1211,7 @@ fn show_qos_log(
     if !report.throttled.is_empty() {
         section_gap(ui);
         let hint = "Restore gives an agent High priority. You can change it on the Running tab.";
-        section_heading(ui, p, "Throttled agents", hint);
+        section_heading(ui, p, "Slowed agents", hint);
         card(ui, p, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (i, id) in report.throttled.iter().enumerate() {
@@ -1280,7 +1280,7 @@ fn show_decision(ui: &mut Ui, state: &AppState, event: &QosEvent, ruled: bool, z
         ui.painter().hline(rect.x_range(), y, Stroke::new(1.0, p.border));
     }
     let (icon, tone, label) = match event.kind {
-        DecisionKind::Throttled => (Icon::Gauge, Some(Tone::Info), "Throttled"),
+        DecisionKind::Throttled => (Icon::Gauge, Some(Tone::Info), "Slowed"),
         DecisionKind::Restored => (Icon::CircleCheck, Some(Tone::Success), "Restored"),
         DecisionKind::Skipped => (Icon::Minus, None, "Skipped"),
         DecisionKind::Refused => (Icon::TriangleAlert, Some(Tone::Warning), "Refused"),

@@ -106,9 +106,9 @@ impl Pressure {
     fn reason(self, recovering: bool) -> Option<&'static str> {
         let (cpu, memory, disk, free) = if recovering { RECOVER } else { ENTER };
         if self.cpu >= cpu {
-            Some("CPU saturation")
+            Some("High CPU load")
         } else if self.memory >= memory {
-            Some("Memory pressure")
+            Some("High memory use")
         } else if self.disk >= disk {
             Some("Heavy disk I/O")
         } else if self.free.is_some_and(|ratio| ratio <= free) {
@@ -371,6 +371,14 @@ impl Report {
     }
 }
 
+/// Why a control could not be read or changed.
+fn cause(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::NotFound => "The process has ended".into(),
+        _ => error_text(error),
+    }
+}
+
 struct Journal {
     dir: PathBuf,
     lock: File,
@@ -469,7 +477,7 @@ impl Journal {
                             DecisionKind::Skipped,
                             format!("{} unchanged", entry.target()),
                         )
-                        .detail("The process has ended"),
+                        .detail(cause(&err)),
                     );
                 }
                 Err(err) => {
@@ -573,7 +581,7 @@ impl Journal {
                         );
                         report.error = Some(message);
                     }
-                    report.diagnostic(event(kind, action).detail(error_text(&err)));
+                    report.diagnostic(event(kind, action).detail(cause(&err)));
                     false
                 }
             }
@@ -858,14 +866,14 @@ mod tests {
                     cpu: 90.,
                     ..Default::default()
                 },
-                "CPU saturation",
+                "High CPU load",
             ),
             (
                 Pressure {
                     memory: 90.,
                     ..Default::default()
                 },
-                "Memory pressure",
+                "High memory use",
             ),
             (
                 Pressure {
@@ -1188,7 +1196,7 @@ mod tests {
         let history = BTreeMap::from([(
             "agent".into(),
             History {
-                reason: "CPU saturation",
+                reason: "High CPU load",
                 ..Default::default()
             },
         )]);

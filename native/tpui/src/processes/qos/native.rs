@@ -149,7 +149,7 @@ pub(super) fn plan<'a>(
                     if kind != DecisionKind::Skipped {
                         report.error = Some(format!("{action}: {}", error_text(&err)));
                     }
-                    report.diagnostic(decision(kind, action).detail(error_text(&err)));
+                    report.diagnostic(decision(kind, action).detail(cause(&err)));
                 }
             }
         };
@@ -187,7 +187,7 @@ pub(super) fn plan<'a>(
                     Ok(tasks) => tasks,
                     Err(error) => {
                         report.diagnostic(decision(DecisionKind::Skipped, format!("PID {} thread priorities unchanged", process.pid))
-                            .detail(error_text(&error)));
+                            .detail(cause(&error)));
                         continue;
                     }
                 };
