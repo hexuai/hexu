@@ -1,9 +1,10 @@
 //! The tab of the process list with the systemd units that agents left behind.
 
 use crate::clipboard::write_clipboard_text;
+use crate::display::home_relative;
 use crate::icons::Icon;
 use crate::sidebar_tree::identity_initial;
-use crate::state::{AgentEntry, AppState, home_relative};
+use crate::state::{AgentEntry, AppState};
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{Action, ROW_HEIGHT, format_cpu, format_memory, paint_name};

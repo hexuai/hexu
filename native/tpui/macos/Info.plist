@@ -8,10 +8,20 @@
     <key>CFBundleIdentifier</key><string>sh.paseo.tpui.macos</string>
     <key>CFBundleIconFile</key><string>TPUI.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Turn what you say into messages for your agents.</string>
     <key>NSLocalNetworkUsageDescription</key><string>Connect to your Paseo daemon on the local network.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>sh.paseo.tpui.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>paseo</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

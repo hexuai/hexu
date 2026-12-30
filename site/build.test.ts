@@ -1,8 +1,18 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { anchors, benchmarks, copyBadges, docUrl, downloads, themeNote, validateTour, type Release } from "./build.ts";
+import { dirname, join, resolve } from "node:path";
+import {
+  anchors,
+  benchmarks,
+  copyBadges,
+  docUrl,
+  downloads,
+  selectLatestReleases,
+  themeNote,
+  validateTour,
+  type Release,
+} from "./build.ts";
 import { tour } from "./tour.ts";
 
 test("every tour stop has a valid duration and every screenshot and guide heading exists", () => {
@@ -25,14 +35,22 @@ test("bad tour references and empty stops fail before publishing", () => {
   expect(() => validateTour([{ ...chapter, steps: [{ ...step, seconds: 0 }] }])).toThrow("Invalid timing");
 });
 
-const release = (...names: string[]): Release => ({
-  tag_name: "v1.0.0",
+const releaseWithTag = (
+  tag_name: string,
+  names: string[],
+  opts: { draft?: boolean; prerelease?: boolean } = {},
+): Release => ({
+  tag_name,
+  draft: opts.draft,
+  prerelease: opts.prerelease,
   assets: names.map((name) => ({
     name,
     size: 5_000_000,
-    browser_download_url: `https://github.com/maci0/turbopaseo/releases/download/v1.0.0/${name}`,
+    browser_download_url: `https://github.com/maci0/turbopaseo/releases/download/${tag_name}/${name}`,
   })),
 });
+
+const release = (...names: string[]): Release => releaseWithTag("v1.0.0", names);
 
 test("only files of the release get a link", () => {
   const html = downloads(release("tp-linux-x64"));
@@ -49,6 +67,39 @@ test("a release with TPUI files offers them without the note", () => {
   expect(html).not.toContain("has no separate TPUI files");
 });
 
+test("selects decoupled tpui-v* and v*-tp-* releases independently and links each asset to its release", () => {
+  const list: Release[] = [
+    releaseWithTag("tpui-v1.0.2", ["tpui-linux-x64.AppImage"], { draft: true }),
+    releaseWithTag("tpui-v1.0.2-rc1", ["tpui-linux-x64.AppImage"], { prerelease: true }),
+    releaseWithTag("tpui-v1.0.1", ["tpui-linux-x64", "tpui-linux-x64.AppImage", "tpui-windows-x64.exe", "tpui-macos.dmg"]),
+    releaseWithTag("tpui-v1.0.0", ["tpui-linux-x64", "tpui-macos.dmg"]),
+    releaseWithTag("v0.23.0-tp-12", [
+      "tp-linux-x64",
+      "tp-darwin-arm64",
+      "tp-windows-x64.exe",
+      "tpui-linux-x64",
+      "tpui-macos.dmg",
+    ]),
+  ];
+  const { daemon, ui } = selectLatestReleases(list);
+  expect(daemon.tag_name).toBe("v0.23.0-tp-12");
+  expect(ui.tag_name).toBe("tpui-v1.0.1");
+
+  const html = downloads(daemon, ui);
+  expect(html).toContain("releases/download/tpui-v1.0.1/tpui-linux-x64.AppImage");
+  expect(html).toContain("releases/download/tpui-v1.0.1/tpui-windows-x64.exe");
+  expect(html).toContain("releases/download/tpui-v1.0.1/tpui-macos.dmg");
+  expect(html).toContain("releases/download/v0.23.0-tp-12/tp-linux-x64");
+  expect(html).toContain("releases/download/v0.23.0-tp-12/tp-darwin-arm64");
+  expect(html).toContain("releases/download/v0.23.0-tp-12/tp-windows-x64.exe");
+  expect(html).not.toContain("has no separate TPUI files");
+
+  // Falls back cleanly to the latest daemon release when no tpui-v* release exists yet.
+  const legacy = selectLatestReleases([list[4]]);
+  expect(legacy.daemon.tag_name).toBe("v0.23.0-tp-12");
+  expect(legacy.ui.tag_name).toBe("v0.23.0-tp-12");
+});
+
 test("an address outside the repository is refused", () => {
   const bad = release("tp-linux-x64");
   bad.assets[0].browser_download_url = "https://example.com/tp-linux-x64";
@@ -63,6 +114,33 @@ test("the themes are marked as unreleased only for releases without them", () =>
 test("headings get the anchors of GitHub", () => {
   const found = anchors("# A `tp` & [link](x.md)\n## Same\n## Same\n```sh\n# comment\n```\n");
   expect([...found]).toEqual(["a-tp--link", "same", "same-1"]);
+});
+
+test("the quickstart and documentation index resolve to different READMEs", () => {
+  expect(docUrl("README.md#quickstart")).toEndWith("/blob/main/README.md#quickstart");
+  expect(docUrl("docs/README.md#using-tpui")).toEndWith("/blob/main/docs/README.md#using-tpui");
+});
+
+test("the documentation index links every page and local links resolve", () => {
+  const root = resolve(import.meta.dir, "..");
+  const index = join(root, "docs/README.md");
+  const pages = [...new Bun.Glob("docs/**/*.md").scanSync({ cwd: root, absolute: true })];
+  const indexed = new Set<string>();
+  for (const page of [join(root, "README.md"), ...pages]) {
+    const html = Bun.markdown.html(readFileSync(page, "utf8"));
+    for (const [, url] of html.matchAll(/ (?:href|src|srcset)="([^"]+)"/g)) {
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) continue;
+      const [path, fragment] = url.split("#");
+      const file = path ? resolve(dirname(page), decodeURIComponent(path.split("?")[0])) : page;
+      const context = page + " links to " + url;
+      expect(existsSync(file), context).toBe(true);
+      if (fragment) expect(anchors(readFileSync(file, "utf8")), context).toContain(decodeURIComponent(fragment));
+      if (page === index) indexed.add(file);
+    }
+  }
+  for (const page of pages) {
+    if (page !== index) expect(indexed, "Missing from docs/README.md").toContain(page);
+  }
 });
 
 test("a missing guide or heading fails", () => {

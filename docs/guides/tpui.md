@@ -1,59 +1,90 @@
 # TPUI
 
-Native Rust Paseo desktop client (`egui`/`wgpu`; no Electron or WebView), in development. Connects to Paseo 0.23.0, Paseo Bun, or TurboPaseo daemons for workspaces, agents, diffs, terminals, and browser tabs. Screenshots show demo data.
+Use TPUI to manage workspaces, agents, diffs, terminals and browser tabs on Paseo 0.23.0, Paseo Bun or TurboPaseo. The desktop client uses Rust (`egui` and `wgpu`) without Electron or a WebView. Screenshots show demo data.
 
-[Install](#install-or-build) · [Setup](#setup-wizard) · [Connect](#connect-to-a-daemon) · [Workspaces](#workspaces-and-agents) · [Import sessions](#importing-sessions) · [Resources](#resources-and-cleanup) · [Plugins](#plugins-and-yolo-mode) · [Bug reports](#bug-reports) · [Ambient views](#ambient-views) · [Appearance](#appearance-and-motion)
+[All documentation](../README.md) · [Daemon guide](daemon.md) · [Mobile clients](../../native/tpui/mobile/)
+
+| Task | In this guide |
+| --- | --- |
+| Start | [Install or build](#install-or-build) · [Setup wizard](#setup-wizard) · [Connect](#connect-to-a-daemon) · [Local daemon](#local-daemon-control) |
+| Navigate | [Workspaces and agents](#workspaces-and-agents) · [Find a workspace](#finding-a-workspace) · [Import sessions](#importing-sessions) · [Review changes](#agents-and-changes) |
+| Coordinate | [Workspace board](#workspace-board) · [Split panes, terminals and browsers](#terminals-and-browser-tabs) · [Computer Use](#computer-use) · [Agent arena](#agent-arena) · [Spydr](#spydr) |
+| Monitor | [Resources and cleanup](#resources-and-cleanup) · [Statistics](#statistics) · [Bug reports](#bug-reports) |
+| Configure | [Find a setting](#find-a-setting) · [Skills](#skills) · [Plugins and YOLO](#plugins-and-yolo-mode) · [Budgets and voice](#budgets-and-voice) · [Daemon settings](#daemon-settings) |
+| Customize | [Appearance and motion](#appearance-and-motion) · [Stroll](#stroll) · [Vibe mode](#vibe-mode) · [Agent graph](#agent-graph) |
 
 ## Install or build
 
-Linux x64 and macOS [install script](daemon.md#installation) installs TPUI with the native daemon (Linux needs Vulkan/OpenGL and Wayland/X11). Standalone [releases](https://github.com/maci0/turbopaseo/releases):
+If you also need a daemon, use the [native installer](daemon.md#installation). For TPUI alone, choose a [release](https://github.com/maci0/turbopaseo/releases) for your platform. Linux needs Vulkan or OpenGL and Wayland or X11.
+
 - `tpui-linux-x64` / `.AppImage`: glibc 2.28+; `chmod +x` and run.
 - `tpui-linux-x64.flatpak`: `flatpak install --user <file>`, `flatpak run io.github.maci0.tpui` ([Flatpak differences](../../native/tpui/linux/README.md#flatpak)).
 - `tpui-macos.dmg`: macOS 13+ universal (`TurboPaseo.app`); unnotarized (allow in **System Settings → Privacy & Security** after first block).
 - `tpui-windows-x64.exe`: Windows 10+ x64 standalone binary (renameable; no installer, console, or DLLs; state in `%APPDATA%\tpui` and `%LOCALAPPDATA%\tpui`; unsigned: **More info → Run anyway**; keep in a writable folder, not `Program Files`, for in-place SHA-256 self-updates).
 
-Standalone builds check GitHub 10 s after launch and every 6 h, verify SHA-256, install, and restart on pause. **Settings → Updates** adds **Check for updates**, auto-update toggles, and updates for **TPUI** (incl. `tp`-managed) and local daemon (`paseo-tp`/`tp` via `tp update`; **Restart daemon** confirms if running). Source builds never self-update.
+Standalone builds check GitHub 10 s after launch and every 6 h, verify SHA-256, install, and restart on pause. **Settings → Updates** adds **Check for updates**, auto-update toggles, and updates for **TPUI** (incl. `tp`-managed) and local daemon (`paseo-tp`/`tp` via `tp update`; **Reload daemon** confirms if running). Source builds never self-update.
 
-Build from [source](../../native/tpui) (Rust 1.98+, Zig 0.17+): `make tpui` (`builds/tpui/tpui`), `make tpui-check`, `make tpui TPUI_PGO=1` (2-pass [PGO](../performance/performance.md#profile-guided-build)). Also: [TPUI mobile](../../native/tpui/mobile/) (iOS/Android shared protocol), [macOS app](../../native/tpui/macos/) (Swift AppKit).
+To build [from source](../../native/tpui), start at the repository root with Rust 1.98+ and Zig 0.17+.
+
+1. Run `make tpui` or use `make tpui TPUI_PGO=1` for a [two-pass profile-guided build](../performance/performance.md#profile-guided-build).
+2. Launch `./builds/tpui/tpui` and [connect to a daemon](#connect-to-a-daemon).
+3. Run `make tpui-check` to test the desktop and mobile clients.
+
+For the Swift AppKit shell, see [macOS builds](../../native/tpui/macos/).
 
 ## Setup wizard
 
-Opens on first launch, **Settings → Setup wizard**, or palette. Preview shows theme, spacing, sidebar, and alert changes. **Enable dictation** downloads a model for your language/hardware; **Show advanced settings** sets provider, model, device.
+The wizard opens on first launch. Reopen it from **Settings → Setup wizard** or the command palette. The preview shows theme, spacing, sidebar and alert changes. **Enable dictation** downloads a model for your language and hardware. Choose **Show advanced settings** to select the provider, model and device.
 
-With existing Paseo data, compares daemons and on confirmation stops one daemon and starts the other on the same `~/.paseo`:
+If you have existing Paseo data, the wizard compares daemons. **Confirming the switch stops one daemon and starts the other on the same `~/.paseo`.**
+
 - **systemd user service:** keeps name, writes `~/.config/systemd/user/<service>.d/zz-turbopaseo.conf`, restarts, auto-reverts after 45 s if unresponsive (same as **Go back**).
 - **No service:** runs `tp restart --force`.
 
-Installs nothing; shows commands for missing dependencies.
+The wizard shows commands for missing dependencies. It leaves installation to you.
+
+## Find a setting
+
+In **Settings**, press **Ctrl+F** (**Cmd+F** on macOS) to search all levels. Use the up and down arrows to select a result. **Enter** opens the group and **Esc** clears the search.
+
+**Standard** is the default. **Simple** shows everyday controls, **Expert** shows all stable sections, and **Experimental** adds opt-in preview features. Choosing a result marked **Switch to Standard**, **Switch to Expert**, or **Switch to Experimental** changes the saved level. Lowering the level keeps hidden values.
+
+Select a sample in **Text and layout** to focus its size slider. Adjust it with the arrow keys. **Appearance** and **Sidebar** share the same density setting. The **Chat** preview uses the reading width from **Text and layout** and the agent steps from **Better Paseo**.
 
 ## Connect to a daemon
 
-Start a daemon (`tp start`, `paseo daemon start`, or archived `paseo-bun daemon start` for [Paseo](https://github.com/getpaseo/paseo)/[Paseo Bun](https://github.com/maci0/paseo-bun)), then run `./builds/tpui/tpui --url ws://127.0.0.1:6767/ws` (or `tpui` on `PATH`, or another WebSocket URL). Tabs, groups, and splits restore per daemon.
+Leave an existing daemon running. If you need to start one, use `tp start` for [TurboPaseo](daemon.md#installation), `paseo daemon start` for [Paseo](https://github.com/getpaseo/paseo) or `paseo-bun daemon start` for the archived [Paseo Bun](https://github.com/maci0/paseo-bun).
+
+Open TPUI or run `tpui` if it is on your `PATH`. The default endpoint is `ws://127.0.0.1:6767/ws`. For another endpoint, pass `tpui --url ws://<host>:<port>/ws`. On Linux and macOS, TPUI automatically switches to a TP3 Unix socket and shared-memory ring (SHM) when the local TurboPaseo daemon supports them.
+
+TPUI restores tabs, groups and splits for each daemon. Open **?** in the sidebar to check the connection and see the UI build and available daemon version. If the local daemon does not respond, check its [status and logs](daemon.md#diagnostics).
 
 ### Local daemon control
 
 Open via **Settings → Local daemon**, sidebar host switcher, **Settings → Connection**, or **Ctrl+K → Local daemon** (wraps [`tp`](daemon.md#commands)):
 - **Lifecycle:** state, PID, listen address, release tag, active Linux cgroup limits; **Start**, **Restart**, **Stop** (last two confirm and warn on active agents).
 - **Config:** edit/reset `memory`, `cpu`, `swap`, `tasks`, `sandbox`, mounts (limits apply next start/restart; mounts require stop+start).
-- **Diagnostics:** copy `tp logs`, run `tp doctor` / `tp migrate --dry-run` (confirmed safe fixes without `--include-daemon`), inspect releases, confirm `tp rollback`.
+- **Diagnostics:** copy `tp logs`, run `tp doctor` / `tp migrate --dry-run` (confirmed safe fixes without `--include-daemon`).
+- **Installed releases** lists local versions. TPUI asks for confirmation before running `tp rollback`.
 
 ## Terminals and browser tabs
 
 **+** opens a libghostty-vt terminal or embedded browser tab. Clients on one daemon (incl. mobile and stock 0.23.0) share terminals; size/colors follow last-active client.
 
-Agent, terminal, browser, and Computer Use tabs split identically: drag to viewport/pane edge or center, right-click (**Split right/down**, **Open in split**, **Move to pane**, **Close pane**), or use pane header selector; supports multiple side-by-side terminals/browsers, shortcuts (`Ctrl+\`, `Ctrl+Shift+\`, `Ctrl+[`, `Ctrl+]`, `Ctrl+Shift+W`, `Ctrl+Alt+\`), and palette split actions.
+Agent, terminal, browser, and Computer Use tabs split identically: drag to viewport/pane edge or center, right-click (**Split right/down**, **Show in place of** another pane's tab, **Close pane**), or use pane header selector; supports multiple side-by-side terminals/browsers, shortcuts (`Ctrl+\`, `Ctrl+Shift+\`, `Ctrl+[`, `Ctrl+]`, `Ctrl+Shift+W`, `Ctrl+Alt+\`), and palette split actions.
 
 ![Agent conversation with an inline diff split alongside an embedded browser and a terminal](../images/screenshots/tpui-split.png)
 
 Agents use Paseo tools on these tabs (incl. stock daemons): `browser_*` (incl. frames; off until enabled in daemon settings or empty browser tab; agent-clicked popups open as background tabs), `capture_terminal`, `send_terminal_keys`. Page `confirm`/`prompt` works for user clicks/typing; under agent control, auto-denies and reports to agent.
 
-Right-click links to copy or **Open In → Built-in/External Browser**; left-click default in **Settings → Chat → Links** (**Open In → Settings**); Ctrl/Cmd-click opens externally. Defaults to bundled JetBrains Mono and **White on Black** terminal colors across all app themes; **Settings → Appearance → Terminal style** picks the terminal scheme independently, **Settings → Text and layout** sets installed monospace font and terminal size; box/block/arrow glyphs join on pixel edges; low-contrast text flips light/dark.
+Right-click links to copy or **Open in → Built-in/External browser**; left-click default in **Settings → Chat → Links** (**Open in → Settings**); Ctrl/Cmd-click opens externally. Defaults to bundled JetBrains Mono and **White on Black** terminal colors across all app themes; **Settings → Appearance → Terminal style** picks the terminal scheme independently, **Settings → Text and layout** sets installed monospace font and terminal size; box/block/arrow glyphs join on pixel edges; low-contrast text flips light/dark.
 
 **Ctrl+\`**, palette **Quick terminal**, or backtick when no text field or terminal has focus toggles the workspace Quick Terminal (runs until `exit`; uses the selected terminal style, translucent except Win 2000; disabling in **Settings → Plugins** shows as a tab).
 
 ## Skills
 
-**Settings → Skills** installs locally (**Install TPUI skills**) or on daemon (**Install Paseo skills**):
+In **Settings → Skills**, choose **Install TPUI skills** for the local machine or **Install Paseo skills** for the daemon.
+
 - [tpui-tabbar](../../native/tpui/skills/tpui-tabbar/SKILL.md): groups tabs (Linux/macOS CLI: `tpui tabbar install-skill "$HOME/.agents/skills"`).
 - [tpui-plugin](../../native/tpui/skills/tpui-plugin/SKILL.md): adapts Paseo plugin UIs (needs Bun, Node.js, repo checkout).
 - [paseo-tidy](../../native/tpui/skills/paseo-tidy/SKILL.md): names projects/workspaces/agents on online hosts and adds missing icons (needs Bun).
@@ -62,6 +93,8 @@ Right-click links to copy or **Open In → Built-in/External Browser**; left-cli
 Reload agent skills after install.
 
 ## Workspaces and agents
+
+Use the sidebar to switch workspaces and see which agents need attention.
 
 ![A conversation with its tool calls, tasks and background work](../images/screenshots/tpui-chat.png)
 
@@ -85,6 +118,8 @@ The [Computer Use plugin](../../plugins/cua-driver/README.md) on the daemon host
 
 ### Finding a workspace
 
+Filter the sidebar to open a workspace directly, or use Map and Sweep to review groups of workspaces.
+
 - 1-workspace projects take 1 row; similarly named workspaces ("Films: Shore", "Films: Flora") share a row with status dots, bundling at >=3 (toggle **Bundle related**).
 - Blue dashed ring counts awaited background tasks/agents.
 - Multi-word filter matches name, project, branch, or agent (`holiday films`).
@@ -93,6 +128,12 @@ The [Computer Use plugin](../../plugins/cua-driver/README.md) on the daemon host
 - **Tools → Map** tiles workspaces by project (oldest first, type to search); **Tools → Sweep** triages >=1-week quiet (`K` keep 90 d, `S` snooze 1 w, `A` archive, `O` open).
 - Keys: `Ctrl+1..9` open first 9 (hold Ctrl for numbers); `Alt+Left/Right` & mouse side buttons (`Ctrl+Cmd+arrow` macOS) visit history; `Alt+Q` cycles last 8 (`Q` steps, release opens).
 - Palette **Conversations** drops filler words ("the one where") and searches the 2 longest terms (daemon exact-phrase match).
+
+### Choosing a workspace
+
+In Spydr and new schedules, the picker lists pinned workspaces first, then groups the rest by project in sidebar order. Agent arena uses the same picker when opened outside a workspace. New schedules also offer project folders without a workspace.
+
+Type part of a workspace name, project, branch or path to filter the list. Use Up and Down to move between matches. Press Enter to choose a destination or Escape to keep the current one.
 
 ### Importing sessions
 
@@ -103,6 +144,8 @@ Setup wizard **Choose sessions** opens importer after **Finish**; **Start fresh*
 ![Sessions of Claude Code, Codex and OpenCode, two of them ticked](../images/screenshots/tpui-import.png)
 
 ### Agents and changes
+
+Open a conversation to review a turn, inspect the files it changed or check what the agent left running.
 
 - `Ctrl+Shift+I` opens next needing attention without answering a request; `Ctrl+Alt+Enter` sends and advances (Cmd on macOS); right-click → **Open beside conversation** compares chats.
 - **Changes:** file click opens overlay diff (Esc/outside closes); line click appends location+text to draft; **Turn edits** browses per-turn tool patches.
@@ -122,7 +165,7 @@ Setup wizard **Choose sessions** opens importer after **Finish**; **Start fresh*
 
 **Tools → Agent arena** runs a prompt on agents A and B plus a judge (picking provider and model for each, plus a workspace if outside one); all share workspace permissions (asked for written answers only) and may incur charges. Round stays in current client; chats save in workspace titled by role+question. Verdict leads; **Show all** expands answers.
 
-Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake in **Settings → Motion → Animate the interface**; hide duel/audio via header image button or **Zen mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/battle SFX (result/crowd only without animation). Remembers last providers/models/mute across arenas/restarts; duel toggle shared. Clickable pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
+Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake in **Settings → Appearance → Motion → Animate the interface**; hide duel/audio via header image button or **Zen mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/battle SFX (result/crowd only without animation). Remembers last providers/models/mute across arenas/restarts; duel toggle shared. Clickable pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
 
 ![A samurai has won a round. The verdict and both answers follow below the duel](../images/screenshots/tpui-arena.png)
 
@@ -152,8 +195,9 @@ First scan reads all transcripts + Paseo history (minutes); open TPUI refreshes 
 
 ## Budgets and voice
 
-- **Settings → Budgets:** per-session token/USD caps (unlimited default); warns/requests stop while connected (providers may omit/round/delay totals, allowing overshoot).
-- **Settings → Voice:** empty-box hold-Space delay (default 2.0 s), local (`sherpa-onnx`, downloadable/removable `transcribe.cpp` GGUF) or OpenAI-compatible dictation/voice models, device (`Auto`/`GPU`/`CPU`), benchmark presets.
+**Settings → Budgets** sets token and US dollar limits per session. Check [model prices and effort hints](model-usage.md) before choosing a limit. **Reset to default** clears the draft limits. Choose **Apply budgets** to save. While connected, TPUI warns or requests a stop at the limit. Providers can omit, round or delay totals, so usage can exceed the limit.
+
+In **Settings → Voice**, **Test input** checks the system microphone locally for three seconds. **Hold Space to dictate** sets the delay in an empty message box (2.0 seconds by default). Choose a benchmark preset or configure the device (Auto, GPU or CPU) and provider. Models can run locally (sherpa-onnx or downloadable transcribe.cpp GGUF) or on an OpenAI-compatible service.
 
 ## Plugins and YOLO mode
 
@@ -164,14 +208,19 @@ First scan reads all transcripts + Paseo history (minutes); open TPUI refreshes 
 - In **Discover**, select **Install** and review the source. Choose **Trust and install** only if you trust the plugin to run with the daemon’s permissions.
 - Choose **Check for updates** on supported daemons. **Updates** lists available changes. **Update** applies the revision proposed by the daemon. Local checkouts stay under your control. Bundled plugins update with TurboPaseo.
 
+### Plugin controls
+
+See [bundled plugins](daemon.md#bundled-plugins) for installation and [Manager](../../plugins/paseo-manager/README.md) for voice commands and saved preferences.
+
 - **YOLO mode** (sidebar; hide in **Settings → Plugins**): auto-approve 15 min, 30 min, 1 h, or **Until turned off** (timer, **Add 15 min**, **Keep on**); `/yolo`, `/yolo off`, `/yolo log`. Shows if the daemon's `paseo-yolo` is on and can turn it off; for its UI open row → **Plugin UI** → **Turn on** (compile if prompted).
 - **Aliases** (`paseo-alias`): lists slash commands (search at >=6); appears after save, keeping form text+error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
 - **Daybreak / nested:** `paseo-daybreak` adds Codex **Daybreak** on New workspace (even with **Plugin UI**; other compiled-plugin composer items show in chats only). `nested-workspaces` is web-only (TPUI nests natively).
 - **Subscriptions** (`paseo-subscriptions`): accounts/limits, **Add account** (Claude, Codex, Grok Build, Antigravity, Muse Code), re-auth/rename/remove/confirmed banked reset; API keys, Azure/Bedrock/Vertex, proxies, shared session folders, and order stay on plugin page.
+- **Settings → Experimental** (unlocked by the 4th **Settings level**, **Experimental**, after `Simple`/`Standard`/`Expert`; also discoverable via Settings search or `Ctrl+K` **Open Experimental settings**, which switches the level to **Experimental**) surfaces opt-in preview toggles (**Porffor AOT compiled plugins**, **Official daemon plugin catalog**) with immediate persistence and **Reset all experimental features** when any flag is enabled.
 
 ## Bug reports
 
-Captures crash logs and can run an agent (most-used agent/model/thinking) to triage, file an issue, or draft a fix PR in `~/turbopaseo-bugs`, creating one workspace per bug under the **TurboPaseo Bug Triage** project. Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description+screenshots); agent asks in chat.
+TPUI captures crash logs and can run an agent (most-used agent/model/thinking) to triage, file an issue, or draft a fix PR in `~/turbopaseo-bugs`, creating one workspace per bug under the **TurboPaseo Bug Triage** project. Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description+screenshots); agent asks in chat.
 
 ### Automation levels and publishing
 
@@ -182,11 +231,15 @@ Captures crash logs and can run an agent (most-used agent/model/thinking) to tri
 
 ### Sandbox boundaries
 
+Check the provider before starting a bug report agent.
+
 - **Claude Code:** no network; edits only the bug checkout; reads nothing else in your home folder except build tools; prompts on outside host/file even in YOLO (**Full auto** denies); needs Paseo 0.21+, Linux `bubblewrap`+`socat`; broader Claude settings still apply.
 - **Codex / others:** unsandboxed; prompts before launch with active-mode permissions.
 - **Settings → Bug reports → Sandbox** turns sandboxing off.
 
 ### Crash detection and prerequisites
+
+TPUI checks for crashes at startup and when reconnecting to a local daemon.
 
 - Recurring crashes reuse Bug ID; skips prompts if PR open or **Don't ask again**.
 - Shows missing prereqs (Git, Rust, authenticated [GitHub CLI](https://cli.github.com)) with commands.
@@ -196,6 +249,8 @@ Captures crash logs and can run an agent (most-used agent/model/thinking) to tri
 
 ## Ambient views
 
+Use Stroll to see agent status, Vibe mode to hear activity or the graph to trace messages between agents.
+
 ### Stroll
 
 **Stroll** (`Ctrl+Shift+P`): running agents walk a promenade, idle doze on a bench, finished wait with a balloon; click opens.
@@ -204,7 +259,7 @@ Captures crash logs and can run an agent (most-used agent/model/thinking) to tri
 
 ### Vibe mode
 
-**Vibe mode** (`Ctrl+Shift+J`, sidebar footer disc): agents as record grooves/typefaces; actions play notes, pointer bends light, old captions drift. Repeating phrase = question (`J` jumps), resolving chord = done, silence = idle. Hold Space to dictate (release sends; tap stays open until Enter), ducking music 50%; words fly into label and pulse on send. Other boxes use `Ctrl+D`/mic. Built-in YOLO UI auto-enables on entry and restores on exit.
+**Vibe mode** (`Ctrl+Shift+J`, sidebar footer disc): agents as record grooves/typefaces; actions play notes, pointer bends light, old captions drift. Repeating phrase = question (`J` jumps), resolving chord = done, silence = idle. Hold Space to dictate (release sends; tap stays open until Enter), ducking music 50%; words fly into label and pulse on send. Other boxes use `Ctrl+D`/mic. Entry and exit leave YOLO mode unchanged; the top bar's lightning button turns it on.
 
 Top bar / `S` crossfades (2 s) 9 styles ([recorded notes](../../native/tpui/assets/instruments) + local synth; macOS/Windows default audio, macOS prompts once for mic; Linux PipeWire/PulseAudio/ALSA/FFmpeg): **Orbit** (organ swells, cellos, violins), **Focus** (upright piano, drone), **Drive** (kick, synth bass, backbeat claps), **Reggae** (steelpan, offbeat guitar, organ), **Jazz** (muted trumpet, upright bass, brushed drums), **Chiptune** (C64 SID arps, sawtooth bass), **Marimba** (wooden bars, hand drums), **Erhu** (erhu, guzheng, dizi flute, pipa tremolo), **Classic** (bells on read, louder plucks on bigger edits, drums on commands).
 
@@ -232,7 +287,7 @@ Sidebar palette icon previews themes on hover (click saves, Esc cancels); also *
 | --- | --- |
 | ![A conversation and its changes in the Windows Vista Aero theme](../images/screenshots/tpui-vista-aero.png) | ![A conversation and its changes in the macOS Liquid Glass theme](../images/screenshots/tpui-liquid-glass.png) |
 
-Double-click side-panel edge to fit visible text. Animations (slides, folds, rows/tabs/streams, curtain themes, composer light closing into rings: green done, amber question, red failure) are interactive from frame 1; disable in **Settings → Motion**.
+Double-click side-panel edge to fit visible text. Animations (slides, folds, rows/tabs/streams, curtain themes, composer light closing into rings: green done, amber question, red failure) are interactive from frame 1; disable in **Settings → Appearance → Motion**.
 
 Animated frames sync to refresh. Disabling **Settings → Appearance → VSync** redraws focused windows uncapped (more power, possible tearing; `--renderer glow` needs restart, ignored on Wayland). **Max FPS** (`Uncapped`, presets, 15-1000) caps animated repaints without waking idle frames or delaying input (min with VSync).
 

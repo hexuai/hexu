@@ -29,6 +29,7 @@ const STALL: Duration = Duration::from_secs(30);
 /// How long `flatpak`, which may have to download a runtime, or a tool of macOS may take.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_DOWNLOAD: u64 = 1 << 30;
+const MAX_API_RESPONSE: u64 = 4 << 20;
 /// Keeps two windows from updating at once.
 const LOCK: &str = "update.lock";
 /// The last release installed for each package.
@@ -42,9 +43,28 @@ const MAC_APP_EXE_REL: &str = "Contents/MacOS/TPUI";
 
 type Result<T> = std::result::Result<T, String>;
 
-/// The version to show. Releases of the same Paseo version differ only in their tag.
+/// The embedded release tag if this binary was built from a tagged TurboPaseo release.
+pub fn release_tag() -> Option<&'static str> {
+    TAG.map(str::trim).filter(|tag| !tag.is_empty())
+}
+
+/// Extracts the display version string from a release tag (`tpui-v1.0.0` -> `1.0.0`,
+/// `v0.23.0-tp-12` -> `0.23.0-tp-12`).
+pub fn version_from_tag(tag: &str) -> Option<&str> {
+    let trimmed = tag.trim();
+    let stripped = trimmed
+        .strip_prefix("tpui-v")
+        .or_else(|| trimmed.strip_prefix('v'))
+        .unwrap_or(trimmed);
+    (!stripped.is_empty()).then_some(stripped)
+}
+
+/// The version to show. Independent TPUI releases use `tpui-vX.Y.Z` tags; legacy combined
+/// releases use `vX.Y.Z-tp-N` tags.
 pub fn version() -> &'static str {
-    TAG.and_then(|tag| tag.strip_prefix('v')).unwrap_or(env!("CARGO_PKG_VERSION"))
+    release_tag()
+        .and_then(version_from_tag)
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// Base URL for GitHub releases (`TPUI_GITHUB` override in tests).
@@ -162,6 +182,17 @@ impl Package {
     #[cfg(not(any(all(any(target_os = "linux", windows), target_arch = "x86_64"), target_os = "macos")))]
     const fn of_this_process() -> Option<Self> {
         None
+    }
+
+    /// Release asset filename downloaded for this package.
+    fn asset_name(&self) -> &'static str {
+        match self {
+            Self::File { asset, .. } => asset,
+            #[cfg(target_os = "linux")]
+            Self::Flatpak => "tpui-linux-x64.flatpak",
+            #[cfg(target_os = "macos")]
+            Self::App(_) => "tpui-macos.dmg",
+        }
     }
 
     /// Tells packages apart in [`INSTALLED`].
@@ -533,22 +564,112 @@ fn agent(base: &str, redirects: u32) -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
+fn api_base(base: &str) -> String {
+    let trimmed = base.trim_end_matches('/');
+    if trimmed == "https://github.com" {
+        "https://api.github.com".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn is_valid_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+struct ApiRelease {
+    #[serde(default)]
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<ApiAsset>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+struct ApiAsset {
+    #[serde(default)]
+    name: String,
+}
+
+/// Picks the newest non-draft, non-prerelease release containing `asset`, supporting both
+/// `tpui-v*` and legacy `v*-tp-*` tags.
+fn select_latest_ui_tag(releases: &[ApiRelease], asset: &str) -> Option<String> {
+    let mut best: Option<&str> = None;
+    for release in releases {
+        if release.draft || release.prerelease || !is_valid_tag(&release.tag_name) {
+            continue;
+        }
+        if !release.assets.iter().any(|entry| entry.name == asset) {
+            continue;
+        }
+        if best.is_none_or(|current| is_newer(&release.tag_name, current)) {
+            best = Some(&release.tag_name);
+        }
+    }
+    best.map(str::to_owned)
+}
+
+fn fetch_releases_list(base: &str) -> Result<Vec<ApiRelease>> {
+    let url = format!("{}/repos/{REPO}/releases?per_page=20", api_base(base));
+    let response = agent(base, 5)
+        .get(&url)
+        .header("accept", "application/vnd.github+json")
+        .call()
+        .map_err(failed(&url))?;
+    let mut text = String::new();
+    response
+        .into_body()
+        .into_with_config()
+        .limit(MAX_API_RESPONSE)
+        .reader()
+        .read_to_string(&mut text)
+        .map_err(failed(&url))?;
+    serde_json::from_str(&text).map_err(failed(&url))
+}
+
 /// The tag of the newest release. Its page redirects there, without the request limit of the API.
 pub fn latest_tag(base: &str) -> Result<String> {
     let url = format!("{base}/{REPO}/releases/latest");
     let response = agent(base, 0).get(&url).call().map_err(failed(&url))?;
     let target = response.headers().get("location").and_then(|value| value.to_str().ok());
     let tag = target.and_then(|url| url.rsplit_once("/releases/tag/")).map_or("", |(_, tag)| tag);
-    let is_tag = !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
-    is_tag.then(|| tag.to_owned()).ok_or_else(|| format!("{url}: no release"))
+    is_valid_tag(tag).then(|| tag.to_owned()).ok_or_else(|| format!("{url}: no release"))
 }
 
-/// Compares the numbers of two tags such as `v0.23.0-tp-6`.
+/// Resolves the newest non-draft, non-prerelease release containing `asset` (supporting both
+/// `tpui-v*` and `v*-tp-*` tags), falling back to `/releases/latest` if the API is unavailable.
+pub fn latest_tag_for_asset(base: &str, asset: &str) -> Result<String> {
+    match fetch_releases_list(base) {
+        Ok(releases) => {
+            if let Some(tag) = select_latest_ui_tag(&releases, asset) {
+                return Ok(tag);
+            }
+            latest_tag(base)
+        }
+        Err(api_err) => {
+            log::debug!("releases API lookup failed ({api_err}); falling back to /releases/latest");
+            latest_tag(base)
+        }
+    }
+}
+
+/// Compares two release tags for TPUI updates. Dedicated `tpui-v*` tags (independent TPUI semver)
+/// sort ahead of legacy `v*-tp-*` tags so `v0.23.0-tp-12 -> tpui-v1.0.0 -> tpui-v1.0.1` is
+/// strictly monotonic and never collides with daemon release tags.
 pub fn is_newer(tag: &str, than: &str) -> bool {
-    let numbers = |tag: &str| -> Vec<u64> {
-        tag.split(|c: char| !c.is_ascii_digit()).filter_map(|number| number.parse().ok()).collect()
+    let key = |tag: &str| -> (u8, Vec<u64>) {
+        let track = u8::from(tag.starts_with("tpui-v"));
+        let numbers = tag
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|number| number.parse().ok())
+            .collect();
+        (track, numbers)
     };
-    numbers(tag) > numbers(than)
+    key(tag) > key(than)
 }
 
 /// Writes a file of the release `tag` to the new file `to`, compares it with its published sum,
@@ -615,16 +736,6 @@ impl ReleaseStatus {
     pub fn is_busy(&self) -> bool {
         matches!(self, Self::Checking | Self::Downloading(_))
     }
-
-    pub fn note(&self) -> Option<String> {
-        match self {
-            Self::Idle | Self::UpToDate { .. } | Self::Installed { .. } => None,
-            Self::Checking => Some("Checking for updates".into()),
-            Self::Downloading(tag) => Some(format!("Downloading {tag}")),
-            Self::Available { latest } => Some(format!("{latest} is available.")),
-            Self::Failed(error) => Some(error.clone()),
-        }
-    }
 }
 
 /// Checks for a new release and, when `install` is true, downloads and installs it.
@@ -636,7 +747,7 @@ fn check_with(
     install: bool,
     tell: impl Fn(ReleaseStatus),
 ) -> Result<CheckOutcome> {
-    let tag = latest_tag(base)?;
+    let tag = latest_tag_for_asset(base, package.asset_name())?;
     if !is_newer(&tag, own) {
         return Ok(CheckOutcome::UpToDate { tag });
     }
@@ -693,8 +804,6 @@ pub struct Releases {
     updates: Receiver<ReleaseStatus>,
     /// Detailed status of release checks and downloads.
     pub status: ReleaseStatus,
-    /// What is being installed, or why a release was not.
-    pub note: Option<String>,
 }
 
 impl Releases {
@@ -778,7 +887,6 @@ impl Releases {
             wake,
             updates,
             status: ReleaseStatus::Idle,
-            note: None,
         })
     }
 
@@ -786,7 +894,6 @@ impl Releases {
     pub fn check_now(&mut self) {
         if !self.status.is_busy() {
             self.status = ReleaseStatus::Checking;
-            self.note = self.status.note();
             let _ = self.wake.try_send(Wake::ManualCheck);
         }
     }
@@ -795,18 +902,16 @@ impl Releases {
     pub fn install_now(&mut self) {
         if !self.status.is_busy() {
             self.status = ReleaseStatus::Checking;
-            self.note = self.status.note();
             let _ = self.wake.try_send(Wake::ManualInstall);
         }
     }
 
-    /// Takes the setting, which looks for a release at once when it was turned on, and new notes.
+    /// Takes the setting, which looks for a release at once when it was turned on, and the latest status.
     pub fn poll(&mut self, is_on: bool) {
         if !self.is_on.swap(is_on, Ordering::Relaxed) && is_on {
             let _ = self.wake.try_send(Wake::Auto);
         }
         while let Ok(status) = self.updates.try_recv() {
-            self.note = status.note();
             self.status = status;
         }
     }
@@ -881,12 +986,36 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Mutex;
 
-    /// Serves one release with `files`, and lists the requests.
+    /// Serves one release with `files` (via both the releases API and `/releases/latest`),
+    /// and lists the requests.
     fn serve(tag: &str, files: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let assets: Vec<serde_json::Value> = if files.is_empty() {
+            vec![serde_json::json!({ "name": "tpui" })]
+        } else {
+            files.iter().map(|(name, _)| serde_json::json!({ "name": name })).collect()
+        };
+        let api_body = serde_json::json!([{
+            "tag_name": tag,
+            "draft": false,
+            "prerelease": false,
+            "assets": assets,
+        }])
+        .to_string()
+        .into_bytes();
+        serve_custom(tag, Some(api_body), files.into_iter().map(|(n, b)| (tag.to_owned(), n, b)).collect())
+    }
+
+    /// Serves custom `/releases/latest`, optional `/repos/{REPO}/releases` JSON (or 403 when None),
+    /// and downloadable `(tag, asset, bytes)` entries.
+    fn serve_custom(
+        latest_tag: &str,
+        api_json: Option<Vec<u8>>,
+        files: Vec<(String, String, Vec<u8>)>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let base = format!("http://{}", listener.local_addr().expect("an address"));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let (tag, asked) = (tag.to_owned(), seen.clone());
+        let (latest_tag, asked) = (latest_tag.to_owned(), seen.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.expect("a connection");
@@ -894,12 +1023,18 @@ mod tests {
                 let line = lines.next().expect("a request").expect("text");
                 let path = line.split(' ').nth(1).expect("a path").to_owned();
                 while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
-                let found = files.iter().find(|(name, _)| path == format!("/{REPO}/releases/download/{tag}/{name}"));
+                let found = files
+                    .iter()
+                    .find(|(tag, name, _)| path == format!("/{REPO}/releases/download/{tag}/{name}"));
                 let (head, body) = match found {
+                    _ if path.starts_with(&format!("/repos/{REPO}/releases")) => match &api_json {
+                        Some(json) => ("200 OK\r\nContent-Type: application/json".to_owned(), &json[..]),
+                        None => ("403 Forbidden".to_owned(), &[][..]),
+                    },
                     _ if path == format!("/{REPO}/releases/latest") => {
-                        (format!("302 Found\r\nLocation: http://x/{REPO}/releases/tag/{tag}"), &[][..])
+                        (format!("302 Found\r\nLocation: http://x/{REPO}/releases/tag/{latest_tag}"), &[][..])
                     }
-                    Some((_, body)) => ("200 OK".to_owned(), &body[..]),
+                    Some((_, _, body)) => ("200 OK".to_owned(), &body[..]),
                     None => ("404 Not Found".to_owned(), &[][..]),
                 };
                 asked.lock().expect("the list").push(path);
@@ -997,7 +1132,7 @@ mod tests {
             assert_eq!(folder.program(), "old", "{name}");
             assert_eq!(folder.names(), ["app"], "{name}");
             let notes = notes.into_inner().expect("notes");
-            let last = notes.last().and_then(ReleaseStatus::note).expect("a note");
+            let Some(ReleaseStatus::Failed(last)) = notes.last() else { panic!("{notes:?}") };
             assert!(last.starts_with("v9 is available") && last.contains(why), "{last}");
         }
     }
@@ -1265,9 +1400,183 @@ mod tests {
             ("v0.23.1", "v0.23.0-tp-6"),
             ("v0.23.0", "v0.22.4-14"),
             ("v0.0.1", "v0"),
+            // Decoupled TPUI releases: legacy v0.23.0-tp-12 -> tpui-v1.0.0 -> tpui-v1.0.1
+            ("tpui-v1.0.0", "v0.23.0-tp-12"),
+            ("tpui-v1.0.1", "tpui-v1.0.0"),
+            ("tpui-v1.0.0-1", "tpui-v1.0.0"),
+            ("tpui-v0.23.2-1", "v0.23.0-tp-12"),
+            // Daemon tags never override dedicated tpui-v* releases, even at the same semver.
+            ("tpui-v1.0.0", "v1.0.0-tp-1"),
         ] {
             assert!(is_newer(new, old) && !is_newer(old, new), "{new} {old}");
         }
         assert!(!is_newer("v0.23.0-tp-6", "v0.23.0-tp-6"));
+        assert!(!is_newer("tpui-v1.0.0", "tpui-v1.0.0"));
+    }
+
+    #[test]
+    fn version_from_tag_strips_tpui_and_legacy_prefixes() {
+        assert_eq!(version_from_tag("tpui-v1.0.0"), Some("1.0.0"));
+        assert_eq!(version_from_tag("tpui-v1.0.1"), Some("1.0.1"));
+        assert_eq!(version_from_tag("v0.23.0-tp-12"), Some("0.23.0-tp-12"));
+        assert_eq!(version_from_tag("v1.0.0"), Some("1.0.0"));
+        assert_eq!(version_from_tag(""), None);
+        assert_eq!(version_from_tag("tpui-v"), None);
+    }
+
+    #[test]
+    fn select_latest_ui_tag_handles_mixed_tracks_drafts_prereleases_and_missing_assets() {
+        let releases = vec![
+            ApiRelease {
+                tag_name: "tpui-v1.0.2".into(),
+                draft: true,
+                prerelease: false,
+                assets: vec![ApiAsset { name: "tpui-linux-x64.AppImage".into() }],
+            },
+            ApiRelease {
+                tag_name: "tpui-v1.0.2-rc1".into(),
+                draft: false,
+                prerelease: true,
+                assets: vec![ApiAsset { name: "tpui-linux-x64.AppImage".into() }],
+            },
+            ApiRelease {
+                tag_name: "tpui-v1.0.1".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![
+                    ApiAsset { name: "tpui-linux-x64.AppImage".into() },
+                    ApiAsset { name: "tpui-windows-x64.exe".into() },
+                ],
+            },
+            ApiRelease {
+                tag_name: "v0.23.1-tp-1".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![
+                    ApiAsset { name: "paseo-tp-linux-x64".into() },
+                    ApiAsset { name: "tpui-linux-x64.AppImage".into() },
+                    ApiAsset { name: "tpui-macos.dmg".into() },
+                ],
+            },
+            ApiRelease {
+                tag_name: "tpui-v1.0.0".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![
+                    ApiAsset { name: "tpui-linux-x64.AppImage".into() },
+                    ApiAsset { name: "tpui-macos.dmg".into() },
+                ],
+            },
+            ApiRelease {
+                tag_name: "v0.23.0-tp-12".into(),
+                draft: false,
+                prerelease: false,
+                assets: vec![
+                    ApiAsset { name: "tpui-linux-x64.AppImage".into() },
+                    ApiAsset { name: "tpui-macos.dmg".into() },
+                    ApiAsset { name: "tpui-windows-x64.exe".into() },
+                ],
+            },
+        ];
+
+        // Linux AppImage picks newest non-draft/non-prerelease tpui-v1.0.1.
+        assert_eq!(
+            select_latest_ui_tag(&releases, "tpui-linux-x64.AppImage").as_deref(),
+            Some("tpui-v1.0.1")
+        );
+        // macOS DMG is missing from tpui-v1.0.1, so it picks tpui-v1.0.0 over legacy v0.23.1-tp-1.
+        assert_eq!(
+            select_latest_ui_tag(&releases, "tpui-macos.dmg").as_deref(),
+            Some("tpui-v1.0.0")
+        );
+        // Before any tpui-v* release exists, legacy v*-tp-* releases still resolve cleanly.
+        let legacy_only = vec![releases[3].clone(), releases[5].clone()];
+        assert_eq!(
+            select_latest_ui_tag(&legacy_only, "tpui-linux-x64.AppImage").as_deref(),
+            Some("v0.23.1-tp-1")
+        );
+    }
+
+    #[test]
+    fn upgrades_across_make_latest_false_tpui_releases_and_falls_back_on_api_error() {
+        let (folder, package) = Folder::new("decoupled");
+        let state = folder.0.join("state");
+        let v100 = b"#!/bin/sh\n# 1.0.0\n[ \"$1\" = --version ]\n";
+        let v101 = b"#!/bin/sh\n# 1.0.1\n[ \"$1\" = --version ]\n";
+
+        // /releases/latest stays at v0.23.0-tp-12 while tpui-v1.0.0 is published with make_latest: false.
+        let api_v100 = serde_json::json!([
+            {
+                "tag_name": "tpui-v1.0.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{ "name": "tpui" }, { "name": "tpui.sha256" }]
+            },
+            {
+                "tag_name": "v0.23.0-tp-12",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{ "name": "tpui" }, { "name": "paseo-tp-linux-x64" }]
+            }
+        ])
+        .to_string()
+        .into_bytes();
+        let (base_v100, _) = serve_custom(
+            "v0.23.0-tp-12",
+            Some(api_v100),
+            vec![
+                ("tpui-v1.0.0".into(), "tpui".into(), v100.into()),
+                ("tpui-v1.0.0".into(), "tpui.sha256".into(), sum(v100)),
+            ],
+        );
+        assert_eq!(
+            check_with(&package, &base_v100, "v0.23.0-tp-12", &state, true, |_| {}),
+            Ok(CheckOutcome::Installed { tag: "tpui-v1.0.0".into() })
+        );
+        assert_eq!(folder.program().as_bytes(), v100);
+
+        // Next release tpui-v1.0.1 upgrades cleanly from tpui-v1.0.0.
+        let api_v101 = serde_json::json!([
+            {
+                "tag_name": "tpui-v1.0.1",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{ "name": "tpui" }, { "name": "tpui.sha256" }]
+            },
+            {
+                "tag_name": "tpui-v1.0.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{ "name": "tpui" }]
+            }
+        ])
+        .to_string()
+        .into_bytes();
+        let (base_v101, _) = serve_custom(
+            "v0.23.0-tp-12",
+            Some(api_v101),
+            vec![
+                ("tpui-v1.0.1".into(), "tpui".into(), v101.into()),
+                ("tpui-v1.0.1".into(), "tpui.sha256".into(), sum(v101)),
+            ],
+        );
+        assert_eq!(
+            check_with(&package, &base_v101, "tpui-v1.0.0", &state, true, |_| {}),
+            Ok(CheckOutcome::Installed { tag: "tpui-v1.0.1".into() })
+        );
+        assert_eq!(folder.program().as_bytes(), v101);
+
+        // When the releases API is rate-limited (403), latest_tag_for_asset falls back to /releases/latest
+        // without downgrading an already-installed tpui-v1.0.1 build.
+        let (base_fallback, seen) = serve_custom("v0.23.0-tp-12", None, Vec::new());
+        assert_eq!(latest_tag_for_asset(&base_fallback, "tpui"), Ok("v0.23.0-tp-12".into()));
+        assert_eq!(
+            check_with(&package, &base_fallback, "tpui-v1.0.1", &state, true, |_| {}),
+            Ok(CheckOutcome::UpToDate { tag: "v0.23.0-tp-12".into() })
+        );
+        assert!(
+            seen.lock().expect("requests").iter().any(|p| p == &format!("/{REPO}/releases/latest")),
+            "expected fallback to /releases/latest"
+        );
     }
 }

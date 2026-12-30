@@ -1,6 +1,12 @@
 # Performance
 
+Start with a [benchmark report](#performance-document-set) for comparisons and raw data. Use the [measurement log](#measurement-log) to find individual changes, test conditions and rejected alternatives.
+
+[All documentation](../README.md) · [Desktop](performance-tpui.md) · [Daemon](performance-runtime.md) · [Benchmark files](benchmarks/)
+
 ## Performance Document Set
+
+Open an HTML file locally for the interactive report. The JSON files contain the underlying data.
 
 - [TPUI frame budgets, scaling, flamegraphs](performance-tpui.md): retained GPU panels, `N=1..100K`, Find, Markdown, skills ([report](benchmarks/tpui-perf.html), [JSON](benchmarks/tpui-perf.json), [flamegraphs](performance-tpui.md#interactive-flamegraph-and-regression-index))
 - [Native Porffor runtime & subsystems](performance-runtime.md): vs Node, patches 24-26, PTY, `node:sqlite`, `native/xterm` ([flamegraph](benchmarks/porffor-flamegraph.html), [primitive sweep](benchmarks/porffor-primitive-sweep.html), [PTY JSON](benchmarks/porffor-pty-bench.json))
@@ -10,7 +16,29 @@
 
 `bun scripts/perf-charts.ts` redraws SVGs from JSON: [frame time](../images/charts/perf-tpui-frametime.svg), [TPUI scaling](../images/charts/perf-tpui-scaling.svg), [TPUI speedups](../images/charts/perf-tpui-speedups.svg), [runtime](../images/charts/perf-runtime-comparison.svg), [TPUI flamegraphs](../images/charts/perf-flamegraph-tpui.svg), [Porffor flamegraph](../images/charts/perf-flamegraph-porffor.svg), [speech & storage](../images/charts/perf-speech-and-storage.svg); README charts ([light](../images/charts/perf-readme-light.svg), [dark](../images/charts/perf-readme-dark.svg)) use [performance-tpui.md](performance-tpui.md) medians.
 
+## Measurement log
+
+Use the links in each row to compare changes to the same part of the system.
+
+| Area | Measurements |
+| --- | --- |
+| Frame costs | [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
+| Navigation | [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
+| Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
+| Ambient views | [Graph labels](#agent-graph-label-placement) · [Graph drawing](#agent-graph-drawing) · [Vibe sky](#sky-of-vibe-mode) · [Spoken words](#spoken-words-in-vibe-mode) |
+| Terminal | [Painting](#painting-a-full-terminal) · [Readiness](#native-terminal-readiness) · [Wire codec](#porffor-patches-2426-and-the-terminal-codec) |
+| Runtime and builds | [Large heaps](#daemon-latency-with-a-large-heap) · [Static Linux binaries](#static-linux-programs) · [Profile-guided build](#profile-guided-build) · [TP3 and PGO](#turbopaseo-binary-wire-v3-tp3--2-stage-pgo-tpui--tp3_nativenode) · [Repository-wide changes](#full-repository-optimization-pass-8dd4e99--b4a6358) |
+| Earlier comparisons | [v0.22.4-8](#paseo-v0224-8) · [Alpha 28](#paseo-v0224-on-porffor-alpha-28) · [v0.20.0](#paseo-v0200) · [Paseo Bun](#paseo-bun-performance-port) |
+
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.
+
+## Workspace picker
+
+The [picker](../../native/tpui/src/ui/workspace_picker.rs) groups workspaces when the menu opens or the query, project data, workspace data or nesting changes. Scrolling visits the visible rows plus one extra row. The schedule trigger remembers the workspace for its current folder until the folder or workspace revision changes.
+
+On a four-core Linux Sortie VM, the original Spydr menu laid out 128 choices per pass in about 1.05 ms in a warm debug build. The work-count test bounds layout to 11 rows in a 640 × 520 window with 154 workspaces.
+
+With 128 project roots and 63 icons, ten icon misses took 43 to 48 µs scanning the roots and 1.79 to 1.86 µs checking ancestors from the closest first. Each of three alternating runs averaged 10,000 batches in an isolated Rust 1.101.0 probe compiled with `-O`. Neither measurement covers release frame time.
 
 ## Settings plugin list
 
@@ -130,6 +158,10 @@ Changes: palette-only paint on typing/non-theme arrows; `tracked.rs` dirty count
 
 2026-12-29, VM `bench-fast`, `main` vs `cf691e0`, 3 alternating `--bench-scale` (µs, noise): `message.agent` `5.6-6.6→5.6`, `switch.seen` `1,727-1,807→1,754-1,806`, `frame.hover` `1,038-1,060→1,027-1,049`, `frame.scroll` `1,168-1,192→1,161-1,190`, `frame.sidebar` `228-230→228-230`. Setup 0.18 ms; 1st frame `102.1→103.5 ms` (12 Xvfb runs); `--bench-digest` 15/1,345 diffs (`palette.All`/`Commands`, `view.Settings`, deterministic); `strip="debuginfo"` keeps ~14.5 MB symbols in 120.4 MB binary.
 
+## Interface review
+
+2026-12-30, 4-core Xeon VM (no counters, clock switches between two speeds), `bench-fast`, `main` vs `09d327b`, 10 alternating `--bench-scale` (median µs, noise ±1%): `frame.scroll=100` `592→592`, `frame.sidebar=100` `346→344`, `frame.hover=1000` `1,034→1,030`, `frame.board=100` `628→636`, `switch.new=100` `3,265→3,235`, `switch.seen=100` `1,530→1,546`, `compose.type=1000` `874→868`, `palette.type=1000` `2,227→2,295` (stricter title matching), `find.type=10` `954→984`.
+
 ## Favorites in the statistics
 
 2026-12-29, load 44-92, 7.8 GB `paseo.db` (2.0M rows, ~14K messages), `release` (1 run each): full scan (warmed 2nd) `27.4 s` (8,815 prompts) vs `(scope, type)` index `3.3 s` (8,814; +1 arrived; later scans delta-only; ~90 dup-ID drops fixed via `(id, time)`). Fast hasher on 97,630 usage rows (4 alternating, load >100): ins `9.36→8.05G`, cyc `9.07→9.33G` (no time gain).
@@ -232,7 +264,7 @@ Load-independent UI work (before → now; p50 `(p95)` ins, p50 misses, p50 alloc
 ### Native, Porffor, xterm, and CLI improvements
 
 - PTY (`4367359`, `native/pty/pty.c`, `native/porffor/pty.mjs`): 1 MB `415.8→115.4 ms` / `12.88→8.27 ms` CPU / `33→24` events; 10 MB `3,888.9→1,758.8` / `104.4→80.8 ms`; idle `0.067→0.034 ms/s`.
-- `node:sqlite` (`29b99e4`, `patches/porffor/31-runtime-node-sqlite-cache-prepared-statements.patch`): 5K `.run()` `25.2→10.9`, `.get()` `28.3→13.0`, 50K `.all()` `48.0→36.5 ms`.
+- `node:sqlite` (`29b99e4`, `patches/porffor/06-runtime-node-add-node-sqlite-through-node-ffi.patch`, originally patch `31`): 5K `.run()` `25.2→10.9`, `.get()` `28.3→13.0`, 50K `.all()` `48.0→36.5 ms`.
 - `SerializeAddon` (`dcd5cb4`, `native/xterm`, identical hash): 2K `233.8→74.8`, 5K `612.4→179.9 ms`.
 - `tp/{daemon,index}.ts` (`ad67d4c`): dropped redundant `daemon status`, `Buffer.concat` copies, unchanged downloads (`.sha256` pre-check).
 

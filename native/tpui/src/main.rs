@@ -23,11 +23,13 @@ mod cpu_limit;
 mod crash;
 mod cua;
 mod daemon_socket;
+mod deep_link;
 mod device_auth;
 mod dictation;
 mod diff_cache;
 mod diff_highlight;
 mod diff_stream;
+mod display;
 mod file_dialog;
 #[cfg(target_os = "linux")]
 mod flatpak_portal;
@@ -144,13 +146,13 @@ impl StartupPreload {
     fn spawn(daemon_url: String, config: &AppConfig, theme: ThemeKind) -> Self {
         let ui_font_size = config.ui_font_size;
         let mono_font = config.mono_font.clone();
-        let win2k = theme == ThemeKind::Windows2000;
+        let is_classic = theme.has_classic_font();
         let (fonts_tx, fonts_rx) = crossbeam_channel::bounded(1);
         let _ = std::thread::Builder::new()
             .name("tpui-init-fonts".into())
             .spawn(move || {
                 perf::lower_worker_thread_priority();
-                let mut fonts = theme::fonts_of(win2k);
+                let mut fonts = theme::fonts_of(is_classic);
                 mono_font::add_to(&mut fonts, &mono_font);
                 let _ = fonts_tx.send(fonts);
             });
@@ -197,6 +199,7 @@ impl eframe::egui_wgpu::CallbackTrait for WgpuDrawProbe {
 struct PaseoApp {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     tabbar: Option<tabbar::Server>,
+    deep_link_server: Option<deep_link::Server>,
     state: AppState,
     ctx: egui::Context,
     /// `None` if no session storage path exists.
@@ -211,7 +214,6 @@ struct PaseoApp {
     /// The time of the last frame that was shown.
     shown_at: Option<f64>,
     first_ui_finished: bool,
-    frame_pacer: frame_pacer::SharedFramePacer,
     #[cfg(feature = "bench")]
     script: Option<bench::Script>,
 }
@@ -226,6 +228,7 @@ impl PaseoApp {
         session: Option<(PathBuf, Session)>,
         preload: StartupPreload,
         bench_startup: bool,
+        initial_deep_link: Option<deep_link::DeepLink>,
     ) -> Self {
         startup_perf::mark("app_new_start");
 
@@ -254,7 +257,7 @@ impl PaseoApp {
             fonts
         });
         startup_perf::mark("after_font_definitions");
-        if theme_kind == ThemeKind::Windows2000 {
+        if theme_kind.has_classic_font() {
             win2k::text_rendering(&text_rendering).apply_to(&mut fonts);
         } else {
             text_rendering.apply_to(&mut fonts);
@@ -339,13 +342,15 @@ impl PaseoApp {
         // promoted.
         perf::set_frame_threads_realtime(state.config.vsync);
         perf::promote_ui_thread_realtime();
-        let frame_pacer = frame_pacer::SharedFramePacer::new(state.config.max_fps);
         {
-            let pacer = frame_pacer.clone();
+            let pacer = state.frame_pacer.clone();
             cc.egui_ctx.map_request_repaint_callback(move |mut info| {
                 info.delay = pacer.pace_delay(info.delay);
                 info
             });
+        }
+        if let Some(link) = initial_deep_link {
+            state.handle_deep_link(link, &cc.egui_ctx);
         }
         startup_perf::mark("app_new_end");
         Self {
@@ -355,6 +360,13 @@ impl PaseoApp {
             } else {
                 tabbar::Server::start(cc.egui_ctx.clone())
                     .map_err(|err| log::warn!("could not start tab bar control: {err}"))
+                    .ok()
+            },
+            deep_link_server: if bench_startup {
+                None
+            } else {
+                deep_link::Server::start(cc.egui_ctx.clone())
+                    .map_err(|err| log::debug!("could not start deep-link listener: {err}"))
                     .ok()
             },
             state,
@@ -369,7 +381,6 @@ impl PaseoApp {
             first_ui_started: false,
             shown_at: None,
             first_ui_finished: false,
-            frame_pacer,
             #[cfg(feature = "bench")]
             script: bench::Script::from_env(),
         }
@@ -422,9 +433,6 @@ impl PaseoApp {
             if self.state.update_status != releases.status {
                 self.state.update_status.clone_from(&releases.status);
             }
-            if self.state.update_note != releases.note {
-                self.state.update_note.clone_from(&releases.note);
-            }
         }
         if !self.state.takes_restart(paused) {
             return;
@@ -451,9 +459,29 @@ fn with_vsync(
     eframe::egui_wgpu::SurfaceConfig { present_mode, ..surface }
 }
 
+/// Returns the updated surface config when `vsync` differs from `surface`, or `None` if already in sync.
+fn vsync_surface_update(
+    surface: Option<eframe::egui_wgpu::SurfaceConfig>,
+    vsync: bool,
+) -> Option<eframe::egui_wgpu::SurfaceConfig> {
+    let surface = surface?;
+    let wanted = with_vsync(surface, vsync);
+    (wanted != surface).then_some(wanted)
+}
+
+/// Applies `vsync` to `frame`'s wgpu surface configuration on the current frame.
+fn sync_vsync(frame: &mut eframe::Frame, vsync: bool) -> bool {
+    let Some(wanted) = vsync_surface_update(frame.wgpu_surface_config(), vsync) else {
+        return false;
+    };
+    frame.set_wgpu_surface_config(wanted);
+    perf::set_frame_threads_realtime(vsync);
+    true
+}
+
 impl eframe::App for PaseoApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        self.frame_pacer.begin_frame();
+        self.state.frame_pacer.begin_frame();
         if self.state.palette.win2k {
             win2k::steer_scroll_bars(ctx, input);
         }
@@ -473,6 +501,14 @@ impl eframe::App for PaseoApp {
         if let Some(tabbar) = &self.tabbar {
             tabbar.poll(&mut self.state);
         }
+        if let Some(server) = &self.deep_link_server {
+            for link in server.poll() {
+                self.state.handle_deep_link(link, ctx);
+            }
+        }
+        for link in deep_link::drain_platform_incoming(ctx) {
+            self.state.handle_deep_link(link, ctx);
+        }
         // Input clock freezes while hidden.
         let hidden = self.shown_at == Some(ctx.input(|i| i.time)) && ctx.current_pass_index() == 0;
         if hidden {
@@ -486,14 +522,6 @@ impl eframe::App for PaseoApp {
             startup_perf::mark("first_ui_start");
         }
         self.shown_at = Some(ui.input(|i| i.time));
-        if let Some(surface) = frame.wgpu_surface_config() {
-            let vsync = self.state.config.vsync;
-            let wanted = with_vsync(surface, vsync);
-            if wanted != surface {
-                frame.set_wgpu_surface_config(wanted);
-                perf::set_frame_threads_realtime(vsync);
-            }
-        }
         crash::set_page(self.state.active_view);
         #[cfg(target_os = "ios")]
         ios_host::poll(&mut self.state);
@@ -514,7 +542,11 @@ impl eframe::App for PaseoApp {
         }
         #[cfg(not(target_os = "ios"))]
         ui::render_app(ui, &mut self.state);
-        self.frame_pacer.set_max_fps(self.state.config.max_fps);
+        // Sync after UI runs so VSync and Max FPS changes apply on this exact frame before paint.
+        self.state.sync_max_fps(&self.ctx);
+        if sync_vsync(frame, self.state.config.vsync) {
+            self.state.on_vsync_changed(&self.ctx);
+        }
         #[cfg(not(target_os = "ios"))]
         self.poll_update();
         if let Some(session) = &mut self.session
@@ -565,6 +597,8 @@ impl eframe::App for PaseoApp {
 
     #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = self.state.dictation.stop_all();
+        dictation::flush_output_mute();
         self.state.shutdown_browser();
         self.wayland_dnd_guard = None;
         if self.bench_startup {
@@ -579,6 +613,7 @@ impl eframe::App for PaseoApp {
 
 struct CliArgs {
     url: Option<String>,
+    deep_link: Option<String>,
     password: Option<String>,
     theme: Option<ThemeKind>,
     titlebar: Option<TitlebarStyle>,
@@ -594,7 +629,12 @@ struct CliArgs {
 }
 
 fn parse_args() -> CliArgs {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from(iter: impl IntoIterator<Item = String>) -> CliArgs {
     let mut url = std::env::var("PASEO_DAEMON_URL").ok();
+    let mut deep_link = None;
     let mut password = std::env::var("PASEO_DAEMON_PASSWORD").ok();
     let mut theme = None;
     let mut titlebar = None;
@@ -609,12 +649,17 @@ fn parse_args() -> CliArgs {
     let mut aot_plugins = std::env::var("TPUI_AOT_PLUGINS")
         .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
 
-    let mut args = std::env::args().skip(1).peekable();
+    let mut args = iter.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--url" => {
                 if let Some(v) = args.next() {
                     url = Some(v);
+                }
+            }
+            "--open-url" => {
+                if let Some(v) = args.next() {
+                    deep_link = Some(v);
                 }
             }
             "--password" => {
@@ -679,12 +724,16 @@ fn parse_args() -> CliArgs {
                 eprintln!("This build has no {flag}. Some benchmarks need --features bench.");
                 std::process::exit(2);
             }
+            candidate if deep_link.is_none() && deep_link::looks_like_deep_link(candidate) => {
+                deep_link = Some(candidate.to_owned());
+            }
             _ => {}
         }
     }
 
     CliArgs {
         url,
+        deep_link,
         password,
         theme,
         titlebar,
@@ -1233,6 +1282,23 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    let initial_deep_link = if let Some(raw_url) = args.deep_link.as_deref() {
+        match deep_link::parse(raw_url) {
+            Ok(parsed) => {
+                if !args.bench_startup && deep_link::try_forward_to_running(raw_url) {
+                    return Ok(());
+                }
+                Some(parsed)
+            }
+            Err(err) => {
+                log::warn!("ignoring invalid deep link argument: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     if let Some(dir) = session::state_dir().filter(|_| config.builtin_plugin_uis.use_bug_reports()) {
         crash::install(&dir);
     }
@@ -1273,9 +1339,11 @@ fn main() -> eframe::Result {
     let mut wgpu_setup = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     wgpu_setup.instance_descriptor.backends =
         eframe::wgpu::Backends::from_env().unwrap_or(eframe::wgpu::Backends::PRIMARY);
+    let default_wgpu = eframe::egui_wgpu::WgpuConfiguration::default();
     let wgpu_options = eframe::egui_wgpu::WgpuConfiguration {
         wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(wgpu_setup),
-        ..Default::default()
+        surface: with_vsync(default_wgpu.surface, config.vsync),
+        ..default_wgpu
     };
 
     let options = eframe::NativeOptions {
@@ -1315,6 +1383,7 @@ fn main() -> eframe::Result {
                 session,
                 preload,
                 bench_startup,
+                initial_deep_link,
             )))
         }),
     );
@@ -1334,7 +1403,7 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod vsync_tests {
-    use super::with_vsync;
+    use super::{vsync_surface_update, with_vsync};
     use eframe::{egui_wgpu::SurfaceConfig, wgpu::PresentMode};
 
     #[test]
@@ -1346,5 +1415,37 @@ mod vsync_tests {
         let off = with_vsync(surface, false);
         assert_eq!(off, SurfaceConfig { present_mode: PresentMode::AutoNoVsync, ..surface });
         assert_eq!(with_vsync(off, true), surface);
+    }
+
+    #[test]
+    fn cli_parses_positional_and_flag_deep_links() {
+        let positional = super::parse_args_from(["paseo://agent/ag-1".to_owned()]);
+        assert_eq!(positional.deep_link.as_deref(), Some("paseo://agent/ag-1"));
+
+        let flagged = super::parse_args_from([
+            "--open-url".to_owned(),
+            "paseo://workspace/ws-2".to_owned(),
+        ]);
+        assert_eq!(flagged.deep_link.as_deref(), Some("paseo://workspace/ws-2"));
+
+        let non_paseo = super::parse_args_from(["https://example.com".to_owned()]);
+        assert_eq!(non_paseo.deep_link, None);
+    }
+
+    #[test]
+    fn toggling_vsync_updates_surface_config_on_the_same_frame() {
+        let mut surface = Some(SurfaceConfig::LOW_LATENCY);
+        assert_eq!(vsync_surface_update(surface, true), None);
+
+        // User toggles VSync off during render_app -> update applies before this frame paints.
+        let updated = vsync_surface_update(surface, false).expect("expected surface update");
+        assert_eq!(updated.present_mode, PresentMode::AutoNoVsync);
+        surface = Some(updated);
+        assert_eq!(vsync_surface_update(surface, false), None);
+
+        // User toggles VSync back on -> update applies on the same frame.
+        let updated = vsync_surface_update(surface, true).expect("expected surface update");
+        assert_eq!(updated.present_mode, PresentMode::AutoVsync);
+        assert_eq!(vsync_surface_update(None, false), None);
     }
 }

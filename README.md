@@ -5,7 +5,7 @@
 
 <div align="center">
 
-[Website & Interactive Tour](https://maci0.github.io/turbopaseo/) · [Quickstart](#quickstart) · [TPUI guide](docs/guides/tpui.md) · [Native daemon guide](docs/guides/daemon.md) · [Benchmarks](#performance)
+[Website & Interactive Tour](https://maci0.github.io/turbopaseo/) · [Documentation](docs/README.md) · [Quickstart](#quickstart) · [TPUI guide](docs/guides/tpui.md) · [Native daemon guide](docs/guides/daemon.md) · [Benchmarks](#performance)
 
 [![Latest release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=release&sort=date&color=bd5200)](https://github.com/maci0/turbopaseo/releases/latest) [![TPUI cross-platform check](https://img.shields.io/github/actions/workflow/status/maci0/turbopaseo/tpui-check.yml?branch=main&label=TPUI%20checks)](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml?query=branch%3Amain) [![Upstream Paseo tests](https://img.shields.io/endpoint?url=https://maci0.github.io/turbopaseo/badges/upstream-paseo-tests.json)](docs/guides/porffor-port.md#upstream-paseo-test-suite)
 
@@ -13,11 +13,13 @@
 
 <p align="center"><a href="docs/guides/tpui.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/tpui-hero-dark.webp"><img src="docs/images/screenshots/tpui-hero-light.webp" alt="TPUI with agents grouped by project on the left, a running conversation in the middle and its diff on the right" width="100%"></picture></a><br><sub>TPUI v0.23.0-tp-6 with demo data</sub></p>
 
+<a id="install"></a>
+
 ## Quickstart
 
 ### Connect TPUI to an existing daemon
 
-Leave [Paseo](https://github.com/getpaseo/paseo) running. [Download or build TPUI](docs/guides/tpui.md#install-or-build) for Linux, macOS or Windows. On Windows x64, `tpui-windows-x64.exe` is a single standalone file you can place anywhere writable (including your Desktop) and double-click: no installer, no console window, no runtime DLLs, and automatic SHA-256 self-updates in place. TPUI connects to `ws://127.0.0.1:6767/ws` by default, and automatically upgrades to the local TP3 Unix socket and shared-memory ring (`SHM`) when connected to a same-host TurboPaseo daemon on Linux or macOS. Use `tpui --url ws://<host>:<port>/ws` for another endpoint.
+Leave [Paseo](https://github.com/getpaseo/paseo) running. [Download or build TPUI](docs/guides/tpui.md#install-or-build) for Linux, macOS or Windows. Open it to connect locally, or [choose another endpoint](docs/guides/tpui.md#connect-to-a-daemon).
 
 ### Try the experimental native daemon
 
@@ -32,11 +34,11 @@ On Windows x64, [download `tp-windows-x64.exe`](https://github.com/maci0/turbopa
 > [!IMPORTANT]
 > If you already use port 6767 or `~/.paseo`, run `tp migrate` and follow the [migration guide](docs/guides/daemon.md#migrate-from-paseo-or-paseo-bun) before starting the daemon.
 
-Run `tp start`, then open TPUI (`tpui` on Linux x64, `open -a TurboPaseo` on macOS).
+Run `tp start` and check the daemon with [`tp status`](docs/guides/daemon.md#commands). Open TPUI with `tpui` on Linux x64 or Windows x64, or `open -a TurboPaseo` on macOS.
 
 ## TPUI
 
-TPUI is a full, fresh rewrite of the Paseo desktop interface in Rust (`egui`/`wgpu`)—not an Electron or WebView wrapper.
+Use the [desktop guide](docs/guides/tpui.md) to set up TPUI and learn its shortcuts.
 
 - **Review agents.** Ctrl+Shift+I opens the next agent who needs attention. Compare chats side by side, comment on diffs and inspect tool calls.
 - **Coordinate work.** Share terminals across clients, open browser tabs, import sessions and post to the [workspace board](docs/guides/tpui.md#workspace-board).
@@ -95,12 +97,8 @@ make dist            # release files in dist/ (UI= leaves out TPUI)
 
 The first build applies `patches/porffor/` to the pinned compiler in `.scratch/porffor/`. Set `PORF` to use another compiler, `PORFFOR_OPT` for C flags or `PORFFOR_JOBS` for parallelism (default 4). `make porffor-latest` updates the pin and runs the same smoke checks as the [daily workflow](.github/workflows/porffor-latest.yml).
 
-[Port notes and verification](docs/guides/porffor-port.md) · [Desktop build requirements](docs/guides/tpui.md#install-or-build) · [Release checks](docs/releases/releases.md)
+[Port notes and verification](docs/guides/porffor-port.md) · [Porffor patches](docs/guides/porffor-patches.md) · [Desktop build requirements](docs/guides/tpui.md#install-or-build) · [Release checks](docs/releases/releases.md)
 
 ## Docs
 
-- [Documentation index](docs/README.md)
-- [Daemon commands](docs/guides/daemon.md#commands), [resource limits](docs/guides/daemon.md#memory-and-cpu-limits) and [scratch and cache mounts](docs/guides/daemon.md#temporary-filesystem)
-- [Porffor research](docs/research/porffor-research.md), [roadmap](docs/research/porffor-roadmap.md) and [upstream fixes](docs/research/porffor-upstream.md)
-- [Dictation research](docs/research/dictation-research.md) and [roadmap](docs/research/dictation-roadmap.md)
-- [Ideas](docs/research/ideas.md), [agent suspend research](docs/research/agent-suspend-research.md) and [Paseo upstream fixes](docs/research/upstream.md)
+Browse the [documentation index](docs/README.md) for [plugins and integrations](docs/README.md#plugins-and-integrations), [daemon configuration](docs/README.md#native-daemon-and-cli), [research](docs/README.md#architecture-and-research) and [maintainer guides](docs/README.md#releases-and-maintainer-guides).

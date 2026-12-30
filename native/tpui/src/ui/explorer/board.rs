@@ -2,10 +2,11 @@ use super::{MARGIN, sub_bar, sub_bar_height, tab_scroll};
 use crate::board::{Board, Draft, Feed, KEPT_POSTS, Member, Post, SwarmBoardInfo};
 use crate::client::UiCommand;
 use crate::config::OwnerAvatarConfig;
+use crate::display::plural;
 use crate::icons::Icon;
 use crate::jrpg_avatar;
 use crate::markdown::{MdStyle, preview_job};
-use crate::state::{self, AppState, ConnectionState, plural};
+use crate::state::{self, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::take_enter;
 use crate::ui::widgets::{
@@ -43,12 +44,14 @@ enum PostAction {
 
 pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let Some(workspace) = state.board.workspace.clone() else {
-        let hint = match state.connection {
-            ConnectionState::Connected(_) if !state.features().workspace_board => {
-                "Update the daemon to use the board."
-            }
-            ConnectionState::Connected(_) => "Select a workspace to see its posts.",
-            _ => "Waiting for the daemon to reconnect.",
+        if !matches!(state.connection, ConnectionState::Connected(_)) {
+            super::show_waiting(ui, p, &state.connection, "Loading board");
+            return;
+        }
+        let hint = if state.features().workspace_board {
+            "Select a workspace to see its posts."
+        } else {
+            "Update the daemon to use the board."
         };
         empty_state(ui, p, Icon::MessageSquare, "Messaging board", hint, None);
         return;
@@ -108,7 +111,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         return;
     }
     if board.feed.is_none() {
-        empty_state(ui, p, Icon::MessageSquare, "Loading board", "", None);
+        super::show_waiting(ui, p, &state.connection, "Loading board");
         return;
     }
 
@@ -226,7 +229,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     .thread_drafts
                     .entry((workspace.clone(), parent_id))
                     .or_default();
-                let hint = format!("Reply in thread #{display_num}...");
+                let hint = format!("Reply in thread #{display_num}");
                 if composer(ui, p, &format!("{workspace}/thread/{parent_id}"), &hint, "Reply", draft) {
                     submit_thread = Some(parent_id);
                 }
@@ -272,11 +275,11 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                 entry.snapshot.status.as_str()
                             });
                         let mut parts = vec![
-                            state::capitalize(status),
+                            crate::display::capitalize(status),
                             format!("@{}", member.handle),
                         ];
                         if let Some(role) = &member.role {
-                            parts.push(state::capitalize(role));
+                            parts.push(crate::display::capitalize(role));
                         }
                         if let Some(model) = &member.model {
                             parts.push(model.clone());
@@ -1242,7 +1245,7 @@ fn composer(
     let pending = draft.pending.is_some();
     ui.spacing_mut().item_spacing = Vec2::splat(6.0);
     if let Some(reason) = &draft.error {
-        notice(ui, p, Icon::TriangleAlert, Tone::Danger, reason);
+        notice(ui, p, Icon::CircleAlert, Tone::Danger, reason);
     }
     let length = draft.text.trim().encode_utf16().count();
     if length > LONGEST_POST - 500 {
@@ -1981,6 +1984,7 @@ mod tests {
     #[test]
     fn board_shows_workspace_posts_and_filters_by_author() {
         let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
         let mut state = AppState::new(
             String::new(),
             None,
@@ -1991,7 +1995,7 @@ mod tests {
         );
         state.selected_workspace_id = Some("w".into());
         state.show_right_explorer = true;
-        state.right_explorer_width = 340.0;
+        state.right_explorer_width = 440.0;
         state.explorer.active_tab = ExplorerTab::Board;
         let render = |state: &mut AppState| {
             let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0));
@@ -2019,6 +2023,11 @@ mod tests {
         state.connection = ConnectionState::Connected(
             serde_json::from_value(json!({"features":{"workspaceBoard":true}})).unwrap(),
         );
+        state.sync_board(true);
+        assert!(render(&mut state).iter().any(|s| s == "Loading board"));
+        let connected = std::mem::replace(&mut state.connection, ConnectionState::Disconnected("gone".into()));
+        assert!(render(&mut state).iter().any(|s| s == "Not connected"));
+        state.connection = connected;
         state.sync_board(true);
         state.board.feed = Some(
             serde_json::from_value(json!({
@@ -2361,12 +2370,12 @@ mod tests {
         );
         assert_eq!(page.state.board.unread_count(), 2);
         assert!(
-            page.has("Board, 2 new messages"),
+            page.has("2 new messages"),
             "inactive Board tab should announce unread count"
         );
 
         // Clicking the Board tab opens it and clears the unread count.
-        page.click("Board, 2 new messages");
+        page.click("2 new messages");
         page.settle();
         assert_eq!(page.state.explorer.active_tab, ExplorerTab::Board);
         assert_eq!(page.state.board.unread_count(), 0);

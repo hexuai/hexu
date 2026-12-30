@@ -1,19 +1,20 @@
 use crate::ask::Ask;
 use crate::client::UiCommand;
+use crate::display::{model_name, relative_time, single_line_summary};
 use crate::motion::Pill;
 use crate::clipboard::write_clipboard_text;
 use crate::config::{ContentWidthPreset, DensityPreset, SidebarSort};
 use crate::diff_cache::with_explorer_state;
 use crate::icons::{FileIcon, Icon};
 use crate::session::kept_scroll;
-use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind, model_name, relative_time};
+use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
 use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
     MenuRow, menu_row, menu_separator, Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
     paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
-    put_line_edit, row_galley_top, selected_fill, single_line_summary, truncated_galley,
+    put_line_edit, row_galley_top, selected_fill, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -99,6 +100,7 @@ enum Command {
     ZoomReset,
     Refresh,
     Settings,
+    ExperimentalSettings,
     SetupWizard,
     FeatureTour,
     LocalDaemonControl,
@@ -143,8 +145,13 @@ impl Page {
         })
     }
 
+    /// The name of the page. The command that opens it can say more.
     pub(super) const fn label(self) -> &'static str {
-        Command::Open(self).label()
+        match self {
+            Self::Map => "Map",
+            Self::Sweep => "Sweep",
+            _ => Command::Open(self).label(),
+        }
     }
 
     pub(super) const fn icon(self) -> Icon {
@@ -180,7 +187,7 @@ impl Page {
             Self::Arena => state.config.builtin_plugin_uis.use_agent_arena(),
             Self::Skills => state.config.builtin_plugin_uis.use_skills(),
             Self::Processes => {
-                state.config.builtin_plugin_uis.use_resources() && state.sees_processes()
+                state.config.builtin_plugin_uis.use_resources() && state.has_resources_view()
             }
             Self::Map => state.config.builtin_plugin_uis.use_map(),
             Self::Sweep => state.config.builtin_plugin_uis.use_sweep(),
@@ -371,8 +378,9 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 14] = [
+    const SYSTEM: [Self; 15] = [
         Self::Settings,
+        Self::ExperimentalSettings,
         Self::SetupWizard,
         Self::FeatureTour,
         Self::LocalDaemonControl,
@@ -529,7 +537,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Tasks) => "Explorer: tasks",
             Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
             Self::ExplorerTab(ExplorerTab::Processes) => "Explorer: workspace processes",
-            Self::ExplorerTab(ExplorerTab::Subagents) => "Explorer: subagents & swarm",
+            Self::ExplorerTab(ExplorerTab::Subagents) => "Explorer: subagents",
             Self::ExplorerTab(ExplorerTab::Board) => "Explorer: messaging board",
             Self::ExplorerTab(ExplorerTab::Sortie) => "Explorer: Sortie sessions",
             Self::ExplorerTab(ExplorerTab::Cua) => "Explorer: Computer Use",
@@ -569,6 +577,7 @@ impl Command {
             Self::ZoomReset => "Reset zoom",
             Self::Refresh => "Refresh",
             Self::Settings => "Settings",
+            Self::ExperimentalSettings => "Open Experimental settings",
             Self::SetupWizard => "Setup wizard",
             Self::FeatureTour => "Feature tour",
             Self::LocalDaemonControl => "Local daemon: Control panel (tp)",
@@ -581,7 +590,7 @@ impl Command {
             Self::Stroll => "Go for a paseo",
             Self::ToggleVibeMode => "Vibe mode",
             Self::ToggleYoloMode => "Toggle YOLO mode",
-            Self::Restart => "Restart Paseo",
+            Self::Restart => "Restart TurboPaseo",
         }
     }
 
@@ -667,6 +676,7 @@ impl Command {
             Self::ZoomReset => "scale 100% default",
             Self::Refresh => "reload sync daemon reconnect",
             Self::Settings => "preferences config options",
+            Self::ExperimentalSettings => "experimental preview beta labs flags aot porffor compiled plugins catalog settings",
             Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate tour features showcase",
             Self::FeatureTour => "explore showcase features tour themes vista aero liquid glass win2k split panes spydr graph arena cua sortie vibe voice resources statistics onboarding",
             Self::LocalDaemonControl => "tp daemon control status limits config releases migrate",
@@ -759,7 +769,7 @@ impl Command {
             Self::ZoomIn | Self::ZoomOut | Self::ZoomReset => Icon::Type,
             Self::Refresh => Icon::RefreshCw,
             Self::Settings => Icon::Settings,
-            Self::SetupWizard | Self::FeatureTour => Icon::Sparkles,
+            Self::ExperimentalSettings | Self::SetupWizard | Self::FeatureTour => Icon::Sparkles,
             Self::LocalDaemonControl => Icon::SquareTerminal,
             Self::LocalDaemonStart => Icon::Play,
             Self::LocalDaemonStop => Icon::CircleStop,
@@ -863,6 +873,10 @@ impl Command {
             Self::ToggleVibeMode if state.vibe.active => Some(("On".into(), true)),
             Self::ToggleVibeMode if state.vibe.minimized => Some(("Minimized".into(), true)),
             Self::ToggleZen if state.config.zen_mode => Some(("On".into(), true)),
+            Self::ExperimentalSettings => {
+                let count = crate::ui::settings::enabled_experimental_count(&state.config);
+                (count > 0).then(|| (format!("{count} on"), true))
+            }
             Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
             Self::ToggleBroadcastAll if state.broadcast.active => Some((
                 format!("{} tabs", state.broadcast_valid_targets().len()),
@@ -1107,11 +1121,11 @@ impl Item {
                 if dir.is_empty() {
                     ws.name_beside_title().to_owned()
                 } else {
-                    crate::state::home_relative(std::path::Path::new(dir))
+                    crate::display::home_relative(std::path::Path::new(dir))
                 }
             }),
             Self::Agent(id) | Self::Conversation { agent_id: id, .. } => state.agents.get(id).map(|entry| {
-                let provider = crate::state::provider_name(&state.providers, &entry.snapshot.provider);
+                let provider = crate::display::provider_name(&state.providers, &entry.snapshot.provider);
                 match entry.snapshot.model.as_deref() {
                     Some(m) if !m.is_empty() => {
                         format!(
@@ -1132,7 +1146,7 @@ impl Item {
             Self::Command(cmd) => match cmd {
                 Command::CopyWorkspacePath => state
                     .selected_directory()
-                    .map(|d| crate::state::home_relative(std::path::Path::new(d))),
+                    .map(|d| crate::display::home_relative(std::path::Path::new(d))),
                 Command::ZoomIn | Command::ZoomOut | Command::ZoomReset => None,
                 _ => None,
             },
@@ -1288,7 +1302,7 @@ impl PaletteStateKey {
             | (u32::from(state.closed_tabs.is_empty()) << 3)
             | (u32::from(state.config.experimental_aot_plugins) << 4)
             | (u32::from(state.use_builtin_better_paseo()) << 5)
-            | (u32::from(state.sees_processes()) << 6)
+            | (u32::from(state.has_resources_view()) << 6)
             | (u32::from(state.use_builtin_subscriptions()) << 7)
             | (u32::from(state.use_builtin_aliases()) << 8)
             | (u32::from(state.use_builtin_cleanup()) << 9)
@@ -1418,6 +1432,8 @@ struct Matcher {
     is_ascii: bool,
     text: Vec<char>,
     lower: Vec<char>,
+    /// Where the letters of the query are in the text that was scored last.
+    marked: Vec<usize>,
 }
 
 impl Matcher {
@@ -1434,106 +1450,44 @@ impl Matcher {
             is_ascii,
             text: Vec::new(),
             lower: Vec::new(),
+            marked: Vec::new(),
         }
     }
 
-    /// The score without highlight indices; allocates nothing.
-    #[inline]
+    /// The score without the matched characters.
     fn score_only(&mut self, text: &str) -> Option<i32> {
-        if self.query.is_empty() {
+        let Self { query, query_ascii, is_ascii, text: chars, lower, marked } = self;
+        if query.is_empty() {
+            marked.clear();
             return Some(0);
         }
-        if self.is_ascii && text.is_ascii() {
-            return score_ascii_only(text.as_bytes(), &self.query_ascii);
+        if *is_ascii && text.is_ascii() {
+            let bytes = text.as_bytes();
+            let together = find_contiguous_ascii(bytes, query_ascii);
+            let is_letter = |letter: usize, at: usize| bytes[at].eq_ignore_ascii_case(&query_ascii[letter]);
+            let starts_word = |at| is_word_boundary_ascii(bytes, at);
+            return score_letters(query_ascii.len(), bytes.len(), together, marked, is_letter, starts_word);
         }
-        self.score(text).map(|(s, _)| s)
-    }
-
-    /// Returns the score and the indices of the matched characters in `text`. Prefers exact
-    /// matches, prefixes, contiguous substrings, and word-boundary hits.
-    fn score(&mut self, text: &str) -> Option<(i32, Vec<usize>)> {
-        let q_chars = &self.query;
-        if q_chars.is_empty() {
-            return Some((0, Vec::new()));
-        }
-        if self.is_ascii && text.is_ascii() {
-            return score_ascii_with_indices(text.as_bytes(), &self.query_ascii);
-        }
-        self.text.clear();
-        self.text.extend(text.chars());
-        self.lower.clear();
-        self.lower.extend(self.text.iter().map(|c| {
+        chars.clear();
+        chars.extend(text.chars());
+        lower.clear();
+        lower.extend(chars.iter().map(|c| {
             if c.is_ascii() {
                 c.to_ascii_lowercase()
             } else {
                 c.to_lowercase().next().unwrap_or(*c)
             }
         }));
-        let (t_orig, t_lower) = (&self.text, &self.lower);
+        let is_letter = |letter: usize, at: usize| lower[at] == query[letter];
+        let starts_word = |at| is_word_boundary(chars, at);
+        score_letters(query.len(), chars.len(), find_contiguous(lower, query), marked, is_letter, starts_word)
+    }
 
-        if q_chars.len() > t_lower.len() {
-            return None;
-        }
-
-        // A contiguous substring first: it ranks highest and highlights best.
-        if let Some(start) = find_contiguous(t_lower, q_chars) {
-            let mut score = 260;
-            if start == 0 && q_chars.len() == t_lower.len() {
-                score += 900;
-            } else if start == 0 {
-                score += 420;
-            } else if is_word_boundary(t_orig, start) {
-                score += 180;
-            }
-            score -= (start as i32) * 3;
-            score -= t_lower.len() as i32;
-            let indices = (start..start + q_chars.len()).collect();
-            return Some((score, indices));
-        }
-
-        // Subsequence greedy pass with lookahead preference for word boundaries.
-        let mut indices = Vec::new();
-        let mut ti = 0usize;
-        let mut score: i32 = 0;
-        let mut prev_match: Option<usize> = None;
-
-        for &qc in q_chars {
-            let mut chosen: Option<usize> = None;
-            let mut scan = ti;
-            while scan < t_lower.len() {
-                if t_lower[scan] == qc {
-                    if chosen.is_none() {
-                        chosen = Some(scan);
-                    }
-                    // Prefer a boundary or consecutive hit when available near the first match.
-                    let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
-                    if consecutive || is_word_boundary(t_orig, scan) {
-                        chosen = Some(scan);
-                        break;
-                    }
-                }
-                scan += 1;
-            }
-            let pos = chosen?;
-            if let Some(prev) = prev_match {
-                if pos == prev + 1 {
-                    score += 42;
-                } else {
-                    score -= ((pos - prev - 1) as i32) * 4;
-                }
-            } else {
-                score -= (pos as i32) * 2;
-            }
-            if is_word_boundary(t_orig, pos) {
-                score += 36;
-            }
-            indices.push(pos);
-            prev_match = Some(pos);
-            ti = pos + 1;
-        }
-
-        score -= t_lower.len() as i32;
-        Some((score, indices))
+    /// Returns the score and the indices of the matched characters in `text`. Prefers exact
+    /// matches, prefixes, contiguous substrings, and word-boundary hits.
+    fn score(&mut self, text: &str) -> Option<(i32, Vec<usize>)> {
+        let score = self.score_only(text)?;
+        Some((score, self.marked.clone()))
     }
 
     /// Scores an item by its label, or else by a pre-existing `secondary` string (no formatting).
@@ -1583,6 +1537,87 @@ impl Matcher {
     }
 }
 
+/// Scores `len` characters against a query of `query` letters and notes in `marked` where these are.
+/// `together` is where the whole query stands in the text.
+fn score_letters(
+    query: usize,
+    len: usize,
+    together: Option<usize>,
+    marked: &mut Vec<usize>,
+    is_letter: impl Fn(usize, usize) -> bool,
+    starts_word: impl Fn(usize) -> bool,
+) -> Option<i32> {
+    /// Places tried in one text before it counts as not found.
+    const MAX_TRIES: usize = 500;
+    marked.clear();
+    if let Some(start) = together {
+        marked.extend(start..start + query);
+        let place = match start {
+            0 if query == len => 900,
+            0 => 420,
+            _ if starts_word(start) => 180,
+            _ => 0,
+        };
+        return Some(260 + place - start as i32 * 3 - len as i32);
+    }
+    let mut tries = MAX_TRIES;
+    // Most texts lack a letter, which one pass shows.
+    let mut places = 0..len;
+    let has_letters = (0..query).all(|letter| places.any(|at| is_letter(letter, at)));
+    if !has_letters || !place_letters(query, len, marked, &mut tries, &is_letter, &starts_word) {
+        return None;
+    }
+    let mut score = -(len as i32);
+    for (letter, &at) in marked.iter().enumerate() {
+        score += match letter.checked_sub(1).map(|before| at - marked[before] - 1) {
+            None => at as i32 * -2,
+            Some(0) => 42,
+            Some(gap) => gap as i32 * -4,
+        };
+        if starts_word(at) {
+            score += 36;
+        }
+    }
+    Some(score)
+}
+
+/// Finds a place for each letter that `marked` lacks: right after the letter before it, else at the
+/// start of a word, else further on in the word of the letter before it. Letters from anywhere in
+/// the text would find nearly every long title.
+fn place_letters<L: Fn(usize, usize) -> bool, S: Fn(usize) -> bool>(
+    query: usize,
+    len: usize,
+    marked: &mut Vec<usize>,
+    tries: &mut usize,
+    is_letter: &L,
+    starts_word: &S,
+) -> bool {
+    let letter = marked.len();
+    if letter == query {
+        return true;
+    }
+    let next = marked.last().map(|at| at + 1);
+    let from = next.unwrap_or(0);
+    let word_end = if next.is_some() { (from..len).find(|&at| starts_word(at)).unwrap_or(len) } else { 0 };
+    let beside = next.filter(|&at| at < len);
+    let starts = (from..len).filter(|&at| beside != Some(at) && is_letter(letter, at) && starts_word(at));
+    for at in beside.into_iter().chain(starts).chain(from + 1..word_end) {
+        if !is_letter(letter, at) {
+            continue;
+        }
+        if *tries == 0 {
+            return false;
+        }
+        *tries -= 1;
+        marked.push(at);
+        if place_letters(query, len, marked, tries, is_letter, starts_word) {
+            return true;
+        }
+        marked.pop();
+    }
+    false
+}
+
 #[inline]
 fn is_word_boundary_ascii(bytes: &[u8], idx: usize) -> bool {
     if idx == 0 {
@@ -1590,7 +1625,7 @@ fn is_word_boundary_ascii(bytes: &[u8], idx: usize) -> bool {
     }
     let prev = bytes[idx - 1];
     let cur = bytes[idx];
-    matches!(prev, b' ' | b'-' | b'_' | b'/' | b':' | b'.' | b'(' | b'[')
+    (!prev.is_ascii_alphanumeric() && cur.is_ascii_alphanumeric())
         || (prev.is_ascii_lowercase() && cur.is_ascii_uppercase())
 }
 
@@ -1618,130 +1653,6 @@ fn find_contiguous_ascii(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> 
     None
 }
 
-#[inline]
-fn score_ascii_only(bytes: &[u8], q: &[u8]) -> Option<i32> {
-    let qlen = q.len();
-    let tlen = bytes.len();
-    if qlen > tlen {
-        return None;
-    }
-    if let Some(start) = find_contiguous_ascii(bytes, q) {
-        let mut score = 260;
-        if start == 0 && qlen == tlen {
-            score += 900;
-        } else if start == 0 {
-            score += 420;
-        } else if is_word_boundary_ascii(bytes, start) {
-            score += 180;
-        }
-        score -= (start as i32) * 3;
-        score -= tlen as i32;
-        return Some(score);
-    }
-
-    let mut ti = 0usize;
-    let mut score: i32 = 0;
-    let mut prev_match: Option<usize> = None;
-    for &qc in q {
-        let qc_upper = qc.to_ascii_uppercase();
-        let mut chosen: Option<usize> = None;
-        let mut scan = ti;
-        while scan < tlen {
-            let b = bytes[scan];
-            if b == qc || b == qc_upper {
-                if chosen.is_none() {
-                    chosen = Some(scan);
-                }
-                let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
-                if consecutive || is_word_boundary_ascii(bytes, scan) {
-                    chosen = Some(scan);
-                    break;
-                }
-            }
-            scan += 1;
-        }
-        let pos = chosen?;
-        if let Some(prev) = prev_match {
-            if pos == prev + 1 {
-                score += 42;
-            } else {
-                score -= ((pos - prev - 1) as i32) * 4;
-            }
-        } else {
-            score -= (pos as i32) * 2;
-        }
-        if is_word_boundary_ascii(bytes, pos) {
-            score += 36;
-        }
-        prev_match = Some(pos);
-        ti = pos + 1;
-    }
-    score -= tlen as i32;
-    Some(score)
-}
-
-fn score_ascii_with_indices(bytes: &[u8], q: &[u8]) -> Option<(i32, Vec<usize>)> {
-    let qlen = q.len();
-    let tlen = bytes.len();
-    if qlen > tlen {
-        return None;
-    }
-    if let Some(start) = find_contiguous_ascii(bytes, q) {
-        let mut score = 260;
-        if start == 0 && qlen == tlen {
-            score += 900;
-        } else if start == 0 {
-            score += 420;
-        } else if is_word_boundary_ascii(bytes, start) {
-            score += 180;
-        }
-        score -= (start as i32) * 3;
-        score -= tlen as i32;
-        return Some((score, (start..start + qlen).collect()));
-    }
-    let mut indices = Vec::with_capacity(qlen);
-    let mut ti = 0usize;
-    let mut score: i32 = 0;
-    let mut prev_match: Option<usize> = None;
-    for &qc in q {
-        let qc_upper = qc.to_ascii_uppercase();
-        let mut chosen: Option<usize> = None;
-        let mut scan = ti;
-        while scan < tlen {
-            let b = bytes[scan];
-            if b == qc || b == qc_upper {
-                if chosen.is_none() {
-                    chosen = Some(scan);
-                }
-                let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
-                if consecutive || is_word_boundary_ascii(bytes, scan) {
-                    chosen = Some(scan);
-                    break;
-                }
-            }
-            scan += 1;
-        }
-        let pos = chosen?;
-        if let Some(prev) = prev_match {
-            if pos == prev + 1 {
-                score += 42;
-            } else {
-                score -= ((pos - prev - 1) as i32) * 4;
-            }
-        } else {
-            score -= (pos as i32) * 2;
-        }
-        if is_word_boundary_ascii(bytes, pos) {
-            score += 36;
-        }
-        indices.push(pos);
-        prev_match = Some(pos);
-        ti = pos + 1;
-    }
-    score -= tlen as i32;
-    Some((score, indices))
-}
-
 fn find_contiguous(haystack: &[char], needle: &[char]) -> Option<usize> {
     let first = needle.first()?;
     haystack.windows(needle.len()).position(|part| part[0] == *first && part == needle)
@@ -1753,8 +1664,7 @@ fn is_word_boundary(chars: &[char], idx: usize) -> bool {
     }
     let prev = chars[idx - 1];
     let cur = chars[idx];
-    matches!(prev, ' ' | '-' | '_' | '/' | ':' | '.' | '(' | '[')
-        || (prev.is_lowercase() && cur.is_uppercase())
+    (!prev.is_alphanumeric() && cur.is_alphanumeric()) || (prev.is_lowercase() && cur.is_uppercase())
 }
 
 fn sort_scored(list: &mut [ScoredItem], query_non_empty: bool) {
@@ -2474,13 +2384,8 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(ctx, |ui| {
-            let fill = if p.glass.is_some() {
-                Color32::from_rgba_unmultiplied(p.surface1.r(), p.surface1.g(), p.surface1.b(), 236)
-            } else {
-                p.surface1
-            };
             let frame = egui::Frame::new()
-                .fill(fill)
+                .fill(p.surface1)
                 .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
                 .corner_radius(CornerRadius::same(12))
                 .shadow(ui.visuals().window_shadow)
@@ -3589,7 +3494,7 @@ fn show_footer(ui: &mut Ui, p: &Palette, height: f32, enter: &str, context: Opti
             .max_rect(inner)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    key_hints(&mut row, p, &[("Up/Down", "select"), ("Enter", enter), ("Tab", "filter"), ("Esc", "close")]);
+    key_hints(&mut row, p, &[("↑↓", "select"), ("Enter", enter), ("Tab", "filter"), ("Esc", "close")]);
 
     if let Some(ctx_text) = context {
         let used = row.cursor().left() - inner.left();
@@ -3807,7 +3712,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
                 write_clipboard_text(ctx, &dir);
                 state.show_toast(format!(
                     "Copied {}",
-                    crate::state::home_relative(std::path::Path::new(&dir))
+                    crate::display::home_relative(std::path::Path::new(&dir))
                 ));
             }
         }
@@ -3921,6 +3826,14 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
+        Command::ExperimentalSettings => {
+            if state.config.settings_level < crate::config::SettingsLevel::Experimental {
+                state.config.settings_level = crate::config::SettingsLevel::Experimental;
+                state.config.save();
+            }
+            crate::ui::settings::open_experimental_section();
+            state.active_view = ActiveView::Settings;
+        }
         Command::SetupWizard => super::setup::open(state),
         Command::FeatureTour => super::setup::open_tour(state),
         Command::LocalDaemonControl => {
@@ -4102,6 +4015,27 @@ mod tests {
     }
 
     #[test]
+    fn letters_with_gaps_start_a_word_or_stay_in_one() {
+        // The second title of each pair takes the path for texts that are not ASCII.
+        let finds = |query: &str, title: &str| {
+            let accented = format!("{title} é");
+            let mut matcher = Matcher::new(query);
+            let marked = matcher.score(title).map(|(_, marked)| marked);
+            assert_eq!(matcher.score(&accented).map(|(_, marked)| marked), marked, "{query} in {title}");
+            assert_eq!(matcher.score_only(title).is_some(), marked.is_some(), "{query} in {title}");
+            marked
+        };
+        assert_eq!(finds("msd", "Migrate staging database"), Some(vec![0, 8, 16]));
+        assert_eq!(finds("chkout", "Redesign checkout flow"), Some(vec![9, 10, 13, 14, 15, 16]));
+        assert_eq!(finds("pr12", "Review PR #12"), Some(vec![7, 8, 11, 12]));
+        assert_eq!(finds("ccm", "openCommandCenter main"), Some(vec![4, 11, 18]));
+        assert_eq!(finds("na/tabs", "native/tpui/src/ui/tabs.rs"), Some(vec![0, 1, 6, 19, 20, 21, 22]));
+        assert_eq!(finds("arch", "Compare address providers and their pricing for the country with this"), None);
+        assert_eq!(finds("eign", "Write release notes in English again"), None);
+        assert_eq!(finds(&format!("{}z", "a".repeat(30)), &format!("{}xz", "aab ".repeat(40))), None, "gives up in time");
+    }
+
+    #[test]
     fn texts_a_row_does_not_show_match_only_by_whole_words_or_parts() {
         let find = |query: &str| Matcher::new(query).candidate_words("Restart Paseo", &["reload update relaunch"]);
         assert!(find("upd").is_some());
@@ -4262,5 +4196,40 @@ mod tests {
         run(&ctx, &mut state, Item::Command(Command::LocalDaemonRestart));
         assert_eq!(state.active_view, ActiveView::Settings);
         assert!(state.daemon_control.has_modal(), "Restart from palette must ask confirmation");
+    }
+
+    #[test]
+    fn experimental_settings_palette_command_opens_settings() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        for query in ["experimental", "porffor", "plugin catalog"] {
+            let matches = matching_items(&state, query);
+            let cmds: Vec<Command> = matches
+                .into_iter()
+                .flat_map(|(_, items)| items)
+                .filter_map(|item| match item {
+                    Item::Command(cmd) => Some(cmd),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                cmds.contains(&Command::ExperimentalSettings),
+                "query {query:?} did not match ExperimentalSettings in {cmds:?}"
+            );
+        }
+
+        assert_eq!(Command::ExperimentalSettings.status_badge(&state), None);
+        state.config.experimental_aot_plugins = true;
+        assert_eq!(
+            Command::ExperimentalSettings.status_badge(&state),
+            Some(("1 on".into(), true))
+        );
+
+        state.config.settings_level = crate::config::SettingsLevel::Simple;
+        run(&ctx, &mut state, Item::Command(Command::ExperimentalSettings));
+        assert_eq!(state.active_view, ActiveView::Settings);
+        assert_eq!(
+            state.config.settings_level,
+            crate::config::SettingsLevel::Experimental
+        );
     }
 }

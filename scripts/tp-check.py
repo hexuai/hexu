@@ -27,8 +27,12 @@ printf '{"version":"1.2.3"}' > package.json
 # Older releases have the program only as `paseo`.
 OLD_PASEO = PASEO.replace("ln -s paseo-tp paseo", "mv paseo-tp paseo")
 UI = """#!/bin/sh
-[ "$1" = desktop-files ] || exit 1
-printf '[Desktop Entry]\\nExec=tpui\\nIcon=tpui\\n' > "$2/tpui.desktop"
+case "$1" in
+  --version) echo "tpui 0.0.0"; exit 0 ;;
+  desktop-files) ;;
+  *) exit 1 ;;
+esac
+printf '[Desktop Entry]\\nName=TurboPaseo\\nExec=tpui\\nIcon=tpui\\n' > "$2/turbopaseo.desktop"
 : > "$2/tpui.png"
 """
 
@@ -81,7 +85,7 @@ def check_install(tp: str) -> None:
             paseo = subprocess.run(
                 [f"{root}/bin/paseo-tp"], check=True, capture_output=True, text=True, timeout=60
             )
-            entry = Path(root) / "share/applications/tpui.desktop"
+            entry = Path(root) / "share/applications/turbopaseo.desktop"
             assert entry.exists() == (Path(root) / "bin/tpui").exists()
             return paseo.stdout.strip(), entry.exists()
 
@@ -90,12 +94,23 @@ def check_install(tp: str) -> None:
         other = links / "paseo"
         other.write_text("other install", encoding="utf-8")
         has_ui = len(names) > 1
+        apps_dir = Path(root) / "share/applications"
+        legacy_entry = apps_dir / "tpui.desktop"
+        if has_ui:
+            apps_dir.mkdir(parents=True, exist_ok=True)
+            legacy_entry.write_text(
+                "[Desktop Entry]\nName=turbopaseo\nExec=tpui\nX-Turbopaseo-Managed=true\n",
+                encoding="utf-8",
+            )
         release("v1.2.3-1", PASEO % "one", UI)
         done = run("install")
         assert done.returncode == 0 and json.loads(done.stdout)["changed"], done
         assert f"left {other}, not a turbopaseo link" in done.stderr, done
         assert str(other) not in run("doctor").stdout
         assert installed() == ("one", has_ui)
+        if has_ui:
+            assert not legacy_entry.exists(), "legacy tp-managed tpui.desktop must be removed"
+            assert "Name=TurboPaseo" in (apps_dir / "turbopaseo.desktop").read_text(encoding="utf-8")
         assert other.read_text(encoding="utf-8") == "other install"
         commands = ["paseo-tp", "tpui"][: len(names)]
         assert sorted(os.listdir(links)) == ["paseo", *commands], "a draft stays"

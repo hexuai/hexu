@@ -10,13 +10,15 @@ Persistent, pinnable Manager assistant for TurboPaseo and Paseo with full worksp
 - **Persistent State & Memory + Right-Side Memory Viewer:** Stores durable agent/pin/name state (`state.json`) and bounded user preference memory (`memory.json`, up to 200 entries) using atomic `0600` temp-file + rename writes in the plugin data directory. Opening the Manager chat auto-focuses the right-side **Memory** Explorer tab with fact/word/byte stats, live updates on every memory revision, inline editing, adding, confirmed deletion, error rollback, and a **Compress** button that instructs the Manager to tighten all saved facts without losing semantic meaning.
 - **Full Contextual Awareness:** `manager.context.snapshot` aggregates workspaces, projects, agents, subagents, terminals, schedules, installed plugins, Sortie sessions, host health, saved memories, and live TPUI UI state. `manager.agents.search` finds past conversations by title, workspace, or recency.
 - **Settings Guide & Live RTS Radar Pings:** `manager.settings.guide` searches TurboPaseo, Paseo, and Sortie settings, config keys, CLI commands, and shortcuts. Navigating to a setting scrolls it into view and emits a concentric RTS-style radar ping (`PingMode::Locate`, static highlight when Settings -> Motion is off). Performed UI actions (such as pinning a workspace, collapsing a sidebar section, or toggling a plugin) emit a subtle radar ping only when the target control is already inside the viewport (`PingMode::Subtle`).
-- **Safe Control & UI Bridge:** `manager.plugins.set_enabled`, `manager.ui.action`, and `manager.sortie.action` let the Manager navigate TPUI, pin/unpin workspaces, collapse/expand sidebar sections, switch themes/layouts/titlebar styles, toggle plugins, and launch or manage Sortie VMs with confirmation guardrails on destructive actions.
+- **Safe Control, Bulk Agent Operations & UI Bridge:** `manager.agents.detach`, `manager.agents.bulk_action`, `manager.workspaces.action`, `manager.agents.manage`, `manager.schedules.action`, `manager.plugins.set_enabled`, `manager.ui.action`, and `manager.sortie.action` let the Manager resolve workspaces by fuzzy name/ID (with disambiguation), detach single/parent/workspace subagents, archive finished agents, cancel running agents, manage workspaces and schedules, change common TPUI settings, manage split panes/tabs/Quick Terminal/Built-in Browser/CUA/port forwarding, toggle plugins, and launch or manage Sortie VMs with confirmation and Manager self-protection guardrails.
 
 ## RPC Surface
 
 - `manager.status`, `manager.ensure_agent`, `manager.set_pinned`, `manager.set_name`
 - `manager.memory.remember`, `manager.memory.recall`, `manager.memory.list`, `manager.memory.forget`
 - `manager.context.snapshot`, `manager.settings.guide`, `manager.agents.search`
+- `manager.agents.detach`, `manager.agents.bulk_action`, `manager.agents.manage`
+- `manager.workspaces.action`, `manager.schedules.action`
 - `manager.ui_state.update`, `manager.ui.action`, `manager.ui.actions.poll`, `manager.ui.actions.watch`
 - `manager.plugins.set_enabled`
 - `manager.sortie.sessions`, `manager.sortie.profiles`, `manager.sortie.action`

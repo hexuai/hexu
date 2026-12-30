@@ -64,6 +64,7 @@ pub mod tabs;
 mod terminal;
 pub(crate) mod quick_terminal;
 pub mod workspace_map;
+mod workspace_picker;
 mod workspace_tab;
 pub mod timeline;
 pub mod titlebar;
@@ -77,6 +78,7 @@ pub mod win2k_window;
 pub mod winxp_window;
 
 use crate::client::UiCommand;
+use crate::display::single_line_summary;
 use crate::icons::Icon;
 use crate::media;
 use crate::mermaid;
@@ -93,7 +95,7 @@ use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, confirm_dialog, muted, notice, paint_icon, pulse_phase, segmented_control,
-    single_line_summary, tooltip,
+    tooltip,
 };
 use egui::{
     Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
@@ -119,7 +121,7 @@ pub(crate) fn view_label(state: &AppState) -> Option<&str> {
         ActiveView::NewWorkspace => Some(if state.starts_agent_in().is_some() {
             "New agent"
         } else {
-            "New Workspace"
+            "New workspace"
         }),
         ActiveView::Terminal => Some("Terminal"),
         ActiveView::Browser => Some("Browser"),
@@ -400,10 +402,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     win2k::set_active(win2k);
     winxp::set_active(winxp);
+    glass::set_active(state.palette.glass.is_some());
     if titlebar::sync(&ctx, state) {
         state.changes.everything();
     }
-    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, win2k) {
+    let is_classic = state.palette.has_classic_font();
+    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, is_classic) {
         state.changes.everything();
         ctx.request_repaint();
     }
@@ -1271,6 +1275,9 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let previous_budgets = state.config.budgets;
     let previous_alert_mode = state.config.alert_mode();
     let previous_terminal_theme = state.config.terminal_theme;
+    let previous_experimental = settings::experimental_state_fingerprint(&state.config);
+    let previous_vsync = state.config.vsync;
+    let previous_max_fps = state.config.effective_max_fps();
     let paseo_skills_host = match &state.connection {
         ConnectionState::Connected(info) if info.features.skill_management => {
             Some(if info.hostname.is_empty() {
@@ -1287,11 +1294,14 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     );
     let bug_obstacle = crate::bug_reports::obstacle(state);
     let features = state.features();
-    let working_agents = state
-        .agents
-        .values()
-        .filter(|agent| !agent.snapshot.is_finished())
-        .count();
+    let local_agents = if crate::local_diff::is_local_daemon(&state.daemon_url) {
+        settings::LocalAgents {
+            working: state.agents.values().filter(|agent| !agent.snapshot.is_finished()).count(),
+            survive_restart: features.agents_survive_restart,
+        }
+    } else {
+        settings::LocalAgents::default()
+    };
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -1306,7 +1316,6 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             managed_by_tp: crate::releases::is_managed_by_tp(),
             package_label: crate::releases::package_label(),
             status: &state.update_status,
-            note: state.update_note.as_deref(),
         },
         &mut state.tp_updates,
         daemon_settings::DaemonView {
@@ -1340,7 +1349,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         paseo_skills_host,
         bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref(), features },
         &mut state.daemon_control,
-        working_agents,
+        local_agents,
     );
     if let Some(action) = action.bug_report {
         state.bug_reports.act(action);
@@ -1364,8 +1373,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if action.install_tpui_skills {
         match crate::tabbar::install_local_skills() {
-            Ok(()) => state.show_toast("The tpui skills are installed. Reload your agent’s skills."),
-            Err(error) => state.show_toast(format!("Could not install all tpui skills. {error}")),
+            Ok(()) => state.show_toast("The TPUI skills are installed. Reload your agent’s skills."),
+            Err(error) => state.show_toast(format!("Could not install all TPUI skills. {error}")),
         }
         if !state.skills.busy() {
             state.skills.refresh(ui.ctx(), false);
@@ -1461,14 +1470,25 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         if previous_budgets != state.config.budgets {
             state.refresh_agent_budgets();
         }
-        if previous_terminal_theme != state.config.terminal_theme {
+        if previous_terminal_theme != state.config.terminal_theme
+            || previous_experimental != settings::experimental_state_fingerprint(&state.config)
+        {
             state.changes.everything();
             ui.ctx().request_repaint();
+        }
+        if previous_max_fps != state.config.effective_max_fps() {
+            state.sync_max_fps(ui.ctx());
+        }
+        if previous_vsync != state.config.vsync {
+            state.on_vsync_changed(ui.ctx());
         }
         state.sync_compiled_plugin_uis();
         state.enforce_active_view_enabled();
         state.sync_theme(ui.ctx());
         state.frame_stats.show_hud = state.config.show_fps_hud;
+        state
+            .dictation
+            .set_mute_output_while_dictating(state.config.mute_output_while_dictating);
         state.rebuild_sorted_agents();
         state.rebuild_sorted_workspaces();
         state.sidebar_tree.mark_dirty();
@@ -1960,12 +1980,12 @@ fn show_lan_pairing_incoming(ctx: &egui::Context, state: &mut AppState) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     state.lan.incoming.retain(|req| {
-        crate::state::parse_iso_secs(&req.expires_at).is_none_or(|exp| exp > now_secs)
+        crate::display::parse_iso_secs(&req.expires_at).is_none_or(|exp| exp > now_secs)
     });
     let Some(req) = state.lan.incoming.first().cloned() else {
         return;
     };
-    let remaining_secs = crate::state::parse_iso_secs(&req.expires_at)
+    let remaining_secs = crate::display::parse_iso_secs(&req.expires_at)
         .map(|exp| (exp - now_secs).max(0))
         .unwrap_or(120);
     ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -2548,8 +2568,12 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let mut next_attention = false;
     let mut palette_toggle: Option<CommandScope> = None;
     let mut close_palette = false;
+    let on_stroll = stroll::is_open(ctx);
+    // A page can ask a question of its own.
+    let has_dialog = !state.command_center.open && !on_stroll && ctx.memory(|m| m.top_modal_layer().is_some());
     // An open menu closes itself on Escape.
-    let covered = state.add_project.open
+    let covered = has_dialog
+        || state.add_project.open
         || state.manager.dictation.open
         || state.manager.rename_open
         || state.yolo_confirm_open
@@ -2566,13 +2590,16 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || crate::markdown::is_file_preview_open(ctx)
         || crate::plugin_aot::is_dialog_open(ctx)
         || (state.active_view == ActiveView::Processes && state.process_page.has_prompt());
-    let on_stroll = stroll::is_open(ctx);
     let overlay_open = covered
         || on_stroll
         || completions::is_open(ctx)
         || egui::Popup::is_any_open(ctx);
     let on_board = on_board(state);
     let slash_searches = !on_board && !editing;
+    let search_escape = state.active_view == ActiveView::Settings
+        && !state.dictation.is_recording()
+        && !state.dictation.is_transcribing()
+        && settings::search_wants_escape(ctx);
     // Its form goes from one question to the next with the keys for Back and Forward.
     let asks_questions = state.pending_permissions_for_selected().iter().any(|request| request.questions().is_some());
 
@@ -2744,6 +2771,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         // nothing open.
         if !state.command_center.open
             && !overlay_open
+            && !search_escape
             && i.consume_key(Modifiers::NONE, Key::Escape)
         {
             if state.dictation.is_recording() || state.dictation.is_transcribing() {
@@ -2835,6 +2863,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             state.close_command_center(ctx);
         } else {
             state.restore_theme_preview(ctx);
+            // A menu would stay open below the palette.
+            egui::Popup::close_all(ctx);
             state.command_center.open_with_scope(scope);
         }
     } else if close_palette {
@@ -3318,6 +3348,22 @@ mod tests {
     }
 
     #[test]
+    fn escape_clears_settings_search_and_keeps_it_ready_for_typing() {
+        use crate::config::SettingsLevel;
+        let (ctx, mut state) = test_ctx_and_state();
+        state.active_view = ActiveView::Settings;
+        state.config.settings_level = SettingsLevel::Simple;
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, press_with(Key::F, Modifiers::COMMAND));
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("sidebar".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Settings);
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("bubble".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::Enter));
+        assert_eq!(state.config.settings_level, SettingsLevel::Standard);
+    }
+
+    #[test]
     fn escape_on_the_board_closes_the_details_first() {
         let (ctx, mut state) = test_ctx_and_state();
         state.active_view = ActiveView::BetterPaseoTasks;
@@ -3348,6 +3394,23 @@ mod tests {
     }
 
     #[test]
+    fn escape_answers_the_question_of_a_page_and_keeps_the_page() {
+        let (ctx, mut state) = test_ctx_and_state();
+        settings::open_local_daemon_section();
+        state.active_view = ActiveView::Settings;
+        run_pass(&ctx, &mut state, Vec::new());
+        state.daemon_control.ask_confirm(settings::daemon_control::ConfirmAction::Stop);
+        run_pass(&ctx, &mut state, Vec::new());
+
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(!state.daemon_control.has_modal());
+        assert_eq!(state.active_view, ActiveView::Settings);
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Conversation);
+    }
+
+    #[test]
     fn escape_closes_a_linked_document_and_nothing_behind_it() {
         let (ctx, mut state) = test_ctx_and_state();
         state.active_view = ActiveView::BetterPaseoTasks;
@@ -3359,6 +3422,24 @@ mod tests {
         run_pass(&ctx, &mut state, key_press(Key::Escape));
         assert!(!crate::markdown::is_file_preview_open(&ctx));
         assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
+    }
+
+    #[test]
+    fn the_palette_closes_an_open_menu() {
+        let (ctx, mut state) = test_ctx_and_state();
+        egui::Popup::open_id(&ctx, egui::Id::new("a menu"));
+        let ctrl_k = egui::Event::Key {
+            key: Key::K,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        let raw = raw_input(vec![egui::Event::ModifiersChanged(Modifiers::COMMAND), ctrl_k]);
+        let output = ctx.run_ui(raw, |ui| handle_shortcuts(ui.ctx(), &mut state));
+        output.drop_without_applying_deltas();
+        assert!(state.command_center.open);
+        assert!(!egui::Popup::is_any_open(&ctx));
     }
 
     #[test]
@@ -3864,15 +3945,15 @@ mod tests {
         // Re-open Feature tour from Settings header button, try Vista Aero, then discard.
         click("Feature tour", &mut state);
         assert!(state.setup.is_some());
-        click("Vista Aero", &mut state);
+        click("Windows Vista Aero", &mut state);
         click("Discard theme", &mut state);
         assert!(state.setup.is_none());
         assert_eq!(state.config.theme, crate::theme::ThemeKind::PaseoDark);
 
         // Re-open, switch to Liquid Glass, click another feature card, and save via Done.
         click("Feature tour", &mut state);
-        click("Liquid Glass", &mut state);
-        click("Multi-agent orchestration", &mut state);
+        click("macOS Liquid Glass", &mut state);
+        click("Several agents", &mut state);
         click("Done", &mut state);
         assert!(state.setup.is_none());
         assert_eq!(state.config.theme, crate::theme::ThemeKind::LiquidGlass);
@@ -5287,8 +5368,40 @@ mod tests {
     }
 
     #[test]
+    fn a_page_without_a_connection_does_not_claim_to_be_empty() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.agents.clear();
+        state.rebuild_sorted_agents();
+        let pages = [
+            (ActiveView::BetterPaseoTasks, "No tasks yet"),
+            (ActiveView::Map, "No workspaces yet"),
+            (ActiveView::Sweep, "Nothing to sweep"),
+            (ActiveView::Subscriptions, "No accounts"),
+            (ActiveView::Processes, "Resources not available"),
+        ];
+        state.remote_resources.unsupported = Some("not on this daemon".into());
+        for (view, empty) in pages {
+            for connected in [false, true] {
+                state.connection = match connected {
+                    true => ConnectionState::Connected(Default::default()),
+                    false => ConnectionState::Disconnected("Connection refused".into()),
+                };
+                state.active_view = view;
+                run_pass(&ctx, &mut state, Vec::new());
+                let (shapes, _) = shapes_and_page(&mut state, &ctx);
+                let shows = |wanted: &str| {
+                    shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == wanted))
+                };
+                assert_eq!(shows(empty), connected, "{empty}");
+                assert_eq!(shows("Connection settings"), !connected, "{empty}");
+            }
+        }
+    }
+
+    #[test]
     fn the_empty_states_of_pages_are_at_the_same_height() {
         let (ctx, mut state) = test_ctx_and_state();
+        state.connection = ConnectionState::Connected(Default::default());
         state.agents.clear();
         state.rebuild_sorted_agents();
         let pages = [
@@ -6998,9 +7111,11 @@ mod tests {
         assert_eq!(window_title(&state), "Settings - TurboPaseo");
         state.active_view = ActiveView::Processes;
         assert_eq!(window_title(&state), "Resources - TurboPaseo");
+        state.active_view = ActiveView::Sweep;
+        assert_eq!(window_title(&state), "Sweep - TurboPaseo");
         state.active_view = ActiveView::NewWorkspace;
         state.new_workspace.workspace_id = None;
-        assert_eq!(window_title(&state), "New Workspace - TurboPaseo");
+        assert_eq!(window_title(&state), "New workspace - TurboPaseo");
 
         // Vibe mode takes precedence.
         state.vibe.active = true;
@@ -7075,6 +7190,99 @@ mod tests {
         state.open_view(ActiveView::Settings);
         assert_eq!(run_titles(&mut state), vec!["Settings - TurboPaseo".to_owned()]);
         assert!(run_titles(&mut state).is_empty());
+    }
+
+    #[test]
+    fn toggling_experimental_setting_in_settings_view_invalidates_panes() {
+        let (ctx, mut state) = test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.settings_level = crate::config::SettingsLevel::Experimental;
+        state.active_view = ActiveView::Settings;
+        settings::open_experimental_section();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut time = 0.0;
+
+        let run_settings = |ctx: &egui::Context,
+                            state: &mut AppState,
+                            time: &mut f64,
+                            events: Vec<egui::Event>|
+         -> Vec<(String, Pos2)> {
+            *time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 900.0))),
+                time: Some(*time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show_settings(ui, state, &p);
+                });
+            });
+            let update = out
+                .platform_output
+                .accesskit_update
+                .take()
+                .expect("accesskit nodes");
+            out.textures_delta.clear();
+            update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    let center = Pos2::new(
+                        (bounds.x0 + bounds.x1) as f32 * 0.5,
+                        (bounds.y0 + bounds.y1) as f32 * 0.5,
+                    );
+                    Some((node.label()?.to_owned(), center))
+                })
+                .collect()
+        };
+
+        let controls = run_settings(&ctx, &mut state, &mut time, Vec::new());
+        let toggle_pos = controls
+            .iter()
+            .find(|(name, _)| name == "Porffor AOT compiled plugins")
+            .unwrap_or_else(|| panic!("missing Experimental toggle in {controls:?}"))
+            .1;
+        state.changes = crate::pane::Changes::default();
+        assert!(!state.config.experimental_aot_plugins);
+
+        time += 1.0;
+        run_settings(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerMoved(toggle_pos)],
+        );
+        run_settings(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerButton {
+                pos: toggle_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_settings(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerButton {
+                pos: toggle_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+
+        assert!(state.config.experimental_aot_plugins);
+        assert!(
+            state.changes != crate::pane::Changes::default(),
+            "toggling an experimental flag must invalidate panes"
+        );
     }
 
     #[test]
@@ -7232,5 +7440,89 @@ mod tests {
                 "Escape cancel must not send a message: {cmd:?}"
             );
         }
+    }
+
+    #[test]
+    fn settings_max_fps_change_updates_frame_pacer_and_reschedules_same_frame() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+        {
+            let seen = std::sync::Arc::clone(&seen);
+            ctx.set_request_repaint_callback(move |info| {
+                seen.lock().unwrap().push(info.delay);
+            });
+        }
+        {
+            let pacer = state.frame_pacer.clone();
+            ctx.map_request_repaint_callback(move |mut info| {
+                info.delay = pacer.pace_delay(info.delay);
+                info
+            });
+        }
+
+        // Start at 15 FPS on Settings -> Appearance.
+        state.config.max_fps = Some(15);
+        state.sync_max_fps(&ctx);
+        assert_eq!(state.frame_pacer.max_fps(), Some(15));
+        state.active_view = ActiveView::Settings;
+        state.focus_composer = false;
+
+        let run_settings = |state: &mut AppState, events: Vec<egui::Event>| {
+            state.frame_pacer.begin_frame();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 3600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        let find_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<Pos2> {
+            fn walk(shape: &egui::Shape, needle: &str) -> Option<Pos2> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == needle => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| walk(s, needle)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| walk(&c.shape, needle))
+        };
+
+        // Ensure Appearance section is open and find the "Uncapped" preset button.
+        let shapes = run_settings(&mut state, Vec::new());
+        let uncapped = find_text(&shapes, "Uncapped").expect("Uncapped preset in Appearance");
+
+        // Simulate an active animation requesting an immediate repaint at 15 FPS (~66.7ms),
+        // then clicking "Uncapped" during the next frame: render_app must update SharedFramePacer
+        // and re-dispatch a 0ms repaint on that same frame without waiting for main.rs.
+        seen.lock().unwrap().clear();
+        let press = egui::Event::PointerButton {
+            pos: uncapped,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        let release = egui::Event::PointerButton {
+            pos: uncapped,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = run_settings(&mut state, vec![egui::Event::PointerMoved(uncapped), press]);
+        ctx.request_repaint();
+        seen.lock().unwrap().clear();
+        let _ = run_settings(&mut state, vec![egui::Event::PointerMoved(uncapped), release]);
+
+        assert_eq!(state.config.max_fps, None);
+        assert_eq!(state.frame_pacer.max_fps(), None);
+        let delays = seen.lock().unwrap().clone();
+        assert!(
+            delays.contains(&Duration::ZERO),
+            "expected immediate 0ms reschedule on same frame when raising cap to Uncapped, got {delays:?}"
+        );
     }
 }

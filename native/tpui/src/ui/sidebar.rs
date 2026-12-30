@@ -5,6 +5,7 @@ use super::command_center::Page;
 use crate::ask::RenameTarget;
 use crate::config::{AlertMode, DensityPreset, SavedHost, SidebarSort, SidebarTrailing};
 use crate::diff_cache::format_file_size;
+use crate::display::{home_relative, relative_time};
 use crate::flow;
 use crate::frame_stats::{FrameStats, TRAFFIC_PREVIEW_SECONDS};
 use crate::fs_stats::format_compact_count;
@@ -15,7 +16,7 @@ use crate::icons::Icon;
 use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree, identity_initial};
 use crate::protocol::AgentStatus;
-use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, home_relative, relative_time};
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping};
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::composer::DraggedSession;
 use crate::ui::fit::{self, FitPanel};
@@ -23,6 +24,7 @@ use crate::ui::help;
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
 use crate::ui::settings;
+use crate::ui::subagents::state_color;
 use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu,
@@ -827,7 +829,9 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                         ui_font(Weight::SemiBold, 12.5),
                         p.foreground,
                     );
-                    let (sub_left, sub_room) = if header.is_worktree && text_room > 44.0 {
+                    // The icons of Windows 2000 are taller than this line and would touch the title.
+                    let has_icon = header.is_worktree && text_room > 44.0 && !p.win2k;
+                    let (sub_left, sub_room) = if has_icon {
                         paint_icon(
                             ui,
                             Icon::GitBranch,
@@ -1006,7 +1010,7 @@ fn attention_row(
         .map(|secs| {
             format!(
                 "Quiet {}",
-                crate::state::format_duration_secs((secs / 60) * 60)
+                crate::display::format_duration_secs((secs / 60) * 60)
             )
         });
     let (label, color, detail) = match status {
@@ -1092,7 +1096,7 @@ fn attention_row(
             .map(|secs| {
                 format!(
                     "\nNo activity for {} — click to inspect or Stop",
-                    crate::state::format_duration_secs((secs / 60) * 60)
+                    crate::display::format_duration_secs((secs / 60) * 60)
                 )
             })
             .unwrap_or_default();
@@ -1323,12 +1327,7 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
         } else {
             state.active_view == page.view()
         };
-        let label = match page {
-            Page::Map => "Map",
-            Page::Sweep => "Sweep",
-            _ => page.label(),
-        };
-        let row = NavRow { icon: page.icon(), label, figure, active, hint, indent: TOOL_INDENT };
+        let row = NavRow { icon: page.icon(), label: page.label(), figure, active, hint, indent: TOOL_INDENT };
         if row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
             if let Some((id, _, screen)) = compiled {
                 open_aot = Some((id.to_owned(), screen.id.clone()));
@@ -1511,6 +1510,7 @@ fn paint_row_fill(
     let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
     if (p.win2k || p.winxp) && selected {
         // The list well covers the pill drawn beneath the rows.
+        pill.select_unpainted(rect);
         let radius = if p.winxp { CornerRadius::same(2) } else { CornerRadius::ZERO };
         ui.painter().rect_filled(rect, radius, p.surface_sidebar_selected);
         if p.win2k && hovered {
@@ -2621,7 +2621,8 @@ fn draw_workspace_row(
                 ui_font(Weight::Regular, 11.0),
                 p.foreground_extra_muted,
             );
-            let icon_at = Pos2::new(count.left() - 9.0, title_y);
+            // The classic drawing is 16 px wide.
+            let icon_at = Pos2::new(count.left() - if p.win2k { 11.0 } else { 9.0 }, title_y);
             paint_icon(ui, Icon::Bot, icon_at, 12.0, p.foreground_extra_muted);
             right = icon_at.x - 14.0;
         }
@@ -3082,6 +3083,7 @@ fn draw_provider_subagent_row(
         && state.viewing_provider_subagent.as_ref().is_some_and(|(parent, sub)| {
             parent == parent_agent_id && sub == subagent_id
         });
+    let under = if selected { p.surface_sidebar_selected } else { p.surface_sidebar };
     let p = &p.in_row(selected);
     let density = state.config.density;
     let compact = density == DensityPreset::Compact;
@@ -3115,19 +3117,13 @@ fn draw_provider_subagent_row(
             archived = true;
         }
     } else if !two_line {
-        let state_color = match status {
-            AgentStatus::Running => p.dot_running,
-            AgentStatus::Failed => p.dot_danger,
-            AgentStatus::RateLimited => p.dot_rate_limit,
-            _ => p.foreground_extra_muted,
-        };
         let painted = paint_cached_text(
             ui.painter(),
             Pos2::new(right, title_y),
             Align2::RIGHT_CENTER,
             state_label,
             ui_font(Weight::Regular, 11.0),
-            state_color,
+            state_color(p, status, under),
         );
         right -= painted.width() + 8.0;
     }
@@ -3148,12 +3144,6 @@ fn draw_provider_subagent_row(
         title_color,
     );
     if two_line {
-        let meta_color = match status {
-            AgentStatus::Running => p.dot_running,
-            AgentStatus::Failed => p.dot_danger,
-            AgentStatus::RateLimited => p.dot_rate_limit,
-            _ => p.foreground_extra_muted,
-        };
         fit::paint_text(
             ui.painter(),
             left,
@@ -3161,7 +3151,7 @@ fn draw_provider_subagent_row(
             (slot.right() - TRAILING_X - left).max(0.0),
             meta,
             ui_font(Weight::Regular, 11.0),
-            meta_color,
+            state_color(p, status, under),
         );
     }
     resp.widget_info(|| {
@@ -3447,7 +3437,7 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
             ui.painter(),
             Pos2::new(x, cy),
             Align2::LEFT_CENTER,
-            crate::state::format_latency(rtt),
+            crate::display::format_latency(rtt),
             font.clone(),
             p.foreground_muted,
         );
@@ -3532,7 +3522,7 @@ fn paint_traffic_preview(ui: &Ui, p: &Palette, rect: Rect, stats: &FrameStats) {
                 Pos2::new(right - step + 1.0, rect.bottom() - height),
                 Pos2::new(right, rect.bottom()),
             );
-            painter.rect_filled(bar, CornerRadius::same(1), p.accent_bright);
+            painter.rect_filled(bar, CornerRadius::same(1), p.meter());
         }
     }
 }
@@ -3568,7 +3558,7 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
             };
             let mut tip = format!("Connected to {host}");
             if let Some(rtt) = state.rtt {
-                tip.push_str(&format!(", {}", crate::state::format_latency(rtt)));
+                tip.push_str(&format!(", {}", crate::display::format_latency(rtt)));
             }
             (host.to_owned(), tip)
         }
@@ -3793,12 +3783,16 @@ mod tests {
             let texts = (0..60).map(|_| frame(state, height, Vec::new())).last().expect("frames");
             texts.iter().any(|(text, rect, clip)| text == name && clip.contains_rect(*rect))
         };
-        assert!(!is_shown(&mut state, 600.0, "YOLO mode"), "the list is long enough to hide its last row");
-        state.open_view(ActiveView::Yolo);
-        assert!(is_shown(&mut state, 600.0, "YOLO mode"));
+        for theme in [crate::theme::ThemeKind::Windows2000, crate::theme::ThemeKind::PaseoDark] {
+            state.palette = Palette::for_theme(theme);
+            ctx.data_mut(|data| data.clear());
+            assert!(!is_shown(&mut state, 600.0, "YOLO mode"), "the list is long enough to hide its last row");
+            state.open_view(ActiveView::Yolo);
+            assert!(is_shown(&mut state, 600.0, "YOLO mode"), "{theme:?}");
+            state.open_view(ActiveView::Conversation);
+        }
 
         // A click on a row that the edge of the list cuts.
-        state.open_view(ActiveView::Conversation);
         let cut = |(text, rect, clip): &(String, Rect, Rect)| {
             let is_page = ["Statistics", "Map", "Sweep", "Resources", "Bug reports"].contains(&text.as_str());
             (is_page && rect.top() + 3.0 < clip.bottom() && clip.bottom() < rect.bottom() - 1.0)

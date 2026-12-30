@@ -238,7 +238,7 @@ jobs:
           # What `tp install` asks of the program, which says so without a display.
           mkdir "$RUNNER_TEMP/desktop"
           dist/tpui-linux-x64 desktop-files "$RUNNER_TEMP/desktop"
-          test -s "$RUNNER_TEMP/desktop/tpui.desktop"
+          test -s "$RUNNER_TEMP/desktop/turbopaseo.desktop"
           (env -u DISPLAY -u WAYLAND_DISPLAY dist/tpui-linux-x64 2>&1 || true) | tee "$RUNNER_TEMP/tpui.log"
           grep -qi display "$RUNNER_TEMP/tpui.log"
           # A program that cannot open a window ends with an error, so staying up is the check.
@@ -680,7 +680,7 @@ jobs:
             else
               if [ "$HOST_NAME" = linux-x64 ]; then
                 # Stands in for the program of the tpui job, which checks its side of this.
-                printf '%s\n' '#!/bin/sh' 'if [ "$1" = desktop-files ]; then echo "[Desktop Entry]" > "$2/tpui.desktop"; else echo stand-in; fi' > tpui-linux-x64
+                printf '%s\n' '#!/bin/sh' 'if [ "$1" = desktop-files ]; then echo "[Desktop Entry]" > "$2/turbopaseo.desktop"; else echo stand-in; fi' > tpui-linux-x64
                 chmod 755 tpui-linux-x64
                 sha256sum tpui-linux-x64 > tpui-linux-x64.sha256
               fi

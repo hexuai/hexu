@@ -1,16 +1,17 @@
 //! Lists the sessions that agent CLIs kept on the daemon's host, to go on with them in Paseo.
 
-use crate::icons::{BrandIcon, Icon};
+use crate::display::{plural, provider_name, provider_name_cow, relative_time};
+use crate::icons::Icon;
 use crate::session_import::{Job, Session, SessionImport};
-use crate::state::{ActiveView, AppState, ConnectionState, plural, provider_name, provider_name_cow, relative_time};
+use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::settings::open_agents_section;
 use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, cached_no_wrap_galley, checkbox, empty_state,
-    icon_line, key_hints, lines_tooltip, muted, notice, page, page_header, paint_brand_icon,
-    paint_cached_text, paint_checkbox, paint_hairline, paint_hover, paint_icon, paint_spinner,
+    icon_line, key_hints, lines_tooltip, muted, notice, page, page_header,
+    paint_cached_text, paint_checkbox, paint_hairline, paint_hover, paint_icon, paint_provider, paint_spinner,
     paint_path, paint_truncated_text, row_galley_top, search_field, segmented_control, selected_fill, truncated_galley,
 };
 use egui::{
@@ -63,7 +64,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             });
         });
         if !is_connected && import.rows().is_empty() {
-            return show_unconnected(ui, state, &p);
+            show_unconnected(ui, state, &p);
+            return;
         }
         show_filters(ui, state, &p, &mut import);
         show_failures(ui, state, &p, &import);
@@ -89,7 +91,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 }
                 ui.add_space(8.0);
             }
-            key_hints(ui, &p, &[("↑↓", "choose"), ("Space", "tick"), ("Enter", "import")]);
+            key_hints(ui, &p, &[("↑↓", "select"), ("Space", "tick"), ("Enter", "import")]);
         });
         if let Some(text) = in_paseo(&import) {
             ui.add_space(8.0);
@@ -104,7 +106,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     match action {
         Some(Action::Import(sessions)) => state.import_sessions(sessions),
         Some(Action::Open(id)) if state.agents.contains_key(&id) => state.select_agent(id),
-        Some(Action::Open(_)) => state.show_toast("This agent is not in Paseo any more"),
+        Some(Action::Open(_)) => state.show_toast("This agent is no longer available"),
         Some(Action::Refresh) => state.session_import.refresh(),
         Some(Action::Settings) => {
             open_agents_section();
@@ -349,13 +351,6 @@ fn chip(ui: &mut Ui, p: &Palette, provider: Option<&str>, name: &str, count: usi
     response.clicked()
 }
 
-fn paint_provider(ui: &Ui, p: &Palette, provider: &str, center: Pos2, size: f32) {
-    match BrandIcon::for_provider(provider) {
-        Some(brand) => paint_brand_icon(ui, brand, center, size),
-        None => paint_icon(ui, Icon::for_provider(provider), center, size, p.foreground_muted),
-    }
-}
-
 /// Names the providers that could not be read.
 fn show_failures(ui: &mut Ui, state: &AppState, p: &Palette, import: &SessionImport) {
     let count = import.failures().count();
@@ -364,12 +359,12 @@ fn show_failures(ui: &mut Ui, state: &AppState, p: &Palette, import: &SessionImp
     }
     for (provider, reason) in import.failures().take(NAMED_FAILURES) {
         let name = provider_name(&state.providers, provider);
-        notice(ui, p, Icon::CircleAlert, Tone::Warning, &format!("Could not read the sessions of {name}: {reason}"));
+        notice(ui, p, Icon::TriangleAlert, Tone::Warning, &format!("Could not read the sessions of {name}: {reason}"));
         ui.add_space(6.0);
     }
     if count > NAMED_FAILURES {
         let more = format!("{} could not be read either.", plural(count - NAMED_FAILURES, "more provider"));
-        icon_line(ui, p, Icon::CircleAlert, Tone::Warning.color(p), &more);
+        icon_line(ui, p, Icon::TriangleAlert, Tone::Warning.color(p), &more);
         ui.add_space(6.0);
     }
     ui.add_space(6.0);
@@ -378,7 +373,7 @@ fn show_failures(ui: &mut Ui, state: &AppState, p: &Palette, import: &SessionImp
 fn in_paseo(import: &SessionImport) -> Option<String> {
     let count = import.in_paseo();
     let (verb, them) = if count == 1 { ("is", "it is") } else { ("are", "they are") };
-    (count > 0).then(|| format!("{} {verb} in Paseo already, so {them} not listed.", plural(count, "session")))
+    (count > 0).then(|| format!("{} {verb} already imported, so {them} not listed.", plural(count, "session")))
 }
 
 /// Says why no session is listed. Returns whether to open the settings.

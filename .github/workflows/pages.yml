@@ -2,7 +2,8 @@ name: Website
 
 # Builds site/ with the pictures and numbers of docs/ and README.md. It is published from main, and
 # again after a release, because the page links the files of the latest one. The release workflow also
-# runs for pull requests and main, which release nothing: only a tag starts with "v".
+# runs for pull requests and main, which release nothing: only a tag starts with "v" or
+# "tpui-v".
 on:
   push:
     branches: [main]
@@ -10,24 +11,24 @@ on:
   pull_request:
     paths: ['site/**', 'docs/**', 'README.md', '.github/workflows/pages.yml']
   workflow_run:
-    workflows: ['Porffor release']
+    workflows: ['Porffor release', 'TPUI release']
     types: [completed]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new run replaces the one that waits in its group. Runs that follow the release workflow without
+# A new run replaces the one that waits in its group. Runs that follow a release workflow without
 # a tag publish nothing, so they get a group of their own and cannot replace a waiting publish.
 concurrency:
   group: >-
     pages-${{ github.event_name == 'pull_request' && github.ref
-    || github.event_name == 'workflow_run' && !startsWith(github.event.workflow_run.head_branch, 'v') && github.run_id
+    || github.event_name == 'workflow_run' && !startsWith(github.event.workflow_run.head_branch, 'v') && !startsWith(github.event.workflow_run.head_branch, 'tpui-v') && github.run_id
     || 'publish' }}
 
 jobs:
   build:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_branch, 'v')
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push' && (startsWith(github.event.workflow_run.head_branch, 'v') || startsWith(github.event.workflow_run.head_branch, 'tpui-v'))
     runs-on: ${{ vars.TURBOPASEO_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:

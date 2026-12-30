@@ -108,6 +108,8 @@ impl QuickTerminal {
         self.leave();
         self.dock.observing = None;
         self.dock.ready = false;
+        self.dock.reconnecting = false;
+        self.dock.pending_input.clear();
         self.pending.clear();
         self.known_ids.clear();
     }
@@ -115,7 +117,11 @@ impl QuickTerminal {
     pub fn closed(&mut self, id: &str) {
         self.known_ids.retain(|_, known| known != id);
         // The next one may have the same ID.
-        self.dock.shown.take_if(|shown| shown == id);
+        if self.dock.shown.take_if(|shown| shown == id).is_some() {
+            self.dock.stream_cursor = None;
+            self.dock.pending_input.clear();
+            self.dock.reconnecting = false;
+        }
         if self.open_id() == Some(id) {
             self.hide();
         }
@@ -574,7 +580,13 @@ mod tests {
         let mut window = Window::new();
         window.toggle();
         window.receive([
-            TerminalFrame::ReplayBegin { rows: 5, cols: 20 },
+            TerminalFrame::ReplayBegin {
+                rows: 5,
+                cols: 20,
+                stream_epoch: None,
+                stream_offset: None,
+                preamble_bytes: 0,
+            },
             TerminalFrame::ReplayData(b"hello".to_vec()),
             TerminalFrame::ReplayEnd,
         ]);
@@ -588,7 +600,13 @@ mod tests {
         assert!(window.state.quick_terminal.dock.observing.is_some());
         assert!(window.state.terminal_has_focus(&window.ctx));
         assert_eq!(window.text(), "hello");
-        window.receive([TerminalFrame::ReplayBegin { rows: 5, cols: 20 }]);
+        window.receive([TerminalFrame::ReplayBegin {
+            rows: 5,
+            cols: 20,
+            stream_epoch: None,
+            stream_offset: None,
+            preamble_bytes: 0,
+        }]);
         assert_eq!(window.text(), "hello", "until all of the new screen is here");
         window.receive([TerminalFrame::ReplayData(b"hello you".to_vec()), TerminalFrame::ReplayEnd]);
         assert_eq!(window.text(), "hello you");

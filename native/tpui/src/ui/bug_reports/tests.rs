@@ -107,6 +107,81 @@ fn escape() -> Vec<Event> {
 }
 
 #[test]
+fn the_dots_of_all_rows_stand_in_one_column() {
+    let cases = [("a", Stage::Ready), ("b", Stage::Answer), ("c", Stage::Stopped)].map(|(id, stage)| {
+        let mut case = case(Step::Issue, stage);
+        case.id = format!("tpui-{id}");
+        case
+    });
+    let mut screen = Screen::new(cases.to_vec());
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen.size)), ..Default::default() };
+    let output = screen.ctx.run_ui(input, |ui| show(ui, &mut screen.state));
+    let mut columns: Vec<i32> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Circle(dot) if dot.radius == 4.0 || dot.radius == 3.5 => Some(dot.center.x.round() as i32),
+        _ => None,
+    }).collect();
+    output.drop_without_applying_deltas();
+    assert_eq!(columns.len(), 12, "four steps of three reports");
+    columns.sort_unstable();
+    columns.dedup();
+    assert_eq!(columns.len(), 4, "{columns:?}");
+}
+
+#[test]
+fn the_history_links_to_github_and_its_last_dot_tells_the_state() {
+    use egui::accesskit::Role;
+    let mut case = case(Step::Issue, Stage::Stopped);
+    case.history = [("The cause is found", ""), ("Issue #7 is open", "https://github.com/o/r/issues/7"), ("Stopped", "")]
+        .map(|(text, url)| crate::bug_reports::Event { at: case.updated, text: text.into(), url: url.into() })
+        .to_vec();
+    let mut screen = Screen::new(vec![case]);
+    screen.state.bug_reports.open_case = Some(ID.into());
+    screen.page(Vec::new());
+    let role = |text: &str| screen.nodes.iter().find(|node| node.1 == format!("{text}, now")).map(|node| node.0);
+    assert_eq!(role("Issue #7 is open"), Some(Role::Link));
+    assert_eq!(role("Stopped"), Some(Role::Label));
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen.size)), ..Default::default() };
+    let output = screen.ctx.run_ui(input, |ui| show(ui, &mut screen.state));
+    let dots: Vec<Color32> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Circle(dot) if dot.radius == 3.0 => Some(dot.fill),
+        _ => None,
+    }).collect();
+    output.drop_without_applying_deltas();
+    let p = &screen.state.palette;
+    assert_eq!(dots, [Tone::Danger.fill(p), p.foreground_extra_muted, p.foreground_extra_muted]);
+}
+
+#[test]
+fn a_change_that_cannot_be_shown_says_why_and_is_asked_for_again() {
+    let mut screen = open(with_fix(filed(false, true)));
+    screen.click("View the change", Screen::page);
+    assert!(screen.actions().contains(&Action::ShowChange(ID.into())));
+    screen.state.bug_reports.set_diff(ID, Err("git: no repository".into()));
+    screen.page(Vec::new());
+    assert!(screen.texts.contains("The change cannot be shown: git: no repository\n"), "{}", screen.texts);
+    screen.click("Hide the change", Screen::page);
+    assert_eq!(screen.actions(), []);
+    screen.click("View the change", Screen::page);
+    assert_eq!(screen.actions(), [Action::ShowChange(ID.into())]);
+    screen.state.bug_reports.set_diff(ID, Ok(vec!["+fn a() {}".into()]));
+    screen.page(Vec::new());
+    assert!(screen.texts.contains("+fn a() {}\n") && !screen.texts.contains("cannot be shown"), "{}", screen.texts);
+}
+
+#[test]
+fn names_in_backticks_are_shown_without_them() {
+    let mut case = case(Step::Issue, Stage::Ready);
+    case.title = "called `Option::unwrap()` on a `None` value".into();
+    case.triage = Some(prompts::Triage { cause: "`row_at` rounds up".into(), ..Default::default() });
+    let mut screen = Screen::new(vec![case]);
+    screen.page(Vec::new());
+    assert!(screen.texts.contains("called Option::unwrap() on a None value\n"), "{}", screen.texts);
+    screen.state.bug_reports.open_case = Some(ID.into());
+    screen.page(Vec::new());
+    assert!(screen.texts.contains("row_at") && !screen.texts.contains('`'), "{}", screen.texts);
+}
+
+#[test]
 fn the_question_offers_a_way_out_and_remembers_the_tick() {
     let mut screen = Screen::new(vec![case(Step::Cause, Stage::New)]);
     screen.state.bug_reports.ask_about(ID);
@@ -114,7 +189,10 @@ fn the_question_offers_a_way_out_and_remembers_the_tick() {
     assert!(screen.actions().is_empty(), "a key that was meant for something else");
     // A window gets its size in a frame of its own.
     screen.question(Vec::new());
-    assert!(screen.texts.contains("TPUI crashed") && screen.texts.contains("Crash, 2 times"), "{}", screen.texts);
+    assert!(screen.texts.contains("TPUI crashed\n2 times, last just now\n"), "{}", screen.texts);
+    screen.page(Vec::new());
+    assert!(screen.texts.contains("Crash, 2 times, last just now"), "{}", screen.texts);
+    screen.question(Vec::new());
     screen.click("Don’t ask again for this crash", Screen::question);
     assert!(screen.actions().is_empty());
     screen.click("Not now", Screen::question);
@@ -355,7 +433,7 @@ fn track(issue: &str, fix: &str, pull: &str) -> String {
 #[test]
 fn after_the_issue_the_page_offers_a_fix_and_says_what_comes_later() {
     for (of_daemon, fixable, says) in [
-        (true, false, "This crash is in the Paseo daemon"),
+        (true, false, "This crash is in the daemon"),
         (true, true, "For a change in its paseo folder"),
         (false, false, "The diagnosis sees no simple fix"),
         (false, true, ""),
@@ -474,9 +552,13 @@ fn a_pull_request_has_buttons_for_more() {
     open.status = Some(crate::bug_reports::github::PullStatus { failed: vec!["build".into()], ..Default::default() });
     open.triage = Some(prompts::Triage::default());
     open.run = Some(Run::of("agent-0"));
+    open.note = "The pull request is open".into();
     let mut screen = Screen::new(vec![open]);
     screen.state.bug_reports.open_case = Some(ID.into());
     screen.click("Fix the failed checks", Screen::page);
+    assert!(screen.texts.contains("The pull request is open, and checks failed\n"), "{}", screen.texts);
+    let refresh = screen.nodes.iter().filter(|node| node.0 == egui::accesskit::Role::Button && node.1 == "Check GitHub");
+    assert_eq!(refresh.count(), 1);
     let is_asked = |action: &Action| matches!(action, Action::FollowUp { what: FollowUp::Checks, .. });
     assert!(screen.actions().iter().any(is_asked));
 }

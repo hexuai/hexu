@@ -1,0 +1,463 @@
+use super::MAX_CLOSED_TABS;
+use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
+use crate::config::AppConfig;
+use crate::protocol::{AgentSnapshot, ServerInfo, WorkspaceDescriptor};
+use crate::state::{AgentEntry, AppState, ConnectionState, OnAgents};
+use crate::tabs_layout::{SplitAxis, SplitDropZone};
+use crate::theme::ThemeKind;
+use std::collections::HashSet;
+
+#[test]
+fn a_closed_tab_stays_closed_when_its_agent_is_missing_from_the_first_list() {
+    let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let agent = |id: &str| AgentSnapshot {
+        id: id.into(),
+        workspace_id: Some("ws".into()),
+        ..Default::default()
+    };
+    state.on_agents = OnAgents::RestoreView;
+    state.selected_workspace_id = Some("ws".into());
+    state.open_tabs = vec!["listed".into(), "open".into()];
+    state.closed_tabs.insert("closed".into());
+    events.send(DaemonEvent::AgentsSnapshot(vec![(agent("listed"), None)])).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.workspace_tabs(), ["listed"]);
+
+    for id in ["closed", "open"] {
+        events.send(DaemonEvent::AgentUpsert(agent(id), None)).unwrap();
+    }
+    state.drain_daemon_events(&ctx);
+    assert!(state.agents.contains_key("closed"));
+    assert_eq!(state.workspace_tabs(), ["listed", "open"], "only the user closes a tab for good");
+
+    for id in ["closed", "open"] {
+        events.send(DaemonEvent::AgentRemove(id.into())).unwrap();
+        events.send(DaemonEvent::AgentUpsert(agent(id), None)).unwrap();
+    }
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.workspace_tabs(), ["listed", "open"]);
+
+    state.closed_tabs.extend((0..MAX_CLOSED_TABS).map(|n| format!("gone-{n}")));
+    state.load_restored_view();
+    assert_eq!(state.closed_tabs, HashSet::from(["closed".to_owned()]), "the marks have a limit");
+}
+
+#[test]
+fn restored_tab_group_order_survives_agents_arriving_before_workspaces() {
+    let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.on_agents = OnAgents::RestoreView;
+    state.selected_workspace_id = Some("ws".into());
+    let group = state.tab_groups.create_group(Some("a".into()), None);
+    state.tab_groups.add_tab("b", &group);
+    state.set_workspace_tab_order(vec!["c".into(), "a".into(), "b".into()]);
+    let agents = ["a", "b", "c"]
+        .into_iter()
+        .map(|id| {
+            (
+                AgentSnapshot {
+                    id: id.into(),
+                    workspace_id: Some("ws".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+        })
+        .collect();
+
+    events.send(DaemonEvent::AgentsSnapshot(agents)).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(state.workspaces.is_empty());
+
+    events
+        .send(DaemonEvent::WorkspacesSnapshot {
+            workspaces: vec![WorkspaceDescriptor {
+                id: "ws".into(),
+                ..Default::default()
+            }],
+            empty_projects: Vec::new(),
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+
+    assert_eq!(state.visual_workspace_tabs(), ["c", "a", "b"]);
+}
+
+#[test]
+fn closing_workspace_tabs_updates_strip_and_selects_neighbour() {
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        None,
+        AppConfig::default(),
+    );
+    state.workspaces.insert(
+        "ws1".into(),
+        WorkspaceDescriptor {
+            id: "ws1".into(),
+            name: "App".into(),
+            ..Default::default()
+        },
+    );
+    for (i, id) in ["a1", "a2", "a3"].into_iter().enumerate() {
+        state.agents.insert(
+            id.into(),
+            AgentEntry::from_snapshot(
+                AgentSnapshot {
+                    id: id.into(),
+                    workspace_id: Some("ws1".into()),
+                    title: Some(format!("Agent {id}")),
+                    created_at: Some(format!("2026-01-01T00:00:0{i}Z")),
+                    ..Default::default()
+                },
+                None,
+            ),
+        );
+    }
+    state.rebuild_sorted_agents();
+    state.rebuild_sorted_workspaces();
+    state.select_agent("a2".into());
+    assert_eq!(state.workspace_tabs(), ["a1", "a2", "a3"]);
+
+    state.sidebar_filter = " A1 ".into();
+    assert_eq!(state.workspace_tab_match_count(), (1, 3));
+    assert_eq!(state.displayed_workspace_tabs(), ["a1", "a2", "a3"]);
+    state.filter_open_tabs = true;
+    assert_eq!(state.displayed_workspace_tabs(), ["a1"]);
+    state.close_tabs_to_right("a1");
+    assert_eq!(state.workspace_tabs(), ["a1", "a2", "a3"]);
+    assert_eq!(state.selected_agent_id.as_deref(), Some("a2"));
+
+    state.sidebar_filter.clear();
+    assert_eq!(state.displayed_workspace_tabs(), ["a1", "a2", "a3"]);
+
+    state.close_tab("a2");
+    assert_eq!(state.workspace_tabs(), ["a1", "a3"]);
+    assert_eq!(state.selected_agent_id.as_deref(), Some("a3"));
+
+    // Re-selecting from sidebar re-opens the closed tab.
+    state.select_agent("a2".into());
+    assert_eq!(state.workspace_tabs(), ["a1", "a2", "a3"]);
+
+    state.close_tabs_to_right("a1");
+    assert_eq!(state.workspace_tabs(), ["a1"]);
+    assert_eq!(state.selected_agent_id.as_deref(), Some("a1"));
+
+    state.select_agent("a2".into());
+    state.select_agent("a3".into());
+    state.close_other_tabs("a2");
+    assert_eq!(state.workspace_tabs(), ["a2"]);
+    assert_eq!(state.selected_agent_id.as_deref(), Some("a2"));
+
+    state.composer_text = "half a thought".into();
+    state.close_tab("a2");
+    assert!(state.workspace_tabs().is_empty() && state.selected_agent_id.is_none());
+    assert_eq!(state.composer_text, "");
+    state.reopen_tabs("ws1".into());
+    assert_eq!(state.workspace_tabs(), ["a1", "a2", "a3"]);
+    state.select_agent("a2".into());
+    assert_eq!(state.composer_text, "half a thought");
+}
+
+#[test]
+fn bulk_tab_close_keeps_running_tabs_open() {
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        None,
+        AppConfig::default(),
+    );
+    state.workspaces.insert(
+        "ws1".into(),
+        WorkspaceDescriptor { id: "ws1".into(), name: "w".into(), ..Default::default() },
+    );
+    for (i, (id, status)) in [("a1", "idle"), ("a2", "running"), ("a3", "idle")].into_iter().enumerate() {
+        state.agents.insert(
+            id.into(),
+            AgentEntry::from_snapshot(
+                AgentSnapshot {
+                    id: id.into(),
+                    workspace_id: Some("ws1".into()),
+                    status: status.into(),
+                    created_at: Some(format!("2026-01-01T00:00:0{i}Z")),
+                    ..Default::default()
+                },
+                None,
+            ),
+        );
+    }
+    state.rebuild_sorted_agents();
+    state.rebuild_sorted_workspaces();
+    state.select_agent("a1".into());
+
+    state.close_tabs_to_right("a1");
+    assert_eq!(state.workspace_tabs(), ["a1", "a2"]);
+    assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+
+    state.select_agent("a3".into());
+    state.close_other_tabs("a1");
+    assert_eq!(state.workspace_tabs(), ["a1", "a2"]);
+    assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+
+    let gid = state.create_tab_group(Some("a1".into()), None);
+    state.add_tab_to_group("a2", &gid);
+    state.close_tab_group(&gid);
+    assert_eq!(state.workspace_tabs(), ["a2"]);
+    assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+}
+
+#[test]
+fn closed_tab_reopens_when_agent_is_running_or_starts_running() {
+    let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.workspaces.insert(
+        "ws".into(),
+        WorkspaceDescriptor { id: "ws".into(), name: "w".into(), ..Default::default() },
+    );
+    state.on_agents = OnAgents::RestoreView;
+    state.selected_workspace_id = Some("ws".into());
+    state.closed_tabs.insert("was-running".into());
+    state.closed_tabs.insert("wakes-up".into());
+    state.closed_tabs.insert("swarm".into());
+
+    let snap = |id: &str, status: &str| AgentSnapshot {
+        id: id.into(),
+        workspace_id: Some("ws".into()),
+        status: status.into(),
+        ..Default::default()
+    };
+    events
+        .send(DaemonEvent::AgentsSnapshot(vec![
+            (snap("was-running", "running"), None),
+            (snap("wakes-up", "idle"), None),
+            (snap("swarm", "idle"), None),
+        ]))
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.workspace_tabs(), ["was-running"]);
+    assert!(state.closed_tabs.contains("wakes-up"));
+    assert!(state.closed_tabs.contains("swarm"));
+
+    // An idle closed tab that later starts running reopens even on the fast upsert path.
+    events.send(DaemonEvent::AgentUpsert(snap("wakes-up", "running"), None)).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(!state.closed_tabs.contains("wakes-up"));
+    assert!(state.workspace_tabs().iter().any(|id| id == "wakes-up"));
+
+    // An idle closed coordinator whose Antigravity swarm subagent starts running also reopens.
+    let sub: crate::protocol::ProviderSubagentDescriptor = serde_json::from_value(serde_json::json!({
+        "id": "worker-1",
+        "parentAgentId": "swarm",
+        "status": "running",
+        "title": "worker"
+    }))
+    .unwrap();
+    events.send(DaemonEvent::ProviderSubagentUpsert(sub)).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(!state.closed_tabs.contains("swarm"));
+    assert!(state.workspace_tabs().iter().any(|id| id == "swarm"));
+}
+
+#[test]
+fn broadcast_sends_same_message_to_multiple_tabs_at_once() {
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        None,
+        AppConfig::default(),
+    );
+    state.client = Some(DaemonClientHandle {
+        cmd_tx,
+        event_rx,
+    });
+    state.connection = ConnectionState::Connected(ServerInfo::default());
+    for id in ["a1", "a2", "a3"] {
+        let snap = AgentSnapshot {
+            id: id.into(),
+            provider: "claude".into(),
+            status: "idle".into(),
+            title: Some(format!("Agent {id}")),
+            ..Default::default()
+        };
+        state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+    }
+    state.rebuild_sorted_agents();
+    state.select_agent("a1".into());
+    state.select_agent("a2".into());
+    state.select_agent("a3".into());
+
+    // Group a1 and a3, then broadcast to the group.
+    let gid = state.create_tab_group(Some("a1".into()), Some("Review".into()));
+    state.add_tab_to_group("a3", &gid);
+    state.broadcast_to_group(&gid);
+    assert!(state.broadcast.active);
+    assert_eq!(state.broadcast_valid_targets(), vec!["a1", "a3"]);
+
+    // One pick on its own does not take the message away from the tab on screen.
+    state.set_broadcast_targets(vec!["a3".into()]);
+    assert!(state.broadcast_valid_targets().is_empty());
+    state.start_broadcast(vec!["a3".into()], "tab");
+    assert!(!state.broadcast.active);
+    state.broadcast_to_group(&gid);
+
+    // Drain subscribe/fetch commands before sending.
+    while cmd_rx.try_recv().is_ok() {}
+
+    state.composer_text = "Run the tests".into();
+    state.send_composer_message();
+    assert!(state.composer_text.is_empty());
+
+    let mut sent_messages: Vec<(String, String, String)> = Vec::new();
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        if let UiCommand::SendMessage {
+            agent_id,
+            text,
+            client_message_id,
+            ..
+        } = cmd
+        {
+            sent_messages.push((agent_id, text, client_message_id));
+        }
+    }
+    assert_eq!(sent_messages.len(), 2);
+    assert_eq!(sent_messages[0].0, "a1");
+    assert_eq!(sent_messages[0].1, "Run the tests");
+    assert_eq!(sent_messages[1].0, "a3");
+    assert_eq!(sent_messages[1].1, "Run the tests");
+    assert_ne!(sent_messages[0].2, sent_messages[1].2);
+    assert_eq!(state.agents["a1"].snapshot.status, "running");
+    assert_eq!(state.agents["a2"].snapshot.status, "idle");
+    assert_eq!(state.agents["a3"].snapshot.status, "running");
+}
+
+#[test]
+fn split_panes_and_tab_grouping_sync_selection_and_cleanup() {
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        None,
+        AppConfig::default(),
+    );
+    for id in ["a1", "a2", "a3"] {
+        let snap = AgentSnapshot {
+            id: id.into(),
+            provider: "claude".into(),
+            workspace_id: Some("ws1".into()),
+            title: Some(format!("Agent {id}")),
+            ..Default::default()
+        };
+        state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+    }
+    state.rebuild_sorted_agents();
+    state.select_agent("a1".into());
+    state.select_agent("a2".into());
+    state.select_agent("a3".into());
+    state.select_agent("a1".into());
+
+    // Grouping a1 and a3 puts them adjacent in visual tab order.
+    let gid = state.create_tab_group(Some("a1".into()), Some("Pair".into()));
+    state.add_tab_to_group("a3", &gid);
+    let visual = state.visual_workspace_tabs();
+    let p1 = visual.iter().position(|id| id == "a1").unwrap();
+    let p3 = visual.iter().position(|id| id == "a3").unwrap();
+    assert_eq!(p1 + 1, p3);
+
+    // Collapsing then selecting a grouped tab expands the group.
+    state.toggle_tab_group_collapsed(&gid);
+    assert!(state.tab_groups.get(&gid).unwrap().collapsed);
+    state.select_agent("a3".into());
+    assert!(!state.tab_groups.get(&gid).unwrap().collapsed);
+
+    // Split horizontally, then vertically, then cycle focus and close panes.
+    state.split_active(SplitAxis::Horizontal, None);
+    assert!(state.is_split());
+    assert_eq!(state.split_visible_agents().len(), 2);
+
+    state.split_active(SplitAxis::Vertical, None);
+    assert_eq!(state.split_visible_agents().len(), 3);
+
+    let before_sel = state.selected_agent_id.clone();
+    state.focus_next_split_pane(1);
+    assert_ne!(state.selected_agent_id, before_sel);
+
+    // Closing a tab shown in a split pane removes that pane cleanly.
+    let closing = state.selected_agent_id.clone().unwrap();
+    state.close_tab(&closing);
+    assert!(state.is_split());
+    assert_eq!(state.split_visible_agents().len(), 2);
+
+    state.unsplit_all(None);
+    assert!(!state.is_split());
+    assert!(state.selected_agent_id.is_some());
+}
+
+#[test]
+fn a_dropped_tab_is_on_screen_once() {
+    let text = fastframe_text::detect();
+    let mut state = AppState::new(String::new(), None, ThemeKind::PaseoDark, text, None, AppConfig::default());
+    for id in ["a1", "a2", "a3"] {
+        let snap = AgentSnapshot { id: id.into(), workspace_id: Some("ws1".into()), ..Default::default() };
+        state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+    }
+    state.rebuild_sorted_agents();
+    state.select_agent("a1".into());
+    let shown = |state: &AppState| {
+        let mut agents = state.split_visible_agents();
+        agents.sort();
+        agents
+    };
+
+    // The tab in view leaves room for the next one.
+    state.drop_tab_into_split("a1".into(), None, SplitDropZone::Bottom);
+    assert_eq!(shown(&state), ["a1", "a2"]);
+    assert_eq!(state.selected_agent_id.as_deref(), Some("a1"));
+    let layout = state.split_layout.as_ref().expect("a split");
+    let (first, second) = (layout.pane_for_agent("a1").unwrap(), layout.pane_for_agent("a2").unwrap());
+
+    // One from another pane moves here.
+    state.drop_tab_into_split("a1".into(), Some(second), SplitDropZone::Left);
+    assert_eq!(shown(&state), ["a1", "a2"]);
+
+    // One from this pane splits it.
+    let here = state.split_layout.as_ref().and_then(|layout| layout.pane_for_agent("a1")).unwrap_or(first);
+    state.drop_tab_into_split("a1".into(), Some(here), SplitDropZone::Right);
+    assert_eq!(shown(&state), ["a1", "a2", "a3"]);
+}

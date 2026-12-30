@@ -7,10 +7,10 @@
 use crate::arena::{ModelChoice, finished_error};
 use crate::client::{ArchiveTarget, TimelinePage, UiCommand, next_req_id};
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
+use crate::display::{plural, single_line_summary};
 use crate::protocol::{CreateAgentParams, PluginNotification, TimelineItem};
 use crate::session::{set_aside, write_private};
-use crate::state::{AgentEntry, AppState, ConnectionState, plural};
-use crate::ui::widgets::single_line_summary;
+use crate::state::{AgentEntry, AppState, ConnectionState};
 use crossbeam_channel::{Receiver, TryRecvError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -892,6 +892,7 @@ impl Spydr {
                     model: choice.model.clone(),
                     mode_id: None,
                     thinking_option_id: None,
+                    provider_options: serde_json::Map::new(),
                     subscription_account_id: None,
                     daybreak: None,
                     initial_prompt: Some(call.input.clone()),
