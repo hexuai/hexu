@@ -1,17 +1,17 @@
 <p align="center"><img src="docs/images/logo.png" alt="" width="36" height="36"></p>
-<h1 align="center">TurboPaseo (UI)</h1>
+<h1 align="center">TurboPaseo</h1>
 
-<p align="center"><strong>TPUI, a full, fresh native Rust rewrite of the Paseo UI</strong><br>built from scratch without Electron or a WebView, plus an experimental daemon that runs without Node.js</p>
+<p align="center"><strong>Run coding agents, review their changes and keep a shell open beside the conversation.</strong><br>TPUI is a native Rust desktop for Paseo on Linux, macOS and Windows. Keep your daemon or use the optional native one.</p>
 
 <div align="center">
 
-[Website & Interactive Tour](https://maci0.github.io/turbopaseo/) · [Documentation](docs/README.md) · [Quickstart](#quickstart) · [TPUI guide](docs/guides/tpui.md) · [Native daemon guide](docs/guides/daemon.md) · [Benchmarks](#performance)
+**[Website & Interactive Tour](https://maci0.github.io/turbopaseo/)** · **[Docs](docs/README.md)** · [Quickstart](#quickstart) · [Downloads](https://maci0.github.io/turbopaseo/#install) · [Benchmarks](#performance)
 
-[![Latest release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=release&sort=date&color=bd5200)](https://github.com/maci0/turbopaseo/releases/latest) [![TPUI cross-platform check](https://img.shields.io/github/actions/workflow/status/maci0/turbopaseo/tpui-check.yml?branch=main&label=TPUI%20checks)](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml?query=branch%3Amain) [![Upstream Paseo tests](https://img.shields.io/endpoint?url=https://maci0.github.io/turbopaseo/badges/upstream-paseo-tests.json)](docs/guides/porffor-port.md#upstream-paseo-test-suite)
+[![TPUI release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=TPUI&filter=tpui-v*&sort=date)](https://github.com/maci0/turbopaseo/releases) [![Daemon release](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fmaci0%2Fturbopaseo%2Freleases%2Flatest&query=%24.tag_name&label=daemon&color=bd5200)](https://github.com/maci0/turbopaseo/releases/latest) [![TPUI cross-platform check](https://img.shields.io/github/actions/workflow/status/maci0/turbopaseo/tpui-check.yml?branch=main&label=TPUI%20checks)](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml?query=branch%3Amain) [![Upstream Paseo tests](https://img.shields.io/endpoint?url=https://maci0.github.io/turbopaseo/badges/upstream-paseo-tests.json)](docs/guides/porffor-port.md#upstream-paseo-test-suite)
 
 </div>
 
-<p align="center"><a href="docs/guides/tpui.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/tpui-hero-dark.webp"><img src="docs/images/screenshots/tpui-hero-light.webp" alt="TPUI with agents grouped by project on the left, a running conversation in the middle and its diff on the right" width="100%"></picture></a><br><sub>TPUI v0.23.0-tp-6 with demo data</sub></p>
+<p align="center"><a href="docs/guides/tpui.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/tpui-hero-dark.webp"><img src="docs/images/screenshots/tpui-hero-light.webp" alt="TPUI with agents grouped by project on the left, a conversation in the middle and its diff on the right" width="100%"></picture></a><br><sub>Demo workspace in TPUI v0.23.0-tp-6</sub></p>
 
 <a id="install"></a>
 
@@ -19,50 +19,49 @@
 
 ### Connect TPUI to an existing daemon
 
-Leave [Paseo](https://github.com/getpaseo/paseo) running. [Download or build TPUI](docs/guides/tpui.md#install-or-build) for Linux, macOS or Windows. Open it to connect locally, or [choose another endpoint](docs/guides/tpui.md#connect-to-a-daemon).
+Leave [Paseo](https://github.com/getpaseo/paseo) running. [Download TPUI alone](docs/guides/tpui.md#install-or-build) and open it. Select **Connect** to use the detected service or [choose another host](docs/guides/tpui.md#connect-to-a-daemon). Chat, workspaces and terminals work on [Standard Paseo](docs/guides/tpui.md#daemon-compatibility) without migration.
 
 ### Try the experimental native daemon
 
-The Porffor build runs its CLI, daemon, terminal and speech workers without Node.js. On Linux x64 and macOS, this installs `tp` and `paseo-tp` alongside any existing `paseo` command and seeds the [bundled Paseo plugins](docs/guides/daemon.md#bundled-plugins). It also installs TPUI: as `tpui` on Linux x64, and as `TurboPaseo.app` on macOS 13 or newer.
+> [!IMPORTANT]
+> **Already use Paseo?** With the launcher on `main`, `install.sh` installs alongside Paseo and preserves your command, configuration, plugins and running service. Older released launchers can change an existing home. [Use separate paths for a trial](docs/guides/daemon.md#side-by-side-trial) or install TPUI alone. Both daemons default to `~/.paseo` and port 6767. Preview changes with `tp migrate --dry-run` before [switching with `tp migrate`](docs/guides/daemon.md#migrate-from-paseo-or-paseo-bun).
+
+For a fresh setup, let the [setup wizard](docs/guides/tpui.md#setup-wizard) install and start the daemon. On Linux x64 or macOS, you can also install `tp`, `paseo-tp` and TPUI with the [installer](install.sh). The macOS app requires macOS 13 or newer.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
 ```
 
-On Windows x64, [download `tp-windows-x64.exe`](https://github.com/maci0/turbopaseo/releases/latest), rename it to `tp.exe` and run `tp install`.
+On Windows x64, [download the launcher](docs/guides/daemon.md#installation) and run `tp install`.
 
-> [!IMPORTANT]
-> If you already use port 6767 or `~/.paseo`, run `tp migrate` and follow the [migration guide](docs/guides/daemon.md#migrate-from-paseo-or-paseo-bun) before starting the daemon.
-
-Run `tp start` and check the daemon with [`tp status`](docs/guides/daemon.md#commands). Open TPUI with `tpui` on Linux x64 or Windows x64, or `open -a TurboPaseo` on macOS.
+On a fresh home, run `tp start`, then `tp status`. Open `tpui` on Linux or Windows, or `open -a TurboPaseo` on macOS. The [setup wizard](docs/guides/tpui.md#setup-wizard) can install your first coding tool or import existing sign-ins. It checks `PATH`, Homebrew, winget and MSYS2.
 
 ## TPUI
 
-Use the [desktop guide](docs/guides/tpui.md) to set up TPUI and learn its shortcuts.
+[TPUI v1.0.0](native/tpui/Cargo.toml) uses Rust and fastframe without Electron or a WebView. Its [independent release track](docs/releases/releases.md#release-tracks) lets desktop updates ship between daemon releases.
 
-- **Review agents.** Ctrl+Shift+I opens the next agent who needs attention. Compare chats side by side, comment on diffs and inspect tool calls.
-- **Coordinate work.** Share terminals across clients, open browser tabs, import sessions and post to the [workspace board](docs/guides/tpui.md#workspace-board).
-- **Follow activity.** Inspect processes, disk use and [token costs](docs/guides/tpui.md#statistics), or watch [Stroll and Vibe mode](docs/guides/tpui.md#ambient-views).
+| [Spydr](docs/guides/tpui.md#spydr) | [Subscriptions](docs/guides/tpui.md#subscriptions) |
+| --- | --- |
+| [![Spydr task tree with active workers and reviews](docs/images/screenshots/tpui-spydr.png)](docs/guides/tpui.md#spydr) | [![Account usage, reset times and routing priorities](docs/images/screenshots/tpui-subscriptions.png)](docs/guides/tpui.md#subscriptions) |
+| Give a team one task. Check the workload warning before launch and follow active runs and approvals from the sidebar. | Import a sign-in, compare remaining quota and choose an account from the composer. |
+| **[Split panes](docs/guides/tpui.md#terminals-and-browser-tabs)** | **[Vibe mode](docs/guides/tpui.md#vibe-mode)** |
+| [![Conversation, browser and terminal side by side](docs/images/screenshots/tpui-split.png)](docs/guides/tpui.md#terminals-and-browser-tabs) | [![Vibe mode with a groove for each agent](docs/images/screenshots/tpui-vibe-full.webp)](docs/guides/tpui.md#vibe-mode) |
+| Put a browser, shell or [Computer Use](docs/guides/tpui.md#computer-use) beside a diff. Maximize a pane and customize the shortcuts. | Hear agents work and minimize to a [dock orb](docs/images/screenshots/tpui-vibe-dock.webp) to keep the music playing. Choose [Zen mode](docs/guides/tpui.md#appearance-and-motion) for a still, grayscale view. |
 
-<table>
-  <tr>
-    <td width="50%" valign="top"><a href="docs/guides/tpui.md#computer-use"><img src="docs/images/screenshots/tpui-cua.png" alt="Computer Use panel with four places to work in a grid, two of them showing a live screen, beside an agent"></a><br><strong>Computer Use</strong> lets agents drive your computer or a desktop of their own, shows both live, and lets you take control.</td>
-    <td width="50%" valign="top"><a href="docs/guides/tpui.md#terminals-and-browser-tabs"><img src="docs/images/screenshots/tpui-split.png" alt="Unified split panes showing an agent conversation with an inline diff beside an embedded browser and a terminal"></a><br><strong>Split panes</strong> combine agents, terminals, embedded browsers and Computer Use in one workspace.</td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><a href="docs/guides/tpui.md#spydr"><img src="docs/images/screenshots/tpui-spydr.png" alt="Spydr showing a task split into subtasks, each with its status"></a><br><strong>Spydr</strong> splits a large task among agents and has each result reviewed.</td>
-    <td width="50%" valign="top"><a href="docs/guides/tpui.md#agent-graph"><img src="docs/images/screenshots/tpui-graph.png" alt="Agent graph showing agents as planets joined by their messages"></a><br><strong>Agent graph</strong> maps every agent and the messages between them.</td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><a href="docs/guides/tpui.md#agent-arena"><img src="docs/images/screenshots/tpui-arena.png" alt="Agent arena showing the winner of a round above both answers"></a><br><strong>Agent arena</strong> has two agents answer a question and a third judge them.</td>
-    <td width="50%" valign="top"><a href="docs/guides/tpui.md#resources-and-cleanup"><img src="docs/images/screenshots/tpui-resources.png" alt="Resources showing CPU, memory and disk use by project and agent"></a><br><strong>Resources</strong> shows what each project and agent uses.</td>
-  </tr>
-  <tr>
-    <td colspan="2"><a href="docs/guides/tpui.md#subscriptions"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/tpui-subscriptions.png"><img src="docs/images/screenshots/tpui-subscriptions-light.png" alt="Claude and Codex account cards with usage bars, reset times and routing priorities" width="100%"></picture></a><br><strong>Subscriptions</strong> shows which accounts have quota left and which one the next agent will use.</td>
-  </tr>
-</table>
+- **Run the workspace.** Dictate to the pinned [Manager](docs/guides/tpui.md#manager) from anywhere in TPUI. Triage the Inbox, manage Spydr, terminals, layout, browser tabs, schedules and subscriptions, or review saved Memory.
+- **Launch an agent.** Save launch settings and instructions as [Agent profiles](docs/guides/tpui.md#agent-profiles). Pick a profile in the composer, New Workspace or Command Center.
+- **Manage workspaces.** Check the destination of each [schedule](docs/guides/tpui.md#schedules) and sort quiet workspaces with [Sweep](docs/guides/tpui.md#sweep). Undo a Keep or Snooze.
+- **Review a turn.** [Select across Markdown blocks](docs/guides/tpui.md#agents-and-changes), tick checkboxes and inspect a foreground command from the waiting pill. Toggle [Daybreak](docs/guides/tpui.md#plugin-controls) or hover to see why it’s unavailable.
+- **Work remotely.** [Terminals](docs/guides/tpui.md#terminals-and-browser-tabs) support Cmd/Ctrl+F, OSC 8 links, URLs, file paths, inline IME preedit and pixel-aligned box drawing. [Resume without losing output](docs/guides/tpui.md#remote-terminals) while the daemon retains it. Open a remote port in one click, forward a local port in reverse, drop files to upload and opt into clipboard sync.
+- **Tune the desktop.** Try [Light, Paseo Dark, macOS Liquid Glass, Windows Vista Aero, Windows XP Luna or classic Windows 2000](docs/guides/tpui.md#appearance-and-motion). Choose [desktop notifications](docs/guides/tpui.md#find-a-setting) and [mute speakers during dictation](docs/guides/tpui.md#budgets-and-voice).
 
-[Mobile clients](native/tpui/mobile/) · [macOS builds](native/tpui/macos/) · [On-demand Blender and SolidCraft MCP proxy](scripts/mcp-on-demand/README.md)
+## Native daemon and CLI
+
+The experimental Porffor build on `main` uses [Paseo v0.23.2](https://github.com/maci0/paseo/tree/0.23.2-tp). Its CLI, daemon, terminal and speech workers run without Node.js. Check your installed version with `tp --version` since released builds can lag behind `main`.
+
+- [Check the runtime](docs/guides/daemon.md#diagnostics) with `tp status` and `tp doctor`. Review the Standard Paseo warning before [switching local daemons](docs/guides/tpui.md#local-daemon-control) or setting [resource limits](docs/guides/daemon.md#memory-and-cpu-limits).
+- [Connect with `tp ssh`](docs/guides/daemon.md#connect-over-ssh-tp-ssh), [drive terminals with `tp term` and stream activity with `tp events`](docs/guides/daemon.md#scriptable-terminals-and-events).
+- [Update independently](docs/guides/daemon.md#updates-and-rollback) with `tp update --only ui` or `tp update --only daemon`.
 
 ## Performance
 
@@ -87,20 +86,7 @@ On separate runtime tests, warm median `checkoutDiff` took 43.25–43.31 ms on n
 
 ## Porffor port
 
-Build from the pinned [Paseo fork](https://github.com/maci0/paseo/tree/0.23.2-tp). Use a C/C++ toolchain, `pkg-config`, Node 24 or newer, and libuv and OpenSSL development headers. Packaging also needs Zig and zstd.
-
-```sh
-git submodule sync
-git submodule update --init
-make porffor-deps
-make                 # CLI
-make daemon          # daemon and workers
-make dist            # release files in dist/ (UI= leaves out TPUI)
-```
-
-The first build applies `patches/porffor/` to the pinned compiler in `.scratch/porffor/`. Set `PORF` to use another compiler, `PORFFOR_OPT` for C flags or `PORFFOR_JOBS` for parallelism (default 4). `make porffor-latest` updates the pin and runs the same smoke checks as the [daily workflow](.github/workflows/porffor-latest.yml).
-
-[Port notes and verification](docs/guides/porffor-port.md) · [Porffor patches](docs/guides/porffor-patches.md) · [Desktop build requirements](docs/guides/tpui.md#install-or-build) · [Release checks](docs/releases/releases.md)
+[Build the native CLI and daemon](docs/guides/porffor-port.md#build-from-source) or [build TPUI](docs/guides/tpui.md#install-or-build). See [compiler patches](docs/guides/porffor-patches.md) and [release checks](docs/releases/releases.md) for maintainer details.
 
 ## Docs
 

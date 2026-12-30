@@ -6,66 +6,107 @@ Install and manage the experimental Porffor-compiled Paseo daemon (`paseo-tp`) w
 
 | Task | In this guide |
 | --- | --- |
-| Set up | [Installation](#installation) · [Bundled plugins](#bundled-plugins) · [Keep Paseo](#use-tpui-with-an-existing-paseo-or-paseo-bun-daemon) · [Migrate](#migrate-from-paseo-or-paseo-bun) |
+| Set up | [Installation](#installation) · [Side-by-side trial](#side-by-side-trial) · [Bundled plugins](#bundled-plugins) · [Keep Paseo](#use-tpui-with-an-existing-paseo-or-paseo-bun-daemon) · [Migrate](#migrate-from-paseo-or-paseo-bun) |
 | Run `tp` | [Commands](#commands) · [Diagnostics](#diagnostics) · [Updates and rollback](#updates-and-rollback) · [Scripts and agents](#scripts-and-agents) |
+| Work remotely | [SSH](#connect-over-ssh-tp-ssh) · [Terminals and events](#scriptable-terminals-and-events) |
 | Limit usage | [Memory and CPU](#memory-and-cpu-limits) · [Workspace containment](#per-workspace-containment) · [Automatic disk I/O](#automatic-disk-io-limits-on-linux) |
 | Configure storage | [Temporary files and caches](#temporary-filesystem) · [Git executable](#git-executable) · [Workspace folders](#workspace-folders) · [Worktrees on XFS](#worktrees-on-xfs) |
 
 ## Installation
 
-Follow the [installation steps for your platform](../../README.md#try-the-experimental-native-daemon). On Linux and macOS, add the installer’s bin directory to `PATH` if prompted.
+Choose a [side-by-side trial](#side-by-side-trial) if you already use Paseo. For a fresh home, use the steps for your platform.
 
-The script installs `tp`, which installs the latest available [release](https://github.com/maci0/turbopaseo/releases). Both verify `.sha256` assets. The installation prefix defaults to `~/.local`. Set `TP_PREFIX` to change it.
+- **Linux x64 and macOS.** Run the [quickstart installer](../../README.md#try-the-experimental-native-daemon). Add its bin directory to `PATH` if prompted. The script verifies the launcher against its `.sha256` file. The launcher verifies the release downloads.
+- **Windows x64.** Download `tp-windows-x64.exe` and its `.sha256` from the [daemon release](https://github.com/maci0/turbopaseo/releases/latest). Compare the checksum with `Get-FileHash .\tp-windows-x64.exe -Algorithm SHA256` in PowerShell. Rename the executable to `tp.exe`, place it on `PATH` and run `tp install`. Add the installation’s `bin` directory to `PATH` for the command wrappers.
 
-- The daemon lives in `opt/turbopaseo/paseo-<version>-porffor-<host>/` under the prefix.
-- The launcher creates `bin/paseo-tp` and, on fresh or migrated homes when available, `bin/paseo`. Windows uses `bin/paseo-tp.cmd` and `bin/paseo.cmd`.
-- Linux x64 adds `bin/tpui` and a desktop entry (`turbopaseo.desktop`). Windows x64 adds `bin/tpui.cmd`. For the Linux AppImage option, see [installation and update flags](#updates-and-rollback).
-- When `~/.paseo` already belongs to an unmigrated Paseo installation, `install.sh` and `tp install` install side by side and leave existing `bin/paseo`, `config.json`, `plugins/`, daemons, and service units untouched until you run `tp migrate` or `tp plugins sync`.
+Run `tp start` on the fresh home. Check the listening address with [`tp status`](#diagnostics), then [connect TPUI](tpui.md#connect-to-a-daemon).
 
-macOS 13+: `install.sh` installs or updates `TurboPaseo.app` in `/Applications` (or `~/Applications` if `/Applications` is not writable), migrating any existing `TPUI.app` (falling back to newest release with macOS assets, or erroring after installing `tp`+daemon if none exist). `tp update` updates installed `TurboPaseo.app` or migrates `TPUI.app` (`tp update --only tpui` installs/updates from `tpui-macos.dmg`); `tp remove` keeps it.
+### Installed files
 
-- `tp-<host>` / `paseo-tp-<host>`: static on Linux; launcher (`tp`) and daemon/`paseo-tp`/`paseo` CLI.
-- `tpui-linux-x64`: needs glibc 2.28+ and system graphics driver.
+The prefix defaults to `~/.local`. Set `TP_PREFIX` before installation and keep it set for subsequent launcher commands if you change it.
 
-Without `tp`, run `./paseo-tp-linux-x64 daemon start` (unpacks to `~/.local/share/paseo-tp` or `PASEO_TP_DIR` beside old versions; delete old dirs once stopped). Install Git, agents, and `clang` ([external server plugins](porffor-port.md#external-plugins-without-nodejs)) separately. Static binaries resolve `/etc/hosts` and DNS only (no Avahi `.local`).
+| Component | Location |
+| --- | --- |
+| Daemon release | `<prefix>/opt/turbopaseo/paseo-<version>-porffor-<host>/` |
+| CLI | `<prefix>/bin/paseo-tp` and, when available on fresh or migrated homes, `bin/paseo`. Windows uses `.cmd` wrappers. |
+| Linux and Windows UI | `<prefix>/bin/tpui` and a `turbopaseo.desktop` entry on Linux, `<prefix>/bin/tpui.cmd` on Windows |
+| macOS 13+ UI | `/Applications/TurboPaseo.app` or `~/Applications/TurboPaseo.app` if the system folder is unwritable |
+
+On macOS, the script migrates an existing `TPUI.app` and looks for the newest release with macOS files. If no disk image is available, it reports the missing UI after installing the launcher and daemon. `tp update` updates an installed app and `tp remove` leaves it in place.
+
+On Linux the launcher and daemon are static. They resolve `/etc/hosts` and DNS names only, without Avahi `.local` discovery. See [desktop requirements](tpui.md#install-or-build) for graphics and glibc. Install Git, coding tools and `clang` for [external server plugins](porffor-port.md#external-plugins-without-nodejs) separately.
+
+To run the Linux daemon without the launcher, use `./paseo-tp-linux-x64 daemon start`. It unpacks beside older versions in `~/.local/share/paseo-tp` or `PASEO_TP_DIR`. Remove an old directory only after its daemon stops.
+
+### Side-by-side trial
+
+The launcher on `main` detects an existing Paseo home by its configuration, database, PID or socket files and the absence of TurboPaseo plugin markers. It skips creating a new `paseo` alias there. Installation leaves the existing command, daemon and service units in place. See [plugin handling](#bundled-plugins) for the explicit opt-in.
+
+**The installer downloads a released launcher. Older launchers can write plugins to an existing home.** To try the native daemon alongside Paseo, use an unused prefix, home and loopback port. On Linux x64 or macOS, run these commands in a separate shell. Keep the trial bin directory off your usual `PATH`.
+
+```sh
+export TP_PREFIX="$HOME/.local/tp-trial"
+export PASEO_HOME="$HOME/.paseo-trial"
+export PASEO_LISTEN=127.0.0.1:6770
+curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
+"$TP_PREFIX/bin/tp" start
+"$TP_PREFIX/bin/tp" status
+```
+
+Verify that the running daemon listens on port 6770. [Connect TPUI](tpui.md#connect-to-a-daemon) to `ws://127.0.0.1:6770/ws`. The trial still uses the normal desktop app locations. When finished, run `"$TP_PREFIX/bin/tp" stop` in that shell and close it to discard the environment overrides.
 
 ## Bundled plugins
 
-`paseo-tp` bundles server-backed plugins under [`plugins/`](../../plugins/), including `cua-driver`, `paseo-alias`, `paseo-cleanup`, `paseo-daybreak`, [`paseo-manager`](../../plugins/paseo-manager/README.md), `paseo-subscriptions`, `paseo-yolo` and [`sortie`](../../plugins/sortie/README.md). `tp install`, `tp update`, and `tp plugins sync [--home <path>]` copy them to `<PASEO_HOME>/plugins/<id>/` and register new ones as directory plugins in `config.json`:
-- **Fresh:** seeds the bundled plugins, marks `.turbopaseo-bundled`, records IDs in `<PASEO_HOME>/plugins/.turbopaseo-seeded.json` (`0600`), sets `pluginsEnabled` if unset.
-- **Updates:** refreshes `.turbopaseo-bundled` dirs, keeping `config.json` flags (e.g. `enabled: false`).
-- **Existing unmigrated Paseo home:** `tp install`, `tp update`, and `tp rollback` leave `config.json` and `plugins/` untouched when `<PASEO_HOME>` already has Paseo data without TurboPaseo plugin markers. Run `tp migrate` or `tp plugins sync` to seed bundled plugins explicitly.
-- **Skipped:** user-installed IDs (no `.turbopaseo-bundled`, in `sources.json`, or other path) and user-removed previously seeded plugins (missing dir or `config.json` entry).
+The [bundled plugins](../../plugins/) include Computer Use, aliases, cleanup, Daybreak, [Manager](tpui.md#manager), [Subscriptions](tpui.md#subscriptions), YOLO mode and [Sortie](../../plugins/sortie/README.md).
 
-`tp plugins sync` leaves the running daemon unchanged. Run [`tp restart`](#commands) to load the updates.
+- **Fresh home.** `tp install` copies plugins into `<PASEO_HOME>/plugins/<id>/`, registers them as directory plugins in `config.json` and sets `pluginsEnabled` if unset. Sortie starts enabled only if its CLI is detected. Daybreak starts enabled only with an eligible hardware-key session.
+- **Existing Paseo home.** Before migration, the current launcher skips plugin and configuration changes on install, daemon update and rollback. Apply the plugin step in [`tp migrate`](#migrate-from-paseo-or-paseo-bun) or explicitly run `tp plugins sync [--home <path>]` to register the plugins without switching daemons.
+- **Updates.** The launcher refreshes directories marked `.turbopaseo-bundled` and preserves enablement choices. It tracks IDs in `<PASEO_HOME>/plugins/.turbopaseo-seeded.json` (mode `0600`). It skips user-installed plugins and previously seeded plugins whose directory or configuration entry you removed.
+
+Plugin sync leaves the running daemon unchanged. Run [`tp restart`](#commands) on a TurboPaseo daemon to load changes.
 
 ## Use `tpui` with an existing Paseo or Paseo Bun daemon
 
-Leave Node Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) running. [Install TPUI alone](tpui.md#install-or-build) or use the Linux x64 installer above. Then [connect TPUI](tpui.md#connect-to-a-daemon).
+Leave Standard Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) running. [Install TPUI alone](tpui.md#install-or-build) and [connect](tpui.md#connect-to-a-daemon). Check [daemon compatibility](tpui.md#daemon-compatibility) before changing runtimes.
 
 ## Migrate from Paseo or Paseo Bun
 
-Use `tp migrate` or [setup wizard](tpui.md#setup-wizard). Imports agents/workspaces on startup; switching interrupts running agents.
+Use the [setup wizard](tpui.md#setup-wizard) to switch locally or follow these steps with `tp` installed. Run them against your original Paseo home, outside any trial shell. **Switching interrupts running agents and active turns.**
 
-1. [Install](#installation) or `tp update` (rerun installer if older `tp` refuses due to foreign `bin/paseo`).
-2. **Audit and fix conflicts:** run `tp migrate` (interactive), `--dry-run` (inspect only), `--fix --yes` (non-interactive user-owned fixes), or `--install-service --fix` (Linux: create/enable `~/.config/systemd/user/paseo.service`). Backs up overwritten user files to `.pre-tp-migrate.bak` and prints commands for package-manager/root removals. Audits:
-   - Installs: `pacman`, `dpkg`, `rpm`, Homebrew, Nix, Flatpak, `npm`/`bun`/`pnpm`/`yarn` globals, version-manager shims, Scoop, Chocolatey.
-   - `PATH` precedence, shadowed/foreign `bin/paseo` and `bin/paseo-tp` shims, broken symlinks, stale `tpui` links.
-   - User/vendor systemd units (`/usr/lib`, `/lib`, `/etc/systemd/user`; enabled/failed, linger, `AssertPathIsMountPoint=`), macOS LaunchAgents, Windows Startup/Scheduled Tasks, XDG autostart.
-   - Stale sockets, orphan processes, `PASEO_HOME`/SQLite ownership, `worktrees.root`, prerequisites (`git`, cgroup v2, `bwrap`/`socat`, glibc, `clang`), old Paseo paths in agent configs/crontab, unused standalone unpack folders.
-3. **Switch daemon:**
-   - **Manual:** `paseo daemon stop` (or `paseo-bun daemon stop`), then `tp start`; or `tp migrate --fix --include-daemon --yes`.
-   - **systemd user service (`paseo.service`):** `tp migrate --fix` updates a user unit (with backup) or writes `~/.config/systemd/user/<unit>.d/zz-turbopaseo.conf` for vendor units and reloads systemd; then run `systemctl --user restart paseo.service`. Manually, set `ExecStart` and run `systemctl --user daemon-reload && systemctl --user restart paseo.service`:
-     ```ini
-     [Service]
-     ExecStart=
-     ExecStart=/bin/zsh -ilc "exec %h/.local/bin/paseo-tp daemon run --home %h/.paseo"
-     ```
-4. **Verify:** `tp doctor && tp status && paseo-tp --version`.
+1. Run `tp migrate --dry-run` to inspect conflicts without changing files. Review the target home, binary paths, service and planned backups.
+2. Run `tp migrate` in a terminal to review and confirm fixes. The launcher backs up replaced user files with a `.pre-tp-migrate.bak` suffix and prints manual steps for package manager or administrator changes.
+3. Switch using the method that owns the running daemon.
+   - For a manual start, run `paseo daemon stop` or `paseo-bun daemon stop`, then `tp start`.
+   - For a systemd user service, check the updated unit or vendor override in `~/.config/systemd/user/<unit>.d/zz-turbopaseo.conf`. Restart the matching unit, for example with `systemctl --user restart paseo.service`.
+   - For a desktop-managed daemon, stop it in its owning app first. Migration skips automatic shutdown for this case.
+4. Run `tp doctor`, `tp status` and `paseo-tp --version`. Confirm the expected executable and home, then open TPUI and check your workspaces and agents.
 
-To test side by side, use a separate home and port. Run `PASEO_LISTEN=127.0.0.1:6770 tp start --home ~/.paseo-native`. Check it with `tp status --home ~/.paseo-native` and stop it with `tp stop --home ~/.paseo-native`.
+To switch back, stop the native daemon through its launcher or service. Restore the prior service configuration and any backed-up launchers you need. Reload systemd after unit changes. Restart the previous daemon on the original home.
 
-To undo a migration on the default home, run `tp stop` or revert the service’s `ExecStart`. Restart the previous daemon on `~/.paseo`.
+For a manually managed systemd user unit, the following override assumes the default paths and zsh. Run `systemctl --user daemon-reload` after editing, then restart the unit and repeat the verification above.
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/bin/zsh -ilc "exec %h/.local/bin/paseo-tp daemon run --home %h/.paseo"
+```
+
+### Migration options
+
+The audit checks these sources of conflicts.
+
+- System packages, global installs and version manager shims, including Homebrew, Nix, Flatpak, Scoop and Chocolatey
+- `PATH` order, symlinks, shell files and old paths in agent configuration or crontab
+- User and vendor systemd units, lingering, mount assertions, LaunchAgents, Windows Startup and Scheduled Tasks, and XDG autostart
+- Stale sockets, orphan processes, home and database ownership, worktree paths, unpacked releases, prerequisites and plugin conflicts
+
+| Option | Effect |
+| --- | --- |
+| `--dry-run` | Inspect only, without prompts. |
+| `--fix` or `--apply` | Apply user-owned fixes. In JSON or non-interactive mode this enables changes without prompting. |
+| `--yes` or `-y` | Skip confirmation for requested fixes. |
+| `--install-service` | With fixes enabled, create and enable `~/.config/systemd/user/paseo.service` on Linux if absent. |
+| `--include-daemon` | Allow a daemon switch or service restart. For unattended use, `tp migrate --fix --include-daemon --yes` also confirms the interruption. |
 
 ## Commands
 
@@ -77,7 +118,7 @@ Use `tp help <command>` for options or `tp schema <command>` for a machine-reada
 | `tp reload` | Replace the worker on the active release. Keep the supervisor, limits, active turns and terminals. |
 | `tp restart` | Replace the supervisor and worker and apply saved limits. See [restart behavior](#memory-and-cpu-limits) before restarting. |
 | `tp stop` | Stop the daemon, agents and terminals. |
-| `tp config` | List settings. Use `tp config get <name>`, `tp config set <name> <value>` or `tp config unset <name>` to inspect, change or reset one. |
+| `tp config` or `tp config list` | List settings. Use `tp config get <name>`, `tp config set <name> <value>` or `tp config unset <name>` to inspect, change or reset one. |
 | [`tp migrate`](#migrate-from-paseo-or-paseo-bun) | Inspect conflicts and choose which fixes to apply. |
 | [`tp plugins sync`](#bundled-plugins) | Refresh bundled plugins. |
 | [`tp ssh <host>`](#connect-over-ssh-tp-ssh) | Connect to a remote daemon via `~/.ssh/config` without manual relay pairing. Use `tp ssh --list` to list configured aliases. |
@@ -90,33 +131,50 @@ Use `tp help <command>` for options or `tp schema <command>` for a machine-reada
 
 Start with `tp status`. If the daemon is unhealthy, check the installation and follow its log.
 
-- `tp status [--json]` reports the release, binary path, home, user service (`paseo.service` or LaunchAgent), uptime, start time, RSS, swap, CPU, providers and relay. Linux also reports threads, file descriptors and cgroup v2 usage and limits. The read-only `/api/health` probe has a 250 ms timeout. Status is stopped or running (healthy, unresponsive or not ready). The text output lists [Standard Paseo limitations](tpui.md#local-daemon-control) when the running executable identifies it.
+- `tp status [--json]` reports the release, executable, home, user service, uptime, start time, RSS, swap, CPU, providers and relay. Linux adds threads, file descriptors and cgroup v2 usage and limits. The read-only `/api/health` probe times out after 250 ms. A running daemon can be healthy, unresponsive or not ready.
+- If the executable identifies **Standard Paseo**, text output warns about [unavailable features](tpui.md#daemon-compatibility). Use `tp status -o text` to see the warning in a pipeline.
 - `tp doctor` checks the installation, launchers and daemon target. It also lists missing [Computer Use prerequisites](../../plugins/cua-driver/README.md#set-up-the-daemon-host) without failing the check.
-- `tp logs -n 50 -f` shows the last 50 lines and follows new output.
+- `tp logs` shows 100 lines by default. Use `tp logs -n 50 -f` to follow from the last 50 lines. The long forms are `--lines` and `--follow`.
 
 ### Scriptable terminals and events
 
-Drive daemon-managed terminals and react to live events from shell scripts or agents. All `tp term` and `tp events` commands accept `--home <path>` (local daemon) or `--host <url>` (`ws://`, `wss://`, `host:port`, or Unix socket path) and `PASEO_PASSWORD` when required.
+Use `tp term` to drive persistent shells and `tp events` to watch activity. Both accept `--home <path>` for a local daemon or `--host <url>` for a WebSocket URL, `host:port` or Unix socket path. Set `PASEO_PASSWORD` when required.
+
+From a local project directory, start a shell and send a command. Use its ID, unique ID prefix or label for subsequent operations.
+
+```sh
+tp term run --label review
+tp term send review 'git status --short' Enter
+tp term capture review --lines 20
+tp term attach review
+```
+
+Press `Ctrl+]` to detach and leave the shell running. For a single command, use `tp term run --label checks -- bun test` and `tp term wait checks` in a Bun project. Local labels and exit metadata live in `<PASEO_HOME>/tp-term-state.json` (mode `0600`).
 
 | Command | Effect |
 | --- | --- |
 | `tp term list [--workspace <id>] [--json]` | List active terminals with ID, label, status, exit code, cwd and workspace. |
-| `tp term run [--label <name>] [--cwd <dir>] [--workspace <id>] [--] [cmd...]` | Spawn a command (or default shell when omitted) in a daemon terminal, persist label/exit metadata (`0600`), and print its ID/label. |
+| `tp term run [--label <name>] [--cwd <dir>] [--workspace <id>] [--] [cmd...]` | Run a command or open the default shell. Without a workspace ID, open the project for the chosen directory (current directory locally, `.` remotely). |
 | `tp term wait <id-or-label> [--timeout <sec>]` | Block until the terminal finishes and exit with its exit code. |
-| `tp term capture <id-or-label> [--lines <N>] [--raw]` | Print terminal screen and scrollback text to stdout (ANSI stripped unless `--raw`). |
+| `tp term capture <id-or-label> [--lines <N>] [--raw]` | Capture the screen and scrollback. Use `-n` or `--lines` for trailing lines and `--raw` to preserve ANSI escapes. |
 | `tp term send <id-or-label> <text...> [--literal]` | Send keystrokes or text input (expands standalone tokens such as `Enter`, `Tab`, `C-c` unless `--literal`). |
 | `tp term attach <id-or-label>` | Attach interactively with raw TTY pass-through, live resize forwarding, `Ctrl-]` detach, and automatic reconnect across transient disconnects or daemon restarts. |
 | `tp term kill <id-or-label>` / `tp term kill --orphans [--dry-run] [--workspace <id>]` | Stop one terminal, or list/reap orphaned detached terminal sessions while preserving workspace scripts and live attached clients. |
 | `tp events [--type <filter>] [--agent <id>] [--workspace <id>] [--json]` | Connect read-only to the daemon WebSocket and stream live daemon, agent, workspace and terminal events as timestamped lines or NDJSON until `SIGINT`, `SIGTERM`, or stdout closes. |
 
+Combine categories, event names and glob patterns in a comma-separated `--type` filter. For example, `tp events --type agent,terminal --json` emits one JSON object per line. Add `--agent` with an ID or prefix, or `--workspace` with a workspace ID to narrow the stream.
+
 ### Updates and rollback
 
-Run `tp update --check` to preview updates. Installed files can change while the daemon keeps using its old release.
+Run `tp update --check` to preview the [independent UI and daemon releases](../releases/releases.md#release-tracks). Check `tp help update` for the options your installed launcher supports. Installed files can change while the daemon keeps using its old release.
 
 | Command | Effect |
 | --- | --- |
 | `tp install [local-build]` | Install the latest release or a local build such as `dist/paseo-tp-linux-x64` with its adjacent `.sha256` file. |
-| `tp update` (alias `upgrade`) | Update the installation. Use `--only` with `tp`, `paseo-tp` or `tpui` to limit the update. Add `--apply` to switch a running local daemon when its release or bundled plugins change. |
+| `tp update` or `tp upgrade` | Update the launcher, daemon and UI. Add `--apply` to hand over a running local daemon from this installation when the daemon or bundled plugins change. |
+| `tp update --only ui` | Update just TPUI (alias `--only tpui`). On macOS this can install the app from `tpui-macos.dmg`. |
+| `tp update --only daemon` | Update the daemon and eligible bundled plugins (alias `--only paseo-tp`). |
+| `tp update --only tp` | Update just the launcher. |
 | `tp releases` | List retained releases, the active release and the rollback target. |
 | `tp rollback [tag]` | Select the previous or named release. Run `tp restart` to switch the daemon. |
 | `tp prune --dry-run` | Preview old releases eligible for deletion. On Linux, `tp prune` removes them. |
@@ -130,19 +188,29 @@ The launcher warns about an existing foreign `bin/paseo` and leaves it alone. Us
 
 ## Connect over SSH (`tp ssh`)
 
-`tp ssh <host>` connects to a remote Paseo daemon using your existing `ssh` client and `~/.ssh/config` (`Host` aliases, `User`, `Port`, `IdentityFile`, `ProxyJump`, `Include`, and the SSH agent) without manual relay pairing.
+Use your SSH client to connect without relay pairing. It handles `User`, `Port`, `IdentityFile`, `ProxyJump` and the SSH agent.
 
-1. **List configured SSH aliases:** run `tp ssh --list` (or `tp ssh --list --json`). Wildcard and negated `Host` patterns (`*`, `?`, `!`) are skipped while inherited defaults apply with OpenSSH first-match-wins order.
-2. **Connect to a remote host:** run `tp ssh <host>`. `tp` checks whether `paseo-tp` is installed and running on the remote host, opens (or reuses) a persistent background `ssh -f -N -L` tunnel on a deterministic local port (`16767`..`17766`, override with `--port`), registers the forwarded endpoint in `<PASEO_HOME>/hosts.json` for TPUI discovery, and launches `tpui --url ws://127.0.0.1:<port>/ws` in interactive TTY runs (pass `--no-open` to skip launching `tpui`).
-3. **Install or start remotely:** pass `--bootstrap` (`tp ssh <host> --bootstrap`) to install TurboPaseo on the remote host if missing and start its daemon before establishing the tunnel.
+1. Run `tp ssh --list` to see concrete aliases in `~/.ssh/config` and included files. The list omits wildcards and negated patterns. Pass `--config <path>` or set `TP_SSH_CONFIG` for another file.
+2. Run `tp ssh <host>` with an alias or `user@host`. If the remote daemon is missing or stopped, review the remote installation first. **`tp ssh <host> --bootstrap` can install software and start a daemon on that host.**
+3. Check the local address in the output. The launcher opens or reuses a persistent loopback tunnel and records it in `<PASEO_HOME>/hosts.json`. In an interactive terminal it opens the installed TPUI at `ws://127.0.0.1:<port>/ws` when available. Use `--no-open` to skip that step.
 
-Use `--remote-port <port>` to override auto-detected remote daemon ports, `--config <path>` (or `TP_SSH_CONFIG`) to read an alternate SSH config file, and `--json` for structured output. Non-interactive and `--json` runs pass `-o BatchMode=yes` to `ssh` and never prompt.
+The local port is stable per host in the range 16767 to 17766. Override it with `--port <port>`. Use `--remote-port <port>` to override the detected destination port. Non-interactive and `--json` runs use SSH batch mode, so set up authentication first.
 
 ## Memory and CPU limits
 
-Linux `tp start` caps daemon + descendants together (defaults: 80% RAM, 95% all cores; memory OOM-kills one process, usually the largest; CPU throttles the whole group, daemon included). `tp config set`: `memory 16G|50%|none` (`unset`→80%), `cpu 50%` (of all cores) | `8` (cores) | `none`, `swap 0` / `tasks 4096` (unlimited default), `sandbox auto|systemd|cgroup|ulimit|none` (`auto` default picks first that works; `none` sets no limits), then `tp restart`.
+On Linux, `tp start` applies launcher limits to the daemon and its descendants. Change a value with `tp config set <name> <value>` and restore the default with `tp config unset <name>`. Settings live in `$XDG_CONFIG_HOME/turbopaseo/config.json` or `~/.config/turbopaseo/config.json`. Apply changes with `tp restart` and verify them with `tp status`.
 
-TPUI **Resources** changes local CPU limit live (saves to `tp config` if `tp`-started); systemd services keep own limits (unlimited until set) and ignore `tp config`. Sandboxes: `systemd` (systemd + cgroup v2 transient scope, all limits), `cgroup` (writable cgroup v2 `/sys/fs/cgroup`, all limits), `ulimit` (per-process RAM only).
+| Setting | Default | Accepted values |
+| --- | --- | --- |
+| `memory` | `80%` of RAM | Size such as `16G` or percentage, minimum `256M`, or `none` |
+| `cpu` | `95%` of all cores | Percentage, number of cores such as `2.5` (minimum `0.1`), or `none` |
+| `swap` | `none` (unlimited) | Size, percentage, `0` for no swap, or `none` |
+| `tasks` | `none` (unlimited) | Process and thread count of at least 100 or `none` |
+| `sandbox` | `auto` | `systemd`, `cgroup`, `ulimit`, `auto` or `none` |
+
+With `auto`, the launcher tries a transient systemd scope, writable cgroup v2 and then `ulimit`. The first two enforce group limits. Exceeding the memory cap can kill a process, while CPU throttling affects the entire group. `ulimit` limits memory per process only. `none` disables launcher limits.
+
+TPUI’s **Resources** page can change a local CPU limit live. It saves the value for daemons started by `tp`. A separately managed systemd service uses its own limits.
 
 `tp restart` keeps state, history, queues and terminals. Existing terminals retain their old limits. Clients reconnect. On Linux and macOS, daemons that support `--keep-agents` also preserve active agent processes. On Windows and older daemons, active turns can be interrupted. Eligible sessions resume if `agents.resumeOnStartup` is on.
 
@@ -150,7 +218,11 @@ TPUI **Resources** changes local CPU limit live (saves to `tp config` if `tp`-st
 
 ## Per-workspace containment
 
-Off by default (`workspace-sandbox=none`); contains each workspace's agents, MCP stdio servers, terminals, and scripts, live-reloaded via `daemon.workspaceSandbox` in `<PASEO_HOME>/config.json`. `tp config set`: `workspace-sandbox none|auto|cgroup|systemd|job|process-group` (`unset` disables), `workspace-memory 4G|25%|none` (min 16M), `workspace-cpu 50%|2|0.5|none`, `workspace-swap 0|size|none`, `workspace-tasks 512|none` (min 16).
+Workspace containment covers agents, MCP stdio servers, terminals and scripts. It is off by default. Enable it with `tp config set workspace-sandbox auto`. The daemon reloads `daemon.workspaceSandbox` from `<PASEO_HOME>/config.json` as you make changes.
+
+Each cap defaults to `none`. Set `workspace-memory` to a size or percentage (minimum `16M`), `workspace-cpu` to cores or a percentage, `workspace-swap` to a size or `0`, and `workspace-tasks` to a count of at least 16. Use `tp config unset workspace-sandbox` to disable containment.
+
+Choose a backend with `tp config set workspace-sandbox <mode>`.
 
 - `cgroup` (Linux cgroup v2): `workspaces/ws_*` under `tp`'s delegated parent (`daemon/` + `workspaces/`); global+workspace caps, `cpu.weight`, scoped OOM, atomic `cgroup.kill` on archive.
 - `systemd` (Linux): transient slices (`paseo-<home>-ws_*.slice`) with runtime limits, `systemctl stop` teardown.
@@ -186,7 +258,7 @@ Needs `bwrap`, unprivileged user namespaces, and short writable `XDG_RUNTIME_DIR
 
 ### Existing systemd user service
 
-Needs user-writable mounts + unprivileged user namespaces ([systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)). Run `systemctl --user edit paseo.service` and use either option:
+Needs user-writable mounts + unprivileged user namespaces ([systemd.exec](https://man7.org/linux/man-pages/man5/systemd.exec.5.html)). Run `systemctl --user edit paseo.service` and use either option:
 
 RAM `tmpfs` for disposable folders:
 
@@ -229,9 +301,9 @@ Keep worktrees accessible while active; Git reflinks require same XFS mount (ben
 
 ## Scripts and agents
 
-By default, `tp` prints text in a terminal and JSON elsewhere. Override this with `-o text` or `-o json`. Results go to stdout. Progress, hints and errors go to stderr.
+By default, `tp` prints text in a terminal and JSON elsewhere. Use `-o` or `--output` with `auto`, `text` or `json`. The `--json` flag selects JSON. Use `-q` or `--quiet` to suppress progress and hints. Check the launcher with `tp --version` and list commands with `tp --help` or `tp -h`. Results go to stdout. Progress, hints and errors go to stderr.
 
-Non-interactive and JSON runs never prompt. In a terminal, [`tp migrate`](#migrate-from-paseo-or-paseo-bun) offers safe fixes unless you pass `--dry-run` or `--yes`.
+Non-interactive and JSON runs never prompt. Review [migration options](#migration-options) before automating changes.
 
 The CLI uses distinct exit codes. `tp schema` follows [clispec](https://clispec.dev) 0.2 and text errors follow the 0.3 draft. Run `make tp-check` to test redirects, checksum mismatches, installation, updates, removal and CLI output against a mock release server.
 

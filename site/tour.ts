@@ -26,7 +26,7 @@ export const tour: Chapter[] = [
     label: "Manager",
     title: "Pinned Manager",
     summary: "Hold Cmd+Space on macOS or Alt+Space on Linux and Windows to ask for a setting by voice. Follow the radar ping. Rename the pinned chat or ask it to coordinate subagents, plugins and Sortie VMs. Edit facts or click Compress in the Memory Viewer.",
-    guide: "plugins/paseo-manager/README.md#features",
+    guide: "tpui.md#manager",
     steps: [
       { label: "Dictation, radar and Memory", seconds: 17, demo: "manager" },
       { label: "Find a past chat", seconds: 5, shot: "tpui-history", gallery: true, alt: "Command center search results for checkout" },
