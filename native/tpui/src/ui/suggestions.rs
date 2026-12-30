@@ -298,6 +298,8 @@ Please check whether this process is still needed, and cleanly stop it if it is 
 fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
     let mut out = Vec::new();
     let snapshot = &state.processes.snapshot;
+    // Files, units and process IDs of this computer mean nothing there.
+    let remote = state.is_remote_resources();
     let cores = snapshot.cores.max(1);
     let runaway_cpu = (cores as f32 * 50.0).max(200.0);
     let runaway_mem = (snapshot.total_memory / 4).max(RUNAWAY_MEM_MIN);
@@ -310,7 +312,7 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
         }
         let agent_id = state.agent_of(&p.owner);
         let figure = format_cpu_mem(tree.cpu, tree.memory);
-        let trailing = Some(TrailingAction::EndProcess {
+        let trailing = (!remote).then(|| TrailingAction::EndProcess {
             pid: p.pid,
             started: p.started,
             name: p.name.clone(),
@@ -412,7 +414,7 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
     }
 
     // 2. Systemd unit suggestions (failed, restarting, broken, missing, or pointing at gone folder)
-    if let Some(units) = state.units.list() {
+    if let Some(units) = state.units.list().filter(|_| !remote) {
         for unit in units {
             let broken_state = matches!(
                 unit.state,
@@ -485,11 +487,12 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
     }
 
     // 3. Scratch file suggestions (archived workspaces, large unlinked, large active scratch)
-    if let Some(listing) = state.scratch.listing() {
+    if let Some(listing) = state.scratch.listing().filter(|_| !remote) {
         collect_scratch_suggestions(state, listing, &mut out);
     }
 
     // 4. Disk space pressure + largest workspace folders
+    let mut pressed_disk = None;
     if let Some(space) = snapshot.space
         && space.total > 0
     {
@@ -501,9 +504,15 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
             } else {
                 Severity::Medium
             };
+            pressed_disk = Some(space.total);
             let title = format!("Disk is {:.0}% full", pct);
             let detail = format!("{} in total", format_memory(space.total));
-            let tip = format!("{title}\n{detail}\nClick to show the folders in Disk space");
+            let (view, place) = if remote {
+                (ProcessView::Filesystem, "it in Filesystem")
+            } else {
+                (ProcessView::Folders, "the folders in Disk space")
+            };
+            let tip = format!("{title}\n{detail}\nClick to show {place}");
             out.push(Suggestion {
                 key: "disk-pressure".into(),
                 severity,
@@ -513,10 +522,7 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
                 detail,
                 figure: format!("{} free", format_memory(space.free)),
                 tooltip: tip,
-                click: ClickAction::SwitchTab {
-                    view: ProcessView::Folders,
-                    filter: String::new(),
-                },
+                click: ClickAction::SwitchTab { view, filter: String::new() },
                 trailing: None,
                 cleanup: None,
             });
@@ -525,6 +531,7 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
 
     let mut large_folders: Vec<(u64, &AgentEntry, String)> = workspace_folders(&state.agents)
         .into_iter()
+        .filter(|_| !remote)
         .filter_map(|(folder, agents)| {
             let FolderSize::Known(bytes) = state.folder_sizes.get(&folder) else {
                 return None;
@@ -594,6 +601,10 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
         if fs.health.level == HealthLevel::Ok {
             continue;
         }
+        // The row about the disk says it.
+        if fs.health.is_about_space() && pressed_disk.is_some() && fs.space.map(|s| s.total_bytes) == pressed_disk {
+            continue;
+        }
         let severity = match fs.health.level {
             HealthLevel::Crit => Severity::High,
             HealthLevel::Warn => Severity::Medium,
@@ -627,10 +638,11 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
         let crit = nvme.temp_crit_c.unwrap_or(80);
         let warn = nvme.temp_warn_c.unwrap_or(70);
         let severity = if nvme.is_crit() { Severity::High } else { Severity::Medium };
+        let heat = if nvme.is_crit() { "hot" } else { "warm" };
         let title = if nvme.model.is_empty() {
-            format!("NVMe hot: {}", nvme.ctrl)
+            format!("NVMe {heat}: {}", nvme.ctrl)
         } else {
-            format!("NVMe hot: {} ({})", nvme.ctrl, nvme.model)
+            format!("NVMe {heat}: {} ({})", nvme.ctrl, nvme.model)
         };
         let detail = format!("Temperature {temp}°C (warn {warn}°C, crit {crit}°C)");
         let tip = format!("{title}\n{detail}\nClick to inspect in Filesystem");
@@ -835,7 +847,9 @@ fn collect_suggestions(state: &AppState) -> Vec<Suggestion> {
         }
     }
 
-    collect_agent_data_suggestions(state, &mut out);
+    if !remote {
+        collect_agent_data_suggestions(state, &mut out);
+    }
 
     out.sort_by(|a, b| {
         a.severity
@@ -1076,6 +1090,8 @@ pub fn show_suggestions(
             ("No matching suggestions", "Try a project, a process or a unit.")
         } else if looking {
             ("Nothing found yet", "Still looking through folders and files.")
+        } else if state.is_remote_resources() {
+            ("Nothing to clean up", "Leftover processes, a full disk and a hot drive show up here.")
         } else {
             (
                 "Nothing to clean up",
@@ -1266,9 +1282,10 @@ pub fn show_cleanup_confirm_modal(
 mod tests {
     use super::*;
     use crate::config::AppConfig;
+    use crate::fs_stats::{FsDetail, FsHealth, FsSpace, MountedFs};
     use crate::processes::{DiskSpace, DiskUse};
-    use crate::protocol::AgentSnapshot;
-    use crate::state::AgentEntry;
+    use crate::protocol::{AgentSnapshot, ServerInfo};
+    use crate::state::{AgentEntry, ConnectionState};
     use crate::theme::ThemeKind;
     use crate::units::unit;
 
@@ -1306,6 +1323,57 @@ mod tests {
             threads: 0,
             open_fds: 0,
         }
+    }
+
+    #[test]
+    fn a_remote_host_offers_nothing_that_would_act_on_this_computer() {
+        let mut state = test_state();
+        state.processes.snapshot.cores = 8;
+        let owner = Owner::Agent { id: "gone".into(), cwd: None, workspace: None };
+        state.processes.snapshot.processes = vec![proc_info(41, owner, 120.0, GIB)];
+        state.processes.snapshot.space = Some(DiskSpace { total: 100 * GIB, free: 4 * GIB });
+        state.units.set(vec![unit("web.service", "/w/app", UnitState::Failed)]);
+
+        let here = collect_suggestions(&state);
+        assert!(here.iter().any(|s| matches!(s.trailing, Some(TrailingAction::EndProcess { .. }))));
+        assert!(here.iter().any(|s| s.key.starts_with("unit:")));
+
+        state.connection = ConnectionState::Connected(ServerInfo {
+            hostname: "another-computer".into(),
+            ..Default::default()
+        });
+        assert!(state.is_remote_resources());
+        let there = collect_suggestions(&state);
+        assert_eq!(there.len(), 2, "the process and the disk");
+        assert!(there.iter().all(|s| s.trailing.is_none()));
+        let disk = there.iter().find(|s| s.key == "disk-pressure").expect("a row for the disk");
+        assert!(matches!(disk.click, ClickAction::SwitchTab { view: ProcessView::Filesystem, .. }));
+    }
+
+    #[test]
+    fn a_full_disk_is_listed_once() {
+        let mut state = test_state();
+        state.processes.snapshot.space = Some(DiskSpace { total: 100 * GIB, free: 4 * GIB });
+        let mount = |id: &str, total: u64, health: FsHealth| MountedFs {
+            id: id.into(),
+            mount_point: id.into(),
+            extra_mounts: Vec::new(),
+            fstype: "ext4".into(),
+            source: String::new(),
+            options: Vec::new(),
+            read_only: false,
+            space: Some(FsSpace { total_bytes: total, used_bytes: total / 100 * 96, ..Default::default() }),
+            device_rate: None,
+            health,
+            detail: FsDetail::Generic,
+        };
+        state.fs_stats.snapshot.filesystems = vec![
+            mount("/", 100 * GIB, FsHealth::crit("Full", "96% space used")),
+            mount("/broken", 100 * GIB, FsHealth::crit("Degraded", "1 pool device missing")),
+            mount("/data", 50 * GIB, FsHealth::crit("Full", "96% space used")),
+        ];
+        let keys: Vec<_> = collect_suggestions(&state).into_iter().map(|s| s.key).collect();
+        assert_eq!(keys, ["disk-pressure", "fs-health:/broken", "fs-health:/data"]);
     }
 
     #[test]

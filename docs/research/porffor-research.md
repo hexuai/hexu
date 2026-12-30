@@ -2,6 +2,8 @@
 
 Checked 2026-12-24 ("source" = commit; "measured" = local). See [roadmap](porffor-roadmap.md).
 
+[All documentation](../README.md) · [Port guide](../guides/porffor-port.md) · [Compiler](#how-it-compiles) · [Runtime](#runtime) · [Measurements](#measured-here)
+
 ## Project status
 
 Tracks latest [release](https://github.com/CanadaHonk/porffor/releases) in `porffor-revision` (alpha 27 `09fd45a0` until 2026-12-24; latest `ec1cba0` [alpha 30](https://github.com/CanadaHonk/porffor/releases/tag/alpha-30) on 2026-12-28). MIT, single maintainer (CanadaHonk authored last 100 `main` commits; [repo](https://github.com/CanadaHonk/porffor)). Alpha status ([porffor.dev](https://porffor.dev/)) requires exact pinning + local patches; `AI_POLICY.md` requires AI disclosure and human-written PR descriptions/comments. Wasm-first/no-GC descriptions predate July 2026 rewrite.

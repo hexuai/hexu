@@ -471,7 +471,6 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, in_s
     });
 
     if features.dictation.stt.provider == "local" {
-        section_gap(ui);
         let model_env = env_overrides.get("features.dictation.stt.model");
         let device_env = env_overrides.get("features.dictation.stt.device");
         let saved_dictation_model = features.dictation.stt.model.clone();
@@ -552,7 +551,7 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, in_s
         let enabled_env = env_overrides.get("features.voiceMode.enabled");
         let hint = enabled_env
             .map(|v| format!("Set by {v}"))
-            .unwrap_or_else(|| "Downloads voice models when enabled on the daemon.".to_owned());
+            .unwrap_or_else(|| "Talk with an agent and hear its replies. The daemon downloads the voice models once this is on.".to_owned());
         setting_row(ui, p, "Enable voice mode", &hint, |ui| {
             ui.add_enabled_ui(enabled_env.is_none(), |ui| {
                 if toggle_switch(ui, p, &mut features.voice_mode.enabled, "Enable voice mode") {
@@ -887,6 +886,7 @@ fn show_recommended_setups(
         return;
     }
 
+    section_gap(ui);
     let current_model = saved_model
         .filter(|id| !id.is_empty())
         .or_else(|| models.iter().find(|m| m.kind == "stt" && m.is_default).map(|m| m.id.as_str()));

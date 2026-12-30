@@ -2,7 +2,7 @@ use crate::client::UiCommand;
 use crate::config::{AgentStepsLevel, AppConfig, ContentWidthPreset, SendBehavior, SendShortcut};
 use crate::display::{
     SUMMARY_LENGTH, format_compact_count, is_cloud_provider, plural, provider_entry_name,
-    provider_name, relative_time, single_line_summary,
+    provider_name, relative_time, single_line_summary, unlisted_model_name,
 };
 use crate::icons::{BrandIcon, Icon};
 use crate::flow;
@@ -94,7 +94,8 @@ const LEAST: f32 = 560.0;
 
 /// How wide a conversation and its message box are in a view `avail_w` wide.
 pub fn column_width(preset: ContentWidthPreset, avail_w: f32) -> f32 {
-    let most = (avail_w - 2.0 * column_margin()).max(200.0);
+    // A narrow pane gives up its margins too, down to 8 points.
+    let most = (avail_w - 2.0 * column_margin()).max((avail_w - 16.0).clamp(40.0, 200.0));
     (avail_w * preset.share()).max(LEAST).min(most).floor()
 }
 
@@ -595,10 +596,6 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
             state.split_content_tab(content, axis);
         }
-        Some(PillAction::OpenCuaInSplit) => {
-            let content = PaneContent::cua(state.selected_workspace_id.clone());
-            state.open_content_in_split(content, SplitAxis::Horizontal);
-        }
         Some(PillAction::MoveCuaToPane(pane_id)) => {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
             state.set_split_pane_content(pane_id, content);
@@ -806,7 +803,6 @@ enum PillAction {
     Sortie,
     Cua,
     SplitCua(SplitAxis),
-    OpenCuaInSplit,
     MoveCuaToPane(u64),
     ShowOnlyCua,
     CloseCuaPane(u64),
@@ -1061,7 +1057,7 @@ fn show_broadcast_picker(
 
     if active {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), p.accent.gamma_multiply(0.18));
+            .rect_filled(rect, CornerRadius::same(6), p.accent_tint(0.18));
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(6),
@@ -1445,33 +1441,11 @@ fn show_status_pills(
         }
     }
     if state.show_cua_composer_pill() {
-        let split_visible = state.is_split_visible();
-        let cua_pane = if split_visible {
-            state.cua_split_pane()
-        } else {
-            None
-        };
-        let other_panes: Vec<(u64, String)> = if split_visible {
-            state
-                .split_layout
-                .as_ref()
-                .map(|layout| {
-                    layout
-                        .pane_ids()
-                        .into_iter()
-                        .enumerate()
-                        .filter(|(_, pid)| Some(*pid) != cua_pane)
-                        .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let cua_pane = state.cua_split_pane().filter(|_| state.is_split_visible());
         let open = state.cua_explorer_open() || cua_pane.is_some();
         let text = crate::ui::cua::cua_pane_title(state);
         let resp = draggable_pill(ui, state, p, &[(Mark::Icon(Icon::Monitor), text)], open);
-        let label = "Open Computer Use (drag or right-click to split)";
+        let label = "Computer Use. Drag or right-click it to split the view.";
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
         if resp.is_pointer_button_down_on()
             && ui.input(|i| i.pointer.primary_pressed())
@@ -1510,21 +1484,15 @@ fn show_status_pills(
             if row(ui, Icon::Rows2, "Split down") {
                 action = Some(PillAction::SplitCua(SplitAxis::Vertical));
             }
-            if cua_pane.is_none() && row(ui, Icon::LayoutGrid, "Open in split") {
-                action = Some(PillAction::OpenCuaInSplit);
-            }
-            for (pane_id, pane_label) in &other_panes {
-                let label = format!("Move to {pane_label}");
-                if row(ui, Icon::ArrowLeftRight, &label) {
-                    action = Some(PillAction::MoveCuaToPane(*pane_id));
-                }
+            if let Some(pane_id) = super::split::replace_rows(ui, state, p, cua_pane) {
+                action = Some(PillAction::MoveCuaToPane(pane_id));
             }
             if let Some(pane_id) = cua_pane {
                 menu_separator(ui, p);
                 if row(ui, Icon::SquareMinus, "Show only this pane") {
                     action = Some(PillAction::ShowOnlyCua);
                 }
-                if row(ui, Icon::X, "Close split pane") {
+                if row(ui, Icon::X, "Close pane") {
                     action = Some(PillAction::CloseCuaPane(pane_id));
                 }
             }
@@ -2245,17 +2213,17 @@ fn show_agent_settings(
         None => models.iter().find(|m| m.is_default == Some(true)),
     };
     let model_text = match (model, agent.model) {
-        (None, None) if agent.staged => "Provider default",
-        (Some(m), _) => m.name(),
-        (_, Some(id)) => id.rsplit('/').next().unwrap_or(id),
-        _ => "Default model",
+        (None, None) if agent.staged => "Provider default".into(),
+        (Some(m), _) => m.name().into(),
+        (_, Some(id)) => unlisted_model_name(id),
+        _ => std::borrow::Cow::Borrowed("Default model"),
     };
     let model_brand = model
         .and_then(|m| BrandIcon::for_model(&m.id, m.name(), agent.provider))
         .or_else(|| {
             agent
                 .model
-                .and_then(|id| BrandIcon::for_model(id, model_text, agent.provider))
+                .and_then(|id| BrandIcon::for_model(id, &model_text, agent.provider))
         })
         .or_else(|| BrandIcon::for_provider(agent.provider))
         // The provider has its own pill then, so the same mark twice says nothing.
@@ -2288,12 +2256,12 @@ fn show_agent_settings(
                 Icon::for_provider(agent.provider)
             },
             brand: model_brand,
-            text: std::borrow::Cow::Borrowed(model_text),
             tooltip: if agent.staged && agent.model.is_none() && model.is_some() {
                 format!("Model: {model_text} · Provider default")
             } else {
                 format!("Model: {model_text} · {provider_name_label}")
             },
+            text: model_text,
             tint: None,
             gauge: None,
         });
@@ -2890,7 +2858,7 @@ fn show_api_session_summary(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(height)), Sense::hover());
     let painter = ui.painter();
     let card = rect.shrink2(Vec2::new(2.0, 3.0));
-    painter.rect_filled(card, CornerRadius::same(7), p.accent.gamma_multiply(0.09));
+    painter.rect_filled(card, CornerRadius::same(7), p.accent_tint(0.09));
     painter.rect_stroke(
         card,
         CornerRadius::same(7),
@@ -4405,6 +4373,13 @@ mod tests {
         assert_eq!(widths(2000.0), [900.0, 1200.0, 1600.0, 1968.0]);
         assert_eq!(widths(1000.0), [560.0, 600.0, 800.0, 968.0]);
         assert_eq!(widths(400.0), [368.0; 4]);
+        // The start of the text stays in view in a pane of any width.
+        for avail_w in [60.0, 120.0, 175.0, 215.0, 240.0] {
+            for preset in ContentWidthPreset::ALL {
+                let (left, width) = conversation_column(preset, avail_w, false);
+                assert!(left >= 8.0 && left + width <= avail_w - 8.0, "{avail_w}: {left}, {width}");
+            }
+        }
     }
 
     #[test]

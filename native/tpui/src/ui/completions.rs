@@ -9,7 +9,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::composer::{cursor_char_index, take_key};
 use crate::ui::widgets::{
     cached_no_wrap_galley, key_cap, key_cap_label, paint_file_icon, paint_hover, paint_icon,
-    paint_truncated_text, selected_fill, text_tooltip,
+    paint_selection, paint_truncated_text, selected_fill, text_tooltip,
 };
 use egui::{Align, Color32, CornerRadius, EventFilter, Id, Key, Layout, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -473,7 +473,7 @@ fn show_list(
                     let fill = selected_fill(p).blend(p.accent_bright.gamma_multiply(glow));
                     let hot = i != selected && resp.hovered();
                     if i == selected {
-                        ui.painter().rect_filled(rect, radius, fill);
+                        paint_selection(ui.painter(), p, rect, 7, fill);
                     }
                     paint_hover(ui, p, resp.id, rect, radius, hot);
                     let under = ui.stack().bg_color().blend(if hot { super::widgets::hover_fill(p) } else { fill });
@@ -550,12 +550,12 @@ fn show_footer(ui: &mut Ui, p: &Palette, bar: Rect, status: &str) {
     let mut hints = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(layout));
     hints.spacing_mut().item_spacing.x = 5.0;
     if bar.width() > ui_row(330.0) {
-        key_cap_label(&mut hints, "Close", p.foreground_muted);
+        key_cap_label(&mut hints, "close", p.foreground_muted);
         key_cap(&mut hints, p, "Esc");
         hints.add_space(10.0);
     }
     if bar.width() > ui_row(210.0) {
-        key_cap_label(&mut hints, "Insert", p.foreground_muted);
+        key_cap_label(&mut hints, "insert", p.foreground_muted);
         key_cap(&mut hints, p, "Tab");
     }
     paint_truncated_text(

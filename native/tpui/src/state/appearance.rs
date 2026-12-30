@@ -167,6 +167,25 @@ impl AppState {
         self.config.active_plugin_theme.as_deref() == Some(id)
     }
 
+    /// Applies any change to `config.max_fps` to the frame pacer immediately, reschedules
+    /// pending repaints so stale waits are cancelled, and resets the HUD FPS sample window.
+    pub fn sync_max_fps(&mut self, ctx: &egui::Context) -> bool {
+        if !self.frame_pacer.set_max_fps_and_reschedule(self.config.max_fps, ctx) {
+            return false;
+        }
+        self.frame_stats
+            .reset_fps_window(self.start_instant.elapsed().as_secs_f64());
+        true
+    }
+
+    /// Resets the HUD FPS sample window and wakes the event loop after a VSync toggle.
+    pub fn on_vsync_changed(&mut self, ctx: &egui::Context) {
+        self.frame_stats
+            .reset_fps_window(self.start_instant.elapsed().as_secs_f64());
+        ctx.reschedule_repaints();
+        ctx.request_repaint();
+    }
+
     /// Keeps the colours in step with the picked theme, the system appearance and the loaded
     /// plugins. A plugin's theme gives way to the built-in one while the plugin is not loaded.
     pub fn sync_theme(&mut self, ctx: &egui::Context) {

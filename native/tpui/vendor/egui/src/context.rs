@@ -2372,6 +2372,28 @@ impl Context {
         });
     }
 
+    /// Re-runs [`Self::set_request_repaint_callback`] for every viewport that already has a
+    /// pending repaint request in this pass.
+    ///
+    /// Useful when an app-installed [`Self::map_request_repaint_callback`] changes its pacing
+    /// cap mid-frame so the integration can replace a stale wait immediately.
+    pub fn reschedule_repaints(&self) {
+        self.write(|ctx| {
+            let Some(callback) = &ctx.request_repaint_callback else {
+                return;
+            };
+            for (&viewport_id, viewport) in &ctx.viewports {
+                if viewport.repaint.repaint_delay < Duration::MAX {
+                    (callback)(RequestRepaintInfo {
+                        viewport_id,
+                        delay: viewport.repaint.repaint_delay,
+                        current_cumulative_pass_nr: viewport.repaint.cumulative_pass_nr,
+                    });
+                }
+            }
+        });
+    }
+
     /// For integrations: this observer will be called for every repaint request,
     /// i.e. every call to [`Self::request_repaint`], [`Self::request_repaint_after`] and their variants,
     /// including the ones egui makes itself.
