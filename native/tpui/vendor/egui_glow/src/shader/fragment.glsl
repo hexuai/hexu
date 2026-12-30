@@ -9,7 +9,7 @@
 #endif
 
 uniform sampler2D u_sampler;
-// 1.0 to draw in shades of grey, 0.0 otherwise.
+// The share of the colour that is gone: 1.0 draws in shades of grey.
 uniform float u_greyscale;
 
 #if NEW_SHADER_INTERFACE

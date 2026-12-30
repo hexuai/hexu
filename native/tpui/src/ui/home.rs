@@ -129,6 +129,7 @@ pub fn show_home(
     detail: &str,
     starters: bool,
     animate: bool,
+    zen: bool,
 ) -> Option<&'static str> {
     let area = ui.available_rect_before_wrap();
     let starter_width = (area.width() - 2.0 * STARTER_MARGIN).max(0.0);
@@ -140,7 +141,7 @@ pub fn show_home(
     let rows = if starters { (room / starter_row).max(0.0) as usize } else { 0 };
     let rows = rows.min(STARTERS.len().div_ceil(columns));
     let starters_h = if rows > 0 { 24.0 + rows as f32 * starter_row - STARTER_GAP } else { 0.0 };
-    let has_hero = !motion::is_calm() && area.height() > HERO_H + text_h + starters_h + 32.0;
+    let has_hero = !zen && area.height() > HERO_H + text_h + starters_h + 32.0;
     let hero_h = if has_hero { HERO_H } else { 0.0 };
     let block = hero_h + text_h + starters_h;
     let top = area.top() + ((area.height() - block) * 0.44).max(12.0);

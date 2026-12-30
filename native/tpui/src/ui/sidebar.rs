@@ -105,6 +105,8 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
     let p = state.palette;
     let width = state.left_sidebar_width;
     let visibility = if full_width { 1.0 } else { state.zen_panels.visibility() };
+    // The controls that move to the bar of Zen mode are painted on their way there.
+    let controls = full_width || !state.zen_panels.flying();
     let normal_left = ui.available_rect_before_wrap().left();
     let mut body = |ui: &mut Ui| {
         let home_dx = normal_left - ui.max_rect().left();
@@ -123,7 +125,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         if !full_width {
             let key = header_part_key(state);
             pane::row(ui, Part { key, ..part("header") }, |ui| {
-                show_header(ui, state, &p, home_dx, visibility);
+                show_header(ui, state, &p, home_dx, controls);
                 0.0
             });
         }
@@ -242,7 +244,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
             let key = u64::from(super::vibe::orb_listening(state));
             pane::area(ui, Part { place: footer, key, ..part("footer") }, |ui| {
-                show_footer(ui, state, &p, separate_status, home_dx, visibility);
+                show_footer(ui, state, &p, separate_status, home_dx, controls);
             });
         });
         if full_width && (open || state.active_view != initial_view) {
@@ -760,7 +762,7 @@ fn header_part_key(state: &AppState) -> u64 {
     hasher.finish()
 }
 
-fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette, home_dx: f32, visibility: f32) {
+fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette, home_dx: f32, controls: bool) {
     let tasks_card = tasks_card_menu_state(state);
     let sense = if tasks_card.is_some() { Sense::CLICK } else { Sense::hover() };
     let (bar, bar_resp) = ui.allocate_exact_size(
@@ -933,7 +935,7 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette, home_dx: f32, vis
         .shortcut(&palette_key)
         .active(state.command_center.open);
     state.zen_panels.record_home(ZenControl::Search, Pos2::new(search_center_x + home_dx, cy));
-    if visibility == 1.0
+    if controls
         && search
         .show_at(ui, p, Pos2::new(search_center_x, cy), id.with("search"))
         .clicked()
@@ -3243,7 +3245,7 @@ fn draw_provider_subagent_row(
     }
 }
 
-fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: bool, home_dx: f32, visibility: f32) {
+fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: bool, home_dx: f32, controls: bool) {
     let bar = ui.max_rect();
     ui.painter()
         .hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p.border));
@@ -3346,9 +3348,9 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     }
     x -= button_step + extra_gap;
     state.zen_panels.record_home(ZenControl::Vibe, Pos2::new(x + home_dx, cy));
-    if visibility == 1.0 && state.vibe.shows_dock_orb() {
+    if controls && state.vibe.shows_dock_orb() {
         super::vibe::show_dock_orb(ui, state, p, Pos2::new(x, cy), id.with("vibe"));
-    } else if visibility == 1.0 {
+    } else if controls {
         let vibe_key = state.config.keybindings.display_for(ShortcutAction::VibeMode);
         let vibe_resp = IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
             .small()
@@ -3370,7 +3372,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     };
     let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
     state.zen_panels.record_home(ZenControl::Zen, Pos2::new(x + home_dx, cy));
-    if visibility == 1.0
+    if controls
         && zen
         .shortcut(&zen_key)
         .show_at(ui, p, Pos2::new(x, cy), id.with("zen"))
@@ -3532,7 +3534,9 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
     );
     let graph_left = x + width + 12.0;
     let graph_width = (rect.right() - graph_left).min(112.0);
-    let traffic_right = if graph_width >= 52.0 && !crate::motion::is_calm() {
+    // It leaves the window with the sidebar.
+    let has_graph = !motion::is_calm() || state.zen_panels.flying();
+    let traffic_right = if graph_width >= 52.0 && has_graph {
         let graph = Rect::from_min_size(
             Pos2::new(graph_left, cy - 7.0),
             Vec2::new(graph_width, 14.0),

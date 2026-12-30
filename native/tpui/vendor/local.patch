@@ -1205,22 +1205,23 @@
      /// See also https://github.com/emilk/egui/issues/5295
      predictable_texture_filtering: u32,
 +
-+    /// 1 to draw in shades of grey, 0 otherwise
-+    greyscale: u32,
++    /// The share of the color that is gone: 1 draws in shades of grey
++    greyscale: f32,
  };
  @group(0) @binding(0) var<uniform> r_locals: Locals;
  
-@@ -170,11 +173,20 @@
+@@ -170,11 +173,21 @@
      }
  }
  
-+// The luma of a color with premultiplied alpha. It is linear, so what is blended out of shades of grey
-+// is the shade of the blended colors.
++// A color with premultiplied alpha on its way to its luma. Both are linear, so blending what is shown is
++// the same as showing the blended colors.
 +fn shown_color(color: vec4<f32>) -> vec4<f32> {
-+    if r_locals.greyscale == 0 {
++    if r_locals.greyscale == 0.0 {
 +        return color;
 +    }
-+    return vec4<f32>(vec3<f32>(dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114))), color.a);
++    let luma = vec3<f32>(dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114)));
++    return vec4<f32>(mix(color.rgb, luma, r_locals.greyscale), color.a);
 +}
 +
  @fragment
@@ -1232,7 +1233,7 @@
      // Dither the float color down to eight bits to reduce banding.
      // This step is optional for egui backends.
      // Note that dithering is performed on the gamma encoded values,
-@@ -191,7 +203,7 @@
+@@ -191,7 +204,7 @@
  fn fs_main_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
      // We expect "normal" textures that are NOT sRGB-aware.
      let tex_gamma = sample_texture(in);
@@ -1333,15 +1334,15 @@
      }
  }
  
-+static GREYSCALE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++static GREYSCALE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 +
-+/// Draws every mesh in shades of grey from the next frame on, in all windows.
-+pub fn set_greyscale(on: bool) {
-+    GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
++/// Takes this share of the colour, from 0 to 1, out of every mesh from the next frame on, in all windows.
++pub fn set_greyscale(amount: f32) {
++    GREYSCALE.store(amount.to_bits(), core::sync::atomic::Ordering::Relaxed);
 +}
 +
-+pub(crate) fn is_greyscale() -> bool {
-+    GREYSCALE.load(core::sync::atomic::Ordering::Relaxed)
++pub(crate) fn greyscale() -> f32 {
++    f32::from_bits(GREYSCALE.load(core::sync::atomic::Ordering::Relaxed))
 +}
 +
  /// Uniform buffer used when rendering.
@@ -1352,8 +1353,8 @@
      /// See also <https://github.com/emilk/egui/issues/5295>.
      predictable_texture_filtering: u32,
 +
-+    /// 1 to draw in shades of grey.
-+    greyscale: u32,
++    /// The share of the colour that is gone: 1 draws in shades of grey.
++    greyscale: f32,
 +    _padding: u32,
  }
  
@@ -1438,7 +1439,7 @@
                  screen_size_in_points: [0.0, 0.0],
                  dithering: u32::from(options.dithering),
                  predictable_texture_filtering: u32::from(options.predictable_texture_filtering),
-+                greyscale: 0,
++                greyscale: 0.0,
 +                _padding: 0,
              }]),
              usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -1606,7 +1607,7 @@
              screen_size_in_points,
              dithering: u32::from(self.options.dithering),
              predictable_texture_filtering: u32::from(self.options.predictable_texture_filtering),
-+            greyscale: u32::from(GREYSCALE.load(core::sync::atomic::Ordering::Relaxed)),
++            greyscale: greyscale(),
 +            _padding: 0,
          };
          if uniform_buffer_content != self.previous_uniform_buffer_content {
@@ -2033,7 +2034,7 @@
 +    clear_color: [f32; 4],
 +    size: [u32; 2],
 +    pixels_per_point: f32,
-+    greyscale: bool,
++    greyscale: f32,
 +}
 +
 +/// A frame that changes more than this share of the window is drawn whole. With half of it, as when a
@@ -2156,7 +2157,7 @@
 +            clear_color,
 +            size: screen_descriptor.size_in_pixels,
 +            pixels_per_point,
-+            greyscale: renderer::is_greyscale(),
++            greyscale: renderer::greyscale(),
 +        };
 +        // Glyphs are added to the atlas where nothing was. Any other change of a texture may show
 +        // in places that are otherwise the same.
@@ -2321,11 +2322,11 @@
      }
  }
  
-+static GREYSCALE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++static GREYSCALE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 +
-+/// Draws every mesh in shades of grey from the next frame on, in all windows.
-+pub fn set_greyscale(on: bool) {
-+    GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
++/// Takes this share of the colour, from 0 to 1, out of every mesh from the next frame on, in all windows.
++pub fn set_greyscale(amount: f32) {
++    GREYSCALE.store(amount.to_bits(), core::sync::atomic::Ordering::Relaxed);
 +}
 +
  /// An OpenGL painter using [`glow`].
@@ -2360,7 +2361,7 @@
                  .uniform_2_f32(Some(&self.u_screen_size), width_in_points, height_in_points);
              self.gl.uniform_1_i32(Some(&self.u_sampler), 0);
 +            let greyscale = GREYSCALE.load(core::sync::atomic::Ordering::Relaxed);
-+            self.gl.uniform_1_f32(Some(&self.u_greyscale), f32::from(u8::from(greyscale)));
++            self.gl.uniform_1_f32(Some(&self.u_greyscale), f32::from_bits(greyscale));
              self.gl.active_texture(glow::TEXTURE0);
  
              self.vao.bind(&self.gl);
@@ -2370,7 +2371,7 @@
  #endif
  
  uniform sampler2D u_sampler;
-+// 1.0 to draw in shades of grey, 0.0 otherwise.
++// The share of the colour that is gone: 1.0 draws in shades of grey.
 +uniform float u_greyscale;
  
  #if NEW_SHADER_INTERFACE

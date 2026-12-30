@@ -149,15 +149,15 @@ impl ScreenDescriptor {
     }
 }
 
-static GREYSCALE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static GREYSCALE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// Draws every mesh in shades of grey from the next frame on, in all windows.
-pub fn set_greyscale(on: bool) {
-    GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
+/// Takes this share of the colour, from 0 to 1, out of every mesh from the next frame on, in all windows.
+pub fn set_greyscale(amount: f32) {
+    GREYSCALE.store(amount.to_bits(), core::sync::atomic::Ordering::Relaxed);
 }
 
-pub(crate) fn is_greyscale() -> bool {
-    GREYSCALE.load(core::sync::atomic::Ordering::Relaxed)
+pub(crate) fn greyscale() -> f32 {
+    f32::from_bits(GREYSCALE.load(core::sync::atomic::Ordering::Relaxed))
 }
 
 /// Uniform buffer used when rendering.
@@ -172,8 +172,8 @@ struct UniformBuffer {
     /// See also <https://github.com/emilk/egui/issues/5295>.
     predictable_texture_filtering: u32,
 
-    /// 1 to draw in shades of grey.
-    greyscale: u32,
+    /// The share of the colour that is gone: 1 draws in shades of grey.
+    greyscale: f32,
     _padding: u32,
 }
 
@@ -383,7 +383,7 @@ impl Renderer {
                 screen_size_in_points: [0.0, 0.0],
                 dithering: u32::from(options.dithering),
                 predictable_texture_filtering: u32::from(options.predictable_texture_filtering),
-                greyscale: 0,
+                greyscale: 0.0,
                 _padding: 0,
             }]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -1227,7 +1227,7 @@ impl Renderer {
             screen_size_in_points,
             dithering: u32::from(self.options.dithering),
             predictable_texture_filtering: u32::from(self.options.predictable_texture_filtering),
-            greyscale: u32::from(GREYSCALE.load(core::sync::atomic::Ordering::Relaxed)),
+            greyscale: greyscale(),
             _padding: 0,
         };
         if uniform_buffer_content != self.previous_uniform_buffer_content {

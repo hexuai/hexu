@@ -19,9 +19,9 @@
   bar in it would otherwise be highlighted anew whenever the panel is painted. A tooltip that waits for the
   pointer to rest asks for the frame it may come in, not for every frame until then. One that is refused
   because another is still open asks for the next frame.
-- Both renderers get `set_greyscale`, which makes the fragment shader draw every mesh in shades of grey:
-  text, icons, pictures, browser pages and plugins alike. Zen mode uses it. egui has no hook for a shader
-  of its own.
+- Both renderers get `set_greyscale`, which makes the fragment shader take a share of the colour, up to all
+  of it, out of every mesh: text, icons, pictures, browser pages and plugins alike. Zen mode fades with it.
+  egui has no hook for a shader of its own.
 - `egui-wgpu` can paint on a thread of its own ([`threaded.rs`](egui-wgpu/src/threaded.rs)), so that the UI
   thread does not wait for the driver. `main.rs` turns it on for Linux with `winit::use_thread`.
 - `egui-wgpu` draws a focused window without waiting for the Wayland compositor when vsync is off. Otherwise
