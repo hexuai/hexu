@@ -219,6 +219,14 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
             }
         },
     },
+    ExperimentalFeature {
+        id: "microvm",
+        title: "Run agents in microVMs",
+        description: "Offer one-shot VM jobs in New agent for local workspaces. Normal chats stay on the daemon.",
+        get: |config| config.microvm.enabled,
+        set: |config, enabled| config.microvm.enabled = enabled,
+        on_toggle: |_, _| {},
+    },
 ];
 
 /// Number of experimental feature flags currently enabled.
@@ -493,6 +501,7 @@ pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool 
             "settings.doctor" => SettingsSection::Doctor,
             "settings.experimental"
             | "settings.experimental_aot_plugins"
+            | "settings.microvm"
             | "settings.experimental_plugin_catalog" => SettingsSection::Experimental,
             "settings.updates" => SettingsSection::Updates,
             _ => return false,
@@ -1088,7 +1097,7 @@ fn show_experimental_section(
             ping_row(ui, &target, |ui| {
                 ui.push_id(feature.id, |ui| {
                     let mut is_on = (feature.get)(config);
-                    setting_row(ui, p, feature.title, feature.description, |ui| {
+                    let rect = setting_row_with(ui, p, (feature.title, feature.description, p.foreground_muted), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         if toggle_switch(ui, p, &mut is_on, feature.title) {
                             (feature.set)(config, is_on);
@@ -1097,6 +1106,12 @@ fn show_experimental_section(
                         }
                         badge(ui, p, Tone::Warning, "Experimental");
                     });
+                    if feature.id == "microvm" {
+                        search::highlight(ui, p, feature.title, rect);
+                        if is_on {
+                            super::microvm::settings(ui, p, &mut config.microvm, action);
+                        }
+                    }
                 });
             });
         }
@@ -4449,7 +4464,7 @@ mod tests {
         let (_, controls, texts) = run_frame(&ctx, &mut config, &mut time, Vec::new());
         assert!(texts.iter().any(|t| t.contains("Experimental features are under active development")));
         assert!(texts.iter().any(|t| t == "Experimental"));
-        assert!(texts.iter().any(|t| t == "0 of 2 enabled"));
+        assert!(texts.iter().any(|t| t == "0 of 3 enabled"));
         assert!(
             !controls
                 .iter()
@@ -4465,7 +4480,7 @@ mod tests {
         assert!(action.config_changed);
         assert!(config.experimental_aot_plugins);
         assert_ne!(experimental_state_fingerprint(&config), initial_fp);
-        assert!(texts.iter().any(|t| t == "1 of 2 enabled"));
+        assert!(texts.iter().any(|t| t == "1 of 3 enabled"));
         assert!(controls
             .iter()
             .any(|(name, _)| name == "Reset all experimental features"));
@@ -4481,13 +4496,21 @@ mod tests {
         assert!(action.config_changed);
         assert!(config.experimental_plugin_catalog);
         assert!(matches!(action.plugin_action, Some(PluginAction::FetchCatalog)));
-        assert!(texts.iter().any(|t| t == "2 of 2 enabled"));
+        assert!(texts.iter().any(|t| t == "2 of 3 enabled"));
 
-        // Persisted AppConfig JSON keeps both flags enabled.
+        let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Run agents in microVMs");
+        assert!(action.config_changed && config.microvm.enabled);
+        assert!(texts.iter().any(|t| t == "3 of 3 enabled"));
+        assert!(texts.iter().any(|t| t == "Workspace"));
+        assert!(texts.iter().any(|t| t == "Network"));
+        assert!(controls.iter().any(|(name, _)| name == "Check again"));
+        assert_eq!(enabled_experimental_count(&config), 3);
+
         let round_trip: AppConfig =
             serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
         assert!(round_trip.experimental_aot_plugins);
         assert!(round_trip.experimental_plugin_catalog);
+        assert!(round_trip.microvm.enabled);
 
         // Clicking Reset all experimental features disables all experimental flags.
         let (action, controls, texts) = click(
@@ -4500,9 +4523,10 @@ mod tests {
         assert!(action.config_changed);
         assert!(!config.experimental_aot_plugins);
         assert!(!config.experimental_plugin_catalog);
+        assert!(!config.microvm.enabled);
         assert_eq!(enabled_experimental_count(&config), 0);
         assert_eq!(experimental_state_fingerprint(&config), 0);
-        assert!(texts.iter().any(|t| t == "0 of 2 enabled"));
+        assert!(texts.iter().any(|t| t == "0 of 3 enabled"));
         assert!(!controls
             .iter()
             .any(|(name, _)| name == "Reset all experimental features"));

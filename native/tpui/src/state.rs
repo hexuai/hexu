@@ -424,6 +424,7 @@ pub struct AppState {
     /// The message box shown next puts its cursor behind the text code added to it.
     pub cursor_to_end: bool,
     pub new_workspace: NewWorkspaceDraft,
+    pub(crate) microvm: crate::microvm::Panel,
     pub new_workspace_images: Vec<PastedImage>,
     /// The trimmed/expanded prompt sent in the in-flight `create_new_agent` request, and its message id.
     new_workspace_sent_prompt: Option<(String, String)>,
@@ -798,6 +799,7 @@ impl AppState {
             next_pasted_image_id: 1,
             focus_composer: false,
             cursor_to_end: false,
+            microvm: Default::default(),
             new_workspace: NewWorkspaceDraft {
                 provider: "claude".into(),
                 cwd: default_cwd,

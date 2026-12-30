@@ -1220,6 +1220,8 @@ pub struct AppConfig {
     /// Experimental: fetch the official daemon plugin catalog.
     #[serde(default)]
     pub experimental_plugin_catalog: bool,
+    #[serde(default)]
+    pub microvm: crate::microvm::Settings,
     /// Experimental: compile real plugin `.tsx`/`.ts` sources to `.so` via Porffor and load them.
     #[serde(default)]
     pub experimental_aot_plugins: bool,
@@ -1363,6 +1365,7 @@ impl Default for AppConfig {
             download_updates: true,
             restart_on_update: true,
             experimental_plugin_catalog: false,
+            microvm: Default::default(),
             experimental_aot_plugins: false,
             daemon_url: DEFAULT_DAEMON_URL.to_owned(),
             hosts: vec![SavedHost {

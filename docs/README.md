@@ -65,6 +65,7 @@ Use the [performance log](performance/performance.md) to find measurements by fe
 These studies record findings and proposals for specific revisions. Use the guides above for current behavior.
 
 - [Atomicity audit](research/atomicity-audit.md). Trace failed actions, recovery requirements and proposed fixes across repositories.
+- [Agent microVMs](research/agent-microvms.md). Compare local and remote isolation, try a one-shot job and check which runtimes preserve RAM.
 - [Agent suspension](research/agent-suspend-research.md). Compare restart recovery with ways to preserve processes across a reboot.
 - [Dictation research](research/dictation-research.md). Find sources of delay and recognition errors.
 - [Dictation roadmap](research/dictation-roadmap.md). Follow the proposed experiments from recording to prediction.
