@@ -264,7 +264,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: null,
     shortcut: null,
     summary:
-      "Configure worktree root folder, git concurrency limits, ugit acceleration, auto-archive after merge, and default workspace isolation (Project folder vs New worktree).",
+      "Configure worktree root folder, git concurrency limits, experimental ugit, auto-archive after merge, and default workspace isolation (Project folder vs New worktree).",
     tags: ["git", "worktrees", "branch", "diff", "merge", "isolation"],
   },
   {

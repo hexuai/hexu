@@ -189,6 +189,20 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette, list
                 ui_font(Weight::Regular, 12.5),
                 color,
             );
+            let limit_status = if state.dictation.reached_recording_limit() {
+                Some(Cow::Borrowed("Recording limit reached. Finishing transcript."))
+            } else {
+                state.dictation.recording_limit_warning().map(|seconds| {
+                    Cow::Owned(format!("{seconds}s left before the 30-minute recording limit"))
+                })
+            };
+            if let Some(status) = limit_status {
+                ui.label(
+                    egui::RichText::new(status)
+                        .font(ui_font(Weight::Regular, 12.5))
+                        .color(p.foreground),
+                );
+            }
         });
     ui.add_space(6.0);
 

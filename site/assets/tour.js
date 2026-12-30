@@ -232,12 +232,14 @@
     elapsed = 0;
     number.textContent = at + 1;
 
+    const previousChapter = chapter;
     chapter = chapters.findLastIndex(({ first }) => first <= at);
     pills.forEach((pill, i) => {
       pill.ariaPressed = String(i === chapter);
       pill.style.setProperty("--part", i < chapter ? 1 : 0);
       stories[i].classList.toggle("current", i === chapter);
     });
+    if (chapter !== previousChapter) stories[chapter].parentElement.scrollTop = 0;
     if (linkActive && location.hash !== stopHash()) history.replaceState(history.state, "", stopHash());
     const pill = pills[chapter];
     rail.scrollTo({ left: pill.offsetLeft - (rail.clientWidth - pill.offsetWidth) / 2, behavior: reduced.matches ? "auto" : "smooth" });
@@ -441,13 +443,23 @@
     event.preventDefault();
     openTour(0);
   };
+  for (const highlight of document.querySelectorAll(".highlights a")) {
+    const chapter = pills.findIndex(pill => highlight.hash === "#tour/" + pill.dataset.slug);
+    if (chapter < 0) continue;
+    highlight.onclick = event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      openTour(chapter);
+    };
+  }
   function openFromHash() {
     const raw = location.hash.slice(1).toLowerCase();
     if (raw !== "tour" && !raw.startsWith("tour/")) {
       linkActive = false;
       return;
     }
-    const [, chapterSlug, stopSlug] = raw.split("/");
+    // The standalone Sortie chapter replaces the old Computer Use still.
+    const [, chapterSlug, stopSlug] = (raw === "tour/computer-use/sortie-vm-stats" ? "tour/sortie" : raw).split("/");
     let targetChapter = pills.findIndex(pill => pill.dataset.slug === chapterSlug);
     if (targetChapter < 0 && chapterSlug && !stopSlug) {
       targetChapter = pills.findIndex(pill => pill.dataset.slug.includes(chapterSlug));

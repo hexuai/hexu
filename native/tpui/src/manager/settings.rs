@@ -390,8 +390,12 @@ enum LiveSetting {
 }
 
 fn git_change(old: Value, new: Value, effective: Option<bool>) -> Value {
-    json!({"key": "ugit", "scope": "daemon", "oldValue": old, "newValue": new,
-        "effectiveValue": effective, "restartRequired": false})
+    let mut reply = json!({"key": "ugit", "scope": "daemon", "oldValue": old, "newValue": new,
+        "effectiveValue": effective, "restartRequired": false});
+    if reply["newValue"] == true || effective == Some(true) {
+        reply["warning"] = json!(crate::ui::settings::UGIT_WARNING);
+    }
+    reply
 }
 
 fn run_tp_config(cli: TpCli, work: Work, effective: Option<bool>) -> Result<Answer, String> {
@@ -831,6 +835,15 @@ fn daemon_fallback(work: Work, effective: Option<bool>, error: String) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_warns_when_ugit_is_enabled() {
+        let warning = json!(crate::ui::settings::UGIT_WARNING);
+        assert_eq!(git_change(json!(false), json!(true), Some(true))["warning"], warning);
+        assert_eq!(git_change(json!(true), json!(true), None)["warning"], warning);
+        assert!(git_change(json!(true), json!(false), Some(false)).get("warning").is_none());
+        assert!(git_change(json!(true), json!("auto"), None).get("warning").is_none());
+    }
 
     #[test]
     fn manager_covers_preferences_and_cli_catalog() {

@@ -3,6 +3,8 @@
 
 mod benchmarks;
 mod look;
+mod role_style;
+mod task_menu;
 mod timeline;
 mod web;
 
@@ -20,7 +22,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
-    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, fold_row, growing_field, hairline, label_at, lines_tooltip, menu_message, menu_row, model_menu,
+    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, fold_row, growing_field, hairline, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
     segmented_control, select, stepper, stepper_size, text_field, toggle_switch, truncated_galley, wrapped_galley,
 };
@@ -66,6 +68,7 @@ enum SettingsTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asking {
     Reject,
+    Stop,
     Delete,
 }
 
@@ -157,11 +160,11 @@ impl View {
     }
 
     fn select(&mut self, id: Option<TaskId>) {
+        if id.is_some() {
+            self.timeline = false;
+        }
         if self.selected != id {
             self.selected = id;
-            if id.is_some() {
-                self.timeline = false;
-            }
             self.asking = None;
             self.notes.clear();
         }
@@ -384,6 +387,8 @@ pub(crate) fn apply_model_preset(
 /// What the user asked for in a frame.
 enum Action {
     RetrySave,
+    Inspect(TaskId, Option<Asking>),
+    Stop(TaskId),
     Open(String),
     Start(Box<Settings>),
     Set(Box<Settings>),
@@ -458,6 +463,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let spydr = &mut state.spydr;
     match action {
         None => {}
+        Some(Action::Inspect(id, asking)) => {
+            view.go_to(id, spydr.tasks());
+            view.asking = asking;
+            ui.ctx().request_repaint();
+        }
+        Some(Action::Stop(id)) => {
+            spydr.stop(id);
+        }
         Some(Action::RetrySave) => spydr.retry_save(),
         Some(Action::Set(settings)) => spydr.set_settings(*settings),
         Some(Action::Pause(id, paused)) => spydr.set_paused(id, paused),
@@ -637,14 +650,15 @@ impl Page<'_> {
                 let bounds = view.shrink(MARGIN).with_min_y(bar.bottom() + 10.0);
                 plate(ui.painter(), &self.p, bounds, self.p.border_accent);
                 let content = bounds.shrink(12.0);
-                let picked = ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+                let (picked, action) = ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
                     ui.set_clip_rect(ui.clip_rect().intersect(content));
-                    timeline::show(ui, &self.p, spydr, run, self.state.frame_now_secs, &mut self.view.timeline_projection)
+                    timeline::show(ui, self.state, &self.look, run, &mut self.view.timeline_projection)
                 }).inner;
                 if let Some(id) = picked {
                     self.view.go_to(id, spydr.tasks());
                     ui.ctx().request_repaint();
                 }
+                return action;
             }
             return None;
         }
@@ -683,7 +697,8 @@ impl Page<'_> {
             view,
             free,
         };
-        if let Some(clicked) = stage.show(ui, &scene, &self.view.folded) {
+        let (clicked, mut action) = stage.show(ui, &scene, &self.view.folded, self.state);
+        if let Some(clicked) = clicked {
             match clicked.task {
                 Some(id) if clicked.is_double && !spydr.tasks()[&id].children.is_empty() => self.fold(id),
                 task => self.view.select(task),
@@ -700,9 +715,8 @@ impl Page<'_> {
             return None;
         }
         self.show_chips(ui, bar, run, &cards, right);
-        let mut action = None;
         if !(is_narrow && has_panel) {
-            action = self.show_controls(ui, view, free, mode);
+            action = self.show_controls(ui, view, free, mode).or(action);
             if let Some(banner) = banner {
                 action = self.show_banner(ui, free, &banner).or(action);
             }
@@ -719,10 +733,7 @@ impl Page<'_> {
             ui.set_clip_rect(ui.clip_rect().intersect(panel.shrink(1.0)));
             match self.view.selected {
                 Some(id) => self.show_details(ui, id),
-                None => {
-                    self.show_activity(ui, run);
-                    None
-                }
+                None => self.show_activity(ui, run),
             }
         })
         .inner
@@ -822,7 +833,17 @@ impl Page<'_> {
             };
             let is_closed = |id: &&TaskId| spydr.tasks()[id].status == Status::Closed;
             let share = || task.children.iter().filter(is_closed).count() as f32 / task.children.len() as f32;
+            let mut queued_role = None;
+            let spiders: Vec<_> = spydr.calls(id).filter_map(|call| {
+                if call.is_queued() {
+                    queued_role.get_or_insert(call.role);
+                    None
+                } else {
+                    Some(spider(call))
+                }
+            }).collect();
             Card {
+                role: role_style::task_role(task, spiders.first().map(|spider| spider.role).or(queued_role)),
                 title: task.title.clone(),
                 icon: progress.icon,
                 group: progress.group,
@@ -833,7 +854,7 @@ impl Page<'_> {
                 done: (!task.children.is_empty()).then(share),
                 hidden: if self.view.folded.contains(&id) { spydr.subtree(id).len() - 1 } else { 0 },
                 is_paused: spydr.is_held(id),
-                spiders: spydr.calls(id).filter(|call| !call.is_queued()).map(spider).collect(),
+                spiders,
             }
         };
         order.into_iter().map(|id| (id, card(id))).collect()
@@ -1144,11 +1165,12 @@ impl Page<'_> {
 
     // -- Activity --------------------------------------------------------------------------------
 
-    fn show_activity(&mut self, ui: &mut Ui, run: TaskId) {
+    fn show_activity(&mut self, ui: &mut Ui, run: TaskId) -> Option<Action> {
         let p = self.p;
         let spydr = &self.state.spydr;
         let events = spydr.activity(run);
         let mut picked = None;
+        let mut action = None;
         egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 6, top: 14, bottom: 6 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(heading_text(&p, "Activity"));
@@ -1170,7 +1192,9 @@ impl Page<'_> {
             area.show_rows(ui, row, events.len(), |ui, shown| {
                 for &index in &events[shown] {
                     let event = &spydr.log()[index];
-                    if self.show_event(ui, event, row) {
+                    let (clicked, menu) = self.show_event(ui, event, index, row);
+                    action = menu.or(action.take());
+                    if clicked {
                         picked = Some(event.task);
                     }
                 }
@@ -1179,13 +1203,16 @@ impl Page<'_> {
         if let Some(id) = picked {
             self.view.go_to(id, spydr.tasks());
         }
+        action
     }
 
-    fn show_event(&self, ui: &mut Ui, event: &Event, height: f32) -> bool {
+    fn show_event(&self, ui: &mut Ui, event: &Event, index: usize, height: f32) -> (bool, Option<Action>) {
         let p = &self.p;
         let title = &self.spydr().tasks()[&event.task].title;
         let (icon, tint, text) = tell(&self.look, event);
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, height), Sense::click());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, height), Sense::hover());
+        let id = ui.scope_id().with(("activity_task", event.task, index));
+        let resp = ui.interact(rect, id, Sense::click());
         if resp.hovered() || resp.has_focus() {
             ui.painter().rect_filled(rect.expand2(Vec2::new(8.0, 0.0)), 6.0, p.foreground.gamma_multiply(0.07));
         }
@@ -1207,7 +1234,8 @@ impl Page<'_> {
         } else {
             resp
         };
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+        let action = task_menu::show(ui, &resp, self.state, event.task, task_menu::ChatTarget::Task);
+        (resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked(), action)
     }
 
     // -- One task --------------------------------------------------------------------------------
@@ -1229,12 +1257,21 @@ impl Page<'_> {
         let spydr = &state.spydr;
         let task = &spydr.tasks()[&id];
         let progress = self.progress(id, task);
-        let mut action = None;
-
         let width = ui.available_width();
         let title = wrapped_galley(ui, &task.title, ui_font(Weight::SemiBold, 15.0), p.foreground, width - 36.0);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, title.size().y.max(24.0)), Sense::hover());
-        label_at(ui, rect.min, title);
+        let header = ui.interact(rect.with_max_x(rect.right() - 32.0), ui.scope_id().with("task_title"), Sense::click());
+        header.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("Inspect {}", task.title)));
+        if header.contains_pointer() || header.has_focus() {
+            ui.painter().rect_filled(header.rect, 4.0, p.foreground.gamma_multiply(0.07));
+        }
+        if header.clicked() {
+            self.view.go_to(id, spydr.tasks());
+        }
+        let title_bounds = Rect::from_min_size(rect.min, title.size());
+        let mut title_ui = ui.new_child(UiBuilder::new().max_rect(title_bounds));
+        let title = title_ui.add(egui::Label::new(title).selectable(true));
+        let mut action = task_menu::show(ui, &header.union(title), state, id, task_menu::ChatTarget::Task);
         let corner = Pos2::new(rect.right() - 12.0, rect.top() + 12.0);
         let close = IconButton::new(Icon::X, "Close").small();
         if close.show_at(ui, &p, corner, ui.scope_id().with("close")).clicked() {
@@ -1242,6 +1279,11 @@ impl Page<'_> {
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
+            let role = role_style::task_role(task, spydr.calls(id).min_by_key(|call| call.is_queued()).map(|call| call.role));
+            let style = self.look.task_role(role);
+            let text = style.badge_text(ui.painter(), role.label(), 1.0);
+            let (badge, _) = ui.allocate_exact_size(Vec2::new(text.size().x + 26.0, ui_row(20.0)), Sense::hover());
+            style.badge(ui, ui.painter(), p.surface1, badge, text, 1.0);
             pill(ui, &self.look, progress.tint, &progress.text);
             let time = self.time_of(id, task);
             if !time.is_empty() {
@@ -1349,6 +1391,16 @@ impl Page<'_> {
                         })
                     })
                     .inner;
+            }
+            Some(Asking::Stop) if task.status.is_terminal() || task.status == Status::AwaitingApproval => {
+                self.view.asking = None;
+            }
+            Some(Asking::Stop) => {
+                ui.label(muted(&p, "This cancels agents for this task and its subtasks. You can resume the task later."));
+                ui.add_space(8.0);
+                let answer = ui.horizontal(|ui| confirm_removal(ui, &p, "Stop")).inner?;
+                self.view.asking = None;
+                return answer.then_some(Action::Stop(id));
             }
             Some(Asking::Delete) => {
                 let below = self.spydr().subtree(id).len() - 1;
@@ -2477,6 +2529,10 @@ mod tests {
         }
 
         fn reset_button(&mut self, label: &str, enabled: bool) -> Pos2 {
+            self.button_bounds(label, enabled).center()
+        }
+
+        fn button_bounds(&mut self, label: &str, enabled: bool) -> Rect {
             self.ctx.enable_accesskit();
             let mut out = self.render(Vec::new());
             let tree = out.platform_output.accesskit_update.take().unwrap();
@@ -2486,7 +2542,7 @@ mod tests {
             assert_eq!(!button.is_disabled(), enabled, "{label}");
             let rect = button.bounds().unwrap();
             assert!(rect.x0 >= 0.0 && rect.x1 <= f64::from(self.size.x), "{label} at {rect:?}");
-            pos2((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5)
+            Rect::from_min_max(pos2(rect.x0 as f32, rect.y0 as f32), pos2(rect.x1 as f32, rect.y1 as f32))
         }
 
         fn reset(&mut self, label: &str) {
@@ -2522,16 +2578,19 @@ mod tests {
         }
 
         fn click_at(&mut self, pos: Pos2) -> Texts {
-            let press = |pressed| Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            };
+            self.click_with(pos, PointerButton::Primary)
+        }
+
+        fn click_with(&mut self, pos: Pos2, button: PointerButton) -> Texts {
+            self.pointer_click(pos, button);
+            self.settle()
+        }
+
+        fn pointer_click(&mut self, pos: Pos2, button: PointerButton) -> egui::FullOutput {
+            let press = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
             self.frame(vec![Event::PointerMoved(pos)]);
             self.frame(vec![press(true)]);
-            self.frame(vec![press(false)]);
-            self.settle()
+            self.render(vec![press(false)])
         }
 
         fn escape(&mut self) {
@@ -2556,6 +2615,119 @@ mod tests {
     }
 
     #[test]
+    fn spydr_task_menus_inspect_and_confirm_stop_in_web_and_tree() {
+        for mode in ["web", "tree"] {
+            let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+            let task = app.state.spydr.tasks()[&root].children[0];
+            set_view_mode(&mut app.state.spydr.view, mode);
+            let node = find(&app.settle(), "Install").unwrap().center();
+            let menu = app.click_with(node, PointerButton::Secondary);
+            for item in ["Inspect task", "Stop task", "Copy task title", "Copy task ID"] {
+                assert!(find(&menu, item).is_some(), "{mode}: {item}");
+            }
+            for item in ["Open agent chat", "Approve", "Retry run", "Resume task"] {
+                assert!(find(&menu, item).is_none(), "{mode}: {item}");
+            }
+            let copy = find(&menu, "Copy task ID").unwrap().center();
+            let output = app.pointer_click(copy, PointerButton::Primary);
+            assert!(output.platform_output.commands.iter().any(|command|
+                matches!(command, egui::OutputCommand::CopyText(text) if *text == task.to_string())
+            ));
+            let menu = app.click_with(node, PointerButton::Secondary);
+            app.click_at(find(&menu, "Inspect task").unwrap().center());
+            assert_eq!(app.state.spydr.view.selected, Some(task));
+
+            let header = app.button_bounds("Inspect Install", true);
+            let title = app.settle().into_iter()
+                .find(|(text, rect)| text == "Install" && header.contains(rect.center()))
+                .expect("task details title").1.center();
+            let menu = app.click_with(title, PointerButton::Secondary);
+            app.click_at(find(&menu, "Stop task").unwrap().center());
+            assert!(!app.state.spydr.tasks()[&task].paused);
+            app.click("Keep");
+            assert!(!app.state.spydr.tasks()[&task].paused);
+
+            let menu = app.click_with(title, PointerButton::Secondary);
+            app.click_at(find(&menu, "Stop task").unwrap().center());
+            app.click("Stop");
+            assert!(app.state.spydr.tasks()[&task].paused);
+            let menu = app.click_with(title, PointerButton::Secondary);
+            app.click_at(find(&menu, "Resume task").unwrap().center());
+            assert!(!app.state.spydr.tasks()[&task].paused);
+        }
+    }
+
+    #[test]
+    fn spydr_task_menu_routes_approval_and_review_notes() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let task = app.state.spydr.tasks()[&root].children[0];
+        app.state.spydr.offer(task, "Installation instructions");
+        let node = find(&app.settle(), "Install").unwrap().center();
+        let menu = app.click_with(node, PointerButton::Secondary);
+        assert!(find(&menu, "Approve").is_some());
+        assert!(find(&menu, "Stop task").is_none());
+        app.click_at(find(&menu, "Request changes").unwrap().center());
+        assert_eq!(app.state.spydr.view.selected, Some(task));
+        app.state.spydr.view.notes = "Include prerequisites.".into();
+        app.click("Send back");
+        assert_eq!(app.state.spydr.tasks()[&task].verdict.as_ref().unwrap().notes, "Include prerequisites.");
+
+        app.state.spydr.offer(task, "Updated instructions");
+        let title = app.reset_button("Inspect Install", true);
+        let menu = app.click_with(title, PointerButton::Secondary);
+        app.click_at(find(&menu, "Approve").unwrap().center());
+        assert_eq!(app.state.spydr.tasks()[&task].status, Status::Closed);
+    }
+
+    #[test]
+    fn spydr_task_menu_retries_a_failed_run() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let task = app.state.spydr.tasks()[&root].children[0];
+        app.state.spydr.fail_test_task(task);
+        let node = find(&app.settle(), "Install").unwrap().center();
+        let menu = app.click_with(node, PointerButton::Secondary);
+        assert!(find(&menu, "Stop task").is_none());
+        app.click_at(find(&menu, "Retry run").unwrap().center());
+        assert_ne!(app.state.spydr.tasks()[&task].status, Status::Failed);
+    }
+
+    #[test]
+    fn spydr_timeline_attempt_menu_opens_its_exact_agent() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let task = app.state.spydr.tasks()[&root].children[0];
+        let start = app.state.spydr.tasks()[&task].created.unwrap();
+        for (agent_id, offset, length) in [("first-attempt", 0, 5), ("second-attempt", 10, 6)] {
+            let snapshot = crate::protocol::AgentSnapshot {
+                id: agent_id.into(), workspace_id: Some("ws".into()), ..Default::default()
+            };
+            app.state.agents.insert(agent_id.into(), crate::state::AgentEntry::from_snapshot(snapshot, None));
+            app.state.spydr.add_test_attempt(task, crate::spydr::Attempt {
+                role: Role::Worker, seat: 0, began: start + offset, ended: start + offset + length,
+                outcome: crate::spydr::Outcome::Completed, agent_id: Some(agent_id.into()),
+            });
+        }
+        app.state.spydr.view.open_timeline(root);
+        app.settle();
+        let timing = super::super::execution_timeline::duration(5_000);
+        let y = app.reset_button(&format!("Install, Worker 1, Completed, {timing}"), true).y;
+        let palette = app.state.palette;
+        let fill = role_style::Style::new(Role::Worker, &palette).ink;
+        let output = app.render(Vec::new());
+        let bar = output.shapes.iter().find_map(|shape| {
+            let bounds = match &shape.shape {
+                Shape::Rect(bar) if bar.fill == fill => bar.rect,
+                Shape::Path(path) if path.fill == fill => path.visual_bounding_rect(),
+                _ => return None,
+            };
+            ((bounds.center().y - y).abs() < 2.0).then_some(bounds.center())
+        }).expect("first recorded attempt bar");
+        let menu = app.click_with(bar, PointerButton::Secondary);
+        assert!(find(&menu, "Inspect task").is_some());
+        app.click_at(find(&menu, "Open agent chat").unwrap().center());
+        assert_eq!(app.state.selected_agent_id.as_deref(), Some("first-attempt"));
+    }
+
+    #[test]
     fn spydr_timeline_toolbar_toggles_and_bar_opens_task_details() {
         for size in [vec2(540.0, 720.0), vec2(1280.0, 820.0)] {
             let (mut app, root) = App::with_run(size);
@@ -2573,8 +2745,9 @@ mod tests {
             let task = &app.state.spydr.tasks()[&child];
             let elapsed = (task.ended.unwrap() - task.created.unwrap()).max(0);
             let timing = super::super::execution_timeline::duration(elapsed * 1000);
-            let bar_y = app.reset_button(&format!("Install, Completed, {timing}"), true).y;
-            let fill = app.state.palette.status_success;
+            let role = role_style::task_role(task, None);
+            let bar_y = app.reset_button(&format!("Install, {}, Completed, {timing}", role.label()), true).y;
+            let fill = role_style::Style::new(role, &app.state.palette).ink;
             let output = app.render(Vec::new());
             let bar = output.shapes.iter().find_map(|shape| {
                 let bounds = match &shape.shape {
@@ -3019,6 +3192,13 @@ mod tests {
         let child = app.state.spydr.tasks()[&root].children[0];
         app.state.spydr.offer(child, "Installation instructions");
         app.state.spydr.approve(child);
+        let started = app.state.spydr.tasks()[&root].created.unwrap();
+        for (index, role) in Role::ALL.into_iter().enumerate() {
+            let began = started + index as i64 * 10;
+            app.state.spydr.add_test_attempt(child, crate::spydr::Attempt {
+                role, seat: 0, began, ended: began + 5, outcome: crate::spydr::Outcome::Completed, agent_id: None,
+            });
+        }
         app.state.spydr.view.timeline = true;
         for kind in ThemeKind::ALL {
             app.state.theme = kind;
@@ -3028,6 +3208,10 @@ mod tests {
             assert!(find(&texts, "Execution Timeline").is_some(), "{kind:?}");
             assert!(find(&texts, "Install").is_some(), "{kind:?}");
             assert!(find(&texts, "Completed").is_some(), "{kind:?}");
+            for role in Role::ALL {
+                let label = if role == Role::Worker { "Worker 1" } else { role.label() };
+                assert!(find(&texts, label).is_some(), "{kind:?} {label}");
+            }
         }
     }
 

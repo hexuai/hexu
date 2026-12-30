@@ -1854,7 +1854,10 @@ fn show_speech(ui: &Ui, state: &mut AppState, rect: Rect, c: &Colors, now: f64) 
         _ if state.dictation.is_active() => "Esc cancels",
         _ => "",
     };
-    painter.text(keys, Align2::CENTER_CENTER, hint, ui_font(Weight::Regular, 12.5), c.muted);
+    let warning = state.dictation.recording_limit_warning().map(|seconds| {
+        format!("{seconds}s left before the 30-minute recording limit")
+    });
+    painter.text(keys, Align2::CENTER_CENTER, warning.as_deref().unwrap_or(hint), ui_font(Weight::Regular, 12.5), c.muted);
     let width = (rect.width() - 80.0).clamp(240.0, 34.0 * size);
     let high = size * 1.26 * rows as f32;
     let area = Rect::from_center_size(Pos2::new(rect.center().x, keys.y - 12.0 - high * 0.5), Vec2::new(width, high));

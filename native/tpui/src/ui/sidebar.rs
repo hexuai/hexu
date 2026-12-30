@@ -86,6 +86,7 @@ struct ListActions {
     remove_project: Option<(String, String)>,
     archive_agent: Option<String>,
     toggle_pin_workspace: Option<String>,
+    reorder_pin: Option<(String, String, bool)>,
     toggle_pin_agent: Option<String>,
     toggle_group: Option<String>,
     copy_dir: Option<String>,
@@ -726,15 +727,15 @@ pub(super) fn show_pinned_manager_row(
 
     let shortcut = super::manager_dictation::shortcut_label();
     let tooltip_text = if let Some(err) = state.manager.error.as_deref() {
-        format!("{display_name} assistant (pinned)\n{err}\nHold {shortcut} anywhere to ask · Shift-click for split pane · Right-click to rename or unpin")
+        format!("{display_name} assistant (pinned)\n{err}\nPress {shortcut} anywhere to ask · Shift-click for split pane · Right-click to rename or unpin")
     } else if state.manager.memory_count > 0 {
         format!(
-            "{display_name} assistant (pinned)\n{} saved {}\nHold {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename",
+            "{display_name} assistant (pinned)\n{} saved {}\nPress {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename",
             state.manager.memory_count,
             if state.manager.memory_count == 1 { "memory" } else { "memories" }
         )
     } else {
-        format!("{display_name} assistant (pinned)\nHold {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename")
+        format!("{display_name} assistant (pinned)\nPress {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename")
     };
     let shift = ui.input(|i| i.modifiers.shift);
     if super::widgets::side_tooltip(resp, p, &tooltip_text).clicked() && action.is_none() {
@@ -1257,9 +1258,7 @@ impl ToolGroups {
         if self.last == Some(group) {
             return self.open;
         }
-        if self.last.replace(group).is_some() {
-            ui.add_space(6.0);
-        }
+        self.last = Some(group);
         let (key, title) = match group {
             ToolGroup::Work => ("tools/work/closed", "Tasks & runs"),
             ToolGroup::Setup => ("tools/setup/closed", "Skills & shortcuts"),
@@ -1923,6 +1922,36 @@ fn is_shown(state: &AppState, row: &SidebarRow) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PinnedPress {
+    id: egui::Id,
+    row: usize,
+    start_y: f32,
+    dragging: bool,
+}
+
+struct PinnedRow<'a> {
+    press_id: egui::Id,
+    row: usize,
+    dragging: bool,
+    suppress_click: bool,
+    previous: Option<&'a str>,
+    next: Option<&'a str>,
+}
+
+fn workspace_row_id(row: &SidebarRow) -> Option<&str> {
+    match &row.kind {
+        SidebarRowKind::Workspace { workspace_id, .. } => Some(workspace_id),
+        _ => None,
+    }
+}
+
+fn pinned_drop_gap(layout: &crate::sidebar_tree::SidebarLayout, y: f32) -> usize {
+    layout.pinned_workspace_rows.partition_point(|&row| {
+        y >= (layout.row_tops[row] + layout.row_bottoms[row]) * 0.5
+    })
+}
+
 /// Renders visible rows (variable heights due to group gaps).
 fn show_list(
     ui: &mut Ui,
@@ -2026,6 +2055,55 @@ fn show_list(
             }
             let first = layout.row_bottoms.partition_point(|&b| b < viewport.top());
             let mut glides = flow::Rows::default();
+            let pins = &layout.pinned_workspace_rows;
+            let press_id = ui.scope_id().with(("pinned_workspace_press", &state.daemon_url));
+            let mut dragged_row = None;
+            let mut drop_line = None;
+            // Pointer input already wakes the retained pane while a button is down.
+            if pins.len() > 1
+                && let Some(press) = ui.data(|d| d.get_temp::<PinnedPress>(press_id))
+            {
+                let (position, down, released, cancel) = ui.input(|input| (
+                    input.pointer.interact_pos(),
+                    input.pointer.primary_down(),
+                    input.pointer.primary_released(),
+                    !input.focused || input.key_pressed(egui::Key::Escape),
+                ));
+                if !cancel
+                    && let Some(position) = position
+                    && let Ok(source) = pins.binary_search(&press.row)
+                    && let Some(id) = workspace_row_id(&rows[press.row])
+                    && press.id == ui.scope_id().with(("ws", id))
+                {
+                    let dragging = press.dragging || (position.y - press.start_y).abs() >= 5.0;
+                    if dragging {
+                        let gap = pinned_drop_gap(layout, position.y - origin.y);
+                        let after = gap == pins.len();
+                        let anchor = pins[gap.min(pins.len() - 1)];
+                        if released && gap != source && gap != source + 1
+                            && let Some(anchor) = workspace_row_id(&rows[anchor])
+                        {
+                            actions.reorder_pin = Some((id.to_owned(), anchor.to_owned(), after));
+                        } else if down {
+                            let y = if after {
+                                layout.pinned_section_bottom
+                            } else {
+                                layout.row_tops[anchor]
+                            };
+                            drop_line = Some(origin.y + y);
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        }
+                        dragged_row = Some((press.row, down));
+                    }
+                    if down && dragging && !press.dragging {
+                        ui.data_mut(|d| d.insert_temp(press_id, PinnedPress { dragging, ..press }));
+                    }
+                }
+                if !down || cancel {
+                    ui.data_mut(|d| d.remove::<PinnedPress>(press_id));
+                }
+            }
+            let mut pin = pins.partition_point(|&row| row < first);
             for i in first..rows.len() {
                 let y = layout.row_tops[i];
                 if y > viewport.bottom() {
@@ -2037,6 +2115,20 @@ fn show_list(
                     Pos2::new(origin.x, origin.y + y),
                     Vec2::new(width, h),
                 );
+                let pinned = if pins.get(pin) == Some(&i) && pins.len() > 1 {
+                    let pinned = PinnedRow {
+                        press_id,
+                        row: i,
+                        dragging: dragged_row == Some((i, true)),
+                        suppress_click: dragged_row == Some((i, false)),
+                        previous: pin.checked_sub(1).and_then(|j| workspace_row_id(&rows[pins[j]])),
+                        next: pins.get(pin + 1).and_then(|&j| workspace_row_id(&rows[j])),
+                    };
+                    pin += 1;
+                    Some(pinned)
+                } else {
+                    None
+                };
                 let before = pill.place();
                 let key = row_key(row);
                 // The selected row carries the pill, and what is under the pointer is loaded.
@@ -2057,6 +2149,10 @@ fn show_list(
                     row.kind.hash(&mut look);
                     jump.hash(&mut look);
                     lines.hash(&mut look);
+                    if let Some(pinned) = &pinned {
+                        true.hash(&mut look);
+                        pinned.dragging.hash(&mut look);
+                    }
                     let is_changed = match &row.kind {
                         SidebarRowKind::GroupHeader { collapse_key, .. } => {
                             let busy = group_busy.as_ref().and_then(|busy| busy.get(collapse_key));
@@ -2083,13 +2179,25 @@ fn show_list(
                         ..Part::new(Pane::Sidebar, key)
                     };
                     pane::slot(ui, part, || {
-                        draw_row(ui, state, row, jump, group_busy.as_ref(), slot, p, pill, lines, actions);
+                        draw_row(ui, state, row, jump, group_busy.as_ref(), slot, p, pill, lines, pinned, actions);
                     });
                 });
                 if pill.place() != before {
                     pill.carry(Vec2::new(0.0, slip), Rect::EVERYTHING);
                     lit = pill.place();
                 }
+            }
+            if let Some(y) = drop_line {
+                let scale = ui.pixels_per_point();
+                let y = (y * scale).round() / scale;
+                ui.painter().rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(origin.x + ROW_INSET_X, y),
+                        Pos2::new(origin.x + width - ROW_INSET_X, y + 1.0 / scale),
+                    ),
+                    CornerRadius::ZERO,
+                    p.accent_bright,
+                );
             }
         })
     });
@@ -2176,6 +2284,12 @@ fn apply_actions(
         state.ask_to_archive_agent(id);
         tree.mark_dirty();
     }
+    if let Some((id, anchor, after)) = actions.reorder_pin
+        && state.reorder_pinned_workspace(&id, &anchor, after)
+    {
+        tree.mark_dirty();
+        ctx.request_repaint();
+    }
     if let Some(id) = actions.toggle_pin_workspace {
         state.toggle_workspace_pin(id);
         tree.mark_dirty();
@@ -2230,6 +2344,7 @@ fn draw_row(
     p: &Palette,
     pill: &Pill,
     lines: u32,
+    reorder: Option<PinnedRow<'_>>,
     actions: &mut ListActions,
 ) {
     match &row.kind {
@@ -2351,7 +2466,7 @@ fn draw_row(
             }
         }
         SidebarRowKind::Workspace { .. } => {
-            draw_workspace_row(ui, state, row, jump, slot, p, pill, lines, actions);
+            draw_workspace_row(ui, state, row, jump, slot, p, pill, lines, reorder, actions);
         }
         SidebarRowKind::Agent { .. } => draw_agent_row(ui, state, row, jump, slot, p, pill, lines, actions),
         SidebarRowKind::ProviderSubagent { .. } => {
@@ -2474,6 +2589,7 @@ fn draw_workspace_row(
     p: &Palette,
     pill: &Pill,
     lines: u32,
+    reorder: Option<PinnedRow<'_>>,
     actions: &mut ListActions,
 ) {
     let SidebarRowKind::Workspace {
@@ -2499,7 +2615,39 @@ fn draw_workspace_row(
         return;
     };
     let id = ui.scope_id().with(("ws", workspace_id));
-    let resp = ui.interact(slot, id, Sense::click());
+    let sense = if reorder.is_some() { Sense::click_and_drag() } else { Sense::click() };
+    let resp = ui.interact(slot, id, sense);
+    if let Some(reorder) = &reorder {
+        if resp.is_pointer_button_down_on()
+            && let Some(start) = ui.input(|input| {
+                if input.pointer.button_pressed(egui::PointerButton::Primary) {
+                    input.pointer.press_origin()
+                } else {
+                    None
+                }
+            })
+        {
+            resp.request_focus();
+            ui.data_mut(|d| d.insert_temp(reorder.press_id, PinnedPress {
+                id, row: reorder.row, start_y: start.y, dragging: false,
+            }));
+        }
+        if resp.has_focus() {
+            let alt = egui::Modifiers::ALT;
+            let target = ui.input_mut(|input| {
+                if input.consume_key(alt, egui::Key::ArrowUp) {
+                    reorder.previous.map(|id| (id, false))
+                } else if input.consume_key(alt, egui::Key::ArrowDown) {
+                    reorder.next.map(|id| (id, true))
+                } else {
+                    None
+                }
+            });
+            if let Some((target, after)) = target {
+                actions.reorder_pin = Some((workspace_id.clone(), target.to_owned(), after));
+            }
+        }
+    }
     crate::render_cache::record_widget(&resp);
     let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
     if resp.hovered()
@@ -2531,6 +2679,22 @@ fn draw_workspace_row(
     let p = &p.in_row(selected);
     let lit = hovered || has_open_menu(ui, &resp);
     paint_row_fill(ui, p, pill, id, beside_tree(slot, *guide_depth, p), selected, lit, compact);
+
+    if reorder.as_ref().is_some_and(|row| row.dragging) {
+        ui.painter().rect_filled(
+            slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+            CornerRadius::same(if compact { 5 } else { 6 }),
+            p.accent_bright.gamma_multiply(0.16),
+        );
+    }
+    if reorder.is_some() && resp.has_focus() {
+        ui.painter().rect_stroke(
+            slot.shrink2(Vec2::new(ROW_INSET_X, 1.0)),
+            CornerRadius::same(if compact { 5 } else { 6 }),
+            Stroke::new(1.0, p.accent_bright),
+            egui::StrokeKind::Inside,
+        );
+    }
 
     let two_line = density.is_two_line_sidebar() && !meta.is_empty();
     let title_y = if two_line {
@@ -2721,10 +2885,17 @@ fn draw_workspace_row(
     }
     resp.widget_info(|| {
         let role = egui::Role::Button;
-        if waiting_on == 0 {
+        if reorder.is_none() && waiting_on == 0 {
             return egui::WidgetInfo::selected(role, ui.is_enabled(), selected, title);
         }
-        egui::WidgetInfo::selected(role, ui.is_enabled(), selected, format!("{title}, waiting for {waiting_on}"))
+        let mut label = title.to_string();
+        if waiting_on > 0 {
+            label.push_str(&format!(", waiting for {waiting_on}"));
+        }
+        if reorder.is_some() {
+            label.push_str(", pinned workspace. Alt Up or Alt Down to reorder");
+        }
+        egui::WidgetInfo::selected(role, ui.is_enabled(), selected, label)
     });
     let ws_dir = ws.directory();
     context_menu(&resp, |ui| {
@@ -2796,6 +2967,7 @@ fn draw_workspace_row(
         }
     });
     if resp.clicked()
+        && !reorder.as_ref().is_some_and(|row| row.suppress_click)
         && !toggled_expand
         && actions.toggle_pin_workspace.is_none()
         && actions.archive_workspace.is_none()
@@ -3899,6 +4071,79 @@ mod tests {
             }).collect();
         }
         assert_eq!(cut, [("relay · Unknown".to_owned(), false), ("Build server in the basement".to_owned(), false)]);
+    }
+
+    #[test]
+    fn sidebar_pinned_workspace_drag_clamps_and_keeps_click_and_keyboard_activation() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.sidebar_grouping = SidebarGrouping::ByProject;
+        state.config.sidebar_sort = crate::config::SidebarSort::AlphabeticalAsc;
+        state.config.sidebar_show_agents = false;
+        for (id, title, pinned) in [
+            ("a", "First pin", true),
+            ("b", "Second pin", true),
+            ("c", "Unpinned workspace", false),
+        ] {
+            let ws = crate::protocol::WorkspaceDescriptor {
+                id: id.into(),
+                name: title.into(),
+                title: Some(title.into()),
+                workspace_directory: Some(format!("/tmp/{id}")),
+                pinned_at: pinned.then(|| "2026-12-01T00:00:00Z".into()),
+                ..Default::default()
+            };
+            state.workspaces.insert(id.into(), ws);
+        }
+        state.rebuild_sorted_workspaces();
+        let frame = |state: &mut AppState, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            out.textures_delta.clear();
+            out
+        };
+        let normal = egui::Modifiers::NONE;
+        let before = frame(&mut state, Vec::new());
+        let sidebar_width = state.left_sidebar_width;
+        let at = |out: &egui::FullOutput, title| {
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == title
+                    && text.pos.x < sidebar_width => Some(text.visual_bounding_rect().center()),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing row {title}"))
+        };
+        let first = at(&before, "First pin");
+        let below = at(&before, "Unpinned workspace");
+        let pointer = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: normal,
+        };
+        frame(&mut state, vec![egui::Event::PointerMoved(first), pointer(first, true)]);
+        let jitter = first + Vec2::new(0.0, 2.0);
+        frame(&mut state, vec![egui::Event::PointerMoved(jitter), pointer(jitter, false)]);
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("a"));
+        assert_eq!(state.sorted_workspace_ids, ["a", "b", "c"]);
+
+        frame(&mut state, vec![egui::Event::PointerMoved(first), pointer(first, true)]);
+        frame(&mut state, vec![egui::Event::PointerMoved(below)]);
+        assert_eq!(state.sorted_workspace_ids, ["a", "b", "c"]);
+        frame(&mut state, vec![pointer(below, false)]);
+        assert_eq!(state.sorted_workspace_ids, ["b", "a", "c"]);
+
+        let alt = egui::Modifiers::ALT;
+        frame(&mut state, vec![egui::Event::Key {
+            key: egui::Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: alt,
+        }]);
+        assert_eq!(state.sorted_workspace_ids, ["a", "b", "c"]);
     }
 
     #[test]

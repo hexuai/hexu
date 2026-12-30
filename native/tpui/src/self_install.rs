@@ -1,5 +1,9 @@
 //! Install a downloaded desktop build and its CLI. Only workers touch the host.
 
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "../install/url_handlers.rs"]
+mod url_handlers;
+
 use crate::{host, releases};
 use std::env;
 use std::fs;
@@ -105,7 +109,10 @@ pub(crate) fn detect() -> Option<Plan> {
         bin,
         missing_path,
         #[cfg(target_os = "linux")]
-        share: home.join(".local/share"),
+        share: env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share")),
     })
 }
 
@@ -213,31 +220,52 @@ impl Plan {
 
     #[cfg(target_os = "linux")]
     fn register(&self) -> io::Result<()> {
-        let icon = self.share.join("icons/hicolor/512x512/apps/tpui.png");
-        let entry = self.share.join("applications/turbopaseo.desktop");
-        let path = self
-            .destination
-            .to_str()
-            .filter(|path| !path.contains(['\n', '\r']))
-            .ok_or_else(|| io::Error::other("This path cannot be used in a desktop entry."))?;
-        let mut escaped = String::new();
-        for ch in path.chars() {
-            if matches!(ch, '"' | '\\' | '`' | '$') {
-                escaped.push('\\');
-            } else if ch == '%' {
-                escaped.push('%');
-            }
-            escaped.push(ch);
-        }
-        let escaped = escaped.replace('\\', "\\\\");
-        let desktop =
-            include_str!("../assets/turbopaseo.desktop").replace("Exec=tpui %u", &format!("Exec=\"{escaped}\" %u"));
-        publish(
-            &icon,
-            |new| fs::write(new, include_bytes!("../assets/icons/512x512/tpui.png")),
-            || publish(&entry, |new| fs::write(new, desktop), || Ok(())),
-        )
+        register_linux_desktop(&self.destination, &self.share, false)
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn register_linux_desktop(executable: &Path, share: &Path, managed: bool) -> io::Result<()> {
+    const MARKER: &str = "X-Turbopaseo-Managed=true";
+    let icon = share.join("icons/hicolor/512x512/apps/tpui.png");
+    let entry = share.join("applications/turbopaseo.desktop");
+    if managed {
+        match fs::read_to_string(&entry) {
+            Ok(old) if !old.lines().any(|line| line == MARKER) => return Ok(()),
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let path = executable
+        .to_str()
+        .filter(|path| !path.contains(['\n', '\r']))
+        .ok_or_else(|| io::Error::other("This path cannot be used in a desktop entry."))?;
+    let mut escaped = String::new();
+    for ch in path.chars() {
+        if matches!(ch, '"' | '\\' | '`' | '$') {
+            escaped.push('\\');
+        } else if ch == '%' {
+            escaped.push('%');
+        }
+        escaped.push(ch);
+    }
+    let escaped = escaped.replace('\\', "\\\\");
+    let mut desktop =
+        include_str!("../assets/turbopaseo.desktop").replace("Exec=tpui %u", &format!("Exec=\"{escaped}\" %u"));
+    if managed {
+        desktop.push_str(MARKER);
+        desktop.push('\n');
+    }
+    publish(
+        &icon,
+        |new| fs::write(new, include_bytes!("../assets/icons/512x512/tpui.png")),
+        || publish(&entry, |new| fs::write(new, desktop), || Ok(())),
+    )?;
+    if !cfg!(test) {
+        url_handlers::register(entry.parent().unwrap());
+    }
+    Ok(())
 }
 
 fn cli_assets() -> &'static [&'static str] {
@@ -335,7 +363,8 @@ try {
 } finally { $key.Dispose() }
 "#,
                     &link,
-                )
+                )?;
+                url_handlers::register(&self.destination)
             },
         )?;
         #[link(name = "user32")]
@@ -664,7 +693,10 @@ mod tests {
                     destination: bin.join("tpui"),
                     bin,
                     missing_path: true,
-                    share: home.join(".local/share"),
+                    share: env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share")),
                 },
             )
         }
@@ -687,7 +719,7 @@ mod tests {
             let path = plan.destination.display().to_string().replace('%', "%%");
             assert!(entry.contains(&format!("Exec=\"{path}\" %u\n")));
             assert!(entry.contains("Icon=tpui\n"));
-            assert!(entry.contains("MimeType=x-scheme-handler/paseo;"));
+            assert!(entry.contains("MimeType=x-scheme-handler/turbopaseo;x-scheme-handler/paseo;x-scheme-handler/tp;"));
             assert!(plan.share.join("icons/hicolor/512x512/apps/tpui.png").is_file());
             assert_eq!(plan.bin.read_dir().unwrap().count(), 1);
         }
