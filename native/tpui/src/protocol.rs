@@ -2908,6 +2908,8 @@ pub struct ScheduleNewAgentConfig {
     #[serde(default)]
     pub cwd: String,
     #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
     pub mode_id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
@@ -2970,6 +2972,8 @@ pub struct ScheduleSummary {
     pub prompt: String,
     pub cadence: ScheduleCadence,
     pub target: ScheduleTarget,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
     #[serde(default)]
     pub status: String, // "active" | "paused" | "completed"
     #[serde(default)]
