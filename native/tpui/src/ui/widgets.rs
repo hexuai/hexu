@@ -4923,12 +4923,12 @@ pub fn middle_elided_galley(
         let prefix_room = budget - tail_width(tail);
         let head = glyphs[..tail].partition_point(|glyph| glyph.max_x() <= prefix_room);
         let suffix = &text[indices[tail]..];
-        let candidate = layout(format!("{}…{suffix}", &text[..indices[head]]));
-        if candidate.size().x <= width {
-            return candidate;
-        }
-        let suffix = layout(format!("…{suffix}"));
-        if suffix.size().x <= width { suffix } else { ellipsis }
+        // Kerning beside the ellipsis can make the line wider than the sum of its parts.
+        (0..=head)
+            .rev()
+            .map(|head| layout(format!("{}…{suffix}", &text[..indices[head]])))
+            .find(|line| line.size().x <= width)
+            .unwrap_or(ellipsis)
     })
 }
 
@@ -5292,6 +5292,23 @@ mod tests {
                     assert!(!Arc::ptr_eq(&cut, &changed));
                 }
                 assert_eq!(galley(text, 13.0, Color32::WHITE, 500.0).text(), text);
+            }
+        });
+    }
+
+    #[test]
+    fn middle_elision_fills_the_line_at_every_width() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        let name = "a-very-long-file-name-that-needs-truncation-in-the-dock.test.tsx";
+        frame(&ctx, Vec::new(), |ui| {
+            for width in 100..300 {
+                let width = width as f32;
+                let color = Color32::WHITE;
+                let cut = middle_elided_galley(ui.painter(), name, ui_font(Weight::Regular, 13.0), color, width);
+                let (text, size) = (cut.text(), cut.size().x);
+                assert!(text.starts_with("a-") && text.ends_with(".tsx"), "{text} at {width}");
+                assert!(size <= width && size > width - 14.0, "{text} is {size} wide at {width}");
             }
         });
     }
