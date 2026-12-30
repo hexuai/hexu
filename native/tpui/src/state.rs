@@ -12623,9 +12623,13 @@ impl AppState {
         self.apply_dictation_actions(ctx, acts);
     }
 
-    /// Opens Vibe Mode.
+    /// Opens Vibe Mode, or restores it if it is currently minimized.
     pub fn enter_vibe_mode(&mut self, ctx: &egui::Context) {
         if self.vibe.active {
+            return;
+        }
+        if self.vibe.minimized {
+            self.restore_vibe_mode(ctx);
             return;
         }
         self.command_center.open = false;
@@ -12634,7 +12638,7 @@ impl AppState {
         self.active_view = ActiveView::Conversation;
         let acts = self.dictation.cancel_current();
         self.apply_dictation_actions(ctx, acts);
-        let hands_free = self.vibe.enter(ctx);
+        let hands_free = self.vibe.enter(ctx, self.config.animates_interface());
         let mut busy: Vec<_> = self
             .agents
             .iter()
@@ -12654,15 +12658,50 @@ impl AppState {
             self.dictation.listen_mode = ListenMode::HandsFree;
             self.dictation.start_mic(Some(ctx.clone()));
         }
+        self.changes.pane(crate::pane::Pane::Sidebar);
     }
 
-    /// Leaves Vibe Mode, closes the microphone, and restores the window.
-    pub fn exit_vibe_mode(&mut self, ctx: &egui::Context) {
+    /// Minimizes fullscreen Vibe Mode into the footer dock orb while keeping the music playing.
+    pub fn minimize_vibe_mode(&mut self, ctx: &egui::Context) {
         if !self.vibe.active {
             return;
         }
         let acts = self.dictation.stop_all();
         self.apply_dictation_actions(ctx, acts);
+        self.vibe.minimize(ctx, &self.palette, self.config.animates_interface());
+        self.changes.pane(crate::pane::Pane::Sidebar);
+    }
+
+    /// Reopens minimized Vibe Mode in fullscreen without restarting the music.
+    pub fn restore_vibe_mode(&mut self, ctx: &egui::Context) {
+        if !self.vibe.minimized {
+            return;
+        }
+        self.command_center.open = false;
+        self.add_project.open = false;
+        self.block_details = None;
+        self.active_view = ActiveView::Conversation;
+        let acts = self.dictation.cancel_current();
+        self.apply_dictation_actions(ctx, acts);
+        let hands_free = self.vibe.restore(ctx, self.config.animates_interface());
+        self.dictation.listen_mode = ListenMode::TapToTalk;
+        if hands_free {
+            self.dictation.listen_mode = ListenMode::HandsFree;
+            self.dictation.start_mic(Some(ctx.clone()));
+        }
+        self.changes.pane(crate::pane::Pane::Sidebar);
+    }
+
+    /// Leaves Vibe Mode (from fullscreen or minimized), closes the microphone, fades music out, and restores the window.
+    pub fn exit_vibe_mode(&mut self, ctx: &egui::Context) {
+        if !self.vibe.is_running() {
+            return;
+        }
+        let was_fullscreen_vibe = self.vibe.active;
+        if was_fullscreen_vibe {
+            let acts = self.dictation.stop_all();
+            self.apply_dictation_actions(ctx, acts);
+        }
         self.send_cmd(UiCommand::PlayFor(None));
         let summary = crate::ui::vibe::summary(self.vibe.band.tally());
         if !summary.is_empty() {
@@ -12673,6 +12712,7 @@ impl AppState {
         if was_following {
             self.subscribe_timelines();
         }
+        self.changes.pane(crate::pane::Pane::Sidebar);
     }
 
     pub fn toggle_zen_mode(&mut self, ctx: &egui::Context) {
@@ -12684,6 +12724,8 @@ impl AppState {
     pub fn toggle_vibe_mode(&mut self, ctx: &egui::Context) {
         if self.vibe.active {
             self.exit_vibe_mode(ctx);
+        } else if self.vibe.minimized {
+            self.restore_vibe_mode(ctx);
         } else {
             self.enter_vibe_mode(ctx);
         }

@@ -437,6 +437,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
     handle_space_hold(&ctx, state, input_snap.now_time);
 
+    if state.vibe.tick_audio(input_snap.now_time) {
+        state.changes.pane(Pane::Sidebar);
+    }
+    if state.vibe.is_fading_audio() {
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
     // 2a. Vibe Mode has the window to itself, and moves in every frame.
     if state.vibe.active {
         arena::release(&ctx);
@@ -458,15 +465,17 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         if win2k {
             win2k::dress(&ctx);
         }
-        if let Some(color) = state.vibe.exit_cover(input_snap.now_time, motion::is_on()) {
-            paint_vibe_cover(&ctx, color);
-        }
+        vibe::paint_overlay(&ctx, state, input_snap.now_time);
         let first_pass = ctx.current_pass_index() == 0;
         if !ctx.will_discard() {
             sync_window_title(&ctx, state);
         }
         state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
         return;
+    }
+
+    if state.vibe.minimized {
+        vibe::tick_minimized(&ctx, state, input_snap.now_time);
     }
 
     // 2b. Poll regular voice dictation when active (no-op when idle).
@@ -497,7 +506,6 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         return;
     }
 
-    let vibe_cover = state.vibe.exit_cover(input_snap.now_time, motion::is_on());
     if state.show_left_sidebar
         && (phone || !state.focus_mode)
         && matches!(state.connection, crate::state::ConnectionState::Connected(_))
@@ -859,9 +867,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     } else {
         curtain::show(&ctx, &state.palette);
     }
-    if let Some(color) = vibe_cover {
-        paint_vibe_cover(&ctx, color);
-    }
+    vibe::paint_overlay(&ctx, state, input_snap.now_time);
     if motion::is_moving() {
         ctx.request_repaint();
     }
@@ -876,12 +882,6 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         // Only how long it has been at it changes.
         ctx.request_repaint_after(widgets::until_next_second());
     }
-}
-
-fn paint_vibe_cover(ctx: &egui::Context, color: Color32) {
-    ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("vibe_exit")))
-        .rect_filled(ctx.viewport_rect(), 0.0, color);
-    ctx.request_repaint();
 }
 
 /// Draws the tabs and the page of a property sheet with the current view on it. Returns where a
@@ -1519,9 +1519,11 @@ fn show_tab_rail(
         state.focus_mode = !state.focus_mode;
     }
     right -= 30.0;
-    if IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
+    if state.vibe.shows_dock_orb() && sidebar_hidden {
+        vibe::show_dock_orb(ui, state, p, Pos2::new(right, cy), id.with("vibe"));
+    } else if IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
         .shortcut("Ctrl+Shift+J")
-        .active(state.vibe.active)
+        .active(state.vibe.is_running())
         .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"))
         .clicked()
     {

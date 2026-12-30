@@ -1068,6 +1068,12 @@ pub fn compute_frame_key(
     h = hash_u64(h, u64::from(state.config.builtin_plugin_uis.statistics));
     h = hash_u64(
         h,
+        u64::from(state.vibe.shows_dock_orb())
+            | (u64::from(state.vibe.is_minimized()) << 1)
+            | ((state.vibe.dock_mood() as u64) << 2),
+    );
+    h = hash_u64(
+        h,
         match state.palette.glass.map(|g| g.kind) {
             None => 0,
             Some(crate::theme::GlassKind::VistaAero) => 1,
@@ -1416,6 +1422,8 @@ pub fn check_cache_eligibility(
         || state.vibe.active
         || state.next_look.is_some()
         || state.vibe.is_exiting()
+        || state.vibe.is_transitioning()
+        || (state.vibe.shows_dock_orb() && crate::motion::is_on())
         || state.dictation.is_active()
         || state.find.open
         || state.focus_composer
@@ -2009,6 +2017,8 @@ fn try_retained_frame_in_place(
         || state.vibe.active
         || state.next_look.is_some()
         || state.vibe.is_exiting()
+        || state.vibe.is_transitioning()
+        || (state.vibe.shows_dock_orb() && crate::motion::is_on())
         || state.dictation.is_active()
         || state.find.open
         || state.focus_composer

@@ -13,6 +13,7 @@ use crate::band::{Band, Load, MAX_VOLUME, Mood, Note, Seat, SoundStyle, TURN, Ta
 use crate::dictation::{DictationPhase, ListenMode};
 use crate::icons::Icon;
 use crate::motion;
+use crate::pane::{self, Pane};
 use crate::protocol::{AgentPermissionRequest, AgentStatus, PermissionAnswer};
 use crate::session::{recall, remember};
 use crate::sound::{NO_PLAYER, Player};
@@ -21,8 +22,9 @@ use crate::theme::{Palette, identity_color, ui_font};
 use crate::ui::tabs;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
-    head, ButtonKind, IconButton, TextButton, dialog_buttons, menu_separator, paint_icon, paint_status_indicator, pulse_phase,
-    show_text_edit, toggle_switch, tooltip, truncated_galley, wrapped_galley,
+    ButtonKind, IconButton, MenuRow, TextButton, context_menu, dialog_buttons, has_open_menu, head, menu_row,
+    menu_separator, paint_focus_ring, paint_hover, paint_icon, paint_status_indicator, pulse_phase, show_text_edit,
+    toggle_switch, tooltip, truncated_galley, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Layout, Margin, Mesh, Modifiers, Painter, Pos2, Rect,
@@ -54,6 +56,131 @@ const CARD_SEEN: f64 = 0.5;
 /// Where the choices are kept across restarts.
 const TASTE: &str = "vibe";
 const ON_VINYL: Color32 = Color32::from_rgb(232, 234, 237);
+/// Fullscreen enter transition duration (s).
+pub(super) const ENTER_DURATION: f64 = 0.55;
+/// Fullscreen exit transition duration (s).
+pub(super) const EXIT_DURATION: f64 = 0.65;
+/// Minimize-to-dock transition duration (s).
+pub(super) const MINIMIZE_DURATION: f64 = 0.50;
+/// Restore-from-dock transition duration (s).
+pub(super) const RESTORE_DURATION: f64 = 0.50;
+/// Smooth music fade-out duration on exit (s).
+pub(super) const AUDIO_FADE_OUT_DURATION: f64 = 0.75;
+/// Smooth music fade-in duration when re-entering mid-fade (s).
+pub(super) const AUDIO_FADE_IN_DURATION: f64 = 0.45;
+/// Maximum elapsed time applied per fade tick so stalls never cut audio abruptly.
+const MAX_FADE_DT: f64 = 0.1;
+/// Size of the minimized footer dock orb control (pt).
+const DOCK_ORB_SIZE: f32 = 24.0;
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+fn ease_in_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) * 0.5 }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FadeDir {
+    In,
+    Out,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AudioFade {
+    dir: FadeDir,
+    /// Linear envelope progress in `0.0..=1.0` (0.0 = silent, 1.0 = full volume).
+    progress: f64,
+    last_time: Option<f64>,
+    last_instant: Instant,
+}
+
+impl AudioFade {
+    fn fade_in(progress: f64, now: f64) -> Self {
+        Self {
+            dir: FadeDir::In,
+            progress: progress.clamp(0.0, 1.0),
+            last_time: Some(now),
+            last_instant: Instant::now(),
+        }
+    }
+
+    fn fade_out(progress: f64, now: f64) -> Self {
+        Self {
+            dir: FadeDir::Out,
+            progress: progress.clamp(0.0, 1.0),
+            last_time: Some(now),
+            last_instant: Instant::now(),
+        }
+    }
+
+    fn gain(&self) -> f32 {
+        smoothstep(self.progress as f32)
+    }
+
+    fn advance(&mut self, dt: f64) -> bool {
+        let dt = dt.clamp(0.0, MAX_FADE_DT);
+        match self.dir {
+            FadeDir::In => {
+                self.progress = (self.progress + dt / AUDIO_FADE_IN_DURATION).min(1.0);
+                self.progress >= 1.0
+            }
+            FadeDir::Out => {
+                self.progress = (self.progress - dt / AUDIO_FADE_OUT_DURATION).max(0.0);
+                self.progress <= 0.0
+            }
+        }
+    }
+
+    fn tick_time(&mut self, now: f64) -> bool {
+        let dt = self.last_time.map_or(0.0, |prev| (now - prev).clamp(0.0, MAX_FADE_DT));
+        self.last_time = Some(now);
+        self.last_instant = Instant::now();
+        self.advance(dt)
+    }
+
+    fn tick_wall(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(self.last_instant).as_secs_f64();
+        self.last_instant = now;
+        self.advance(dt)
+    }
+}
+
+struct FadingAudio {
+    band: Arc<Band>,
+    player: Option<Player>,
+    fade: AudioFade,
+    from_minimized: bool,
+    mood: Mood,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Transition {
+    Enter {
+        started: f64,
+    },
+    Minimize {
+        started: f64,
+        from_center: Pos2,
+        from_radius: f32,
+        bg: Color32,
+        mood: Mood,
+    },
+    Restore {
+        started: f64,
+        from_center: Pos2,
+        from_radius: f32,
+    },
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VibeLayout {
@@ -91,10 +218,16 @@ struct SentEcho {
 
 pub struct VibeState {
     pub active: bool,
+    /// Running in the background as a small dock orb while music keeps playing.
+    pub minimized: bool,
     /// Whether the window was fullscreen before.
     pub was_fullscreen: bool,
     pub band: Arc<Band>,
     player: Option<Player>,
+    /// Logical audio toggle (mirrors `player.is_some()` outside `cfg!(test)`).
+    audio_enabled: bool,
+    audio_fade: Option<AudioFade>,
+    fading_out: Option<FadingAudio>,
     /// Working agents without a tab, whose entries the daemon also sends meanwhile.
     pub following: Vec<String>,
     layout: VibeLayout,
@@ -125,6 +258,11 @@ pub struct VibeState {
     /// When the microphone closes after it was let go.
     ends: Option<f64>,
     exit_fade: Option<(f64, Color32)>,
+    transition: Option<Transition>,
+    /// Last painted screen rect of the minimized dock orb.
+    dock_rect: Option<Rect>,
+    /// Last painted center and radius of the fullscreen Vibe disc.
+    last_record: Option<(Pos2, f32)>,
 }
 
 impl Default for VibeState {
@@ -137,9 +275,13 @@ impl VibeState {
     pub fn new() -> Self {
         Self {
             active: false,
+            minimized: false,
             was_fullscreen: false,
             band: Arc::default(),
             player: None,
+            audio_enabled: false,
+            audio_fade: None,
+            fading_out: None,
             following: Vec::new(),
             layout: VibeLayout::Record,
             potato: false,
@@ -164,7 +306,50 @@ impl VibeState {
             held: None,
             ends: None,
             exit_fade: None,
+            transition: None,
+            dock_rect: None,
+            last_record: None,
         }
+    }
+
+    /// Whether Vibe Mode is active in fullscreen or minimized to the dock orb.
+    pub fn is_running(&self) -> bool {
+        self.active || self.minimized
+    }
+
+    /// Whether Vibe Mode is minimized to the dock orb.
+    pub fn is_minimized(&self) -> bool {
+        self.minimized
+    }
+
+    /// Whether the minimized dock orb should occupy its footer/bar slot.
+    pub fn shows_dock_orb(&self) -> bool {
+        self.minimized || (motion::is_on() && self.fading_out.as_ref().is_some_and(|f| f.from_minimized))
+    }
+
+    /// Current mood shown by the dock orb (including while fading out from minimized).
+    pub fn dock_mood(&self) -> Mood {
+        if self.minimized {
+            self.band.mood()
+        } else if let Some(fading) = &self.fading_out {
+            fading.mood
+        } else {
+            self.band.mood()
+        }
+    }
+
+    /// Whether an audio fade-in or fade-out envelope is currently running.
+    pub fn is_fading_audio(&self) -> bool {
+        self.audio_fade.is_some() || self.fading_out.is_some()
+    }
+
+    /// Whether a visual enter, minimize, or restore transition is currently running.
+    pub fn is_transitioning(&self) -> bool {
+        self.transition.is_some()
+    }
+
+    pub(super) fn is_sound_on(&self) -> bool {
+        self.audio_enabled
     }
 
     /// Whether the plain panel is shown instead of the record. Zen mode keeps to it.
@@ -173,16 +358,45 @@ impl VibeState {
     }
 
     /// Opens the view with the choices of the last time. Returns whether the microphone stays open.
-    pub fn enter(&mut self, ctx: &egui::Context) -> bool {
+    pub fn enter(&mut self, ctx: &egui::Context, animated: bool) -> bool {
         let now = ctx.input(|i| i.time);
+        let prev_fading = self.fading_out.take();
+        let dock_rect = self.dock_rect;
+        let taste = recall::<Taste>(TASTE);
+        let want_music = !taste.is_some_and(|taste| taste.muted);
+
+        let (band, player, audio_enabled, audio_fade) = if let Some(prev) = prev_fading {
+            if want_music {
+                prev.band.clear_tally();
+                let mut player = prev.player;
+                if player.is_none() && !cfg!(test) {
+                    player = Some(Player::start(Arc::clone(&prev.band)));
+                }
+                let fade = AudioFade::fade_in(prev.fade.progress, now);
+                prev.band.set_fade(fade.gain());
+                (prev.band, player, true, Some(fade))
+            } else {
+                drop(prev.player);
+                (Arc::default(), None, false, None)
+            }
+        } else {
+            (Arc::default(), None, false, None)
+        };
+
+        let transition = animated.then_some(Transition::Enter { started: now });
         *self = Self {
             active: true,
             was_fullscreen: ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
+            band,
+            player,
+            audio_enabled,
+            audio_fade,
             pointer_moved: now,
             entered: now,
+            transition,
+            dock_rect,
             ..Self::new()
         };
-        let taste = recall::<Taste>(TASTE);
         if let Some(taste) = taste {
             self.layout = taste.layout;
             self.potato = taste.potato;
@@ -191,7 +405,8 @@ impl VibeState {
             self.sync_resources = taste.sync_resources;
             self.band.set_volume(taste.volume);
         }
-        if !taste.is_some_and(|taste| taste.muted) {
+        if want_music && !self.audio_enabled {
+            self.band.set_fade(1.0);
             self.play(true);
         }
         // Keys must not reach the message box behind.
@@ -201,11 +416,81 @@ impl VibeState {
             }
         });
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        ctx.request_repaint();
         taste.is_some_and(|taste| taste.hands_free)
     }
 
+    /// Minimizes fullscreen Vibe Mode into the dock orb while keeping music playing.
+    pub fn minimize(&mut self, ctx: &egui::Context, palette: &Palette, animated: bool) {
+        if !self.active {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let screen = ctx.viewport_rect();
+        let (from_center, from_radius) = self.last_record.unwrap_or_else(|| {
+            let r = (screen.height().min(screen.width()) * 0.35).clamp(60.0, 260.0);
+            (screen.center(), r)
+        });
+        let mood = self.band.mood();
+        let bg = Colors::new(mood, palette).bg;
+        if !self.was_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        self.active = false;
+        self.minimized = true;
+        self.typing = false;
+        self.typed.clear();
+        self.focus_typing = false;
+        self.card = None;
+        self.held = None;
+        self.ends = None;
+        self.held_dump = None;
+        self.sent_echo = None;
+        self.speech.drop_all();
+        self.last_frame = None;
+        self.exit_fade = None;
+        self.transition = animated.then_some(Transition::Minimize {
+            started: now,
+            from_center,
+            from_radius,
+            bg,
+            mood,
+        });
+        ctx.request_repaint();
+    }
+
+    /// Reopens minimized Vibe Mode in fullscreen without restarting audio playback.
+    pub fn restore(&mut self, ctx: &egui::Context, animated: bool) -> bool {
+        if !self.minimized {
+            return false;
+        }
+        let now = ctx.input(|i| i.time);
+        let screen = ctx.viewport_rect();
+        let from = self.dock_rect.unwrap_or_else(|| default_dock_rect(screen));
+        self.was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        self.minimized = false;
+        self.active = true;
+        self.pointer_moved = now;
+        self.last_frame = None;
+        self.exit_fade = None;
+        self.transition = animated.then_some(Transition::Restore {
+            started: now,
+            from_center: from.center(),
+            from_radius: (from.width() * 0.375).max(8.0),
+        });
+        // Keys must not reach the message box behind.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        ctx.request_repaint();
+        recall::<Taste>(TASTE).is_some_and(|taste| taste.hands_free)
+    }
+
     pub fn tracks_resources(&self) -> bool {
-        self.active
+        self.is_running()
             && self.sync_resources
             && self.player.is_some()
             && self.band.style() != SoundStyle::Classic
@@ -214,15 +499,64 @@ impl VibeState {
     }
 
     pub fn exit(&mut self, ctx: &egui::Context, palette: &Palette, animated: bool) {
-        let exit_fade = animated.then(|| {
-            let now = ctx.input(|i| i.time);
-            (now, Colors::new(self.band.mood(), palette).bg)
-        });
-        if !self.was_fullscreen {
+        let now = ctx.input(|i| i.time);
+        let was_fullscreen_vibe = self.active;
+        let from_minimized = self.minimized;
+        let mood = self.band.mood();
+        let dock_rect = self.dock_rect;
+        let exit_fade = (was_fullscreen_vibe && animated).then(|| (now, Colors::new(mood, palette).bg));
+        if was_fullscreen_vibe && !self.was_fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
-        *self = Self { exit_fade, ..Self::new() };
+
+        let current_progress = self.audio_fade.map_or(1.0, |f| f.progress);
+        let fading_out = if (self.audio_enabled || self.player.is_some()) && current_progress > 0.0 {
+            let band = Arc::clone(&self.band);
+            let player = self.player.take();
+            let fade = AudioFade::fade_out(current_progress, now);
+            band.set_fade(fade.gain());
+            Some(FadingAudio { band, player, fade, from_minimized, mood })
+        } else {
+            None
+        };
+
+        *self = Self { exit_fade, fading_out, dock_rect, ..Self::new() };
         ctx.request_repaint();
+    }
+
+    /// Advances smooth audio fade-in / fade-out envelopes. Returns `true` if dock orb visibility changed.
+    pub fn tick_audio(&mut self, now: f64) -> bool {
+        if let Some(fade) = &mut self.audio_fade {
+            let done = fade.tick_time(now);
+            self.band.set_fade(fade.gain());
+            if done {
+                self.band.set_fade(1.0);
+                self.audio_fade = None;
+            }
+        }
+        let mut orb_changed = false;
+        if let Some(fading) = &mut self.fading_out {
+            let done = fading.fade.tick_time(now);
+            fading.band.set_fade(fading.fade.gain());
+            if done {
+                fading.band.set_fade(0.0);
+                orb_changed = fading.from_minimized;
+                self.fading_out = None;
+            }
+        }
+        orb_changed
+    }
+
+    /// Advances an outgoing audio fade using wall-clock elapsed time while the window is hidden.
+    pub fn tick_hidden(&mut self) {
+        if let Some(fading) = &mut self.fading_out {
+            let done = fading.fade.tick_wall();
+            fading.band.set_fade(fading.fade.gain());
+            if done {
+                fading.band.set_fade(0.0);
+                self.fading_out = None;
+            }
+        }
     }
 
     pub(crate) fn is_exiting(&self) -> bool {
@@ -231,19 +565,27 @@ impl VibeState {
 
     pub(super) fn exit_cover(&mut self, now: f64, animated: bool) -> Option<Color32> {
         let (started, color) = self.exit_fade?;
-        let progress = ((now - started) / 0.24).clamp(0.0, 1.0) as f32;
+        let progress = ((now - started) / EXIT_DURATION).clamp(0.0, 1.0) as f32;
         if !animated || progress >= 1.0 {
             self.exit_fade = None;
             return None;
         }
-        let alpha = 1.0 - progress * progress * (3.0 - 2.0 * progress);
+        let alpha = 1.0 - smoothstep(progress);
         Some(color.gamma_multiply(alpha))
     }
 
     /// Toggles audio (record spins regardless).
     fn play(&mut self, on: bool) {
+        self.audio_enabled = on;
         // Tests run this too, and must not make a sound.
-        self.player = (on && !cfg!(test)).then(|| Player::start(Arc::clone(&self.band)));
+        if on {
+            if self.player.is_none() && !cfg!(test) {
+                self.player = Some(Player::start(Arc::clone(&self.band)));
+            }
+        } else {
+            self.player = None;
+            self.audio_fade = None;
+        }
     }
 
     fn show_sent(&mut self, text: impl Into<String>, now: f64) {
@@ -318,6 +660,7 @@ impl Colors {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VoiceCommand {
     Leave,
+    Minimize,
     StopAgent,
     Record,
     Stream,
@@ -332,6 +675,7 @@ fn voice_command(text: &str, has_request: bool) -> Option<VoiceCommand> {
     let said = text.trim().trim_end_matches(['.', '!', '?', ',']).to_ascii_lowercase();
     Some(match said.as_str() {
         "exit vibe mode" | "leave vibe mode" | "quit vibe mode" | "close vibe mode" => VoiceCommand::Leave,
+        "minimize vibe mode" => VoiceCommand::Minimize,
         "stop agent" | "cancel agent" => VoiceCommand::StopAgent,
         "show the record" | "show record" => VoiceCommand::Record,
         "show the conversation" | "show conversation" => VoiceCommand::Stream,
@@ -359,6 +703,7 @@ pub fn handle_final_transcript(ctx: &egui::Context, state: &mut AppState, text: 
     };
     match command {
         VoiceCommand::Leave => state.exit_vibe_mode(ctx),
+        VoiceCommand::Minimize => state.minimize_vibe_mode(ctx),
         VoiceCommand::StopAgent => {
             if let Some(id) = state.selected_agent_id.clone() {
                 state.stop_agent(id);
@@ -399,7 +744,7 @@ fn keep_taste(state: &AppState) {
         sync_resources: vibe.sync_resources,
         layout: vibe.layout,
         potato: vibe.potato,
-        muted: vibe.player.is_none(),
+        muted: !vibe.is_sound_on(),
         volume: vibe.band.volume(),
         hands_free: state.dictation.listen_mode == ListenMode::HandsFree,
     };
@@ -445,7 +790,7 @@ fn choose_style(state: &mut AppState, style: SoundStyle, now: f64) {
 }
 
 fn set_sound(state: &mut AppState, on: bool) {
-    if on != state.vibe.player.is_some() {
+    if on != state.vibe.is_sound_on() {
         state.vibe.play(on);
         keep_taste(state);
     }
@@ -570,6 +915,7 @@ fn follow_working(state: &mut AppState) {
 fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
     enum Act {
         Leave,
+        Minimize,
         Zen,
         CloseTyping,
         CancelTalk,
@@ -656,6 +1002,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
             (Key::OpenBracket, Act::Agent(-1)),
             (Key::CloseBracket, Act::Agent(1)),
             (Key::J, Act::Asking),
+            (Key::Minus, Act::Minimize),
         ];
         if recording && pressed(Modifiers::NONE, Key::Enter) {
             return Some(Act::SendTalk);
@@ -676,6 +1023,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
     match act {
         None => {}
         Some(Act::Leave) => state.exit_vibe_mode(ctx),
+        Some(Act::Minimize) => state.minimize_vibe_mode(ctx),
         Some(Act::Zen) => state.toggle_zen_mode(ctx),
         Some(Act::CloseTyping) => {
             state.vibe.typing = false;
@@ -701,7 +1049,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         Some(Act::Layout) => toggle_layout(state),
         Some(Act::Potato) => toggle_potato(state),
         Some(Act::HandsFree) => toggle_hands_free(ctx, state),
-        Some(Act::Sound) => set_sound(state, state.vibe.player.is_none()),
+        Some(Act::Sound) => set_sound(state, !state.vibe.is_sound_on()),
         Some(Act::Volume(by)) => change_volume(state, by, now),
         Some(Act::Type) => (state.vibe.typing, state.vibe.focus_typing) = (true, true),
         Some(Act::Answer(allow)) => answer_request(state, allow),
@@ -791,11 +1139,19 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
 
     let p = state.palette;
     let c = Colors::new(state.vibe.band.mood(), &p);
+    let enter_scale = match state.vibe.transition {
+        Some(Transition::Enter { started }) if motion::is_on() => {
+            let t = ((now - started) / ENTER_DURATION).clamp(0.0, 1.0) as f32;
+            0.86 + 0.14 * ease_out_cubic(t)
+        }
+        _ => 1.0,
+    };
     let counter = if state.frame_stats.show_hud {
         super::frame_stats::counter_rect(screen, ctx.pixels_per_point())
     } else {
         Rect::NOTHING
     };
+    let mut record_geom = None;
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.bg)).show(ui, |ui| {
         let rect = ui.max_rect();
         let caption_h = 148.0;
@@ -805,6 +1161,9 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
         );
         match state.vibe.layout {
             VibeLayout::Record => {
+                let base_radius = (stage.height().min(stage.width() - 48.0) * 0.5 - 14.0).clamp(60.0, 460.0);
+                let radius = (base_radius * enter_scale).max(60.0);
+                record_geom = Some((stage.center(), base_radius));
                 if state.vibe.is_potato() {
                     panel::show(ui, state, stage, &c, now);
                 } else {
@@ -816,7 +1175,6 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                             && !egui::Popup::is_any_open(&ctx)
                     });
                     state.vibe.sky.lens.track(focus, ctx.input(|i| i.stable_dt));
-                    let radius = (stage.height().min(stage.width() - 48.0) * 0.5 - 14.0).clamp(60.0, 460.0);
                     show_record(ui, state, stage.center(), radius, true, &c, now);
                     let top = rect.with_max_y(stage.top() + 8.0);
                     let bottom = rect.with_min_y(stage.bottom() - 12.0).with_max_y(stage.bottom() + 18.0);
@@ -828,7 +1186,6 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                 let caption = Rect::from_min_max(Pos2::new(rect.left(), stage.bottom() + 10.0), rect.max);
                 show_caption(ui, state, caption, &c, now, connected);
                 if !state.vibe.is_potato() {
-                    let radius = (stage.height().min(stage.width() - 48.0) * 0.5 - 14.0).clamp(60.0, 460.0);
                     let vibe = &state.vibe;
                     let record = (stage.center(), radius, label_radius(radius, true));
                     vibe.speech.paint(ui.painter(), &vibe.sky, record, &c, p.dark, now);
@@ -847,6 +1204,7 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                 let above = Rect::from_min_max(stage.min, Pos2::new(rect.right(), rect.bottom() - dock - caption_h));
                 show_stream(ui, state, above, &c);
                 let center = Pos2::new(rect.center().x, rect.bottom() - radius - 14.0);
+                record_geom = Some((center, radius));
                 if state.vibe.is_potato() {
                     panel::mic(ui, state, center, &c);
                 } else {
@@ -870,9 +1228,19 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
         }
         show_hud(ui, state, Rect::from_min_size(rect.min, Vec2::new(rect.width(), HUD_HEIGHT)), &c);
     });
+    if let Some(geom) = record_geom {
+        state.vibe.last_record = Some(geom);
+    }
+    if state.vibe.active {
+        paint_fullscreen_transition(&ctx, &mut state.vibe, &c, now);
+    }
     super::frame_stats::show_frame_counter(&ctx, state);
     if is_still && !on_hud && state.vibe.active && !pointer.is_some_and(|pos| counter.contains(pos)) {
         ctx.set_cursor_icon(CursorIcon::None);
+    }
+    if state.vibe.active && state.vibe.is_transitioning() {
+        motion::next_frame(&ctx);
+        return;
     }
     if state.vibe.is_potato() {
         let ms = if state.dictation.is_active() {
@@ -1794,8 +2162,12 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
         x -= 32.0;
         clicked
     };
-    if button(IconButton::new(Icon::Minimize2, "Leave Vibe mode").shortcut("Esc"), "leave") {
+    if button(IconButton::new(Icon::X, "Leave Vibe mode").shortcut("Esc"), "leave") {
         state.exit_vibe_mode(&ctx);
+        return;
+    }
+    if button(IconButton::new(Icon::Minimize2, "Minimize Vibe mode. Keep music playing.").shortcut("-"), "minimize") {
+        state.minimize_vibe_mode(&ctx);
         return;
     }
     if button(IconButton::new(Icon::Type, "Type a message").shortcut("/").active(state.vibe.typing), "type") {
@@ -1811,7 +2183,7 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
     if button(IconButton::new(Icon::MicVocal, tip).shortcut("H").active(hands_free), "hands_free") {
         toggle_hands_free(&ctx, state);
     }
-    let is_on = state.vibe.player.is_some();
+    let is_on = state.vibe.is_sound_on();
     let (icon, tip) = if is_on { (Icon::Volume2, "Music off") } else { (Icon::VolumeX, "Music on") };
     if button(IconButton::new(icon, tip).shortcut("M"), "sound") {
         set_sound(state, !is_on);
@@ -1934,6 +2306,293 @@ fn style_picker(ui: &mut Ui, state: &mut AppState, right: Pos2, c: &Colors) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// Minimized dock orb & transitions
+// ---------------------------------------------------------------------------
+
+fn default_dock_rect(screen: Rect) -> Rect {
+    let center = Pos2::new((screen.left() + 72.0).min(screen.center().x), screen.bottom() - 22.0).round();
+    Rect::from_center_size(center, Vec2::splat(DOCK_ORB_SIZE))
+}
+
+/// Keeps daemon timelines, mic hush, and optional resource sync alive while Vibe Mode is minimized,
+/// without running any fullscreen sky, GPU shader, or panel work.
+pub fn tick_minimized(ctx: &egui::Context, state: &mut AppState, now: f64) {
+    if !state.vibe.minimized {
+        return;
+    }
+    state.vibe.band.hush(state.dictation.is_recording());
+    follow_working(state);
+    if now >= state.vibe.next_sample || state.processes.has_pending() {
+        state.vibe.next_sample = now + 1.0;
+        state.poll_processes(ctx);
+        let monitor = &state.processes;
+        let load = monitor
+            .history
+            .back()
+            .filter(|_| state.vibe.tracks_resources() && monitor.is_active())
+            .map(|&sample| Load::from_sample(sample, monitor.snapshot.cores, monitor.snapshot.total_memory))
+            .unwrap_or_default();
+        state.vibe.band.set_load(load);
+    }
+}
+
+/// Pure 2D lightweight mini Vibe orb painted with minimal CPU shapes (zero GPU shader work).
+#[allow(clippy::too_many_arguments)]
+fn paint_mini_orb(
+    painter: &Painter,
+    center: Pos2,
+    radius: f32,
+    c: Colors,
+    time: f64,
+    level: f32,
+    fade: f32,
+    hot: bool,
+    closing: bool,
+    animated: bool,
+) {
+    let alpha = fade.clamp(0.0, 1.0);
+    if alpha <= 0.01 {
+        return;
+    }
+    let r = radius * if closing { 0.65 + 0.35 * alpha } else { 1.0 };
+    let pulse = if animated { 0.5 + 0.5 * (time as f32 * 2.4).sin() } else { 0.35 };
+    let energy = (level * 0.85 + 0.15 * pulse).clamp(0.0, 1.0);
+
+    // Soft outer mood aura.
+    let aura_alpha = (0.14 + 0.16 * energy + if hot { 0.08 } else { 0.0 }) * alpha;
+    painter.circle_filled(center, r + 1.4 + 1.4 * energy, c.label.gamma_multiply(aura_alpha));
+
+    // Vinyl disc body, inner groove, and luminous rim.
+    painter.circle_filled(center, r, c.on_label.gamma_multiply(alpha));
+    painter.circle_stroke(center, r * 0.64, Stroke::new(0.8, c.label.gamma_multiply(0.34 * alpha)));
+    painter.circle_stroke(
+        center,
+        r,
+        Stroke::new(1.2, c.label.gamma_multiply((0.72 + 0.28 * energy) * alpha)),
+    );
+
+    // Two orbiting groove glints that spin gently while Motion is on.
+    let angle = if animated { (time as f32) * 1.6 } else { 0.65 };
+    let bright = c.label.lerp_to_gamma(Color32::WHITE, 0.35).gamma_multiply(0.92 * alpha);
+    painter.circle_filled(around(center, r * 0.64, angle), 1.3, bright);
+    painter.circle_filled(around(center, r * 0.64, angle + PI * 1.15), 1.0, c.label.gamma_multiply(0.65 * alpha));
+
+    // Center record label and spindle dot.
+    painter.circle_filled(center, (r * 0.32).max(2.2), c.label.gamma_multiply(alpha));
+    painter.circle_filled(center, (r * 0.11).max(0.8), c.on_label.gamma_multiply(alpha));
+}
+
+/// Pure 2D Vibe disc used during Minimize and Restore transitions (zero GPU shader work).
+fn paint_transition_disc(painter: &Painter, center: Pos2, radius: f32, c: Colors, time: f64, alpha: f32) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.01 || radius <= 0.5 {
+        return;
+    }
+    let glow_width = (radius * 0.12).clamp(2.0, 26.0);
+    painter.circle_filled(center, radius + glow_width, c.label.gamma_multiply(0.14 * alpha));
+    painter.circle_filled(center, radius, c.on_label.gamma_multiply(alpha));
+    for frac in [0.44, 0.62, 0.80] {
+        painter.circle_stroke(center, radius * frac, Stroke::new(1.0, c.label.gamma_multiply(0.24 * alpha)));
+    }
+    painter.circle_stroke(center, radius, Stroke::new((radius * 0.02).clamp(1.2, 3.0), c.label.gamma_multiply(0.85 * alpha)));
+    let angle = (time as f32) * 1.6;
+    let glint_r = (radius * 0.035).clamp(1.3, 5.0);
+    let bright = c.label.lerp_to_gamma(Color32::WHITE, 0.35).gamma_multiply(0.9 * alpha);
+    painter.circle_filled(around(center, radius * 0.62, angle), glint_r, bright);
+    let label_r = (radius * 0.22).clamp(2.4, 72.0);
+    painter.circle_filled(center, label_r, c.label.gamma_multiply(alpha));
+    painter.circle_filled(center, (label_r * 0.22).clamp(0.8, 7.0), c.on_label.gamma_multiply(alpha));
+}
+
+/// Renders the minimized Vibe Mode dock orb in the footer (next to `?` and YOLO) or top bar.
+pub fn show_dock_orb(ui: &mut Ui, state: &mut AppState, p: &Palette, center: Pos2, id: Id) {
+    if !state.vibe.shows_dock_orb() {
+        return;
+    }
+    let center = center.round();
+    let rect = Rect::from_center_size(center, Vec2::splat(DOCK_ORB_SIZE));
+    state.vibe.dock_rect = Some(rect);
+
+    let now = ui.input(|i| i.time);
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    crate::render_cache::record_widget(&resp);
+    crate::render_cache::record_tooltip_rect(rect);
+
+    let closing = !state.vibe.minimized;
+    let music_on = state.vibe.is_sound_on() || state.vibe.fading_out.is_some();
+    let aria_label = if closing {
+        "Vibe mode closing"
+    } else if music_on {
+        "Vibe mode minimized, music playing"
+    } else {
+        "Vibe mode minimized, muted"
+    };
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), true, aria_label));
+
+    let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
+    paint_focus_ring(ui, p, rect, &resp);
+
+    let in_flight = match state.vibe.transition {
+        Some(Transition::Minimize { started, .. }) if motion::is_on() => {
+            ((now - started) / MINIMIZE_DURATION).clamp(0.0, 1.0) < 0.88
+        }
+        _ => false,
+    };
+
+    if !in_flight {
+        let mood = state.vibe.dock_mood();
+        let c = Colors::new(mood, p);
+        let orb_band = if let Some(fading) = &state.vibe.fading_out {
+            Arc::clone(&fading.band)
+        } else {
+            Arc::clone(&state.vibe.band)
+        };
+        let radius = 8.5;
+        if motion::is_on() {
+            crate::render_cache::mark_unbaked();
+            pane::moving(ui.painter(), rect.expand(3.0), now, move |painter, time| {
+                let level = orb_band.level();
+                let fade = if closing { orb_band.fade() } else { 1.0 };
+                paint_mini_orb(painter, center, radius, c, time, level, fade, hot, closing, true);
+            });
+        } else {
+            let fade = if closing { orb_band.fade() } else { 1.0 };
+            paint_mini_orb(ui.painter(), center, radius, c, 0.0, 0.0, fade, hot, closing, false);
+        }
+    }
+
+    let tip = if closing {
+        "Vibe mode closing. Click to reopen."
+    } else if music_on {
+        "Vibe mode minimized (music playing). Click to restore, right-click for menu."
+    } else {
+        "Vibe mode minimized (muted). Click to restore, right-click for menu."
+    };
+    let resp = tooltip(resp, p, tip, None);
+
+    let ctx = ui.ctx().clone();
+    let mut restore = resp.clicked();
+    let mut end_vibe = false;
+    context_menu(&resp, |ui| {
+        if menu_row(
+            ui,
+            p,
+            MenuRow {
+                icon: Some(Icon::Maximize2),
+                label: "Restore",
+                ..Default::default()
+            },
+        )
+        .clicked()
+        {
+            restore = true;
+            ui.close();
+        }
+        if menu_row(
+            ui,
+            p,
+            MenuRow {
+                icon: Some(Icon::X),
+                label: "End Vibe Mode",
+                danger: true,
+                ..Default::default()
+            },
+        )
+        .clicked()
+        {
+            end_vibe = true;
+            ui.close();
+        }
+    });
+
+    if restore {
+        if state.vibe.minimized {
+            state.restore_vibe_mode(&ctx);
+        } else {
+            state.enter_vibe_mode(&ctx);
+        }
+    } else if end_vibe {
+        state.exit_vibe_mode(&ctx);
+    }
+}
+
+/// Paints the fullscreen Enter or Restore animation inside `render_vibe_mode`.
+fn paint_fullscreen_transition(ctx: &egui::Context, vibe: &mut VibeState, c: &Colors, now: f64) {
+    let Some(transition) = vibe.transition else {
+        return;
+    };
+    let animated = motion::is_on();
+    match transition {
+        Transition::Enter { started } => {
+            let t = ((now - started) / ENTER_DURATION).clamp(0.0, 1.0) as f32;
+            if !animated || t >= 1.0 {
+                vibe.transition = None;
+                return;
+            }
+            let alpha = 1.0 - smoothstep(t);
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("vibe_enter")));
+            painter.rect_filled(ctx.viewport_rect(), 0.0, c.bg.gamma_multiply(alpha));
+        }
+        Transition::Restore { started, from_center, from_radius } => {
+            let t = ((now - started) / RESTORE_DURATION).clamp(0.0, 1.0) as f32;
+            if !animated || t >= 1.0 {
+                vibe.transition = None;
+                return;
+            }
+            let screen = ctx.viewport_rect();
+            let (to_center, to_radius) = vibe.last_record.unwrap_or_else(|| {
+                let r = (screen.height().min(screen.width()) * 0.35).clamp(60.0, 260.0);
+                (screen.center(), r)
+            });
+            let e = ease_out_cubic(t);
+            let center = from_center.lerp(to_center, e);
+            let radius = egui::lerp(from_radius..=to_radius, e);
+            let veil_t = ((t - 0.15) / 0.85).clamp(0.0, 1.0);
+            let veil_alpha = (1.0 - smoothstep(veil_t)) * 0.92;
+            let disc_alpha = 1.0 - smoothstep(((t - 0.55) / 0.45).clamp(0.0, 1.0));
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("vibe_restore")));
+            painter.rect_filled(screen, 0.0, c.bg.gamma_multiply(veil_alpha));
+            paint_transition_disc(&painter, center, radius, *c, now, disc_alpha);
+        }
+        Transition::Minimize { .. } => {}
+    }
+}
+
+/// Paints the exit veil and the minimize-to-dock shrinking disc overlay above the normal UI.
+pub fn paint_overlay(ctx: &egui::Context, state: &mut AppState, now: f64) {
+    let animated = motion::is_on();
+    if let Some(color) = state.vibe.exit_cover(now, animated) {
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, Id::unique("vibe_exit")))
+            .rect_filled(ctx.viewport_rect(), 0.0, color);
+        motion::next_frame(ctx);
+    }
+    let Some(Transition::Minimize { started, from_center, from_radius, bg, mood }) = state.vibe.transition else {
+        return;
+    };
+    let t = ((now - started) / MINIMIZE_DURATION).clamp(0.0, 1.0) as f32;
+    if !animated || t >= 1.0 {
+        state.vibe.transition = None;
+        state.changes.pane(Pane::Sidebar);
+        return;
+    }
+    let screen = ctx.viewport_rect();
+    let target = state.vibe.dock_rect.unwrap_or_else(|| default_dock_rect(screen));
+    let target_center = target.center();
+    let target_radius = (target.width() * 0.375).max(8.0);
+    let e = ease_in_out_cubic(t);
+    // Gentle arc downward as the disc shrinks into the dock orb.
+    let arc_dip = (t * PI).sin() * 24.0;
+    let center = from_center.lerp(target_center, e) + Vec2::new(0.0, arc_dip);
+    let radius = egui::lerp(from_radius..=target_radius, e);
+    let veil_alpha = (1.0 - smoothstep((t / 0.65).min(1.0))) * 0.92;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, Id::unique("vibe_minimize")));
+    painter.rect_filled(screen, 0.0, bg.gamma_multiply(veil_alpha));
+    paint_transition_disc(&painter, center, radius, Colors::new(mood, &state.palette), now, 1.0);
+    motion::next_frame(ctx);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2024,24 +2683,332 @@ mod tests {
 
     #[test]
     fn vibe_exit_cover_fades_and_respects_the_animation_setting() {
+        const {
+            assert!(EXIT_DURATION > 0.24, "exit transition should be slower than the previous 0.24s");
+            assert!(ENTER_DURATION >= 0.4, "enter transition should be calm and deliberate");
+        }
         let ctx = egui::Context::default();
         let (mut state, _sent) = window();
         state.config.animate_interface = true;
         state.enter_vibe_mode(&ctx);
+        assert!(state.vibe.is_transitioning(), "entering with motion on starts an enter transition");
         state.exit_vibe_mode(&ctx);
 
         let now = ctx.input(|i| i.time);
         assert!(!state.vibe.active);
         assert_eq!(state.vibe.exit_cover(now, true).unwrap().a(), 255);
-        let halfway = state.vibe.exit_cover(now + 0.12, true).unwrap().a();
-        assert!(halfway > 0 && halfway < 255);
-        assert!(state.vibe.exit_cover(now + 0.25, true).is_none());
+        // Past the old 0.24s duration, the slower exit cover is still fading smoothly.
+        let still_fading = state.vibe.exit_cover(now + 0.25, true).unwrap().a();
+        assert!(still_fading > 0 && still_fading < 255, "alpha at 0.25s: {still_fading}");
+        let halfway = state.vibe.exit_cover(now + EXIT_DURATION * 0.5, true).unwrap().a();
+        assert!(halfway > 0 && halfway < still_fading, "alpha should decrease smoothly: {halfway} vs {still_fading}");
+        assert!(state.vibe.exit_cover(now + EXIT_DURATION + 0.01, true).is_none());
         assert!(!state.vibe.is_exiting());
 
         state.config.animate_interface = false;
         state.enter_vibe_mode(&ctx);
+        assert!(!state.vibe.is_transitioning(), "enter transition skips decorative motion when off");
         state.exit_vibe_mode(&ctx);
         assert!(!state.vibe.is_exiting());
+    }
+
+    #[test]
+    fn audio_fade_out_ramps_smoothly_and_tears_down_player_only_at_zero() {
+        use std::sync::atomic::Ordering;
+
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.config.animate_interface = true;
+        state.enter_vibe_mode(&ctx);
+        let (player, stop) = Player::silent();
+        state.vibe.player = Some(player);
+        state.vibe.audio_enabled = true;
+        let band = Arc::clone(&state.vibe.band);
+        assert_eq!(band.fade(), 1.0);
+        assert!(!stop.load(Ordering::Relaxed));
+
+        // Drive one frame at t=1.0, then exit at t=1.0.
+        frame(&ctx, &mut state, 1.0, &[]);
+        state.exit_vibe_mode(&ctx);
+        assert!(!state.vibe.active);
+        assert!(state.vibe.is_fading_audio());
+        assert!(!stop.load(Ordering::Relaxed), "player must not stop abruptly on exit");
+
+        // A large stall delta is clamped to MAX_FADE_DT so audio never cuts out in one frame.
+        state.vibe.tick_audio(10.0);
+        assert!(state.vibe.is_fading_audio());
+        assert!(!stop.load(Ordering::Relaxed));
+        let after_stall = band.fade();
+        assert!(after_stall > 0.7 && after_stall < 1.0, "clamped stall fade: {after_stall}");
+
+        // Step smoothly until completion and verify monotonic decay and teardown only at 0.
+        let mut prev = after_stall;
+        let mut t = 10.0;
+        while state.vibe.is_fading_audio() {
+            assert!(!stop.load(Ordering::Relaxed), "player must stay alive while fading");
+            t += 0.08;
+            state.vibe.tick_audio(t);
+            let cur = band.fade();
+            assert!(cur <= prev, "fade must decrease monotonically: {cur} <= {prev}");
+            prev = cur;
+        }
+        assert_eq!(band.fade(), 0.0);
+        assert_eq!(band.score().gain, 0.0);
+        assert!(stop.load(Ordering::Relaxed), "player must be dropped once fade completes");
+
+        // Even with decorative motion off, music still fades out smoothly.
+        state.config.animate_interface = false;
+        state.enter_vibe_mode(&ctx);
+        let (player2, stop2) = Player::silent();
+        state.vibe.player = Some(player2);
+        state.vibe.audio_enabled = true;
+        let band2 = Arc::clone(&state.vibe.band);
+        state.exit_vibe_mode(&ctx);
+        assert!(!state.vibe.is_exiting(), "visual exit cover skipped with motion off");
+        assert!(state.vibe.is_fading_audio(), "audio still fades out smoothly with motion off");
+        assert!(!stop2.load(Ordering::Relaxed));
+        let mut t2 = ctx.input(|i| i.time);
+        while state.vibe.is_fading_audio() {
+            t2 += 0.09;
+            state.vibe.tick_audio(t2);
+        }
+        assert_eq!(band2.fade(), 0.0);
+        assert!(stop2.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn reentering_during_audio_fade_out_reuses_player_and_fades_back_in() {
+        use std::sync::atomic::Ordering;
+
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        remember(
+            TASTE,
+            json!({"mood":"Aurora","layout":"Record","muted":false,"volume":6,"hands_free":false}),
+        );
+        state.enter_vibe_mode(&ctx);
+        let (player, stop) = Player::silent();
+        state.vibe.player = Some(player);
+        state.vibe.audio_enabled = true;
+        let original_band = Arc::clone(&state.vibe.band);
+
+        frame(&ctx, &mut state, 2.0, &[]);
+        state.exit_vibe_mode(&ctx);
+        // Advance roughly halfway through fade-out.
+        for step in 1..=4 {
+            state.vibe.tick_audio(2.0 + 0.09 * f64::from(step));
+        }
+        let mid_fade = original_band.fade();
+        assert!(mid_fade > 0.1 && mid_fade < 0.9, "mid-fade gain: {mid_fade}");
+        assert!(!stop.load(Ordering::Relaxed));
+
+        // Re-enter Vibe Mode mid-fade-out.
+        state.enter_vibe_mode(&ctx);
+        assert!(state.vibe.active);
+        assert!(!stop.load(Ordering::Relaxed), "existing player must be reused without overlap or drop");
+        assert!(Arc::ptr_eq(&state.vibe.band, &original_band), "same Band must be reused seamlessly");
+        assert!(state.vibe.fading_out.is_none());
+        assert!(state.vibe.audio_fade.is_some());
+
+        // Advance fade-in back up to full gain.
+        let mut t = ctx.input(|i| i.time);
+        let mut prev = state.vibe.band.fade();
+        while state.vibe.is_fading_audio() {
+            t += 0.08;
+            state.vibe.tick_audio(t);
+            let cur = state.vibe.band.fade();
+            assert!(cur >= prev, "fade-in must rise monotonically: {cur} >= {prev}");
+            prev = cur;
+        }
+        assert_eq!(state.vibe.band.fade(), 1.0);
+        assert!(!stop.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn minimize_to_dock_orb_keeps_music_bypasses_gpu_sky_and_restores_seamlessly() {
+        use std::sync::atomic::Ordering;
+
+        let ctx = egui::Context::default();
+        set_target_format(&ctx, eframe::wgpu::TextureFormat::Rgba8Unorm);
+        let (mut state, _sent) = window();
+        state.config.animate_interface = true;
+        state.show_left_sidebar = true;
+        remember(
+            TASTE,
+            json!({"mood":"Aurora","layout":"Record","muted":false,"volume":6,"hands_free":false}),
+        );
+        state.enter_vibe_mode(&ctx);
+        let (player, stop) = Player::silent();
+        state.vibe.player = Some(player);
+        state.vibe.audio_enabled = true;
+        let band = Arc::clone(&state.vibe.band);
+
+        let has_gpu_callback = |shapes: &[ClippedShape]| shapes.iter().any(|s| matches!(s.shape, Shape::Callback(_)));
+
+        // Fullscreen Vibe Mode runs the GPU sky pipeline.
+        let shapes = frame(&ctx, &mut state, 1.0, &[]);
+        assert!(has_gpu_callback(&shapes), "fullscreen Vibe Mode should run GPU sky");
+
+        // Minimize via shortcut key '-'.
+        frame(&ctx, &mut state, 1.1, &[Key::Minus]);
+        assert!(!state.vibe.active);
+        assert!(state.vibe.minimized);
+        assert!(state.vibe.is_running());
+        assert!(state.vibe.shows_dock_orb());
+        assert!(state.vibe.is_transitioning(), "minimize fly animation should start");
+        assert!(!stop.load(Ordering::Relaxed), "music must keep playing while minimized");
+        assert_eq!(band.fade(), 1.0);
+
+        // During minimize fly animation AND once settled minimized, zero GPU sky shaders run.
+        let mid_shapes = frame(&ctx, &mut state, 1.3, &[]);
+        assert!(!has_gpu_callback(&mid_shapes), "GPU sky must not run during minimize fly animation");
+        let settled_shapes = frame(&ctx, &mut state, 2.0, &[]);
+        assert!(!has_gpu_callback(&settled_shapes), "GPU sky must not run while minimized");
+        assert!(!state.vibe.is_transitioning(), "minimize fly animation should settle");
+
+        let dock_rect = state.vibe.dock_rect.expect("dock orb must be laid out in the sidebar footer");
+        assert!(dock_rect.width() >= DOCK_ORB_SIZE - 1.0);
+
+        // Left-clicking the dock orb restores fullscreen Vibe Mode without restarting music.
+        click(&ctx, &mut state, dock_rect.center());
+        assert!(state.vibe.active);
+        assert!(!state.vibe.minimized);
+        assert!(!stop.load(Ordering::Relaxed), "restoring must keep music playing seamlessly");
+        assert!(Arc::ptr_eq(&state.vibe.band, &band));
+        assert!(state.vibe.is_transitioning(), "restore expand transition should start");
+
+        // Fullscreen GPU sky resumes after restore.
+        let restored_shapes = frame(&ctx, &mut state, 5.2, &[]);
+        assert!(has_gpu_callback(&restored_shapes), "GPU sky should resume once restored");
+    }
+
+    #[test]
+    fn dock_orb_context_menu_restores_and_ends_vibe_mode_with_smooth_fade() {
+        use std::sync::atomic::Ordering;
+
+        let ctx = egui::Context::default();
+        let fonts = fastframe_fonts::FontSetup::default().primary(fastframe_fonts::Primary::Inter);
+        ctx.set_fonts(fonts.definitions());
+        let (mut state, _sent) = window();
+        state.config.animate_interface = true;
+        state.show_left_sidebar = true;
+        remember(
+            TASTE,
+            json!({"mood":"Ember","layout":"Record","muted":false,"volume":6,"hands_free":false}),
+        );
+        state.enter_vibe_mode(&ctx);
+        let (player, stop) = Player::silent();
+        state.vibe.player = Some(player);
+        state.vibe.audio_enabled = true;
+        let band = Arc::clone(&state.vibe.band);
+
+        frame(&ctx, &mut state, 1.0, &[]);
+        state.minimize_vibe_mode(&ctx);
+        frame(&ctx, &mut state, 2.0, &[]);
+        let dock_pos = state.vibe.dock_rect.expect("dock orb rect").center();
+
+        let click_at = |ctx: &egui::Context, state: &mut AppState, time: f64, pos: Pos2| {
+            draw(ctx, state, time, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(
+                    ctx,
+                    state,
+                    time,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let right_click = |ctx: &egui::Context, state: &mut AppState, time: f64, pos: Pos2| {
+            draw(ctx, state, time, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(
+                    ctx,
+                    state,
+                    time,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+            frame(ctx, state, time + 0.02, &[])
+        };
+        let find_text = |shapes: &[ClippedShape], label: &str| {
+            shapes.iter().find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            })
+        };
+
+        // Right-click dock orb -> Restore reopens fullscreen Vibe Mode.
+        let menu_shapes = right_click(&ctx, &mut state, 2.1, dock_pos);
+        let restore_pos = find_text(&menu_shapes, "Restore").expect("Restore menu row");
+        assert!(find_text(&menu_shapes, "End Vibe Mode").is_some(), "End Vibe Mode menu row");
+        click_at(&ctx, &mut state, 2.2, restore_pos);
+        assert!(state.vibe.active && !state.vibe.minimized);
+        assert!(!stop.load(Ordering::Relaxed));
+
+        // Minimize via the HUD Minimize button -> right-click -> End Vibe Mode fades music smoothly and removes orb when done.
+        frame(&ctx, &mut state, 3.0, &[]);
+        let min_btn = ctx.read_response(Id::unique("vibe_hud").with("minimize")).expect("HUD minimize button").rect;
+        click_at(&ctx, &mut state, 3.1, min_btn.center());
+        assert!(!state.vibe.active && state.vibe.minimized);
+        frame(&ctx, &mut state, 4.0, &[]);
+        let dock_pos = state.vibe.dock_rect.expect("dock orb rect").center();
+        let menu_shapes = right_click(&ctx, &mut state, 4.1, dock_pos);
+        let end_pos = find_text(&menu_shapes, "End Vibe Mode").expect("End Vibe Mode menu row");
+        click_at(&ctx, &mut state, 4.2, end_pos);
+
+        assert!(!state.vibe.active);
+        assert!(!state.vibe.minimized);
+        assert!(state.vibe.is_fading_audio(), "End Vibe Mode must start smooth audio fade-out");
+        assert!(!stop.load(Ordering::Relaxed), "player stays alive while fading out");
+        assert!(state.vibe.shows_dock_orb(), "orb stays visible while fading out with motion on");
+
+        // Advance frames until audio fade completes.
+        let mut t = 4.3;
+        while state.vibe.is_fading_audio() {
+            t += 0.08;
+            frame(&ctx, &mut state, t, &[]);
+        }
+        assert_eq!(band.fade(), 0.0);
+        assert!(stop.load(Ordering::Relaxed), "player torn down after fade finishes");
+        assert!(!state.vibe.shows_dock_orb(), "orb removed once faded/closed");
+    }
+
+    #[test]
+    fn hidden_window_still_finishes_audio_fade_out() {
+        use std::sync::atomic::Ordering;
+
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.enter_vibe_mode(&ctx);
+        let (player, stop) = Player::silent();
+        state.vibe.player = Some(player);
+        state.vibe.audio_enabled = true;
+        let band = Arc::clone(&state.vibe.band);
+
+        state.exit_vibe_mode(&ctx);
+        assert!(state.vibe.is_fading_audio());
+        for _ in 0..20 {
+            if let Some(fading) = &mut state.vibe.fading_out {
+                fading.fade.last_instant = Instant::now() - Duration::from_millis(80);
+            }
+            state.vibe.tick_hidden();
+            if !state.vibe.is_fading_audio() {
+                break;
+            }
+        }
+        assert!(!state.vibe.is_fading_audio());
+        assert_eq!(band.fade(), 0.0);
+        assert!(stop.load(Ordering::Relaxed));
     }
 
     #[test]

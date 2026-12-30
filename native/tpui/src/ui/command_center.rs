@@ -808,7 +808,7 @@ impl Command {
             Self::ToggleDictation => {
                 state.dictation.is_recording() || state.dictation.is_transcribing()
             }
-            Self::ToggleVibeMode => state.vibe.active,
+            Self::ToggleVibeMode => state.vibe.is_running(),
             Self::ToggleZen => state.config.zen_mode,
             Self::ToggleYoloMode => state.yolo_mode,
             Self::ToggleBroadcastAll => state.broadcast.active,
@@ -848,6 +848,7 @@ impl Command {
                 Some(("Transcribing".into(), false))
             }
             Self::ToggleVibeMode if state.vibe.active => Some(("On".into(), true)),
+            Self::ToggleVibeMode if state.vibe.minimized => Some(("Minimized".into(), true)),
             Self::ToggleZen if state.config.zen_mode => Some(("On".into(), true)),
             Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
             Self::ToggleBroadcastAll if state.broadcast.active => Some((
