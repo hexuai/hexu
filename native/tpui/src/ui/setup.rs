@@ -97,7 +97,12 @@ impl QuickLaunch {
             Self::AgentGraph => state.open_view(ActiveView::AgentGraph),
             Self::Spydr => state.open_view(ActiveView::Spydr),
             Self::Arena => state.open_view(ActiveView::Arena),
-            Self::Browser => state.open_browser_view(),
+            Self::Browser => {
+                state.open_browser_view();
+                if state.browser.handle.is_some() {
+                    state.open_in_paseo_browser("https://maci0.github.io/turbopaseo/".to_owned());
+                }
+            }
             Self::Sortie => {
                 state.open_view(ActiveView::Conversation);
                 state.open_sortie_explorer();
