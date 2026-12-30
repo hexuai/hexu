@@ -12,7 +12,7 @@
   scroll-margin-top: -2.5rem;
 }
 #tour [hidden] { display: none }
-#tour button, #tour select {
+#tour button {
   font: inherit;
   color: inherit;
   background: none;
@@ -138,37 +138,15 @@
 [data-look="liquid-glass"] { background: radial-gradient(ellipse at top, #cfdff9, #849bc9 90%) }
 [data-look="liquid-glass"] > code { color: #101932 }
 [data-look="vista-aero"] { background: radial-gradient(ellipse at top, #0d807c, #041729 85%) }
-#tour .stage :is(button, select) {
+#tour .stage button {
   border-radius: .45em;
   padding: .5em .8em;
   font-size: max(12px, .9em);
   background: #2d4161;
   color: white;
 }
-#tour .stage button:hover { background: #456594 }
+#tour .stage .sound:hover { background: #456594 }
 #tour .stage :focus-visible { outline-color: var(--amber) }
-.panel, .ask > div {
-  width: 77%;
-  padding: 4cqw;
-  border-radius: 2cqw;
-  background: #121d31;
-  box-shadow: 0 2cqw 5cqw #01071177;
-}
-.panel > b, .ask b { font-size: 1.2em }
-.panel p, .limits label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 1em;
-  border-top: 1px solid #344565;
-  padding-top: .8em;
-}
-.panel p :is(code, span), .board strong { color: #93c8ff }
-.panel small { color: #bcd0ed; font-size: .92em }
-.patch { margin-top: 1em; color: #b3cbfc; background: #121b29; padding: .6em }
-.patch ins, .patch del { display: block; text-decoration: none }
-.patch ins { color: #8deac5; background: #123a38 }
-.patch del { color: #ffa89f; background: #43252e }
 @media (max-width: 77rem) {
   .chapters { max-width: 46rem }
 }
@@ -198,132 +176,9 @@
   .story p { margin: .4rem 0 .7rem }
   .stage:not(:has(video)) { aspect-ratio: 1.32 }
   .view, .vibe { font-size: max(11px, 2.7cqw) }
-  .panel, .ask > div { width: 93%; padding: 3cqw }
   .view:has(> code) .shot { width: 98%; left: 1% }
 }
 
-/* Tab movement and live desktop */
-.pointer { width: 4cqw; position: absolute; z-index: 1 }
-.panes {
-  position: relative;
-  display: grid;
-  width: 94%;
-  height: 90%;
-  grid-template: 1fr 1fr / 1.3fr 1fr 1fr;
-  gap: 1cqw;
-  font-size: 2.1cqw;
-}
-.panes > div { border-radius: .9cqw; padding: 1.4cqw; background: #19253a }
-.panes b { display: block; padding-bottom: .5em; border-bottom: 1px solid #394761 }
-.panes p { margin: 2em 0; background: #344969; padding: .4em }
-.panes > div:first-child { grid-row: span 2 }
-.panes > div:nth-child(4) { grid-column: 2 / 4 }
-.panes .shell, .shell { background: black; padding: 1.2em; color: white }
-.panel .shell { margin-top: 1.5em }
-.shell span { animation: appear .45s 1s both }
-.receipt {
-  margin-top: .6em;
-  padding: .7em 1em;
-  border-radius: .6em;
-  background: #111b30;
-  color: #8ee2e3;
-}
-.receipt strong { display: block; color: white; font-size: 1.25em }
-.receipt b { float: right; border: none }
-.receipt span { display: block; margin-top: .45em; padding: .45em; text-align: center; background: #216bd0; border-radius: .4em; color: white }
-.panes > div:last-of-type .receipt { width: 65%; margin-inline: auto }
-.panes .pointer { left: 41%; top: 4% }
-[data-scene="split"] .pointer { animation: drag 2.6s ease both }
-[data-scene="split"] .panes > div:is(:nth-child(2),:nth-child(3)) { position: relative; isolation: isolate }
-[data-scene="split"] .panes > div:is(:nth-child(2),:nth-child(3))::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: inherit;
-  border-radius: inherit;
-  transform-origin: top;
-  animation: divide .55s 1.45s both;
-}
-@keyframes divide { from { transform: scaleY(2.03) } }
-[data-scene="split"] .panes > div:nth-child(4) { animation: insert .65s 1.6s both }
-[data-scene="split"] .panes::after, [data-scene="reorder"] .panes::after {
-  content: "Computer Use";
-  position: absolute;
-  left: 41%;
-  top: 4%;
-  background: #37547a;
-  padding: .4em 1em;
-  border-radius: .5em;
-  animation: drag 2.6s ease both;
-}
-[data-scene="reorder"] .panes::after { content: "Terminal"; animation: swap 2.5s ease both }
-[data-scene="reorder"] .pointer { animation: swap 2.5s ease both }
-[data-scene="reorder"] .panes > div:nth-child(2) { animation: right .55s 1.65s both }
-[data-scene="reorder"] .panes > div:nth-child(3) { animation: left .55s 1.65s both }
-@keyframes drag {
-  0%, 15% { transform: translate(0,0) }
-  65%, 80% { transform: translate(19cqw, 29cqw) }
-  100% { transform: translate(19cqw, 29cqw); opacity: 0 }
-}
-@keyframes swap {
-  0%, 15% { transform: translate(27cqw,0) }
-  65%, 80% { transform: translate(0,0) }
-  100% { opacity: 0 }
-}
-@keyframes insert { from { transform: translateY(4cqw); opacity: 0 } }
-@keyframes right { to { transform: translateX(calc(100% + 1cqw)) } }
-@keyframes left { to { transform: translateX(calc(-100% - 1cqw)) } }
-.desktop { width: 92% }
-.desktop > div:first-child { display: flex; align-items: center; justify-content: space-between; margin-bottom: .8em }
-.desktop > div + div { position: relative; background: linear-gradient(145deg,#2c7287,#32378c); display: grid; place-items: center; height: 47cqw }
-.desktop .receipt { width: 58%; padding: 2em; margin: 0; font-size: 2.6cqw }
-.desktop .pointer { left: 63%; bottom: 24%; animation: drive 4s ease-in-out infinite alternate }
-.desktop:has([aria-pressed="true"]) .pointer { display: none }
-@keyframes drive { from { transform: translate(-42cqw,-24cqw) } 65% { transform: translate(-13cqw,0) } }
-
-/* Manager and agent activity */
-.ask { width: 100%; text-align: center }
-.ask kbd { display: inline-block; border-radius: .4em; padding: .4em .7em; background: #32435e; border-bottom: .18em solid #081220; font: inherit; animation: press .8s both }
-@keyframes press { 40%,70% { transform: translateY(.15em); background: #8e5318 } }
-.ask > div { margin: 3cqw auto 0; animation: arrive .5s .65s both }
-.ask p { font-size: 1.35em; line-height: 1.35; text-wrap: balance; animation: appear .7s 1.6s both }
-.wave { display: flex; align-items: center; justify-content: center; gap: .45cqw; height: 8cqw; margin: .65em auto }
-.wave i { width: .65cqw; height: 65%; border-radius: 1em; background: #6ee3d4; animation: signal .65s infinite alternate }
-.wave i:nth-child(2n) { animation-delay: -.4s; height: 40% }
-.wave i:nth-child(3n) { animation-delay: -.2s; height: 90% }
-@keyframes signal { to { transform: scaleY(.25) } }
-.panel .target { position: relative; background: #284263; border-radius: .45em; padding: .8em }
-.panel .switch { border-radius: 2em; padding: .15em 1em; background: #146452; color: #fff; animation: appear .4s .85s both }
-.board > div { display: flex; gap: 1em; margin-block: 1.2em; animation: arrive .6s .65s both }
-.board > div + div { margin-left: 3em; animation-delay: 2.4s }
-.board svg { width: 3em; height: 3em }
-.sequence p { animation: arrive .55s .65s both }
-.sequence p:nth-of-type(2) { animation-delay: 1.7s }
-.sequence p:nth-of-type(3) { animation-delay: 2.8s }
-
-.stats, .files, .meters > div { display: grid; grid-template-columns: 1fr 1fr; gap: 2cqw 4cqw; margin-top: 2cqw }
-.stats b, .meters span { float: right; color: #96efe3 }
-.stats svg { width: 100%; height: 12cqw; animation: trace 3s ease both }
-.stats polygon { fill: #3fcdb535 }
-.stats polyline { stroke: #71e6d2; fill: none; stroke-width: 1.5 }
-@keyframes trace { from { clip-path: inset(0 100% 0 0) } to { clip-path: inset(0) } }
-.meters > button { float: right }
-.meters > div { clear: both; padding-block: 1.5em }
-.meters:not(:has([aria-pressed="true"])) span + span,
-.meters:has([aria-pressed="true"]) span:first-of-type { display: none }
-.meters i { display: block; background: #34405d; height: .6em; border-radius: .4em; overflow: hidden; margin-top: .4em }
-.meters i::before { content: ""; display: block; height: 100%; width: 76%; background: #6de2ca; transform-origin: left; animation: sample 2.4s infinite alternate }
-.meters > div > :nth-child(even) i::before { width: 46%; animation-delay: -.95s; background: #8fb4ff }
-.meters > div > :nth-child(3n) i::before { width: 61%; animation-delay: -1.5s }
-.meters:has([aria-pressed="true"]) i::before { width: 36% }
-@keyframes sample { 20% { transform: scaleX(.89) } 45% { transform: scaleX(1.12) } 80% { transform: scaleX(.93) } }
-.limits input { width: 48%; accent-color: var(--amber); cursor: pointer }
-.limits output { width: 4em; text-align: right }
-.limits small, .database small { display: block; margin-top: 1em }
-.database button { margin-top: 1em }
-.files pre { margin-top: .6em; padding: 1em; background: var(--navy); color: #9dc4ff }
-.files > div + div { animation: arrive .65s 1s both }
 [data-scene="chart"] { background: var(--ground); color: var(--ink) }
 .numbers { width: 90%; font-size: 2.15cqw }
 .numbers .bars { margin-bottom: 1em }
@@ -335,105 +190,31 @@
 @keyframes grow { from { transform: scaleX(0) } }
 @media (max-width: 35rem) {
   .numbers { font-size: 3cqw }
-  .panel p, .limits label { margin-top: .6em; padding-top: .55em }
-  .panel > b { font-size: 1.1em }
-  .meters > div { padding-block: .7em }
-  .panes { font-size: 2.25cqw; height: 80% }
 }
 
-/* The same record moves between fullscreen and the footer button. */
-.vibe { --orb: max(32px, 5cqw); background: #0c1325; container-type: size; animation: appear .55s both }
-.sky, .hud { position: absolute; inset: 0; transition: opacity .65s ease }
-.sky {
-  pointer-events: none;
-  background:
-    radial-gradient(ellipse at 50% 50%, #09132e 28%, transparent 65%),
-    radial-gradient(ellipse at 74% 48%, #5cfff2 0%, #3253c2 20%, transparent 54%),
-    radial-gradient(ellipse at 22% 47%, #e7abff, #5843be 21%, transparent 56%),
-    #040c21;
-}
-.sky svg { width: 100%; animation: drift 18s linear infinite alternate }
-@keyframes drift { to { transform: scale(1.2) rotate(9deg) } }
-.record {
+.vibe { background: #141615 }
+.vibe-frame { position: relative; width: 100%; aspect-ratio: 1152 / 752 }
+.vibe-frame > * { position: absolute; inset: 0; visibility: hidden }
+.vibe-frame img { width: 100% }
+.vibe:is([data-mode="full"], [data-mode="restore"]) .disc,
+.vibe[data-mode="dock"] .dock,
+.vibe[data-mode="menu"] .orb-menu,
+.vibe[data-mode="end"] .ended { visibility: visible }
+#tour .vibe-frame button {
   position: absolute;
-  width: 46cqw;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle, #0f2733 1%, #88efd3 1.5%, #3cc8ac 16%, #173e4c 17%, transparent 26%),
-    repeating-radial-gradient(circle, #050d1c 0 1.35cqw, #1a2c43 1.45cqw, #08121e 1.53cqw);
-  box-shadow: 0 0 .4cqw white, 0 0 3cqw #52ffe4, 0 0 10cqw #67cbff;
-  transition: transform .55s cubic-bezier(.38,0,.22,1), opacity .65s;
-  pointer-events: none;
+  padding: 0;
+  min-width: 24px;
+  min-height: 24px;
+  background: transparent;
 }
-.record svg { display: block; width: 100%; animation: spin 24s linear infinite }
-@keyframes spin { to { transform: rotate(1turn) } }
-.hud { padding: 2cqw 3cqw; pointer-events: none }
-.hud button { float: right; position: relative; pointer-events: auto }
-.hud span { position: absolute; bottom: 3.5cqw; left: 4cqw; font-size: .93em }
-.hud .pointer { bottom: -35%; right: 10%; animation: click 5s both }
-@keyframes click {
-  0%, 67% { opacity: 0; transform: translate(-17cqw, 19cqw) }
-  85%, 100% { opacity: 1 }
-  94% { transform: scale(.75) }
-}
-.dock {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  gap: 1cqw;
-  left: 3cqw;
-  bottom: 1cqw;
-  font-size: 2.4cqw;
-  transition: opacity .18s .37s;
-}
-#tour .dock button { width: var(--orb); height: var(--orb); padding: 0; background: none; border-radius: 50% }
-.dock button::before {
-  content: "";
-  display: block;
-  margin: auto;
-  width: 3.8cqw;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  box-shadow: 0 0 2cqw #5ffcd8;
-  background: radial-gradient(circle at 30% 27%, white, #75f1cd 23%, #238e9f 56%, #153e6d);
-  animation: glow 2s infinite alternate;
-}
-@keyframes glow { to { opacity: .6; transform: scale(.85) } }
-.orb-menu {
-  position: absolute;
-  left: 4cqw;
-  bottom: calc(var(--orb) + 2cqw);
-  display: grid;
-  background: #2d4161;
-  border-radius: .5em;
-  padding: .3em;
-  box-shadow: 0 .6em 1.5em #0008;
-}
-.orb-menu button { text-align: left }
-.sound { position: absolute; bottom: 2cqw; right: 2cqw }
-#tour .sound[aria-pressed="true"] { color: #9ffde5; background: #104248 }
-.vibe:not([data-mode="menu"]) .orb-menu { visibility: hidden }
-.vibe:not(:is([data-mode="dock"],[data-mode="menu"])) .dock { visibility: hidden; opacity: 0; transition: none }
-.vibe:is([data-mode="dock"],[data-mode="menu"],[data-mode="end"]) :is(.sky,.hud) { opacity: 0 }
-.vibe:is([data-mode="dock"],[data-mode="menu"],[data-mode="end"]) .hud { transition-duration: .17s }
-.vibe:is([data-mode="dock"],[data-mode="menu"],[data-mode="end"]) .hud button {
-  pointer-events: none;
-  visibility: hidden;
-  transition: visibility 0s .17s;
-}
-.vibe:is([data-mode="dock"],[data-mode="menu"],.end-docked) .record {
-  transform: translate(calc(-44.6cqw + var(--orb) / 2), calc(50cqh - 1cqw - var(--orb) / 2)) scale(.081);
-}
-.vibe[data-mode="end"] .record { opacity: 0 }
-.vibe[data-mode="end"]:not(.end-docked) .record { transform: scale(.88) }
-.vibe[data-mode="restore"] .pointer { display: none }
-@media (max-width: 35rem) {
-  .vibe .panel { width: 82%; font-size: 2.8cqw }
-  .hud span { font-size: 3cqw }
-  .dock button::before { width: 5cqw }
-}
-@keyframes appear { from { opacity: 0 } }
+#tour .vibe-frame button:is(:hover,:focus-visible) { box-shadow: 0 0 0 2px var(--amber) }
+.vibe .minimize { width: 4%; height: 6%; top: 4%; right: 3.5% }
+.vibe .orb { width: 4%; height: 5%; left: 11%; bottom: 3.5%; transform: translate(-50%,50%) }
+.orb-menu button { width: 12%; left: 11%; height: 3.7% }
+.orb-menu [data-vibe="restore"] { bottom: 7.5% }
+.orb-menu [data-vibe="end"] { top: 92.5% }
+.vibe .sound { position: absolute; bottom: 4%; right: 3% }
+
 @keyframes arrive { from { opacity: 0; transform: translateY(1.5cqw) } }
 #tour:is(.asleep,.paused) .stage *,
 #tour:is(.asleep,.paused) .stage *::before,
@@ -443,7 +224,4 @@
     animation: none !important;
     transition: none !important;
   }
-  .panes .pointer, .panes::after, .hud .pointer { display: none }
-  [data-scene="reorder"] .panes > div:nth-child(2) { transform: translateX(calc(100% + 1cqw)) }
-  [data-scene="reorder"] .panes > div:nth-child(3) { transform: translateX(calc(-100% - 1cqw)) }
 }

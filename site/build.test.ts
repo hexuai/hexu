@@ -6,6 +6,7 @@ import {
   anchors,
   benchmarks,
   copyBadges,
+  demo,
   docUrl,
   downloads,
   selectLatestReleases,
@@ -32,10 +33,18 @@ test("the showcase and tour share lightweight video and poster pairs", async () 
   const cards = [...html.matchAll(/\{\{demo (\w+)\}\}/g)].map(match => match[1]);
   const clips = tour.flatMap(chapter => chapter.steps.flatMap(step => "demo" in step ? [step.demo] : []));
   const names = Object.keys(demos).sort();
+  expect(names).toContain("spydr");
+  expect(names).toContain("triage");
+  expect(html).not.toContain("{{shot tpui-spydr");
   expect(cards.sort()).toEqual(names);
   expect(clips.sort()).toEqual(names);
   for (const name of names) {
     const path = join(import.meta.dir, "demos", name);
+    const clip = demo(name, true);
+    expect(clip).toContain(`preload="none" poster="demos/${name}.webp" data-src="demos/${name}.webm"`);
+    expect(clip).not.toContain(" src=");
+    expect(demo(name)).toContain(clip);
+    expect(demo(name)).toContain(`href="demos/${name}.webm"`);
     const video = Bun.file(path + ".webm");
     expect(video.size, name).toBeLessThanOrEqual(500 * 1024);
     expect(await video.slice(0, 4).bytes(), name).toEqual(Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3));
