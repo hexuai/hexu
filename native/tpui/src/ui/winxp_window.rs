@@ -7,13 +7,14 @@ use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, home_relative};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::command_center::{self, Menu};
+use crate::ui::titlebar::{self, WindowLook};
 use crate::ui::widgets::{
     MenuRow, cached_no_wrap_galley, context_menu, menu_row, menu_separator, paint_icon,
     paint_truncated_text, tooltip,
 };
 use crate::winxp::{self, CaptionKind};
 use egui::{
-    Align2, Color32, Context, CornerRadius, CursorIcon, Painter, Pos2, Rect, ResizeDirection,
+    Align2, Color32, CornerRadius, CursorIcon, Painter, Pos2, Rect, ResizeDirection,
     Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportCommand,
 };
 use fastframe_fonts::Weight;
@@ -29,52 +30,8 @@ const STATUS_BAR: f32 = 22.0;
 /// Width of the status bar pane that holds the frame counter.
 const COUNTER_PANE: f32 = 168.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Look {
-    bare: bool,
-    focused: bool,
-    maximized: bool,
-    fullscreen: bool,
-}
-
-impl Look {
-    const fn can_resize(self) -> bool {
-        self.bare && !self.maximized && !self.fullscreen
-    }
-}
-
 thread_local! {
-    static LOOK: Cell<Look> = const {
-        Cell::new(Look { bare: false, focused: true, maximized: false, fullscreen: false })
-    };
     static COUNTER: Cell<Option<Pos2>> = const { Cell::new(None) };
-}
-
-/// Reads viewport focus/maximize/fullscreen state for the Windows XP Luna frame.
-/// OS decoration toggling is coordinated by `sync_decorations` so Win2k and WinXP never conflict.
-pub fn sync(ctx: &Context, state: &AppState) {
-    let before = LOOK.get();
-    let bare = match &state.command_center.preview_theme {
-        Some(_) => before.bare,
-        None => state.palette.winxp,
-    };
-    LOOK.set(ctx.input(|i| {
-        let viewport = i.viewport();
-        Look {
-            bare,
-            focused: viewport.focused.unwrap_or(true),
-            maximized: viewport.maximized.unwrap_or(false),
-            fullscreen: viewport.fullscreen.unwrap_or(false),
-        }
-    }));
-}
-
-/// Key for `render_cache.rs` covering every window-frame state bit that alters rendered pixels.
-pub fn look_key() -> u64 {
-    let look = LOOK.get();
-    [look.bare, look.focused, look.maximized, look.fullscreen]
-        .into_iter()
-        .fold(0, |key, part| key << 1 | u64::from(part))
 }
 
 /// Anchor for the frame counter HUD inside the XP status bar, when active.
@@ -89,7 +46,7 @@ pub fn hide() {
 
 /// Draws the Windows XP Luna frame, titlebar, menu bar, and status bar, returning the client UI.
 pub fn show(ui: &mut Ui, state: &mut AppState) -> Ui {
-    let look = LOOK.get();
+    let look = titlebar::look();
     let p = state.palette;
     let window = ui.max_rect();
     let rounded_top = look.can_resize();
@@ -136,7 +93,7 @@ fn title(state: &AppState) -> String {
     super::window_title(state)
 }
 
-fn show_titlebar(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: Look, rounded_top: bool) {
+fn show_titlebar(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: WindowLook, rounded_top: bool) {
     let ctx = ui.ctx();
     let id = ui.scope_id().with("winxp_titlebar");
     winxp::paint_titlebar(ui.painter(), bar, look.focused, rounded_top);
@@ -362,7 +319,7 @@ fn status(state: &AppState) -> Cow<'_, str> {
     })
 }
 
-fn show_status_bar(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: Look) {
+fn show_status_bar(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: WindowLook) {
     const PAD: f32 = 7.0;
     let painter = ui.painter();
     let font = ui_font(Weight::Regular, 12.0);

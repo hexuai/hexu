@@ -8,7 +8,8 @@ use crate::config::{
     AgentStepsLevel, AlertMode, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
     ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
     DEFAULT_DAEMON_URL, DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, LinkOpenTarget, SavedHost, SendBehavior,
-    SendShortcut, SettingsLevel, SidebarSort, SidebarTrailing, UI_FONT_RANGE, USER_BUBBLE_RANGE, WorkspaceNames,
+    SendShortcut, SettingsLevel, SidebarSort, SidebarTrailing, TitlebarStyle, UI_FONT_RANGE,
+    USER_BUBBLE_RANGE, WorkspaceNames,
 };
 use crate::config::{
     DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS, SPACE_HOLD_DICTATION_DELAY_MS_RANGE,
@@ -734,6 +735,27 @@ fn show_appearance_section(
         }
     }
     ui.spacing_mut().item_spacing = Vec2::ZERO;
+    #[cfg(not(target_os = "ios"))]
+    {
+        section_gap(ui);
+        section_heading(ui, p, "Window", "How the window titlebar and frame are drawn.");
+        card(ui, p, |ui| {
+            let detail = if p.win2k || p.winxp {
+                "Windows 2000 and Windows XP always use their classic titlebars. This applies to other themes."
+            } else {
+                config.titlebar_style.description()
+            };
+            let choices = TitlebarStyle::ALL.map(|style| (style, style.label()));
+            setting_row(ui, p, "Window titlebar", detail, |ui| {
+                if let Some(style) = segmented_control(ui, p, &choices, config.titlebar_style)
+                    && style != config.titlebar_style
+                {
+                    config.titlebar_style = style;
+                    action.config_changed = true;
+                }
+            });
+        });
+    }
     section_gap(ui);
     section_heading(ui, p, "Calm", "For fewer distractions.");
     card(ui, p, |ui| {
