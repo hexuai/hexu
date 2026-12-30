@@ -481,7 +481,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
         gap(ui);
         section_heading(ui, p, "Running agents", "These settings affect everyone using this daemon.");
         patch = rows(ui, p, |rows| {
-            if level == crate::config::SettingsLevel::Expert
+            if level >= crate::config::SettingsLevel::Expert
                 && let Some(saved) = &mut config.agent_shell
             {
                 let inherited = config.default_agent_shell.as_deref();

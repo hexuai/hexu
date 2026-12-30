@@ -690,7 +690,7 @@ pub(super) fn show(
         browse.confirm = None;
     }
     ui.data_mut(|data| data.insert_temp(key, browse));
-    if config.settings_level == crate::config::SettingsLevel::Expert {
+    if config.settings_level >= crate::config::SettingsLevel::Experimental {
         section_gap(ui);
         show_compiler(ui, config, p, index.with_code, view.catalog, action);
     }
@@ -2034,7 +2034,7 @@ mod tests {
         };
 
         let mut section = Section::new();
-        section.config.settings_level = crate::config::SettingsLevel::Expert;
+        section.config.settings_level = crate::config::SettingsLevel::Experimental;
         let plugin_dir =
             std::env::temp_dir().join(format!("tpui-settings-plugin-{}", std::process::id()));
         std::fs::create_dir_all(&plugin_dir).unwrap();

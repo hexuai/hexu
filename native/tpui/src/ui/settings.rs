@@ -107,11 +107,12 @@ impl SettingsSection {
     const fn minimum(self) -> SettingsLevel {
         match self {
             Self::Appearance | Self::Typography | Self::Chat | Self::Notifications
-            | Self::Connection | Self::LocalDaemon | Self::Budgets | Self::Experimental
+            | Self::Connection | Self::LocalDaemon | Self::Budgets
             | Self::Updates => SettingsLevel::Simple,
             Self::Sidebar | Self::BetterPaseo | Self::Voice | Self::Agents
             | Self::Skills | Self::Plugins | Self::BugReports => SettingsLevel::Standard,
             Self::Git | Self::Doctor => SettingsLevel::Expert,
+            Self::Experimental => SettingsLevel::Experimental,
         }
     }
 
@@ -372,7 +373,7 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchHit] = &[
         title: "Experimental",
         subtitle: "Opt-in features under active development, plus one-click reset.",
         keywords: "experimental preview beta labs flags unstable opt-in reset",
-        minimum_level: SettingsLevel::Simple,
+        minimum_level: SettingsLevel::Experimental,
     },
     SettingsSearchHit {
         section: SettingsSection::Updates,
@@ -394,14 +395,17 @@ fn search_settings(query: &str, level: SettingsLevel) -> Vec<SettingsSearchHit> 
         title: feature.title,
         subtitle: feature.description,
         keywords: feature.keywords,
-        minimum_level: SettingsLevel::Simple,
+        minimum_level: SettingsLevel::Experimental,
     });
     let mut ranked: Vec<(u8, usize, SettingsSearchHit)> = SETTINGS_SEARCH_INDEX
         .iter()
         .copied()
         .chain(experimental_hits)
         .enumerate()
-        .filter(|(_, hit)| hit.minimum_level <= level && hit.section.minimum() <= level)
+        .filter(|(_, hit)| {
+            (hit.minimum_level <= level && hit.section.minimum() <= level)
+                || hit.section == SettingsSection::Experimental
+        })
         .filter_map(|(order, hit)| {
             let section_label = hit.section.label().to_ascii_lowercase();
             let title = hit.title.to_ascii_lowercase();
@@ -652,8 +656,9 @@ fn ping_row<R>(ui: &mut Ui, target: &str, body: impl FnOnce(&mut Ui) -> R) -> R 
     inner.inner
 }
 
-/// Selects a Settings section by its normalized name for `paseo-manager` UI navigation.
-pub fn open_section_by_name(name: &str) -> bool {
+/// Selects a Settings section by its normalized name for `paseo-manager` UI navigation
+/// and raises `level` when the target section requires a higher settings level.
+pub fn open_section_by_name(name: &str, level: &mut SettingsLevel) -> bool {
     let section = match name.trim().to_ascii_lowercase().as_str() {
         "appearance" | "theme" => SettingsSection::Appearance,
         "typography" | "fonts" | "text" => SettingsSection::Typography,
@@ -675,6 +680,10 @@ pub fn open_section_by_name(name: &str) -> bool {
         "updates" => SettingsSection::Updates,
         _ => return false,
     };
+    let min_level = section.minimum();
+    if *level < min_level {
+        *level = min_level;
+    }
     remember(SECTION_KEY, section);
     true
 }
@@ -735,23 +744,19 @@ pub fn show_settings_screen(
                     .show(ui, &p).clicked();
             },
         );
-        let levels = [
-            (SettingsLevel::Simple, "Simple"),
-            (SettingsLevel::Standard, "Standard"),
-            (SettingsLevel::Expert, "Expert"),
-        ];
-        setting_row(ui, &p, "Settings level", "Expert shows all settings. Hidden settings keep their values.", |ui| {
+        let levels = SettingsLevel::ALL.map(|level| (level, level.label()));
+        setting_row(ui, &p, "Settings level", config.settings_level.description(), |ui| {
             if let Some(level) = segmented_control(ui, &p, &levels, config.settings_level) {
                 config.settings_level = level;
                 action.config_changed = true;
             }
         });
         ui.add_space(12.0);
-        let level = config.settings_level;
-        if section.minimum() > level {
+        if section.minimum() > config.settings_level {
             section = SettingsSection::Appearance;
         }
-        show_settings_search(ui, &p, level, &mut section);
+        show_settings_search(ui, &p, config, &mut section, &mut action);
+        let level = config.settings_level;
         ui.add_space(16.0);
         let width = ui.available_width();
         if width < STACK_WIDTH {
@@ -831,6 +836,10 @@ pub fn show_settings_screen(
     });
 
     if action.open_experimental {
+        if config.settings_level < SettingsLevel::Experimental {
+            config.settings_level = SettingsLevel::Experimental;
+            action.config_changed = true;
+        }
         section = SettingsSection::Experimental;
     }
 
@@ -1038,8 +1047,9 @@ fn show_section_body(
 fn show_settings_search(
     ui: &mut Ui,
     p: &Palette,
-    level: SettingsLevel,
+    config: &mut AppConfig,
     active_section: &mut SettingsSection,
+    action: &mut SettingsAction,
 ) {
     let query_id = egui::Id::unique("settings/search_query");
     let mut query = ui
@@ -1048,7 +1058,8 @@ fn show_settings_search(
     let width = ui.available_width();
     search_field(ui, p, "settings_search", &mut query, "Search settings", width);
     if !query.trim().is_empty() {
-        let hits = search_settings(&query, level);
+        let current_level = config.settings_level;
+        let hits = search_settings(&query, current_level);
         ui.add_space(8.0);
         card(ui, p, |ui| {
             if hits.is_empty() {
@@ -1059,7 +1070,13 @@ fn show_settings_search(
                 if idx > 0 {
                     row_rule(ui, p);
                 }
-                if settings_search_result_row(ui, p, hit).clicked() {
+                let required = hit.minimum_level.max(hit.section.minimum());
+                let raises_level = required > current_level;
+                if settings_search_result_row(ui, p, hit, raises_level).clicked() {
+                    if raises_level {
+                        config.settings_level = required;
+                        action.config_changed = true;
+                    }
                     *active_section = hit.section;
                     query.clear();
                     ui.ctx().request_repaint();
@@ -1070,7 +1087,12 @@ fn show_settings_search(
     ui.data_mut(|data| data.insert_temp(query_id, query));
 }
 
-fn settings_search_result_row(ui: &mut Ui, p: &Palette, hit: &SettingsSearchHit) -> egui::Response {
+fn settings_search_result_row(
+    ui: &mut Ui,
+    p: &Palette,
+    hit: &SettingsSearchHit,
+    raises_level: bool,
+) -> egui::Response {
     let width = ui.available_width();
     let row_h = ui_row(40.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::click());
@@ -1103,8 +1125,9 @@ fn settings_search_result_row(ui: &mut Ui, p: &Palette, hit: &SettingsSearchHit)
 
     // Paint section badge on the right using Palette colors only.
     let badge_text = hit.section.label();
-    let badge_fill = Tone::Neutral.badge_fill(p);
-    let badge_color = p.status_text(Tone::Neutral.color(p), p.surface1.blend(badge_fill));
+    let badge_tone = if raises_level { Tone::Warning } else { Tone::Neutral };
+    let badge_fill = badge_tone.badge_fill(p);
+    let badge_color = p.status_text(badge_tone.color(p), p.surface1.blend(badge_fill));
     let badge_font = ui_font(Weight::Medium, 11.0);
     let badge_galley = ui
         .painter()
@@ -1116,10 +1139,15 @@ fn settings_search_result_row(ui: &mut Ui, p: &Palette, hit: &SettingsSearchHit)
         Vec2::new(badge_w, badge_h),
     );
     if p.win2k {
+        let fill = if badge_tone == Tone::Neutral {
+            win2k::FACE
+        } else {
+            win2k::WINDOW.blend(badge_fill)
+        };
         ui.painter().rect(
             badge_rect,
             CornerRadius::ZERO,
-            win2k::FACE,
+            fill,
             Stroke::new(1.0, win2k::SHADOW),
             StrokeKind::Inside,
         );
@@ -1153,7 +1181,16 @@ fn settings_search_result_row(ui: &mut Ui, p: &Palette, hit: &SettingsSearchHit)
         ui_font(Weight::Regular, 12.0),
         p.foreground_muted,
     );
-    resp
+    if raises_level {
+        tooltip(
+            resp,
+            p,
+            &format!("Switches Settings level to {}", hit.section.minimum().label()),
+            None,
+        )
+    } else {
+        resp
+    }
 }
 
 fn show_experimental_section(
@@ -3568,16 +3605,23 @@ mod tests {
         assert_eq!(config.settings_level, Standard);
         let simple: Vec<_> = SettingsSection::visible(Simple).collect();
         let standard: Vec<_> = SettingsSection::visible(Standard).collect();
+        let expert: Vec<_> = SettingsSection::visible(Expert).collect();
+        let experimental: Vec<_> = SettingsSection::visible(Experimental).collect();
         assert!(
             simple.contains(&Connection)
                 && simple.contains(&LocalDaemon)
                 && simple.contains(&Budgets)
-                && simple.contains(&Experimental)
         );
         assert!(!simple.contains(&Sidebar) && standard.contains(&Sidebar));
-        assert!(!standard.contains(&Doctor));
+        assert!(!standard.contains(&Doctor) && expert.contains(&Doctor));
+        assert!(!simple.contains(&SettingsSection::Experimental));
+        assert!(!standard.contains(&SettingsSection::Experimental));
+        assert!(!expert.contains(&SettingsSection::Experimental));
+        assert!(experimental.contains(&SettingsSection::Experimental));
         assert!(simple.iter().all(|item| standard.contains(item)));
-        assert!(SettingsSection::visible(Expert).eq(SettingsSection::ALL));
+        assert!(standard.iter().all(|item| expert.contains(item)));
+        assert!(expert.iter().all(|item| experimental.contains(item)));
+        assert!(SettingsSection::visible(Experimental).eq(SettingsSection::ALL));
     }
 
     #[test]
@@ -3699,12 +3743,12 @@ mod tests {
     }
 
     #[test]
-    fn experimental_section_renders_at_simple_level_and_toggles_and_resets() {
+    fn experimental_section_renders_at_experimental_level_and_toggles_and_resets() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let p = Palette::for_theme(ThemeKind::Light);
         let mut config = AppConfig::default();
-        config.settings_level = SettingsLevel::Simple;
+        config.settings_level = SettingsLevel::Experimental;
         let mut time = 0.0;
 
         let run_frame = |ctx: &egui::Context,
@@ -3867,33 +3911,36 @@ mod tests {
     }
 
     #[test]
-    fn search_settings_finds_experimental_section_and_toggles() {
+    fn search_settings_finds_experimental_at_any_level_and_raises_level_on_click() {
         assert!(search_settings("   ", SettingsLevel::Simple).is_empty());
 
-        let exp_hits = search_settings("experimental", SettingsLevel::Simple);
-        assert!(
-            exp_hits
-                .iter()
-                .any(|hit| hit.section == SettingsSection::Experimental && hit.title == "Experimental")
-        );
+        for level in SettingsLevel::ALL {
+            let exp_hits = search_settings("experimental", level);
+            assert!(
+                exp_hits
+                    .iter()
+                    .any(|hit| hit.section == SettingsSection::Experimental && hit.title == "Experimental"),
+                "Experimental section should be searchable at {level:?}"
+            );
 
-        let aot_hits = search_settings("porffor aot", SettingsLevel::Simple);
-        assert!(
-            aot_hits.iter().any(|hit| {
-                hit.section == SettingsSection::Experimental
-                    && hit.title == "Porffor AOT compiled plugins"
-            }),
-            "expected Porffor AOT hit in {aot_hits:?}"
-        );
+            let aot_hits = search_settings("porffor aot", level);
+            assert!(
+                aot_hits.iter().any(|hit| {
+                    hit.section == SettingsSection::Experimental
+                        && hit.title == "Porffor AOT compiled plugins"
+                }),
+                "expected Porffor AOT hit at {level:?} in {aot_hits:?}"
+            );
 
-        let catalog_hits = search_settings("plugin catalog", SettingsLevel::Simple);
-        assert!(
-            catalog_hits.iter().any(|hit| {
-                hit.section == SettingsSection::Experimental
-                    && hit.title == "Official daemon plugin catalog"
-            }),
-            "expected plugin catalog hit in {catalog_hits:?}"
-        );
+            let catalog_hits = search_settings("plugin catalog", level);
+            assert!(
+                catalog_hits.iter().any(|hit| {
+                    hit.section == SettingsSection::Experimental
+                        && hit.title == "Official daemon plugin catalog"
+                }),
+                "expected plugin catalog hit at {level:?} in {catalog_hits:?}"
+            );
+        }
 
         // Expert-only sections stay hidden from Simple search results.
         assert!(
@@ -3906,5 +3953,113 @@ mod tests {
                 .iter()
                 .any(|hit| hit.section == SettingsSection::Doctor)
         );
+        assert!(
+            search_settings("doctor", SettingsLevel::Experimental)
+                .iter()
+                .any(|hit| hit.section == SettingsSection::Doctor)
+        );
+
+        // Manager navigation raises SettingsLevel to Experimental when targeting experimental settings.
+        let mut level = SettingsLevel::Simple;
+        assert!(open_section_for_target("settings.experimental_aot_plugins", &mut level));
+        assert_eq!(level, SettingsLevel::Experimental);
+        assert_eq!(recall::<SettingsSection>(SECTION_KEY), Some(SettingsSection::Experimental));
+
+        let mut level = SettingsLevel::Standard;
+        assert!(open_section_by_name("experimental", &mut level));
+        assert_eq!(level, SettingsLevel::Experimental);
+
+        // Clicking an Experimental search hit raises SettingsLevel to Experimental and selects the section.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut config = AppConfig::default();
+        config.settings_level = SettingsLevel::Simple;
+        let mut active_section = SettingsSection::Appearance;
+        let mut action = SettingsAction::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("settings/search_query"),
+                "porffor aot".to_owned(),
+            );
+        });
+
+        let mut time = 0.0;
+        let mut run = |events: Vec<egui::Event>,
+                       config: &mut AppConfig,
+                       active_section: &mut SettingsSection,
+                       action: &mut SettingsAction|
+         -> Vec<(String, Pos2)> {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 600.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show_settings_search(ui, &p, config, active_section, action);
+                });
+            });
+            let update = out
+                .platform_output
+                .accesskit_update
+                .take()
+                .expect("accesskit nodes");
+            out.textures_delta.clear();
+            update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    let center = Pos2::new(
+                        (bounds.x0 + bounds.x1) as f32 * 0.5,
+                        (bounds.y0 + bounds.y1) as f32 * 0.5,
+                    );
+                    Some((node.label()?.to_owned(), center))
+                })
+                .collect()
+        };
+
+        let controls = run(Vec::new(), &mut config, &mut active_section, &mut action);
+        let hit_pos = controls
+            .iter()
+            .find(|(name, _)| name == "Porffor AOT compiled plugins in Experimental")
+            .unwrap_or_else(|| panic!("missing search hit in {controls:?}"))
+            .1;
+        time += 1.0;
+        run(
+            vec![egui::Event::PointerMoved(hit_pos)],
+            &mut config,
+            &mut active_section,
+            &mut action,
+        );
+        run(
+            vec![egui::Event::PointerButton {
+                pos: hit_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut active_section,
+            &mut action,
+        );
+        run(
+            vec![egui::Event::PointerButton {
+                pos: hit_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut config,
+            &mut active_section,
+            &mut action,
+        );
+
+        assert_eq!(config.settings_level, SettingsLevel::Experimental);
+        assert_eq!(active_section, SettingsSection::Experimental);
+        assert!(action.config_changed);
     }
 }

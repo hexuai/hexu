@@ -7084,7 +7084,7 @@ mod tests {
     fn toggling_experimental_setting_in_settings_view_invalidates_panes() {
         let (ctx, mut state) = test_ctx_and_state();
         ctx.enable_accesskit();
-        state.config.settings_level = crate::config::SettingsLevel::Simple;
+        state.config.settings_level = crate::config::SettingsLevel::Experimental;
         state.active_view = ActiveView::Settings;
         settings::open_experimental_section();
         let p = Palette::for_theme(ThemeKind::Light);

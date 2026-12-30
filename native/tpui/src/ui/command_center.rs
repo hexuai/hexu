@@ -3930,6 +3930,10 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
         Command::ExperimentalSettings => {
+            if state.config.settings_level < crate::config::SettingsLevel::Experimental {
+                state.config.settings_level = crate::config::SettingsLevel::Experimental;
+                state.config.save();
+            }
             crate::ui::settings::open_experimental_section();
             state.active_view = ActiveView::Settings;
         }
@@ -4302,7 +4306,12 @@ mod tests {
             Some(("1 on".into(), true))
         );
 
+        state.config.settings_level = crate::config::SettingsLevel::Simple;
         run(&ctx, &mut state, Item::Command(Command::ExperimentalSettings));
         assert_eq!(state.active_view, ActiveView::Settings);
+        assert_eq!(
+            state.config.settings_level,
+            crate::config::SettingsLevel::Experimental
+        );
     }
 }
