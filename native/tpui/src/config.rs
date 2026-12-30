@@ -196,6 +196,24 @@ impl WorkspaceIsolation {
     }
 }
 
+/// Layout of the Explorer Files tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FilesViewMode {
+    #[default]
+    Tree,
+    Folder,
+}
+
+impl FilesViewMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tree => "Tree",
+            Self::Folder => "Folder",
+        }
+    }
+}
+
 /// Where web links open when clicked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -922,6 +940,9 @@ pub struct AppConfig {
     /// Leaves changes of whitespace out of the diffs.
     #[serde(default)]
     pub hide_whitespace: bool,
+    /// Layout of the Explorer Files tab (inline tree or single-folder drill-down).
+    #[serde(default)]
+    pub explorer_files_view: FilesViewMode,
     /// Lists agents under each workspace in the sidebar.
     #[serde(default)]
     pub sidebar_show_agents: bool,
@@ -1104,6 +1125,7 @@ impl Default for AppConfig {
             sidebar_trailing: SidebarTrailing::Timestamp,
             workspace_names: WorkspaceNames::Title,
             hide_whitespace: false,
+            explorer_files_view: FilesViewMode::Tree,
             sidebar_show_agents: false,
             bundle_workspaces: true,
             focus_sets: Vec::new(),
@@ -2055,6 +2077,7 @@ mod tests {
         assert_eq!(config.sidebar_trailing, SidebarTrailing::Provider);
         assert_eq!((config.desktop_alerts, config.alerts), (false, AlertsConfig::default()));
         assert!(!config.hide_whitespace);
+        assert_eq!(config.explorer_files_view, FilesViewMode::Tree);
         assert_eq!(config.user_bubble_percent, DEFAULT_USER_BUBBLE_PERCENT);
         assert_eq!(
             config.space_hold_dictation_delay_ms,
@@ -2104,6 +2127,21 @@ mod tests {
             config.clamp();
             assert_eq!(config.space_hold_dictation_delay_ms, expected);
         }
+    }
+
+    #[test]
+    fn explorer_files_view_defaults_to_tree_and_roundtrips() {
+        let default = AppConfig::default();
+        assert_eq!(default.explorer_files_view, FilesViewMode::Tree);
+
+        let folder = AppConfig {
+            explorer_files_view: FilesViewMode::Folder,
+            ..AppConfig::default()
+        };
+        let encoded = serde_json::to_string(&folder).unwrap();
+        assert!(encoded.contains("\"explorerFilesView\":\"folder\""));
+        let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.explorer_files_view, FilesViewMode::Folder);
     }
 
     #[test]
