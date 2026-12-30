@@ -518,10 +518,7 @@ fn name_field(
     let field = text_field(ui, palette, "tab_name", &mut draft, "Name", ui.available_width(), FieldStyle::default());
     if opened {
         field.request_focus();
-        let mut edit = egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
-        let end = egui::text::CCursor::new(draft.chars().count());
-        edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::default(), end)));
-        egui::TextEdit::store_state(ui.ctx(), field.id, edit);
+        super::composer::select_all(ui.ctx(), field.id, &draft);
     }
     let new = draft.trim();
     let changed = !new.is_empty() && new != name;
