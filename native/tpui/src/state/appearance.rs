@@ -84,6 +84,8 @@ pub struct CommandCenterState {
     /// When the query was last changed, until a theme was chosen with the keys.
     pub typed_at: Option<f64>,
     pub selected_index: usize,
+    pub prefetch_pointer: Option<egui::Pos2>,
+    pub prefetch_from_pointer: bool,
     pub just_opened: bool,
     /// Previous frame was in files scope (triggers file fetch on entry).
     pub lists_files: bool,
@@ -104,6 +106,8 @@ impl CommandCenterState {
         self.typed_at = None;
         self.conversation_search.clear();
         self.selected_index = 0;
+        self.prefetch_pointer = None;
+        self.prefetch_from_pointer = true;
         self.scope = scope;
     }
 
@@ -152,6 +156,7 @@ impl AppState {
     /// Closes the command palette, reverts any live theme preview, and returns focus to the composer.
     pub fn close_command_center(&mut self, ctx: &egui::Context) {
         self.command_center.open = false;
+        self.prefetch_palette_highlight(ctx, None, None);
         self.command_center.confirming = false;
         self.restore_theme_preview(ctx);
         self.focus_composer = true;
