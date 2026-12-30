@@ -40,7 +40,7 @@ use crate::ui::units::show_units;
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, Tone, card, clicked_alone, empty_state, fact_row, first_baseline, hairline, hover_fill,
     notice, toggle_switch,
-    CONTROL_HEIGHT, muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_disclosure, paint_icon, paint_meter,
+    CONTROL_HEIGHT, cached_no_wrap_galley, muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_disclosure, paint_icon, paint_meter,
     paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     paint_vertical_rule, paint_waiting_ring, pointer_in, row_galley_top, search_field, segmented_control, selected_fill, text_tooltip,
     tooltip, truncated_galley, MenuRow, context_menu, has_open_menu, menu_caption, menu_note, menu_row, menu_separator,
@@ -3874,20 +3874,8 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
                 ui.painter()
                     .rect_stroke(seg, cr, Stroke::new(1.0, p.foreground), egui::StrokeKind::Inside);
             }
-            if seg.width() >= 68.0 {
-                let pct = (frac * 100.0).round() as u32;
-                let inner = format!("{} {pct}%", slice.label);
-                let text_col = share_text(p, slice.color, alpha);
-                paint_truncated_text(
-                    ui.painter(),
-                    seg.left() + 6.0,
-                    seg.center().y,
-                    (seg.width() - 12.0).max(0.0),
-                    &inner,
-                    ui_font(Weight::Medium, 10.5),
-                    text_col,
-                );
-            }
+            let pct = (frac * 100.0).round() as u32;
+            paint_share_label(ui.painter(), seg, &slice.label, &format!("{pct}%"), share_text(p, slice.color, alpha));
             if resp.clicked() {
                 if active {
                     view.filter.clear();
@@ -3920,6 +3908,22 @@ fn share_text(p: &Palette, color: Color32, alpha: f32) -> Color32 {
     let under = p.surface1.blend(neutral_fill(p)).blend(color.gamma_multiply(alpha));
     let text = if p.dark { Color32::WHITE } else { p.foreground };
     p.status_text(text, under)
+}
+
+/// The name and the figure in a segment of a share bar. A long name is cut, the figure never is.
+fn paint_share_label(painter: &egui::Painter, seg: Rect, name: &str, figure: &str, color: Color32) {
+    let font = ui_font(Weight::Medium, 10.5);
+    let figure = cached_no_wrap_galley(painter, figure, font.clone(), color);
+    let room = seg.width() - 16.0 - figure.size().x;
+    let name = truncated_galley(painter, name, font, color, room.max(0.0));
+    if room < 8.0 || (name.elided && room < 28.0) {
+        return;
+    }
+    let left = seg.left() + 6.0;
+    let end = left + name.size().x + 4.0;
+    for (x, galley) in [(left, name), (end, figure)] {
+        painter.galley(Pos2::new(x, row_galley_top(painter, seg.center().y, &galley)), galley, color);
+    }
 }
 
 /// Proportional disk-share bar above the Disk space folder list.
@@ -3997,19 +4001,8 @@ fn show_folder_footprint_bar(
                 ui.painter()
                     .rect_stroke(seg, cr, Stroke::new(1.0, p.foreground), egui::StrokeKind::Inside);
             }
-            if seg.width() >= 76.0 {
-                let inner = format!("{} {}", row.agent.project_label, format_memory(row.bytes()));
-                let text_col = share_text(p, color, alpha);
-                paint_truncated_text(
-                    ui.painter(),
-                    seg.left() + 6.0,
-                    seg.center().y,
-                    (seg.width() - 12.0).max(0.0),
-                    &inner,
-                    ui_font(Weight::Medium, 10.5),
-                    text_col,
-                );
-            }
+            let size = format_memory(row.bytes());
+            paint_share_label(ui.painter(), seg, &row.agent.project_label, &size, share_text(p, color, alpha));
             if resp.clicked() {
                 action = Some(Action::Open(row.agent.snapshot.id.clone()));
             }
@@ -6035,6 +6028,30 @@ mod tests {
                 && with_net.pid.is_some()
         );
         assert!(with_net.name > 200.0);
+    }
+
+    #[test]
+    fn a_share_label_cuts_the_name_and_keeps_the_figure() {
+        let ctx = egui::Context::default();
+        let mut shown = |width: f32| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let seg = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 18.0));
+                paint_share_label(ui.painter(), seg, "Not in the sidebar", "18%", Color32::WHITE);
+            });
+            out.textures_delta.clear();
+            let texts = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => {
+                    assert!(t.pos.x + t.galley.size().x <= 10.0 + width, "{width}");
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        assert_eq!(shown(200.0), ["Not in the sidebar", "18%"]);
+        let cut = shown(90.0);
+        assert!(cut[0].ends_with('…') && cut[1] == "18%", "{cut:?}");
+        assert!(shown(40.0).is_empty());
     }
 
     #[test]
