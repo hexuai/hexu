@@ -414,6 +414,11 @@ fn a_plugin_opens_only_web_pages_in_the_built_in_browser() {
     state.apply_aot_effects("sortie", open(link), &ctx);
     assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx).as_deref(), Some(link));
     assert!(state.toast.is_none());
+    for invalid in ["http://127.0.0.1:7777@evil.test/login#secret", "http://127.0.0.1:65536/login#secret",
+                    "https://example.org/login#secret", "http://127.0.0.1:7777/login#"] {
+        state.apply_aot_effects("sortie", open(invalid), &ctx);
+        assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx), None);
+    }
     state.apply_aot_effects("sortie", open("file:///etc/passwd#secret"), &ctx);
     assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx), None);
     assert!(state.toast.as_ref().is_some_and(|toast| !toast.0.contains("secret")));

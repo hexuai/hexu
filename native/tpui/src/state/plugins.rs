@@ -634,7 +634,9 @@ impl AppState {
                 }
                 crate::plugin_aot::PluginEffect::OpenBrowser { url } => {
                     // The address can hold a sign-in token, so the message leaves it out.
-                    if crate::browser::open_link_in_built_in_browser(ctx, &url).is_err() {
+                    if plugin_id == "sortie" && !sortie_manager_link(&url) {
+                        self.show_toast("Invalid Sortie Manager sign-in address");
+                    } else if crate::browser::open_link_in_built_in_browser(ctx, &url).is_err() {
                         self.show_toast("The plugin gave an address that is not a web page");
                     }
                 }
@@ -978,8 +980,9 @@ impl AppState {
         output: serde_json::Value,
     ) {
         self.aot_feed.answered = true;
-        self.plugin_rpc_cache
-            .insert(method.to_owned(), output.clone());
+        if (plugin_id, method) != ("sortie", "manager.open") {
+            self.plugin_rpc_cache.insert(method.to_owned(), output.clone());
+        }
         if let Some(rest) = method.strip_prefix("settings.")
             && let Some(sid) = rest
                 .strip_suffix(".read")
@@ -1177,7 +1180,7 @@ impl AppState {
 
         let Some((_, input)) = &self.sortie_confirmation else { return false };
         let (label, warning) = match input["action"].as_str() {
-            Some("release") => ("Release machine", "This may permanently delete the machine, files and cloud conversation."),
+            Some("release") => ("Release machine", "This may permanently delete the machine, files and associated conversation."),
             Some("sync") => ("Sync workspace", "Upload the workspace to ~/sortie-sync. Matching files will be overwritten. Check for secrets first."),
             _ => ("Stop workload", "The machine and its files will remain available."),
         };
@@ -1205,4 +1208,13 @@ impl AppState {
         }
         true
     }
+}
+
+fn sortie_manager_link(url: &str) -> bool {
+    let Some((port, token)) = url.strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.split_once("/login#")) else { return false };
+    port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p > 0)
+        && !token.is_empty()
+        && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }

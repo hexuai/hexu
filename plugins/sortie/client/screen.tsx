@@ -1,3 +1,4 @@
+import { managerTab } from "./web";
 import { openExternalUrl, useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
@@ -24,11 +25,58 @@ import {
   EmptyState,
 } from "./controls";
 import { unreachable, FailureNotice } from "./failure-notice";
-import { utc, age, SessionRow, SessionDetails } from "./session-display";
+import { backendLabel, utc, SessionRow, SessionDetails } from "./session-display";
 import { readLive, writeLive, useLoad, LoadOverview } from "./machine-load";
-import { terminalTitles, TerminalForm } from "./terminal-form";
+import { terminalTitles, TerminalForm, SessionActions } from "./terminal-form";
 
 const pageSize = 12;
+
+function Fleet({ theme, sessions, running }: {
+  theme: PluginScreenProps["theme"];
+  sessions: Session[];
+  running: Session[];
+}) {
+  const { colors } = theme;
+  const counts = (names: string[]) => {
+    const totals = new Map<string, number>();
+    for (const name of names) totals.set(name, (totals.get(name) ?? 0) + 1);
+    return Array.from(totals.entries()).sort((a, b) => b[1] - a[1]);
+  };
+  const backends = counts(sessions.map((row) => backendLabel(row.backend)));
+  const profiles = counts(running.map((row) => row.profile).filter(Boolean));
+  return (
+    <View style={{ gap: 10, padding: 12, borderRadius: 9, backgroundColor: colors.surface1,
+      borderWidth: 1, borderColor: colors.border }}>
+      <View style={{ flexDirection: "row", gap: 12 }}>
+        {["Machines", "Running", "Profiles"].map((label, index) => (
+          <View key={label} style={{ flex: 1, gap: 3 }}>
+            <SectionTitle theme={theme}>{label}</SectionTitle>
+            <Text style={{ fontSize: 22, fontWeight: "600",
+              color: index === 1 ? colors.statusSuccess : colors.foreground }}>
+              {String([sessions.length, running.length, profiles.length][index])}
+            </Text>
+          </View>
+        ))}
+      </View>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {backends.map(([name, count]) => (
+          <View key={name} style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 6,
+            backgroundColor: colors.surface2 }}>
+            <Text style={{ color: colors.accent, fontSize: small(theme), fontWeight: "600" }}>
+              {name + "  " + count}
+            </Text>
+          </View>
+        ))}
+      </View>
+      {profiles.length ? (
+        <Note theme={theme}>
+          {"Active · " + profiles.slice(0, 4).map(([name, count]) => name + " × " + count).join(" · ") +
+            (profiles.length > 4 ? " +" + (profiles.length - 4) : "")}
+        </Note>
+      ) : null}
+    </View>
+  );
+}
 
 type SortieScreenProps = PluginScreenProps & {
   /** Only in TurboPaseo's native client: opens a page in its built-in browser. */
@@ -65,7 +113,6 @@ function Sessions({
   const [page, setPage] = useState(0);
   const [error, setError] = useState<Failure | null>(null);
   const [loading, setLoading] = useState(true);
-  const [, setMinute] = useState(0);
   const startManager = useRpc(sortieManager);
   const [live, setLive] = useState(readLive);
   const [openingManager, setOpeningManager] = useState(false);
@@ -117,9 +164,7 @@ function Sessions({
 
   useEffect(() => {
     void refresh();
-    const clock = setInterval(() => setMinute((value) => value + 1), 60_000);
     return () => {
-      clearInterval(clock);
       request.current += 1;
       refreshing.current = false;
     };
@@ -158,6 +203,7 @@ function Sessions({
       session.id,
       session.machine,
       session.backend,
+      session.specs,
       session.profile,
       session.repo,
       session.branch,
@@ -214,17 +260,23 @@ function Sessions({
     if (openingManager) return;
     setOpeningManager(true);
     setManagerError(null);
+    let tab: ReturnType<typeof managerTab> = null;
     try {
+      if (!openBrowser) tab = managerTab();
       let reply = await startManager({});
       while (reply.pending) reply = await startManager({});
       if (reply.error) setManagerError(reply.error);
-      else if (navigation?.openBrowser && workspaceId)
-        navigation.openBrowser({ url: reply.url, workspaceId });
+      else if (!/^http:\/\/127\.0\.0\.1:[0-9]{1,5}\/login#[a-zA-Z0-9_-]+$/.test(reply.url))
+        throw new Error("Invalid Sortie Manager sign-in address.");
       else if (openBrowser) openBrowser(reply.url);
-      else await openExternalUrl(reply.url);
+      else if (tab) {
+        if (!tab.closed) tab.location.replace(reply.url);
+        tab = null;
+      } else await openExternalUrl(reply.url);
     } catch (error) {
       setManagerError(unreachable(error));
     }
+    tab?.close();
     setOpeningManager(false);
   }
 
@@ -253,7 +305,7 @@ function Sessions({
   const freshness = loading
     ? "Refreshing…"
     : snapshot
-    ? `${error ? "Stale, from" : "Updated"} ${age(snapshot.updatedAt)}`
+    ? `${error ? "Stale, from" : "Updated"} ${utc(snapshot.updatedAt)}`
     : "";
   const title = terminalAction
     ? terminalTitles[terminalAction]
@@ -264,12 +316,12 @@ function Sessions({
     : "Sortie sessions";
   const compactHeader = !shown && !terminalAction && (workspaceId !== "" || layout.compact);
   const actions = !terminalAction ? (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
       {!shown ? (
-        <IconButton
+        <Button
           theme={theme}
           icon="Globe"
-          label="Open Sortie Manager"
+          title="Open Sortie Manager"
           onPress={openManager}
           disabled={openingManager}
         />
@@ -413,6 +465,7 @@ function Sessions({
           />
         ) : snapshot ? (
           <View style={{ gap: 12 }}>
+            {matching.length ? <Fleet theme={theme} sessions={matching} running={running} /> : null}
             {overview}
             {sessions.length > 0 ? (
               <View
@@ -487,19 +540,26 @@ function Sessions({
               <View key={group.title} style={{ gap: 6 }}>
                 <SectionTitle theme={theme}>{group.title}</SectionTitle>
                 {group.rows.map((session) => (
-                  <SessionRow
-                    key={session.id}
-                    theme={theme}
-                    session={session}
-                    load={loadFailure ? undefined : load?.machines.find(
-                      (machine) => machine.id === session.id
-                    )}
-                    showRepo={!workspaceId}
-                    rowRef={(row) => {
-                      cards.current[session.id] = row;
-                    }}
-                    onPress={() => openSession(session)}
-                  />
+                  <View key={session.id} style={{ gap: 6, marginBottom: 6 }}>
+                    <SessionRow
+                      theme={theme}
+                      session={session}
+                      load={loadFailure ? undefined : load?.machines.find(
+                        (machine) => machine.id === session.id
+                      )}
+                      history={load?.history?.find((entry) => entry.id === session.id)}
+                      rowRef={(row) => {
+                        cards.current[session.id] = row;
+                      }}
+                      onPress={() => openSession(session)}
+                    />
+                    {!layout.compact && !workspaceId && group.isRunning ? (
+                      <SessionActions quick theme={theme} session={session} onTerminal={(action) => {
+                        openSession(session);
+                        setTerminalAction(action);
+                      }} />
+                    ) : null}
+                  </View>
                 ))}
               </View>
             ))}

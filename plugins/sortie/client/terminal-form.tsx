@@ -37,10 +37,12 @@ export const terminalTitles: Record<TerminalAction, string> = {
 };
 
 export function SessionActions({
+  quick = false,
   theme,
   session,
   onTerminal,
 }: {
+  quick?: boolean;
   theme: Theme;
   session: Session;
   onTerminal: (action: TerminalAction) => void;
@@ -69,13 +71,15 @@ export function SessionActions({
         {running ? action("sync", "RefreshCw") : null}
         {resume ? action("resume", "CirclePlay", "primary") : null}
         {action("attach", "Server")}
-        {action("follow", "FileText")}
+        {quick ? null : action("follow", "FileText")}
       </View>
-      <View style={{ height: 1, backgroundColor: theme.colors.border }} />
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {running ? action("stop", "CircleStop") : null}
-        {action("release", "Trash2", "danger")}
-      </View>
+      {quick ? null : <>
+        <View style={{ height: 1, backgroundColor: theme.colors.border }} />
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+          {running ? action("stop", "CircleStop") : null}
+          {action("release", "Trash2", "danger")}
+        </View>
+      </>}
     </View>
   );
 }
@@ -87,7 +91,7 @@ const explanations: Partial<Record<TerminalAction, string>> = {
     "Close the terminal to stop following the log. The workload keeps running.",
   stop: "This stops the workload and preserves its machine and files.",
   release:
-    "Release removes the machine and may permanently delete its cloud conversation and files. Sortie’s safety checks still apply.",
+    "Release removes the machine and may permanently delete its files and associated conversation. Sortie’s safety checks still apply.",
 };
 
 function Choices({
