@@ -90,6 +90,6 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
     bridge,
     "views",
     input,
-    ["archive", "arena_launch", "board_post", "memory_compress", "dictation_start", "sortie_stats", "sortie_open", "review_send"].includes(action),
+    ["archive", "arena_launch", "board_post", "memory_compress", "dictation_start", "sortie_stats", "sortie_open", "review_send", "bug_triage_start"].includes(action),
   );
 }

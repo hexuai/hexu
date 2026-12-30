@@ -291,7 +291,10 @@ export async function runSortieAction(
     const args = ["run", "--detach", `--backend=${input.backend}`, input.profile];
     const title = `Sortie launch - ${input.profile}`;
     const command = `sortie ${args.join(" ")}`;
-    if (input.dryRun) return { ok: true, title, command, requiresConfirmation: DESTRUCTIVE_ACTIONS.has(input.action), message: "Would run " + command };
+    if (input.dryRun || !input.confirm) {
+      return { ok: input.dryRun === true, title, command, requiresConfirmation: true,
+        message: input.dryRun ? "Would run " + command : "Confirm Sortie launch." };
+    }
     await deps.createTerminal({ name: title, command: "sortie", args });
     return {
       ok: true,

@@ -678,7 +678,7 @@ export function buildManagerAgentTools(deps: {
       name: "manager_sortie_action",
       title: "Run Sortie Session Action",
       description:
-        "Launch, attach, follow logs, resume, stop, or release a Sortie session inside a workspace terminal. Destructive actions (stop, release) require confirm: true and exact confirmation matching the session name or ID.",
+        "Launch, attach, follow logs, resume, stop, or release a Sortie session inside a workspace terminal. Launch requires confirm: true. Destructive actions (stop, release) require confirm: true and exact confirmation matching the session name or ID.",
       input: z.object({
         action: sortieActionKindSchema,
         workspaceId: z.string().min(1),

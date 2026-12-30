@@ -1,4 +1,5 @@
 import { arch, freemem, loadavg, platform, totalmem, uptime } from "node:os";
+import { execCommand } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "./context";
 import { z } from "zod";
 import { microvmAction, type subscriptionsAction, type systemAction, type SurfaceResult } from "../shared/surface";
@@ -44,6 +45,12 @@ export async function system(
   bridge: UiBridge,
   input: z.infer<typeof systemAction.input>,
 ): Promise<SurfaceResult> {
+  switch (input.action) {
+    case "tp_status": return tpDiagnostic(["status"], input.dryRun);
+    case "tp_doctor": return tpDiagnostic(["doctor"], input.dryRun);
+    case "tp_update_check": return tpDiagnostic(["update", "--check"], input.dryRun);
+    case "tp_migrate_preview": return tpDiagnostic(["migrate", "--dry-run"], input.dryRun);
+  }
   if (input.action === "hosts") return bridge.request("system", input);
   if (input.action === "switch_host") {
     if (!input.hostId) return { ok: false, message: "Specify hostId from hosts." };
@@ -100,6 +107,48 @@ export async function system(
       connection: ui.data ?? null,
     },
   };
+}
+
+async function tpDiagnostic(args: string[], dryRun?: boolean): Promise<SurfaceResult> {
+  const command = ["tp", ...args, "--json"].join(" ");
+  const check = preview({ dryRun }, false, command);
+  if (check) return check;
+  try {
+    const { stdout } = await execCommand("tp", [...args, "--json"], {
+      timeout: 20_000, maxBuffer: 1024 * 1024,
+    });
+    const value = JSON.parse(stdout);
+    const brief = (text: unknown) => typeof text === "string" ? text.slice(0, 240) : undefined;
+    const data: Record<string, unknown> = {};
+    switch (args[0]) {
+      case "status":
+        data.tpVersion = brief(value.tp_version);
+        data.daemonVersion = brief(value.version);
+        data.desktopRelease = brief(value.tpui_tag);
+        data.daemon = value.daemon ? {
+          pid: value.daemon.worker_pid ?? value.daemon.pid,
+          status: brief(value.daemon.status),
+        } : null;
+        break;
+      case "doctor":
+        data.issues = Array.isArray(value.issues) ? value.issues.slice(0, 12).map(brief) : [];
+        break;
+      case "update":
+        data.tp = value.tp_update_available;
+        data.daemon = value.paseo_update_available;
+        data.desktop = value.tpui_update_available;
+        break;
+      case "migrate":
+        data.counts = value.counts;
+        data.findings = Array.isArray(value.findings) ? value.findings.slice(0, 12).map(
+          (finding: Record<string, unknown>) => ({ severity: brief(finding.severity), summary: brief(finding.summary) }),
+        ) : [];
+        break;
+    }
+    return { ok: true, message: command, data };
+  } catch {
+    return { ok: false, message: command + " failed on the daemon host." };
+  }
 }
 
 // Keep the allowlist on the receiving side too, even if a newer window sends extra fields.

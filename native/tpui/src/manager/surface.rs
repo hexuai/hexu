@@ -76,12 +76,12 @@ impl AppState {
                 | ("layout", "close_tab")
                 | ("browser", "close")
                 | ("ports", "forward" | "reverse" | "stop_forward")
-                | ("views", "archive" | "arena_launch" | "board_post" | "memory_compress" | "dictation_start" | "sortie_stats" | "sortie_open" | "review_send")
+                | ("views", "archive" | "arena_launch" | "board_post" | "memory_compress" | "dictation_start" | "sortie_stats" | "sortie_open" | "review_send" | "bug_triage_start")
                 | ("subscriptions", "switch")
                 | ("system", "switch_host")
         );
         let result = if p["dryRun"] == true || (guarded && p["confirm"] != true)
-            || (domain == "resources" && p.get("dryRun").is_some_and(|v| v != false))
+            || ((guarded || domain == "resources") && p.get("dryRun").is_some_and(|v| v != false))
         {
             Err("Execution requires confirmation and dryRun off.")
         } else if p["workspaceId"]
@@ -632,6 +632,38 @@ impl AppState {
                 }
                 return Ok(data);
             }
+            "graph_classic" => {
+                let flat = match p["dimension"].as_str() {
+                    Some("2d") => Some(true),
+                    Some("3d") => Some(false),
+                    None => None,
+                    _ => return Err("Choose 2d or 3d."),
+                };
+                return crate::ui::agent_graph::manager_classic(self, ctx, flat, p["replay"].as_bool());
+            }
+            "vibe_options" => return crate::ui::vibe::manager_options(self, ctx, p),
+            "vibe_next_question" => return crate::ui::vibe::manager_next_question(self),
+            "arena_options" => {
+                if !self.config.builtin_plugin_uis.use_agent_arena() {
+                    return Err("Agent Arena is disabled.");
+                }
+                let scene = p.get("scene").map(|value| serde_json::from_value(value.clone()))
+                    .transpose().map_err(|_| "Unknown Arena scene.")?;
+                if let Some(scene) = scene {
+                    self.arena.set_theme(scene);
+                }
+                if let Some(show) = p["showDuel"].as_bool() {
+                    self.config.arena_visualizations = show;
+                    self.config.save();
+                }
+                let ws = self.selected_workspace_id.as_deref();
+                if let Some(sound) = p["sound"].as_bool() {
+                    self.arena.session_mut(ws).sound_enabled = sound;
+                }
+                let sound = self.arena.session(ws).sound_enabled;
+                return Ok(json!({"scene":self.arena.theme(),"sound":sound,
+                    "showDuel":self.config.show_arena_visualizations()}));
+            }
             "stroll" => {
                 if self.config.zen_mode {
                     return Err("Stroll is unavailable in Zen Mode.");
@@ -668,6 +700,9 @@ impl AppState {
                 }
             }
             "dictation_stop" => {
+                if self.vibe.active || self.manager.dictation.auto_send_on_final {
+                    return Err("Use the active microphone control to finish dictation.");
+                }
                 if self.dictation.is_recording() {
                     self.finish_dictation(ctx);
                 }
@@ -783,6 +818,31 @@ impl AppState {
                 self.config.zen_mode = p["enabled"].as_bool().unwrap_or(!self.config.zen_mode);
                 self.commit_manager_config_change(ctx);
             }
+            "bug_triage_start" | "bug_triage_follow" => {
+                use crate::bug_reports::{Action, Step};
+                let id = field(p, "caseId")?;
+                let case = self.bug_reports.case(id).ok_or("Unknown bug report case.")?;
+                if action == "bug_triage_follow" {
+                    let agent = case.run.as_ref().map(|run| &run.agent)
+                        .filter(|agent| self.agents.contains_key(*agent))
+                        .ok_or("This case has no available triage chat.")?
+                        .clone();
+                    self.select_agent(agent.clone());
+                    return Ok(json!({"agentId":agent}));
+                }
+                if case.is_under_way() || self.bug_reports.is_elsewhere()
+                    || self.bug_reports.problem(Step::Cause, &self.config.bug_reports, self).is_some()
+                {
+                    return Err("Triage cannot start. Open Bug Reports for details.");
+                }
+                self.bug_reports.act(Action::Begin {
+                    id: id.into(), step: Step::Cause,
+                    wish: p["text"].as_str().unwrap_or_default().into(),
+                });
+                self.bug_reports.open_case = Some(id.into());
+                self.open_view(ActiveView::BugReports);
+                return Ok(json!({"caseId":id,"requested":true}));
+            }
             "bug_triage" => {
                 if let Some(id) = p["caseId"].as_str() {
                     if self.bug_reports.case(id).is_none() {
@@ -808,6 +868,7 @@ impl AppState {
                             "workspaceId": c.workspace_id
                         })
                     })
+                    .take(30)
                     .collect::<Vec<_>>();
                 return Ok(json!({"cases":cases}));
             }
