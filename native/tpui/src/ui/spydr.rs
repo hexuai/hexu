@@ -1192,7 +1192,7 @@ impl Page<'_> {
             area.show_rows(ui, row, events.len(), |ui, shown| {
                 for &index in &events[shown] {
                     let event = &spydr.log()[index];
-                    let (clicked, menu) = self.show_event(ui, event, row);
+                    let (clicked, menu) = self.show_event(ui, event, index, row);
                     action = menu.or(action.take());
                     if clicked {
                         picked = Some(event.task);
@@ -1206,11 +1206,13 @@ impl Page<'_> {
         action
     }
 
-    fn show_event(&self, ui: &mut Ui, event: &Event, height: f32) -> (bool, Option<Action>) {
+    fn show_event(&self, ui: &mut Ui, event: &Event, index: usize, height: f32) -> (bool, Option<Action>) {
         let p = &self.p;
         let title = &self.spydr().tasks()[&event.task].title;
         let (icon, tint, text) = tell(&self.look, event);
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, height), Sense::click());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, height), Sense::hover());
+        let id = ui.scope_id().with(("activity_task", event.task, index));
+        let resp = ui.interact(rect, id, Sense::click());
         if resp.hovered() || resp.has_focus() {
             ui.painter().rect_filled(rect.expand2(Vec2::new(8.0, 0.0)), 6.0, p.foreground.gamma_multiply(0.07));
         }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::widgets::{context_menu, has_open_menu};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Hash)]
 pub(super) enum ChatTarget {
     Task,
     Active(Role, usize),

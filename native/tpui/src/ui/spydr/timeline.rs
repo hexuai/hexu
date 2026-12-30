@@ -336,7 +336,10 @@ pub(super) fn show(ui: &mut Ui, state: &AppState, look: &Look, run: TaskId, proj
 fn show_row(ui: &mut Ui, look: &Look, axis: Axis, row: &Span, task_title: &str, now: i64, height: f32) -> egui::Response {
     let p = &look.p;
     let width = (ui.available_width() - 12.0).max(1.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let attempt = row.role.map(|_| (row.start, row.end));
+    let id = ui.scope_id().with(("timeline_task", row.task, row.chat, attempt));
+    let response = ui.interact(rect, id, Sense::click());
     crate::render_cache::record_widget(&response);
     crate::render_cache::record_tooltip_rect(rect);
     let (track_left, track_right) = split(rect);
