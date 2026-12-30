@@ -1,6 +1,7 @@
 //! The help button of the sidebar: how the connection and this window are doing, and where to ask.
 
 use crate::icons::Icon;
+use crate::protocol::ServerInfo;
 use crate::state::{AppState, ConnectionState, RTT_HISTORY, format_latency};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
@@ -11,7 +12,7 @@ use egui::{Align, Color32, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::fmt::Write as _;
 
-const PANEL_WIDTH: f32 = 240.0;
+const PANEL_WIDTH: f32 = 268.0;
 /// Room for the value at the right of a trace, so that the bars stay put as it changes.
 const VALUE_WIDTH: f32 = 68.0;
 /// Bars in a trace, the newest at the right.
@@ -59,18 +60,80 @@ fn facts(state: &AppState) -> Vec<Fact> {
         }),
     });
     if let ConnectionState::Connected(info) = &state.connection {
-        let protocol = match crate::turbopaseo::negotiate_protocol_version(info.features.turbopaseo) {
+        let protocol = match info.wire_protocol_version() {
             0 => "Paseo".to_owned(),
             version => format!("TP{version}"),
         };
         facts.push(fact("Network protocol", protocol));
-        if !info.version.is_empty() {
-            facts.push(fact("Paseo daemon", info.version.clone()));
+        if let Some((label, value)) = daemon_fact(state, info) {
+            facts.push(fact(label, value));
         }
     }
-    facts.push(fact("tpui", crate::releases::version().to_owned()));
+    facts.push(fact(
+        "TurboPaseo UI",
+        format_ui_version(
+            crate::releases::release_tag(),
+            env!("CARGO_PKG_VERSION"),
+            crate::crash::REVISION,
+        ),
+    ));
     facts.push(fact("Workspaces", state.workspaces.len().to_string()));
     facts
+}
+
+fn local_tp_daemon(state: &AppState) -> Option<Option<&str>> {
+    if !crate::local_diff::is_local_daemon(&state.daemon_url) {
+        return None;
+    }
+    if let Some(tag) = state.tp_updates.running_turbopaseo_daemon() {
+        return Some(tag);
+    }
+    let tag = state.daemon_control.running_turbopaseo_daemon()?;
+    Some(tag.filter(|_| !state.tp_updates.daemon_needs_restart()))
+}
+
+fn daemon_fact(state: &AppState, info: &ServerInfo) -> Option<(&'static str, String)> {
+    let local_tp = local_tp_daemon(state);
+    let is_turbopaseo = info.is_turbopaseo_daemon() || local_tp.is_some();
+    let tag = info.turbopaseo_tag().or_else(|| local_tp.flatten());
+    let version = info.version.trim();
+
+    if is_turbopaseo {
+        let value = match (tag, version.is_empty()) {
+            (Some(tag), false) if !tag.contains(version) => format!("{version} · {tag}"),
+            (Some(tag), _) => tag.to_owned(),
+            (None, false) => format!("{version} · TurboPaseo"),
+            (None, true) => "TurboPaseo".to_owned(),
+        };
+        return Some(("TurboPaseo daemon", value));
+    }
+
+    (!version.is_empty()).then(|| ("Paseo daemon", version.to_owned()))
+}
+
+fn format_ui_version(release_tag: Option<&str>, pkg_version: &str, revision: &str) -> String {
+    let pkg_version = pkg_version.trim();
+    if let Some(tag) = release_tag.map(str::trim).filter(|tag| !tag.is_empty()) {
+        if !pkg_version.is_empty() && !tag.contains(pkg_version) {
+            return format!("{pkg_version} · {tag}");
+        }
+        return tag.to_owned();
+    }
+    let revision = revision.trim();
+    if !revision.is_empty() {
+        let (hash, dirty) = revision
+            .strip_suffix("-dirty")
+            .map_or((revision, false), |hash| (hash, true));
+        let short: String = hash.chars().take(7).collect();
+        if !short.is_empty() {
+            return if dirty {
+                format!("{pkg_version} ({short}-dirty)")
+            } else {
+                format!("{pkg_version} ({short})")
+            };
+        }
+    }
+    pkg_version.to_owned()
 }
 
 fn layout_text(us: f32) -> String {
@@ -317,8 +380,136 @@ mod tests {
         let text = diagnostics(&state);
         assert!(text.contains("Paseo daemon: 0.22.4\n"));
         assert!(text.contains("Network protocol: Paseo\n"));
+        assert!(text.contains("TurboPaseo UI: "));
         assert!(!text.contains("private.lan"), "{text}");
         state.connection = ConnectionState::Disconnected("ws://private.lan refused".into());
         assert!(!diagnostics(&state).contains("private.lan"));
+    }
+
+    #[test]
+    fn distinguishes_turbopaseo_and_stock_paseo_daemons() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.daemon_url = "ws://speedy3.lan:6767/ws".into();
+
+        // Stock upstream Paseo daemon keeps the "Paseo daemon" label.
+        connect(&mut state, r#"{"hostname":"stock.lan","version":"0.23.0"}"#);
+        let stock_texts = texts(&ctx, &state);
+        let stock_at = stock_texts.iter().position(|t| t == "Paseo daemon");
+        assert_eq!(stock_at.map(|i| stock_texts[i + 1].as_str()), Some("0.23.0"), "{stock_texts:?}");
+        assert!(!stock_texts.iter().any(|t| t == "TurboPaseo daemon"), "{stock_texts:?}");
+
+        // Remote TurboPaseo daemon (negotiated TP3, no explicit tag) shows TurboPaseo identity.
+        connect(
+            &mut state,
+            r#"{"hostname":"speedy3.lan","version":"0.23.0","features":{"turbopaseo":3}}"#,
+        );
+        let tp_texts = texts(&ctx, &state);
+        let tp_at = tp_texts.iter().position(|t| t == "TurboPaseo daemon");
+        assert_eq!(
+            tp_at.map(|i| tp_texts[i + 1].as_str()),
+            Some("0.23.0 · TurboPaseo"),
+            "{tp_texts:?}"
+        );
+        assert!(!tp_texts.iter().any(|t| t == "Paseo daemon"), "{tp_texts:?}");
+        let diag = diagnostics(&state);
+        assert!(diag.contains("TurboPaseo daemon: 0.23.0 · TurboPaseo\n"), "{diag}");
+        assert!(diag.contains("Network protocol: TP3\n"), "{diag}");
+        assert!(!diag.contains("speedy3.lan"), "{diag}");
+
+        // TurboPaseo daemon advertising an explicit release tag shows that tag directly.
+        connect(
+            &mut state,
+            r#"{"hostname":"speedy3.lan","version":"0.23.0","turbopaseoTag":"v0.23.0-tp-12","features":{"turbopaseo":3}}"#,
+        );
+        let tag_diag = diagnostics(&state);
+        assert!(tag_diag.contains("TurboPaseo daemon: v0.23.0-tp-12\n"), "{tag_diag}");
+
+        // Custom build tag without the Paseo version string includes both.
+        connect(
+            &mut state,
+            r#"{"hostname":"speedy3.lan","version":"0.23.0","buildTag":"nightly","features":{"turbopaseo":3}}"#,
+        );
+        let custom_diag = diagnostics(&state);
+        assert!(custom_diag.contains("TurboPaseo daemon: 0.23.0 · nightly\n"), "{custom_diag}");
+    }
+
+    #[test]
+    fn uses_local_tp_tag_only_for_current_local_daemon() {
+        let (_, mut state) = test_ctx_and_state();
+        let make_snap = |needs_restart: bool| crate::ui::settings::updates::TpUpdateSnapshot {
+            local: crate::tp::Local {
+                report: crate::tp::Report {
+                    prefix: "/home/u/.local".into(),
+                    tag: Some("v0.23.0-tp-12".into()),
+                    daemon: Some(crate::tp::Daemon {
+                        pid: Some(42),
+                        listen: Some("127.0.0.1:6767".into()),
+                    }),
+                    executable: Some("/home/u/.local/opt/turbopaseo/current/paseo-tp".into()),
+                    issues: if needs_restart {
+                        vec!["daemon is running an older release; run tp reload".into()]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                },
+                service: None,
+                is_switched: false,
+            },
+            check: None,
+            checked_at: String::new(),
+        };
+
+        connect(
+            &mut state,
+            r#"{"hostname":"localbox","version":"0.23.0","features":{"turbopaseo":3}}"#,
+        );
+        state.tp_updates.snapshot = Some(Ok(make_snap(false)));
+
+        // Local daemon picks up the cached tp release tag.
+        state.daemon_url = "ws://127.0.0.1:6767/ws".into();
+        assert!(
+            diagnostics(&state).contains("TurboPaseo daemon: v0.23.0-tp-12\n"),
+            "{}",
+            diagnostics(&state)
+        );
+
+        // Remote daemon must never inherit the local machine's tp tag.
+        state.daemon_url = "ws://speedy3.lan:6767/ws".into();
+        assert!(
+            diagnostics(&state).contains("TurboPaseo daemon: 0.23.0 · TurboPaseo\n"),
+            "{}",
+            diagnostics(&state)
+        );
+
+        // When the local daemon has not yet reloaded into a newly installed release, omit the newer tag.
+        state.daemon_url = "ws://127.0.0.1:6767/ws".into();
+        state.tp_updates.snapshot = Some(Ok(make_snap(true)));
+        assert!(
+            diagnostics(&state).contains("TurboPaseo daemon: 0.23.0 · TurboPaseo\n"),
+            "{}",
+            diagnostics(&state)
+        );
+    }
+
+    #[test]
+    fn formats_ui_version_with_release_tag_or_revision() {
+        assert_eq!(
+            format_ui_version(Some("v0.23.0-tp-12"), "0.23.0", "abcdef123456"),
+            "v0.23.0-tp-12"
+        );
+        assert_eq!(
+            format_ui_version(Some("nightly"), "0.23.0", "abcdef123456"),
+            "0.23.0 · nightly"
+        );
+        assert_eq!(
+            format_ui_version(None, "0.23.0", "510f7c4abcdef"),
+            "0.23.0 (510f7c4)"
+        );
+        assert_eq!(
+            format_ui_version(Some(""), "0.23.0", "510f7c4abcdef-dirty"),
+            "0.23.0 (510f7c4-dirty)"
+        );
+        assert_eq!(format_ui_version(None, "0.23.0", ""), "0.23.0");
     }
 }

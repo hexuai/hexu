@@ -178,6 +178,28 @@ impl DaemonControlState {
         self.pending_confirm.is_some()
     }
 
+    /// Cached local TurboPaseo daemon detection from `tp status --json`, if already loaded.
+    pub(crate) fn running_turbopaseo_daemon(&self) -> Option<Option<&str>> {
+        let status = self.status.as_ref()?.as_ref().ok()?;
+        if !status.is_running() {
+            return None;
+        }
+        let runs_tp = status
+            .daemon
+            .as_ref()
+            .and_then(|daemon| daemon.executable.as_deref())
+            .is_some_and(|exe| crate::releases::is_in_tp_prefix(std::path::Path::new(exe)));
+        if !runs_tp {
+            return None;
+        }
+        let tag = status
+            .tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty());
+        Some(tag)
+    }
+
     /// True if tests have injected a fake `tp` binary or we are outside `cfg!(test)`.
     fn can_spawn(&self) -> bool {
         !cfg!(test) || self.cli.program.is_some()
