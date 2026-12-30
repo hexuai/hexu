@@ -29,7 +29,7 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use agents::QUIET_WORKING_THRESHOLD_SECS;
+pub(crate) use agents::{CachedProviderControls, QUIET_WORKING_THRESHOLD_SECS};
 pub(crate) use appearance::{CommandCenterState, CommandScope, PreviewTheme};
 pub(crate) use attachments::{RemoteImageState, UserImage};
 pub(crate) use browser::BrowserUiState;
@@ -463,6 +463,7 @@ pub struct AppState {
 
     pub toast: Option<(String, Instant)>,
     pub frame_stats: FrameStats,
+    pub frame_pacer: crate::frame_pacer::SharedFramePacer,
     pub render_cache: crate::render_cache::RetainedFrameCache,
     pub panes: crate::pane::Panes,
     /// Cached wall-clock Unix seconds for the current frame.
@@ -470,9 +471,16 @@ pub struct AppState {
     pub client_msg_seq: u64,
     /// Unanswered sent messages `(agent, draft)` by message ID.
     unanswered: HashMap<String, UnansweredEntry>,
-    /// In-flight optimistic model/mode/thinking requests awaiting daemon acknowledgement.
+    /// In-flight optimistic model/mode/thinking/option requests awaiting daemon acknowledgement.
     pending_control_requests: HashMap<String, PendingControlRequest>,
     next_control_seq: u64,
+    /// Bounded cache of `provider.controls.list` responses keyed by `(provider, cwd, model, mode, thinking)`.
+    provider_controls_cache: HashMap<crate::protocol::ProviderControlsKey, CachedProviderControls>,
+    provider_controls_order: std::collections::VecDeque<crate::protocol::ProviderControlsKey>,
+    provider_controls_in_flight: HashSet<crate::protocol::ProviderControlsKey>,
+    pub(crate) provider_controls_hits: u64,
+    /// Active agents whose full controls/options have been requested or loaded for `(provider, model)`.
+    fetched_agent_controls: HashMap<String, (String, Option<String>)>,
     pub find: crate::ui::find::Find,
     /// The messages that wait for the agent on screen.
     pub queue: crate::queue::MessageQueue,
@@ -602,7 +610,6 @@ pub struct AppState {
     /// Whether this build looks for new releases, and what came of it.
     pub updates_itself: bool,
     pub update_status: crate::releases::ReleaseStatus,
-    pub update_note: Option<String>,
     pub check_updates_requested: bool,
     pub install_update_requested: bool,
     pub tp_updates: crate::ui::settings::updates::TpUpdatesState,
@@ -652,6 +659,7 @@ impl AppState {
         config.theme = theme;
         config.daemon_url = daemon_url.clone();
         let show_hud = config.show_fps_hud;
+        let max_fps = config.max_fps;
         // Started in a project, the app offers it. A desktop entry starts it in the home folder.
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let is_project = |dir: &std::path::PathBuf| dir.parent().is_some() && Some(dir) != home.as_ref();
@@ -680,7 +688,7 @@ impl AppState {
             changes: crate::pane::Changes::default(),
             theme,
             palette: Palette::for_theme(theme),
-            mono_font: crate::mono_font::Switch::new(&config.mono_font, theme == ThemeKind::Windows2000),
+            mono_font: crate::mono_font::Switch::new(&config.mono_font, theme.has_classic_font()),
             config,
             sidebar_tree: SidebarTree::default(),
             text_rendering,
@@ -802,6 +810,7 @@ impl AppState {
             bug_reports: crate::bug_reports::BugReports::default(),
             toast: None,
             frame_stats: FrameStats::new(show_hud),
+            frame_pacer: crate::frame_pacer::SharedFramePacer::new(max_fps),
             render_cache: crate::render_cache::RetainedFrameCache::default(),
             panes: crate::pane::Panes::default(),
             frame_now_secs: jiff::Timestamp::now().as_second(),
@@ -811,6 +820,11 @@ impl AppState {
             unanswered: HashMap::new(),
             pending_control_requests: HashMap::new(),
             next_control_seq: 0,
+            provider_controls_cache: HashMap::new(),
+            provider_controls_order: std::collections::VecDeque::new(),
+            provider_controls_in_flight: HashSet::new(),
+            provider_controls_hits: 0,
+            fetched_agent_controls: HashMap::new(),
             find: crate::ui::find::Find::default(),
             queue: crate::queue::MessageQueue::default(),
             slash_commands: HashMap::new(),
@@ -897,7 +911,6 @@ impl AppState {
             update_ready: false,
             updates_itself: false,
             update_status: crate::releases::ReleaseStatus::Idle,
-            update_note: None,
             check_updates_requested: false,
             install_update_requested: false,
             tp_updates: crate::ui::settings::updates::TpUpdatesState::default(),
@@ -1101,6 +1114,10 @@ impl AppState {
         self.bug_reports.disconnected();
         self.unanswered.clear();
         self.pending_control_requests.clear();
+        self.provider_controls_cache.clear();
+        self.provider_controls_order.clear();
+        self.provider_controls_in_flight.clear();
+        self.fetched_agent_controls.clear();
         self.pending_archives.clear();
         self.pending_detaches.clear();
         self.pending_permission_responses.clear();

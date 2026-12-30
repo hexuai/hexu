@@ -36,6 +36,8 @@ pub struct NewWorkspaceDraft {
     pub model: Option<String>,
     pub mode_id: Option<String>,
     pub thinking_option_id: Option<String>,
+    #[serde(default)]
+    pub provider_options: serde_json::Map<String, serde_json::Value>,
     pub subscription_account_id: Option<String>,
     /// The Daybreak switch of a Codex draft, once it was used.
     pub daybreak: Option<bool>,
@@ -122,23 +124,11 @@ impl AppState {
         {
             return Some(pid);
         }
-        // Longest prefix match (covers worktrees & subdirectories inside a project)
-        let mut best_len = 0usize;
-        let mut best_pid: Option<&str> = None;
-        for (root, pid) in &self.project_by_root {
-            if !self.project_icons.contains_key(pid) {
-                continue;
-            }
-            if norm.len() > root.len()
-                && norm.starts_with(root.as_str())
-                && norm.as_bytes().get(root.len()) == Some(&b'/')
-                && root.len() > best_len
-            {
-                best_len = root.len();
-                best_pid = Some(pid.as_str());
-            }
-        }
-        best_pid
+        // Walk ancestors from the closest one, even when this checkout has no icon.
+        norm.rmatch_indices('/').find_map(|(end, _)| {
+            let pid = self.project_by_root.get(&norm[..end])?;
+            (end > 0 && self.project_icons.contains_key(pid)).then_some(pid.as_str())
+        })
     }
 
     pub fn project_icon_for_project_id(&self, project_id: &str) -> Option<&(String, Arc<[u8]>)> {
@@ -462,6 +452,12 @@ impl AppState {
         }
         self.project_by_root.insert(root, id.clone());
         self.projects.insert(id, project);
+        self.projects_changed();
+    }
+
+    pub(super) fn projects_changed(&mut self) {
+        // Workspace groups and search results include project names and roots.
+        self.workspaces_version = self.workspaces_version.wrapping_add(1);
         self.sidebar_tree.mark_dirty();
     }
 

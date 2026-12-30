@@ -10,6 +10,149 @@ export const MAC_APP_EXECUTABLE = "TPUI";
 
 export type UpdateTarget = "tp" | "paseo-tp" | "tpui";
 
+/** Maps CLI `--only` aliases (`ui`, `daemon`) onto canonical component targets. */
+export function normalizeUpdateTarget(raw: string | undefined): UpdateTarget | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === "ui" || raw === "tpui") return "tpui";
+  if (raw === "daemon" || raw === "paseo-tp") return "paseo-tp";
+  if (raw === "tp") return "tp";
+  return undefined;
+}
+
+export interface GitHubReleaseAsset {
+  name: string;
+}
+
+export interface GitHubRelease {
+  tag_name: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: GitHubReleaseAsset[];
+}
+
+const VALID_TAG_RE = /^[A-Za-z0-9._-]+$/;
+
+export function isValidReleaseTag(tag: string): boolean {
+  return tag.length > 0 && VALID_TAG_RE.test(tag);
+}
+
+export function isTpuiTag(tag: string): boolean {
+  return tag.startsWith("tpui-v");
+}
+
+function tagNumbers(tag: string): number[] {
+  const numbers: number[] = [];
+  let current = "";
+  for (let i = 0; i < tag.length; i++) {
+    const code = tag.charCodeAt(i);
+    if (code >= 48 && code <= 57) {
+      current += tag[i];
+    } else if (current.length > 0) {
+      numbers.push(Number(current));
+      current = "";
+    }
+  }
+  if (current.length > 0) numbers.push(Number(current));
+  return numbers;
+}
+
+/** Compares two release tags (`> 0` means `a` is newer than `b`). Dedicated `tpui-v*` tags
+ * sort ahead of legacy `v*-tp-*` tags so `v0.23.0-tp-12 -> tpui-v1.0.0 -> tpui-v1.0.1`
+ * is strictly monotonic and never collides with daemon tags. */
+export function compareReleaseTags(a: string, b: string): number {
+  const trackA = isTpuiTag(a) ? 1 : 0;
+  const trackB = isTpuiTag(b) ? 1 : 0;
+  if (trackA !== trackB) return trackA - trackB;
+  const numsA = tagNumbers(a);
+  const numsB = tagNumbers(b);
+  const len = Math.min(numsA.length, numsB.length);
+  for (let i = 0; i < len; i++) {
+    if (numsA[i] !== numsB[i]) return numsA[i] - numsB[i];
+  }
+  return numsA.length - numsB.length;
+}
+
+export function isNewerTag(tag: string, than: string): boolean {
+  return compareReleaseTags(tag, than) > 0;
+}
+
+function hasAsset(release: GitHubRelease, assetName: string): boolean {
+  const assets = release.assets;
+  if (!Array.isArray(assets)) return false;
+  for (let i = 0; i < assets.length; i++) {
+    if (assets[i]?.name === assetName) return true;
+  }
+  return false;
+}
+
+function hasAnyAsset(release: GitHubRelease, assetNames: string[]): boolean {
+  for (let i = 0; i < assetNames.length; i++) {
+    if (hasAsset(release, assetNames[i])) return true;
+  }
+  return false;
+}
+
+/** Selects the newest non-draft, non-prerelease release containing `uiAsset` (supports both
+ * `tpui-v*` and legacy `v*-tp-*` tags). */
+export function selectLatestUiRelease(releases: GitHubRelease[], uiAsset: string): string | undefined {
+  let best: string | undefined;
+  for (let i = 0; i < releases.length; i++) {
+    const rel = releases[i];
+    if (!rel || rel.draft || rel.prerelease) continue;
+    if (!isValidReleaseTag(rel.tag_name)) continue;
+    if (!hasAsset(rel, uiAsset)) continue;
+    if (best === undefined || isNewerTag(rel.tag_name, best)) {
+      best = rel.tag_name;
+    }
+  }
+  return best;
+}
+
+/** Selects the newest non-draft, non-prerelease daemon release containing any of `daemonAssets`
+ * (`paseo-tp-*` or `tp-*`), skipping UI-only `tpui-v*` releases. */
+export function selectLatestDaemonRelease(releases: GitHubRelease[], daemonAssets: string[]): string | undefined {
+  let best: string | undefined;
+  for (let i = 0; i < releases.length; i++) {
+    const rel = releases[i];
+    if (!rel || rel.draft || rel.prerelease) continue;
+    if (!isValidReleaseTag(rel.tag_name) || isTpuiTag(rel.tag_name)) continue;
+    if (!hasAnyAsset(rel, daemonAssets)) continue;
+    if (best === undefined || isNewerTag(rel.tag_name, best)) {
+      best = rel.tag_name;
+    }
+  }
+  return best;
+}
+
+/** Resolves daemon and UI release tags independently from a GitHub releases list and an
+ * optional `/releases/latest` fallback tag. */
+export function resolveReleaseTags(input: {
+  releases?: GitHubRelease[];
+  fallbackLatest?: string;
+  uiAsset?: string;
+  daemonAssets: string[];
+}): { daemonTag: string | undefined; uiTag: string | undefined } {
+  const validFallback =
+    input.fallbackLatest !== undefined && isValidReleaseTag(input.fallbackLatest) ? input.fallbackLatest : undefined;
+  const fallbackDaemon = validFallback !== undefined && !isTpuiTag(validFallback) ? validFallback : undefined;
+  const fromListDaemon =
+    input.releases !== undefined ? selectLatestDaemonRelease(input.releases, input.daemonAssets) : undefined;
+  let daemonTag = fallbackDaemon;
+  if (fromListDaemon !== undefined && (daemonTag === undefined || isNewerTag(fromListDaemon, daemonTag))) {
+    daemonTag = fromListDaemon;
+  }
+
+  let uiTag =
+    input.releases !== undefined && input.uiAsset !== undefined
+      ? selectLatestUiRelease(input.releases, input.uiAsset)
+      : undefined;
+  if (uiTag === undefined) {
+    uiTag = daemonTag ?? validFallback;
+  }
+
+  return { daemonTag, uiTag };
+}
+
 export type UiInstallKind =
   | "tp-binary"
   | "tp-appimage"
@@ -36,7 +179,9 @@ export interface UiAssetSpec {
 
 export interface UpdateCheckReport {
   tag: string;
+  tpui_tag: string;
   current_tag: string | null;
+  current_tpui_tag: string | null;
   tp_version: string;
   tp_update_available: boolean;
   paseo_update_available: boolean;
@@ -361,6 +506,7 @@ export function windowsUiShimTarget(link: string, optDir: string): string | unde
 /** Evaluates `tp update --check` from fetched release checksums and local state. */
 export function buildUpdateCheckReport(input: {
   latestTag: string;
+  latestUiTag?: string;
   currentTag: string | undefined;
   tpVersion: string;
   hasPaseo: boolean;
@@ -371,6 +517,7 @@ export function buildUpdateCheckReport(input: {
   uiSupported: boolean;
   only: UpdateTarget | undefined;
 }): UpdateCheckReport {
+  const latestUiTag = input.latestUiTag ?? input.latestTag;
   const checkTp = input.only === undefined || input.only === "tp";
   const checkPaseo = input.only === undefined || input.only === "paseo-tp";
   const checkUi = input.only === undefined || input.only === "tpui";
@@ -387,18 +534,23 @@ export function buildUpdateCheckReport(input: {
   if (checkUi && input.uiSupported && input.remoteUiSha256 !== undefined) {
     if (input.installedUi === undefined) {
       // On Linux/Windows x64, `tp install`/`tp update` includes tpui when installing Paseo.
-      // When `--only tpui` is requested explicitly, an absent tpui is also installable.
+      // When `--only tpui` / `--only ui` is requested explicitly, an absent tpui is also installable.
       uiUpdate = input.only === "tpui" || !input.hasPaseo;
+    } else if (input.installedUi.tag !== undefined && isNewerTag(input.installedUi.tag, latestUiTag)) {
+      // Never offer a downgrade when a fallback tag is older than an already-installed tpui-v* build.
+      uiUpdate = false;
     } else if (input.installedUi.sha256 !== undefined) {
       uiUpdate = input.installedUi.sha256 !== input.remoteUiSha256;
     } else {
-      uiUpdate = input.installedUi.tag !== input.latestTag;
+      uiUpdate = input.installedUi.tag !== latestUiTag;
     }
   }
 
   return {
     tag: input.latestTag,
+    tpui_tag: latestUiTag,
     current_tag: input.currentTag ?? null,
+    current_tpui_tag: input.installedUi?.tag ?? null,
     tp_version: input.tpVersion,
     tp_update_available: tpUpdate,
     paseo_update_available: paseoUpdate,
@@ -409,17 +561,31 @@ export function buildUpdateCheckReport(input: {
 }
 
 export function formatUpdateCheckText(report: UpdateCheckReport): string {
-  const lines: string[] = [`latest release: ${report.tag}`];
-  const state = (available: boolean, current: string) =>
-    available ? `update available (${current} -> ${report.tag})` : `up to date (${current})`;
+  const lines: string[] = [];
+  if (report.only === "tpui") {
+    lines.push(`latest tpui release: ${report.tpui_tag}`);
+  } else if (report.only === null && report.tpui_tag !== report.tag) {
+    lines.push(`latest release: ${report.tag} (tpui: ${report.tpui_tag})`);
+  } else {
+    lines.push(`latest release: ${report.tag}`);
+  }
+  const state = (available: boolean, current: string, targetTag: string) =>
+    available ? `update available (${current} -> ${targetTag})` : `up to date (${current})`;
   if (report.only === null || report.only === "tp") {
-    lines.push(`tp: ${state(report.tp_update_available, report.tp_version)}`);
+    lines.push(`tp: ${state(report.tp_update_available, report.tp_version, report.tag)}`);
   }
   if (report.only === null || report.only === "paseo-tp") {
-    lines.push(`paseo-tp: ${state(report.paseo_update_available, report.current_tag ?? "not installed")}`);
+    lines.push(`paseo-tp: ${state(report.paseo_update_available, report.current_tag ?? "not installed", report.tag)}`);
   }
   if (report.only === null || report.only === "tpui") {
-    lines.push(`tpui: ${report.tpui_update_available ? `update available (-> ${report.tag})` : "up to date"}`);
+    const currentUi = report.current_tpui_tag;
+    if (report.tpui_update_available) {
+      lines.push(
+        `tpui: update available (${currentUi !== null ? `${currentUi} -> ${report.tpui_tag}` : `-> ${report.tpui_tag}`})`,
+      );
+    } else {
+      lines.push(`tpui: ${currentUi !== null ? `up to date (${currentUi})` : "up to date"}`);
+    }
   }
   return lines.join("\n");
 }

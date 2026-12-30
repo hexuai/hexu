@@ -640,16 +640,25 @@ impl AppState {
         }
         let existing_proj = proj.or_else(|| before.project.clone());
         let previous = &before.snapshot;
+        let runtime_changed = snap.provider != previous.provider || snap.model != previous.model;
+        snap.preserve_option_controls_from(previous);
         if snap.provider == previous.provider && (!snap.is_running() || previous.is_running()) {
             snap.rate_limit_notice_at = previous.rate_limit_notice_at;
         }
         note_status(&snap, previous.agent_status());
         let created_changed = snap.created_at != old_created;
+        let needs_controls = snap.controls.is_none();
         let entry = self.agent_entry(snap, existing_proj);
         let id = entry.snapshot.id.clone();
         let new_is_running = entry.snapshot.is_running();
         let new_waiting = waiting_background_work(&entry.snapshot);
         self.agents.insert(id.clone(), entry);
+        if runtime_changed {
+            self.fetched_agent_controls.remove(&id);
+        }
+        if needs_controls && self.selected_agent_id.as_deref() == Some(id.as_str()) {
+            self.ensure_agent_controls_loaded(&id);
+        }
         if old_waiting != new_waiting || old_was_running != new_is_running {
             self.maybe_refresh_schedules_for_agent(
                 &id,

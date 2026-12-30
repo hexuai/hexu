@@ -27,6 +27,7 @@ use crate::ui::find;
 use crate::ui::fit;
 use crate::ui::question::{short_title, show_question};
 use crate::ui::settings;
+use crate::ui::subagents::state_color;
 use crate::ui::widgets::paint_shimmer_text;
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, IconButton, MenuRow, ScrollKey, TextButton, Tone, cached_no_wrap_galley,
@@ -586,23 +587,35 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 }
             }
         }
-        _ => show_unconnected(ui, state, p),
+        _ => {
+            show_unconnected(ui, state, p);
+        }
     }
 }
 
-/// Placeholder before daemon data arrives.
-pub fn show_unconnected(ui: &mut Ui, state: &mut AppState, p: &Palette) {
-    match &state.connection {
-        ConnectionState::Connected(_) => {}
-        ConnectionState::Connecting(url) => {
-            empty_state(ui, p, Icon::Plug, "Connecting", url, None);
-        }
+/// Placeholder before daemon data arrives. Returns false, and shows nothing, while connected.
+pub fn show_unconnected(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
+    let clicked = unconnected_note(ui, p, &state.connection);
+    if clicked == Some(true) {
+        open_connection_settings(state);
+    }
+    clicked.is_some()
+}
+
+pub fn open_connection_settings(state: &mut AppState) {
+    settings::open_connection_section();
+    state.active_view = ActiveView::Settings;
+}
+
+/// Says that there is no connection, and why. Returns whether its button was clicked, or `None`
+/// while connected.
+pub fn unconnected_note(ui: &mut Ui, p: &Palette, connection: &ConnectionState) -> Option<bool> {
+    match connection {
+        ConnectionState::Connected(_) => None,
+        ConnectionState::Connecting(url) => Some(empty_state(ui, p, Icon::Plug, "Connecting", url, None)),
         ConnectionState::Disconnected(reason) => {
             let settings = TextButton::new(ButtonKind::Secondary, "Connection settings");
-            if empty_state(ui, p, Icon::Plug, "Not connected", reason, Some(settings)) {
-                settings::open_connection_section();
-                state.active_view = ActiveView::Settings;
-            }
+            Some(empty_state(ui, p, Icon::Plug, "Not connected", reason, Some(settings)))
         }
     }
 }
@@ -705,7 +718,7 @@ pub fn show_timeline_for(
         providers: &state.providers,
         provider: agent.map(|a| a.provider.as_str()),
         model: agent.and_then(|a| {
-            Some(model_name(&state.providers, &a.provider, a.model.as_deref()?).to_owned())
+            Some(model_name(&state.providers, &a.provider, a.model.as_deref()?).into_owned())
         }),
         thinking: agent.and_then(|a| thinking_name(&state.providers, a)),
         usage: agent.and_then(|a| a.last_usage.as_ref()),
@@ -1377,7 +1390,7 @@ fn scroll_to_bottom_button(
     painter.rect_filled(rect.shrink(1.0), radius, hover_fill(p).gamma_multiply(glow));
     let arrow = Pos2::new(rect.left() + 17.0, center.y);
     let progress = (1.0 - below / scroll_range.max(1.0)).clamp(0.0, 1.0);
-    let ring = if unseen { tint } else { p.accent };
+    let ring = if unseen { tint } else { p.accent_text() };
     // The Windows 2000 theme has a scroll bar that says the same.
     if !p.win2k {
         painter.circle_stroke(arrow, 9.5, Stroke::new(1.5, ring.gamma_multiply(0.22)));
@@ -2036,7 +2049,7 @@ fn show_next_row(
             let active = end.is_none() && ctx.live;
             let folds = ctx.opts.display == ChatDisplay::CollapseTurns && folded_until(rows, i + 1, ctx.live).is_some();
             let above = ui.cursor().top();
-            match execution_timeline::show(ui, ctx.p, &rows[i], turn_rows, active) {
+            match execution_timeline::show(ui, ctx.p, &rows[i], turn_rows, active, ctx.opts.tool_icons) {
                 execution_timeline::Action::Jump(row) => {
                     remember(&turn_key(rows[i].id), true);
                     ctx.execution_selection.set(Some(row));
@@ -2161,7 +2174,7 @@ fn show_working(
     let cy = rect.center().y;
     let icon_pos = Pos2::new(rect.left() + ICON_X, cy);
     if is_quiet {
-        paint_icon(ui, Icon::CircleAlert, icon_pos, 15.0, p.status_warning);
+        paint_icon(ui, Icon::TriangleAlert, icon_pos, 15.0, p.status_warning);
     } else {
         paint_spinner(ui.painter(), icon_pos, 5.5, p.dot_running, ctx.anim_time);
     }
@@ -2514,9 +2527,10 @@ fn show_user_message(
     let mut parsed = parsed
         .as_ref()
         .map(|parsed| parsed.lock().unwrap_or_else(PoisonError::into_inner));
+    let text_palette = p.on_card();
     let paragraph = parsed
         .as_mut()
-        .and_then(|md| md.single_paragraph_galley(ui, p, style.font_size, max_text));
+        .and_then(|md| md.single_paragraph_galley(ui, &text_palette, style.font_size, max_text));
     let galley = (!markdown && !text.is_empty()).then(|| {
         let body = Weight::Regular.font_id(ctx.opts.content_font_size);
         wrapped_galley(ui, text, body, p.foreground, max_text)
@@ -2569,9 +2583,9 @@ fn show_user_message(
         let mut has_above = false;
         if let Some(md) = parsed.as_mut() {
             if let Some(galley) = paragraph {
-                md.render_single_paragraph(ui, p, galley, ctx.cwd);
+                md.render_single_paragraph(ui, &text_palette, galley, ctx.cwd);
             } else {
-                md.render(ui, p, style, ctx.cwd);
+                md.render(ui, &text_palette, style, ctx.cwd);
             }
             has_above = true;
         } else if let Some(galley) = galley {
@@ -2742,13 +2756,15 @@ fn show_message_footer(
         parts.push((None, format!("{} reported", format_cost(cost))));
     }
     let color = p.foreground_extra_muted;
+    // The icons of Windows 2000 have 16 pixels.
+    let mark = if p.win2k { 16.0 } else { 12.0 };
     let mut x = child.cursor().left();
     let line = Rect::from_x_y_ranges(x..=row.right(), row.y_range());
     for (i, (icon, text)) in parts.into_iter().enumerate() {
         let font = ui_font(Weight::Regular, 12.0);
         let dot = if i > 0 { 12.0 } else { 0.0 };
         let galley = cached_no_wrap_galley(ui.painter(), &text, font, color);
-        let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
+        let icon_w = if icon.is_some() { mark + 6.0 } else { 0.0 };
         if x + dot + icon_w + galley.size().x > row.right() {
             break;
         }
@@ -2757,7 +2773,7 @@ fn show_message_footer(
             x += dot - 2.0;
         }
         if let Some(icon) = icon {
-            paint_icon(ui, icon, Pos2::new(x + 7.0, row.center().y), 12.0, color);
+            paint_icon(ui, icon, Pos2::new(x + 1.0 + mark / 2.0, row.center().y), mark, color);
             x += icon_w;
         }
         let at = Pos2::new(x, row_galley_top(ui.painter(), row.center().y, &galley));
@@ -2791,7 +2807,7 @@ fn summary_metrics<'a>(
         .filter_map(|label| {
             let metric = metrics.iter().find(|m| m.label.eq_ignore_ascii_case(label))?;
             let value = metric_value(ctx.providers, ctx.provider, metric);
-            Some((None, if label == "Cache" { format!("{value} cached") } else { value.to_owned() }))
+            Some((None, if label == "Cache" { format!("{value} cached") } else { value.into_owned() }))
         })
 }
 
@@ -2800,11 +2816,11 @@ fn metric_value<'a>(
     providers: &'a [ProviderSnapshotEntry],
     provider: Option<&str>,
     metric: &'a AgentMetric,
-) -> &'a str {
+) -> std::borrow::Cow<'a, str> {
     if metric.label.eq_ignore_ascii_case("Model") {
         model_name(providers, provider.unwrap_or_default(), &metric.value)
     } else {
-        &metric.value
+        metric.value.as_str().into()
     }
 }
 
@@ -2852,7 +2868,7 @@ fn show_metric_table(ui: &mut Ui, ctx: &RowContext<'_>, metrics: &[AgentMetric])
             _ => None,
         };
         let value = metric_value(ctx.providers, ctx.provider, metric);
-        show_metric(ui, ctx.p, &metric.label, value, tone);
+        show_metric(ui, ctx.p, &metric.label, &value, tone);
     }
 }
 
@@ -3642,7 +3658,7 @@ fn show_reasoning(
             };
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| md.render(ui, ctx.p, style, ctx.cwd));
+                .show(ui, |ui| md.render(ui, &ctx.p.on_card(), style, ctx.cwd));
         });
     });
     if clicked {
@@ -3963,12 +3979,7 @@ pub(super) fn show_linked_subagents(
                                 Some(model) => format!("{} · {}", desc.state_label(), model),
                                 None => desc.state_label().to_owned(),
                             };
-                            let meta_color = match desc.agent_status() {
-                                AgentStatus::Running => p.dot_running,
-                                AgentStatus::Failed => p.dot_danger,
-                                AgentStatus::RateLimited => p.dot_rate_limit,
-                                _ => p.foreground_muted,
-                            };
+                            let meta_color = state_color(p, desc.agent_status(), p.surface1);
                             ui.label(
                                 egui::RichText::new(meta)
                                     .font(ui_font(Weight::Regular, 12.0))
@@ -4312,7 +4323,17 @@ pub(super) fn show_known_detail(
             if drew.replace(true) {
                 show_rule(ui, style);
             }
-            show_diff(ui, d, style);
+            if p.win2k && style.wrap {
+                // A sunken field, like the code in the other parts of the card.
+                egui::Frame::new()
+                    .outer_margin(Margin { left: 12, right: 12, top: 10, bottom: 10 })
+                    .fill(p.on_card().surface2)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .inner_margin(Margin::same(1))
+                    .show(ui, |ui| show_diff(ui, d, style));
+            } else {
+                show_diff(ui, d, style);
+            }
         }
         if let Some(body) = detail_body(d).filter(|s| !s.trim().is_empty()) {
             let allow_md = !is_code_or_shell_tool(d);
@@ -4818,7 +4839,7 @@ mod tests {
         }]))
         .expect("providers");
         let metric = |label: &str, value: &str| AgentMetric { label: label.into(), value: value.into(), tone: None };
-        let told = |metric: &AgentMetric| metric_value(&providers, Some("codex"), metric).to_owned();
+        let told = |metric: &AgentMetric| metric_value(&providers, Some("codex"), metric).into_owned();
         assert_eq!(told(&metric("Model", "gpt-9-sol")), "GPT-9 Sol");
         assert_eq!(told(&metric("Model", "older-model")), "older-model");
         assert_eq!(told(&metric("Tokens", "gpt-9-sol")), "gpt-9-sol");
@@ -5527,6 +5548,9 @@ mod tests {
         assert_eq!(tool_icon("SendMessage", None), Icon::MessageSquare);
         assert_eq!(tool_icon("send_input", None), Icon::MessageSquare);
         assert_eq!(tool_icon("send_message", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("post_message", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("Board post", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("Read board", None), Icon::MessageSquare);
         assert_eq!(tool_icon("wait_agent", None), Icon::Clock);
         assert_eq!(tool_icon("close_agent", None), Icon::CircleStop);
         assert_eq!(tool_icon("TaskStop", None), Icon::CircleStop);

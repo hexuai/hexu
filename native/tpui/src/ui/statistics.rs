@@ -237,7 +237,7 @@ fn project_name(state: &AppState, folder: &str) -> String {
 fn name_of(state: &AppState, data: &Data, part: Part, key: &str, provider: &str) -> String {
     match part {
         Part::Model if key.is_empty() => "Unknown model".to_owned(),
-        Part::Model => model_name(&state.providers, provider, key).to_owned(),
+        Part::Model => model_name(&state.providers, provider, key).into_owned(),
         Part::Effort => effort_name(key),
         Part::Provider => provider_name(&state.providers, key),
         Part::Project => project_name(state, key),
@@ -1244,8 +1244,8 @@ fn show_notes(
             .to_owned(),
     );
     notes.push(
-        "Favorites are what had the most requests. The favorite prompt is from what you sent through \
-         Paseo on this computer. Messages from other agents, schedules and restarts are not in it."
+        "Favorites are what had the most requests. The favorite prompt is from what you sent on \
+         this computer. Messages from other agents, schedules and restarts are not in it."
             .to_owned(),
     );
     notes.push(

@@ -11,7 +11,8 @@ use crate::ui::plugins::list_card;
 use crate::ui::scratch::time_ago;
 use crate::ui::widgets::{
     CONTROL_HEIGHT, MenuRow, SelectStyle, empty_state, hairline, lines_tooltip, menu_row, muted, paint_cached_text,
-    paint_hover, paint_icon, paint_meter, paint_truncated_text, search_field, segmented_control, select, selected_fill,
+    paint_hover, paint_icon, paint_meter, paint_selection, paint_truncated_text, search_field, segmented_control, select,
+    selected_fill,
     tooltip,
 };
 use egui::{Align, Align2, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
@@ -346,7 +347,7 @@ fn usage_row(ui: &mut Ui, p: &Palette, skill: &SkillStats, view: View, top: &Top
         egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, name)
     });
     if selected {
-        ui.painter().rect_filled(rect, 6, selected_fill(p));
+        paint_selection(ui.painter(), p, rect, 6, selected_fill(p));
     } else {
         let hot = response.hovered() || response.has_focus();
         paint_hover(ui, p, response.id, rect, CornerRadius::same(6), hot);

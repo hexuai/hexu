@@ -5,7 +5,7 @@
 //! end of a frame. A pen is one step off the grey it stands for, so a line that is not turned into
 //! a bevel still has the right colour.
 
-use crate::icons::{FileIcon, Icon};
+use crate::icons::{BrandIcon, FileIcon, Icon};
 use egui::emath::GuiRounding as _;
 use egui::epaint::RectShape;
 use egui::layers::ShapeIdx;
@@ -776,6 +776,7 @@ fastframe_icons::icons! {
         AdminTools => "admin-tools",
         Back => "back",
         Bell => "bell",
+        BellOff => "bell-off",
         Book => "book",
         Branch => "branch",
         BrandAntigravity => "brand-antigravity",
@@ -784,14 +785,16 @@ fastframe_icons::icons! {
         BrandCursor => "brand-cursor",
         BrandGemini => "brand-gemini",
         BrandGrok => "brand-grok",
+        BrandMicroagent => "brand-microagent",
         BrandMistral => "brand-mistral",
+        BrandMuse => "brand-muse",
         BrandOpenAi => "brand-openai",
         BrandOpenCode => "brand-opencode",
         BrandPi => "brand-pi",
         BrandQwen => "brand-qwen",
+        BrandZai => "brand-zai",
         Bug => "bug",
         Calendar => "calendar",
-        Cards => "cards",
         CdAudio => "cd-audio",
         Chart => "chart",
         Chat => "chat",
@@ -803,6 +806,7 @@ fastframe_icons::icons! {
         Computer => "computer",
         Copy => "copy",
         CopyToFolder => "copy-to-folder",
+        CreditCard => "credit-card",
         Cut => "cut",
         Database => "database",
         DateTime => "date-time",
@@ -821,6 +825,7 @@ fastframe_icons::icons! {
         FileConfig => "file-config",
         FileWeb => "file-web",
         Filter => "filter",
+        Flag => "flag",
         Folder => "folder",
         FolderBranch => "folder-branch",
         FolderOpen => "folder-open",
@@ -829,6 +834,7 @@ fastframe_icons::icons! {
         Forward => "forward",
         FullScreen => "full-screen",
         Gamepad => "gamepad",
+        Gauge => "gauge",
         Gear => "gear",
         Globe => "globe",
         Help => "help",
@@ -853,6 +859,7 @@ fastframe_icons::icons! {
         MoveToFolder => "move-to-folder",
         Network => "network",
         NetworkConnection => "network-connection",
+        NewChat => "new-chat",
         NewFolder => "new-folder",
         NewWindow => "new-window",
         Package => "package",
@@ -950,7 +957,8 @@ pub fn drawing_in(icon: Icon, tint: Color32) -> Drawing {
 pub const fn drawing(icon: Icon) -> Drawing {
     use Win2kIcon as W;
     let art = match icon {
-        Icon::Activity | Icon::Gauge => W::MonitorGraph,
+        Icon::Activity => W::MonitorGraph,
+        Icon::Gauge => W::Gauge,
         Icon::Archive => W::FileArchive,
         Icon::ArrowDown => W::Down,
         Icon::ArrowLeft => W::Back,
@@ -959,7 +967,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::ArrowUp => W::Send,
         Icon::Bell => W::Bell,
         Icon::BellDot => W::Question,
-        Icon::BellOff | Icon::VolumeX => W::SpeakerOff,
+        Icon::BellOff => W::BellOff,
         Icon::Blocks => W::AddRemove,
         Icon::BookOpen => W::Book,
         Icon::Bot => W::Robot,
@@ -1008,6 +1016,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::ImageOff => W::ImageMissing,
         Icon::Import => W::CopyToFolder,
         Icon::Info => W::Info,
+        Icon::Issue => W::Flag,
         Icon::KeyRound => W::Key,
         Icon::LayoutGrid => W::ViewIcons,
         Icon::Leaf => W::Tree,
@@ -1047,6 +1056,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::Waypoints => W::Workgroup,
         Icon::Disc3 => W::CdAudio,
         Icon::Volume2 => W::Speaker,
+        Icon::VolumeX => W::SpeakerOff,
         Icon::Server => W::Server,
         Icon::Settings => W::Gear,
         Icon::ShieldCheck => W::Shield,
@@ -1056,7 +1066,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::Sparkles => W::Wizard,
         Icon::SquareDot => W::Edit,
         Icon::SquareKanban => W::FolderTasks,
-        Icon::SquarePen => W::NewFolder,
+        Icon::SquarePen => W::NewChat,
         Icon::SquarePlus => W::Add,
         Icon::SquareSlash => W::Keyboard,
         Icon::SquareTerminal => W::Terminal,
@@ -1072,7 +1082,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::Undo2 => W::Undo,
         Icon::Unlink => W::Unlink,
         Icon::Users => W::Users,
-        Icon::Wallet => W::Cards,
+        Icon::Wallet => W::CreditCard,
         Icon::Wrench => W::AdminTools,
         Icon::Zap => W::Lightning,
         Icon::BrandAntigravity => W::BrandAntigravity,
@@ -1081,11 +1091,14 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::BrandCopilot => W::BrandCopilot,
         Icon::BrandGemini => W::BrandGemini,
         Icon::BrandGrok => W::BrandGrok,
+        Icon::BrandMicroagent => W::BrandMicroagent,
         Icon::BrandMistral => W::BrandMistral,
+        Icon::BrandMuse => W::BrandMuse,
         Icon::BrandOpenAi => W::BrandOpenAi,
         Icon::BrandOpenCode => W::BrandOpenCode,
         Icon::BrandPi => W::BrandPi,
         Icon::BrandQwen => W::BrandQwen,
+        Icon::BrandZai => W::BrandZai,
         Icon::Check => return Drawing::Glyph(Glyph::Tick),
         Icon::ChevronDown => return Drawing::Glyph(Glyph::Down),
         Icon::ChevronLeft => return Drawing::Glyph(Glyph::Left),
@@ -1095,6 +1108,26 @@ pub const fn drawing(icon: Icon) -> Drawing {
         _ => return Drawing::Tinted,
     };
     Drawing::Art(art)
+}
+
+/// The mark of a provider or model.
+pub const fn brand_drawing(brand: BrandIcon) -> Win2kIcon {
+    match brand {
+        BrandIcon::Antigravity => Win2kIcon::BrandAntigravity,
+        BrandIcon::Claude => Win2kIcon::BrandClaude,
+        BrandIcon::Cursor => Win2kIcon::BrandCursor,
+        BrandIcon::Copilot => Win2kIcon::BrandCopilot,
+        BrandIcon::Gemini => Win2kIcon::BrandGemini,
+        BrandIcon::Grok => Win2kIcon::BrandGrok,
+        BrandIcon::Microagent => Win2kIcon::BrandMicroagent,
+        BrandIcon::Mistral => Win2kIcon::BrandMistral,
+        BrandIcon::Muse => Win2kIcon::BrandMuse,
+        BrandIcon::OpenAi => Win2kIcon::BrandOpenAi,
+        BrandIcon::OpenCode => Win2kIcon::BrandOpenCode,
+        BrandIcon::Pi => Win2kIcon::BrandPi,
+        BrandIcon::Qwen => Win2kIcon::BrandQwen,
+        BrandIcon::Zai => Win2kIcon::BrandZai,
+    }
 }
 
 /// The icon for a file, by what the file holds.
@@ -1231,7 +1264,7 @@ fn split_ligatures(font: &mut [u8]) -> Option<()> {
     Some(())
 }
 
-/// The interface fonts of this theme: Tahoma in front of those of the other themes.
+/// The interface fonts of this theme and of Windows XP: Tahoma in front of those of the other themes.
 pub fn fonts() -> FontDefinitions {
     use fastframe_fonts::Weight;
     let mut fonts = fastframe_fonts::FontSetup::default().definitions();

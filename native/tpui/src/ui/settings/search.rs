@@ -156,7 +156,14 @@ const GROUPS: &[Destination] = &[
         "Plugins",
         "extensions installed enabled discover catalog directory install updates reload remove logs source author built in pages browser yolo subscriptions aliases computer use ui",
     ),
-    advanced(group(Plugins, "Compiled plugins", "experimental aot porffor cache build"), Expert),
+    advanced(
+        group(
+            Plugins,
+            "Compiled plugins",
+            "cache build from source compile all",
+        ),
+        SettingsLevel::Experimental,
+    ),
     group(Connection, "Daemon", "websocket url pairing link password save reconnect status fingerprint default"),
     group(
         Connection,
@@ -176,6 +183,16 @@ const GROUPS: &[Destination] = &[
     group(Doctor, "Doctor", "health check issues warnings report json run again"),
     group(Doctor, "Daemon", "endpoint listener port executable"),
     group(Doctor, "Installation", "release prefix paseo home folders"),
+    group(
+        SettingsSection::Experimental,
+        "Experimental",
+        "experimental preview beta labs flags unstable opt in reset all",
+    ),
+    group(
+        SettingsSection::Experimental,
+        "Features",
+        "porffor aot compiled plugins tsx ts native shared library official daemon plugin catalog bundles registry",
+    ),
     group(
         Updates,
         "Updates",
@@ -299,7 +316,12 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
             for (index, item) in results.into_iter().flatten().enumerate().skip(start).take(PAGE) {
                 let selected = index == state.cursor;
                 let detail = if item.level > *level {
-                    if item.level == Expert { "Switch to Expert" } else { "Switch to Standard" }
+                    match item.level {
+                        SettingsLevel::Experimental => "Switch to Experimental",
+                        Expert => "Switch to Expert",
+                        Standard => "Switch to Standard",
+                        SettingsLevel::Simple => item.section.label(),
+                    }
                 } else if item.section.label() != item.heading {
                     item.section.label()
                 } else {
@@ -389,6 +411,14 @@ mod tests {
         frame(None, "sidebar");
         assert_eq!(frame(Some(Key::ArrowDown), ""), (Appearance, SettingsLevel::Simple, false));
         assert_eq!(frame(Some(Key::Enter), ""), (Sidebar, Expert, true));
+
+        // Searching an Experimental feature from Expert raises the level to Experimental on Enter.
+        frame(Some(Key::F), "");
+        frame(None, "porffor aot");
+        assert_eq!(
+            frame(Some(Key::Enter), ""),
+            (SettingsSection::Experimental, SettingsLevel::Experimental, true)
+        );
     }
 
     #[test]
@@ -410,9 +440,17 @@ mod tests {
             ("fps hud", "Diagnostics", Expert),
             ("agent shell", "Running agents", Expert),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),
+            ("porffor aot", "Features", SettingsLevel::Experimental),
+            ("daemon plugin catalog", "Features", SettingsLevel::Experimental),
+            ("experimental", "Experimental", SettingsLevel::Experimental),
         ] {
             let item = search_settings(query).next().unwrap();
             assert_eq!((item.heading, item.level), (heading, level));
         }
+        assert!(search_settings("plugin catalog").any(|item| {
+            item.section == SettingsSection::Experimental
+                && item.heading == "Features"
+                && item.level == SettingsLevel::Experimental
+        }));
     }
 }
