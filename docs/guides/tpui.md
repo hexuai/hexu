@@ -322,7 +322,7 @@ Use the reset icon beside a control to restore its default. **Reset to defaults*
 **Resources** shows CPU, RAM, disk, network, DB activity, and processes (agents/terminals/scripts) by project/agent (**Simple**/**Standard**/**Expert**), plus per-project disk, FS/SQLite stats, leftover systemd units, scratch files, sessions/memories, and cleanup. Menu beside **Refresh** sets daemon CPU limit ([limits](daemon.md#memory-and-cpu-limits)).
 
 To let background work yield CPU and disk time, enable **Settings → Experimental → Automatic resource QoS**. Then
-turn on **Auto-optimize** in Resources on a local host outside Flatpak. Both switches default to off.
+turn on **Auto-optimize** above the process list of Resources on a local host outside Flatpak. Both switches default to off.
 Select **High**, **Normal** (default), **Low** or **Background** on an agent row. Focused and High agents
 stay responsive. Under sustained CPU, memory, disk activity or free space pressure, TPUI lowers priority
 for Low and Background agents and heavy Normal consumers. Hover the status badge to see recent changes.

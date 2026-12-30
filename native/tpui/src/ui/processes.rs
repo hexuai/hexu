@@ -1196,16 +1196,12 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         } else {
             "Inspect agent processes and their CPU, memory and disk use.".to_owned()
         };
-        let separate_qos = state.resource_qos_available() && ui.available_width() < ui_row(560.0);
         page_header(ui, &p, "Resources", &subtitle, |ui| {
             if available || view.is_database_open() {
                 refresh = TextButton::new(ButtonKind::Secondary, "Refresh")
                     .icon(Icon::RefreshCw)
                     .show(ui, &p)
                     .clicked();
-            }
-            if !separate_qos {
-                qos_header(ui, state, &mut auto_optimize);
             }
             // The smallest windows have no room beside the title.
             let fits = ui.available_width() >= ui_row(32.0);
@@ -1218,10 +1214,6 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 }
             }
         });
-        if separate_qos {
-            ui.horizontal(|ui| qos_header(ui, state, &mut auto_optimize));
-            ui.add_space(6.0);
-        }
         let modes = [
             (ResourceMode::Simple, "Simple"),
             (ResourceMode::Standard, "Standard"),
@@ -1397,7 +1389,21 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             ProcessView::Suggestions => "Filter suggestions",
         };
         let width = ui.available_width().min(ui_row(320.0));
-        if search_field(ui, &p, "process_filter", &mut view.filter, hint, width).changed() {
+        let has_qos = view.view == ProcessView::Running && state.resource_qos_available();
+        let beside = ui.available_width() >= ui_row(560.0);
+        let filter = ui.horizontal(|ui| {
+            let filter = search_field(ui, &p, "process_filter", &mut view.filter, hint, width);
+            if has_qos && beside {
+                ui.add_space(8.0);
+                qos_header(ui, state, &mut auto_optimize);
+            }
+            filter
+        });
+        if has_qos && !beside {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| qos_header(ui, state, &mut auto_optimize));
+        }
+        if filter.inner.changed() {
             view.fold_depth = None;
             view.built_from = None;
             view.scratch.invalidate();
