@@ -883,7 +883,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let thinking_options = selected_model
         .and_then(|m| m.thinking_options.as_deref())
         .unwrap_or(&[]);
-    let route_family = use_subscriptions
+    let route_family = (use_subscriptions && subscriptions.show_composer_pill)
         .then(|| subscriptions.providers.get(&draft.provider))
         .flatten();
     let accounts: Vec<&SubscriptionAccount> = route_family
@@ -891,7 +891,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             subscriptions
                 .accounts
                 .iter()
-                .filter(|a| a.family == *family && !a.disabled)
+                .filter(|a| a.family == *family && a.selectable(subscriptions.auto_switch))
                 .collect()
         })
         .unwrap_or_default();
@@ -935,11 +935,15 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         .collect();
     let chosen_account = match draft.subscription_account_id.as_deref() {
         Some(id) => accounts.iter().find(|a| a.id == id),
-        None => accounts.iter().find(|a| a.is_default),
+        None => route_family
+            .and_then(|family| subscriptions.next_account.get(family).or_else(|| subscriptions.paced_next.get(family)))
+            .and_then(|id| accounts.iter().find(|a| a.id == *id))
+            .or_else(|| accounts.iter().find(|a| a.next_agent_until.is_some()))
+            .or_else(|| accounts.iter().find(|a| a.is_default)),
     }
     .copied();
     let active_sub = chosen_account.filter(|a| !a.is_api());
-    let used = active_sub.and_then(|a| a.max_used_percent());
+    let used = active_sub.and_then(super::composer::current_usage);
     let account_at = (!accounts.is_empty()).then(|| {
         let base = chosen_account.map_or("Account", |a| a.label.as_str());
         let text = match used {
@@ -1059,7 +1063,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             let follows_default = draft.subscription_account_id.is_none();
             let row = MenuRow {
                 icon: Some(Icon::Undo2),
-                label: "Follow the default",
+                label: "Automatic",
                 selected: follows_default,
                 ..Default::default()
             };
@@ -1068,12 +1072,14 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             }
             menu_separator(ui, p);
             for (account, detail) in rows {
-                let gauge = account.max_used_percent().map(|pct| quota_gauge(p, pct));
+                let gauge = super::composer::current_usage(account).map(|pct| quota_gauge(p, pct));
+                let summary = super::composer::picker_summary(account);
                 let row = MenuRow {
                     icon: gauge.is_none().then_some(Icon::CircleUserRound),
                     gauge,
                     label: &account.label,
-                    detail,
+                    detail: summary.as_deref().unwrap_or(detail),
+                    usage_note: if summary.is_some() { detail } else { "" },
                     selected: draft.subscription_account_id.as_deref() == Some(account.id.as_str()),
                     ..Default::default()
                 };

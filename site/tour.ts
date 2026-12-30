@@ -95,6 +95,16 @@ export const tour: Chapter[] = [
     ],
   },
   {
+    label: "Subscriptions",
+    title: "Choose an account with room to work",
+    summary: "Compare five-hour and weekly limits across accounts. See which account gets the next agent and when each quota resets.",
+    guide: "tpui.md#subscriptions",
+    steps: [
+      { label: "Dark", seconds: 5, theme: "dark", shot: "tpui-subscriptions", alt: "Claude and Codex accounts with model quotas, credits and a banked reset" },
+      { label: "Light", seconds: 5, theme: "light", shot: "tpui-subscriptions-light", alt: "Account limits, routing priorities and reset times in the light theme" },
+    ],
+  },
+  {
     label: "Themes",
     title: "Signature themes",
     summary: "Switch desktops without changing your workspace. Pick a look to try it here.",
