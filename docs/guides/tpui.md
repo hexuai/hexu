@@ -119,7 +119,7 @@ TurboPaseo **Start**, **Reload** (worker only; update launcher or Restart if mis
 
 **+** opens libghostty-vt terminal or browser; all daemon clients (incl. mobile, Standard Paseo 0.23.0) share terminals (size/colors follow last active).
 
-Drag agent, terminal, browser, or Computer Use tab to pane edge to split; drop header on pane center to swap. Right-click: split, **Show in place of**, close.
+Drag agent, terminal, browser, or Computer Use tab to pane edge to split; drop header on pane center to swap. Right-click: split, **Show in place of**, close. Drag the boundary to resize panes. In **Settings → Text and layout**, set **Split pane gap** from 0 to 12 px (reset restores 2 px).
 
 | Action | Default (`Cmd` on macOS) |
 | --- | --- |
