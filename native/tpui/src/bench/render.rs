@@ -790,8 +790,8 @@ mod tests {
 
     #[test]
     fn retained_curtain_matches_mesh_replay_over_the_same_live_conversation() {
-        let Some(render) = offscreen::render_state() else { return };
         alone(|| {
+            let Some(render) = offscreen::render_state() else { return };
             crate::pane::use_gpu(Some(render.clone()));
             crate::pane::keep(false);
             let mut app = scene("ThemeChange");
