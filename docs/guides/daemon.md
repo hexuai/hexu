@@ -141,7 +141,7 @@ tp term attach review
 - `tp term capture <id-or-label> [--lines <N>] [--raw]`: screen+scrollback (`-n`/`--lines`, `--raw` ANSI).
 - `tp term send <id-or-label> <text...> [--literal]`: expands `Enter`, `Tab`, `C-c`, etc. unless `--literal`.
 - `tp term attach <id-or-label>`: raw TTY, live resize, `Ctrl-]` detach, auto-reconnect across disconnects/restarts.
-- `tp term kill <id-or-label>` / `--orphans [--dry-run] [--workspace <id>]`: stop one or reap orphaned detached sessions (keeps workspace scripts/attached clients).
+- Use `tp term kill <id-or-label> [--workspace <id>]` to stop one terminal. Use `tp term kill --orphans [--dry-run] [--workspace <id>]` to reap or preview orphaned detached sessions. Orphan cleanup preserves workspace scripts and attached terminals.
 - `tp events [--type <filter>] [--agent <id>] [--workspace <id>] [--json]`: read-only WS stream until `SIGINT`/`SIGTERM`/stdout close. `--type`: comma-separated categories/names/globs (e.g. `agent,terminal --json`); narrow with `--agent` (ID/prefix) or `--workspace`.
 
 ### Updates and rollback
@@ -299,7 +299,7 @@ Keep mounted while active; Git reflinks need same XFS mount (benchmark stock Git
 
 ## Scripts and agents
 
-Defaults: text in TTY, JSON elsewhere (`-o`/`--output auto|text|json`, `--json`, `-q`/`--quiet`). `tp --version`, `tp --help`/`-h`. Results→stdout; progress/hints/errors→stderr. Non-interactive/JSON never prompts ([migration options](#migration-options)).
+Output defaults to text in a terminal and JSON elsewhere. Use `--output auto|text|json` (`-o`) to select a format, `--json` to select JSON, or `--quiet` (`-q`) to suppress progress. Results go to stdout. Progress, recovery hints and errors go to stderr. `tp --help` (`-h`) and `tp --version` return plain text. Use `tp schema` for machine-readable command information. Non-interactive and JSON runs skip [migration prompts](#migration-options).
 
 Build the [Rust CLI](../../src/tp) with `make tp`. Run `make tp-check` to test redirects, checksums, installation, updates, removal and output against a mock release server. The CLI uses distinct exit codes. `tp schema` follows [clispec](https://clispec.dev) 0.2 and text errors follow the 0.3 draft.
 

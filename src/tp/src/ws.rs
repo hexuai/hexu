@@ -26,9 +26,33 @@ pub fn valid_lock(j: &Json) -> bool {
     true
 }
 pub fn lock(home: &Path) -> Option<Json> {
-    let mut j: Json = serde_json::from_str(&read(home.join("paseo.pid"))?).ok()?;
+    read_lock(home).ok().flatten()
+}
+fn read_lock(home: &Path) -> Result<Option<Json>> {
+    let path = home.join("paseo.pid");
+    let hint = "run tp doctor for this daemon home, then tp start if it is stopped";
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(error(
+                "io",
+                format!("cannot read daemon lock {}: {e}", path.display()),
+            )
+            .hint(hint));
+        }
+    };
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut j: Json = serde_json::from_str(&raw)
+        .ok()
+        .filter(|j: &Json| daemon::pid(j).is_some() && j["startedAt"].is_string())
+        .ok_or_else(|| {
+            error("parse", format!("invalid daemon lock {}", path.display())).hint(hint)
+        })?;
     if !valid_lock(&j) {
-        return None;
+        return Ok(None);
     }
     if j.s("ownerEndpoint").is_empty()
         && !j.s("listen").is_empty()
@@ -41,7 +65,7 @@ pub fn lock(home: &Path) -> Option<Json> {
     {
         j["ownerEndpoint"] = worker["ownerEndpoint"].clone()
     }
-    Some(j)
+    Ok(Some(j))
 }
 #[derive(Debug)]
 struct Endpoint {
@@ -298,34 +322,58 @@ impl Session {
             .or_else(|| var("PASEO_HOST"))
             .filter(|s| !s.trim().is_empty());
         let local = if explicit.is_none() {
-            lock(&p.home).unwrap_or_default()
+            read_lock(&p.home)?.unwrap_or_default()
         } else {
             Json::Null
         };
         let owner = !local.s("ownerEndpoint").is_empty();
-        let e = if let Some(v) = &explicit {
-            endpoint(v)?
-        } else if owner {
-            endpoint(local.s("ownerEndpoint"))?
-        } else if !local.s("listen").is_empty() {
-            endpoint(local.s("listen"))?
-        } else {
+        let configured = if explicit.is_none() && !owner && local.s("listen").is_empty() {
             let cfg = settings::daemon(&p.home);
             if let Some(msg) = cfg.issue {
-                return Err(error("parse", msg));
+                return Err(settings::daemon_config_error(msg));
             }
-            endpoint(&cfg.endpoint)?
+            Some(cfg.endpoint)
+        } else {
+            None
         };
+        let (raw, source) = if let Some(v) = &explicit {
+            (
+                v.as_str(),
+                if c.has("host") {
+                    "--host"
+                } else {
+                    "PASEO_HOST"
+                },
+            )
+        } else if owner {
+            (local.s("ownerEndpoint"), "paseo.pid ownerEndpoint")
+        } else if let Some(v) = &configured {
+            (v.as_str(), "daemon.listen")
+        } else {
+            (local.s("listen"), "paseo.pid listen")
+        };
+        let retry = if explicit.is_some() {
+            "Check the address and port, then try tp term list --host HOST:PORT"
+        } else {
+            "Run tp doctor for this daemon home, then tp start if it is stopped"
+        };
+        let e = endpoint(raw).map_err(|mut e| {
+            e.message = format!("{source}: {}", e.message);
+            let hint = match e.hint.take() {
+                Some(detail) => format!("{detail}. {retry}"),
+                None => retry.into(),
+            };
+            e.hint(hint)
+        })?;
         let ws = open(&e).map_err(|msg| {
             error(
                 "unavailable",
-                format!("cannot connect to Paseo daemon at {}: {msg}", e.display),
+                format!(
+                    "cannot connect to Paseo daemon at {} ({source}): {msg}",
+                    e.display
+                ),
             )
-            .hint(if c.has("host") {
-                "check --host and that the remote daemon is reachable"
-            } else {
-                "start the daemon with: tp start"
-            })
+            .hint(retry)
         })?;
         let mut s = Self {
             ws,
@@ -380,22 +428,33 @@ impl Session {
                 }
                 Frame::Json(j) if j["type"] == "hello.rejected" => {
                     let r = j["reason"].as_str().unwrap_or("rejected");
-                    return Err(failure(format!(
-                        "daemon rejected connection ({r}): {}",
-                        j["message"].as_str().unwrap_or(r)
-                    )));
+                    let hint = match r {
+                        "incorrect_password" | "password_required" => {
+                            "set PASEO_PASSWORD to the daemon password, or correct the password in the endpoint, then retry"
+                        }
+                        "incompatible_protocol" => {
+                            "run tp update --check to check for a compatible release"
+                        }
+                        _ => retry,
+                    };
+                    let message = j["message"].as_str().map_or_else(
+                        || format!("daemon rejected connection ({r})"),
+                        |message| format!("daemon rejected connection ({r}): {message}"),
+                    );
+                    return Err(failure(message).hint(hint));
                 }
                 Frame::Json(j) if j["type"] == "hello.challenge" => {
                     return Err(failure(
-                        "daemon requires paired device key authentication; set PASEO_PASSWORD or connect via local owner socket",
-                    ));
+                        "daemon requires paired device key authentication",
+                    ).hint("set PASEO_PASSWORD if password access is enabled, or run tp term list on the daemon host using its local home"));
                 }
-                Frame::Closed => return Err(failure("daemon connection closed before handshake")),
+                Frame::Closed => {
+                    return Err(failure("daemon connection closed before handshake").hint(retry));
+                }
                 Frame::Tick => {
-                    return Err(failure(format!(
-                        "daemon handshake timed out ({})",
-                        e.display
-                    )));
+                    return Err(
+                        failure(format!("daemon handshake timed out ({})", e.display)).hint(retry),
+                    );
                 }
                 _ => {}
             }
@@ -430,9 +489,18 @@ impl Session {
             MaybeTlsStream::Rustls(s) => s.sock.timeout(d)?,
             _ => {}
         }
-        match self.ws.read() {
+        let message = loop {
+            match self.ws.read() {
+                Err(tungstenite::Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {}
+                result => break result,
+            }
+        };
+        match message {
             Ok(Message::Text(t)) => {
-                let mut j: Json = serde_json::from_str(&t).unwrap_or_default();
+                let mut j: Json = serde_json::from_str(&t).map_err(|e| {
+                    failure(format!("daemon sent invalid WebSocket JSON: {e}"))
+                        .hint("check the endpoint and run tp doctor on the daemon host")
+                })?;
                 if j["type"] == "session" {
                     j = j["message"].take()
                 }
@@ -463,14 +531,26 @@ impl Session {
             self.receive(d)
         }
     }
-    pub fn flush(&mut self, ms: u64) {
-        if self.ws.send(Message::Ping(Default::default())).is_err() {
-            return;
-        }
+    pub fn flush(&mut self, ms: u64) -> Result {
+        self.ws
+            .send(Message::Ping(Default::default()))
+            .map_err(failure)?;
         let until = Instant::now() + Duration::from_millis(ms);
-        while let Ok(f) = self.receive(until.saturating_duration_since(Instant::now())) {
-            if matches!(f, Frame::Pong | Frame::Tick | Frame::Closed) {
-                break;
+        loop {
+            match self.receive(until.saturating_duration_since(Instant::now()))? {
+                Frame::Pong => return Ok(()),
+                Frame::Tick => {
+                    return Err(error(
+                        "timeout",
+                        "daemon did not acknowledge the WebSocket ping",
+                    ));
+                }
+                Frame::Closed => {
+                    return Err(failure(
+                        "daemon connection closed before the WebSocket ping was acknowledged",
+                    ));
+                }
+                _ => {}
             }
         }
     }

@@ -32,7 +32,7 @@
       "short": "-q",
       "type": "boolean",
       "default": false,
-      "description": "no progress and hints"
+      "description": "suppress progress messages"
     },
     {
       "name": "--help",
@@ -1297,6 +1297,7 @@
         }
       ],
       "errors": [
+        "parse",
         "not_found",
         "io",
         "usage",
@@ -2124,7 +2125,7 @@
         {
           "name": "--config",
           "type": "path",
-          "description": "SSH config file to read instead of ~/.ssh/config"
+          "description": "SSH config file for listing hosts and connecting (defaults to TP_SSH_CONFIG or ~/.ssh/config)"
         },
         {
           "name": "--home",
@@ -2133,6 +2134,7 @@
         }
       ],
       "errors": [
+        "parse",
         "not_found",
         "unavailable",
         "daemon",
@@ -3017,6 +3019,7 @@
         }
       ],
       "errors": [
+        "timeout",
         "not_found",
         "conflict",
         "unavailable",
@@ -3106,7 +3109,7 @@
         {
           "name": "--dry-run",
           "type": "boolean",
-          "description": "preview eligible releases"
+          "description": "preview orphaned terminals without stopping them (requires --orphans)"
         },
         {
           "name": "--workspace",
@@ -3294,8 +3297,30 @@
       ]
     },
     {
+      "name": "version",
+      "description": "Show the installed tp version as plain text.",
+      "effects": "read_only",
+      "mutating": false,
+      "args": [],
+      "errors": ["io", "usage", "internal"],
+      "output_kind": "opaque",
+      "media_type": "text/plain",
+      "examples": ["tp --version", "tp version"]
+    },
+    {
+      "name": "computer-use",
+      "description": "Check the local tools and container runtime needed for Computer Use.",
+      "effects": "read_only",
+      "mutating": false,
+      "args": [],
+      "errors": ["io", "usage", "internal"],
+      "cardinality": "single",
+      "output_fields": [{"name": "computer_use", "type": "array", "items": {"type": "object"}}],
+      "examples": ["tp computer-use", "tp computer-use --json"]
+    },
+    {
       "name": "help",
-      "description": "Show help for tp or a command.",
+      "description": "Show help for tp or a command as plain text. Run tp schema for machine-readable help.",
       "effects": "read_only",
       "mutating": false,
       "args": [

@@ -357,3 +357,351 @@ mod releases {
         server.join().unwrap();
     }
 }
+
+fn error_output(out: Output, code: i32) -> Value {
+    assert_eq!(out.status.code(), Some(code), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"].clone()
+}
+
+#[test]
+fn daemon_endpoint_failure_identifies_flag_environment_and_local_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let e = error_output(
+        isolated(&tmp)
+            .args(["term", "list", "--host", "127.0.0.1:0"])
+            .output()
+            .unwrap(),
+        2,
+    );
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("--host: daemon port")
+    );
+    assert!(e["hint"].as_str().unwrap().contains("tp term list --host"));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let e = error_output(
+        isolated(&tmp)
+            .env("PASEO_HOST", format!("ws://user:example-secret@{addr}/ws"))
+            .args(["term", "list"])
+            .output()
+            .unwrap(),
+        5,
+    );
+    assert!(e["message"].as_str().unwrap().contains("PASEO_HOST"));
+    assert!(!e.to_string().contains("example-secret"));
+    assert!(e["hint"].as_str().unwrap().contains("tp term list --host"));
+
+    let home = tmp.path().join("daemon");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(
+        home.join("config.json"),
+        json!({"daemon":{"listen":addr.to_string()}}).to_string(),
+    )
+    .unwrap();
+    let e = error_output(isolated(&tmp).args(["term", "list"]).output().unwrap(), 5);
+    assert!(e["message"].as_str().unwrap().contains("cannot connect"));
+    assert!(e["hint"].as_str().unwrap().contains("tp start"));
+}
+
+#[test]
+fn corrupt_pid_lock_points_to_doctor_and_explicit_host_can_bypass_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("daemon");
+    std::fs::create_dir(&home).unwrap();
+    let lock = home.join("paseo.pid");
+    for raw in ["{", "[]"] {
+        std::fs::write(&lock, raw).unwrap();
+        let e = error_output(isolated(&tmp).args(["term", "list"]).output().unwrap(), 8);
+        assert!(e["message"].as_str().unwrap().contains("paseo.pid"));
+        assert!(e["hint"].as_str().unwrap().contains("tp doctor"));
+        assert_eq!(std::fs::read_to_string(&lock).unwrap(), raw);
+    }
+
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = host(&l);
+    let server = thread::spawn(move || {
+        let mut ws = daemon(l);
+        let request = receive(&mut ws);
+        send(
+            &mut ws,
+            json!({"type":"list_terminals_response",
+            "payload":{"requestId":request["message"]["requestId"],"terminals":[]}}),
+        );
+    });
+    let out = isolated(&tmp)
+        .args(["term", "list", "--host", &url])
+        .output()
+        .unwrap();
+    assert_eq!(json_output(out)["items"], json!([]));
+    server.join().unwrap();
+}
+
+#[test]
+fn handshake_rejections_offer_authentication_and_version_recovery() {
+    for (frame, expected, hint) in [
+        (
+            json!({"type":"hello.rejected","reason":"incorrect_password"}),
+            "incorrect_password",
+            "PASEO_PASSWORD",
+        ),
+        (
+            json!({"type":"hello.rejected","reason":"incompatible_protocol"}),
+            "incompatible_protocol",
+            "tp update --check",
+        ),
+        (
+            json!({"type":"hello.challenge"}),
+            "paired device key authentication",
+            "tp term list",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = host(&l);
+        let server = thread::spawn(move || {
+            let (stream, _) = l.accept().unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            assert_eq!(receive(&mut ws)["type"], "hello");
+            ws.send(Message::text(frame.to_string())).unwrap();
+        });
+        let out = isolated(&tmp)
+            .args(["term", "list", "--host", &url])
+            .output()
+            .unwrap();
+        server.join().unwrap();
+        let e = error_output(out, 11);
+        assert!(e["message"].as_str().unwrap().contains(expected), "{e}");
+        assert!(e["hint"].as_str().unwrap().contains(hint), "{e}");
+    }
+}
+
+#[test]
+fn malformed_events_fail_instead_of_exiting_successfully() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = host(&l);
+    let server = thread::spawn(move || {
+        let mut ws = daemon(l);
+        subscriptions(&mut ws);
+        ws.send(Message::text("{")).unwrap();
+    });
+    let out = isolated(&tmp)
+        .args(["events", "--host", &url])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    let e = error_output(out, 11);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid WebSocket JSON")
+    );
+    assert!(e["hint"].as_str().unwrap().contains("tp doctor"));
+}
+
+fn mutable_terminal(listener: TcpListener, terminals: Value) -> Socket {
+    let (stream, _) = listener.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut ws = tungstenite::accept(stream).unwrap();
+    assert_eq!(receive(&mut ws)["type"], "hello");
+    send(
+        &mut ws,
+        json!({"type":"status","payload":{"status":"server_info"}}),
+    );
+    let request = receive(&mut ws);
+    send(
+        &mut ws,
+        json!({"type":"list_terminals_response","payload":{
+            "requestId":request["message"]["requestId"],"terminals":terminals
+        }}),
+    );
+    ws
+}
+
+#[test]
+fn invalid_terminal_list_fails_instead_of_reporting_no_matches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = host(&l);
+    let server = thread::spawn(move || mutable_terminal(l, json!(null)));
+    let out = isolated(&tmp)
+        .args(["term", "list", "--host", &url])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    let e = error_output(out, 11);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid terminal list")
+    );
+}
+
+#[test]
+fn term_send_does_not_report_success_after_disconnect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = host(&l);
+    let server = thread::spawn(move || {
+        let mut ws = mutable_terminal(l, json!([{"id":"t"}]));
+        assert_eq!(receive(&mut ws)["message"]["type"], "terminal_input");
+        ws.close(None).unwrap();
+    });
+    let out = isolated(&tmp)
+        .args(["term", "send", "t", "hello", "--host", &url])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    let e = error_output(out, 11);
+    assert!(e["hint"].as_str().unwrap().contains("tp term list"));
+}
+
+#[test]
+fn terminal_kill_requires_confirmation_and_reports_refused_orphan_kills() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (target, orphan) in [("t", false), ("--orphans", true)] {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = host(&l);
+        let server = thread::spawn(move || {
+            let mut ws = mutable_terminal(l, json!([{"id":"t","orphaned":true}]));
+            if orphan {
+                let request = receive(&mut ws);
+                assert_eq!(request["message"]["type"], "fetch_workspaces_request");
+                send(
+                    &mut ws,
+                    json!({"type":"fetch_workspaces_response","payload":{
+                        "requestId":request["message"]["requestId"],"workspaces":[]
+                    }}),
+                );
+            }
+            let request = receive(&mut ws);
+            assert_eq!(request["message"]["type"], "kill_terminal_request");
+            let mut payload = json!({"requestId":request["message"]["requestId"]});
+            if orphan {
+                payload["success"] = json!(false);
+            }
+            send(
+                &mut ws,
+                json!({"type":"kill_terminal_response","payload":payload}),
+            );
+        });
+        let mut cmd = isolated(&tmp);
+        cmd.args(["term", "kill", target, "--host", &url]);
+        if orphan {
+            cmd.args(["-otext"]);
+        }
+        let out = cmd.output().unwrap();
+        server.join().unwrap();
+        if orphan {
+            assert!(out.status.success(), "{out:?}");
+            assert!(
+                String::from_utf8(out.stdout)
+                    .unwrap()
+                    .contains("failed to kill t")
+            );
+        } else {
+            let e = error_output(out, 11);
+            assert!(e["message"].as_str().unwrap().contains("did not confirm"));
+            assert!(e["hint"].as_str().unwrap().contains("tp term list"));
+        }
+    }
+}
+
+#[test]
+fn term_wait_rejects_ambiguous_cached_labels() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("daemon");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(
+        home.join("tp-term-state.json"),
+        json!({"terminals":{
+            "trm_a":{"id":"trm_a","label":"build","exitCode":0},
+            "trm_b":{"id":"trm_b","label":"build","exitCode":1}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = host(&l);
+    let server = thread::spawn(move || {
+        let mut ws = daemon(l);
+        let request = receive(&mut ws);
+        send(
+            &mut ws,
+            json!({"type":"list_terminals_response","payload":{
+                "requestId":request["message"]["requestId"],"terminals":[]
+            }}),
+        );
+    });
+    let out = isolated(&tmp)
+        .args(["term", "wait", "build", "--host", &url])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    let e = error_output(out, 4);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("matches multiple terminals")
+    );
+}
+
+#[test]
+fn term_kill_passes_workspace_filter_when_resolving_a_label() {
+    let tmp = tempfile::tempdir().unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = host(&l);
+    let server = thread::spawn(move || {
+        let (stream, _) = l.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        assert_eq!(receive(&mut ws)["type"], "hello");
+        send(
+            &mut ws,
+            json!({"type":"status","payload":{"status":"server_info"}}),
+        );
+        let request = receive(&mut ws);
+        assert_eq!(request["message"]["workspaceId"], "selected");
+        send(
+            &mut ws,
+            json!({"type":"list_terminals_response","payload":{
+                "requestId":request["message"]["requestId"],"terminals":[{"id":"t","title":"build"}]
+            }}),
+        );
+        let request = receive(&mut ws);
+        assert_eq!(request["message"]["terminalId"], "t");
+        send(
+            &mut ws,
+            json!({"type":"kill_terminal_response","payload":{
+                "requestId":request["message"]["requestId"],"success":true
+            }}),
+        );
+    });
+    let out = isolated(&tmp)
+        .args([
+            "term",
+            "kill",
+            "build",
+            "--workspace",
+            "selected",
+            "--host",
+            &url,
+        ])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(json_output(out)["killed"], true);
+}
