@@ -48,7 +48,7 @@ pub fn show_timeline_for(
     pane_id: Option<u64>,
     is_active_pane: bool,
 ) {
-    if opts.quote_actions {
+    if opts.quote_actions || state.manager_available() {
         ui.ctx().plugin_or_default::<AssistantQuoteSelection>();
     }
     if is_active_pane

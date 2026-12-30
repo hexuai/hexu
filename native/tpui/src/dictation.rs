@@ -1782,7 +1782,7 @@ mod tests {
                     assert!(!state.submit_manager_dictation(&ctx));
                 }
             } else if manager {
-                state.release_manager_dictation_hold(&ctx, true);
+                state.finish_and_send_manager_dictation(&ctx);
                 assert!(state.manager.dictation.auto_send_on_final);
             } else {
                 state.finish_dictation(&ctx);
@@ -1820,7 +1820,18 @@ mod tests {
                 UiCommand::SendMessage { agent_id, text, .. } => Some((agent_id, text)),
                 _ => None,
             }).collect();
-            assert_eq!(messages, [("target".to_owned(), expected)]);
+            let [(agent_id, message)] = messages.as_slice() else {
+                panic!("expected one complete message, got {messages:?}");
+            };
+            assert_eq!(agent_id, "target");
+            if manager {
+                let attachment = message.strip_prefix(&expected).expect("complete transcript prefix");
+                assert!(attachment.starts_with("\n\n<tpui-context>\n"));
+                assert!(attachment.ends_with("\n</tpui-context>"));
+                assert_eq!(attachment.matches("<tpui-context>").count(), 1);
+            } else {
+                assert_eq!(message, &expected);
+            }
         }
     }
 

@@ -513,7 +513,7 @@ fn ctrl_c_and_ctrl_x_translate_to_copy_and_cut_events() {
 }
 
 #[test]
-fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits_or_cancels() {
+fn manager_dictation_shortcut_captures_context_and_reviews_before_sending() {
     let (ctx, mut state) = test_ctx_and_state();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let (_ev_tx, ev_rx) = crossbeam_channel::unbounded();
@@ -594,13 +594,18 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
     assert!(matches!(state.space_hold, Some(SpaceHold::ManagerHeld { .. })));
     assert_eq!(state.composer_text, "draft text ");
 
+    let captured = state.manager.dictation.context.items()
+        .find(|(kind, _, _)| *kind == crate::manager::Attachment::Active).unwrap().2;
+    assert_eq!(captured["activeView"], "conversation");
+    state.active_view = crate::state::ActiveView::Settings;
+
     let id = state.dictation.stream_id().unwrap().to_owned();
     let _ = state.dictation.on_ack(&id, -1);
     let frame = crate::dictation::analyze_pcm16_frame(&[0; 1280]);
     let actions = state.dictation.ingest_frame(frame, true);
     state.apply_dictation_actions(&ctx, actions);
 
-    // 3. Releasing after hold threshold finalizes dictation and auto-sends to Manager agent.
+    // Releasing the hold finishes transcription and leaves attachments available for review.
     run_frame(
         2.35,
         vec![egui::Event::Key {
@@ -612,9 +617,15 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
         }],
         &mut state,
     );
-    assert!(state.manager.dictation.auto_send_on_final);
+    assert!(state.dictation.is_transcribing());
+    assert!(!state.manager.dictation.auto_send_on_final);
+    assert!(!state.submit_manager_dictation(&ctx));
     let final_text = state.dictation.on_final(&id, "pin workspace api to top".into()).unwrap();
     state.apply_dictation_actions(&ctx, vec![final_text]);
+    assert!(state.manager.dictation.open);
+    assert!(std::iter::from_fn(|| rx.try_recv().ok())
+        .all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
+    assert!(state.submit_manager_dictation(&ctx));
     assert!(!state.manager.dictation.open);
     let mut cmds = Vec::new();
     while let Ok(cmd) = rx.try_recv() {
@@ -624,7 +635,8 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
         cmds.iter().any(|c| matches!(
             c,
             UiCommand::SendMessage { agent_id, text, .. }
-                if agent_id == "mgr-agent-1" && text == "pin workspace api to top"
+                if agent_id == "mgr-agent-1" && text.starts_with("pin workspace api to top\n\n<tpui-context>")
+                    && text.contains("\"activeView\":\"conversation\"")
         )),
         "expected SendMessage directly to Manager agent, got {cmds:?}"
     );

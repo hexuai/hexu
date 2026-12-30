@@ -5,6 +5,7 @@ mod headers;
 mod messages;
 mod permissions;
 mod quotes;
+pub(super) use quotes::active_label_selection;
 mod rows;
 mod scroll;
 mod subagents;

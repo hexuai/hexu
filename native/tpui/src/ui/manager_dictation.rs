@@ -3,16 +3,18 @@
 use super::SpaceHold;
 use super::composer::{DISC, dictation_disc, select_all, show_dictation_strip, take_send_key};
 use crate::icons::Icon;
+use crate::manager::{Attachment, DictationContext};
 use crate::state::AppState;
-use crate::theme::{ui_font, ui_row};
+use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, confirm_dialog, growing_field_with_id, text_field,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, confirm_dialog, growing_field_with_id,
+    text_field,
 };
 use egui::{Id, Key, Modifiers, Pos2, RichText, Role, Ui, WidgetInfo};
 use fastframe_fonts::Weight;
 
-/// Hold duration beyond which releasing the shortcut auto-finalizes and sends to Manager.
-/// A quick tap keeps dictation recording until explicitly stopped.
+/// Minimum hold to finish recording on release.
+/// A quick tap keeps recording until the user stops it.
 pub const HOLD_TO_SEND_THRESHOLD_SECS: f64 = 0.16;
 
 /// Shortcut label shown in tooltips, Settings, and the Onboarding Wizard.
@@ -25,12 +27,20 @@ pub const fn is_shortcut_modifiers(modifiers: Modifiers) -> bool {
     modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd && !modifiers.shift
 }
 
+pub(crate) fn selected_chat_text(
+    ctx: &egui::Context,
+    is_visible: impl Fn(&str) -> bool,
+) -> Option<std::sync::Arc<str>> {
+    crate::markdown::active_chat_selection(ctx, &is_visible)
+        .or_else(|| super::timeline::active_label_selection(ctx, &is_visible))
+}
+
 /// Persistent widget ID for the editable Manager dictation prompt field.
 pub fn input_id() -> Id {
     Id::unique("manager_dictation_input")
 }
 
-/// Shows the "Ask Manager" prompt while it is open.
+/// Shows the "Send to Manager" prompt while it is open.
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
     if !state.manager.dictation.open {
         return;
@@ -38,30 +48,48 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     let p = state.palette;
     let recording = state.dictation.is_recording();
     let transcribing = state.dictation.is_transcribing();
-    let title = format!("Ask {}", state.manager_display_name());
+    let title = format!("Send to {}", state.manager_display_name());
     let has_text = !state.manager.dictation.text.trim().is_empty();
     let is_held = matches!(state.space_hold, Some(SpaceHold::ManagerHeld { .. }));
     let mut entered = false;
     let mut toggle_mic = false;
     let content = |ui: &mut Ui| {
         let listening = if is_held {
-            format!("Listening. Release {} to send.", shortcut_label())
+            let action = if state.manager.dictation.context.is_empty() {
+                "send"
+            } else {
+                "review"
+            };
+            format!("Listening. Release {} to {action}.", shortcut_label())
         } else {
             format!("Listening. Press {} to stop.", shortcut_label())
         };
         // Escape closes the whole prompt.
         show_dictation_strip(ui, state, &p, Some(&listening), false);
-        entered = take_send_key(ui, state.config.send_shortcut);
+        entered = ui.memory(|mem| mem.has_focus(input_id()))
+            && take_send_key(ui, state.config.send_shortcut);
         let hint = format!("Message to {}", state.manager_display_name());
         let row = ui.available_rect_before_wrap();
-        let mic_at = Pos2::new(row.right() - DISC * 0.5, row.top() + ui_row(CONTROL_HEIGHT) * 0.5);
+        let mic_at = Pos2::new(
+            row.right() - DISC * 0.5,
+            row.top() + ui_row(CONTROL_HEIGHT) * 0.5,
+        );
         let width = row.width() - DISC - 4.0;
-        let field = growing_field_with_id(ui, &p, input_id(), &mut state.manager.dictation.text, &hint, width);
+        let field = growing_field_with_id(
+            ui,
+            &p,
+            input_id(),
+            &mut state.manager.dictation.text,
+            &hint,
+            width,
+        );
         field.widget_info(|| WidgetInfo::labeled(Role::TextInput, ui.is_enabled(), hint.as_str()));
         if std::mem::take(&mut state.manager.dictation.focus_input) {
             field.request_focus();
         }
         toggle_mic = dictation_disc(ui, state, &p, mic_at, input_id());
+        let draft = &mut state.manager.dictation;
+        show_context(ui, &p, &mut draft.context, &mut draft.preview);
     };
     let send = TextButton::new(ButtonKind::Primary, "Send")
         .icon(Icon::ArrowUp)
@@ -86,6 +114,70 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     ctx.request_repaint();
 }
 
+fn show_context(
+    ui: &mut Ui,
+    p: &Palette,
+    context: &mut DictationContext,
+    preview: &mut Option<Attachment>,
+) {
+    if context.items().next().is_none() {
+        return;
+    }
+    ui.add_space(12.0);
+    ui.label(
+        RichText::new("Attached context")
+            .font(ui_font(Weight::Medium, 12.0))
+            .color(p.foreground_muted),
+    );
+    let mut remove = None;
+    ui.horizontal_wrapped(|ui| {
+        for (item, label, _) in context.items() {
+            ui.push_id(item, |ui| {
+                egui::Frame::new()
+                    .fill(p.surface2)
+                    .corner_radius(11)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let details = TextButton::new(ButtonKind::Ghost, label)
+                                .show(ui, p)
+                                .on_hover_text("Preview attachment");
+                            if details.clicked() {
+                                *preview = (*preview != Some(item)).then_some(item);
+                            }
+                            let close = TextButton::new(ButtonKind::Ghost, "×").show(ui, p);
+                            let name = format!("Remove {label}");
+                            close.widget_info(|| {
+                                WidgetInfo::labeled(Role::Button, ui.is_enabled(), &name)
+                            });
+                            if close.on_hover_text(name).clicked() {
+                                remove = Some(item);
+                            }
+                        });
+                    });
+            });
+        }
+    });
+    if let Some(item) = remove {
+        context.remove(item);
+        if *preview == Some(item) {
+            *preview = None;
+        }
+    }
+    if let Some((_, _, value)) = context.items().find(|(kind, _, _)| Some(*kind) == *preview) {
+        egui::ScrollArea::vertical()
+            .id_salt("manager_context_preview")
+            .max_height(125.0)
+            .show(ui, |ui| {
+                let text = serde_json::to_string_pretty(value).unwrap_or_default();
+                ui.add(
+                    egui::Label::new(RichText::new(text).monospace().color(p.foreground_muted))
+                        .wrap(),
+                );
+            });
+    }
+}
+
 /// Asks for the name of the Manager while that dialog is open.
 pub fn show_rename_dialog(ctx: &egui::Context, state: &mut AppState) {
     if !state.manager.rename_open {
@@ -94,12 +186,25 @@ pub fn show_rename_dialog(ctx: &egui::Context, state: &mut AppState) {
     let p = state.palette;
     let mut entered = false;
     let content = |ui: &mut Ui| {
-        let detail = "The name in the sidebar, its tab and the voice prompt. Leave it empty for Manager.";
-        ui.label(RichText::new(detail).font(ui_font(Weight::Regular, 13.0)).color(p.foreground_muted));
+        let detail =
+            "The name in the sidebar, its tab and the voice prompt. Leave it empty for Manager.";
+        ui.label(
+            RichText::new(detail)
+                .font(ui_font(Weight::Regular, 13.0))
+                .color(p.foreground_muted),
+        );
         ui.add_space(8.0);
         let width = ui.available_width();
         let draft = &mut state.manager.rename_draft;
-        let field = text_field(ui, &p, "manager_name", draft, "Manager", width, FieldStyle::default());
+        let field = text_field(
+            ui,
+            &p,
+            "manager_name",
+            draft,
+            "Manager",
+            width,
+            FieldStyle::default(),
+        );
         field.widget_info(|| WidgetInfo::labeled(Role::TextInput, ui.is_enabled(), "Manager name"));
         if std::mem::take(&mut state.manager.rename_focus) {
             field.request_focus();
@@ -108,7 +213,15 @@ pub fn show_rename_dialog(ctx: &egui::Context, state: &mut AppState) {
         entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     };
     let save = TextButton::new(ButtonKind::Primary, "Save");
-    let answer = confirm_dialog(ctx, &p, "manager_rename", 420.0, "Rename Manager", content, save);
+    let answer = confirm_dialog(
+        ctx,
+        &p,
+        "manager_rename",
+        420.0,
+        "Rename Manager",
+        content,
+        save,
+    );
     if entered || answer == Some(true) {
         let name = std::mem::take(&mut state.manager.rename_draft);
         state.set_manager_name(&name, true);
@@ -122,6 +235,59 @@ pub fn show_rename_dialog(ctx: &egui::Context, state: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_dictation_removes_an_individual_attachment_through_the_overlay() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let state = AppState::new(
+            crate::config::DEFAULT_DAEMON_URL.into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            Default::default(),
+        );
+        let mut context = DictationContext::capture(&state, Some("highlighted text"));
+        let mut preview = Some(Attachment::Selection);
+        let mut render = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show_context(ui, &palette, &mut context, &mut preview)
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let out = render(vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let (node, _) = nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Remove Selection (16 chars)"))
+            .expect("selection has an accessible remove button");
+        render(vec![egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: *node,
+                data: None,
+            },
+        )]);
+        assert_eq!(preview, None);
+        assert!(
+            context
+                .items()
+                .any(|(kind, _, _)| kind == Attachment::Active)
+        );
+        assert!(
+            !context
+                .items()
+                .any(|(kind, _, _)| kind == Attachment::Selection)
+        );
+    }
 
     #[test]
     fn shortcut_modifiers_match_ctrl_space_and_reject_other_modifiers() {

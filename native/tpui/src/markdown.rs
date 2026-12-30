@@ -865,6 +865,7 @@ struct ActiveDocSelection {
     dragged: bool,
     /// Cached plain text of the current non-empty selection.
     cached_text: Option<Arc<str>>,
+    chat_agent: Option<String>,
     /// True until `TextSelectionSettled` is emitted after pointer release or shortcut.
     dirty_settled: bool,
 }
@@ -997,6 +998,17 @@ pub(crate) fn has_active_selection(ctx: &egui::Context) -> bool {
             .as_ref()
             .is_some_and(|a| a.is_non_empty() || a.is_dragging())
     })
+}
+
+pub(crate) fn active_chat_selection(
+    ctx: &egui::Context,
+    is_visible: impl FnOnce(&str) -> bool,
+) -> Option<Arc<str>> {
+    let plugin = ctx.plugin_opt::<MdSelectionPlugin>()?;
+    let guard = plugin.lock();
+    let active = guard.viewports.get(&ctx.viewport_id())?.active.as_ref()?;
+    let agent = active.chat_agent.as_deref()?;
+    (active.is_non_empty() && is_visible(agent)).then(|| active.cached_text.clone()).flatten()
 }
 
 fn keyboard_copy_reservation_id(ctx: &egui::Context) -> Id {
@@ -1582,6 +1594,7 @@ fn select_all_in_doc(vp: &mut ViewportMdSelection, doc_id: Id, content_rev: u64,
         gesture: None,
         dragged: false,
         cached_text: None,
+        chat_agent: None,
         dirty_settled: true,
     });
 }
@@ -1663,6 +1676,7 @@ fn finish_doc_selection(
                     gesture: Some(SelectGesture { unit, origin }),
                     dragged: unit != SelectUnit::Character,
                     cached_text: None,
+                    chat_agent: None,
                     dirty_settled: unit != SelectUnit::Character,
                 });
             }
@@ -2074,15 +2088,19 @@ impl CachedMarkdown {
         None
     }
 
-    /// Returns the active selected plain text if this document holds a non-empty selection in `ui`.
-    pub(crate) fn active_selection_text(&self, ui: &Ui) -> Option<Arc<str>> {
+    /// Associates the current selection with its chat and returns its text.
+    pub(crate) fn active_selection_text(&self, ui: &Ui, chat_agent: &str) -> Option<Arc<str>> {
         let doc_id = ui.scope_id().with(("md_doc", self.doc_id));
         let plugin = ui.ctx().plugin_opt::<MdSelectionPlugin>()?;
-        let guard = plugin.lock();
-        let active = guard.viewports.get(&ui.ctx().viewport_id())?.active.as_ref()?;
-        (active.doc_id == doc_id && active.content_rev == self.content_rev && active.is_non_empty())
-            .then(|| active.cached_text.clone())
-            .flatten()
+        let mut guard = plugin.lock();
+        let active = guard.viewports.get_mut(&ui.ctx().viewport_id())?.active.as_mut()?;
+        if active.doc_id != doc_id || active.content_rev != self.content_rev || !active.is_non_empty() {
+            return None;
+        }
+        if active.chat_agent.as_deref() != Some(chat_agent) {
+            active.chat_agent = Some(chat_agent.to_owned());
+        }
+        active.cached_text.clone()
     }
 
     fn apply_task_overrides(&mut self) {
