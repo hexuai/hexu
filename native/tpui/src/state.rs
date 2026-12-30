@@ -22,6 +22,7 @@ mod schedules;
 mod split;
 mod subagents;
 mod tabs;
+mod tab_prefetch;
 mod terminal;
 mod timeline;
 mod voice;
@@ -399,6 +400,7 @@ pub struct AppState {
     timeline_cache: Option<crate::timeline_cache::TimelineCacheWorker>,
     /// The agent under the pointer in the sidebar, and since when.
     hovered_agent: Option<(String, Instant)>,
+    tab_prefetch: tab_prefetch::TabPrefetch,
     pub selected_agent_id: Option<String>,
     pub open_tabs: Vec<String>,
     /// User-arranged tab order per workspace ID.
@@ -793,6 +795,7 @@ impl AppState {
             timelines_to_load: VecDeque::new(),
             timeline_cache: None,
             hovered_agent: None,
+            tab_prefetch: Default::default(),
             selected_agent_id: None,
             open_tabs: Vec::new(),
             tab_order: BTreeMap::new(),
@@ -1584,6 +1587,7 @@ impl AppState {
         self.viewing_provider_subagent = None;
         self.sync_timeline_cache_daemon(None);
         self.hovered_agent = None;
+        self.tab_prefetch = Default::default();
         self.projects.clear();
         self.project_by_root.clear();
         self.project_icons.clear();
