@@ -581,6 +581,57 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect((snap.memories as Array<Record<string, unknown>>).length).toBe(1);
   });
 
+  test("reads current UI and installed plugins without connection or plugin credentials", async () => {
+    const bridge = new UiBridge();
+    const unsubscribe = bridge.subscribe({
+      replies: true,
+      signal: new AbortController().signal,
+      async push(event) {
+        if (event.type !== "action") return;
+        expect(event.action.payload).toEqual({ domain: "settings", action: "context" });
+        bridge.requests.reply(event.action.id, {
+          ok: true, message: "Current", data: {
+            activeView: "spydr", spydr: { timelineOpen: true },
+            zenMode: true, vibeMode: true, theme: "custom", tabsOnLeft: true,
+            explorerTab: "cua", resources: { view: "AutoOptimize", qosAvailable: true, autoOptimize: true },
+            daemonUrl: "wss://user:hidden@host/?token=hidden",
+            daemon: { serverId: "srv", hostname: "dev", version: "1", local: true,
+              turboPaseo: true, tpManaged: true, password: "hidden" },
+            installedPlugins: [{ id: "test", name: "Test", status: "running", enabled: true, token: "hidden" }],
+          },
+        });
+      },
+    });
+    const snapshot = await buildContextSnapshot({
+      bridge, store: new ManagerStore(makeTempDir()), host: { id: "srv", label: "dev" },
+      paseo: createFakePaseo({}).paseo,
+    }, { includeSortie: false });
+    unsubscribe();
+    expect(snapshot.uiState).toMatchObject({
+      activeView: "spydr", spydr: { timelineOpen: true }, zenMode: true, vibeMode: true,
+      theme: "custom", tabsOnLeft: true, explorerTab: "cua", resources: { view: "AutoOptimize" },
+      daemon: { version: "1", tpManaged: true },
+    });
+    expect(snapshot.plugins).toMatchObject({ entries: [{ id: "test", status: "running" }] });
+    expect(JSON.stringify(snapshot)).not.toContain("hidden");
+  });
+
+  test("keeps the operating prompt compact and puts detail in the guide", () => {
+    const prompt = buildManagerSystemPrompt([]);
+    expect(prompt.length).toBeLessThan(2800);
+    for (const term of ["Ctrl+Space", "tp service", "tp doctor", "tp config", "paseo-tp", "Porffor",
+      "Execution Timeline", "Arena", "Auto-optimize", "CUA", "manager_context_snapshot",
+      "manager_list_settings", "dryRun: true", "manager_views_action", "Experimental"]) {
+      expect(prompt).toContain(term);
+    }
+    expect(prompt).not.toContain("spaceHoldDictationDelayMs");
+    for (const [query, id] of [["Execution Timeline", "spydr"], ["Auto-optimize", "resource-qos"],
+      ["workspace-cpu", "tp-config"], ["cache-mount", "tp-config"], ["Arena", "views"],
+      ["CUA", "explorer-panels"], ["split_pane_gap", "views"]]) {
+      expect(searchSettingsGuide({ query }).entries[0]?.id).toBe(id);
+    }
+  });
+
   test("searches settings guide accurately", () => {
     expect(SETTINGS_GUIDE_CATALOG.length).toBeGreaterThan(10);
     const sortieRes = searchSettingsGuide({ query: "sortie vm cargo" });
