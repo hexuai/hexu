@@ -5001,22 +5001,57 @@ impl AppState {
 
     pub fn pause_schedule(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::PauseSchedule { schedule_id });
     }
 
     pub fn resume_schedule(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::ResumeSchedule { schedule_id });
     }
 
     pub fn run_schedule_once(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::RunScheduleOnce { schedule_id });
     }
 
     pub fn delete_schedule(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::DeleteSchedule { schedule_id });
+    }
+
+    fn has_runnable_heartbeat(&self, agent_id: &str) -> bool {
+        self.schedules.items.iter().any(|s| {
+            matches!(&s.target, ScheduleTarget::Agent { agent_id: id } if id == agent_id)
+                && self.schedule_derived_state(s).is_runnable()
+        })
+    }
+
+    fn maybe_refresh_schedules_for_agent(
+        &mut self,
+        agent_id: &str,
+        waiting_changed: bool,
+        running_changed: bool,
+    ) {
+        if !matches!(self.connection, ConnectionState::Connected(_))
+            || self.client.is_none()
+            || self.schedules.loading
+        {
+            return;
+        }
+        let should_refresh =
+            waiting_changed || (running_changed && self.has_runnable_heartbeat(agent_id));
+        if should_refresh
+            && self
+                .schedules
+                .last_fetched
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            self.refresh_schedules();
+        }
     }
 
     /// Derives the displayed state of a schedule, matching Paseo's own precedence:
@@ -6151,20 +6186,34 @@ impl AppState {
                     if budgets_enabled {
                         budget_updates.insert(delta.id.to_string());
                     }
+                    let mut schedule_signal = None;
                     if let Some(entry) = self.agents.get_mut(delta.id.as_ref()) {
                         let was_running = entry.snapshot.is_running();
+                        let was_waiting = waiting_background_work(&entry.snapshot);
                         let before = entry.snapshot.agent_status();
                         delta.apply_to(&mut entry.snapshot);
-                        if !was_running && entry.snapshot.is_running() {
+                        let now_running = entry.snapshot.is_running();
+                        let now_waiting = waiting_background_work(&entry.snapshot);
+                        if !was_running && now_running {
                             entry.snapshot.rate_limit_notice_at = None;
                         }
                         note_status(&entry.snapshot, before);
                         self.compacting.observe(&entry.snapshot);
+                        if was_waiting != now_waiting || was_running != now_running {
+                            schedule_signal = Some((
+                                entry.snapshot.id.clone(),
+                                was_waiting != now_waiting,
+                                was_running != now_running,
+                            ));
+                        }
                     } else {
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
                         let entry = self.agent_entry(snap, None);
                         self.agents.insert(id, entry);
+                    }
+                    if let Some((id, waiting_changed, running_changed)) = schedule_signal {
+                        self.maybe_refresh_schedules_for_agent(&id, waiting_changed, running_changed);
                     }
                     agents_dirty = true;
                 }
@@ -6172,6 +6221,7 @@ impl AppState {
                     if budgets_enabled {
                         budget_updates.insert(delta.id.clone());
                     }
+                    let mut schedule_signal = None;
                     if delta.archived_at.is_some() {
                         if self.agents.contains_key(&delta.id)
                             && self.pending_archives.contains(&ArchiveTarget::Agent(delta.id.clone()))
@@ -6189,6 +6239,7 @@ impl AppState {
                         }
                     } else if let Some(entry) = self.agents.get_mut(&delta.id) {
                         let was_running = entry.snapshot.is_running();
+                        let was_waiting = waiting_background_work(&entry.snapshot);
                         let before = entry.snapshot.agent_status();
                         let prev_provider = delta.provider.is_some().then(|| entry.snapshot.provider.clone());
                         if let Some(proj) = delta.project.take() {
@@ -6202,8 +6253,10 @@ impl AppState {
                         let renamed = delta.title.is_some();
                         let had_title = entry.snapshot.title.is_some();
                         delta.apply_to(&mut entry.snapshot);
+                        let now_running = entry.snapshot.is_running();
+                        let now_waiting = waiting_background_work(&entry.snapshot);
                         let provider_changed = prev_provider.is_some_and(|p| p != entry.snapshot.provider);
-                        if provider_changed || (!was_running && entry.snapshot.is_running()) {
+                        if provider_changed || (!was_running && now_running) {
                             entry.snapshot.rate_limit_notice_at = None;
                         }
                         note_status(&entry.snapshot, before);
@@ -6211,12 +6264,22 @@ impl AppState {
                             entry.title_lower = AgentEntry::search_text(&entry.snapshot, &entry.project_label);
                         }
                         self.compacting.observe(&entry.snapshot);
+                        if was_waiting != now_waiting || was_running != now_running {
+                            schedule_signal = Some((
+                                entry.snapshot.id.clone(),
+                                was_waiting != now_waiting,
+                                was_running != now_running,
+                            ));
+                        }
                     } else {
                         let proj = delta.project.take();
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
                         let entry = self.agent_entry(snap, proj);
                         self.agents.insert(id, entry);
+                    }
+                    if let Some((id, waiting_changed, running_changed)) = schedule_signal {
+                        self.maybe_refresh_schedules_for_agent(&id, waiting_changed, running_changed);
                     }
                     agents_dirty = true;
                 }
@@ -6257,18 +6320,37 @@ impl AppState {
                             }
                             let existing_proj =
                                 proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
+                            let mut schedule_signal = None;
                             if let Some(before) = self.agents.get(&snap.id) {
                                 let previous = &before.snapshot;
+                                let was_running = previous.is_running();
+                                let was_waiting = waiting_background_work(previous);
+                                let now_running = snap.is_running();
+                                let now_waiting = waiting_background_work(&snap);
                                 if snap.provider == previous.provider
-                                    && (!snap.is_running() || previous.is_running())
+                                    && (!now_running || was_running)
                                 {
                                     snap.rate_limit_notice_at = previous.rate_limit_notice_at;
                                 }
                                 note_status(&snap, previous.agent_status());
+                                if was_waiting != now_waiting || was_running != now_running {
+                                    schedule_signal = Some((
+                                        snap.id.clone(),
+                                        was_waiting != now_waiting,
+                                        was_running != now_running,
+                                    ));
+                                }
                             }
                             let entry = self.agent_entry(snap, existing_proj);
                             let id = entry.snapshot.id.clone();
                             self.agents.insert(id.clone(), entry);
+                            if let Some((aid, waiting_changed, running_changed)) = schedule_signal {
+                                self.maybe_refresh_schedules_for_agent(
+                                    &aid,
+                                    waiting_changed,
+                                    running_changed,
+                                );
+                            }
                             if self.yolo_mode {
                                 let live: HashSet<String> = self
                                     .agents
@@ -7219,6 +7301,7 @@ impl AppState {
                     self.schedules.loaded = true;
                     self.schedules.loading = false;
                     self.schedules.error = None;
+                    self.changes.pane(crate::pane::Pane::Composer);
                 }
                 DaemonEvent::SchedulesFailed(err) => {
                     self.schedules.loading = false;
@@ -7231,6 +7314,7 @@ impl AppState {
                         Some(existing) => *existing = schedule,
                         None => self.schedules.items.push(schedule),
                     }
+                    self.changes.pane(crate::pane::Pane::Composer);
                     self.show_toast("Schedule saved");
                 }
                 DaemonEvent::ScheduleSaved(Err(reason)) => {
@@ -7258,11 +7342,13 @@ impl AppState {
                     }
                     self.schedules.loaded = true;
                     self.schedules.error = None;
+                    self.changes.pane(crate::pane::Pane::Composer);
                 }
                 DaemonEvent::ScheduleDeleted(id) => {
                     self.schedules.pending_actions.remove(&id);
                     self.schedules.items.retain(|s| s.id != id);
                     self.schedules.logs.remove(&id);
+                    self.changes.pane(crate::pane::Pane::Composer);
                     self.show_toast("Schedule deleted");
                 }
                 DaemonEvent::ScheduleLogsLoaded { schedule_id, runs } => {
@@ -7285,6 +7371,7 @@ impl AppState {
                     reason,
                 } => {
                     self.schedules.pending_actions.remove(&schedule_id);
+                    self.changes.pane(crate::pane::Pane::Composer);
                     self.show_toast(reason);
                 }
                 DaemonEvent::DictationAck {
@@ -9054,6 +9141,7 @@ impl AppState {
 
         let old_agent_status = self.agent_status(&snap.id);
         let old_was_running = before.snapshot.is_running();
+        let old_waiting = waiting_background_work(&before.snapshot);
         let old_attention_pos = if old_agent_status != AgentStatus::Idle && self.attention_rows_fresh() {
             let probe = (snap.id.clone(), old_agent_status);
             self.attention_rows
@@ -9080,7 +9168,15 @@ impl AppState {
         let entry = self.agent_entry(snap, existing_proj);
         let id = entry.snapshot.id.clone();
         let new_is_running = entry.snapshot.is_running();
+        let new_waiting = waiting_background_work(&entry.snapshot);
         self.agents.insert(id.clone(), entry);
+        if old_waiting != new_waiting || old_was_running != new_is_running {
+            self.maybe_refresh_schedules_for_agent(
+                &id,
+                old_waiting != new_waiting,
+                old_was_running != new_is_running,
+            );
+        }
         if old_was_running != new_is_running {
             if new_is_running {
                 if !self.running_agent_ids.iter().any(|existing| existing == &id) {
@@ -13065,6 +13161,12 @@ pub fn format_compact_count(n: usize) -> String {
     } else {
         n.to_string()
     }
+}
+
+/// Background work items that wait rather than run (such as heartbeats).
+fn waiting_background_work(snap: &AgentSnapshot) -> usize {
+    snap.background_work
+        .map_or(0, |work| work.count.saturating_sub(work.running_count.unwrap_or(work.count)))
 }
 
 /// How long before `now` something happened, such as "5m" or "3d".
