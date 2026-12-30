@@ -102,10 +102,16 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
         });
     if manager_shortcut_pressed {
         if state.manager.dictation.open {
-            state.toggle_dictation(ctx);
+            if state.dictation.is_recording() {
+                state.finish_manager_dictation_shortcut(ctx);
+            } else if !state.manager.dictation.waiting_for_manager {
+                state.toggle_dictation(ctx);
+            }
         } else {
             state.open_manager_dictation(ctx);
-            state.space_hold = Some(SpaceHold::ManagerHeld { started_at: now });
+            if state.manager.dictation.open {
+                state.space_hold = Some(SpaceHold::ManagerHeld { started_at: now });
+            }
         }
         ctx.input_mut(|i| {
             i.events.retain(|event| match event {

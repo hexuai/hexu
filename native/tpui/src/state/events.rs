@@ -2550,8 +2550,12 @@ impl AppState {
                     self.dictation.on_partial(&dictation_id, text);
                 }
                 DaemonEvent::DictationFinal { dictation_id, text } => {
-                    if let Some(act) = self.dictation.on_final(&dictation_id, text) {
-                        self.apply_dictation_actions(ctx, vec![act]);
+                    if self.dictation.stream_id() == Some(&dictation_id) {
+                        if let Some(act) = self.dictation.on_final(&dictation_id, text) {
+                            self.apply_dictation_actions(ctx, vec![act]);
+                        } else {
+                            self.manager.dictation.auto_send_on_final = false;
+                        }
                     }
                 }
                 DaemonEvent::DictationError {
@@ -2579,6 +2583,7 @@ impl AppState {
                     self.show_toast(err);
                 }
                 DaemonEvent::MessageAnswered { client_message_id, queued, error } => {
+                    self.finish_manager_message(ctx, &client_message_id, error.as_deref());
                     let sent = self.unanswered.remove(&client_message_id);
                     match (sent, error) {
                         (Some(entry), Some(error)) => {

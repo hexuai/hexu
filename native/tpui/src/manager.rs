@@ -456,6 +456,8 @@ pub struct ManagerDictationState {
     pub text: String,
     pub auto_send_on_final: bool,
     pending_prompt: Option<ManagerPrompt>,
+    pub waiting_for_manager: bool,
+    sending: Option<(String, ManagerPrompt)>,
     pub focus_input: bool,
     pub context: DictationContext,
     pub preview: Option<Attachment>,
@@ -559,6 +561,7 @@ impl ManagerState {
             self.open_on_ready = false;
             self.open_beside_on_ready = false;
             self.ensure_call = None;
+            self.dictation.waiting_for_manager = false;
             if let Some(prompt) = self.dictation.pending_prompt.take() {
                 self.dictation.restore(prompt);
             }
@@ -1542,6 +1545,10 @@ impl AppState {
             self.show_toast("Manager plugin is not enabled or connected");
             return;
         }
+        if self.manager.dictation.sending.is_some() {
+            self.show_toast("Waiting for Manager to accept the previous message");
+            return;
+        }
         let selection = crate::ui::manager_dictation::selected_chat_text(ctx, |agent| {
             self.active_view == ActiveView::Conversation
                 && self.split_layout.as_ref().map_or_else(
@@ -1563,21 +1570,24 @@ impl AppState {
     }
 
     /// Handles releasing the Manager dictation shortcut (`Ctrl+Space`).
-    /// Releasing a hold sends after transcription when the draft has no attachments.
     pub(crate) fn release_manager_dictation_hold(&mut self, ctx: &egui::Context, held_to_talk: bool) {
         if !self.manager.dictation.open {
             return;
         }
         if held_to_talk && self.dictation.is_recording() {
-            if self.manager.dictation.context.is_empty() {
-                self.finish_and_send_manager_dictation(ctx);
-            } else {
-                self.finish_dictation(ctx);
-            }
+            self.finish_manager_dictation_shortcut(ctx);
         } else {
             self.manager.dictation.focus_input = true;
         }
         self.changes.everything();
+    }
+
+    pub(crate) fn finish_manager_dictation_shortcut(&mut self, ctx: &egui::Context) {
+        if self.config.review_manager_dictation_before_send {
+            self.finish_dictation(ctx);
+        } else {
+            self.finish_and_send_manager_dictation(ctx);
+        }
     }
 
     pub(crate) fn finish_and_send_manager_dictation(&mut self, ctx: &egui::Context) {
@@ -1596,9 +1606,7 @@ impl AppState {
             }
             self.manager.dictation.text.push_str(trimmed);
         }
-        if std::mem::take(&mut self.manager.dictation.auto_send_on_final)
-            && !self.manager.dictation.text.trim().is_empty()
-        {
+        if std::mem::take(&mut self.manager.dictation.auto_send_on_final) && !trimmed.is_empty() {
             self.submit_manager_dictation(ctx);
         } else {
             self.manager.dictation.focus_input = true;
@@ -1616,28 +1624,46 @@ impl AppState {
         self.manager.dictation.focus_input = false;
         self.manager.dictation.context = Default::default();
         self.manager.dictation.preview = None;
+        self.manager.dictation.waiting_for_manager = false;
+        if matches!(self.space_hold, Some(crate::ui::SpaceHold::ManagerHeld { .. })) {
+            self.space_hold = None;
+        }
         self.changes.everything();
     }
 
     /// Submits the current Manager Dictation transcript directly to the persistent Manager agent.
     pub(crate) fn submit_manager_dictation(&mut self, ctx: &egui::Context) -> bool {
-        if self.dictation.is_recording() || self.dictation.is_transcribing() {
+        if self.dictation.is_recording()
+            || self.dictation.is_transcribing()
+            || self.manager.dictation.waiting_for_manager
+            || self.manager.dictation.sending.is_some()
+            || self.manager.dictation.text.trim().is_empty()
+        {
             return false;
         }
-        let prompt = self.manager.dictation.text.trim().to_owned();
-        if prompt.is_empty() {
+        if !self.manager_available() {
+            self.manager.dictation.focus_input = true;
+            self.show_toast("Could not send to Manager: plugin is not connected");
             return false;
         }
-        if self.dictation.is_active() {
-            self.cancel_dictation(ctx);
+        let Some(agent_id) = self.manager.agent_id.clone() else {
+            self.manager.dictation.waiting_for_manager = self.ensure_manager_for_prompt();
+            return self.manager.dictation.waiting_for_manager;
+        };
+        let text = self.manager.dictation.text.trim();
+        let message = self.manager.dictation.context.attach(text);
+        let (id, command) = self.manager_message_command(agent_id, message);
+        if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(command).is_ok()) {
+            self.manager.dictation.focus_input = true;
+            self.show_toast("Could not send to Manager: connection is closed");
+            return false;
         }
-        self.manager.dictation.open = false;
-        self.manager.dictation.text.clear();
-        self.manager.dictation.auto_send_on_final = false;
-        self.manager.dictation.focus_input = false;
-        let context = std::mem::take(&mut self.manager.dictation.context);
-        self.manager.dictation.preview = None;
-        self.send_manager_prompt(ctx, ManagerPrompt { text: prompt, context });
+        let prompt = ManagerPrompt {
+            text: std::mem::take(&mut self.manager.dictation.text),
+            context: std::mem::take(&mut self.manager.dictation.context),
+        };
+        self.cancel_manager_dictation(ctx);
+        self.manager.dictation.sending = Some((id, prompt));
         true
     }
 
@@ -1657,20 +1683,34 @@ impl AppState {
             return;
         }
         self.manager.dictation.pending_prompt = Some(prompt);
-        if !self.manager.ensuring {
-            let call = self.manager.next_call();
-            self.manager.ensuring = true;
-            self.manager.ensure_call = Some(call);
-            self.send_cmd(UiCommand::PluginCall {
-                plugin_id: PLUGIN.into(),
-                method: "manager.ensure_agent".into(),
-                input: json!({}),
-                call,
-            });
+        if !self.ensure_manager_for_prompt()
+            && let Some(prompt) = self.manager.dictation.pending_prompt.take()
+        {
+            self.manager.dictation.restore(prompt);
         }
     }
 
-    fn dispatch_manager_message(&mut self, ctx: &egui::Context, agent_id: String, text: String) {
+    fn ensure_manager_for_prompt(&mut self) -> bool {
+        if self.manager.ensuring {
+            return true;
+        }
+        let call = self.manager.next_call();
+        let command = UiCommand::PluginCall {
+            plugin_id: PLUGIN.into(),
+            method: "manager.ensure_agent".into(),
+            input: json!({}),
+            call,
+        };
+        if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(command).is_ok()) {
+            self.show_toast("Could not open Manager chat: connection is closed");
+            return false;
+        }
+        self.manager.ensuring = true;
+        self.manager.ensure_call = Some(call);
+        true
+    }
+
+    fn manager_message_command(&mut self, agent_id: String, text: String) -> (String, UiCommand) {
         let active_turn_behavior = match self.config.send_behavior {
             crate::config::SendBehavior::Steer => "steer",
             crate::config::SendBehavior::Queue => "queue",
@@ -1682,13 +1722,41 @@ impl AppState {
             "tpui-mgr-{}-{seq}",
             jiff::Timestamp::now().as_millisecond().unsigned_abs()
         );
-        self.send_cmd(UiCommand::SendMessage {
+        let command = UiCommand::SendMessage {
             agent_id,
             text,
-            client_message_id,
+            client_message_id: client_message_id.clone(),
             active_turn_behavior,
             images: Vec::new(),
-        });
+        };
+        (client_message_id, command)
+    }
+
+    fn dispatch_manager_message(&mut self, ctx: &egui::Context, agent_id: String, text: String) {
+        let (_, command) = self.manager_message_command(agent_id, text);
+        self.send_cmd(command);
+        self.report_manager_message_sent(ctx);
+    }
+
+    pub(crate) fn finish_manager_message(
+        &mut self,
+        ctx: &egui::Context,
+        client_message_id: &str,
+        error: Option<&str>,
+    ) {
+        if let Some((_, prompt)) = self.manager.dictation.sending.take_if(|(id, _)| id == client_message_id)
+        {
+            if let Some(error) = error {
+                self.manager.dictation.restore(prompt);
+                self.show_toast(format!("Message not sent: {error}"));
+                self.changes.everything();
+            } else {
+                self.report_manager_message_sent(ctx);
+            }
+        }
+    }
+
+    fn report_manager_message_sent(&mut self, ctx: &egui::Context) {
         let display_name = self.manager_display_name().to_owned();
         self.show_toast(format!("Sent to {display_name}"));
         crate::ui::ping::trigger_subtle(ctx, "sidebar.manager", None);
@@ -1848,13 +1916,15 @@ impl AppState {
                 }
             }
             "manager.ensure_agent" => {
-                if self.manager.ensure_call == Some(call) {
-                    self.manager.ensure_call = None;
-                    self.manager.ensuring = false;
+                if self.manager.ensure_call != Some(call) {
+                    return;
                 }
+                self.manager.ensure_call = None;
+                self.manager.ensuring = false;
                 let open = std::mem::take(&mut self.manager.open_on_ready);
                 let beside = std::mem::take(&mut self.manager.open_beside_on_ready);
                 let pending_prompt = self.manager.dictation.pending_prompt.take();
+                let submit_dictation = std::mem::take(&mut self.manager.dictation.waiting_for_manager);
                 match output {
                     Ok(val) => match serde_json::from_value::<ManagerEnsureReply>(val) {
                         Ok(reply) if !reply.agent_id.is_empty() => {
@@ -1869,6 +1939,9 @@ impl AppState {
                             self.changes.pane(Pane::Sidebar);
                             if let Some(prompt) = pending_prompt {
                                 self.dispatch_manager_message(ctx, reply.agent_id.clone(), prompt.context.attach(&prompt.text));
+                            }
+                            if submit_dictation {
+                                self.submit_manager_dictation(ctx);
                             }
                             if open {
                                 self.show_manager_chat(reply.agent_id, beside);
@@ -4430,6 +4503,122 @@ mod tests {
             UiCommand::SendMessage { agent_id, text, .. }
                 if agent_id == "manager" && text == "Place this workspace first"
         )));
+    }
+
+    #[test]
+    fn manager_dictation_empty_and_failed_transcription_never_send() {
+        use crate::client::DaemonEvent;
+
+        for failed in [false, true] {
+            let (mut state, mut commands) = connected_state_with_manager();
+            let (events, event_rx) = crossbeam_channel::unbounded();
+            state.client.as_mut().unwrap().event_rx = event_rx;
+            let ctx = egui::Context::default();
+            state.manager.agent_id = Some("manager".into());
+            state.open_manager_dictation(&ctx);
+            state.manager.dictation.text = "Typed draft".into();
+
+            let id = state.dictation.stream_id().unwrap().to_owned();
+            let _ = state.dictation.on_ack(&id, -1);
+            let frame = crate::dictation::analyze_pcm16_frame(&[0; 1280]);
+            let actions = state.dictation.ingest_frame(frame, true);
+            state.apply_dictation_actions(&ctx, actions);
+            state.release_manager_dictation_hold(&ctx, true);
+            assert!(state.manager.dictation.auto_send_on_final);
+
+            let event = if failed {
+                state.dictation.on_partial(&id, "Partial transcript".into());
+                DaemonEvent::DictationError {
+                    dictation_id: id,
+                    error: "Transcription unavailable".into(),
+                    retryable: false,
+                }
+            } else {
+                DaemonEvent::DictationFinal { dictation_id: id, text: " ".into() }
+            };
+            events.send(event).unwrap();
+            state.drain_daemon_events(&ctx);
+
+            assert!(state.manager.dictation.open);
+            assert!(!state.manager.dictation.auto_send_on_final);
+            assert_eq!(
+                state.manager.dictation.text,
+                if failed { "Typed draft Partial transcript" } else { "Typed draft" },
+            );
+            assert!(std::iter::from_fn(|| commands.try_recv().ok())
+                .all(|cmd| !matches!(cmd, UiCommand::SendMessage { .. })));
+        }
+    }
+
+    #[test]
+    fn manager_dictation_send_failure_restores_transcript_and_attachments() {
+        use crate::client::DaemonEvent;
+
+        let (mut state, mut commands) = connected_state_with_manager();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        state.client.as_mut().unwrap().event_rx = event_rx;
+        let ctx = egui::Context::default();
+        state.manager.agent_id = Some("manager".into());
+        state.manager.dictation.open = true;
+        state.manager.dictation.context = DictationContext::capture(&state, Some("Selected passage"));
+        state.manager.dictation.auto_send_on_final = true;
+        state.handle_manager_dictation_final(&ctx, "Keep these words".into());
+
+        let UiCommand::SendMessage { client_message_id, .. } = commands.try_recv().unwrap() else {
+            panic!("expected Manager message");
+        };
+        assert!(!state.manager.dictation.open);
+        events.send(DaemonEvent::MessageAnswered {
+            client_message_id,
+            queued: false,
+            error: Some("Manager unavailable".into()),
+        }).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.manager.dictation.open);
+        assert_eq!(state.manager.dictation.text, "Keep these words");
+        assert!(state.manager.dictation.context.items().any(|(kind, _, value)|
+            kind == Attachment::Selection && value["text"] == "Selected passage"
+        ));
+
+        drop(commands);
+        assert!(!state.submit_manager_dictation(&ctx));
+        assert!(state.manager.dictation.open);
+        assert_eq!(state.manager.dictation.text, "Keep these words");
+    }
+
+    #[test]
+    fn manager_dictation_waits_for_manager_and_can_cancel_before_dispatch() {
+        for cancel in [false, true] {
+            let (mut state, mut commands) = connected_state_with_manager();
+            let ctx = egui::Context::default();
+            state.manager.dictation.open = true;
+            state.manager.dictation.auto_send_on_final = true;
+            state.handle_manager_dictation_final(&ctx, "Open my workspace".into());
+
+            let UiCommand::PluginCall { method, call, .. } = commands.try_recv().unwrap() else {
+                panic!("expected a request to open Manager");
+            };
+            assert_eq!(method, "manager.ensure_agent");
+            assert!(state.manager.dictation.open);
+            assert!(state.manager.dictation.waiting_for_manager);
+            if cancel {
+                state.cancel_manager_dictation(&ctx);
+            }
+            state.handle_manager_call_answered(
+                &ctx,
+                &method,
+                call,
+                Ok(json!({"agentId": "manager"})),
+            );
+            assert!(!state.manager.dictation.open);
+            assert!(state.manager.dictation.text.is_empty());
+            assert_eq!(
+                std::iter::from_fn(|| commands.try_recv().ok())
+                    .filter(|cmd| matches!(cmd, UiCommand::SendMessage { .. }))
+                    .count(),
+                usize::from(!cancel),
+            );
+        }
     }
 
     #[test]
