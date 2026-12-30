@@ -1,5 +1,5 @@
 diff --git a/runtime/node/internal/webstreams/adapters.js b/runtime/node/internal/webstreams/adapters.js
-index 33866d2..e1a6d85 100644
+index 33866d2..18aaa67 100644
 --- a/runtime/node/internal/webstreams/adapters.js
 +++ b/runtime/node/internal/webstreams/adapters.js
 @@ -1,7 +1,8 @@
@@ -12,56 +12,38 @@ index 33866d2..e1a6d85 100644
  
  export const newReadableStreamFromStreamReadable = (streamReadable, { toError = error => error.code === 'ERR_STREAM_PREMATURE_CLOSE' ? abortError(error) : error } = {}) => {
    const objectMode = streamReadable.readableObjectMode;
-@@ -57,3 +58,47 @@ export const newStreamReadableFromReadableStream = (readableStream, { highWaterM
+@@ -57,3 +58,29 @@ export const newStreamReadableFromReadableStream = (readableStream, { highWaterM
    });
    return readable;
  };
 +
-+export const newWritableStreamFromStreamWritable = (streamWritable, options = {}) => {
-+  if (typeof streamWritable?.write !== 'function' || typeof streamWritable?.end !== 'function') {
-+    throw errInvalidArgType('streamWritable', 'Writable', streamWritable);
-+  }
-+  if (streamWritable.destroyed || streamWritable.writable === false) {
++export const newWritableStreamFromStreamWritable = (w, options = {}) => {
++  if (typeof w?.write !== 'function' || typeof w?.end !== 'function') throw errInvalidArgType('streamWritable', 'Writable', w);
++  if (w.destroyed || w.writable === false) {
 +    const closed = new WritableStream();
 +    void closed.close();
 +    return closed;
 +  }
-+
 +  let controller, ending = false;
-+  const objectMode = streamWritable.writableObjectMode;
++  const objectMode = w.writableObjectMode;
++  const settle = fn => new Promise((res, rej) => fn(e => e ? rej(e) : res()));
 +  const stream = new WritableStream({
 +    start(c) { controller = c; },
-+    write(chunk) {
-+      if (!objectMode && chunk instanceof ArrayBuffer) chunk = new Uint8Array(chunk);
-+      return new Promise((resolve, reject) => {
-+        streamWritable.write(chunk, error => error ? reject(error) : resolve());
-+      });
-+    },
++    write(chunk) { return settle(cb => w.write(!objectMode && chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : chunk, cb)); },
 +    close() {
 +      ending = true;
-+      return new Promise((resolve, reject) => {
-+        streamWritable.end(error => error ? reject(error) : resolve());
-+      });
++      return settle(cb => w.end(cb));
 +    },
 +    abort(reason) {
 +      ending = true;
-+      return new Promise(resolve => {
-+        streamWritable.destroy(reason, () => resolve());
-+      });
++      return new Promise(res => w.destroy(reason, () => res()));
 +    },
-+  }, options.strategy ?? {
-+    highWaterMark: streamWritable.writableHighWaterMark,
-+    size: objectMode ? undefined : chunk => chunk?.byteLength ?? chunk?.length ?? 1
-+  });
-+
-+  finished(streamWritable, { readable: false }, error => {
-+    if (!ending) controller.error(error ?? abortError());
-+  });
-+
++  }, options.strategy ?? { highWaterMark: w.writableHighWaterMark, size: objectMode ? undefined : c => c?.byteLength ?? c?.length ?? 1 });
++  finished(w, { readable: false }, err => { if (!ending) controller.error(err ?? abortError()); });
 +  return stream;
 +};
 diff --git a/runtime/node/stream.js b/runtime/node/stream.js
-index 836006f..c2b0519 100644
+index 836006f..4232d9a 100644
 --- a/runtime/node/stream.js
 +++ b/runtime/node/stream.js
 @@ -1,5 +1,5 @@
@@ -71,7 +53,7 @@ index 836006f..c2b0519 100644
  import { Writable as WritableBase } from './internal/streams/writable.js';
  import { Duplex } from './internal/streams/duplex.js';
  import { Transform, PassThrough } from './internal/streams/transform.js';
-@@ -8,12 +8,18 @@ import { compose } from './internal/streams/compose.js';
+@@ -8,12 +8,15 @@ import { compose } from './internal/streams/compose.js';
  import { destroyer, errorOrDestroy } from './internal/streams/destroy.js';
  import { eos, addAbortSignal } from './internal/streams/end-of-stream.js';
  import { getDefaultHighWaterMark, setDefaultHighWaterMark, isDestroyed, isDisturbed, isErrored, isReadable, isWritable } from './internal/streams/utils.js';
@@ -81,10 +63,7 @@ index 836006f..c2b0519 100644
  import { nextTick } from './internal/loop.js';
  
 +// part of the export, as named imports skip this module's other statements
-+export const Readable = /* @__PURE__ */ Object.assign(ReadableBase, {
-+  fromWeb: newStreamReadableFromReadableStream,
-+  toWeb: newReadableStreamFromStreamReadable
-+});
++export const Readable = /* @__PURE__ */ Object.assign(ReadableBase, { fromWeb: newStreamReadableFromReadableStream, toWeb: newReadableStreamFromStreamReadable });
 +
  // duplexes are writables too, defined here as it slows every instanceof
 -export const Writable = /* @__PURE__ */ Object.defineProperty(WritableBase, Symbol.hasInstance, {
@@ -92,7 +71,7 @@ index 836006f..c2b0519 100644
    value: function (instance) {
      if (Function.prototype[Symbol.hasInstance].call(this, instance)) return true;
      return this === WritableBase && instance?._writableState instanceof WritableBase.WritableState;
-@@ -53,9 +59,6 @@ const duplexPair = options => {
+@@ -53,9 +56,6 @@ const duplexPair = options => {
    return [ side0, side1 ];
  };
  
@@ -102,7 +81,7 @@ index 836006f..c2b0519 100644
  Stream.Stream = Stream;
  Stream.Readable = Readable;
  Stream.Writable = Writable;
-@@ -83,7 +86,7 @@ Object.defineProperty(pipeline, customPromisify, { value: promisesPipeline });
+@@ -83,7 +83,7 @@ Object.defineProperty(pipeline, customPromisify, { value: promisesPipeline });
  Object.defineProperty(eos, customPromisify, { value: promisesFinished });
  
  export {

@@ -2,7 +2,7 @@
 
 Build the native CLI and daemon from the [pinned Paseo sources](../../README.md#porffor-port), then compare their behavior with Node.js. Run the checks below from the repository root.
 
-[All documentation](../README.md) · [Record and replay](#record-and-replay) · [Upstream tests](#upstream-paseo-test-suite) · [Other checks](#verification-targets) · [Plugins](#external-plugins-without-nodejs) · [Linux builds](#static-linux-builds) · [Port history](../research/porffor-history.md)
+[All documentation](../README.md) · [Porffor patches](porffor-patches.md) · [Record and replay](#record-and-replay) · [Upstream tests](#upstream-paseo-test-suite) · [Other checks](#verification-targets) · [Plugins](#external-plugins-without-nodejs) · [Linux builds](#static-linux-builds) · [Port history](../research/porffor-history.md)
 
 ## Record and replay
 

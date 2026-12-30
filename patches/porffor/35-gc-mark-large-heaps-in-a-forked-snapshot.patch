@@ -1,75 +1,41 @@
 diff --git a/compiler/render.js b/compiler/render.js
-index 8a5c0a99..82b9cfd1 100644
+index b4b9b19..cbe3dd6 100644
 --- a/compiler/render.js
 +++ b/compiler/render.js
-@@ -2762,6 +2762,8 @@ static u64* porf_gc_meta = NULL;
- #define PORF_GC_B_ALLOC 0u
- #define PORF_GC_B_MARK 1u
- #define PORF_GC_B_YOUNG 2u
-+// promoted while a background collection runs: its snapshot does not know these blocks
-+#define PORF_GC_B_BORN 3u
- #define porf_gc_widx(g) ((((size_t)(g) >> 9) << 5) | ((size_t)(((g) >> 6) & 7u) << 2))
- static u8* porf_gc_cards = NULL;
- static u8* porf_gc_page_kind = NULL;
-@@ -2787,6 +2789,43 @@ static i64 porf_gc_claimed_since_full = 0;
+@@ -2770,6 +2770,32 @@ static i64 porf_gc_claimed_since_full = 0;
  static i64 porf_gc_promoted_since_full = 0;
  static u64 porf_gc_young_survived = 0;
  static int porf_gc_minor_mode = 0;
 +
-+// Background full collection: a forked child marks a copy-on-write snapshot of the heap, the parent
-+// then frees what was unreachable in it, a few pages at a time. Unreachable blocks never become
-+// reachable again, except through a WeakRef, whose targets are kept (porf_weak_keep).
++// Background full GC (Linux): a forked child marks a CoW snapshot; the parent sweeps in 0.5 ms slices.
 +#if defined(__linux__) && !defined(__TINYC__)
 +#define PORF_GC_BACKGROUND 1
 +#else
 +#define PORF_GC_BACKGROUND 0
 +#endif
-+#define PORF_GC_BG_IDLE 0
-+#define PORF_GC_BG_MARKING 1
-+#define PORF_GC_BG_SWEEPING 2
-+static int porf_gc_bg_state = PORF_GC_BG_IDLE;
-+// pages [cursor, end) still wait to be swept
-+static u32 porf_gc_bg_cursor = 0;
-+static u32 porf_gc_bg_end = 0;
-+static u64* porf_gc_bg_marks = NULL;
-+static inline int porf_gc_bg_unswept(u32 pg) {
-+  return porf_gc_bg_state != PORF_GC_BG_IDLE && pg >= porf_gc_bg_cursor && pg < porf_gc_bg_end;
-+}
-+// an old block that the snapshot found unreachable and that is not freed yet
++enum { PORF_GC_B_BORN = 3u, PORF_GC_BG_IDLE = 0, PORF_GC_BG_MARKING = 1, PORF_GC_BG_SWEEPING = 2, PORF_GC_BG_NURSERY = 8388608u, PORF_GC_BG_SLICE_US = 500 };
++#define PORF_GC_BG_MIN_LIVE 33554432ull
++static int porf_gc_bg_state, porf_gc_bg_weak, porf_gc_bg_idle;
++static u32 porf_gc_bg_cursor, porf_gc_bg_end;
++static u64* porf_gc_bg_marks;
++static i64 porf_gc_bg_next_ms;
++static inline int porf_gc_in_background(void) { return PORF_GC_BACKGROUND && porf_gc_last_live_bytes >= PORF_GC_BG_MIN_LIVE; }
++static inline int porf_gc_bg_unswept(u32 pg) { return porf_gc_bg_state != PORF_GC_BG_IDLE && pg >= porf_gc_bg_cursor && pg < porf_gc_bg_end; }
 +static inline int porf_gc_bg_dead(u32 body) {
 +  if (porf_gc_bg_state != PORF_GC_BG_SWEEPING) return 0;
-+  // a chunk is swept as a whole, at its first page
 +  u32 pg = body >> PORF_GC_SPAGE_SHIFT;
-+  if (porf_gc_page_kind[pg] == PORF_GC_PK_SMALL && (porf_gc_pages[pg].flags & PORF_GC_PF_TAIL) != 0u) pg = porf_gc_pages[pg].aux;
++  if (porf_gc_page_kind[pg] == PORF_GC_PK_SMALL && (porf_gc_pages[pg].flags & PORF_GC_PF_TAIL)) pg = porf_gc_pages[pg].aux;
 +  if (!porf_gc_bg_unswept(pg)) return 0;
 +  const u32 g = porf_gc_gran(body);
 +  const u64* w = porf_gc_meta + porf_gc_widx(g);
 +  return (((w[PORF_GC_B_ALLOC] & ~w[PORF_GC_B_YOUNG] & ~w[PORF_GC_B_BORN] & ~porf_gc_bg_marks[g >> 6]) >> (g & 63u)) & 1ull) != 0ull;
 +}
-+// weak entries are being checked against the snapshot instead of the mark bits
-+static int porf_gc_bg_weak = 0;
-+static i64 porf_gc_bg_next_ms = 0;
-+static int porf_gc_bg_start(void);
-+static void porf_gc_bg_cancel(void);
-+static int porf_gc_bg_step(int no_young);
++static int porf_gc_bg_start(void), porf_gc_bg_step(int no_young);
++static void porf_gc_bg_cancel(void), porf_gc_bg_keep(jsbits target);
  static int porf_gc_scan_young_seen = 0;
  
  struct porf_gc_list {
-@@ -3045,6 +3084,13 @@ static int porf_gc_full_due(i64 additional_claimed) {
-     (porf_heap_top > 1073741824u && claimed > porf_gc_near_limit_claim());
- }
- 
-+// stopping to mark a heap this large would be felt
-+#define PORF_GC_BG_MIN_LIVE 33554432ull
-+#define PORF_GC_BG_NURSERY 8388608u
-+static inline int porf_gc_in_background(void) {
-+  return PORF_GC_BACKGROUND && porf_gc_last_live_bytes >= PORF_GC_BG_MIN_LIVE;
-+}
-+
- static u32 porf_gc_run_cursor = 0;
- 
- // exact-size cache for common same-size churn
-@@ -3115,7 +3161,7 @@ static u32 porf_gc_claim_pages(u32 npg) {
+@@ -3079,7 +3105,7 @@ static u32 porf_gc_claim_pages(u32 npg) {
      lo = porf_gc_pool_run(npg);
    }
    if (lo == 0) {
@@ -78,7 +44,7 @@ index 8a5c0a99..82b9cfd1 100644
        porf_gc_collect(0);
        lo = porf_gc_pool_run(npg);
      }
-@@ -3542,6 +3588,7 @@ static int porf_gc_is_marked_js(f64 value, i32 type) {
+@@ -3506,6 +3532,7 @@ static int porf_gc_is_marked_js(f64 value, i32 type) {
    if (porf_gc_in_static(body)) return porf_gc_static_is_marked(body, type);
    const u32 g = porf_gc_gran(body);
    if (porf_gc_bit(PORF_GC_B_ALLOC, g) == 0u) return 0;
@@ -86,7 +52,7 @@ index 8a5c0a99..82b9cfd1 100644
    if (porf_gc_minor_mode && porf_gc_bit(PORF_GC_B_YOUNG, g) == 0u) return 1;
    return porf_gc_bit(PORF_GC_B_MARK, g) != 0u;
  }
-@@ -4249,7 +4296,7 @@ static i32 porf_gc_array_entries_shallow(i32 arr, u32* len_out) {
+@@ -4213,7 +4240,7 @@ static i32 porf_gc_array_entries_shallow(i32 arr, u32* len_out) {
    const i32 entries = *(u32*)(MEM + arr + 4);
    const u32 capacity = *(u32*)(MEM + arr + 8);
    if (len > capacity) len = capacity;
@@ -95,12 +61,7 @@ index 8a5c0a99..82b9cfd1 100644
    *len_out = len;
    return entries;
  }
-@@ -4348,10 +4395,12 @@ static void porf_gc_sweep_weakmaps(void) {
- }
- 
- // weakref targets used in the current job stay alive
-+static void porf_gc_bg_keep(jsbits target);
- static jsbits* porf_weak_kept = NULL;
+@@ -4316,6 +4343,7 @@ static jsbits* porf_weak_kept = NULL;
  static i32 porf_weak_kept_len = 0, porf_weak_kept_cap = 0;
  static u32 porf_weak_job = 1;
  ${st}void porf_weak_keep(u32 ref) {
@@ -108,30 +69,16 @@ index 8a5c0a99..82b9cfd1 100644
    if (*(u32*)(MEM + ref + 8) == porf_weak_job) return;
    *(u32*)(MEM + ref + 8) = porf_weak_job;
    if (porf_weak_kept_len == porf_weak_kept_cap) {
-@@ -4415,15 +4464,19 @@ ${st}u32 porf_finalization_take(void) {
-   return porf_gc_dead_registries.len == 0 ? 0u : porf_gc_dead_registries.items[--porf_gc_dead_registries.len];
- }
+@@ -4381,7 +4409,7 @@ ${st}u32 porf_finalization_take(void) {
  
--// weakmap values and underlying objects can each make the other reachable
--static void porf_gc_process_weakmaps(void) {
+ // weakmap values and underlying objects can each make the other reachable
+ static void porf_gc_process_weakmaps(void) {
 -  while (porf_gc_mark_weakmap_values_once() | porf_gc_mark_underlying_stores()) porf_gc_drain_mark_queue();
-+static void porf_gc_clear_weak(void) {
++  if (!porf_gc_bg_weak) while (porf_gc_mark_weakmap_values_once() | porf_gc_mark_underlying_stores()) porf_gc_drain_mark_queue();
    porf_gc_sweep_weakmaps();
    porf_gc_clear_weakrefs();
    porf_gc_sweep_registries();
-   porf_gc_compact_underlying_stores();
- }
- 
-+// weakmap values and underlying objects can each make the other reachable
-+static void porf_gc_process_weakmaps(void) {
-+  while (porf_gc_mark_weakmap_values_once() | porf_gc_mark_underlying_stores()) porf_gc_drain_mark_queue();
-+  porf_gc_clear_weak();
-+}
-+
- static void porf_gc_cons_candidate(u32 c);
- static void porf_gc_cons_f64(f64 d) {
-   if (d > 0.0 && d < 4294967296.0) {
-@@ -4494,6 +4547,7 @@ static void porf_gc_mark_cons_roots(void) {
+@@ -4458,6 +4486,7 @@ static void porf_gc_mark_cons_roots(void) {
  
  // array entries take per-slot cards (porf_arr_set), object entries their owner's
  static void porf_gc_scan_card_object(u32 base, u32 from, u32 to) {
@@ -139,7 +86,7 @@ index 8a5c0a99..82b9cfd1 100644
    const u8 kind = porf_gc_kinds[porf_gc_gran(base)];
    if (kind == PORF_GC_KIND_ARRAY_ENTRIES) {
      const u32 bs = porf_gc_block_size((i32)base);
-@@ -4576,12 +4630,15 @@ static void porf_gc_sweep_page_small(u32 pg, int minor, u64* young_bytes, u64* l
+@@ -4540,12 +4569,15 @@ static void porf_gc_sweep_page_small(u32 pg, int minor, u64* young_bytes, u64* l
    const u32 cls = m->cls;
    const u32 npg = porf_gc_cls_pages[m->cidx];
    u64* blk = porf_gc_meta + ((size_t)pg << 5);
@@ -155,7 +102,7 @@ index 8a5c0a99..82b9cfd1 100644
      grp[0] = a;
      grp[1] = 0;
      grp[2] = 0;
-@@ -4608,6 +4665,8 @@ static void porf_gc_sweep_span(u32 pg, int minor, u64* young_bytes, u64* live_by
+@@ -4572,6 +4604,8 @@ static void porf_gc_sweep_span(u32 pg, int minor, u64* young_bytes, u64* live_by
    const int marked = porf_gc_bit(PORF_GC_B_MARK, g) != 0u;
    if (minor && !young) { *live_bytes += (u64)npg * PORF_GC_SPAGE; return; }
    porf_gc_bit_clear(PORF_GC_B_YOUNG, g);
@@ -164,7 +111,7 @@ index 8a5c0a99..82b9cfd1 100644
    if (!marked) {
      porf_gc_bit_clear(PORF_GC_B_ALLOC, g);
      m->flags = 0;
-@@ -4726,7 +4785,7 @@ static u64 porf_gc_settled_live(void) {
+@@ -4684,7 +4718,7 @@ static u64 porf_gc_settled_live(void) {
  // while most allocations survive the budget is twice live, within the heap headroom
  static i64 porf_gc_budget(void) {
    i64 budget = (i64)porf_gc_nursery_bytes;
@@ -173,15 +120,7 @@ index 8a5c0a99..82b9cfd1 100644
      i64 grown = (i64)porf_gc_last_live_bytes * 2;
      if (grown > 134217728ll) grown = 134217728ll;
      if (grown > budget) budget = grown;
-@@ -4737,20 +4796,24 @@ static i64 porf_gc_budget(void) {
-   return budget;
- }
- 
-+// longest single step of a background collection's sweep
-+#define PORF_GC_BG_SLICE_US 500
- static void porf_gc_cycle(i64 allocated) {
-   const i64 now = porf_gc_now_ms(), ms = now - porf_gc_last_cycle_ms;
-   porf_gc_last_cycle_ms = now;
+@@ -4701,14 +4735,16 @@ static void porf_gc_cycle(i64 allocated) {
    porf_gc_busy = 1;
    // a small heap's nursery stays near eight times what is live: fewer gcs past that only cost memory
    const u64 near_live = porf_gc_last_live_bytes * 8u < 1048576ull ? 1048576ull : porf_gc_last_live_bytes * 8u;
@@ -201,20 +140,19 @@ index 8a5c0a99..82b9cfd1 100644
  }
  
  // bytes in blocks (dead ones too) and in the pages holding them
-@@ -4772,15 +4835,34 @@ ${st}void porf_gc_usage(f64* used, f64* total) {
+@@ -4730,15 +4766,33 @@ ${st}void porf_gc_usage(f64* used, f64* total) {
  
  // ms until a second without collections makes an idle one due, -1 when there is nothing to collect
  ${st}i64 porf_gc_idle_due(void) {
 +  if (porf_gc_bg_state != PORF_GC_BG_IDLE) {
-+    const i64 next = porf_gc_bg_next_ms - porf_gc_now_ms();
-+    return next > 0 ? next : 0;
++    const i64 n = porf_gc_bg_next_ms - porf_gc_now_ms();
++    return n > 0 ? n : 0;
 +  }
    if (!porf_gc_busy) return -1;
    const i64 left = 1000 - (porf_gc_now_ms() - porf_gc_last_cycle_ms);
    return left > 0 ? left : 0;
  }
  // the loop found nothing to do for a while after allocating: collect everything and give the free pages back
-+static int porf_gc_bg_idle = 0;
  ${st}void porf_gc_idle(void) {
 +  if (porf_gc_bg_state != PORF_GC_BG_IDLE) {
 +    if (porf_gc_bg_step(0) && porf_gc_bg_idle) {
@@ -236,7 +174,7 @@ index 8a5c0a99..82b9cfd1 100644
    porf_gc_collect(0);
    porf_gc_discard_free_runs(1u);
  }
-@@ -4790,21 +4872,7 @@ static void porf_gc_clear_marks(u32 lo, u32 hi) {
+@@ -4748,10 +4802,7 @@ static void porf_gc_clear_marks(u32 lo, u32 hi) {
      porf_gc_meta[(((w >> 3) << 5) | ((w & 7u) << 2)) + PORF_GC_B_MARK] = 0;
  }
  
@@ -244,22 +182,11 @@ index 8a5c0a99..82b9cfd1 100644
 -  if (porf_heap_base == 0) return;
 -  memset(porf_str_builder_caps, 0, sizeof(porf_str_builder_caps));
 -  for (i32 ci = 0; ci < PORF_GC_NCLASSES; ci++) porf_gc_publish_window(ci);
--  porf_gc_minor_mode = minor;
--  porf_gc_prefetching = porf_heap_top - porf_heap_base > 33554432u;
--  if (!minor) {
--    porf_gc_claimed_since_full = 0;
--    porf_gc_promoted_since_full = 0;
--    // the skipped alias window holds no blocks, writing its marks would only dirty pages
--    if (porf_gc_alias_lo < porf_heap_top && porf_gc_alias_hi > porf_heap_base) {
--      porf_gc_clear_marks(porf_heap_base, porf_gc_alias_lo);
--      porf_gc_clear_marks(porf_gc_alias_hi, porf_heap_top);
--    } else porf_gc_clear_marks(porf_heap_base, porf_heap_top);
--  }
 +static void porf_gc_mark_all(int minor) {
-   porf_gc_static_marks_len = 0;
-   if (porf_gc_static_marks != NULL) memset(porf_gc_static_marks, 0, (size_t)porf_gc_static_marks_cap * sizeof(*porf_gc_static_marks));
-   porf_gc_mark_queue_len = 0;
-@@ -4822,6 +4890,25 @@ ${st}void porf_gc_collect(int minor) {
+   porf_gc_minor_mode = minor;
+   porf_gc_prefetching = porf_heap_top - porf_heap_base > 33554432u;
+   if (!minor) {
+@@ -4780,6 +4831,14 @@ ${st}void porf_gc_collect(int minor) {
    if (minor) porf_gc_scan_cards();
    porf_gc_mark_global_raw_roots();
    porf_gc_drain_mark_queue();
@@ -270,112 +197,85 @@ index 8a5c0a99..82b9cfd1 100644
 +  if (!minor) porf_gc_bg_cancel();
 +  memset(porf_str_builder_caps, 0, sizeof(porf_str_builder_caps));
 +  for (i32 ci = 0; ci < PORF_GC_NCLASSES; ci++) porf_gc_publish_window(ci);
-+  porf_gc_minor_mode = minor;
-+  porf_gc_prefetching = porf_heap_top - porf_heap_base > 33554432u;
-+  if (!minor) {
-+    porf_gc_claimed_since_full = 0;
-+    porf_gc_promoted_since_full = 0;
-+    // the skipped alias window holds no blocks, writing its marks would only dirty pages
-+    if (porf_gc_alias_lo < porf_heap_top && porf_gc_alias_hi > porf_heap_base) {
-+      porf_gc_clear_marks(porf_heap_base, porf_gc_alias_lo);
-+      porf_gc_clear_marks(porf_gc_alias_hi, porf_heap_top);
-+    } else porf_gc_clear_marks(porf_heap_base, porf_heap_top);
-+  }
 +  porf_gc_mark_all(minor);
    porf_gc_process_weakmaps();
    porf_gc_drain_mark_queue();
  
-@@ -4874,6 +4961,224 @@ ${st}void porf_gc_collect(int minor) {
+@@ -4832,6 +4891,202 @@ ${st}void porf_gc_collect(int minor) {
    porf_gc_window_bytes = 0;
    porf_gc_minor_mode = 0;
  }
 +
 +#if PORF_GC_BACKGROUND
-+static pid_t porf_gc_bg_pid = 0;
-+static size_t porf_gc_bg_bytes = 0;
-+static u64 porf_gc_bg_live = 0;
-+// shared with the child: a header, then the lists of weak structures, then the mark bits
-+struct porf_gc_bg_shared { u32 done, lists, weakmaps, weakrefs, registries; };
-+static struct porf_gc_bg_shared* porf_gc_bg_shared = NULL;
-+// WeakRef targets that were read while the child marked: the snapshot may call them unreachable
-+static struct porf_gc_list porf_gc_bg_kept = {0};
-+#define PORF_GC_BG_LISTS ((size_t)1 << 22)
-+
++static pid_t porf_gc_bg_pid;
++static size_t porf_gc_bg_bytes;
++static u64 porf_gc_bg_live;
++// Shared with child: header at 0, weak lists at 4096, mark bits at 4096 + PORF_GC_BG_LISTS.
++struct porf_gc_bg_shared { u32 done, counts[3]; };
++static struct porf_gc_bg_shared* porf_gc_bg_shared;
++static struct porf_gc_list porf_gc_bg_kept;
++enum { PORF_GC_BG_HEAD = 4096u, PORF_GC_BG_LISTS = 1u << 22 };
++#define PORF_GC_BG_LIST(i) ((i) == 0 ? &porf_gc_weakmaps : (i) == 1 ? &porf_gc_weakrefs : &porf_gc_registries)
 +static void porf_gc_bg_keep(jsbits target) {
 +  const jsval v = porf_unpack(target);
 +  const i32 body = porf_gc_value_body(v.val, v.type);
 +  if (porf_gc_type_can_reference(v.type) && (u32)body >= porf_heap_base) porf_gc_push(&porf_gc_bg_kept, (u32)body);
 +}
-+
 +static void porf_gc_bg_release(void) {
-+  if (porf_gc_bg_shared != NULL) munmap(porf_gc_bg_shared, porf_gc_bg_bytes);
++  if (porf_gc_bg_shared) munmap(porf_gc_bg_shared, porf_gc_bg_bytes);
 +  porf_gc_bg_shared = NULL;
 +  porf_gc_bg_marks = NULL;
 +  porf_gc_bg_kept.len = 0;
 +  porf_gc_bg_state = PORF_GC_BG_IDLE;
 +}
-+
-+// taking a gigabyte apart keeps an exiting child busy for a while, so it is collected later
 +static int porf_gc_bg_reaped(int options) {
-+  if (porf_gc_bg_pid == 0) return 1;
++  if (!porf_gc_bg_pid) return 1;
 +  pid_t got;
 +  while ((got = waitpid(porf_gc_bg_pid, NULL, options)) < 0 && errno == EINTR) {}
 +  if (got == 0) return 0;
 +  porf_gc_bg_pid = 0;
 +  return 1;
 +}
-+
 +// the stop-the-world collection that follows resets every bit
 +static void porf_gc_bg_cancel(void) {
 +  if (porf_gc_bg_state == PORF_GC_BG_IDLE) return;
-+  if (porf_gc_bg_pid != 0) {
++  if (porf_gc_bg_pid) {
 +    kill(porf_gc_bg_pid, SIGKILL);
 +    (void)porf_gc_bg_reaped(0);
 +  }
 +  porf_gc_bg_release();
 +}
-+
 +static void porf_gc_bg_child(void) {
-+  porf_gc_minor_mode = 0;
-+  porf_gc_prefetching = 1;
-+  porf_gc_clear_marks(porf_heap_base, porf_heap_top);
 +  porf_gc_mark_all(0);
 +  while (porf_gc_mark_weakmap_values_once() | porf_gc_mark_underlying_stores()) porf_gc_drain_mark_queue();
-+  const size_t weak = (size_t)porf_gc_weakmaps.len + (size_t)porf_gc_weakrefs.len + (size_t)porf_gc_registries.len;
++  size_t weak = 0;
++  for (u32 l = 0; l < 3u; l++) weak += (size_t)PORF_GC_BG_LIST(l)->len;
 +  if (weak * sizeof(u32) > PORF_GC_BG_LISTS) _exit(1);
-+  u32* out = (u32*)((u8*)porf_gc_bg_shared + porf_gc_bg_shared->lists);
-+  const struct porf_gc_list* const lists[3] = { &porf_gc_weakmaps, &porf_gc_weakrefs, &porf_gc_registries };
++  u32* out = (u32*)((u8*)porf_gc_bg_shared + PORF_GC_BG_HEAD);
 +  for (u32 l = 0; l < 3u; l++) {
-+    if (lists[l]->len > 0) memcpy(out, lists[l]->items, (size_t)lists[l]->len * sizeof(u32));
-+    out += lists[l]->len;
++    struct porf_gc_list* ls = PORF_GC_BG_LIST(l);
++    if (ls->len > 0) memcpy(out, ls->items, (size_t)ls->len * sizeof(u32));
++    out += ls->len;
++    porf_gc_bg_shared->counts[l] = (u32)ls->len;
 +  }
-+  porf_gc_bg_shared->weakmaps = (u32)porf_gc_weakmaps.len;
-+  porf_gc_bg_shared->weakrefs = (u32)porf_gc_weakrefs.len;
-+  porf_gc_bg_shared->registries = (u32)porf_gc_registries.len;
-+  const u32 top = porf_heap_top >> 4 >> 6;
-+  for (u32 w = porf_heap_base >> 4 >> 6; w < top; w++)
-+    porf_gc_bg_marks[w] = porf_gc_meta[(((size_t)w >> 3) << 5) + ((w & 7u) << 2) + PORF_GC_B_MARK];
++  const u32 top = porf_heap_top >> 10;
++  for (u32 w = porf_heap_base >> 10; w < top; w++) porf_gc_bg_marks[w] = porf_gc_meta[(((size_t)w >> 3) << 5) + ((w & 7u) << 2) + PORF_GC_B_MARK];
 +  __atomic_store_n(&porf_gc_bg_shared->done, 1u, __ATOMIC_RELEASE);
 +  _exit(0);
 +}
-+
 +// starts right after a minor collection, when every block is old. 0 when it cannot run.
 +static int porf_gc_bg_start(void) {
 +  if (porf_gc_bg_state != PORF_GC_BG_IDLE || !porf_gc_bg_reaped(WNOHANG)) return 1;
-+  const size_t marks = (((size_t)porf_heap_top >> 4 >> 3) + 8191u) & ~(size_t)4095u;
-+  const size_t head = 4096u;
-+  porf_gc_bg_bytes = head + PORF_GC_BG_LISTS + marks;
++  porf_gc_bg_bytes = PORF_GC_BG_HEAD + PORF_GC_BG_LISTS + ((((size_t)porf_heap_top >> 7) + 8191u) & ~(size_t)4095u);
 +  void* shared = mmap(NULL, porf_gc_bg_bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 +  if (shared == MAP_FAILED) return 0;
 +  porf_gc_bg_shared = (struct porf_gc_bg_shared*)shared;
-+  porf_gc_bg_shared->lists = (u32)head;
-+  porf_gc_bg_marks = (u64*)((u8*)shared + head + PORF_GC_BG_LISTS);
-+  // the child must not run the program's signal handlers
++  porf_gc_bg_marks = (u64*)((u8*)shared + PORF_GC_BG_HEAD + PORF_GC_BG_LISTS);
++  // mask signals so the child never runs the program's handlers
 +  sigset_t all, before;
 +  sigfillset(&all);
 +  pthread_sigmask(SIG_SETMASK, &all, &before);
-+  const pid_t parent = getpid();
-+  const pid_t pid = fork();
++  const pid_t parent = getpid(), pid = fork();
 +  if (pid == 0) {
 +    (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
 +    if (getppid() != parent) _exit(1);
@@ -392,42 +292,41 @@ index 8a5c0a99..82b9cfd1 100644
 +  porf_gc_bg_end = porf_heap_top >> PORF_GC_SPAGE_SHIFT;
 +  porf_gc_bg_live = 0;
 +  porf_gc_bg_next_ms = porf_gc_now_ms() + 5;
-+  porf_gc_claimed_since_full = 0;
-+  porf_gc_promoted_since_full = 0;
++  porf_gc_claimed_since_full = porf_gc_promoted_since_full = 0;
 +  return 1;
 +}
-+
-+// takes the child's result over, 0 when it cannot be used. No block may be young.
++// takes the child's result over, 0 when it cannot be used. No block may be young,
++// and weak entries go before the first dead block is freed.
 +static int porf_gc_bg_adopt(void) {
 +  porf_gc_bg_state = PORF_GC_BG_SWEEPING;
 +  for (i32 i = 0; i < porf_gc_bg_kept.len; i++) if (porf_gc_bg_dead(porf_gc_bg_kept.items[i])) return 0;
-+  // weak entries go before the first dead block is freed, so none can name a reused one
-+  const u32* items = (const u32*)((const u8*)porf_gc_bg_shared + porf_gc_bg_shared->lists);
-+  porf_gc_weakmaps.len = porf_gc_weakrefs.len = porf_gc_registries.len = 0;
-+  for (u32 i = 0; i < porf_gc_bg_shared->weakmaps; i++) porf_gc_push(&porf_gc_weakmaps, *items++);
-+  for (u32 i = 0; i < porf_gc_bg_shared->weakrefs; i++) porf_gc_push(&porf_gc_weakrefs, *items++);
-+  for (u32 i = 0; i < porf_gc_bg_shared->registries; i++) porf_gc_push(&porf_gc_registries, *items++);
++  const u32* items = (const u32*)((const u8*)porf_gc_bg_shared + PORF_GC_BG_HEAD);
++  for (u32 l = 0; l < 3u; l++) {
++    struct porf_gc_list* ls = PORF_GC_BG_LIST(l);
++    ls->len = 0;
++    for (u32 i = 0; i < porf_gc_bg_shared->counts[l]; i++) porf_gc_push(ls, *items++);
++  }
 +  porf_gc_bg_weak = 1;
-+  porf_gc_clear_weak();
++  porf_gc_process_weakmaps();
 +  porf_gc_bg_weak = 0;
 +  return 1;
 +}
-+
 +static void porf_gc_bg_sweep_page(u32 pg) {
 +  struct porf_gc_page* m = &porf_gc_pages[pg];
 +  const u8 k = porf_gc_page_kind[pg];
 +  if (k == PORF_GC_PK_SPAN) {
-+    const u32 body = pg << PORF_GC_SPAGE_SHIFT, g = porf_gc_gran(body);
++    const u32 body = pg << PORF_GC_SPAGE_SHIFT, g = porf_gc_gran(body), npg = m->aux;
 +    const int dead = porf_gc_bg_dead(body);
 +    porf_gc_bit_clear(PORF_GC_B_BORN, g);
-+    if (!dead) { porf_gc_bg_live += (u64)m->aux * PORF_GC_SPAGE; return; }
-+    const u32 npg = m->aux;
-+    porf_gc_bit_clear(PORF_GC_B_ALLOC, g);
-+    m->flags = 0;
-+    porf_gc_release_run(pg, npg);
++    if (!dead) porf_gc_bg_live += (u64)npg * PORF_GC_SPAGE;
++    else {
++      porf_gc_bit_clear(PORF_GC_B_ALLOC, g);
++      m->flags = 0;
++      porf_gc_release_run(pg, npg);
++    }
 +    return;
 +  }
-+  if (k != PORF_GC_PK_SMALL || (m->flags & PORF_GC_PF_TAIL) != 0u) return;
++  if (k != PORF_GC_PK_SMALL || (m->flags & PORF_GC_PF_TAIL)) return;
 +  const u32 npg = porf_gc_cls_pages[m->cidx];
 +  u64* blk = porf_gc_meta + ((size_t)pg << 5);
 +  const u64* marks = porf_gc_bg_marks + ((size_t)pg << 3);
@@ -437,39 +336,34 @@ index 8a5c0a99..82b9cfd1 100644
 +    u64* grp = blk + ((size_t)w << 2);
 +    const u64 keep = grp[PORF_GC_B_ALLOC] & (marks[w] | grp[PORF_GC_B_YOUNG] | grp[PORF_GC_B_BORN]);
 +    freed |= grp[PORF_GC_B_ALLOC] & ~keep;
-+    if (grp[PORF_GC_B_ALLOC] != keep) grp[PORF_GC_B_ALLOC] = keep;
-+    if (grp[PORF_GC_B_BORN] != 0ull) grp[PORF_GC_B_BORN] = 0;
 +    live += (u32)__builtin_popcountll(keep);
++    if (grp[PORF_GC_B_ALLOC] != keep) grp[PORF_GC_B_ALLOC] = keep;
++    if (grp[PORF_GC_B_BORN]) grp[PORF_GC_B_BORN] = 0;
 +  }
 +  porf_gc_bg_live += (u64)live * m->cls;
-+  if (freed == 0) return;
-+  // a touched page can hold an allocation window, the next minor collection releases it
-+  if (live == 0 && (m->flags & PORF_GC_PF_TOUCHED) == 0u) {
-+    if ((m->flags & PORF_GC_PF_PARTIAL) != 0u) porf_gc_partial_remove(pg);
-+    m->flags = 0;
-+    m->cursor = 0;
++  if (!freed) return;
++  // a touched page may still hold an active allocation window
++  if (!live && !(m->flags & PORF_GC_PF_TOUCHED)) {
++    if (m->flags & PORF_GC_PF_PARTIAL) porf_gc_partial_remove(pg);
++    m->flags = m->cursor = 0;
 +    porf_gc_release_run(pg, npg);
-+    return;
++  } else {
++    m->cursor = 0;
++    porf_gc_partial_push(pg);
 +  }
-+  m->cursor = 0;
-+  porf_gc_partial_push(pg);
 +}
-+
 +static i64 porf_gc_now_us(void) {
 +  struct timespec now;
 +  clock_gettime(CLOCK_MONOTONIC, &now);
 +  return (i64)now.tv_sec * 1000000 + now.tv_nsec / 1000;
 +}
-+
-+// moves a running background collection on, 1 once none is running
 +static int porf_gc_bg_step(int no_young) {
 +  if (porf_gc_bg_state == PORF_GC_BG_IDLE) return 1;
 +  if (porf_gc_bg_state == PORF_GC_BG_MARKING) {
 +    porf_gc_bg_next_ms = porf_gc_now_ms() + 5;
-+    if (__atomic_load_n(&porf_gc_bg_shared->done, __ATOMIC_ACQUIRE) == 0u) {
++    if (!__atomic_load_n(&porf_gc_bg_shared->done, __ATOMIC_ACQUIRE)) {
 +      if (!porf_gc_bg_reaped(WNOHANG)) return 0;
-+      if (__atomic_load_n(&porf_gc_bg_shared->done, __ATOMIC_ACQUIRE) == 0u) {
-+        // the child died without a result
++      if (!__atomic_load_n(&porf_gc_bg_shared->done, __ATOMIC_ACQUIRE)) {
 +        porf_gc_collect(0);
 +        return 1;
 +      }
@@ -477,14 +371,14 @@ index 8a5c0a99..82b9cfd1 100644
 +    if (!no_young) porf_gc_collect(1);
 +    porf_gc_bg_next_ms = porf_gc_now_ms() + 1;
 +    if (porf_gc_bg_adopt()) return 0;
-+    // born bits that stay behind only keep their blocks through the next collection
++    // leftover BORN bits only keep their blocks through the next collection
 +    porf_gc_bg_release();
 +    return 1;
 +  }
 +  const i64 until = porf_gc_now_us() + PORF_GC_BG_SLICE_US;
 +  while (porf_gc_bg_cursor < porf_gc_bg_end) {
++    // the page counts as unswept until its blocks are dealt with
 +    for (u32 i = 0; i < 64u && porf_gc_bg_cursor < porf_gc_bg_end; i++) {
-+      // the page counts as unswept until its blocks are dealt with
 +      porf_gc_bg_sweep_page(porf_gc_bg_cursor);
 +      porf_gc_bg_cursor++;
 +    }
@@ -502,21 +396,20 @@ index 8a5c0a99..82b9cfd1 100644
 +  return 1;
 +}
 +#else
-+static void porf_gc_bg_keep(jsbits target) { (void)target; }
++static void porf_gc_bg_keep(jsbits t) { (void)t; }
 +static void porf_gc_bg_cancel(void) {}
 +static int porf_gc_bg_start(void) { return 0; }
-+static int porf_gc_bg_step(int no_young) { (void)no_young; return 1; }
++static int porf_gc_bg_step(int n) { (void)n; return 1; }
 +#endif
  `;
  };
  
-@@ -4898,7 +5203,11 @@ const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc
- #include <math.h>
+@@ -4850,6 +5105,10 @@ const RUNTIME_HEAD = (prefs, bigints, { toStr, iterClose, fatal, compare, getIc
  
  #include <signal.h>
-+#include <errno.h>
  #include <unistd.h>
 +#ifdef __linux__
++#include <errno.h>
 +#include <sys/prctl.h>
 +#endif
  #include <dirent.h>
