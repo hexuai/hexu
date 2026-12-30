@@ -7,14 +7,10 @@ use super::{
 };
 use crate::config::{AppConfig, SettingsLevel};
 use crate::releases::ReleaseStatus;
+use crate::self_install::{self, CLI_DOWNLOAD_PROGRESS};
 use crate::tp::{self, Local, Trouble, UpdateCheck, UpdateOutcome};
-use crate::ui::widgets::{Tone, command_box, confirm_dialog, toggle_switch};
+use crate::ui::widgets::{Tone, busy_button, confirm_dialog, toggle_switch};
 use crossbeam_channel::Receiver;
-
-const INSTALL_UNIX: &str =
-    "curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh";
-const INSTALL_WINDOWS: &str =
-    "Download tp-windows-x64.exe from GitHub Releases, rename it to tp.exe, and run: tp install";
 
 /// Snapshot of the local `tp` installation and latest GitHub release check.
 #[derive(Clone, Debug)]
@@ -25,6 +21,7 @@ pub struct TpUpdateSnapshot {
 }
 
 enum UpdateEvent {
+    CliInstalled,
     Progress(String),
     Done(Result<UpdateOutcome, String>),
 }
@@ -58,8 +55,10 @@ impl TpUpdatesState {
         self.restart_rx.is_some()
     }
 
-    /// Drains non-blocking worker channels on each frame. Never performs I/O on the UI thread.
-    pub fn poll(&mut self, ctx: &egui::Context) {
+    /// Returns whether the view changed and whether a CLI was installed.
+    pub fn poll(&mut self, ctx: &egui::Context) -> (bool, bool) {
+        let mut changed = false;
+        let mut cli_installed = false;
         if let Some(rx) = &self.check_rx
             && let Ok(result) = rx.try_recv()
         {
@@ -71,19 +70,28 @@ impl TpUpdatesState {
                 self.daemon_updated_since_restart = false;
             }
             self.snapshot = Some(result);
-            ctx.request_repaint();
+            changed = true;
         }
 
         let mut update_finished = None;
         if let Some(rx) = &self.update_rx {
-            while let Ok(event) = rx.try_recv() {
-                match event {
-                    UpdateEvent::Progress(line) => {
-                        self.progress = Some(line);
-                        ctx.request_repaint();
+            loop {
+                match rx.try_recv() {
+                    Ok(UpdateEvent::CliInstalled) => {
+                        cli_installed = true;
+                        self.installer.cli_error = None;
                     }
-                    UpdateEvent::Done(outcome) => {
+                    Ok(UpdateEvent::Progress(line)) => {
+                        self.progress = Some(line);
+                        changed = true;
+                    }
+                    Ok(UpdateEvent::Done(outcome)) => {
                         update_finished = Some(outcome);
+                        break;
+                    }
+                    Err(crossbeam_channel::TryRecvError::Empty) => break,
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                        update_finished = Some(Err("The update stopped unexpectedly.".into()));
                         break;
                     }
                 }
@@ -101,7 +109,7 @@ impl TpUpdatesState {
             self.last_outcome = Some(outcome);
             // Refresh local installation & daemon state in the background after an update.
             self.check_now(ctx);
-            ctx.request_repaint();
+            changed = true;
         }
 
         if let Some(rx) = &self.restart_rx
@@ -118,14 +126,16 @@ impl TpUpdatesState {
                     self.daemon_restart_error = Some(error);
                 }
             }
-            ctx.request_repaint();
+            changed = true;
         }
+        (changed, cli_installed)
     }
 
     pub(crate) fn cli_installed(&mut self) {
         // Ignore an older probe that could still report a missing launcher.
         self.check_rx = None;
         self.snapshot = None;
+        self.installer.cli_error = None;
     }
 
     /// Triggers an initial check when Settings → Updates is opened for the first time.
@@ -156,34 +166,48 @@ impl TpUpdatesState {
         }
     }
 
-    /// Runs `tp update` (or `tp install` if `paseo-tp` is absent) on a background thread.
+    /// Installs a missing launcher before running the requested update on a background thread.
     pub fn start_update(&mut self, ctx: &egui::Context, only: Option<&'static str>) {
-        if self.is_checking() || self.is_updating() || self.is_restarting_daemon() {
+        if self.is_checking() || self.is_updating() || self.is_restarting_daemon() || self.installer.progress.is_some() {
             return;
         }
-        let Some(local) = self.local().cloned() else {
+        let local = self.local().cloned();
+        let missing_cli = matches!(self.snapshot, Some(Err(Trouble::Missing)));
+        if local.is_none() && !missing_cli {
             return;
-        };
+        }
         self.last_outcome = None;
         self.daemon_restart_error = None;
-        self.progress = Some("Starting tp update".into());
+        self.progress = Some(if missing_cli { CLI_DOWNLOAD_PROGRESS } else { "Starting tp update" }.into());
         if cfg!(test) {
             return;
         }
-        let install_missing = !local.report.has_release();
-        let prefix = local.report.prefix;
         let (tx, rx) = crossbeam_channel::unbounded();
         self.update_rx = Some(rx);
         let ctx = ctx.clone();
         let spawn = std::thread::Builder::new()
             .name("tpui-tp-update".into())
             .spawn(move || {
-                let outcome = tp::run_update(&prefix, install_missing, only, |line| {
-                    let _ = tx.send(UpdateEvent::Progress(line.to_owned()));
+                let publish = |event| {
+                    let _ = tx.send(event);
                     ctx.request_repaint();
-                });
-                let _ = tx.send(UpdateEvent::Done(outcome));
-                ctx.request_repaint();
+                };
+                let outcome = (|| {
+                    let local = match local {
+                        Some(local) => local,
+                        None => {
+                            self_install::install_local_cli()
+                                .map_err(|error| format!("Could not install tp. {error}"))?;
+                            publish(UpdateEvent::CliInstalled);
+                            publish(UpdateEvent::Progress("Checking the local daemon installation".into()));
+                            tp::look().map_err(|error| error.display_message().to_owned())?
+                        }
+                    };
+                    tp::run_update(&local.report.prefix, !local.report.has_release(), only, |line| {
+                        publish(UpdateEvent::Progress(line.to_owned()));
+                    })
+                })();
+                publish(UpdateEvent::Done(outcome));
             });
         if let Err(error) = spawn {
             self.update_rx = None;
@@ -353,7 +377,7 @@ pub(crate) fn show_install(ui: &mut Ui, config: &mut AppConfig, p: &Palette, upd
     card(ui, p, |ui| {
         if let Some(progress) = installer.progress {
             ui.strong(progress);
-            ui.label(muted(p, if installer.installed { &bin } else { &destination }));
+            ui.label(muted(p, if installer.installed || progress == CLI_DOWNLOAD_PROGRESS { &bin } else { &destination }));
             return;
         }
         if installer.installed {
@@ -584,28 +608,29 @@ fn show_daemon_card(
         };
 
         let snapshot = match snapshot_res.clone() {
-            Err(Trouble::Missing) if tp_updates.installer.progress.is_some() => {
-                ui.label(muted(p, "Waiting for the tp CLI…"));
-                return;
-            }
             Err(Trouble::Missing) => {
                 setting_row(
                     ui,
                     p,
                     "tp is not installed",
-                    "Install tp to check and update paseo-tp from TPUI.",
+                    "Download tp first, then install or update the local TurboPaseo daemon.",
                     |ui| {
-                        if TextButton::new(ButtonKind::Secondary, "Check again").show(ui, p).clicked() {
+                        let progress = tp_updates.installer.progress;
+                        let label = progress.unwrap_or("Install tp and paseo-tp");
+                        if ui.add_enabled_ui(progress.is_none(), |ui| {
+                            busy_button(TextButton::new(ButtonKind::Primary, label), progress.is_some())
+                                .show(ui, p)
+                        }).inner.clicked() {
+                            tp_updates.start_update(ui.ctx(), Some("paseo-tp"));
+                        }
+                        if progress.is_none() && TextButton::new(ButtonKind::Secondary, "Check again").show(ui, p).clicked() {
                             tp_updates.check_now(ui.ctx());
                         }
                     },
                 );
-                if tp_updates.installer.plan.is_some() {
-                    return;
+                if let Some(Err(error)) = &tp_updates.last_outcome {
+                    ui.colored_label(p.status_danger, error);
                 }
-                let install_cmd = if cfg!(windows) { INSTALL_WINDOWS } else { INSTALL_UNIX };
-                ui.add_space(12.0);
-                command_box(ui, p, install_cmd);
                 return;
             }
             Err(Trouble::Failed(error)) => {
@@ -920,6 +945,27 @@ mod tests {
             })),
             checked_at: "Checked now".into(),
         }
+    }
+
+    #[test]
+    fn missing_cli_update_reports_download_progress_and_keeps_retry_available_on_error() {
+        let ctx = egui::Context::default();
+        let mut updates = TpUpdatesState {
+            snapshot: Some(Err(Trouble::Missing)),
+            ..Default::default()
+        };
+        updates.start_update(&ctx, Some("paseo-tp"));
+        assert_eq!(updates.progress.as_deref(), Some(CLI_DOWNLOAD_PROGRESS));
+
+        let tx = updates.attach_update_channel();
+        tx.send(UpdateEvent::Done(Err("Could not install tp. Connection refused".into()))).unwrap();
+        assert_eq!(updates.poll(&ctx), (true, false));
+        assert!(!updates.is_updating());
+        assert!(matches!(updates.snapshot, Some(Err(Trouble::Missing))));
+        assert_eq!(
+            updates.last_outcome.unwrap().unwrap_err(),
+            "Could not install tp. Connection refused"
+        );
     }
 
     #[test]

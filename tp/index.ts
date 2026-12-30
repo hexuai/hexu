@@ -21,6 +21,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { checkSetting, help, note, outputFormat, pairArgs, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
 import type { Invocation } from "./cli.ts";
 import { computerUsePrerequisites, computerUseText } from "./computer-use.ts";
+import { watchCrashes } from "./crash.ts";
 import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
 import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, outdatedSkills, processExecutable } from "./diagnostics.ts";
@@ -1652,8 +1653,12 @@ async function run({ command, args, words }: Invocation): Promise<void> {
   }
 }
 
+let command = "";
+const recordCrash = watchCrashes(VERSION, report, () => command);
 try {
-  await run(parse(process.argv.slice(2)));
+  const invocation = parse(process.argv.slice(2));
+  command = invocation.command;
+  await run(invocation);
 } catch (error) {
-  report(error);
+  report(error, () => recordCrash(error));
 }

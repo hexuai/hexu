@@ -1,5 +1,7 @@
 export const demos = {
   manager: "Ask Manager by voice, follow the radar ping to Terminal font size and edit a saved preference in Memory",
+  "past-chat": "Ask Manager to find the checkout chat and open it in a pane alongside Manager",
+  "tab-groups": "Name and color a group in the vertical tab rail, then collapse and expand it below pinned Manager",
   vibe: "A glowing record spins against a night sky, shrinks to the footer orb and returns",
   cua: "Take control of an isolated desktop, check the cart total and hand control back",
   split: "Drag the shipping tests tab to split the checkout chat and swap the two panes",
@@ -8,6 +10,12 @@ export const demos = {
   ports: "A terminal shows the test exit status as forward and reverse tunnels reconnect",
   upload: "Drop a CSV file into a remote terminal, see the quoted remote path and enable clipboard sync",
   roam: "Connect with tp ssh and watch a remote terminal resume a test run after reconnecting",
+  microvm: "Set network, file access and resource limits in smolvm, then suspend and resume a persistent workspace VM",
+  board: "Post a shipping question on the workspace board, read the reply and pin the discussion",
+  sweep: "Review idle workspaces, snooze one and inspect the archive confirmation",
+  schedules: "Inspect a recurring schedule and a heartbeat that returns to an existing agent",
+  explorer: "Expand the source and test folders beside a checkout conversation",
+  stroll: "Running agents walk the promenade while idle agents rest by the water",
   graph: "Message pulses travel between agents in an orbiting galaxy",
   arena: "Two agents duel over checkout performance as a third judges their answers",
   spydr: "Launch a checkout review in Spydr, follow four parallel tasks and approve the combined result",
@@ -68,17 +76,18 @@ export const looks = [
 export const vibe = `<div class="vibe" data-mode="full" hidden>
   <div class="vibe-frame">
     <div class="disc">
-      {{frame tpui-vibe-full | Vibe Mode with the playback controls above the record | 800px}}
+      <video width="2304" height="1504" muted playsinline loop preload="none" poster="{{poster tpui-vibe-full}}" data-src="demos/vibe.webm" aria-label="A spinning record in Vibe Mode"></video>
       <button type="button" class="minimize" data-vibe="dock" aria-label="Minimize Vibe Mode"></button>
     </div>
     <div class="dock">
       {{frame tpui-vibe-dock | Vibe Mode minimized to the glowing orb in the footer | 800px}}
       <button type="button" class="orb" data-vibe="restore" aria-label="Restore Vibe Mode" aria-expanded="false"></button>
+      <button type="button" class="orb-options" data-vibe="menu">Vibe options</button>
     </div>
     <div class="orb-menu">
-      {{frame tpui-vibe-menu | The orb menu offers Restore and End Vibe Mode | 800px}}
+      {{frame tpui-vibe-menu | The orb menu offers Restore and Exit Vibe Mode | 800px}}
       <button type="button" data-vibe="restore" aria-label="Restore Vibe Mode"></button>
-      <button type="button" data-vibe="end" aria-label="End Vibe Mode"></button>
+      <button type="button" data-vibe="end" aria-label="Exit Vibe Mode"></button>
     </div>
     <div class="ended">{{frame tpui-vibe-end | Checkout conversation after ending Vibe Mode | 800px}}</div>
   </div>

@@ -426,6 +426,7 @@ pub struct AppState {
     pub cursor_to_end: bool,
     pub new_workspace: NewWorkspaceDraft,
     pub(crate) microvm: crate::microvm::Panel,
+    pub(crate) composer_microvm: crate::microvm::smol::Composer,
     pub new_workspace_images: Vec<PastedImage>,
     /// The trimmed/expanded prompt sent in the in-flight `create_new_agent` request, and its message id.
     new_workspace_sent_prompt: Option<(String, String)>,
@@ -802,6 +803,7 @@ impl AppState {
             focus_composer: false,
             cursor_to_end: false,
             microvm: Default::default(),
+            composer_microvm: Default::default(),
             new_workspace: NewWorkspaceDraft {
                 provider: "claude".into(),
                 cwd: default_cwd,
@@ -985,6 +987,8 @@ impl AppState {
 
     /// Refreshes all daemon state, or reconnects if disconnected.
     pub fn refresh(&mut self) {
+        self.composer_microvm.refresh();
+        self.changes.pane(crate::pane::Pane::Composer);
         if matches!(self.connection, ConnectionState::Connected(_)) {
             self.send_cmd(UiCommand::RefreshAll);
             self.show_toast("Refreshing");

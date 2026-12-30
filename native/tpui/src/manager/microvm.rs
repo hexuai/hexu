@@ -1,5 +1,5 @@
 use super::*;
-use crate::microvm::{Job, MicroVmBackend as Backend, Settings, smol};
+use crate::microvm::{Job, Settings, smol};
 
 pub(super) struct Pending {
     id: String,
@@ -17,7 +17,7 @@ impl Pending {
 
 fn settings(cfg: &Settings) -> Value {
     json!({
-        "enabled": cfg.enabled, "backend": cfg.backend, "persistent": cfg.persistent, "image": cfg.image,
+        "enabled": cfg.enabled, "persistent": cfg.persistent, "image": cfg.image,
         "network": if cfg.offline { "offline" } else { "allow" },
         "mount": if cfg.writable { "read-write" } else { "read-only" },
         "cpus": cfg.limits.cpus, "memoryMiB": cfg.limits.memory_mib, "diskGiB": cfg.limits.disk_gib,
@@ -40,15 +40,6 @@ fn configure(current: &Settings, patch: &Value) -> Result<Settings, &'static str
         match key.as_str() {
             "enabled" => cfg.enabled = value.as_bool().ok_or("Expected a boolean for enabled.")?,
             "persistent" => cfg.persistent = value.as_bool().ok_or("Expected a boolean for persistent.")?,
-            "backend" => {
-                cfg.backend = serde_json::from_value(value.clone()).map_err(|_| "Unknown backend.")?;
-                if matches!(
-                    cfg.backend,
-                    Backend::Custom | Backend::Unknown | Backend::Lima | Backend::Edera
-                ) {
-                    return Err("Select a built-in launch backend.");
-                }
-            }
             "image" => {
                 cfg.image = value
                     .as_str()
@@ -84,18 +75,14 @@ fn configure(current: &Settings, patch: &Value) -> Result<Settings, &'static str
     if !cfg.limits.valid() {
         return Err("Use 1 to 16 CPUs, 512 to 32768 MiB memory and 1 to 128 GiB disk.");
     }
-    if cfg.persistent && !matches!(cfg.backend, Backend::SmolVm | Backend::Auto) {
-        return Err("Persistent mode requires smolVm or auto.");
-    }
-    if cfg.backend == Backend::Firecracker && cfg.writable
-        || matches!(cfg.backend, Backend::Tart | Backend::DockerSandbox) && cfg.offline
-    {
-        return Err("Backend does not support that workspace or network policy.");
-    }
     Ok(cfg)
 }
 
 impl AppState {
+    pub(crate) fn manager_microvm_busy(&self) -> bool {
+        self.manager.pending_microvm.is_some()
+    }
+
     pub(super) fn manager_microvm(
         &mut self,
         ctx: &egui::Context,
@@ -114,7 +101,7 @@ impl AppState {
         {
             return Err("Invalid MicroVM parameters.");
         }
-        if self.manager.pending_microvm.is_some() || self.microvm.busy() {
+        if self.manager_microvm_busy() || self.microvm.busy() || self.composer_microvm.busy() {
             return Err("Another MicroVM request is in progress.");
         }
         if action == "configure" {
@@ -122,6 +109,7 @@ impl AppState {
             let data = json!({"settings":settings(&cfg)});
             self.config.microvm = cfg;
             self.config.save();
+            self.changes.pane(crate::pane::Pane::Composer);
             crate::ui::ping::trigger_subtle(ctx, "settings.microvm", None);
             return Ok(data);
         }
@@ -154,6 +142,7 @@ impl AppState {
             settings: inspecting.then(|| settings(cfg)),
             job: smol::manager_job(ctx.clone(), cfg.clone(), folder.map(str::to_owned), operation),
         });
+        self.changes.pane(crate::pane::Pane::Composer);
         Ok(Value::Null)
     }
 
@@ -181,6 +170,10 @@ impl AppState {
         {
             self.microvm.confirm_destroy = None;
             self.microvm.session = None;
+        }
+        if pending.settings.is_none() {
+            self.composer_microvm.refresh();
+            self.changes.pane(crate::pane::Pane::Composer);
         }
         self.manager.pending_microvm = None;
     }

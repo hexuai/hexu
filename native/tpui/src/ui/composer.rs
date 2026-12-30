@@ -5,6 +5,7 @@ mod daybreak;
 mod editor;
 mod heartbeats;
 mod layout;
+mod microvm;
 mod options;
 mod pills;
 mod plugins;

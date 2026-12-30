@@ -109,4 +109,4 @@ Compiled Paseo TS stores (8 stores: `WorkspaceRegistryTable`, `AgentStorageTable
 
 ## Reproduction
 
-The [report script](../../scripts/turso-vs-sqlite-report.ts) needs local measurements that the repository does not include. Use the linked JSON for the recorded results. To regenerate the report, run `bun scripts/turso-vs-sqlite-report.ts` only after collecting data with the scratch harnesses in `.scratch/turso-bench/`: `rs/`, `rs-libsql/`, `js/{turso,libsql}-node-sqlite-shim.mjs`, `js/run-paseo-suite{,-libsql}.ts`, `js/paseo-actual-queries-audit.ts`, `js/paseo-js-scale.ts`, `js/paseo-real-stores-scale.ts`.
+[Report script](../../scripts/turso-vs-sqlite-report.ts) needs local measurements not in the repository (use the linked JSON for recorded results). Regenerate with `bun scripts/turso-vs-sqlite-report.ts` only after collecting data with `.scratch/turso-bench/` harnesses: `rs/`, `rs-libsql/`, `js/{turso,libsql}-node-sqlite-shim.mjs`, `js/run-paseo-suite{,-libsql}.ts`, `js/paseo-actual-queries-audit.ts`, `js/paseo-js-scale.ts`, `js/paseo-real-stores-scale.ts`.

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./context";
 import { z } from "zod";
 import {
   browserAction,
@@ -205,7 +205,7 @@ describe("MicroVM settings and lifecycle", () => {
   test("uses the live bridge for validated settings and exact local workspace targets", async () => {
     const { bridge, api, events } = setup();
     const settings = {
-      enabled: true, backend: "smolVm", image: "guest:1", network: "offline", mount: "read-only",
+      enabled: true, image: "guest:1", network: "offline", mount: "read-only",
       persistent: true, cpus: 4, memoryMiB: 3072, diskGiB: 16,
     } as const;
     expect((await microvm(api, bridge, { action: "configure", settings })).ok).toBe(true);
@@ -223,6 +223,7 @@ describe("MicroVM settings and lifecycle", () => {
       expect((await microvm(api, bridge, { action: "configure", settings })).ok).toBe(false);
     }
     expect(microvmAction.input.safeParse({ action: "configure", settings: { custom: "/bin/sh" } }).success).toBe(false);
+    expect(microvmAction.input.safeParse({ action: "configure", settings: { backend: "tart" } }).success).toBe(false);
     expect((await microvm(api, bridge, { action: "resume" })).ok).toBe(false);
     expect((await microvm(api, bridge, { action: "configure", settings: { cpus: 2 }, dryRun: true })).dryRun).toBe(true);
     const request = { action: "destroy", workspaceId: "w" } as const;

@@ -43,6 +43,7 @@ const GROUPS: &[Destination] = &[
         "Text size",
         "font size specimen typography zoom scale interface ui conversation chat code terminal",
     ),
+    group(Typography, "Split pane gap", "divider spacing resize layout"),
     advanced(group(Typography, "Code font", "typography terminal monospace family installed jetbrains mono"), Standard),
     advanced(
         group(
@@ -156,7 +157,7 @@ const GROUPS: &[Destination] = &[
     group(Skills, "Skills", "install update outdated tpui turbopaseo paseo daemon computer"),
     group(Git, "Git", "use ugit commands processes limits concurrent concurrency parallel starts per second rate"),
     group(Git, "Worktrees", "worktree root directory folder path managed"),
-    group(BugReports, "Bug reports", "crashes logs daemon"),
+    group(BugReports, "Bug reports", "crashes logs tpui paseo-tp daemon tp cli"),
     group(BugReports, "Steps", "triage cause fix issue pull request full auto automatic approval"),
     group(BugReports, "Agent", "provider model time limit crashes per day instructions folder sandbox"),
     group(BugReports, "GitHub", "repository known crashes look up draft pull requests git name address"),
@@ -456,6 +457,14 @@ mod tests {
             frame(Some(Key::Enter), ""),
             (SettingsSection::Experimental, SettingsLevel::Experimental, true)
         );
+    }
+
+    #[test]
+    fn split_pane_gap_is_searchable_from_simple_settings() {
+        let item = search_settings("split pane gap").next().unwrap();
+        assert_eq!(item.section, Typography);
+        assert_eq!(item.heading, "Split pane gap");
+        assert_eq!(item.level, SettingsLevel::Simple);
     }
 
     #[test]

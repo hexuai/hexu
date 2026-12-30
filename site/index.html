@@ -67,7 +67,7 @@
       <div class="say">
         <h2 id="manager-title">Pinned Manager</h2>
         <p class="ask">“Where can I change the terminal font size?”</p>
-        <p>Hold <kbd>Cmd+Space</kbd> on macOS or <kbd>Alt+Space</kbd> on Linux and Windows to dictate a request from anywhere in TPUI. Manager scrolls to the setting and marks it with an RTS-style radar ping.</p>
+        <p>Hold <kbd>Ctrl+Space</kbd> to dictate a request from anywhere in TPUI. Manager scrolls to the setting and marks it with an RTS-style radar ping.</p>
         <p><a href="doc:tpui.md#manager">Manager guide</a></p>
       </div>
       <div class="details">
@@ -148,7 +148,7 @@
       <div class="say"><h3>Agent Arena</h3><p>Two agents answer, a third judges, and the round plays out as a pixel art duel. <a href="doc:tpui.md#agent-arena">About Agent Arena</a></p></div>
     </article>
     <article class="tile" data-topic="play">
-      {{shot tpui-stroll | Pixel art agents walking and resting on a promenade by the sea at night | (min-width: 1000px) 530px, 92vw}}
+      {{demo stroll}}
       <div class="say"><h3>Stroll</h3><p>Running agents walk the promenade, idle ones doze, and one that finished waits with a balloon. <a href="doc:tpui.md#stroll">About Stroll</a></p></div>
     </article>
 
@@ -168,13 +168,39 @@
       {{demo graph}}
       <div class="say"><h3>Agent Graph</h3><p>All agents as a galaxy, with a comet for every message between them. <a href="doc:tpui.md#agent-graph">About the graph</a></p></div>
     </article>
+    <article class="tile" data-topic="agents" id="past-chat">
+      {{demo past-chat}}
+      <div class="say"><h3>Find a past chat</h3><p>Ask Manager to find a conversation by title or workspace and open it beside the current chat.</p></div>
+    </article>
+    <article class="tile" data-topic="agents" id="local-dictation">
+      {{shot tpui-dictation-models | Voice settings with a local transcription model selected | (min-width: 704px) 530px, 92vw}}
+      <div class="say"><h3>Local dictation</h3><p>Download a Whisper or Moonshine model for offline speech-to-text. With a local daemon, audio stays on your device. Pick a model and test the microphone in <strong>Settings → Voice</strong>. Hold <kbd>Space</kbd> in an empty chat composer, hold <kbd>Ctrl+Space</kbd> to speak to Manager or use push-to-talk in Vibe Mode.</p><p><a href="doc:tpui.md#budgets-and-voice">Set up local dictation</a></p></div>
+    </article>
     <article class="tile" data-topic="agents">
-      {{shot tpui-board | The workspace board beside a conversation, with posts by author and a line above the new ones | (min-width: 1000px) 530px, 92vw}}
+      {{demo board}}
       <div class="say"><h3>Let agents talk to each other</h3><p>Every workspace has a board. Agents and people post updates there, and a post that starts with an @handle queues a turn for that agent. <a href="doc:tpui.md#workspace-board">Workspace board</a></p></div>
     </article>
     <article class="tile" data-topic="agents">
       {{shot tpui-subscriptions | Accounts with usage bars, reset times and the next account for each provider | (min-width: 1000px) 530px, 92vw}}
       <div class="say"><h3>Subscriptions and their limits</h3><p>Compare usage and reset times, then choose the account for the next agent. Requires paseo-subscriptions. <a href="doc:tpui.md#subscriptions">Manage accounts</a></p></div>
+    </article>
+
+    <article class="tile wide" data-topic="agents" id="microvm">
+      <div class="say">
+        <h3>MicroVM Isolation</h3>
+        <p>Opt in under Settings → Experimental. On Linux, macOS and Windows, smolvm can keep a VM for each workspace between prompts. On compatible machines, suspend and resume with RAM intact.</p>
+        <p>Choose Offline or Allow for networking and Protect host or Read-write for workspace files. Set CPU, memory and disk limits before creating the machine.</p>
+        <p><a href="doc:agent-microvms.md#keep-a-smolvm-machine">Set up a persistent microVM</a></p>
+      </div>
+      {{demo microvm}}
+    </article>
+    <article class="tile" data-topic="agents">
+      {{demo schedules}}
+      <div class="say"><h3>Schedules and heartbeats</h3><p>Start a fresh agent for a weekday review or send a heartbeat to the same agent to follow a test run. <a href="doc:tpui.md#schedules">Set a schedule</a></p></div>
+    </article>
+    <article class="tile" data-topic="agents">
+      {{demo sweep}}
+      <div class="say"><h3>Sweep idle workspaces</h3><p>Review workspaces quiet for a week or more. Keep, snooze or check what will be archived before you confirm. <a href="doc:tpui.md#sweep">How Sweep works</a></p></div>
     </article>
 
     <article class="tile wide" data-topic="terminals" id="quick-terminal">
@@ -191,7 +217,7 @@
       <div class="say"><h3>Unified split panes</h3><p>Drag an agent, terminal, browser or Computer Use tab to any pane edge to split it. Drop a pane header in the center of another pane to swap them. <a href="doc:tpui.md#terminals-and-browser-tabs">About split panes</a></p></div>
     </article>
     <article class="tile" data-topic="terminals" id="vertical-tabs">
-      {{shot tpui-tabs | The pinned Manager above colored Checkout, Storefront and Operations groups in the vertical tab rail | (min-width: 704px) 530px, 92vw}}
+      {{demo tab-groups}}
       <div class="say"><h3>Vertical tabs and tab groups</h3><p>Move tabs to the left, group them by task and give each group a color. Collapse a group to put it aside. Manager stays pinned at the top.</p></div>
     </article>
     <article class="tile third" data-topic="terminals" id="remote">
@@ -222,6 +248,11 @@
     <article class="tile" data-topic="review">
       {{shot tpui-changes | A conversation with the diff of three changed files beside it | (min-width: 704px) 530px, 92vw}}
       <div class="say"><h3>Review what agents changed</h3><p>Open a diff beside the conversation. Click a line to quote it in your next message, collect several comments and send them together. Ctrl+Shift+I opens the next agent that needs you. <a href="doc:tpui.md#agents-and-changes">Agents and changes</a></p></div>
+    </article>
+
+    <article class="tile wide flip" data-topic="review">
+      <div class="say"><h3>Explore the workspace</h3><p>Browse source files and tests in the Files tab while the conversation stays in view.</p></div>
+      {{demo explorer}}
     </article>
 
     <article class="tile third" data-topic="system">

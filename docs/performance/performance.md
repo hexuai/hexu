@@ -1,20 +1,20 @@
 # Performance
 
-Start with a [benchmark report](#performance-document-set) for comparisons and raw data. Use the [measurement log](#measurement-log) to find individual changes, test conditions and rejected alternatives.
+[Benchmark reports](#performance-document-set) hold comparisons and raw data; [measurement log](#measurement-log) indexes changes, conditions, and rejections.
 
-[All documentation](../README.md) · [Desktop](performance-tpui.md) · [Daemon](performance-runtime.md) · [Benchmark files](benchmarks/)
+[Docs](../README.md) · [Desktop](performance-tpui.md) · [Daemon](performance-runtime.md) · [Benchmarks](benchmarks/)
 
 ## Performance Document Set
 
-Open an HTML file locally for the interactive report. The JSON files contain the underlying data.
+HTML files are interactive local reports; JSON files hold raw data.
 
-- [TPUI frame budgets, scaling, flamegraphs](performance-tpui.md): retained GPU panels, `N=1..100K`, Find, Markdown, skills ([report](benchmarks/tpui-perf.html), [JSON](benchmarks/tpui-perf.json), [flamegraphs](performance-tpui.md#interactive-flamegraph-and-regression-index))
+- [TPUI frame budgets, scaling, flamegraphs](performance-tpui.md): retained GPU panels, `N=1..100K`, Find, Markdown, skills ([report](benchmarks/tpui-perf.html), [JSON](benchmarks/tpui-perf.json), [render frames JSON](benchmarks/tpui-render-frames.json), [flamegraphs](performance-tpui.md#interactive-flamegraph-and-regression-index))
 - [Native Porffor runtime & subsystems](performance-runtime.md): vs Node, patches 24-26, PTY, `node:sqlite`, `native/xterm` ([flamegraph](benchmarks/porffor-flamegraph.html), [primitive sweep](benchmarks/porffor-primitive-sweep.html), [PTY JSON](benchmarks/porffor-pty-bench.json))
 - [Desktop pickers & web turn timing](../research/picker-performance.md) ([report](benchmarks/tpui-pickers.html), [desktop check](benchmarks/tpui-desktop-check.html), [profiles](benchmarks/picker-profiles/))
 - [SQLite 3.55.0 vs libSQL vs Turso 0.8.4](../research/turso-vs-sqlite.md) ([report](benchmarks/turso-vs-sqlite.html), [JSON](benchmarks/turso-vs-sqlite.json))
 - [Transcription benchmark](../research/transcription-benchmark.md) ([script](../../scripts/stt-benchmark-lab.ts))
 
-`bun scripts/perf-charts.ts` redraws SVGs from JSON: [frame time](../images/charts/perf-tpui-frametime.svg), [TPUI scaling](../images/charts/perf-tpui-scaling.svg), [TPUI speedups](../images/charts/perf-tpui-speedups.svg), [runtime](../images/charts/perf-runtime-comparison.svg), [TPUI flamegraphs](../images/charts/perf-flamegraph-tpui.svg), [Porffor flamegraph](../images/charts/perf-flamegraph-porffor.svg), [speech & storage](../images/charts/perf-speech-and-storage.svg); README charts ([light](../images/charts/perf-readme-light.svg), [dark](../images/charts/perf-readme-dark.svg)) use [performance-tpui.md](performance-tpui.md) medians.
+`bun scripts/perf-charts.ts` redraws SVGs from JSON: [frame time](../images/charts/perf-tpui-frametime.svg), [scaling](../images/charts/perf-tpui-scaling.svg), [speedups](../images/charts/perf-tpui-speedups.svg), [runtime](../images/charts/perf-runtime-comparison.svg), [TPUI flamegraphs](../images/charts/perf-flamegraph-tpui.svg), [Porffor flamegraph](../images/charts/perf-flamegraph-porffor.svg), [speech & storage](../images/charts/perf-speech-and-storage.svg); README charts ([light](../images/charts/perf-readme-light.svg), [dark](../images/charts/perf-readme-dark.svg)) use [performance-tpui.md](performance-tpui.md) medians.
 
 ## Measurement log
 
@@ -34,377 +34,68 @@ Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cac
 
 ## Spydr run counts and activity
 
-On Linux Sortie, two debug probes of `bc92987e` measured the original Spydr loops in isolation. The approval count scanned 107 tasks in 3.8–7.9 µs per call. With seven tasks, the progress chips took 32–33 µs per redraw. Activity filtered 103 events against the subtree and painted visible rows in 0.65–2.12 ms per redraw. Both probes failed during texture cleanup after recording the timings. These figures only identify work to investigate. They do not measure whole frames or establish a speedup.
-
-The sidebar reuses counts until a root changes. Activity indexes the last 400 events by run and rebuilds the index when the log changes. Progress chips use a fixed number of counters and navigation targets.
+Linux Sortie, two debug probes of `bc92987e` (isolated loops, not whole frames/speedups; both failed at texture cleanup post-timing): approval count (107 tasks) `3.8–7.9 µs/call`; progress chips (7 tasks) `32–33 µs/redraw`; Activity (103 events filtered + visible rows) `0.65–2.12 ms/redraw`. Fix: sidebar caches counts until root changes; Activity indexes last 400 events by run (rebuilt on log change); progress chips use fixed counters/targets.
 
 ## Full frames by screen
 
-The [render benchmark](../../native/tpui/src/bench/render.rs) measures one complete offscreen redraw through queue submission. CPU time includes layout, tessellation, texture and buffer updates, command encoding and submit. The separate Vulkan timestamps bracket the render pass. They exclude preceding transfers, readback, polling and presentation. Do not add the two intervals. This test bypasses window damage tracking and VSync.
+[Render benchmark](../../native/tpui/src/bench/render.rs) runs one offscreen redraw through queue submit (bypasses window damage tracking/VSync). CPU = layout, tessellation, texture/buffer updates, encoding, submit; separate Vulkan timestamps bracket the render pass only (exclude transfers, readback, polling, present; do not sum). All 10 tables / 244 rows (1,625 cells): [tpui-render-frames.json](benchmarks/tpui-render-frames.json).
 
 ### Inputs and counting
 
-Both builds use Linux Sortie, Rust 1.101.0 and `cargo build --release --locked --features bench` in `native/tpui`. A is `28f86da3` plus the benchmark from `1d08e31`. B uses the release code at `e8f41e9`. Run `target/release/tpui --bench-render` with a Vulkan adapter supporting timestamp queries. `TPUI_SCENES=Home,Settings` restricts the scene list. `TPUI_BENCH_SHAPES=1` leaves CPU shapes for egui and disables the pane GPU path and custom shader setup. Both modes submit through wgpu.
+Linux Sortie, Rust 1.101.0, `cargo build --release --locked --features bench` (`native/tpui`). A = `28f86da3` + bench from `1d08e31`; B = `e8f41e9`. Run `target/release/tpui --bench-render` (Vulkan timestamp queries); `TPUI_SCENES=Home,Settings` filters scenes; `TPUI_BENCH_SHAPES=1` leaves CPU shapes to egui and disables pane GPU/custom shader setup (both submit via wgpu).
 
-Each scene starts in its own thread at 1,280 × 820. After 40 warmup frames, `TPUI_FRAMES=120` measures 120 pointer moves at 16 ms simulated intervals. There are 40 workspaces, 203 history entries per conversation, two conversations in Split, 200 Files entries and 200 added lines in Diff. Sidebar moves over the left panel. Home has no agent selected. Explorer.Disk and Explorer.Cua cover storage and computer use. The other pages open without live daemon data. These offscreen runs disable Cleanup to avoid a home scan. They do not cover active terminal output, browser video, remote desktop frames, every settings section, plugin pages or loaded data at arbitrary scale. Worker completion, shader readiness and wall clocks can vary.
+1,280×820 per-scene thread, 40 warmup + `TPUI_FRAMES=120` pointer moves (16 ms simulated). Fixture: 40 workspaces, 203 history entries/chat (2 in Split), 200 Files entries, 200 added Diff lines, Sidebar moves left panel, Home unselected, Explorer.Disk/Cua cover storage/CUA; other pages lack live daemon data; Cleanup disabled (avoids home scan). Uncovered: live terminal output, browser video, remote desktop, not every settings section, plugin pages, loaded data at arbitrary scale; worker/shader/clock timing can vary.
 
-Times are p50/p95/p99 in µs by nearest rank. Each cell shows A → B, taking the median across alternating runs for each percentile. Other columns are p50. Mesh B counts ordinary egui vertex and index bytes per frame, excluding textures, persistent buffers and callback writes. Allocations count process-wide allocator calls during CPU preparation. Hardware events cover user space on the submitting thread. Neither Sortie VM exposed hardware performance counters. Peak RSS covers the entire process, including driver allocations in host memory.
+Times: p50/p95/p99 µs (nearest rank), A → B = median across alternating runs per percentile; other cols p50. Mesh B = ordinary egui vertex+index bytes/f (excl. textures/persistent buffers/callbacks). Allocs = process-wide CPU-prep calls. HW counters = user-space submitting thread (unavailable on Sortie VMs). Peak RSS = full process incl. driver host memory.
 
 ### Where the work went
 
-The first diagnostic pass used 24 frames after warmup on the earlier `48e6faa` checkout. Scoped debug clocks include nested calls. They rank candidates only. On software Vulkan the largest CPU medians were LiquidGlass 18,104 µs, Diff 14,097, Explorer.Files 12,080, Conversation 12,056, Settings 12,001 and Split 11,964. Vibe had the longest pass at 50,056 µs.
+First diagnostic (24 frames post-warmup, `48e6faa`, nested debug clocks = ranking only, llvmpipe software Vulkan): largest CPU p50s LiquidGlass `18,104`, Diff `14,097`, Explorer.Files `12,080`, Conversation `12,056`, Settings `12,001`, Split `11,964 µs`; longest pass Vibe `50,056 µs` (all 37 scenes in `initial_software_vulkan` of [tpui-render-frames.json](benchmarks/tpui-render-frames.json)).
 
-- Settings drew 16 theme cards and 8 terminal cards per frame. Their preview functions averaged 530 µs for 17 calls and 78 µs for 8 calls, even below the viewport. The grid skips fully hidden miniatures. The shared Settings and setup grids retain fixed built-in previews. Their selection, hover, focus and accessibility stay live.
-- Home replayed four parts per frame in 156 µs, then spent 534 µs in tessellation. Its 43 jobs included 120,584 ordinary mesh bytes. Meshes built before their textures reached wgpu stayed in the ordinary upload. After four stable replays, a panel can upload those runs once. Adjacent static CPU shapes share a graphics lock and runs of at least 16 can replay as meshes. Moving parts keep their order. A single group at its original clip and offset needs no second upload.
-- The glass edge callback drew one triangle over the card per frame and discarded the interior. The LiquidGlass pass took 29,019 µs on the software driver. Four disjoint scissors omit the interior while preserving the viewport, shader and UVs. The backdrop still covers the window.
-- The Vibe sky, corona and graph have independent animated inputs. Arena, terminal and browser content use egui geometry or textures. The existing renderer reuses dynamic vertex and index buffers, atlas bindings and pipelines. This change leaves dynamic uploads, the full clear, the startup probe and those shaders alone. Whole-view caching would also require accounting for worker results, deadlines and input handling in each view.
-
-The initial software Vulkan run ranks the work below by CPU p50. Calls and time in `pane::paint` are means per frame. Other columns are medians. The pass runs on llvmpipe.
-
-| Scene | CPU µs | Layout µs | Tessellation µs | Pass µs | Replay calls | Replay µs | Shapes | Jobs |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| LiquidGlass | 18104 | 13979 | 1173 | 29019 | 4 | 443 | 117 | 67 |
-| Diff | 14097 | 9547 | 1737 | 32147 | 5 | 327 | 301 | 143 |
-| Explorer.Files | 12080 | 8837 | 958 | 16437 | 5 | 372 | 107 | 63 |
-| Conversation | 12056 | 8750 | 788 | 22119 | 4 | 333 | 110 | 71 |
-| Settings | 12001 | 6265 | 3016 | 19466 | 2 | 127 | 585 | 84 |
-| Split | 11964 | 9342 | 699 | 22058 | 4 | 239 | 97 | 58 |
-| Explorer.Tasks | 11884 | 8351 | 989 | 15563 | 5 | 344 | 106 | 64 |
-| Explorer.Board | 11601 | 8624 | 866 | 13599 | 5 | 283 | 104 | 62 |
-| Explorer.Sortie | 11310 | 8103 | 810 | 15166 | 5 | 319 | 102 | 60 |
-| Explorer.Changes | 11296 | 7778 | 832 | 14838 | 5 | 355 | 106 | 63 |
-| VistaAero | 11289 | 7927 | 956 | 18366 | 4 | 329 | 124 | 69 |
-| Explorer.Disk | 11183 | 7866 | 898 | 14483 | 5 | 366 | 104 | 62 |
-| Explorer.Memory | 10725 | 7623 | 778 | 14275 | 5 | 289 | 104 | 62 |
-| Explorer.Subagents | 10543 | 7617 | 668 | 14803 | 5 | 252 | 104 | 62 |
-| Explorer.Cua | 10138 | 7081 | 736 | 14355 | 5 | 267 | 105 | 64 |
-| Explorer.Processes | 10052 | 6956 | 783 | 15157 | 5 | 276 | 104 | 62 |
-| Map | 9401 | 5521 | 1171 | 16062 | 2 | 171 | 147 | 16 |
-| AgentGraph | 8720 | 4396 | 2237 | 19679 | 2 | 194 | 298 | 25 |
-| Arena | 7974 | 4827 | 809 | 22560 | 2 | 112 | 91 | 57 |
-| BetterPaseoTasks | 7974 | 4515 | 1402 | 18257 | 2 | 94 | 194 | 48 |
-| NewWorkspace | 6846 | 4022 | 768 | 14296 | 2 | 210 | 156 | 44 |
-| Spydr | 6437 | 4076 | 734 | 20492 | 2 | 112 | 101 | 40 |
-| Yolo | 6033 | 3443 | 583 | 13642 | 2 | 121 | 60 | 29 |
-| BugReports | 5795 | 3092 | 698 | 12929 | 2 | 94 | 64 | 33 |
-| Sweep | 5745 | 3320 | 547 | 11742 | 2 | 102 | 50 | 13 |
-| Aliases | 5644 | 3330 | 551 | 11707 | 2 | 126 | 48 | 18 |
-| Vibe | 5488 | 2476 | 1299 | 50056 | 0 | 0 | 85 | 18 |
-| Sidebar | 5169 | 2646 | 400 | 17025 | 4 | 165 | 64 | 33 |
-| Skills | 5125 | 2859 | 636 | 10383 | 2 | 81 | 60 | 30 |
-| Subscriptions | 4747 | 2648 | 403 | 10372 | 2 | 96 | 38 | 19 |
-| Home | 4614 | 2256 | 534 | 15534 | 4 | 156 | 80 | 43 |
-| Browser | 4368 | 2527 | 378 | 10428 | 2 | 147 | 44 | 18 |
-| ImportSessions | 4008 | 2205 | 312 | 9147 | 2 | 80 | 33 | 17 |
-| Processes | 3860 | 2215 | 361 | 10577 | 2 | 70 | 43 | 19 |
-| Terminal | 3613 | 1928 | 261 | 9213 | 2 | 137 | 30 | 15 |
-| Statistics | 3262 | 1803 | 244 | 9899 | 2 | 78 | 31 | 15 |
-| Schedules | 2939 | 1622 | 223 | 10538 | 2 | 59 | 36 | 19 |
+- Settings rendered 16 theme + 8 terminal cards/f even offscreen (`530 µs`/17 preview calls, `78 µs`/8). Now skips fully hidden miniatures; shared Settings/setup grids retain built-in previews with live selection, hover, focus, a11y.
+- Home replayed 4 parts (`156 µs`), then tessellated `534 µs` (43 jobs, 120,584 ordinary mesh B; meshes built before texture upload stayed ordinary). After 4 stable replays, panels upload once; adjacent static CPU shapes share a graphics lock and >=16-shape runs replay as meshes (moving parts keep order; single group at original clip/offset avoids 2nd upload).
+- Glass edge callback drew 1 full-card triangle discarding interior (LiquidGlass pass `29,019 µs` llvmpipe). Four disjoint scissors skip interior while keeping viewport/shader/UVs (backdrop still covers window).
+- Vibe sky/corona/graph have independent animated inputs; Arena/terminal/browser use egui geometry/textures. Existing renderer already reuses dynamic buffers, atlas bindings, pipelines; dynamic uploads, full clear, startup probe, and those shaders stay unchanged (whole-view caching would also need worker results, deadlines, and input handling per view).
 
 ### Release comparison
 
-No scene reached a 90% reduction in both intervals. Count a CPU p50 improvement only when the slowest candidate run beats the fastest baseline run in time, instructions and cycles. For each metric also require the median reduction to exceed the larger of the two within-build ranges. Apply both checks to pass time independently. These checks use the unrounded samples. Statistics varies with background work and is excluded from the speedup counts.
+No scene reached 90% cut in both intervals. CPU p50 win requires slowest B < fastest A in time, instructions, and cycles, with median cut > larger within-build range (pass time checked independently; unrounded samples). Statistics excluded from speedup counts (background variance).
 
-- On the Radeon with retained GPU panes, 9 of 37 scenes passed the CPU check and 15 had lower pass times. Home went from 43 to 13 jobs and 120,584 to 22,320 ordinary upload bytes. Its CPU medians were 168, 159, 165 → 128, 117, 109 µs. The largest CPU reduction was about 36% on Explorer.Sortie. The largest pass reduction was about 11% on Liquid Glass. Vibe stayed at 123 µs per pass.
-- With CPU shapes, 7 scenes passed the CPU check. Browser fell from 266 to 158 µs. Allocations fell in 35 scenes including Statistics. CPU shape folding still sends the meshes to the renderer. Pass times rose slightly in 17 scenes, often by less than a microsecond.
-- The p95 budget still fails on some inputs. For example, Settings with GPU panes fell from 584 to 409 µs at p50 while p95 rose from 862 to 1,056 µs. Split's p99 rose from 598 to 1,152 µs. The first run set also showed higher CPU medians for Arena and Spydr. The longer repeat below has overlapping ranges for both.
-- On the Sortie VMs, the four 37-scene CPU-shape runs took 161, 290, 393 and 403 seconds in ABAB order. The GPU-pane runs took 167, 272, 326 and 341 seconds. Both use software Vulkan. No scene showed a repeatable pass speedup there. All missed the 1 ms p95 budget. The tables include these results for work counts and diagnosis. Compare CPU preparation with caution given the drift and lack of hardware counters.
+Host: Ryzen 9 9950X, Radeon RX 7900 XTX, Mesa 26.3.3. Two 4-vCPU Sortie VMs: llvmpipe, LLVM 20.1.2, Mesa 25.2.8 (compare same host+mode only). Peak RSS per mode (KiB, A → B) lives in `peak_rss` of [tpui-render-frames.json](benchmarks/tpui-render-frames.json).
 
-
-The tables rank scenes by A's CPU p50 within each mode. The host uses a Ryzen 9 9950X with a Radeon RX 7900 XTX and Mesa 26.3.3. The two four-vCPU Sortie VMs use llvmpipe with LLVM 20.1.2 and Mesa 25.2.8. Only compare builds on the same machine in the same mode.
-
-| Renderer and input | Order | Peak RSS in KiB, A → B |
-| --- | --- | --- |
-| Radeon with retained GPU panes | ABABAB | 213812, 244644, 236840 → 213788, 229016, 240180 |
-| Radeon with CPU shapes | ABABAB | 229268, 236108, 227632 → 213344, 241020, 227608 |
-| Software Vulkan with CPU shapes | ABAB | 327052, 328236 → 327568, 331000 |
-| Software Vulkan with retained GPU panes | ABAB | 330808, 326884 → 327224, 331284 |
-
-### Radeon with retained GPU panes
-
-CPU and pass times are separate. Instructions and cycles cover each frame through submit.
-
-| Scene | CPU µs | Pass µs | Instructions | Cycles | Mesh B | Allocations |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Settings | 584/862/1592 → 409/1056/1604 | 45/46/47 → 45/46/46 | 3051847 → 2072188 | 2770315 → 1895743 | 410648 → 209128 | 1127 → 886 |
-| Diff | 489/1204/1826 → 377/636/1157 | 97/98/98 → 97/98/98 | 2161038 → 1805057 | 2291971 → 1841181 | 309380 → 146200 | 858 → 756 |
-| LiquidGlass | 392/800/938 → 274/434/774 | 50/51/51 → 45/46/46 | 1389048 → 1074803 | 1757059 → 1267544 | 252216 → 101720 | 660 → 569 |
-| VistaAero | 365/735/894 → 300/798/1588 | 52/53/54 → 47/48/48 | 1366434 → 1057570 | 1682934 → 1369677 | 230000 → 84624 | 653 → 563 |
-| BetterPaseoTasks | 348/758/1198 → 354/529/1179 | 36/37/37 → 36/37/37 | 1716462 → 1716920 | 1610898 → 1726395 | 245984 → 245984 | 792 → 792 |
-| Split | 344/508/598 → 235/614/1152 | 44/45/46 → 42/44/44 | 1290901 → 994147 | 1575372 → 1117186 | 156492 → 32160 | 603 → 512 |
-| Explorer.Board | 326/1041/1868 → 245/507/1336 | 37/39/39 → 35/36/37 | 1195453 → 888595 | 1516897 → 1130803 | 188996 → 51208 | 556 → 465 |
-| Skills | 324/608/878 → 360/890/1482 | 34/35/36 → 34/35/36 | 1482999 → 1478728 | 1512927 → 1571192 | 257232 → 257232 | 589 → 589 |
-| Explorer.Processes | 311/500/769 → 214/427/1265 | 37/39/39 → 35/37/37 | 1195451 → 887287 | 1401881 → 1010271 | 188892 → 51208 | 557 → 466 |
-| Explorer.Changes | 310/543/989 → 251/472/1274 | 37/39/39 → 35/37/37 | 1213344 → 891168 | 1416357 → 1118623 | 199356 → 51208 | 560 → 465 |
-| Explorer.Tasks | 308/487/975 → 251/733/1275 | 37/38/39 → 34/36/36 | 1187970 → 848818 | 1431571 → 1096112 | 211204 → 51208 | 535 → 440 |
-| Explorer.Cua | 307/533/669 → 221/429/680 | 36/39/39 → 35/37/37 | 1203944 → 891521 | 1405316 → 1013708 | 186604 → 51208 | 558 → 465 |
-| Conversation | 306/610/1084 → 230/554/1345 | 43/44/45 → 41/42/43 | 1199849 → 903480 | 1449461 → 998282 | 195276 → 70488 | 543 → 454 |
-| Explorer.Files | 300/516/1079 → 248/434/546 | 37/39/39 → 35/37/37 | 1220192 → 891709 | 1381449 → 1132895 | 206604 → 51208 | 562 → 465 |
-| Explorer.Subagents | 296/462/834 → 235/708/1280 | 36/38/39 → 34/36/37 | 1165626 → 847967 | 1368418 → 1066681 | 196932 → 51208 | 530 → 440 |
-| NewWorkspace | 295/947/1257 → 233/667/1040 | 41/42/42 → 41/42/42 | 1089175 → 1089822 | 1292147 → 1061695 | 108820 → 108820 | 532 → 532 |
-| Explorer.Sortie | 294/736/1160 → 189/404/643 | 37/38/39 → 34/36/36 | 1152356 → 847066 | 1381801 → 881904 | 193916 → 51208 | 526 → 440 |
-| Explorer.Memory | 292/713/1540 → 229/411/698 | 36/38/39 → 34/36/36 | 1167251 → 848338 | 1330553 → 1024335 | 198700 → 51208 | 530 → 440 |
-| Explorer.Disk | 289/530/886 → 221/610/1012 | 36/38/39 → 35/37/37 | 1195853 → 888133 | 1371866 → 1018861 | 188892 → 51208 | 557 → 466 |
-| Spydr | 287/378/762 → 312/566/723 | 40/41/41 → 40/41/41 | 1295362 → 1295679 | 1252184 → 1472982 | 146092 → 146092 | 646 → 646 |
-| Arena | 250/418/829 → 285/669/1532 | 38/39/39 → 38/39/39 | 1176219 → 1176656 | 1157096 → 1327808 | 111272 → 111272 | 619 → 619 |
-| Map | 233/533/990 → 247/586/1082 | 29/30/30 → 29/30/30 | 1208173 → 1205605 | 1083101 → 1148098 | 155344 → 155344 | 383 → 383 |
-| Yolo | 210/281/619 → 208/315/568 | 31/32/32 → 31/32/32 | 902861 → 902657 | 955267 → 931760 | 86932 → 86932 | 456 → 456 |
-| Vibe | 205/464/1355 → 206/349/951 | 123/124/125 → 123/124/125 | 844678 → 847926 | 877362 → 915809 | 191932 → 191932 | 362 → 362 |
-| Sidebar | 203/472/980 → 233/752/978 | 40/41/41 → 40/41/42 | 682333 → 673722 | 877063 → 954561 | 65552 → 58528 | 349 → 349 |
-| Aliases | 193/514/745 → 200/430/812 | 29/30/30 → 29/30/30 | 736332 → 735719 | 866454 → 872775 | 68824 → 68824 | 369 → 369 |
-| BugReports | 192/251/321 → 181/651/1010 | 30/30/31 → 30/31/31 | 839890 → 840209 | 873413 → 847829 | 96376 → 96376 | 403 → 403 |
-| AgentGraph | 185/435/722 → 203/411/1098 | 36/37/37 → 36/37/37 | 888545 → 889072 | 823245 → 934325 | 125972 → 125972 | 350 → 350 |
-| Processes | 181/452/944 → 159/249/686 | 28/29/29 → 28/29/29 | 630661 → 629634 | 783050 → 706190 | 55144 → 55144 | 338 → 338 |
-| Browser | 179/243/455 → 168/268/824 | 28/29/30 → 28/29/29 | 663109 → 661561 | 810950 → 749686 | 62800 → 62800 | 334 → 334 |
-| Subscriptions | 179/552/879 → 168/292/944 | 28/29/29 → 28/29/29 | 608954 → 609278 | 786527 → 734173 | 47784 → 47784 | 334 → 334 |
-| Sweep | 174/389/594 → 167/518/1033 | 30/31/31 → 30/31/31 | 672512 → 673089 | 770615 → 734124 | 77584 → 77584 | 306 → 306 |
-| Home | 165/592/1218 → 117/219/711 | 36/37/37 → 34/35/36 | 667587 → 438533 | 722577 → 499005 | 120584 → 22320 | 307 → 236 |
-| Schedules | 154/580/1328 → 145/282/993 | 28/29/29 → 28/29/29 | 594906 → 593005 | 686317 → 658282 | 44248 → 44248 | 326 → 326 |
-| Terminal | 149/274/755 → 134/198/244 | 28/28/29 → 28/29/29 | 493506 → 493958 | 636428 → 552904 | 34712 → 34712 | 277 → 277 |
-| Statistics | 147/234/468 → 419/1422/2002 | 28/29/29 → 34/35/35 | 551612 → 2176776 | 648892 → 1942921 | 45112 → 169848 | 297 → 546 |
-| ImportSessions | 144/271/448 → 152/287/927 | 28/28/29 → 28/28/29 | 570001 → 567494 | 650705 → 668091 | 44240 → 44240 | 309 → 309 |
-
-### Radeon with CPU shapes
-
-CPU and pass times are separate. Instructions and cycles cover each frame through submit.
-
-| Scene | CPU µs | Pass µs | Instructions | Cycles | Mesh B | Allocations |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Settings | 713/2120/3495 → 516/896/1405 | 47/48/48 → 46/48/48 | 3529026 → 2879910 | 3262746 → 2406161 | 518440 → 518440 | 1221 → 972 |
-| Diff | 608/1530/2441 → 562/1387/2132 | 99/100/101 → 96/97/98 | 2900185 → 2430095 | 2920916 → 2578232 | 406916 → 406916 | 995 → 908 |
-| Vibe | 524/1540/2412 → 495/770/1223 | 76/78/78 → 76/78/78 | 3609496 → 3607886 | 2527895 → 2412420 | 792940 → 792732 | 330 → 330 |
-| Explorer.Disk | 456/1186/1608 → 337/915/1439 | 36/37/37 → 36/37/37 | 1805772 → 1450193 | 2102554 → 1551329 | 290340 → 290340 | 642 → 582 |
-| LiquidGlass | 440/924/1625 → 390/753/1388 | 42/43/44 → 42/43/44 | 2146593 → 1747041 | 2097163 → 1800851 | 400764 → 400764 | 763 → 689 |
-| Conversation | 423/1013/1291 → 333/772/1292 | 42/44/44 → 42/44/44 | 1851297 → 1492460 | 1920415 → 1591165 | 294164 → 294164 | 649 → 591 |
-| Explorer.Changes | 419/882/1611 → 361/677/1184 | 36/37/37 → 36/37/37 | 1845851 → 1444909 | 1896819 → 1620492 | 300804 → 300804 | 650 → 581 |
-| BetterPaseoTasks | 416/881/1409 → 383/633/1052 | 37/39/39 → 38/39/40 | 2172984 → 1903493 | 1956157 → 1796564 | 351064 → 351064 | 882 → 834 |
-| Explorer.Files | 412/823/1108 → 338/776/1418 | 36/37/38 → 36/37/37 | 1870192 → 1450415 | 1864510 → 1588011 | 308052 → 308052 | 654 → 583 |
-| VistaAero | 410/596/976 → 407/1017/1517 | 42/43/44 → 42/44/45 | 2094381 → 1705999 | 1963663 → 1855652 | 361452 → 361452 | 756 → 684 |
-| Spydr | 401/1284/1878 → 343/724/1445 | 41/43/43 → 42/43/43 | 1751917 → 1484677 | 1854633 → 1535374 | 251172 → 251172 | 737 → 689 |
-| Explorer.Memory | 398/1049/1444 → 323/540/1281 | 36/37/38 → 36/37/37 | 1818314 → 1461980 | 1776897 → 1547261 | 297588 → 297588 | 634 → 574 |
-| Explorer.Tasks | 393/894/1412 → 328/819/1195 | 36/37/38 → 36/37/38 | 1867254 → 1441523 | 1851788 → 1511003 | 310092 → 310092 | 646 → 570 |
-| Split | 392/689/1374 → 415/627/1020 | 44/45/45 → 44/45/45 | 2163735 → 1807534 | 1895094 → 1998398 | 315188 → 315188 | 835 → 777 |
-| Explorer.Board | 392/604/1054 → 331/565/802 | 36/37/38 → 36/37/37 | 1808243 → 1450393 | 1806478 → 1530134 | 290444 → 290444 | 641 → 581 |
-| Skills | 392/1204/1809 → 341/1100/1840 | 36/37/37 → 36/38/38 | 1932387 → 1663625 | 1874612 → 1662482 | 362312 → 362312 | 679 → 631 |
-| Explorer.Processes | 391/1095/2760 → 327/706/1178 | 36/37/37 → 36/37/37 | 1805660 → 1450861 | 1802831 → 1554255 | 290340 → 290340 | 642 → 582 |
-| Explorer.Subagents | 387/753/1417 → 328/741/1039 | 36/37/38 → 36/37/37 | 1816572 → 1459886 | 1789769 → 1530145 | 295820 → 295820 | 634 → 574 |
-| Explorer.Cua | 386/594/1178 → 346/827/1128 | 36/37/37 → 36/37/37 | 1807982 → 1453810 | 1823059 → 1638558 | 288052 → 288052 | 649 → 589 |
-| Arena | 371/688/1105 → 297/544/923 | 39/41/41 → 40/41/41 | 1628521 → 1359739 | 1702331 → 1401545 | 216352 → 216352 | 707 → 660 |
-| Explorer.Sortie | 355/650/1138 → 349/816/1196 | 36/37/37 → 36/37/37 | 1798068 → 1444008 | 1715567 → 1631532 | 292804 → 292804 | 628 → 568 |
-| Map | 338/727/1049 → 262/565/680 | 31/31/32 → 31/32/32 | 1660518 → 1386198 | 1580678 → 1206055 | 260424 → 260424 | 474 → 426 |
-| NewWorkspace | 317/800/1262 → 300/828/1422 | 42/44/44 → 43/44/44 | 1554635 → 1276851 | 1470635 → 1413096 | 216612 → 216612 | 624 → 574 |
-| Statistics | 275/1226/3624 → 159/300/552 | 29/36/36 → 29/29/31 | 1008555 → 737088 | 1208642 → 733586 | 150192 → 150192 | 633 → 341 |
-| Browser | 266/800/1716 → 158/284/960 | 30/32/32 → 30/31/32 | 1127664 → 860000 | 1239052 → 722467 | 170592 → 170592 | 425 → 384 |
-| BugReports | 254/554/1415 → 237/410/703 | 31/32/32 → 31/33/33 | 1293709 → 1021632 | 1185840 → 1102023 | 201456 → 201456 | 493 → 444 |
-| Yolo | 251/757/1113 → 239/492/767 | 32/34/34 → 32/34/34 | 1355445 → 1084881 | 1185565 → 1147669 | 192012 → 192012 | 547 → 499 |
-| Schedules | 243/885/1656 → 176/469/846 | 29/30/31 → 29/31/31 | 1043559 → 773076 | 1092225 → 807052 | 149328 → 149328 | 416 → 368 |
-| AgentGraph | 241/345/432 → 212/373/605 | 37/39/39 → 38/38/39 | 1336963 → 1069399 | 1166162 → 987629 | 231052 → 231052 | 440 → 392 |
-| Aliases | 238/535/1286 → 220/361/826 | 31/32/32 → 31/32/32 | 1186756 → 914702 | 1115427 → 995201 | 173904 → 173904 | 460 → 412 |
-| Sweep | 238/561/1126 → 212/556/695 | 31/33/33 → 31/33/33 | 1123178 → 850558 | 1119738 → 930012 | 182664 → 182664 | 399 → 351 |
-| Processes | 235/710/1104 → 190/438/797 | 29/30/31 → 30/31/31 | 1082595 → 810313 | 1030986 → 821138 | 160224 → 160224 | 428 → 380 |
-| Sidebar | 219/752/1013 → 247/765/1540 | 35/37/37 → 35/36/37 | 963910 → 940800 | 995318 → 1009802 | 131128 → 131128 | 378 → 379 |
-| Subscriptions | 218/365/637 → 205/596/1019 | 29/30/30 → 29/30/31 | 1059582 → 787903 | 915139 → 931655 | 152864 → 152864 | 424 → 376 |
-| ImportSessions | 205/515/1760 → 188/545/1074 | 29/30/30 → 29/30/31 | 1018504 → 748092 | 924694 → 833922 | 149320 → 149320 | 400 → 352 |
-| Terminal | 200/680/983 → 141/304/442 | 29/31/31 → 29/30/31 | 963792 → 686482 | 926924 → 640981 | 142504 → 142504 | 370 → 324 |
-| Home | 187/288/501 → 156/204/606 | 35/37/37 → 36/37/37 | 893832 → 625378 | 836301 → 702517 | 125704 → 125704 | 333 → 288 |
-
-### Software Vulkan with CPU shapes
-
-Both stages run on the CPU. Pass time is the software rasterizer's Vulkan interval. Layout and tessellation are part of CPU time.
-
-| Scene | CPU µs | Pass µs | Layout µs | Tessellation µs | Mesh B | Allocations |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Settings | 3705/6390/7622 → 3157/7320/20764 | 47296/62034/70959 → 62553/93797/107244 | 1918 → 1607 | 913 → 683 | 518440 → 518440 | 1226 → 977 |
-| Diff | 3434/6418/12064 → 3062/8449/13224 | 79220/109637/122920 → 92001/133434/148760 | 1686 → 1534 | 833 → 621 | 406916 → 406916 | 995 → 911 |
-| AgentGraph | 3361/6152/9472 → 3368/8655/13766 | 70385/100497/108864 → 98120/137417/156167 | 1765 → 1826 | 778 → 696 | 915564 → 920588 | 542 → 496 |
-| Split | 2739/6268/8366 → 2527/3406/7284 | 45211/64455/73811 → 52220/76916/90013 | 1407 → 1337 | 584 → 457 | 315188 → 315188 | 840 → 778 |
-| LiquidGlass | 2593/6322/11855 → 2305/4256/8680 | 43436/69408/82773 → 51591/73135/81134 | 1279 → 1172 | 581 → 454 | 400764 → 400764 | 768 → 694 |
-| VistaAero | 2552/6875/17329 → 2296/8307/16431 | 41491/74116/84594 → 59454/97931/117624 | 1287 → 1199 | 571 → 436 | 361452 → 361452 | 761 → 689 |
-| Explorer.Subagents | 2530/6081/7831 → 2203/7045/10939 | 40312/57539/60877 → 40917/63135/72356 | 1283 → 1106 | 506 → 381 | 295820 → 295820 | 636 → 579 |
-| Spydr | 2520/3313/6696 → 2413/5216/7831 | 44791/72872/92959 → 61218/91150/102685 | 1393 → 1350 | 465 → 371 | 302972 → 302972 | 873 → 825 |
-| BetterPaseoTasks | 2489/3702/7512 → 2451/4983/9262 | 38673/53204/86691 → 51778/76183/85033 | 1250 → 1302 | 566 → 474 | 351064 → 351064 | 885 → 839 |
-| Conversation | 2483/5582/11183 → 2120/6405/12406 | 43390/57306/68266 → 48112/75300/85103 | 1256 → 1091 | 518 → 381 | 294164 → 294164 | 654 → 596 |
-| Explorer.Tasks | 2464/3386/7036 → 2181/6653/12369 | 43287/61337/67079 → 48419/77302/92296 | 1216 → 1127 | 516 → 368 | 310092 → 310092 | 648 → 575 |
-| Vibe | 2450/3871/6701 → 2592/6119/10359 | 100466/149148/157854 → 116366/164545/179310 | 1410 → 1505 | 421 → 453 | 663824 → 664552 | 330 → 330 |
-| Explorer.Board | 2427/5572/8938 → 2101/5960/8768 | 39383/58967/75574 → 41126/56981/64704 | 1251 → 1096 | 496 → 361 | 290444 → 290444 | 642 → 581 |
-| Explorer.Processes | 2409/5165/11818 → 2268/5663/10937 | 37768/62551/74105 → 42097/65855/76270 | 1241 → 1191 | 480 → 380 | 290340 → 290340 | 642 → 582 |
-| Explorer.Changes | 2390/3655/7228 → 2062/4177/7142 | 35727/52086/61863 → 40399/52852/64839 | 1207 → 1078 | 488 → 345 | 300804 → 300804 | 650 → 581 |
-| Explorer.Memory | 2385/3572/7050 → 2211/4592/10567 | 37397/51346/72465 → 44262/71902/88260 | 1225 → 1133 | 501 → 390 | 297588 → 297588 | 637 → 578 |
-| Explorer.Files | 2377/4172/8788 → 2230/2819/10115 | 39052/54684/57551 → 50670/82953/91863 | 1207 → 1191 | 494 → 383 | 308052 → 308052 | 655 → 583 |
-| Explorer.Cua | 2350/4814/8320 → 2168/3759/7261 | 37722/52212/65388 → 42612/60071/71630 | 1199 → 1131 | 470 → 372 | 288052 → 288052 | 649 → 589 |
-| Explorer.Disk | 2348/2927/6403 → 2087/5302/7855 | 39522/56424/67807 → 36944/51163/66108 | 1181 → 1085 | 474 → 361 | 290340 → 290340 | 642 → 582 |
-| Explorer.Sortie | 2293/4128/5981 → 2231/3602/7820 | 40663/57254/64213 → 39024/56576/62021 | 1171 → 1148 | 469 → 375 | 292804 → 292804 | 631 → 573 |
-| NewWorkspace | 2194/5255/8207 → 2076/4418/13369 | 48294/74431/79687 → 53379/81682/93202 | 1190 → 1198 | 387 → 284 | 211892 → 211892 | 601 → 552 |
-| Arena | 2134/4758/9612 → 2120/4429/15381 | 40573/62645/76787 → 67387/100781/117023 | 1154 → 1194 | 371 → 278 | 216352 → 216352 | 712 → 661 |
-| Map | 2059/2809/4934 → 1871/9936/20984 | 27465/39523/42797 → 53191/76181/79965 | 1078 → 1004 | 438 → 322 | 260424 → 260424 | 477 → 431 |
-| Processes | 1932/2898/8579 → 1514/4110/11486 | 30910/42372/48402 → 50416/84856/95936 | 1011 → 827 | 350 → 207 | 160224 → 160224 | 431 → 385 |
-| Skills | 1859/4088/10571 → 1854/5456/10562 | 30493/51049/62925 → 51290/86849/106512 | 975 → 986 | 355 → 265 | 196976 → 196976 | 504 → 457 |
-| Yolo | 1837/3298/8227 → 1808/3784/9896 | 28479/44894/56430 → 44627/66606/75373 | 940 → 977 | 360 → 271 | 192012 → 192012 | 550 → 504 |
-| BugReports | 1831/4103/6926 → 1787/2657/8454 | 32656/49978/62787 → 47021/76441/84094 | 895 → 934 | 376 → 272 | 201456 → 201456 | 496 → 447 |
-| Aliases | 1811/6262/12197 → 1762/2407/9113 | 31287/47013/54024 → 41576/62362/80254 | 950 → 989 | 319 → 237 | 173904 → 173904 | 463 → 417 |
-| Browser | 1803/5566/13704 → 1634/3821/9598 | 30708/41380/45197 → 39571/60210/64689 | 948 → 893 | 329 → 224 | 170592 → 170592 | 428 → 384 |
-| Subscriptions | 1692/2256/4105 → 1579/1958/9584 | 26766/35956/39181 → 42897/69572/75112 | 853 → 858 | 299 → 211 | 152864 → 152864 | 427 → 381 |
-| Sweep | 1692/2793/5633 → 1559/2335/6010 | 27491/34849/39493 → 42156/67536/90913 | 847 → 849 | 338 → 230 | 182664 → 182664 | 402 → 354 |
-| Statistics | 1690/2889/4096 → 1448/1931/5085 | 27258/48657/64100 → 37743/66797/80782 | 868 → 792 | 302 → 183 | 148528 → 148528 | 394 → 348 |
-| ImportSessions | 1634/2429/6241 → 1449/1831/2366 | 26618/42210/49775 → 37782/58018/66214 | 815 → 782 | 305 → 189 | 149320 → 149320 | 403 → 357 |
-| Schedules | 1628/2204/5732 → 1604/2167/6118 | 27108/39531/44970 → 37308/48678/57448 | 837 → 875 | 294 → 207 | 149328 → 149328 | 419 → 373 |
-| Terminal | 1590/1953/2260 → 1398/3735/9730 | 27217/40205/53392 → 40437/59044/67928 | 819 → 728 | 284 → 171 | 142504 → 142504 | 373 → 329 |
-| Home | 1528/1725/3843 → 1261/1898/3936 | 32842/44683/51206 → 38090/57586/77286 | 764 → 654 | 262 → 145 | 125704 → 125704 | 333 → 288 |
-| Sidebar | 1513/2202/5186 → 1544/2886/6283 | 31902/45079/47741 → 44674/67612/76214 | 766 → 785 | 250 → 246 | 131128 → 131128 | 366 → 371 |
-
-### Software Vulkan with retained GPU panes
-
-Both stages run on the CPU. Pass time is the software rasterizer's Vulkan interval. Layout and tessellation are part of CPU time.
-
-| Scene | CPU µs | Pass µs | Layout µs | Tessellation µs | Mesh B | Allocations |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Settings | 2566/5756/7494 → 2235/6460/10203 | 41484/57779/65832 → 51598/74107/86069 | 1438 → 1296 | 536 → 335 | 410648 → 209128 | 1132 → 891 |
-| Diff | 2369/4697/8874 → 2145/3838/8018 | 64402/82998/93046 → 76890/105888/135499 | 1303 → 1300 | 410 → 281 | 309380 → 146200 | 863 → 761 |
-| LiquidGlass | 2046/3075/7926 → 1717/3817/10225 | 44817/60472/71077 → 53323/77289/95240 | 1253 → 1192 | 234 → 108 | 252216 → 82072 | 665 → 574 |
-| VistaAero | 1995/4593/6945 → 1671/3414/10014 | 45517/61749/68731 → 56965/87803/110738 | 1226 → 1149 | 221 → 101 | 230000 → 84624 | 658 → 568 |
-| BetterPaseoTasks | 1959/4434/6443 → 1872/5495/11099 | 33694/54342/63783 → 51604/78220/97194 | 1106 → 1083 | 326 → 313 | 245984 → 245984 | 795 → 797 |
-| Spydr | 1823/2473/6822 → 1883/7491/13937 | 42782/59268/69372 → 57851/95610/116649 | 1097 → 1129 | 229 → 240 | 197892 → 197892 | 781 → 783 |
-| Split | 1801/4141/9430 → 1730/4568/10417 | 38394/54769/59242 → 44942/67794/78968 | 1089 → 1210 | 169 → 68 | 156492 → 32160 | 603 → 512 |
-| Explorer.Changes | 1787/4376/6591 → 1489/4183/7387 | 34900/48427/51421 → 37173/57102/60585 | 1035 → 979 | 197 → 74 | 199356 → 51208 | 560 → 465 |
-| AgentGraph | 1771/4055/6692 → 1843/4945/12552 | 65359/95000/99536 → 94689/125444/145273 | 950 → 969 | 317 → 347 | 289864 → 302284 | 436 → 438 |
-| Explorer.Files | 1768/3934/8274 → 1495/3076/5241 | 35830/52964/58532 → 36925/55975/66028 | 1034 → 981 | 202 → 76 | 206604 → 51208 | 562 → 465 |
-| Explorer.Board | 1768/3752/5773 → 1550/3375/6068 | 33612/46661/55868 → 39762/60657/66517 | 1022 → 1012 | 192 → 77 | 188996 → 51208 | 556 → 465 |
-| Explorer.Processes | 1737/3711/5531 → 1488/3057/6425 | 32644/45177/57403 → 40578/59942/70296 | 1001 → 967 | 187 → 75 | 188892 → 51208 | 557 → 466 |
-| Explorer.Cua | 1721/2492/9629 → 1512/4314/7399 | 35336/48717/56461 → 42641/63366/68850 | 995 → 974 | 188 → 76 | 186604 → 51208 | 558 → 465 |
-| Explorer.Sortie | 1711/6295/9758 → 1474/3502/6431 | 38555/59611/68370 → 41190/59281/67146 | 994 → 966 | 185 → 76 | 193916 → 51208 | 529 → 445 |
-| Explorer.Tasks | 1702/2172/4782 → 1493/6638/14600 | 33619/44314/49697 → 41365/63674/77823 | 980 → 957 | 195 → 76 | 211204 → 51208 | 528 → 442 |
-| Explorer.Memory | 1697/3447/7692 → 1469/3758/5438 | 35583/56347/59653 → 42717/63491/81901 | 974 → 970 | 193 → 75 | 198700 → 51208 | 533 → 445 |
-| Explorer.Disk | 1677/4010/7160 → 1473/3086/6846 | 34008/50373/59034 → 42511/62025/78245 | 964 → 960 | 184 → 73 | 188892 → 51208 | 557 → 466 |
-| Conversation | 1677/3656/7060 → 1502/3710/6197 | 35200/47565/58852 → 39888/61122/68664 | 952 → 954 | 189 → 90 | 195276 → 70488 | 548 → 459 |
-| Explorer.Subagents | 1668/3580/6777 → 1465/4180/7731 | 32125/42095/47832 → 39066/58510/74878 | 987 → 961 | 140 → 79 | 124070 → 51208 | 522 → 445 |
-| Arena | 1611/2971/7154 → 1681/5917/10582 | 33320/46930/50422 → 46443/69768/79337 | 973 → 1008 | 156 → 165 | 111272 → 111272 | 619 → 622 |
-| Map | 1587/2811/8612 → 1543/4265/6956 | 28591/43401/52320 → 32180/52041/76248 | 923 → 905 | 241 → 226 | 155344 → 155344 | 386 → 388 |
-| NewWorkspace | 1583/4255/8368 → 1497/3053/7606 | 30978/44062/50394 → 43539/66097/75868 | 964 → 910 | 169 → 161 | 104100 → 104100 | 510 → 510 |
-| Yolo | 1377/3302/4330 → 1381/2845/6839 | 36790/57561/65981 → 40562/64608/75762 | 803 → 804 | 148 → 144 | 86932 → 86932 | 461 → 461 |
-| Skills | 1373/3430/4729 → 1338/2478/5742 | 22813/36126/39639 → 33776/53736/66901 | 796 → 780 | 153 → 145 | 91896 → 91896 | 409 → 414 |
-| BugReports | 1370/6167/9017 → 1297/2904/7491 | 31478/48322/55049 → 36114/60070/75719 | 763 → 732 | 156 → 148 | 96376 → 96376 | 406 → 408 |
-| Aliases | 1317/2338/5661 → 1284/2259/5964 | 29537/50132/56702 → 41522/74243/88914 | 807 → 787 | 120 → 116 | 68824 → 68824 | 374 → 374 |
-| Sweep | 1250/3803/7541 → 1234/5687/16952 | 31384/45957/57677 → 37754/62452/75652 | 721 → 712 | 128 → 125 | 77584 → 77584 | 309 → 311 |
-| Processes | 1185/2467/6604 → 1230/2629/7881 | 25318/36560/42943 → 34225/51861/59269 | 700 → 712 | 106 → 104 | 55144 → 55144 | 341 → 343 |
-| Subscriptions | 1182/3124/11396 → 1137/3241/8211 | 28413/49448/61202 → 33074/54901/81870 | 688 → 670 | 96 → 93 | 47784 → 47784 | 337 → 339 |
-| Browser | 1174/2984/6503 → 1198/2551/4680 | 25484/35609/43284 → 34282/55763/59724 | 706 → 718 | 105 → 104 | 62800 → 62800 | 337 → 337 |
-| Vibe | 1164/2108/3928 → 1163/2750/4014 | 97257/133983/164997 → 117432/157140/176993 | 552 → 555 | 220 → 209 | 191932 → 191932 | 362 → 362 |
-| Schedules | 1155/2282/4906 → 1164/2040/11913 | 26588/41254/56253 → 38471/61155/70022 | 681 → 685 | 90 → 87 | 44248 → 44248 | 329 → 329 |
-| ImportSessions | 1142/2584/4219 → 1136/1996/7442 | 28240/45016/50658 → 34538/57779/65552 | 670 → 671 | 89 → 87 | 44240 → 44240 | 314 → 314 |
-| Sidebar | 1101/2096/5712 → 1226/2312/3755 | 28674/40484/51686 → 31604/49184/55897 | 595 → 667 | 75 → 89 | 43936 → 58528 | 335 → 344 |
-| Statistics | 1062/1414/2250 → 1134/2115/4646 | 24471/35833/43086 → 33991/58348/70104 | 622 → 674 | 81 → 82 | 43448 → 43448 | 302 → 304 |
-| Home | 1028/1192/1952 → 938/1853/4574 | 27037/36280/39675 → 28509/45612/50051 | 528 → 556 | 128 → 55 | 120584 → 22320 | 307 → 236 |
-| Terminal | 988/1332/5901 → 1036/2037/8874 | 20861/34552/40163 → 28246/44972/58365 | 579 → 603 | 71 → 72 | 34712 → 34712 | 280 → 280 |
+- **Radeon, GPU panes (37 scenes in `radeon_gpu_panes`):** 9/37 passed CPU check, 15 lower pass. Top CPU cut ~36% Explorer.Sortie (`294→189 µs`); top pass cut ~11% LiquidGlass (`50→45 µs`, VistaAero `52→47`); Vibe flat (`123 µs` pass). Home: 43→13 jobs, `120,584→22,320` mesh B, CPU medians `168, 159, 165 → 128, 117, 109 µs`. Budget misses: Settings p50 `584→409` but p95 `862→1,056 µs` (p99 `1,592→1,604`), Split p99 `598→1,152 µs`. First run had higher Arena (`250→285`) / Spydr (`287→312`), overlapping on 360f repeat.
+- **Radeon, CPU shapes (`radeon_cpu_shapes`):** 7/37 passed CPU check; Browser `266→158 µs`; allocs fell in 35/37 scenes (incl. Statistics); pass slightly higher in 17 scenes (<1 µs typically; CPU folding still uploads meshes). Settings `713/2120/3495→516/896/1405 µs`, Diff `608/1530/2441→562/1387/2132 µs`.
+- **SW Vulkan (`sw_vulkan_cpu_shapes`, `sw_vulkan_gpu_panes`):** 37-scene ABAB runs took `161, 290, 393, 403 s` (CPU shapes) and `167, 272, 326, 341 s` (GPU panes). No repeatable pass speedup; all missed 1 ms p95; diagnostic/work-count only (host drift, no HW counters).
 
 ### Repeat measurements on the Radeon
 
-With GPU panes and 360 measured frames per scene, ABABAB, Arena's CPU medians were 299, 228, 280 → 285, 310, 277 µs. Spydr's were 357, 257, 295 → 321, 306, 312 µs. Peak RSS in KiB was 214,252, 220,876, 219,096 → 217,768, 214,176, 201,296.
+360f ABABAB w/ GPU panes (`radeon_repeat_360f`): Arena CPU medians `299, 228, 280 → 285, 310, 277 µs`, Spydr `357, 257, 295 → 321, 306, 312 µs`; RSS `214,252, 220,876, 219,096 → 217,768, 214,176, 201,296 KiB`.
 
-| Scene | CPU µs | Pass µs | Instructions | Cycles | Mesh B | Allocations |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Settings | 600/1130/1918 → 461/1065/1846 | 45/46/46 → 45/46/47 | 3048876 → 2073247 | 2840114 → 2078300 | 410648 → 209128 | 1127 → 886 |
-| Statistics | 378/733/1764 → 414/941/1433 | 34/34/35 → 34/34/35 | 2176997 → 2176291 | 1801162 → 1949284 | 169848 → 169848 | 546 → 546 |
-| Spydr | 295/423/770 → 312/628/1422 | 40/48/49 → 40/48/48 | 1296822 → 1297256 | 1390872 → 1451822 | 146092 → 146092 | 646 → 646 |
-| Arena | 280/630/1141 → 285/688/1385 | 38/39/39 → 38/39/39 | 1184158 → 1185386 | 1292873 → 1315265 | 111480 → 111480 | 629 → 629 |
-| Vibe | 199/504/1006 → 206/543/951 | 123/124/125 → 123/124/125 | 846136 → 848266 | 903258 → 939111 | 191932 → 191932 | 362 → 362 |
-| Home | 148/248/794 → 128/450/893 | 36/36/37 → 34/34/36 | 667015 → 438579 | 668488 → 556325 | 120584 → 22320 | 307 → 236 |
-
-Statistics changed content while the worker was finishing. At 120 frames, some GPU runs had 31 shapes at p50 and others had 565. The 2,400-frame repeat below uses ABABAB for each mode. With GPU panes, mesh bytes agreed across all six runs. With CPU shapes, one baseline still had 150,192 bytes instead of 275,136. Neither mode supports a speedup claim. Peak RSS in KiB was 128,444, 125,584, 124,500 → 121,940, 124,424, 126,880 with GPU panes and 113,620, 123,972, 125,240 → 126,980, 124,008, 112,468 with CPU shapes.
-
-| Scene | CPU µs | Pass µs | Instructions | Cycles | Mesh B | Allocations |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| GPU panes | 463/1361/2281 → 426/1367/2210 | 34/35/35 → 34/35/35 | 2178004 → 2178340 | 2162183 → 2001930 | 170056 → 170056 | 548 → 548 |
-| CPU shapes | 462/998/1865 → 446/1010/1680 | 35/36/37 → 35/37/37 | 2628975 → 2360796 | 2226320 → 2116035 | 275136 → 275136 | 641 → 593 |
+Statistics varied as worker finished (120f: 31 vs 565 shapes). 2,400f ABABAB (`radeon_statistics_repeat_2400f` in [tpui-render-frames.json](benchmarks/tpui-render-frames.json); GPU panes agreed on mesh B across all 6 runs; 1 CPU-shapes baseline had `150,192` vs `275,136 B`; neither proves speedup; RSS KiB GPU `128,444, 125,584, 124,500 → 121,940, 124,424, 126,880`, CPU `113,620, 123,972, 125,240 → 126,980, 124,008, 112,468`): GPU panes CPU `463/1361/2281 → 426/1367/2210 µs`, CPU shapes `462/998/1865 → 446/1010/1680 µs`.
 
 ### Window and list checks
 
-The window benchmark runs a disconnected 1,280 × 820 dark window on Xvfb with motion and VSync off. Hover lasts three seconds on Home, Settings, Agent Graph and Statistics and two seconds on the other pages. It follows a warmup or a view switch. ABAB, median p50/p95/p99 in µs. The wgpu drawing thread includes driver waits. The GL path draws on the UI thread. These figures come from the window hooks, separate from pass timestamps. Sample counts range from 8 to 93 frames on glow and 22 to 301 on wgpu. Short runs can report the maximum as p95 or p99. Treat these as diagnostics.
+Disconnected 1,280×820 dark Xvfb window, motion/VSync off; hover 3 s (Home/Settings/AgentGraph/Statistics) or 2 s (others) post-warmup/switch; ABAB median p50/p95/p99 µs (8–93f glow, 22–301f wgpu; short runs can report the maximum as p95/p99; diagnostic only). wgpu draw thread includes driver waits; GL draws on UI thread; separate from pass timestamps. All 42 rows in `window_xvfb` of [tpui-render-frames.json](benchmarks/tpui-render-frames.json) (glow p50 range `3,451–15,807 → 3,306–13,197 µs`; wgpu UI `6,456–14,902 → 6,177–17,366 µs`, draw thread `581–78,828 → 538–81,734 µs`).
 
-| Window | Scene | CPU frame µs | Drawing thread µs |
-| --- | --- | ---: | ---: |
-| glow | Home | 3451/17073/37101 → 3407/12482/20396 | n/a |
-| glow | Settings | 15807/40155/59527 → 13197/35063/43823 | n/a |
-| glow | AgentGraph | 9280/24949/34052 → 6451/18217/28397 | n/a |
-| glow | Statistics | 5459/30870/43051 → 3306/18590/22075 | n/a |
-| glow | Terminal | 3762/24875/44047 → 4402/33916/44978 | n/a |
-| glow | Browser | 3826/12077/17039 → 4177/24872/33960 | n/a |
-| glow | Processes | 6563/37778/64099 → 4081/40609/47990 | n/a |
-| glow | Cleanup | 12898/40422/42717 → 4377/30658/36757 | n/a |
-| glow | Arena | 11522/58888/63815 → 5580/29090/37157 | n/a |
-| glow | Spydr | 11473/85669/85669 → 7317/29464/30641 | n/a |
-| glow | Schedules | 4352/31679/41586 → 4149/16445/32331 | n/a |
-| glow | BetterPaseoTasks | 4593/18689/24113 → 4315/36953/46926 | n/a |
-| glow | NewWorkspace | 10117/23202/28176 → 8865/49335/50208 | n/a |
-| glow | Skills | 5262/19373/45598 → 5449/14759/20286 | n/a |
-| glow | Map | 4109/22977/30582 → 7531/24652/30957 | n/a |
-| glow | Sweep | 3832/16497/24975 → 3830/17785/21918 | n/a |
-| glow | ImportSessions | 3967/14317/21517 → 4890/17406/23236 | n/a |
-| glow | BugReports | 7803/26267/36163 → 5418/15432/19877 | n/a |
-| glow | Aliases | 8477/55796/56247 → 4313/16367/28457 | n/a |
-| glow | Subscriptions | 7948/21660/30298 → 8190/44480/49763 | n/a |
-| glow | Yolo | 4272/18241/29258 → 4764/15293/20422 | n/a |
-| wgpu | Home | 6551/24176/38642 → 7658/25500/36553 | 643/6306/10909 → 575/7401/15864 |
-| wgpu | Settings | 8676/29037/40160 → 9922/27522/40510 | 1047/6736/9551 → 873/7516/16466 |
-| wgpu | AgentGraph | 14902/50456/82816 → 14992/58637/68987 | 78828/110299/122647 → 81734/111174/138204 |
-| wgpu | Statistics | 7043/24666/32840 → 6555/25061/34715 | 644/4803/12523 → 616/7218/11880 |
-| wgpu | Terminal | 6962/25309/30296 → 7728/23123/34016 | 618/5333/9667 → 641/5087/10249 |
-| wgpu | Browser | 7088/27387/34641 → 6383/28097/40861 | 701/6064/14674 → 650/6531/11666 |
-| wgpu | Processes | 6924/23184/33261 → 12723/33671/37011 | 620/6879/12843 → 764/13291/17619 |
-| wgpu | Cleanup | 7366/24077/36184 → 7727/23038/34768 | 625/4245/8226 → 679/4779/10970 |
-| wgpu | Arena | 6468/30876/40787 → 7650/25765/37948 | 664/9638/19039 → 701/5147/12557 |
-| wgpu | Spydr | 10610/44089/52979 → 17366/61840/79302 | 54478/88723/104232 → 71052/97339/99170 |
-| wgpu | Schedules | 6980/36621/49371 → 6981/41256/66050 | 670/54770/75851 → 727/53016/72394 |
-| wgpu | BetterPaseoTasks | 7175/25591/35546 → 6177/25350/38572 | 599/7900/15526 → 538/3337/5015 |
-| wgpu | NewWorkspace | 12850/53934/62776 → 15391/43303/64684 | 60903/89090/92331 → 53701/79389/80920 |
-| wgpu | Skills | 7624/26379/40856 → 6947/29248/40814 | 639/24595/41046 → 661/6210/22637 |
-| wgpu | Map | 7876/33488/39720 → 10146/39897/64849 | 665/43764/51070 → 1131/46703/61214 |
-| wgpu | Sweep | 6456/25488/34559 → 7195/30951/63013 | 596/19082/29190 → 676/24654/49293 |
-| wgpu | ImportSessions | 7499/23972/40722 → 6378/26857/37008 | 648/4271/9286 → 608/5386/10626 |
-| wgpu | BugReports | 7290/25961/30661 → 7615/27233/36128 | 783/5012/36665 → 729/5293/8867 |
-| wgpu | Aliases | 7056/26761/34496 → 9068/38892/46405 | 816/5102/10993 → 772/6079/16949 |
-| wgpu | Subscriptions | 7174/28963/42478 → 6842/22080/36556 | 581/37410/57696 → 586/34586/40708 |
-| wgpu | Yolo | 9093/31625/44500 → 8825/29842/43585 | 724/5893/9389 → 764/8025/15664 |
-
-The scale check uses `--bench-scale` with each case set to the indicated input size on the Sortie software Vulkan VM, ABAB. Entries are CPU µs per operation / allocations per operation, A → B. This measures the calling thread before driver submission.
-
-| Case | 100 | 1,000 | 10,000 |
-| --- | ---: | ---: | ---: |
-| frame.hover | 574 → 511 / 704 → 659 | 1300 → 1255 / 1318 → 1263 | 2543 → 3173 / 1299 → 1246 |
-| frame.scroll | 709 → 710 / 863 → 819 | 1610 → 1528 / 1583 → 1537 | 3126 → 3439 / 1555 → 1499 |
-| frame.sidebar | 433 → 397 / 565 → 565 | 461 → 435 / 619 → 618 | 449 → 452 / 645 → 645 |
-| frame.board | 780 → 646 / 890 → 856 | 904 → 814 / 973 → 935 | 2562 → 2304 / 1001 → 967 |
-| frame.import | 527 → 469 / 490 → 462 | 552 → 519 / 490 → 471 | 820 → 831 / 490 → 462 |
-
-At 10,000 rows the two hover runs took 2,541 and 2,544 → 3,968 and 2,379 µs. Scrolling took 3,408 and 2,844 → 4,189 and 2,689 µs. The candidate is slower in one pair and faster in the other. Both builds still have input-size costs. These results do not establish visible-row complexity throughout the UI.
+`--bench-scale` (100/1K/10K, Sortie SW Vulkan VM, ABAB, calling thread pre-submit) lives in `bench_scale` of [tpui-render-frames.json](benchmarks/tpui-render-frames.json). At 10K: hover `2,541, 2,544 → 3,968, 2,379 µs`; scroll `3,408, 2,844 → 4,189, 2,689 µs` (slower in 1 pair, faster in 1). Input-size costs remain; visible-row complexity unproven UI-wide.
 
 ### Parity and rejected variants
 
-The exactness check uses `--bench-digest` without disabling pane retention. It covers 1,345 frames. The release output has SHA-256 `d97eddf1fc58d4e1c158b54a5f2793a65a257559bdb598bc3da757820b00fe4c` on both builds.
+`--bench-digest` (pane retention on, 1,345f): SHA-256 `d97eddf1fc58d4e1c158b54a5f2793a65a257559bdb598bc3da757820b00fe4c` on both builds. All 14 kept/fresh PNG pairs matched byte-for-byte across the two builds with identical configuration paths (Home/Settings × wgpu dark/glow dark/Vista/Liquid Glass, plus Terminal/Schedules/Statistics/AgentGraph/Spydr/scrolled Settings on wgpu dark). `TPUI_SHOTS` outputs with `TPUI_SCRIPT` values: `warm=0.7,point.0.5.0.5=0.6,shot=8,view.Settings=0.8,point.0.5.0.5=0.6,shot=8` and `warm=0.8,point.0.92.0.15=0.7,view.Terminal=0.8,shot=7,view.Schedules=0.8,shot=7,view.Statistics=0.8,shot=7,view.AgentGraph=0.8,shot=7,view.Spydr=0.8,shot=7,view.Settings=0.8,notch.0.65.0.66=1.3,shot=7`.
 
-All kept and fresh PNGs matched byte for byte across the two builds with identical configuration paths. The 14 cases are Home and Settings on each of wgpu dark, glow dark, wgpu Vista and wgpu Liquid Glass, plus Terminal, Schedules, Statistics, Agent Graph, Spydr and scrolled Settings on wgpu dark. Use `TPUI_SHOTS` with `TPUI_SCRIPT=warm=0.7,point.0.5.0.5=0.6,shot=8,view.Settings=0.8,point.0.5.0.5=0.6,shot=8`. The extra sequence uses `warm=0.8,point.0.92.0.15=0.7,view.Terminal=0.8,shot=7,view.Schedules=0.8,shot=7,view.Statistics=0.8,shot=7,view.AgentGraph=0.8,shot=7,view.Spydr=0.8,shot=7,view.Settings=0.8,notch.0.65.0.66=1.3,shot=7`.
+Pane store sweeps every 64 passes; <=1 folded sequence/picture replayed only at original clip/position; key covers scale, atlas, tessellation options, shapes, child parts, geometry. Preview ID covers UI scope + theme; key adds both coords (partly visible or fractional physical sizes paint directly). Hidden panels check last invalidation pass; parent replay can skip child counter bumps. In disposable builds, removing options/part key check, hiding a replaced texture, uploading a single group twice, shrinking rim inset, preventing preview reuse, zeroing coord key, and missing hidden invalidation each failed its test; rim test checks full vs 4 scissors at 1×/1.25×/1.75× (both materials, 2 clips, <1/3 area).
 
-The pane store sweeps every 64 passes. Each picture keeps at most one folded sequence, replayed only at its original clip and position. The existing picture match checks scale, atlas, tessellation options, shapes, child parts and geometry. The preview ID includes the UI scope and theme. Its key adds both coordinates. Partly visible previews and those with fractional physical sizes paint directly. A hidden panel checks the last invalidation pass for its pane. Replaying a parent can show its child rows without advancing their individual counters.
-
-The tests check counts, triangles and pixels. In disposable builds, removing the options or part key check, hiding a replaced texture, uploading a single group twice, shrinking the rim inset, preventing preview reuse, zeroing the coordinate key, and missing a hidden invalidation each failed the corresponding test. The rim test compares a full draw with four scissors at 1×, 1.25× and 1.75×, for both materials and two clips. It requires the scissors to cover less than a third of the original area.
-
-Rejected variants had observable differences.
-
-- Folding CPU shapes for every consumer broke nine tests that read individual shapes. Only renderers opt into mesh replay. A 12-scene pilot on the earlier checkout measured Settings at 430/657/737 → 257/326/367 µs on the Radeon, with a 48/48/49 → 49/50/50 µs pass. The pilot lacked the hidden-panel fix.
-- On `28f86da3`, treating nested rows as hidden panels changed the scrollbar in `chat.Full.Detailed 2`. Retaining a clipped Settings preview added 236 triangles in `view.Settings 4`. The scrolled window differed too. That build measured Settings at 422/584/637 → 314/426/732 µs and 410,648 → 209,128 mesh bytes on the Radeon. These measurements do not count as a speedup.
+**Rejected:**
+- Folding CPU shapes globally broke 9 shape-reading tests (renderers opt into mesh replay only). Early 12-scene Radeon pilot (no hidden-panel fix): Settings `430/657/737 → 257/326/367 µs`, pass `48/48/49 → 49/50/50 µs`.
+- On `28f86da3`, treating nested rows as hidden altered scrollbar in `chat.Full.Detailed 2`; retaining clipped Settings preview added 236 triangles in `view.Settings 4` and scrolled window differed. Radeon Settings `422/584/637 → 314/426/732 µs`, mesh B `410,648 → 209,128` (not counted).
 
 ## Workspace picker
 
-The [picker](../../native/tpui/src/ui/workspace_picker.rs) groups workspaces when the menu opens or the query, project data, workspace data or nesting changes. Scrolling visits the visible rows plus one extra row. The schedule trigger remembers the workspace for its current folder until the folder or workspace revision changes.
-
-On a four-core Linux Sortie VM, the original Spydr menu laid out 128 choices per pass in about 1.05 ms in a warm debug build. The work-count test bounds layout to 11 rows in a 640 × 520 window with 154 workspaces.
-
-With 128 project roots and 63 icons, ten icon misses took 43 to 48 µs scanning the roots and 1.79 to 1.86 µs checking ancestors from the closest first. Each of three alternating runs averaged 10,000 batches in an isolated Rust 1.101.0 probe compiled with `-O`. Neither measurement covers release frame time.
+[Picker](../../native/tpui/src/ui/workspace_picker.rs) groups on open or query/project/workspace/nesting change; scroll visits visible + 1 row. Schedule trigger caches workspace until folder/rev changes. 4-core Sortie VM warm debug: old Spydr menu laid out 128 choices in `~1.05 ms/pass`; work-count test bounds 154 workspaces in 640×520 to 11 rows. Icon lookup (128 roots, 63 icons, 10 misses, `-O` Rust 1.101.0, 3×10,000 batches): `43–48 µs` scanning roots vs `1.79–1.86 µs` closest-ancestor-first. Neither measures release frame time.
 
 ## Settings plugin list
 
-The expanded card separates two fixed-height runs. Only cards intersecting the viewport and the expanded card register controls. The index rebuilds when the query, filter or plugin data changes.
-
-On a four-core Linux Sortie VM, the previous list built 63 named controls for 16 daemon plugins and 1,055 for 512 on each Settings pass (700 × 1,600 AccessKit harness, ten debug passes averaging 2.52 and 32.97 ms). These timings cover the debug harness only. The [visible-card test](../../native/tpui/src/ui/plugin_settings.rs) bounds work with 512 plugins. The screenshot cache holds six textures of at most 1,600 × 1,000 pixels, with up to two decodes in flight.
+Expanded card splits 2 fixed-height runs; only viewport-intersecting + expanded cards register controls; index rebuilds on query/filter/plugin change. 4-core Sortie VM debug AccessKit (700×1,600, 10 passes): old list built 63 controls/16 plugins (`2.52 ms` avg) and 1,055/512 (`32.97 ms`). [Test](../../native/tpui/src/ui/plugin_settings.rs) bounds 512 plugins. Screenshot cache: 6 textures, <=1,600×1,000, <=2 decodes in flight.
 
 ## Daemon latency with a large heap
 
@@ -431,13 +122,13 @@ Client-loop pings include harness delay; dedicated probe thread on a VM losing 1
 
 ## Frame statistics sampling
 
-On 2026-12-30, sampling process CPU time and wire counters once per second reduced CPU clock reads from 240 to 2 in a two-second test at 120 frames/s. Moving the clock read back before the sampling check produced 240 reads and failed the test. The Linux clock call alone cost 0.32/0.39/0.45 µs including timing overhead (100,000 calls). The window runs show no consistent speedup.
+2026-12-30: sampling process CPU time and wire counters 1×/s cut clock reads `240→2` in a 2 s test @ 120 fps (reading before the check gave 240 and failed). Clock call alone: `0.32/0.39/0.45 µs` incl. overhead (100K calls); window runs show no consistent speedup.
 
-Sortie built A (`ee9ba9a`) and B (`9bff97b`) with Rust 1.101.0 and `cargo build --locked --profile bench-fast --features bench`. All 1,345 `--bench-digest` hashes matched. An earlier comparison across different Settings revisions differed on 10 frames and was discarded.
+Sortie, Rust 1.101.0, `cargo build --locked --profile bench-fast --features bench`, A (`ee9ba9a`) vs B (`9bff97b`); 1,345/1,345 `--bench-digest` matched (earlier cross-revision run differed on 10f, discarded).
 
-Linux X11, Mesa 26.3.3, Radeon RX 7900 XTX or Mesa software rendering, VSync off, disconnected window, `TPUI_SCRIPT=warm=1,hover=4`, `--size 1280x820`. FPS counts redraws during hover. Instructions and cycles are UI thread medians. Times are p50/p95/p99 in µs. UI time excludes display waits. Vulkan drawing time includes render thread waits. Gaps measure consecutive input hooks under 100 ms. Neither measures GPU execution directly.
+Linux X11, Mesa 26.3.3, RX 7900 XTX or software, VSync off, disconnected window, `TPUI_SCRIPT=warm=1,hover=4`, `--size 1280x820`. FPS counts redraws during hover. UI excludes display waits; Vulkan draw includes render-thread waits; gaps = input-hook deltas <100 ms (no direct GPU timing). Times p50/p95/p99 µs; ins/cyc = UI medians.
 
-| Renderer | Build | Frames | FPS | Instructions | Cycles | UI | Drawing | Gaps |
+| Renderer | Build | Frames | FPS | Ins | Cycles | UI | Draw | Gaps |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | Vulkan GPU | A | 21637 | 5409 | 402936 | 271840 | 127/253/466 | 50/103/144 | 156/318/703 |
 | Vulkan GPU | B | 23373 | 5843 | 400991 | 233004 | 112/234/535 | 48/100/148 | 136/313/732 |

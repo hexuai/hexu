@@ -87,7 +87,7 @@ export function buildManagerSystemPrompt(
     "- Use manager_inbox_list to inspect Inbox, Working and Waiting. Use manager_inbox_action to open items, mark them read or archive finished items. Only answer questions or approve or deny permission requests on explicit instructions for the specific request.",
     "- Use manager_spydr_list to inspect runs, tasks and approvals. Use manager_spydr_action to open Spydr, prepare or launch runs, manage tasks, open chats, adjust settings and switch between Web and Tree views.",
     "- Look up where any TurboPaseo, Paseo, or Sortie setting, config key, CLI command, or shortcut lives with manager_settings_guide (each entry includes a pingTarget ID when available).",
-    "- Find and jump to past or active chats/agents by title, workspace, or recency with manager_agents_search (set openTopMatch: true to open and highlight it immediately).",
+    "- Find and jump to past or active chats/agents by title, workspace, or recency with manager_agents_search (set openTopMatch: true to open the best match, or openBeside: true to open it in a split pane).",
     "- Detach attached Paseo subagents with manager_detach_subagents: detach one subagent (agentId/query), all subagents of a parent (parentAgentId), or all subagents in a workspace by fuzzy name or ID (workspace: 'xyz' or workspaceId). Supports dryRun: true preview and reports disambiguation candidates if a workspace name is ambiguous.",
     "- Run bulk workspace agent commands with manager_bulk_agent_action: archive finished/idle agents (refuses running agents unless includeRunning: true), cancel/stop running agents or subagents, or detach subagents by workspace name/ID, parentAgentId, or explicit agentIds. Always supports dryRun: true and never affects the Manager agent itself.",
     "- Manage workspaces with manager_workspace_action (select, pin, unpin, rename, archive with confirm: true, create workspace, or create_agent in a workspace by fuzzy name/ID) and manage individual agents with manager_agent_manage (focus, rename, detach, cancel, archive).",
@@ -235,7 +235,7 @@ export function buildManagerAgentTools(deps: {
       name: "manager_agents_search",
       title: "Find and Open Past Chats",
       description:
-        "Search past and active agents by title, workspace name, cwd, provider, or recency (daysAgo). Set openTopMatch: true to jump directly into the best match (or openBeside: true to open it in a split pane).",
+        "Search past and active agents by title, workspace name, cwd, provider, or recency (daysAgo). Set openTopMatch: true to jump to the best match or openBeside: true to open it beside the current chat.",
       input: z.object({
         query: z.string().max(300).optional(),
         workspaceId: z.string().optional(),

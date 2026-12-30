@@ -1,5 +1,5 @@
 import { arch, freemem, loadavg, platform, totalmem, uptime } from "node:os";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./context";
 import { z } from "zod";
 import { microvmAction, type subscriptionsAction, type systemAction, type SurfaceResult } from "../shared/surface";
 import type { UiBridge } from "./actions";
@@ -19,8 +19,6 @@ export async function microvm(
       return { ok: false, message: "Supply settings to change." };
     if (input.workspace || input.workspaceId)
       return { ok: false, message: "MicroVM defaults apply to the whole window." };
-    if (settings.persistent && settings.backend && !["smolVm", "auto"].includes(settings.backend))
-      return { ok: false, message: "Persistent mode requires smolVm or auto." };
     return preview({ dryRun }, false, "change MicroVM defaults") ??
       bridge.request("microvm", { action, settings });
   }

@@ -95,7 +95,10 @@ async function writePicture(name: string): Promise<{ full: string; srcset: strin
   const { width, height } = await new Bun.Image(data).metadata();
   const sizes = [640, 1000, width].filter((size, i, all) => size <= width && all.indexOf(size) === i);
   for (const size of sizes) {
-    await Bun.write(join(OUT, `images/${name}-${size}.webp`), await new Bun.Image(data).resize(size).webp({ quality: 84 }).bytes());
+    const output = join(OUT, `images/${name}-${size}.webp`);
+    if (size === width && file.endsWith(".webp")) await Bun.write(output, data);
+    else if (size === width) await Bun.write(output, await new Bun.Image(data).webp({ lossless: true }).bytes());
+    else await Bun.write(output, await new Bun.Image(data).resize(size).webp({ quality: 94 }).bytes());
   }
   const url = (size: number) => `images/${name}-${size}.webp`;
   return { full: url(width), srcset: sizes.map((size) => `${url(size)} ${size}w`).join(", "), width, height };
@@ -122,7 +125,7 @@ export function demo(name: string, inTour = false) {
   checkDemo(name);
   const path = `demos/${name}`;
   const label = escapeHtml(demos[name]);
-  const video = `<video width="1152" height="752" muted playsinline loop preload="none" poster="${path}.webp" data-src="${path}.webm" aria-label="${label}"></video>`;
+  const video = `<video width="2304" height="1504" muted playsinline loop preload="none" poster="${path}.webp" data-src="${path}.webm" aria-label="${label}"></video>`;
   if (inTour) return video;
   return `<div class="demo">${video}
     <div class="controls">
@@ -173,10 +176,20 @@ export function benchmarks(readme: string, startupOnly = false): string {
 
 export function validateTour(chapters: Chapter[]) {
   if (!chapters.length) throw new Error("Empty tour");
+  const chapterSlugs = new Set<string>();
+  const stopSlugs = new Set<string>();
+  const validateSlug = (slugs: Set<string>, slug: string) => {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slugs.has(slug)) {
+      throw new Error(`Invalid or duplicate tour slug: ${slug}`);
+    }
+    slugs.add(slug);
+  };
   for (const chapter of chapters) {
+    validateSlug(chapterSlugs, chapter.slug);
     if (!chapter.steps.length) throw new Error(`Empty chapter: ${chapter.label}`);
     docUrl(chapter.guide);
     for (const step of chapter.steps) {
+      validateSlug(stopSlugs, step.slug);
       if (!Number.isFinite(step.seconds) || step.seconds <= 0) throw new Error(`Invalid timing: ${step.label}`);
       if ("demo" in step) checkDemo(step.demo);
       if ("shot" in step && !findPicture(step.shot)) throw new Error(`Missing screenshot: ${step.shot}`);
@@ -195,16 +208,18 @@ function renderGallery() {
 export function renderTour(readme: string) {
   validateTour(tour);
   const total = tour.reduce((sum, { steps }) => sum + steps.length, 0);
-  const chapters = tour.map(({ label }) => `<button type="button">${escapeHtml(label)}</button>`);
+  const chapters = tour.map(({ label, slug }) => `<button type="button" data-slug="${escapeHtml(slug)}">${escapeHtml(label)}</button>`);
   const stories = tour.map(({ title, summary, guide, steps }) => {
     const buttons = steps.map(step => {
       const theme = step.theme ? ` data-theme="${escapeHtml(step.theme)}"` : "";
       const clip = "demo" in step ? " data-demo" : "";
       const mode = "vibe" in step ? ` data-mode="${step.vibe}"` : "";
-      return `<button type="button" data-seconds="${step.seconds}"${theme}${mode}${clip}>${escapeHtml(step.label)}</button>`;
+      return `<div class="step"><button type="button" data-seconds="${step.seconds}" data-slug="${escapeHtml(step.slug)}"${theme}${mode}${clip}>${escapeHtml(step.label)}</button>
+        <button type="button" class="copy-stop" aria-label="Copy link to current tour stop" title="Copy link"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a4 4 0 0 0 5.7 0l4-4a4 4 0 0 0-5.7-5.7l-2 2M14 11a4 4 0 0 0-5.7 0l-4 4a4 4 0 0 0 5.7 5.7l2-2"/></svg><span></span></button></div>`;
     });
     return `<article class="chapter"><h3>${escapeHtml(title)}</h3><p>${escapeHtml(summary)}</p>
-      <div class="steps">${buttons.join("")}</div><a href="${docUrl(guide)}">Read the guide</a></article>`;
+      <div class="steps">${buttons.join("")}</div>
+      <a href="${docUrl(guide)}">Read the guide</a></article>`;
   });
   const views = tour.flatMap(({ steps }) => steps).flatMap((step, index) => {
     if ("vibe" in step) return [];
@@ -329,13 +344,13 @@ export function themeNote(release: Release): string {
 
 /** Numbers that index.html quotes, with the file that has to contain them. */
 const QUOTED: [string, string][] = [
-  ["README.md", "43.25–43.31 ms on native versus 436.7–438.8 ms on Node"],
-  ["README.md", "Node handled more concurrent `fetchAgents` requests and had lower median `checkoutStatus` latency"],
-  ["README.md", "Medians from three alternating rounds with a 1200×800 window and software rendering under Xvfb"],
-  ["tpui.md", "The picker includes 15 themes plus **Auto**"],
-  ["performance-tpui.md", "PGO @ load 9-13: UI CPU median p50 `0.37-0.63 ms`"],
-  ["performance-tpui.md", "503.7 MB / 1,132.3 MB"],
-  ["performance-tpui.md", "98.2 MB / 379.7 MB"],
+  ["README.md", "`43.25–43.31` ms native vs `436.7–438.8` ms Node"],
+  ["README.md", "Node led concurrent `fetchAgents` and median `checkoutStatus`"],
+  ["README.md", "3 alternating rounds, 1200×800 Xvfb with software rendering"],
+  ["tpui.md", "15 themes + **Auto**"],
+  ["performance-tpui.md", "PGO @ load 9-13: UI CPU med p50 `0.37-0.63`"],
+  ["performance-tpui.md", "503.7 / 1,132.3 MB"],
+  ["performance-tpui.md", "98.2 / 379.7 MB"],
 ];
 
 async function latestReleases(): Promise<Releases> {
@@ -395,7 +410,7 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
     const file = name === "README.md" ? join(ROOT, name) : findDoc(name);
     if (!file || !readFileSync(file, "utf8").includes(text)) throw new Error(`${name} no longer says "${text}". Update site/index.html`);
   }
-  const versions = readme.match(/Paseo (v[\d.]+) and TurboPaseo (v[\w.-]+) on a four-core Linux VM/);
+  const versions = readme.match(/Paseo (v[\d.]+) vs TurboPaseo (v[\w.-]+), 4-core Linux VM/);
   if (!versions) throw new Error("README.md no longer names the measured versions");
 
   rmSync(OUT, { recursive: true, force: true });
@@ -414,6 +429,7 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   html = html.replace("{{looks}}", renderLooks);
   html = await replaceAsync(html, /\{\{(shot|frame) ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g,
     (kind, name, alt, sizes) => shot(name, alt, sizes, kind === "shot"));
+  html = await replaceAsync(html, /\{\{poster ([^}]+)\}\}/g, async name => (await picture(name)).full);
   html = await replaceAsync(html, /\{\{demo ([^}]+)\}\}/g, name => demo(name));
   html = await replaceAsync(html, /"doc:([^"]+)"/g, (target) => `"${docUrl(target)}"`);
   html = html

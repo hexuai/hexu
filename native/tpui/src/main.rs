@@ -421,7 +421,7 @@ impl PaseoApp {
 
     /// Restarts into a new build when the user asked for it or has paused.
     fn poll_update(&mut self) {
-        self.state.tp_updates.poll(&self.ctx);
+        let (update_changed, update_installed_cli) = self.state.tp_updates.poll(&self.ctx);
         let state = &mut self.state;
         let updates = &mut state.tp_updates;
         if std::mem::take(&mut updates.installer.relaunch) {
@@ -430,12 +430,14 @@ impl PaseoApp {
             );
         }
         let (changed, refresh) = updates.installer.poll(&self.ctx);
-        if changed {
+        if changed || update_changed || update_installed_cli {
             state.changes.everything();
             self.ctx.request_repaint();
         }
         if refresh {
             updates.cli_installed();
+        }
+        if refresh || update_installed_cli {
             state.daemon_control.cli_installed();
         }
         let check_now = std::mem::take(&mut self.state.check_updates_requested);

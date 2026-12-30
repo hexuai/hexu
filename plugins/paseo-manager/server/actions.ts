@@ -1,8 +1,8 @@
-import { agentSnapshot } from "./agent-ops";
+import { listRawAgents } from "./agent-ops";
 import { UiRequests } from "./ui-request";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./context";
 import {
   MANAGER_PLUGIN_ID,
   uiStateSnapshotSchema,
@@ -483,8 +483,8 @@ export async function searchAgentsAction(
   totalScanned: number;
   openedAgentId: string | null;
 }> {
-  const [agentsRes, workspacesRes] = await Promise.all([
-    paseo.agents.list({ page: { limit: 200 } }),
+  const [agents, workspacesRes] = await Promise.all([
+    listRawAgents(paseo),
     paseo.workspaces.list({ page: { limit: 200 } }).catch(() => ({ entries: [] })),
   ]);
 
@@ -513,13 +513,10 @@ export async function searchAgentsAction(
       ? nowMs() - input.daysAgo * 86_400_000
       : null;
 
-  const entries = ((agentsRes as { entries?: unknown[] })?.entries ?? []) as Array<
-    Record<string, unknown>
-  >;
   const scored: AgentSearchMatch[] = [];
 
-  for (const entry of entries) {
-    const agent = agentSnapshot(entry);
+  for (const agent of agents) {
+    if (agent.archivedAt) continue;
     const id = typeof agent.id === "string" ? agent.id : "";
     if (!id) continue;
     const workspaceId = typeof agent.workspaceId === "string" ? agent.workspaceId : null;
@@ -609,7 +606,7 @@ export async function searchAgentsAction(
   const matches = scored.slice(0, limit);
 
   let openedAgentId: string | null = null;
-  if (input.openTopMatch && matches.length > 0) {
+  if ((input.openTopMatch || input.openBeside) && matches.length > 0) {
     const top = matches[0];
     openedAgentId = top.agentId;
     if (input.openBeside) {
@@ -628,7 +625,7 @@ export async function searchAgentsAction(
 
   return {
     matches,
-    totalScanned: entries.length,
+    totalScanned: agents.length,
     openedAgentId,
   };
 }

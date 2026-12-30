@@ -116,6 +116,24 @@ impl Machine {
         &self.record.name
     }
 
+    pub fn writable(&self) -> bool {
+        self.record.writable
+    }
+    pub fn offline(&self) -> bool {
+        self.record.offline
+    }
+
+    pub fn settings(&self, cfg: &Settings) -> Settings {
+        Settings {
+            enabled: true,
+            image: self.record.image.clone(),
+            writable: self.writable(),
+            offline: self.offline(),
+            limits: self.limits,
+            ..cfg.clone()
+        }
+    }
+
     fn summary(&self) -> Value {
         serde_json::json!({
             "name": self.name(), "status": self.status, "image": self.record.image,
@@ -360,6 +378,29 @@ impl Store<'_> {
     }
 }
 
+fn workspace_key(folder: &str) -> Result<(PathBuf, String), String> {
+    let canonical = run::workspace(folder)?;
+    let folder = run::workspace_path(&canonical)?;
+    let key = Sha256::digest(folder.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    Ok((canonical, key))
+}
+
+pub fn discover(ctx: egui::Context, folder: String) -> Job<Option<(Runtime, Session)>> {
+    if cfg!(test) {
+        return Arc::new(OnceLock::from(Ok(None)));
+    }
+    worker(ctx, move |executor| {
+        let root = state_dir().ok_or("No private state directory.")?.join("microvm");
+        let (_, key) = workspace_key(&folder)?;
+        if !root.join(key).join("machine.json").try_exists().map_err(|e| e.to_string())? {
+            return Ok(None);
+        }
+        let rt = probe::local(&executor)?;
+        let session = executor.block_on(operate(&root, &rt, &Settings::default(), &folder, None, Action::Refresh))?;
+        Ok(Some((rt, session)))
+    })
+}
+
 async fn operate(
     root: &Path,
     rt: &Runtime,
@@ -368,28 +409,17 @@ async fn operate(
     expected: Option<&str>,
     action: Action,
 ) -> Result<Session, String> {
-    if rt.backend != SmolVm
-        || (!matches!(action, Action::Refresh) && (!cfg.enabled || !matches!(cfg.backend, Auto | SmolVm)))
-    {
-        return Err("Persistent sessions require smolvm.".into());
+    if !cfg.enabled && !matches!(action, Action::Refresh) {
+        return Err("VM sessions are disabled.".into());
     }
     if !rt.smol.sessions {
         return Err("Update smolvm for machine labels and JSON inventory.".into());
     }
-    if !matches!(action, Action::Refresh) {
+    if !matches!(action, Action::Refresh | Action::Destroy) {
         rt.policy(cfg)?;
     }
-    let canonical = run::workspace(folder)?;
-    let folder = canonical.to_str().ok_or("The workspace path must be UTF-8.")?;
-    #[cfg(windows)]
-    let folder = folder.strip_prefix(r"\\?\").unwrap_or(folder);
-    if !Path::new(folder).is_absolute() {
-        return Err("Choose a local project folder.".into());
-    }
-    let key: String = Sha256::digest(folder.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let (canonical, key) = workspace_key(folder)?;
+    let folder = run::workspace_path(&canonical)?;
     let store = Store {
         rt,
         dir: root.join(key),
@@ -494,38 +524,25 @@ async fn manager_session(
 
 pub fn manager_job(ctx: egui::Context, cfg: Settings, folder: Option<String>, action: Action) -> Job<Value> {
     worker(ctx, move |executor| {
-        let report = if cfg!(test) {
-            Report::default()
-        } else {
-            probe::local(&executor, &cfg.custom)
-        };
+        let runtime = if cfg!(test) { Err("smolvm probes are disabled in tests.") } else { probe::local(&executor) };
         let inspecting = matches!(action, Action::Refresh);
         let mut data = serde_json::json!({"machine": null});
         if inspecting {
-            let runtimes: Vec<_> = report
-                .0
-                .iter()
-                .map(|(backend, result)| match result {
-                    Ok(rt) => serde_json::json!({"backend":backend, "available":true,
-                    "compatible":rt.policy(&cfg).is_ok(), "sessions":rt.smol.sessions, "ram":rt.smol.ram}),
-                    Err(reason) => serde_json::json!({"backend":backend, "available":false, "reason":reason}),
-                })
-                .collect();
-            data["runtimes"] = Value::Array(runtimes);
+            let smolvm = match &runtime {
+                Ok(rt) => {
+                    serde_json::json!({"backend": "smolVm", "available": true, "compatible": rt.policy(&cfg).is_ok(),
+                    "sessions": rt.smol.sessions, "ram": rt.smol.ram})
+                }
+                Err(reason) => serde_json::json!({"backend": "smolVm", "available": false, "reason": reason}),
+            };
+            data["runtimes"] = Value::Array(vec![smolvm]);
             if folder.is_none() {
                 return Ok(data);
             }
         }
         let session = || -> Result<Value, String> {
             let folder = folder.as_deref().ok_or("Select a local workspace.")?;
-            let rt = report
-                .0
-                .iter()
-                .find(|(backend, _)| *backend == SmolVm)
-                .ok_or("smolvm is unavailable.")?
-                .1
-                .as_ref()
-                .map_err(|e| e.to_string())?;
+            let rt = runtime.as_ref().map_err(|e| *e)?;
             let root = state_dir().ok_or("No private state directory.")?.join("microvm");
             executor.block_on(manager_session(&root, rt, &cfg, folder, action))
         };
@@ -540,3 +557,6 @@ pub fn manager_job(ctx: egui::Context, cfg: Settings, folder: Option<String>, ac
 
 #[cfg(all(test, unix))]
 mod tests;
+
+mod composer;
+pub use composer::Composer;

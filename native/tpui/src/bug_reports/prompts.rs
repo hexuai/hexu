@@ -1,6 +1,7 @@
 //! What the agent is told, and how its results are read.
 
 use super::github::MOST_BODY;
+use crate::crash::Component;
 use serde::{Deserialize, Serialize};
 use std::io::Read as _;
 use std::path::Path;
@@ -21,11 +22,13 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    /// In words, for a crash of the daemon or else for the app.
-    pub const fn label(self, of_daemon: bool) -> &'static str {
+    /// The verdict shown to the user.
+    pub fn label(self, component: Component) -> &'static str {
         match self {
-            Self::Bug if of_daemon => "A bug in Paseo",
-            Self::Outside if of_daemon => "Not caused by Paseo",
+            Self::Bug if component == Component::Paseo => "A bug in Paseo",
+            Self::Outside if component == Component::Paseo => "Not caused by Paseo",
+            Self::Bug if component == Component::Tp => "A bug in the tp CLI",
+            Self::Outside if component == Component::Tp => "Not caused by the tp CLI",
             Self::Bug => "A bug in TPUI",
             Self::AlreadyFixed => "Already fixed",
             Self::Duplicate => "Already known",
@@ -197,8 +200,8 @@ pub struct Facts {
     pub attempt: u32,
     /// The agent is in a sandbox.
     pub confined: bool,
-    /// It is about a crash of the Paseo daemon, whose source is there if `has_daemon`.
-    pub of_daemon: bool,
+    pub component: Component,
+    /// The checkout includes the daemon submodule.
     pub has_daemon: bool,
     /// The version that crashed. Empty if it is not known.
     pub version: String,
@@ -211,8 +214,9 @@ pub fn out_folder(attempt: u32) -> String {
 pub fn triage_prompt(facts: &Facts) -> String {
     let Facts { repository, branch, base, .. } = facts;
     let out = out_folder(facts.attempt);
-    let what = match (facts.is_crash, facts.of_daemon) {
-        (_, true) => "a crash of the Paseo daemon, which TPUI is a client of",
+    let what = match (facts.is_crash, facts.component) {
+        (true, Component::Paseo) => "a crash of the Paseo daemon (paseo-tp)",
+        (true, Component::Tp) => "a crash of the tp CLI",
         (true, _) => "a crash in TPUI",
         (false, _) => "a bug that a user reported in TPUI",
     };
@@ -227,12 +231,15 @@ pub fn triage_prompt(facts: &Facts) -> String {
         text.push_str("- `instructions.md` has the wishes of the user for all bug reports.\n");
     }
     text.push_str(&format!("- `source/` is a checkout of {repository} at the newest `{branch}`, commit {base}.\n"));
+    add_component_source(&mut text, facts.component);
     let revision = facts.revision.trim_end_matches("-dirty");
-    text.push_str(&if facts.of_daemon {
+    text.push_str(&if facts.component == Component::Paseo {
         about_daemon(facts)
     } else if super::github::is_commit(revision) {
         let changed = if revision == facts.revision { "" } else { ", with changes that were not committed" };
         format!("- The build with the bug was made from commit {revision}{changed}.\n")
+    } else if facts.component == Component::Tp {
+        "- Use the CLI version in the report to find the matching release. The crash log keeps source positions when available and omits free-form error text.\n".to_owned()
     } else {
         "- The commit of the build with the bug is not known. The report has its version and build time.\n".to_owned()
     });
@@ -247,6 +254,14 @@ pub fn triage_prompt(facts: &Facts) -> String {
     });
     add_sandbox(&mut text, facts.confined, facts.alone);
     text
+}
+
+fn add_component_source(text: &mut String, component: Component) {
+    text.push_str(match component {
+        Component::Tpui => "- The TPUI source is in `source/native/tpui/`.\n",
+        Component::Paseo => "",
+        Component::Tp => "- The tp CLI launcher is in `source/tp/`. If the checkout uses `source/src/tp/`, look there. Run CLI tests with `bun test tp/` in the current layout.\n",
+    });
 }
 
 const LEAVE_THE_DAEMON: &str = "- The daemon of the user runs this chat. Do not stop it, send it signals or try the crash on it.\n";
@@ -297,6 +312,7 @@ pub struct Task<'a> {
     /// It cannot get more than the sandbox allows, also if somebody is there now.
     pub refused: bool,
     pub confined: bool,
+    pub component: Component,
     /// The repository that a fix is for if the daemon crashed.
     pub daemon_in: Option<&'a str>,
     /// The diagnosis saw no simple fix.
@@ -306,6 +322,7 @@ pub struct Task<'a> {
 
 impl Task<'_> {
     fn add_to(&self, text: &mut String) {
+        add_component_source(text, self.component);
         if let Some(repository) = self.daemon_in {
             text.push_str(&format!(
                 "- The pull request is for {repository} and leaves out `source/paseo`, which is a repository of its own. Change nothing there. \
@@ -465,7 +482,7 @@ mod tests {
 
     #[test]
     fn a_crash_of_the_daemon_is_looked_for_in_its_source() {
-        let facts = Facts { is_crash: true, of_daemon: true, has_daemon: true, version: "0.23.0".into(), ..Facts::default() };
+        let facts = Facts { is_crash: true, component: Component::Paseo, has_daemon: true, version: "0.23.0".into(), ..Facts::default() };
         let text = triage_prompt(&facts);
         for part in ["a crash of the Paseo daemon", "`source/paseo` has the source", "version 0.23.0", "without `source/paseo`", "set it to false", "Do not stop it"] {
             assert!(text.contains(part), "{part} in {text}");

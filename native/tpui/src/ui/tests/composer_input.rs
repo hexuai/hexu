@@ -432,11 +432,7 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
     state.focus_composer = true;
     run_pass(&ctx, &mut state, vec![]);
 
-    let shortcut_mod = if cfg!(target_os = "macos") {
-        Modifiers::MAC_CMD
-    } else {
-        Modifiers::ALT
-    };
+    let shortcut_mod = Modifiers::CTRL;
 
     let run_frame = |now: f64, events: Vec<egui::Event>, state: &mut AppState| {
         let mut input = raw_input(events);
@@ -476,9 +472,8 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
     assert!(!state.manager.dictation.open);
     assert_eq!(state.composer_text, "draft text ");
 
-    // 2. Platform shortcut (Cmd+Space on macOS, Alt+Space on Linux/Windows) opens the
-    //    centered Manager dictation overlay even while focused in a non-empty composer,
-    //    without inserting a space into the composer.
+    // 2. Ctrl+Space opens the centered Manager dictation overlay even while focused in a
+    //    non-empty composer, without inserting a space into the composer.
     run_frame(
         2.0,
         vec![

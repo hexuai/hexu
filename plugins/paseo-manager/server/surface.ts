@@ -1,4 +1,4 @@
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "./context";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import type { z } from "zod";
 import {
@@ -52,7 +52,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_layout_action",
-      "List chat tabs, groups and panes. Split right or down, maximize, focus, swap with targetPaneId, equalize or unsplit. Create a draft tab, switch, rename or close by agentId. Group agentIds using name or groupId. Toggle vertical tabs. Confirm close_tab.",
+      "List chat tabs, groups and panes. Split right or down with an optional agentId, maximize, focus, swap with targetPaneId, equalize or unsplit. Create a draft tab, switch, rename or close by agentId. Group agentIds using name or groupId. Toggle vertical tabs. Confirm close_tab.",
       layoutAction.input,
       layout,
     ),
@@ -66,7 +66,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_microvm_action",
-      "Inspect local MicroVM settings, runtimes and workspace machine. Configure defaults with settings (backend smolVm or auto for persistent mode, image, mount, network, cpus, memoryMiB, diskGiB). Suspend, resume or destroy a workspace machine by workspaceId or workspace. Preview with dryRun. Destroy requires confirm.",
+      "Inspect local MicroVM settings, smolvm support and workspace machine. Configure defaults with settings (image, mount, network, cpus, memoryMiB, diskGiB). Suspend, resume or destroy a workspace machine by workspaceId or workspace. Preview with dryRun. Destroy requires confirm.",
       microvmAction.input,
       microvm,
     ),

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -33,45 +33,87 @@ test("every tour stop has a valid duration and every screenshot and guide headin
   }
 });
 
-test("the showcase and tour share lightweight video and poster pairs", async () => {
+test("every tour stop has a unique, rendered URL slug", () => {
+  const slugs = tour.flatMap(chapter => chapter.steps.map(step => step.slug));
+  expect(new Set(slugs).size).toBe(slugs.length);
+  const html = renderTour(readFileSync(join(import.meta.dir, "../README.md"), "utf8"));
+  for (const chapter of tour) {
+    expect(html).toContain(`data-slug="${chapter.slug}"`);
+    for (const step of chapter.steps) {
+      expect(step.slug).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+      expect(html).toContain(`data-seconds="${step.seconds}" data-slug="${step.slug}"`);
+    }
+  }
+  expect(html).toContain('aria-label="Copy link to current tour stop"');
+});
+
+test("TPUI screenshots have enough resolution for the full-window tour", async () => {
+  const dir = join(import.meta.dir, "../docs/images/screenshots");
+  for (const file of readdirSync(dir).filter(file => /^tpui-.*\.(png|webp)$/.test(file))) {
+    const data = await Bun.file(join(dir, file)).arrayBuffer();
+    const { width, height } = await new Bun.Image(data).metadata();
+    expect(width, file).toBeGreaterThanOrEqual(1920);
+    expect(height, file).toBeGreaterThanOrEqual(1254);
+  }
+});
+
+test("MicroVM Isolation links the showcase and tour to the smolvm setup guide", () => {
+  const html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
+  const guide = "agent-microvms.md#keep-a-smolvm-machine";
+  const card = html.match(/<article [^>]*id="microvm"[^>]*>[\s\S]*?<\/article>/)?.[0];
+  const chapter = tour.find(chapter => chapter.label === "MicroVM Isolation");
+  expect(card).toContain("{{demo microvm}}");
+  expect(card).toContain("doc:" + guide);
+  expect(chapter?.guide).toBe(guide);
+  expect(chapter?.steps).toContainEqual(expect.objectContaining({ demo: "microvm" }));
+});
+
+test("the showcase and tour share HD video and poster pairs", async () => {
   const html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
   const cards = [...html.matchAll(/\{\{demo ([\w-]+)\}\}/g)].map(match => match[1]);
   const clips = tour.flatMap(chapter => chapter.steps.flatMap(step => "demo" in step ? [step.demo] : []));
   const names = Object.keys(demos).sort();
+  expect(names).toContain("microvm");
   expect(names).toContain("spydr");
   expect(names).toContain("triage");
   expect(names).toContain("quick-terminal");
+  expect(names).toContain("past-chat");
+  expect(names).toContain("tab-groups");
   expect(html).not.toContain("{{shot tpui-spydr");
   expect(cards.sort()).toEqual(names);
   expect(clips.sort()).toEqual(names);
   for (const name of names) {
     const path = join(import.meta.dir, "demos", name);
     const clip = demo(name, true);
+    expect(clip).toContain('width="2304" height="1504"');
     expect(clip).toContain(`preload="none" poster="demos/${name}.webp" data-src="demos/${name}.webm"`);
     expect(clip).not.toContain(" src=");
     expect(demo(name)).toContain(clip);
     expect(demo(name)).toContain(`href="demos/${name}.webm"`);
     const video = Bun.file(path + ".webm");
-    expect(video.size, name).toBeLessThan(500 * 1024);
+    expect(video.size, name).toBeLessThan(3 * 1024 * 1024);
     expect(await video.slice(0, 4).bytes(), name).toEqual(Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3));
-    const poster = await new Bun.Image(await Bun.file(path + ".webp").arrayBuffer()).metadata();
+    const image = await Bun.file(path + ".webp").arrayBuffer();
+    expect(new TextDecoder().decode(image.slice(12, 16)), name).toBe("VP8L");
+    const poster = await new Bun.Image(image).metadata();
     expect(poster.format, name).toBe("webp");
-    expect(poster.width / poster.height, name).toBeCloseTo(1152 / 752, 2);
+    expect([poster.width, poster.height], name).toEqual([2304, 1504]);
   }
 });
 
-test("the tour has 50 stops on one stage and no recording loads by itself", () => {
+test("the tour has 56 stops on one stage and no recording loads by itself", () => {
   const html = renderTour(readFileSync(join(import.meta.dir, "../README.md"), "utf8"));
   const steps = tour.flatMap(chapter => chapter.steps);
-  expect(steps.length).toBe(50);
-  expect(html).toContain("Stop <b>1</b> of 50");
-  expect(html.match(/data-seconds="/g)?.length).toBe(50);
+  expect(steps.length).toBe(56);
+  expect(html).toContain("Stop <b>1</b> of 56");
+  expect(html.match(/data-seconds="/g)?.length).toBe(56);
   expect(html.match(/class="stage"/g)?.length).toBe(1);
   // Vibe Mode shares one scene. Every other stop has a view with its number.
   const views = [...html.matchAll(/data-view="(\d+)" hidden>/g)].map(match => Number(match[1]));
   expect(views).toEqual(steps.flatMap((step, i) => "vibe" in step ? [] : [i]));
   expect(html).not.toMatch(/<video[^>]* src=/);
   expect(html).not.toContain("autoplay");
+  expect(html).toContain('poster="{{poster tpui-vibe-full}}" data-src="demos/vibe.webm"');
 });
 
 test("each theme has a real screenshot, its documented launch option and a place on the page", () => {

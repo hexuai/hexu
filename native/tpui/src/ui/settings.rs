@@ -20,7 +20,8 @@ use crate::config::{
     USER_BUBBLE_RANGE, WorkspaceNames,
 };
 use crate::config::{
-    DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS, SPACE_HOLD_DICTATION_DELAY_MS_RANGE,
+    DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS, DEFAULT_SPLIT_PANE_GAP, MAX_SPLIT_PANE_GAP,
+    SPACE_HOLD_DICTATION_DELAY_MS_RANGE,
     SPACE_HOLD_DICTATION_DELAY_STEP_MS,
 };
 use crate::icons::Icon;
@@ -505,7 +506,8 @@ pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool 
             | "settings.terminal_font_size"
             | "settings.terminal_font"
             | "settings.mono_font"
-            | "settings.content_width" => SettingsSection::Typography,
+            | "settings.content_width"
+            | "settings.split_pane_gap" => SettingsSection::Typography,
             "settings.density"
             | "settings.sidebar"
             | "settings.manager_pinned"
@@ -1007,7 +1009,7 @@ fn show_section_body(
         }
         SettingsSection::LocalDaemon => {
             updates::show_install(ui, config, p, tp_updates);
-            daemon_control::show(ui, p, daemon_control_state, local_agents);
+            daemon_control::show(ui, p, daemon_control_state, &mut tp_updates.installer, local_agents);
         }
         SettingsSection::Doctor => doctor::show(ui, p, active_section),
         SettingsSection::Experimental => show_experimental_section(ui, config, p, action),
@@ -1795,6 +1797,29 @@ fn show_typography_section(
             )
         });
     });
+
+    section_gap(ui);
+    let gap_card = ui.vertical(|ui| {
+        card(ui, p, |ui| {
+            changed |= ping_row(ui, "settings.split_pane_gap", |ui| {
+                let mut gap = f32::from(config.split_pane_gap);
+                if slider_row(
+                    ui,
+                    p,
+                    ("Split pane gap", "Space between split panes."),
+                    &mut gap,
+                    0.0..=f32::from(MAX_SPLIT_PANE_GAP),
+                    f32::from(DEFAULT_SPLIT_PANE_GAP),
+                    (1.0, " px"),
+                ) {
+                    config.split_pane_gap = gap as u8;
+                    return true;
+                }
+                false
+            });
+        });
+    });
+    search::highlight(ui, p, "Split pane gap", gap_card.response.rect);
 
     if config.settings_level < SettingsLevel::Standard {
         action.config_changed |= changed;

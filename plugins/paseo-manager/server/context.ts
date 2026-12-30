@@ -1,6 +1,9 @@
 import { arch, freemem, hostname, loadavg, platform, totalmem, uptime } from "node:os";
-import type { PaseoApi } from "@getpaseo/client";
-import type { PluginServerHost } from "@getpaseo/plugin/server";
+import type { PluginServerContext, PluginServerHost } from "@getpaseo/plugin/server";
+
+export type PaseoApi = PluginServerContext["api"];
+export type PaseoScheduleCreateOptions = Parameters<PaseoApi["schedules"]["create"]>[0];
+export type PaseoScheduleUpdateOptions = Parameters<PaseoApi["schedules"]["update"]>[1];
 import type { UiBridge } from "./actions";
 import { agentSnapshot, extractParentAgentId } from "./agent-ops";
 import { buildInboxStateFromRaw } from "./inbox";

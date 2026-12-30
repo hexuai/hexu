@@ -1,5 +1,4 @@
-//! Centered Manager Dictation prompt overlay triggered by holding Cmd+Space (macOS) or
-//! Alt+Space (Linux/Windows) from anywhere in the app.
+//! Centered Manager Dictation prompt overlay triggered by holding Ctrl+Space from anywhere in the app.
 
 use super::SpaceHold;
 use super::composer::{DISC, dictation_disc, select_all, show_dictation_strip, take_send_key};
@@ -16,23 +15,14 @@ use fastframe_fonts::Weight;
 /// A quick tap shorter than this keeps the overlay open for typing or editing before Enter.
 pub const HOLD_TO_SEND_THRESHOLD_SECS: f64 = 0.16;
 
-/// Platform-appropriate shortcut label shown in tooltips, Settings, and the Onboarding Wizard.
+/// Shortcut label shown in tooltips, Settings, and the Onboarding Wizard.
 pub const fn shortcut_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Cmd+Space"
-    } else {
-        "Alt+Space"
-    }
+    "Ctrl+Space"
 }
 
-/// Whether `modifiers` match the global Manager dictation shortcut for this platform
-/// (`Cmd+Space` on macOS, `Alt+Space` on Linux and Windows).
+/// Whether `modifiers` match the global Manager dictation shortcut (`Ctrl+Space` on all platforms).
 pub const fn is_shortcut_modifiers(modifiers: Modifiers) -> bool {
-    if cfg!(target_os = "macos") {
-        modifiers.mac_cmd && !modifiers.ctrl && !modifiers.alt && !modifiers.shift
-    } else {
-        modifiers.alt && !modifiers.ctrl && !modifiers.mac_cmd && !modifiers.shift
-    }
+    modifiers.ctrl && !modifiers.alt && !modifiers.mac_cmd && !modifiers.shift
 }
 
 /// Persistent widget ID for the editable Manager dictation prompt field.
@@ -131,22 +121,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shortcut_modifiers_match_platform_and_reject_bare_space() {
+    fn shortcut_modifiers_match_ctrl_space_and_reject_other_modifiers() {
+        assert!(is_shortcut_modifiers(Modifiers::CTRL));
         assert!(!is_shortcut_modifiers(Modifiers::NONE));
-        assert!(!is_shortcut_modifiers(Modifiers::CTRL));
+        assert!(!is_shortcut_modifiers(Modifiers::ALT));
+        assert!(!is_shortcut_modifiers(Modifiers::MAC_CMD));
         assert!(!is_shortcut_modifiers(Modifiers::SHIFT));
-
-        #[cfg(target_os = "macos")]
-        {
-            assert!(is_shortcut_modifiers(Modifiers::MAC_CMD));
-            assert!(!is_shortcut_modifiers(Modifiers::ALT));
-            assert_eq!(shortcut_label(), "Cmd+Space");
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            assert!(is_shortcut_modifiers(Modifiers::ALT));
-            assert!(!is_shortcut_modifiers(Modifiers::MAC_CMD));
-            assert_eq!(shortcut_label(), "Alt+Space");
-        }
+        assert_eq!(shortcut_label(), "Ctrl+Space");
     }
 }

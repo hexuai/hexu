@@ -808,6 +808,7 @@ pub enum Action {
     Open(String),
     OpenWorkspace(String),
     SwitchView(ProcessView, String),
+    OpenLocalDaemonSettings,
     AskCleanup(PendingCleanupPrompt),
     SendPrompt {
         agent_id: String,
@@ -1566,6 +1567,10 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         Some(Action::AgentPriority(id, priority)) => state.set_agent_priority(id, priority, ui.ctx()),
         Some(Action::Open(id)) => state.select_agent(id),
         Some(Action::OpenWorkspace(id)) => state.select_workspace(id),
+        Some(Action::OpenLocalDaemonSettings) => {
+            crate::ui::settings::open_local_daemon_section();
+            state.active_view = crate::state::ActiveView::Settings;
+        }
         Some(Action::SwitchView(target, filter)) => {
             view.view = target;
             view.jump_filter = Some(filter.clone());
