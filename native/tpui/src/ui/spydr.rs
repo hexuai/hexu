@@ -22,7 +22,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
-    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, hairline, label_at, lines_tooltip, menu_message, menu_row, model_menu,
+    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, hairline, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
     segmented_control, select, stepper, stepper_size, text_field, toggle_switch, truncated_galley, wrapped_galley,
 };
@@ -1262,14 +1262,16 @@ impl Page<'_> {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, title.size().y.max(24.0)), Sense::hover());
         let header = ui.interact(rect.with_max_x(rect.right() - 32.0), ui.scope_id().with("task_title"), Sense::click());
         header.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &task.title));
-        if header.hovered() || header.has_focus() {
+        if header.contains_pointer() || header.has_focus() {
             ui.painter().rect_filled(header.rect, 4.0, p.foreground.gamma_multiply(0.07));
         }
         if header.clicked() {
             self.view.go_to(id, spydr.tasks());
         }
-        let mut action = task_menu::show(ui, &header, state, id, task_menu::ChatTarget::Task);
-        label_at(ui, rect.min, title);
+        let title_bounds = Rect::from_min_size(rect.min, title.size());
+        let mut title_ui = ui.new_child(UiBuilder::new().max_rect(title_bounds));
+        let title = title_ui.add(egui::Label::new(title).selectable(true));
+        let mut action = task_menu::show(ui, &header.union(title), state, id, task_menu::ChatTarget::Task);
         let corner = Pos2::new(rect.right() - 12.0, rect.top() + 12.0);
         let close = IconButton::new(Icon::X, "Close").small();
         if close.show_at(ui, &p, corner, ui.scope_id().with("close")).clicked() {
@@ -2532,6 +2534,10 @@ mod tests {
         }
 
         fn reset_button(&mut self, label: &str, enabled: bool) -> Pos2 {
+            self.button_bounds(label, enabled).center()
+        }
+
+        fn button_bounds(&mut self, label: &str, enabled: bool) -> Rect {
             self.ctx.enable_accesskit();
             let mut out = self.render(Vec::new());
             let tree = out.platform_output.accesskit_update.take().unwrap();
@@ -2541,7 +2547,7 @@ mod tests {
             assert_eq!(!button.is_disabled(), enabled, "{label}");
             let rect = button.bounds().unwrap();
             assert!(rect.x0 >= 0.0 && rect.x1 <= f64::from(self.size.x), "{label} at {rect:?}");
-            pos2((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5)
+            Rect::from_min_max(pos2(rect.x0 as f32, rect.y0 as f32), pos2(rect.x1 as f32, rect.y1 as f32))
         }
 
         fn reset(&mut self, label: &str) {
@@ -2636,7 +2642,10 @@ mod tests {
             app.click_at(find(&menu, "Inspect task").unwrap().center());
             assert_eq!(app.state.spydr.view.selected, Some(task));
 
-            let title = app.reset_button("Install", true);
+            let header = app.button_bounds("Install", true);
+            let title = app.settle().into_iter()
+                .find(|(text, rect)| text == "Install" && header.contains(rect.center()))
+                .expect("task details title").1.center();
             let menu = app.click_with(title, PointerButton::Secondary);
             app.click_at(find(&menu, "Stop task").unwrap().center());
             assert!(!app.state.spydr.tasks()[&task].paused);
