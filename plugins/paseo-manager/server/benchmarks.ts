@@ -2,8 +2,11 @@ import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import type { UiBridge } from "./actions";
-import type { PaseoApi } from "./context";
+
+type PaseoApi = PluginHandlerContext["paseo"];
 
 export const CACHE_VERSION = 1;
 export const BENCHMARKS_FILE = "model-benchmarks.json";
@@ -78,6 +81,7 @@ const sourceKindSchema = z
     "artificial_analysis_public",
     "models_dev",
     "builtin",
+    "unknown",
   ])
   .catch("unknown");
 
@@ -501,7 +505,9 @@ export async function loadOrRefreshBenchmarks(
   const disableNetwork = options.disableNetwork === true || process.env.NODE_ENV === "test";
 
   const disk = cacheDir ? await readCachedBenchmarks(cacheDir) : null;
-  const cached = disk && (!memoryCache || disk.date >= memoryCache.date) ? disk : memoryCache;
+  const cached: SavedBenchmarksFile | null = disk && (!memoryCache || disk.date >= memoryCache.date)
+    ? disk
+    : memoryCache;
   const stale = cached ? isCacheStale(cached.date, nowMs) : true;
   const cooldownActive =
     lastAttempt !== undefined && nowMs - lastAttempt < RETRY_COOLDOWN_MS;
@@ -669,7 +675,8 @@ export async function queryModelBenchmarks(
     }
   }
 
-  if (usageRes?.reports.some((entry) => entry.report.status === "available")) quotaStatus = "live";
+  const reports: UsageReportEntry[] = usageRes?.reports ?? [];
+  if (reports.some((entry) => entry.report.status === "available")) quotaStatus = "live";
 
   const rawProviders =
     (providersRes as { providers?: Array<Record<string, unknown>> } | null)?.providers ?? [];
@@ -732,7 +739,7 @@ export async function queryModelBenchmarks(
     if (typeof paseo.providers?.listModels === "function") {
       try {
         const listed = await paseo.providers.listModels(providerId as never);
-        const list = Array.isArray(listed?.models) ? listed.models : [];
+        const list: unknown[] = Array.isArray(listed?.models) ? listed.models : [];
         models = list
           .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
           .filter((m) => m.isSelectable !== false)
@@ -756,7 +763,7 @@ export async function queryModelBenchmarks(
     }
 
     const quota = matchQuota(accounts, providerId);
-    const daemonQuotas = (usageRes?.reports ?? []).flatMap((entry) => {
+    const daemonQuotas = reports.flatMap((entry) => {
       if (!entry.providerInstances?.some(({ id }) => id === providerId)
           || entry.report.status !== "available") return [];
       const windows = entry.report.windows.flatMap((window) => {
@@ -781,7 +788,7 @@ export async function queryModelBenchmarks(
       }
       const key = normalizeModelKey(model.id);
       const labelKey = model.label ? normalizeModelKey(model.label) : "";
-      const record =
+      const record: ModelBenchmarkRecord | null =
         (loaded.cache && Object.hasOwn(loaded.cache.models, key) ? loaded.cache.models[key] : null) ??
         (loaded.cache && Object.hasOwn(loaded.cache.models, labelKey) ? loaded.cache.models[labelKey] : null) ??
         null;
