@@ -357,7 +357,7 @@ Card menu: rename, proxy, routing priority. **Subscription settings**: failover 
 
 ## Bug reports
 
-Captures crash logs; optional agent (most-used agent/model/thinking) triages, files issue, or drafts fix PR in `~/turbopaseo-bugs` (one workspace/bug under **TurboPaseo Bug Triage**). Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description + screenshots); agent asks in chat.
+Collects crash logs from TPUI, the `paseo-tp` daemon, and the `tp` CLI; optional agent (most-used agent/model/thinking) triages, files issue, or drafts fix PR in `~/turbopaseo-bugs` (one workspace/bug under **TurboPaseo Bug Triage**). Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description + screenshots); agent asks in chat.
 
 ### Automation levels and publishing
 
@@ -374,10 +374,10 @@ Captures crash logs; optional agent (most-used agent/model/thinking) triages, fi
 
 ### Crash detection and prerequisites
 
-Checks on startup and local daemon reconnect.
+Checks on startup, in the background for `tp` CLI crashes, and on local daemon reconnect.
 - Recurring crashes reuse Bug ID; skips if PR open or **Don't ask again**.
 - Missing prereqs (Git, Rust, authenticated [GitHub CLI](https://cli.github.com)) listed with commands.
-- Local daemon required. Fatal TPUI crashes prompt next start (Windows: panics only). Daemon crashes detected from `daemon.log` on reconnect; fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports or **Settings → Plugins**.
+- Local daemon required. Fatal TPUI crashes prompt next start (Windows: panics only). Unexpected `tp` CLI crashes record redacted crash metadata without free-form error text. **Settings → Bug reports → paseo-tp crashes** scans `daemon.log` on reconnect; daemon fixes require **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports or **Settings → Plugins**.
 
 ![A fix that waits for approval, with its files and the text of the pull request](../images/screenshots/tpui-bug-reports.png)
 

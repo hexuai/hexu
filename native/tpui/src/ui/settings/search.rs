@@ -157,7 +157,7 @@ const GROUPS: &[Destination] = &[
     group(Skills, "Skills", "install update outdated tpui turbopaseo paseo daemon computer"),
     group(Git, "Git", "use ugit commands processes limits concurrent concurrency parallel starts per second rate"),
     group(Git, "Worktrees", "worktree root directory folder path managed"),
-    group(BugReports, "Bug reports", "crashes logs daemon"),
+    group(BugReports, "Bug reports", "crashes logs tpui paseo-tp daemon tp cli"),
     group(BugReports, "Steps", "triage cause fix issue pull request full auto automatic approval"),
     group(BugReports, "Agent", "provider model time limit crashes per day instructions folder sandbox"),
     group(BugReports, "GitHub", "repository known crashes look up draft pull requests git name address"),
