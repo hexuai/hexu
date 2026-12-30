@@ -74,6 +74,7 @@ These studies record findings and proposals for specific revisions. Use the guid
 Download [published releases](https://github.com/maci0/turbopaseo/releases) or use these references to build and verify a release.
 
 - [Porffor port](guides/porffor-port.md). Build from the pinned sources, replay the CLI and run the upstream tests.
+- [Porffor patches](guides/porffor-patches.md). Reference active compiler, runtime and dependency patches, why each is needed and upstream PR rules.
 - [Release checklist](releases/releases.md). Verify platform builds, tag a release and recover missing macOS assets.
 - [Linux packaging](../native/tpui/linux/README.md) and [macOS builds](../native/tpui/macos/README.md). Build and test the desktop packages.
 - [Rate table refresh](guides/model-usage.md#refresh-the-api-table). Regenerate and review model picker prices.

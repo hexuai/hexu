@@ -2380,6 +2380,10 @@ pub struct SelectStyle<'a> {
     /// Maximum pill text width before truncation with an ellipsis.
     pub max_text_width: f32,
     pub menu_width: f32,
+    /// An icon between the project mark and the label.
+    pub companion: Option<Icon>,
+    /// The content scrolls its own list below a fixed filter.
+    pub inner_scroll: bool,
     /// Opens the menu above the control even where there is room below. Such a menu gets all the
     /// height there is, and scrolls only its own list.
     pub opens_up: bool,
@@ -2408,6 +2412,7 @@ pub fn select(
     } else {
         0.0
     };
+    let icon_w = icon_w + if style.companion.is_some() { 20.0 } else { 0.0 };
     let icon_only = text.is_empty() && !framed;
     let chevron_w = 16.0;
     let max_text = style.width.map_or(style.max_text_width, |w| {
@@ -2513,6 +2518,9 @@ pub fn select(
         ui.painter().circle_filled(Pos2::new(x + 5.0, cy), 4.0, dot);
     }
     x += icon_w;
+    if let Some(icon) = style.companion {
+        paint_icon(ui, icon, Pos2::new(x - 13.0, cy), 14.0, color);
+    }
     let pos = Pos2::new(x, row_galley_top(ui.painter(), cy, &galley));
     ui.painter()
         .galley_with_override_text_color(pos, galley, color);
@@ -2536,7 +2544,10 @@ pub fn select(
 
     let screen = ui.ctx().viewport_rect();
     let menu_width = style.menu_width.max(width).min(screen.width() - 16.0);
-    let align = if style.opens_up { RectAlign::TOP_START } else { RectAlign::BOTTOM_START };
+    let above = rect.top() - screen.top();
+    let below = screen.bottom() - rect.bottom();
+    let opens_up = style.opens_up || (style.inner_scroll && below < 430.0 && above > below);
+    let align = if opens_up { RectAlign::TOP_START } else { RectAlign::BOTTOM_START };
     // Shift left if menu would overflow window right edge.
     let left = rect.left().min(screen.right() - 8.0 - menu_width).max(screen.left());
     egui::Popup::menu(&resp)
@@ -2552,9 +2563,12 @@ pub fn select(
             ui.spacing_mut().item_spacing.y = 0.0;
             let menu_style = ui.style().clone();
             // Less the gap, the frame and some space at the edge of the window.
-            let [above, below] = [rect.top() - screen.top(), screen.bottom() - rect.bottom()].map(|room| room - 22.0);
+            let (above, below) = (above - 22.0, below - 22.0);
             // Without a height of its own the menu would keep the one that it opened with.
-            if style.opens_up {
+            if style.inner_scroll {
+                ui.set_max_height(above.max(below).min(408.0));
+                content(ui);
+            } else if style.opens_up {
                 ui.set_max_height(above);
                 content(ui);
             } else {
