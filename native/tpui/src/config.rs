@@ -2249,11 +2249,22 @@ mod tests {
             ("glass", ThemeKind::LiquidGlass),
             ("macos-liquid-glass", ThemeKind::LiquidGlass),
             ("liquidGlass", ThemeKind::LiquidGlass),
+            ("winxp", ThemeKind::WinXp),
+            ("winXp", ThemeKind::WinXp),
+            ("xp", ThemeKind::WinXp),
+            ("windows-xp", ThemeKind::WinXp),
+            ("windowsXp", ThemeKind::WinXp),
+            ("luna", ThemeKind::WinXp),
         ] {
             let cfg: AppConfig =
                 serde_json::from_str(&format!("{{\"theme\":\"{raw}\"}}")).expect(raw);
             assert_eq!(cfg.theme, expected, "{raw}");
         }
+        let mut cfg = AppConfig::default();
+        cfg.theme = ThemeKind::WinXp;
+        let json = serde_json::to_string(&cfg).expect("serialize winxp config");
+        let reparsed: AppConfig = serde_json::from_str(&json).expect("reparse winxp config");
+        assert_eq!(reparsed.theme, ThemeKind::WinXp);
     }
 
     #[test]

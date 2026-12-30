@@ -71,6 +71,7 @@ pub mod voice_settings;
 pub mod widgets;
 pub mod yolo;
 pub mod win2k_window;
+pub mod winxp_window;
 
 use crate::client::UiCommand;
 use crate::icons::Icon;
@@ -83,6 +84,7 @@ use crate::sidebar_tree::SidebarRowKind;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{self, Palette, ui_font, ui_mono, ui_px, ui_row};
 use crate::win2k::{self, Edge};
+use crate::winxp;
 use crate::ui::settings::ConnectionTone;
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::timeline::TimelineOpts;
@@ -377,6 +379,24 @@ pub fn accept_slow_clicks(ctx: &egui::Context) {
     ctx.options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
 }
 
+/// Coordinates OS window decoration toggling across themes that draw custom window frames
+/// (Windows 2000 and Windows XP Luna) so switching directly between them never flickers.
+fn sync_custom_decorations(ctx: &egui::Context, state: &AppState) {
+    use std::cell::Cell;
+    thread_local! {
+        static CUSTOM_DECORATIONS: Cell<bool> = const { Cell::new(false) };
+    }
+    let before = CUSTOM_DECORATIONS.get();
+    let bare = match &state.command_center.preview_theme {
+        Some(_) => before,
+        None => state.palette.win2k || state.palette.winxp,
+    };
+    if bare != before {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!bare));
+        CUSTOM_DECORATIONS.set(bare);
+    }
+}
+
 pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let frame_start = Instant::now();
     link_card::set_local(crate::local_diff::is_local_daemon(&state.daemon_url));
@@ -385,12 +405,19 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let phone = cfg!(target_os = "ios");
     theme::set_ui_font_size(state.config.ui_font_size);
     let win2k = state.palette.win2k;
+    let winxp = state.palette.winxp;
     if !win2k && win2k::is_active() {
         win2k::undress(&ctx);
         win2k_window::hide();
     }
+    if !winxp && winxp::is_active() {
+        winxp_window::hide();
+    }
     win2k::set_active(win2k);
+    winxp::set_active(winxp);
+    sync_custom_decorations(&ctx, state);
     win2k_window::sync(&ctx, state);
+    winxp_window::sync(&ctx, state);
     if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, win2k) {
         state.changes.everything();
         ctx.request_repaint();
@@ -452,6 +479,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         let p = state.palette;
         if win2k {
             vibe::render_vibe_mode(&mut win2k_window::show(ui, state), state);
+        } else if winxp {
+            vibe::render_vibe_mode(&mut winxp_window::show(ui, state), state);
         } else {
             vibe::render_vibe_mode(ui, state);
         }
@@ -489,6 +518,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         let mut client;
         let ui = if win2k {
             client = win2k_window::show(ui, state);
+            &mut client
+        } else if winxp {
+            client = winxp_window::show(ui, state);
             &mut client
         } else {
             ui
@@ -628,10 +660,16 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     let mut client;
     let ui = if win2k {
+        winxp_window::hide();
         client = win2k_window::show(ui, state);
+        &mut client
+    } else if winxp {
+        win2k_window::hide();
+        client = winxp_window::show(ui, state);
         &mut client
     } else {
         win2k_window::hide();
+        winxp_window::hide();
         ui
     };
     let ground = ui.painter().add(egui::Shape::Noop);
@@ -670,7 +708,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let center = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }))
         .show(ui, |ui| {
-            if win2k && !phone {
+            if (win2k || winxp) && !phone {
                 return show_sheet(ui, state, &p, tabs_on_left);
             }
             let spacing = ui.spacing().item_spacing;
@@ -834,7 +872,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if win2k {
         win2k::dress(&ctx);
     }
-    if state.palette.win2k != win2k {
+    if state.palette.win2k != win2k || state.palette.winxp != winxp {
         ctx.request_discard("the theme draws its controls differently");
     }
     if !ctx.will_discard() {
@@ -896,7 +934,18 @@ fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool
         sheet.min.x += 2.0;
     }
     // The active tab covers the edge of the sheet.
-    win2k::paint_bevel(ui.painter(), sheet, win2k::FACE, Edge::Raised);
+    if p.win2k {
+        win2k::paint_bevel(ui.painter(), sheet, win2k::FACE, Edge::Raised);
+    } else if p.winxp {
+        let stops = [(0.0, winxp::WINDOW), (0.04, winxp::SURFACE_SOFT), (1.0, winxp::FACE)];
+        ui.painter().add(egui::Shape::mesh(winxp::vgrad_rounded_mesh(sheet, 0.0, 2.0, &stops)));
+        ui.painter().rect_stroke(
+            sheet,
+            CornerRadius { nw: 0, ne: 2, sw: 2, se: 2 },
+            Stroke::new(1.0, winxp::BORDER),
+            StrokeKind::Inside,
+        );
+    }
     let spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     show_tab_rail(ui, state, p, tabs_on_left);
@@ -1074,8 +1123,15 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
             let page_fill = if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface0 };
             let show_composer = !state.is_split() || state.split_has_agent_pane();
             if show_composer {
+                let composer_fill = if p.win2k {
+                    win2k::FACE
+                } else if p.winxp {
+                    winxp::FACE
+                } else {
+                    page_fill
+                };
                 let composer = egui::Panel::bottom("paseo_composer_panel")
-                    .frame(egui::Frame::new().fill(if p.win2k { win2k::FACE } else { page_fill }))
+                    .frame(egui::Frame::new().fill(composer_fill))
                     .show_separator_line(false)
                     .show(ui, |ui| {
                         pane::show(ui, Pane::Composer, ui.max_rect(), |ui| {
@@ -1112,7 +1168,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                 quote_actions: bp_builtin && bp.use_quote_actions(),
             };
             let mut well = egui::Frame::new().fill(page_fill);
-            if p.win2k {
+            if p.win2k || p.winxp {
                 well = well.stroke(Stroke::new(1.0, p.border)).inner_margin(1.0);
             }
             egui::CentralPanel::default()
@@ -1982,7 +2038,7 @@ fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
             ui.add_space(4.0);
             if let Some(command) = command {
                 egui::Frame::new()
-                    .fill(if p.win2k { win2k::WINDOW } else { p.surface2 })
+                    .fill(if p.win2k { win2k::WINDOW } else if p.winxp { winxp::WINDOW } else { p.surface2 })
                     .stroke(Stroke::new(1.0, p.border))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(egui::Margin::symmetric(10, 6))
