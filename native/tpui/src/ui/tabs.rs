@@ -220,10 +220,10 @@ fn measure_group_chip(ui: &Ui, p: &Palette, group: &TabGroup, visible_count: usi
 }
 
 /// Flat horizontal strip item (group chip or visible tab).
-enum StripSlot {
+enum StripSlot<'a> {
     GroupChip {
         group_id: String,
-        members: Vec<String>,
+        members: &'a [String],
         width: f32,
         collapsed: bool,
     },
@@ -321,13 +321,16 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             let panel_rect = ui.max_rect();
             let rail_drag = tab_drag::vertical_tab_bar_drag(ui.ctx(), state, panel_rect);
             let raw_tabs = state.displayed_workspace_tabs();
-            let entries = state.tab_groups.ordered_strip(&raw_tabs);
-            let visual_tabs = state.tab_groups.visual_tabs(&raw_tabs);
+            let (entries, pins) = state.tab_groups.strip_with_pins(&raw_tabs);
+            let count = entries.iter().map(|entry| entry.tabs().len()).sum::<usize>();
+            let last = entries.last().and_then(|entry| entry.tabs().last());
             let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
             let density = state.config.density;
             ui.spacing_mut().item_spacing.y = 0.0;
-            show_left_header(ui, state, &p, raw_tabs.len());
+            show_left_header(ui, state, &p, raw_tabs.len() + usize::from(state.has_spydr_tab()));
             ui.add_space(density.sidebar_section_gap());
+            let tools_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
+            super::spydr::show_left_tab(ui, state, &p, tools_width);
             if state.manager_row_visible() {
                 let row_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
                 let mut mgr_action = None;
@@ -355,7 +358,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             }
 
             let mut slots: Vec<StripSlot> =
-                Vec::with_capacity(raw_tabs.len() + state.tab_groups.groups.len());
+                Vec::with_capacity(entries.len());
             for entry in &entries {
                 match entry {
                     StripEntry::Tab(id) => {
@@ -374,7 +377,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                         let gcolor = group.color.color(p.dark);
                         slots.push(StripSlot::GroupChip {
                             group_id: group_id.clone(),
-                            members: members.clone(),
+                            members,
                             width: 0.0,
                             collapsed,
                         });
@@ -422,7 +425,8 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                     let content_top = ui.min_rect().top();
                     let full_w = ui.available_width() - LEFT_TABS_MARGIN;
 
-                    for slot in &slots {
+                    let targeted = state.broadcast.target_lookup(slots.len());
+                    for (index, slot) in slots.iter().enumerate() {
                         match slot {
                             StripSlot::GroupChip {
                                 group_id,
@@ -478,7 +482,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                 let indent = if group_id.is_some() { 14.0 } else { 0.0 };
                                 let active = selected == Some(id.as_str());
                                 let in_split = state.is_split() && split_visible.contains(id);
-                                let in_broadcast = state.broadcast.is_targeted(id);
+                                let in_broadcast = targeted(id);
                                 let dragged_in_rail = rail_drag.as_ref().filter(|rd| {
                                     matches!(&rd.source, DragSource::Tab { id: did } if did == id)
                                 });
@@ -495,8 +499,9 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                     in_broadcast,
                                     group_color: *group_color,
                                     reveal,
-                                    is_last: visual_tabs.last().is_some_and(|last| last == id),
-                                    is_only: visual_tabs.len() == 1,
+                                    pinned: index < pins,
+                                    is_last: last == Some(id),
+                                    is_only: count == 1,
                                     vertical: true,
                                 };
                                 let (from, before, top) =
@@ -616,7 +621,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                         state,
                         &rd,
                         &entries,
-                        &visual_tabs,
+                        &entries.iter().flat_map(StripEntry::tabs).cloned().collect::<Vec<_>>(),
                         &slots,
                         &slot_rects,
                         scroll_out.inner_rect,
@@ -635,16 +640,17 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
 /// The room in which every open tab shows its whole title.
 pub fn whole_width(ui: &Ui, state: &AppState, p: &Palette) -> f32 {
     let mut width = 0.0;
-    for entry in state.tab_groups.ordered_strip(&state.displayed_workspace_tabs()) {
+    let (entries, pins) = state.tab_groups.strip_with_pins(&state.displayed_workspace_tabs());
+    for (index, entry) in entries.into_iter().enumerate() {
         match entry {
-            StripEntry::Tab(id) => width += tab_width(ui, state, &id) + GAP,
+            StripEntry::Tab(id) => width += tab_width(ui, state, &id, index < pins) + GAP,
             StripEntry::Group { group_id, members } => {
                 let Some(group) = state.tab_groups.get(&group_id) else {
                     continue;
                 };
                 width += measure_group_chip(ui, p, group, members.len()) + GAP;
                 if !group.collapsed {
-                    width += members.iter().map(|id| tab_width(ui, state, id) + GAP).sum::<f32>();
+                    width += members.iter().map(|id| tab_width(ui, state, id, false) + GAP).sum::<f32>();
                 }
             }
         }
@@ -673,18 +679,19 @@ pub fn show_tabs(
     let selected = state.selected_agent_tab().map(str::to_owned);
     let split_visible: HashSet<String> = state.split_visible_agents().into_iter().collect();
 
-    let entries = state.tab_groups.ordered_strip(&raw_tabs);
-    let visual_tabs = state.tab_groups.visual_tabs(&raw_tabs);
+    let (entries, pins) = state.tab_groups.strip_with_pins(&raw_tabs);
+    let count = entries.iter().map(|entry| entry.tabs().len()).sum::<usize>();
+    let last_tab = entries.last().and_then(|entry| entry.tabs().last());
 
     // Flatten visible slots so group chips keep their exact width and visible tabs share the rest.
-    let mut slots: Vec<StripSlot> = Vec::with_capacity(raw_tabs.len() + state.tab_groups.groups.len());
-    let mut tab_widths: Vec<f32> = Vec::with_capacity(raw_tabs.len());
+    let mut slots: Vec<StripSlot> = Vec::with_capacity(entries.len());
+    let mut tab_widths = Vec::with_capacity(entries.len());
     let mut chip_total_w = 0.0f32;
-    for entry in &entries {
+    for (index, entry) in entries.iter().enumerate() {
         match entry {
             StripEntry::Tab(id) => {
                 let tab_idx = tab_widths.len();
-                tab_widths.push(tab_width(ui, state, id));
+                tab_widths.push(tab_width(ui, state, id, index < pins));
                 slots.push(StripSlot::Tab {
                     id: id.clone(),
                     group_id: None,
@@ -702,14 +709,14 @@ pub fn show_tabs(
                 let gcolor = group.color.color(p.dark);
                 slots.push(StripSlot::GroupChip {
                     group_id: group_id.clone(),
-                    members: members.clone(),
+                    members,
                     width: chip_w,
                     collapsed,
                 });
                 if !collapsed {
                     for id in members {
                         let tab_idx = tab_widths.len();
-                        tab_widths.push(tab_width(ui, state, id));
+                        tab_widths.push(tab_width(ui, state, id, false));
                         slots.push(StripSlot::Tab {
                             id: id.clone(),
                             group_id: Some(group_id.clone()),
@@ -805,7 +812,8 @@ pub fn show_tabs(
                 let mut group_spans: Vec<(Color32, f32, f32, f32)> = Vec::new();
                 let mut active_span: Option<(String, Color32, f32, f32, f32)> = None;
 
-                for slot in &slots {
+                let targeted = state.broadcast.target_lookup(slots.len());
+                for (index, slot) in slots.iter().enumerate() {
                     match slot {
                         StripSlot::GroupChip {
                             group_id,
@@ -868,9 +876,8 @@ pub fn show_tabs(
                         } => {
                             let is_active = selected.as_deref() == Some(id.as_str());
                             let in_split = state.is_split() && split_visible.contains(id);
-                            let in_broadcast = state.broadcast.is_targeted(id);
-                            let is_last = visual_tabs.last().is_some_and(|t| t == id)
-                                || visual_tabs.len() == 1;
+                            let in_broadcast = targeted(id);
+                            let is_last = last_tab == Some(id) || count == 1;
                             let dragged_in_bar = bar_drag.as_ref().filter(|bd| {
                                 matches!(&bd.source, DragSource::Tab { id: did } if did == id)
                             });
@@ -887,7 +894,8 @@ pub fn show_tabs(
                                 group_color: *group_color,
                                 reveal: reveal && bar_drag.is_none(),
                                 is_last,
-                                is_only: visual_tabs.len() == 1,
+                                pinned: index < pins,
+                                is_only: count == 1,
                                 vertical: false,
                             };
                             let (from, before, left) = (motion::mark(ui), pill.place(), ui.cursor().left());
@@ -1018,7 +1026,7 @@ pub fn show_tabs(
                 state,
                 &bd,
                 &entries,
-                &visual_tabs,
+                &entries.iter().flat_map(StripEntry::tabs).cloned().collect::<Vec<_>>(),
                 &slots,
                 &slot_rects,
                 row,
@@ -1030,7 +1038,7 @@ pub fn show_tabs(
         }
     }
     let shell = p.surface_sidebar;
-    let width_of = |slot: &StripSlot| match slot {
+    let width_of = |slot: &StripSlot<'_>| match slot {
         StripSlot::GroupChip { width, .. } => *width,
         StripSlot::Tab { tab_idx, .. } => tab_widths[*tab_idx],
     };
@@ -1057,7 +1065,7 @@ pub fn show_tabs(
                     collapsed: true,
                     ..
                 } => {
-                    for id in members {
+                    for id in members.iter() {
                         let st = state.agents[id].snapshot.agent_status();
                         if middle < 0.0 {
                             before.push(st);
@@ -1113,7 +1121,7 @@ pub fn show_tabs(
     if scrolls {
         let center = Pos2::new(right - CONTROL * 0.5, cy);
         if let Some(asked) =
-            show_all_tabs(ui, state, p, center, &entries, visual_tabs.len(), selected.as_deref())
+            show_all_tabs(ui, state, p, center, &entries, count, pins, selected.as_deref())
         {
             action = Some(asked);
         }
@@ -1233,7 +1241,7 @@ fn apply_bar_reorder(
     bd: &TabBarDrag,
     entries: &[StripEntry],
     visual_tabs: &[String],
-    slots: &[StripSlot],
+    slots: &[StripSlot<'_>],
     slot_rects: &[Rect],
     row: Rect,
     hovering_collapsed: bool,
@@ -1428,7 +1436,7 @@ fn apply_vertical_bar_reorder(
     rd: &VerticalTabDrag,
     entries: &[StripEntry],
     visual_tabs: &[String],
-    slots: &[StripSlot],
+    slots: &[StripSlot<'_>],
     slot_rects: &[Rect],
     view: Rect,
     hovering_collapsed: bool,
@@ -2295,6 +2303,23 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
     }
 }
 
+/// Only four pips fit. Once all four need input no later member can change them.
+fn group_pips(statuses: impl Iterator<Item = AgentStatus>) -> impl Iterator<Item = AgentStatus> {
+    let mut pips = [AgentStatus::Idle; 4];
+    let mut count = 0;
+    for status in statuses {
+        count = (count + 1).min(pips.len());
+        if status < pips[3] {
+            pips[3] = status;
+            pips.sort_unstable();
+            if pips[3] == AgentStatus::NeedsInput {
+                break;
+            }
+        }
+    }
+    pips.into_iter().take(count)
+}
+
 fn show_group_chip(
     ui: &mut Ui,
     state: &AppState,
@@ -2377,14 +2402,12 @@ fn show_group_chip(
     }
     if pip_count > 0 {
         // Live mini status pips show the heartbeat of hidden tabs inside the collapsed group.
-        let mut statuses: Vec<AgentStatus> = visible_members
+        let statuses = visible_members
             .iter()
             .filter_map(|id| state.agents.get(id))
-            .map(|a| a.snapshot.agent_status())
-            .collect();
-        statuses.sort();
+            .map(|a| a.snapshot.agent_status());
         let start_x = pill_rect.right() - 10.0 - (pip_count.saturating_sub(1) as f32) * PIP_STEP;
-        for (idx, status) in statuses.into_iter().take(pip_count).enumerate() {
+        for (idx, status) in group_pips(statuses).enumerate() {
             let px = start_x + idx as f32 * PIP_STEP;
             let fill = if status == AgentStatus::Idle {
                 p.foreground_extra_muted.gamma_multiply(0.55)
@@ -2714,6 +2737,7 @@ struct Tab<'a> {
     group_color: Option<Color32>,
     /// Whether to scroll to the active tab.
     reveal: bool,
+    pinned: bool,
     is_last: bool,
     is_only: bool,
     vertical: bool,
@@ -2787,19 +2811,16 @@ pub(super) fn cover_title_end(ui: &Ui, tab: Rect, fill: Color32) {
     ui.painter().rect_filled(solid, radius, fill);
 }
 
-fn tab_width(ui: &Ui, state: &AppState, id: &str) -> f32 {
-    let title = state.agents[id].snapshot.display_title();
+fn tab_width(ui: &Ui, state: &AppState, id: &str, pinned: bool) -> f32 {
+    let agent = &state.agents[id].snapshot;
+    let title = agent.display_title();
     let text = cached_no_wrap_galley(ui.painter(), title, ui_font(Weight::Regular, 13.0), Color32::PLACEHOLDER);
-    (MARK_W + text.size().x + tab_trailing_width(state, id)).ceil().min(ui_row(WIDEST))
+    (MARK_W + text.size().x + tab_trailing_width(pinned, agent.background_tasks() > 0)).ceil().min(ui_row(WIDEST))
 }
 
-fn tab_trailing_width(state: &AppState, id: &str) -> f32 {
-    let pin = if state.tab_groups.is_pinned(id) { PIN_W } else { 0.0 };
-    let background = if state.agents[id].snapshot.background_tasks() > 0 {
-        BACKGROUND_W
-    } else {
-        0.0
-    };
+fn tab_trailing_width(pinned: bool, has_background: bool) -> f32 {
+    let pin = if pinned { PIN_W } else { 0.0 };
+    let background = if has_background { BACKGROUND_W } else { 0.0 };
     CLOSE_W + pin + background
 }
 
@@ -2943,9 +2964,9 @@ fn show_tab(
     }
     paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 16.0, cy));
     let background = entry.snapshot.background_tasks();
-    let pinned = state.tab_groups.is_pinned(id);
+    let pinned = tab.pinned;
     let runs_on = tab.strip_cut && !pinned && background == 0;
-    let tail = title_tail(runs_on, tab_trailing_width(state, id));
+    let tail = title_tail(runs_on, tab_trailing_width(pinned, background > 0));
     let color = if hot || tab.in_broadcast || tab.in_split {
         p.foreground
     } else {
@@ -3185,6 +3206,7 @@ fn show_all_tabs(
     center: Pos2,
     entries: &[StripEntry],
     tab_count: usize,
+    pins: usize,
     selected: Option<&str>,
 ) -> Option<Action> {
     let popup_id = ui.scope_id().with("all_tabs");
@@ -3202,11 +3224,11 @@ fn show_all_tabs(
             ui.set_width(MENU_WIDTH);
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                for entry in entries {
+                for (index, entry) in entries.iter().enumerate() {
                     match entry {
                         StripEntry::Tab(id) => {
                             let asked =
-                                menu_tab(ui, state, p, id, selected == Some(id.as_str()), !open, false);
+                                menu_tab(ui, state, p, id, selected == Some(id.as_str()), !open, false, index < pins);
                             if matches!(asked, Some(Action::Select(_))) {
                                 ui.close();
                             }
@@ -3246,6 +3268,7 @@ fn show_all_tabs(
                                     selected == Some(id.as_str()),
                                     !open,
                                     true,
+                                    false,
                                 );
                                 if matches!(asked, Some(Action::Select(_))) {
                                     ui.close();
@@ -3268,6 +3291,7 @@ fn menu_tab(
     selected: bool,
     just_opened: bool,
     indented: bool,
+    pinned: bool,
 ) -> Option<Action> {
     let entry = &state.agents[id];
     let title = entry.snapshot.display_title();
@@ -3290,7 +3314,6 @@ fn menu_tab(
     let cy = rect.center().y;
     paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 15.0 + indent, cy));
     let mut action = None;
-    let pinned = state.tab_groups.is_pinned(id);
     let pin_at = Pos2::new(rect.right() - 40.0, cy);
     if hot {
         let (icon, label) = pin_action(state, id);
@@ -3665,6 +3688,20 @@ mod tests {
         let mut widths = [80.0, 220.0, 220.0];
         assert!(!fit_widths(&mut widths, 200.0, NARROWEST));
         assert_eq!(widths, [80.0, NARROWEST, NARROWEST]);
+    }
+
+    #[test]
+    fn collapsed_group_pips_show_the_four_most_urgent_with_repeats() {
+        use AgentStatus::*;
+        let all = [Idle, Running, Unread, Failed, RateLimited, Failed, NeedsInput, NeedsInput];
+        for n in 0..=all.len() {
+            let mut expected = all[..n].to_vec();
+            expected.sort();
+            assert!(group_pips(all[..n].iter().copied()).eq(expected.into_iter().take(4)));
+        }
+        let mut visits = 0;
+        assert_eq!(group_pips(std::iter::repeat_n(NeedsInput, 10_000).inspect(|_| visits += 1)).count(), 4);
+        assert_eq!(visits, 4);
     }
 
     #[test]

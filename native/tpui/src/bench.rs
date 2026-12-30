@@ -697,6 +697,30 @@ impl App {
         self.state().rebuild_sorted_workspaces();
     }
 
+    /// One workspace with the first tab selected and the others in a collapsed group.
+    fn with_tabs(n: usize) -> Self {
+        let mut app = Self::new();
+        app.add_workspaces(1);
+        let state = app.state();
+        let group = state.tab_groups.create_group(None, None);
+        let group = state.tab_groups.get_mut(&group).unwrap();
+        group.collapsed = true;
+        state.open_tabs.push("ag-0".into());
+        for i in 1..n {
+            let mut snap: AgentSnapshot = serde_json::from_value(agent(i, i)).unwrap();
+            snap.workspace_id = Some("wks_0".into());
+            group.members.push(snap.id.clone());
+            state.open_tabs.push(snap.id.clone());
+            state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        }
+        group.members.reverse();
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        state.timelines.insert("ag-0".into(), history(3));
+        state.select_agent("ag-0".into());
+        app
+    }
+
     /// The graph of `n` agents that have found their places, half of them written to by others.
     fn with_graph(n: usize) -> Self {
         use crate::agent_graph::{HistoryRead, Speaker, Talk};
@@ -1058,6 +1082,19 @@ pub fn run(only: &str) {
         });
     }
 
+    bench.sweep("tabs.grouped", "tabs", &TO_10K, one, App::with_tabs, |app, _| {
+        std::hint::black_box(app.state.visual_workspace_tabs());
+    });
+    bench.sweep("tabs.broadcast", "tabs", &TO_10K, one, App::with_tabs, |app, _| {
+        app.state.set_broadcast_targets(app.state.open_tabs.clone());
+    });
+    bench.sweep("tabs.close_others", "tabs", &TO_10K, one, App::with_tabs, |app, _| {
+        app.state.close_other_tabs("ag-0");
+    });
+    bench.sweep("sort.one_workspace", "agents", &TO_100K, one, App::with_tabs, |app, _| {
+        app.state.rebuild_sorted_agents();
+    });
+
     // The first frame after a click on another tab.
     let switch = |app: &mut App, _: usize| {
         app.state().select_agent("ag-1".into());
@@ -1398,6 +1435,15 @@ pub fn digest() {
             }
         });
     }
+    alone(|| {
+        let mut app = App::with_tabs(360);
+        for collapsed in [true, false, true] {
+            app.state().tab_groups.groups[0].collapsed = collapsed;
+            for i in 0..6 {
+                show("tabs", &mut app, vec![pointer(360.0 + 60.0 * i as f32, 20.0), wheel(-80.0)]);
+            }
+        }
+    });
     for scope in CommandScope::ALL {
         alone(|| {
             let mut app = App::with_workspaces(60);

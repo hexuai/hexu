@@ -206,6 +206,8 @@ fn execute_shortcut_action(
         ShortcutAction::CloseTab => {
             if state.active_view == ActiveView::Browser {
                 browser::close_active_tab(state);
+            } else if state.active_view == ActiveView::Spydr {
+                state.close_spydr_tab();
             } else if let Some(cur) = state.selected_agent_id.clone() {
                 state.ask_to_close_tab(&cur);
             }

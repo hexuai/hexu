@@ -836,6 +836,10 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     const names = tools.map((t) => t.name);
     expect(names).toContain("manager_context_snapshot");
     expect(names).toContain("manager_settings_guide");
+    expect(names).toContain("manager_list_settings");
+    expect(names).toContain("manager_set_setting");
+    expect(prompt).toContain("manager_list_settings");
+    expect(prompt).toContain("manager_set_setting");
     expect(names).toContain("manager_memory_remember");
     expect(names).toContain("manager_memory_recall");
     expect(names).toContain("manager_plugins_set_enabled");
@@ -846,6 +850,45 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
       expect(prompt).toContain(tool);
     }
     expect(names).toContain("manager_sortie_action");
+  });
+
+  test("settings tools return live correlated replies and validate writes", async () => {
+    const bridge = new UiBridge();
+    const tools = buildManagerAgentTools({
+      host: { id: "local", label: "Local" }, store: new ManagerStore(makeTempDir()), bridge,
+    });
+    const list = tools.find((tool) => tool.name === "manager_list_settings")!;
+    const set = tools.find((tool) => tool.name === "manager_set_setting")!;
+    expect(set.input.safeParse({ key: "ugit" }).success).toBe(false);
+    expect(set.input.safeParse({ key: "ugit", value: false, unset: true }).success).toBe(false);
+    const requests: unknown[] = [];
+    const unsubscribe = bridge.subscribe({
+      replies: true,
+      signal: new AbortController().signal,
+      async push(event) {
+        if (event.type !== "action") return;
+        requests.push(event.action.payload);
+        bridge.requests.reply(event.action.id, {
+          ok: true,
+          message: "Saved",
+          data: { value: event.action.payload.value ?? "auto" },
+        });
+      },
+    });
+    const query = { query: "ugit", scope: "daemon" };
+    const result = await list.execute(list.input.parse(query), {} as never);
+    expect(result.structuredContent).toMatchObject({ ok: true, data: { value: "auto" } });
+    for (const value of [false, true, "auto"]) {
+      const result = await set.execute(set.input.parse({ key: "ugit", value }), {} as never);
+      expect(result.structuredContent).toMatchObject({ ok: true, data: { value } });
+    }
+    expect(requests).toEqual([
+      { domain: "settings", action: "list", ...query },
+      ...[false, true, "auto"].map((value) => ({ domain: "settings", action: "set", key: "ugit", value })),
+    ]);
+    unsubscribe();
+    const offline = await list.execute({}, {} as never);
+    expect(offline.isError).toBe(true);
   });
 
   test("registers all RPCs, subscription, and agent.open.before hook via index.server.ts", async () => {

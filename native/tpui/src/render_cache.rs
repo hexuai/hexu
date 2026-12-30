@@ -1026,6 +1026,7 @@ pub fn compute_frame_key(
                 .is_pinned_for_active(state.selected_workspace_id.as_deref()),
         ),
     );
+    h = hash_u64(h, u64::from(state.has_spydr_tab()));
     h = hash_u64(h, u64::from(state.terminal_tabs.creating));
     for terminal in &state.terminal_tabs.entries {
         h = hash_opt_str(h, Some(&terminal.id));
@@ -1400,7 +1401,7 @@ fn processes_view_cache_eligible(state: &AppState) -> bool {
     }
     use crate::ui::processes::ProcessView;
     match state.process_page.view() {
-        ProcessView::Running => true,
+        ProcessView::Running | ProcessView::AutoOptimize => true,
         ProcessView::Folders => state.folder_sizes.left() == 0,
         ProcessView::Filesystem => {
             state.fs_stats.snapshot.sampled_secs > 0

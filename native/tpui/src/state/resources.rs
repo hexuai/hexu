@@ -443,17 +443,14 @@ impl AppState {
             && cfg!(any(target_os = "linux", target_os = "macos", windows))
     }
 
-    pub(crate) fn stop_resource_qos(&mut self, ctx: &egui::Context) {
+    pub(crate) fn stop_resource_qos(&mut self, ctx: &egui::Context, reason: &'static str) {
         if self.processes.qos_key.take().is_some() {
-            self.processes.set_qos(None, ctx);
+            self.processes.stop_qos(reason, ctx);
         }
     }
 
     pub(crate) fn sync_resource_qos(&mut self, ctx: &egui::Context) {
         if self.processes.poll_qos() {
-            if let Some(error) = self.processes.qos.error.clone() {
-                self.show_toast(error);
-            }
             self.changes.everything();
         }
         if !self.config.experimental_resource_qos {
@@ -461,7 +458,14 @@ impl AppState {
         }
         if !self.config.auto_optimize || !self.resource_qos_available()
             || !matches!(self.connection, ConnectionState::Connected(_)) {
-            self.stop_resource_qos(ctx);
+            let reason = if !self.config.auto_optimize {
+                "Auto-optimize turned off"
+            } else if !matches!(self.connection, ConnectionState::Connected(_)) {
+                "Daemon disconnected"
+            } else {
+                "Automatic resource QoS became unavailable"
+            };
+            self.stop_resource_qos(ctx, reason);
             return;
         }
         let focus = self.selected_agent_id.as_deref();
@@ -475,7 +479,7 @@ impl AppState {
                 .map(|id| (id.clone(), self.config.agent_priorities.get(id).copied().unwrap_or_default())).collect(),
         };
         self.processes.qos_key = Some((self.agents_version, self.selected_agent_id.clone(), self.manager.agent_id.clone()));
-        self.processes.set_qos(Some(policy), ctx);
+        self.processes.set_qos(policy, ctx);
     }
 
     pub(crate) fn set_auto_optimize(&mut self, enabled: bool, ctx: &egui::Context) {

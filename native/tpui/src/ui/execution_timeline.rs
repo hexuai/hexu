@@ -1263,7 +1263,7 @@ fn paint_waterfall_bar(
 }
 
 /// A bar with a highlight along its top edge.
-fn paint_pill_body(painter: &egui::Painter, bar: Rect, fill: Color32, sheen: Color32) {
+pub(super) fn paint_pill_body(painter: &egui::Painter, bar: Rect, fill: Color32, sheen: Color32) {
     painter.rect_filled(bar, CornerRadius::same(4), fill);
     if bar.width() >= 8.0 {
         let edge = Rect::from_min_max(
@@ -1538,7 +1538,7 @@ fn rich_tooltip(
     lines.join("\n")
 }
 
-fn duration(ms: i64) -> String {
+pub(super) fn duration(ms: i64) -> String {
     match ms {
         0..1000 => format!("{ms} ms"),
         1000..60_000 => format!("{:.1}s", ms as f64 / 1000.0),

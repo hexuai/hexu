@@ -391,7 +391,7 @@ impl AppState {
                     self.board.disconnect();
                     self.cua.disconnect();
                     self.manager.disconnect();
-                    self.stop_resource_qos(ctx);
+                    self.stop_resource_qos(ctx, "Daemon disconnected");
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -665,6 +665,7 @@ impl AppState {
                         self.daemon_drafts.profiles.finish(None);
                     }
                     self.receive_daemon_config(config);
+                    self.finish_manager_settings_save(None);
                 }
                 DaemonEvent::DaemonConfigSaveFailed { profiles, error } => {
                     if profiles {
@@ -678,6 +679,7 @@ impl AppState {
                         self.daemon_config = Some(confirmed);
                         self.profile_revision += 1;
                     }
+                    self.finish_manager_settings_save(Some(&error));
                     self.show_toast(format!("Settings not saved: {error}"));
                 }
                 DaemonEvent::PermissionRespondFailed {

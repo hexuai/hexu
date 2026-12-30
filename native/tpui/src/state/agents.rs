@@ -246,6 +246,10 @@ impl AppState {
             .agents
             .get(id)
             .map_or(AgentStatus::Idle, |a| a.snapshot.agent_status());
+        self.status_with_subagents(id, own)
+    }
+
+    pub(super) fn status_with_subagents(&self, id: &str, own: AgentStatus) -> AgentStatus {
         let with_paseo = if self.lists_subagents() {
             own
         } else {

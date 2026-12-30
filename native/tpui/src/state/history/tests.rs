@@ -21,6 +21,21 @@ fn requests(sent: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>) -> (Vec<
 }
 
 #[test]
+fn subscriptions_keep_open_duplicates_and_only_the_first_additional_occurrence() {
+    let open = ["a", "b", "a"].map(String::from);
+    let extras = ["c", "a", "c", "b", "f", "a", "g", "h", "c", "b", "h", "d", "d", "e"];
+    for n in 0..=extras.len() {
+        let mut expected = open.to_vec();
+        for &id in &extras[..n] {
+            if !expected.iter().any(|known| known == id) {
+                expected.push(id.into());
+            }
+        }
+        assert_eq!(super::subscription_ids(&open, extras[..n].iter().copied()), expected);
+    }
+}
+
+#[test]
 fn timeline_ranking_keeps_only_the_prefix_for_both_queues() {
     let next = super::first_candidates((0..10_000).rev());
     assert!(next.capacity() <= 128);

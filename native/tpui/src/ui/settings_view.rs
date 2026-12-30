@@ -281,18 +281,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         if previous_vsync != state.config.vsync {
             state.on_vsync_changed(ui.ctx());
         }
-        state.sync_resource_qos(ui.ctx());
-        state.sync_compiled_plugin_uis();
-        state.enforce_active_view_enabled();
-        state.sync_theme(ui.ctx());
-        state.frame_stats.show_hud = state.config.show_fps_hud;
-        state
-            .dictation
-            .set_mute_output_while_dictating(state.config.mute_output_while_dictating);
-        state.rebuild_sorted_agents();
-        state.rebuild_sorted_workspaces();
-        state.sidebar_tree.mark_dirty();
-        state.config.save();
+        state.sync_saved_preferences(ui.ctx());
         if previous_alert_mode != state.config.alert_mode() {
             crate::config::AppConfig::flush_saves();
         }
@@ -359,6 +348,39 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                     });
                 }
             }
+        }
+    }
+}
+
+impl AppState {
+    fn sync_saved_preferences(&mut self, ctx: &egui::Context) {
+        self.sync_resource_qos(ctx);
+        self.sync_compiled_plugin_uis();
+        self.enforce_active_view_enabled();
+        self.sync_theme(ctx);
+        self.frame_stats.show_hud = self.config.show_fps_hud;
+        self
+            .dictation
+            .set_mute_output_while_dictating(self.config.mute_output_while_dictating);
+        self.rebuild_sorted_agents();
+        self.rebuild_sorted_workspaces();
+        self.sidebar_tree.mark_dirty();
+        self.config.save();
+    }
+
+    pub(crate) fn apply_live_preferences(&mut self, ctx: &egui::Context, previous: &crate::config::AppConfig) {
+        if previous.budgets != self.config.budgets {
+            self.refresh_agent_budgets();
+        }
+        if previous.effective_max_fps() != self.config.effective_max_fps() {
+            self.sync_max_fps(ctx);
+        }
+        if previous.vsync != self.config.vsync {
+            self.on_vsync_changed(ctx);
+        }
+        self.sync_saved_preferences(ctx);
+        if previous.alert_mode() != self.config.alert_mode() {
+            crate::config::AppConfig::flush_saves();
         }
     }
 }

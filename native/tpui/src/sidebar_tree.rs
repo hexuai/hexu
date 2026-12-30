@@ -129,6 +129,40 @@ enum Naming {
     Project,
 }
 
+/// Reuse the search buffers for one pass over the workspaces.
+struct WorkspaceFilter<'a> {
+    words: Vec<&'a str>,
+    unmatched: Vec<&'a str>,
+    text: String,
+}
+
+impl<'a> WorkspaceFilter<'a> {
+    fn new(query: &'a str) -> Self {
+        Self { words: query.split_whitespace().collect(), unmatched: Vec::new(), text: String::new() }
+    }
+
+    fn accepts(&mut self, state: &AppState, id: &str, ws: &WorkspaceDescriptor) -> bool {
+        self.matches(ws, || state.agents_in(id).iter().map(|agent| state.agents[agent].title_lower.as_str()))
+    }
+
+    fn matches<'b, I: Iterator<Item = &'b str>>(&mut self, ws: &WorkspaceDescriptor, titles: impl FnOnce() -> I) -> bool {
+        // No word can cross a whitespace separator between the fields of WorkspaceDescriptor::matches.
+        self.text.clear();
+        self.text.push_str(ws.display_name());
+        self.text.push('\n');
+        self.text.push_str(ws.effective_project_name());
+        if let Some(branch) = &ws.branch {
+            self.text.push('\n');
+            self.text.push_str(branch);
+        }
+        self.text.make_ascii_lowercase();
+        self.unmatched.clear();
+        self.unmatched.extend(self.words.iter().copied().filter(|word| !self.text.contains(word)));
+        // A single agent must account for all words missing from the workspace.
+        self.unmatched.is_empty() || titles().any(|title| self.unmatched.iter().all(|word| title.contains(word)))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LayoutKey {
     row_h_bits: u32,
@@ -372,14 +406,12 @@ impl SidebarTree {
             if state.busy_workspaces.is_empty() {
                 return sums;
             }
+            let mut filter = WorkspaceFilter::new(&filter_lower);
             for (ws_id, &cpu) in &state.busy_workspaces {
                 let Some(ws) = state.workspaces.get(ws_id) else {
                     continue;
                 };
-                if has_filter
-                    && !ws.matches(&filter_lower)
-                    && state.workspace_agents_matching(ws_id, &filter_lower).is_empty()
-                {
+                if has_filter && !filter.accepts(state, ws_id, ws) {
                     continue;
                 }
                 let key: Cow<'_, str> = match state.sidebar_grouping {
@@ -551,15 +583,15 @@ impl SidebarTree {
 
         // A search looks beyond the focus set.
         let focus = state.active_focus_set().filter(|_| !has_filter);
-        let matches_ws = |ws_id: &str| -> bool {
+        let mut filter = WorkspaceFilter::new(&filter_lower);
+        let mut matches_ws = |ws_id: &str| -> bool {
             if !has_filter {
                 return focus.is_none_or(|set| state.workspaces.get(ws_id).is_some_and(|ws| set.holds(ws)));
             }
             let Some(ws) = state.workspaces.get(ws_id) else {
                 return false;
             };
-            ws.matches(&filter_lower)
-                || !state.workspace_agents_matching(ws_id, &filter_lower).is_empty()
+            filter.accepts(state, ws_id, ws)
         };
 
         match state.sidebar_grouping {
@@ -655,14 +687,14 @@ impl SidebarTree {
                 }
 
                 // 2. Group remaining unpinned workspaces by real project
-                self.build_workspace_projects(state, &matches_ws, has_filter, nested, first_section);
+                self.build_workspace_projects(state, matches_ws, has_filter, nested, first_section);
             }
         }
     }
 
     pub(crate) fn workspace_projects<'a>(
         state: &'a AppState,
-        matches_ws: impl Fn(&str) -> bool,
+        mut matches_ws: impl FnMut(&str) -> bool,
         include_empty: bool,
         nested: bool,
     ) -> WorkspaceProjects<'a> {
@@ -761,16 +793,14 @@ impl SidebarTree {
         WorkspaceProjects { projects, ordered_nodes, unowned }
     }
 
-    fn build_workspace_projects<F>(
+    fn build_workspace_projects(
         &mut self,
         state: &AppState,
-        matches_ws: &F,
+        matches_ws: impl FnMut(&str) -> bool,
         has_filter: bool,
         nested: bool,
         mut first_section: bool,
-    ) where
-        F: Fn(&str) -> bool,
-    {
+    ) {
         let WorkspaceProjects { projects, ordered_nodes, unowned } =
             Self::workspace_projects(state, matches_ws, !has_filter, nested);
 
@@ -2176,6 +2206,41 @@ mod tests {
         assert_eq!(outline(&state), ["Holiday · Films: Shore"]);
         state.sidebar_filter = "guild music".into();
         assert!(outline(&state).is_empty());
+    }
+
+    #[test]
+    fn sidebar_search_agrees_with_collecting_all_matching_agents() {
+        let mut state = make_workspace_state();
+        state.workspaces.get_mut("ws_main").unwrap().branch = Some("TÉst-branch".into());
+        state.workspaces.insert("empty".into(), WorkspaceDescriptor {
+            id: "empty".into(),
+            name: "Main".into(),
+            project_display_name: Some("App".into()),
+            ..Default::default()
+        });
+        for query in [
+            "", "main", "app", "mainapp", "tÉst", "tést", "task a1", "a1 a2", "sub1", "app\ta3", "branch a2",
+            "main\u{2003}branch app task claude a1", "fix-login a1", "login login", "missing",
+        ] {
+            let mut filter = WorkspaceFilter::new(query);
+            for (id, ws) in &state.workspaces {
+                let expected = ws.matches(query) || !state.workspace_agents_matching(id, query).is_empty();
+                assert_eq!(filter.accepts(&state, id, ws), expected, "{query:?} in {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn sidebar_search_stops_at_the_first_matching_agent() {
+        let ws = WorkspaceDescriptor { name: "Main".into(), ..Default::default() };
+        for (query, expected) in [("main", 0), ("main task", 1), ("main absent", 10_000)] {
+            let mut visits = 0;
+            let found = WorkspaceFilter::new(query).matches(&ws, || {
+                std::iter::repeat_n("task", 10_000).inspect(|_| visits += 1)
+            });
+            assert_eq!(found, query != "main absent");
+            assert_eq!(visits, expected);
+        }
     }
 
     #[test]
