@@ -1400,7 +1400,7 @@ fn processes_view_cache_eligible(state: &AppState) -> bool {
     }
     use crate::ui::processes::ProcessView;
     match state.process_page.view() {
-        ProcessView::Running => true,
+        ProcessView::Running | ProcessView::AutoOptimize => true,
         ProcessView::Folders => state.folder_sizes.left() == 0,
         ProcessView::Filesystem => {
             state.fs_stats.snapshot.sampled_secs > 0

@@ -97,6 +97,7 @@ pub(super) fn plan(
     history: &BTreeMap<String, History>,
     entries: &[Change],
     planned: &mut Vec<Change>,
+    pressure: Pressure,
     report: &mut Report,
 ) {
     if processes.is_empty() {
@@ -108,7 +109,10 @@ pub(super) fn plan(
     #[cfg(target_os = "linux")]
     let mut groups = BTreeMap::new();
     for (&process, &agent) in processes {
-        let background = history[agent].priority == Priority::Background;
+        let h = &history[agent];
+        let background = h.priority == Priority::Background;
+        let decision = |kind, action| QosEvent::new(kind, Some(agent), &h.trigger(), action)
+            .measured(Some(pressure));
         #[cfg(target_os = "linux")]
         let limited;
         let mut add = |control: Control, target: i32| {
@@ -126,10 +130,22 @@ pub(super) fn plan(
                     original,
                     applied: target,
                 }),
-                Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                    report.fail(format!("Cannot inspect PID {}: {err}", process.pid));
+                Ok(_) => {
+                    report.diagnostic(decision(DecisionKind::Skipped, format!("PID {} {control:?} unchanged", process.pid))
+                        .detail("Control is already at the target or has a protected scheduling value"));
                 }
-                _ => {}
+                Err(err) => {
+                    let kind = match err.kind() {
+                        io::ErrorKind::NotFound => DecisionKind::Skipped,
+                        io::ErrorKind::PermissionDenied => DecisionKind::Refused,
+                        _ => DecisionKind::Error,
+                    };
+                    let action = format!("Cannot inspect PID {} {control:?}", process.pid);
+                    if kind != DecisionKind::Skipped {
+                        report.error = Some(format!("{action}: {err}"));
+                    }
+                    report.diagnostic(decision(kind, action).detail(err.to_string()));
+                }
             }
         };
         #[cfg(target_os = "linux")]
@@ -162,7 +178,14 @@ pub(super) fn plan(
             limited = !cpu && !privileged;
             if (!cpu && privileged) || !io {
                 let tasks = format!("/proc/{}/task", process.pid);
-                let Ok(tasks) = fs::read_dir(tasks) else { continue };
+                let tasks = match fs::read_dir(tasks) {
+                    Ok(tasks) => tasks,
+                    Err(error) => {
+                        report.diagnostic(decision(DecisionKind::Skipped, format!("PID {} thread priorities unchanged", process.pid))
+                            .detail(error.to_string()));
+                        continue;
+                    }
+                };
                 for task in tasks.flatten() {
                     let Some(tid) = task.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
                         continue;
@@ -202,8 +225,10 @@ pub(super) fn plan(
         }
         #[cfg(target_os = "linux")]
         if limited {
-            report.error =
-                Some("CPU priority unchanged: no writable group or permission to restore nice".into());
+            let detail = "No writable CPU cgroup or permission to restore nice";
+            let action = format!("PID {} CPU priority unchanged", process.pid);
+            report.error = Some(format!("{action}: {detail}"));
+            report.diagnostic(decision(DecisionKind::Refused, action).detail(detail));
         }
     }
 }

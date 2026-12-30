@@ -1965,7 +1965,7 @@ fn sample_while_active(
             state.policy.clone()
         };
         if warm && let Some(policy) = policy {
-            engine.sample(&snapshot, &policy);
+            engine.sample(&snapshot, &policy, active);
             publish(&engine.report);
         }
         if warm && active && (refresh || collect_history || snapshot != sent)
