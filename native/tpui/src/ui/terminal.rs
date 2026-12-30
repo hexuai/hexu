@@ -2419,22 +2419,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         .clone()
         .or_else(|| state.selected_workspace_id.clone());
     let split_visible = state.is_split_visible();
-    let split_panes: Vec<(u64, String)> = if split_visible {
-        state
-            .split_layout
-            .as_ref()
-            .map(|layout| {
-                layout
-                    .pane_ids()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
     let entries = visible_tabs(state).map(|terminal| {
         let split_pane_id = if split_visible {
             state
@@ -2449,11 +2433,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
                 .split_layout
                 .as_ref()
                 .is_some_and(|layout| Some(layout.active_pane) == split_pane_id);
-        let move_targets = split_panes
-            .iter()
-            .filter(|(pid, _)| Some(*pid) != split_pane_id)
-            .cloned()
-            .collect();
         let command_status = state.terminal_command_status(&terminal.id);
         let base_title = full_title(terminal);
         Tab {
@@ -2474,7 +2453,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
                 workspace.clone(),
             )),
             split_pane_id,
-            move_targets,
         }
     });
     let clicked = rail.show(ui, state, p, "workspace_terminal_tabs", (left, cy), entries);
@@ -2507,10 +2485,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         Some((id, Action::Split(axis))) => {
             let content = PaneContent::terminal(Some(id), workspace);
             state.split_content_tab(content, axis);
-        }
-        Some((id, Action::OpenInSplit)) => {
-            let content = PaneContent::terminal(Some(id), workspace);
-            state.open_content_in_split(content, crate::tabs_layout::SplitAxis::Horizontal);
         }
         Some((id, Action::MoveToPane(pane_id))) => {
             let content = PaneContent::terminal(Some(id), workspace);

@@ -261,7 +261,7 @@ fn show_menu(ui: &mut Ui, p: &Palette, pull: &PullRequest, forge: &str) {
             ui.ctx().open_url(egui::OpenUrl::new_tab(&pull.url));
         }
     }
-    let copy_row = MenuRow { icon: Some(Icon::Copy), label: "Copy link", ..Default::default() };
+    let copy_row = MenuRow { icon: Some(Icon::Link), label: "Copy link", ..Default::default() };
     if menu_row(ui, p, copy_row).clicked() {
         ui.ctx().copy_text(pull.url.clone());
         ui.close();

@@ -5,10 +5,11 @@
 //! one-click **Compress** button that instructs the Manager to tighten saved facts without losing
 //! semantic meaning.
 
+use crate::display::relative_time;
 use crate::icons::Icon;
 use crate::manager::{MEMORY_CATEGORIES, ManagerMemoryDraft, ManagerMemoryEntry};
 use crate::pane::Pane;
-use crate::state::{AppState, relative_time};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::explorer::tab_scroll;
 use crate::ui::widgets::{

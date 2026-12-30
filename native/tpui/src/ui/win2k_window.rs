@@ -1,8 +1,9 @@
 //! The window of the Windows 2000 theme: its frame, caption, menu bar and status bar.
 
+use crate::display::home_relative;
 use crate::icons::Icon;
 use crate::protocol::AgentStatus;
-use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, home_relative};
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::command_center::{self, Menu};
 use crate::ui::titlebar::{self, WindowLook};

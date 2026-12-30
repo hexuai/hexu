@@ -1072,7 +1072,7 @@ fn show_label(ui: &mut Ui, p: &Palette, label: egui::RichText, format: Option<&s
     });
 }
 
-fn code_well_frame(p: &Palette) -> egui::Frame {
+pub(super) fn code_well_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(p.surface2)
         .stroke(Stroke::new(1.0, p.border))
@@ -1244,14 +1244,17 @@ pub fn show_json_block(ui: &mut Ui, text: &str, style: DetailStyle<'_>, max_line
     true
 }
 
+/// Makes a box as wide as the panel, or wider when lines are kept whole.
+fn fill_width(ui: &mut Ui, width: f32, wrap: bool) {
+    if wrap { ui.set_width(width) } else { ui.set_min_width(width) }
+}
+
 fn show_json_well_inner(ui: &mut Ui, text: &str, style: DetailStyle<'_>, max_lines: usize) {
-    let p = style.p;
+    let p = &style.p.on_card();
     let avail = ui.available_width();
     code_well_frame(p).show(ui, |ui| {
         let inner_w = (avail - 22.0).max(24.0);
-        if style.wrap {
-            ui.set_width(inner_w);
-        }
+        fill_width(ui, inner_w, style.wrap);
         let wrap_w = if style.wrap { inner_w } else { f32::INFINITY };
         let (galley, cut) = cached_detail_galley(
             ui,
@@ -1286,7 +1289,7 @@ pub fn show_markdown_block(ui: &mut Ui, text: &str, style: DetailStyle<'_>) {
         code_font_size: style.code_font_size,
         muted: false,
     };
-    ui.scope(|ui| doc.render(ui, style.p, md_style, style.cwd));
+    ui.scope(|ui| doc.render(ui, &style.p.on_card(), md_style, style.cwd));
 }
 
 /// Renders structured `key: value` fields: short values in a column beside their names, JSON and
@@ -1388,13 +1391,11 @@ fn show_plain_well_inner(
     style: DetailStyle<'_>,
     max_lines: usize,
 ) {
-    let p = style.p;
+    let p = &style.p.on_card();
     let avail = ui.available_width();
     code_well_frame(p).show(ui, |ui| {
         let inner_w = (avail - 22.0).max(24.0);
-        if style.wrap {
-            ui.set_width(inner_w);
-        }
+        fill_width(ui, inner_w, style.wrap);
         let wrap_w = if style.wrap { inner_w } else { f32::INFINITY };
         let (galley, cut) = cached_detail_galley(
             ui,
@@ -1442,7 +1443,7 @@ pub fn show_code_well(
 
 /// Renders a shell command inside a `surface2` code well with an accent `$` prompt.
 pub fn show_command_well(ui: &mut Ui, command: &str, style: DetailStyle<'_>, max_lines: usize) {
-    let p = style.p;
+    let p = &style.p.on_card();
     egui::Frame::new()
         .inner_margin(Margin {
             left: 12,
@@ -1454,9 +1455,7 @@ pub fn show_command_well(ui: &mut Ui, command: &str, style: DetailStyle<'_>, max
             let avail = ui.available_width();
             code_well_frame(p).show(ui, |ui| {
                 let inner_w = (avail - 22.0).max(24.0);
-                if style.wrap {
-                    ui.set_width(inner_w);
-                }
+                fill_width(ui, inner_w, style.wrap);
                 let wrap_w = if style.wrap { inner_w } else { f32::INFINITY };
                 let (galley, cut) = cached_galley_inner(
                     ui,
@@ -1675,7 +1674,7 @@ mod tests {
             JsonToken::Punct,
         ];
         for kind in ThemeKind::ALL {
-            let p = Palette::for_theme(kind);
+            let p = Palette::for_theme(kind).on_card();
             let bg = p.surface2;
             for tok in JsonToken::ALL {
                 let c = json_token_color(tok, &p, bg);
@@ -1781,6 +1780,33 @@ mod tests {
             "42",
         ] {
             assert!(!looks_like_markdown(non_md), "unexpected markdown for {non_md:?}");
+        }
+    }
+
+    #[test]
+    fn boxes_reach_the_edge_of_the_panel_when_lines_are_kept_whole() {
+        clear_cache();
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let style = DetailStyle { p: &p, cwd: None, font_size: 14.0, code_font_size: 12.0, wrap: false, raw: false };
+        let long = "x".repeat(200);
+        for (command, output) in [("ls", "a"), (long.as_str(), "a"), ("ls", long.as_str())] {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0));
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                    show_command_well(ui, command, style, 10);
+                    show_code_well(ui, output, p.foreground, style, 10);
+                });
+            });
+            out.textures_delta.clear();
+            let boxes = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                Shape::Rect(rect) if rect.fill == p.on_card().surface2 => Some(rect.rect),
+                _ => None,
+            });
+            let boxes: Vec<_> = boxes.collect();
+            assert_eq!(boxes.len(), 2, "{boxes:?}");
+            assert!(boxes.iter().all(|rect| rect.right() >= screen.right() - 13.0), "{boxes:?}");
         }
     }
 

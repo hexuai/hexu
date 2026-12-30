@@ -680,7 +680,7 @@ pub struct BugReports {
     /// Crashes to ask about once GitHub has answered for all of them.
     found: Vec<String>,
     /// The lines of changes that were looked at.
-    diffs: HashMap<String, Arc<Vec<String>>>,
+    diffs: HashMap<String, Result<Vec<String>, String>>,
     todo: Vec<Action>,
     lock: Option<std::fs::File>,
     opened: bool,
@@ -1204,8 +1204,13 @@ impl BugReports {
         self.opened && self.lock.is_none() && self.dir.is_some()
     }
 
-    pub fn diff(&self, id: &str) -> Option<&[String]> {
-        self.diffs.get(id).map(|lines| lines.as_slice())
+    #[cfg(test)]
+    pub fn set_diff(&mut self, id: &str, diff: Result<Vec<String>, String>) {
+        self.diffs.insert(id.into(), diff);
+    }
+
+    pub fn diff(&self, id: &str) -> Option<Result<&[String], &str>> {
+        self.diffs.get(id).map(|diff| diff.as_deref().map_err(String::as_str))
     }
 
     /// The crash that the user is asked about now.
@@ -1296,7 +1301,8 @@ impl BugReports {
             return Some("Another TPUI window takes care of the bug reports".into());
         }
         if let Some(check) = self.missing(step) {
-            return Some(format!("{}: {}", check.need.label(), check.text));
+            let text = check.text.strip_prefix("Not ").map_or_else(|| check.text.clone(), |rest| format!("not {rest}"));
+            return Some(format!("{}: {text}", check.need.label()));
         }
         if matches!(step, Step::Issue | Step::Pull) {
             return None;
@@ -1896,8 +1902,7 @@ impl BugReports {
                 }
             }
             Outcome::Diff(diff) => {
-                let lines = diff.unwrap_or_else(|error| vec![format!("The change cannot be shown: {error}")]);
-                self.diffs.insert(id, Arc::new(lines));
+                self.diffs.insert(id, diff);
             }
             Outcome::Deleted(result) => match result {
                 Ok(()) => {
@@ -2402,7 +2407,7 @@ impl BugReports {
             Action::ShowChange(id) => {
                 let Some(case) = self.case(&id).cloned() else { return };
                 if let Some(change) = case.change.clone()
-                    && !self.diffs.contains_key(&id)
+                    && !matches!(self.diffs.get(&id), Some(Ok(_)))
                     && !self.jobs.contains_key(&id)
                 {
                     self.job(&id, settings, ctx, move |desk| {
@@ -2615,6 +2620,7 @@ fn create(title: &str, place: &Path, workspace_id: Option<&str>, run: &Run, imag
             model: run.choice.model.clone(),
             mode_id: run.mode.clone(),
             thinking_option_id: run.choice.thinking.clone(),
+            provider_options: serde_json::Map::new(),
             subscription_account_id: None,
             daybreak: None,
             initial_prompt: Some(run.prompt.clone()),
@@ -2639,7 +2645,7 @@ fn send(agent: &str, text: String) -> UiCommand {
 
 /// Whether the agent has the message that went out at `sent`.
 fn has_begun(agent: &AgentSnapshot, sent: i64) -> bool {
-    let at = agent.last_user_message_at.as_deref().and_then(crate::state::parse_iso_secs);
+    let at = agent.last_user_message_at.as_deref().and_then(crate::display::parse_iso_secs);
     agent.is_running() || at.is_some_and(|at| at >= sent - 1)
 }
 

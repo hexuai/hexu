@@ -4,13 +4,12 @@
 
 use crate::compaction;
 use crate::config::ContentWidthPreset;
+use crate::display::{format_compact_count, format_duration_secs, relative_time};
 use crate::icons::Icon;
 use crate::pane::{self, Pane};
 use crate::protocol::{AgentProgress, AgentSnapshot, AgentUsage};
 use crate::session::kept_scroll;
-use crate::state::{
-    ActiveView, AppState, ExplorerTab, format_compact_count, format_duration_secs, relative_time,
-};
+use crate::state::{ActiveView, AppState, ExplorerTab};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{changed_lines, conversation_column, latest_todos, usage_tone};
 use crate::ui::subagents::{
