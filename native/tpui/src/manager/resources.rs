@@ -261,8 +261,7 @@ impl AppState {
             return Ok(json!({
                 "enabled": self.config.auto_optimize,
                 "pressure": report.headroom,
-                "policy": qos::policy_summary(),
-                "agentPolicy": qos::agent_policy_summary(),
+                "policy": qos::policy_facts().into_iter().collect::<std::collections::BTreeMap<_, _>>(),
                 "throttledCount": report.throttled.len(),
                 "throttled": report.throttled.iter().take(limit).collect::<Vec<_>>(),
                 "error": report.error,
@@ -271,10 +270,10 @@ impl AppState {
         }
         if matches!(action, "set_auto_optimize" | "set_agent_priority" | "qos_restore") {
             if !self.config.experimental_resource_qos {
-                return Err("Enable Automatic resource QoS in Settings > Experimental first.");
+                return Err("Turn on Auto-optimize in Settings > Experimental first.");
             }
             if !self.resource_qos_available() {
-                return Err("QoS needs a supported local host.");
+                return Err("Auto-optimize needs a supported local host.");
             }
         }
         if !self.sees_processes() {

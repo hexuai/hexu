@@ -88,7 +88,7 @@ mod shortcuts;
 mod tab_rail;
 mod window_titles;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::state::AppState;
 use egui::Vec2;

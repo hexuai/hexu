@@ -282,7 +282,6 @@ pub(super) fn show_rows(
                     md,
                     ctx.cwd,
                     ctx.images(),
-                    avail_w,
                     ui.pixels_per_point(),
                 );
             }

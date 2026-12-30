@@ -243,13 +243,17 @@ fn meta_accent(p: &Palette) -> Color32 {
     }
 }
 
+/// The colors do not depend on the accent, which can be the blue, green or orange of another origin.
+/// The warning color is left out: a missing worktree has it.
 fn origin_color(p: &Palette, origin: &str) -> Color32 {
     match origin {
-        "paseo" => p.accent_bright,
+        "paseo" if p.dark => Color32::from_rgb(0x1F, 0xC7, 0xC7),
+        "paseo" => Color32::from_rgb(0x0B, 0x90, 0x90),
         "antigravity" => Color32::from_rgb(0x4C, 0x8D, 0xF6),
         "codex" => Tone::Success.fill(p),
         "claude" => Color32::from_rgb(0xD9, 0x77, 0x57),
-        "scratch" => Tone::Warning.fill(p),
+        "scratch" if p.dark => Color32::from_rgb(0xF0, 0xA0, 0xC8),
+        "scratch" => Color32::from_rgb(0xE8, 0x79, 0xB9),
         "projects" => meta_accent(p),
         _ => p.foreground_muted,
     }
@@ -2593,9 +2597,15 @@ fn paint_segmented_bar_section(
     let bar_y = rect.top() + ui_row(28.0);
     let bar_w = (right - x).max(1.0);
     let track = Rect::from_min_size(Pos2::new(x, bar_y), Vec2::new(bar_w, 6.0));
-    ui.painter().rect_filled(track, CornerRadius::same(3), neutral_fill(p));
+    let parts = if let &[(share, color)] = segments {
+        paint_meter(ui, p, track, share, color);
+        &[]
+    } else {
+        ui.painter().rect_filled(track, CornerRadius::same(3), neutral_fill(p));
+        segments
+    };
     let mut cx = x;
-    for &(frac, color) in segments {
+    for &(frac, color) in parts {
         let f = frac.clamp(0.0, 1.0);
         if f <= 0.0 {
             continue;
@@ -3264,6 +3274,15 @@ fn show_kernel_perf_graphs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_origins_have_colors_of_their_own() {
+        crate::theme::assert_apart(|p| {
+            ["paseo", "antigravity", "codex", "claude", "scratch", "projects", "other"]
+                .map(|origin| (origin, origin_color(p, origin)))
+                .to_vec()
+        });
+    }
 
     #[test]
     fn network_drive_latency_names_only_the_calls_that_were_made() {

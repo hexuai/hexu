@@ -228,7 +228,7 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 - Multi-word filter matches name, project, branch, agent (`holiday films`).
 - **Group by → Activity** sorts by visit/message, folding >=1-week quiet.
 - **Workspaces** focus set scopes list (filter/right-click); filter/inbox cover all.
-- **Tools → Map** tiles by project, oldest first (type to filter).
+- **Tools → Map** tiles by project, oldest first (type to filter). The tiles are larger while all projects fit on the page.
 - Keys: `Ctrl+1..9` open first 9 (hold `Ctrl` for labels); `Alt+Left/Right` & mouse side buttons (`Ctrl+Cmd+arrow` macOS) history; `Alt+Q` cycles last 8 (`Q` steps, release opens).
 - Palette **Conversations** drops filler ("the one where"), searches 2 longest terms (exact phrase on daemon).
 
@@ -320,7 +320,7 @@ The starred **Paseo** row stays at the top of the process list.
 
 **Resources**: CPU/RAM/disk/network/DB/processes by project/agent (**Simple**/**Standard**/**Expert**), disk, FS/SQLite stats, leftover systemd units, scratch, sessions/memories, cleanup. Menu beside **Refresh** sets daemon CPU limit ([limits](daemon.md#memory-and-cpu-limits)).
 
-Automatic resource QoS is off by default and applies to local, non-Flatpak sessions. Enable **Settings → Experimental → Automatic resource QoS**, then turn on **Auto-optimize**. Sustained CPU, RAM, disk I/O, or free space pressure lowers scheduling priority for **Low**, **Background**, and heavily loaded **Normal** agents. **Normal** is the default. Focused and **High** priority agents stay responsive.
+Auto-optimize is off by default and applies to local, non-Flatpak sessions. Enable **Settings → Experimental → Auto-optimize**, then tick **Auto-optimize** above the process list. Sustained CPU, memory, disk I/O, or free space pressure lowers scheduling priority for **Low**, **Background**, and heavily loaded **Normal** agents. **Normal** is the default. Focused and **High** priority agents stay responsive.
 
 Click the status badge or open **Auto-optimize** to see current pressure, policy thresholds, and the latest 200 decisions from this TPUI session. Filter for actions, restores, or skipped and failed changes. The badge and log show scheduling limits and background errors. **Restore** sets an agent to **High** priority. Use its priority control in **Running** to change it back.
 

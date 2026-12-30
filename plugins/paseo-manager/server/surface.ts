@@ -52,7 +52,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_layout_action",
-      "List chat tabs, groups and panes. Split right or down with an optional agentId, maximize, focus, swap with targetPaneId, equalize or unsplit. Create a draft tab, switch, rename or close by agentId. Group agentIds using name or groupId. Toggle vertical tabs. Confirm close_tab.",
+      "List chat tabs, groups and panes. Split right or down with an optional agentId, maximize, focus, swap with targetPaneId, equalize or unsplit. Create a draft tab, switch, rename or close by agentId. Group agentIds using name or groupId. Toggle vertical tabs. Organize with order_pinned_workspaces (daemon-wide), order_tabs or order_groups (workspace). Use order, moveBefore or moveAfter with the source id, agentId or groupId, or sortBy for a one-time sort. Use dryRun to preview the resulting order. Set group color or collapsed state by groupId and resize_split with ratio and optional paneId. Confirm close_tab.",
       layoutAction.input,
       layout,
     ),
@@ -73,7 +73,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_resource_action",
-      "Inspect Resources, page with offset, or refresh. Read qos_log with outcome and limit, or confirm qos_restore by agentId. Confirm resource changes. Set enabled for Auto-optimize or agentId and priority under Experimental Automatic resource QoS. Use percent (null removes CPU limit) or diskMode for local limits. Preview and confirm compact_database with mode, clean_scratch with path and born, or stop_process with pid and started from inspect. File removal and stops also need window confirmation.",
+      "Inspect Resources, page with offset, or refresh. Read qos_log with outcome and limit, or confirm qos_restore by agentId. Confirm resource changes. Set enabled for Auto-optimize or agentId and priority with Experimental Auto-optimize. Use percent (null removes CPU limit) or diskMode for local limits. Preview and confirm compact_database with mode, clean_scratch with path and born, or stop_process with pid and started from inspect. File removal and stops also need window confirmation.",
       resourceAction.input,
       resources,
     ),

@@ -92,7 +92,7 @@ export function buildManagerSystemPrompt(
     "",
     "Product map",
     "tpui is the native Rust desktop. The Rust CLI tp handles installs, updates, SSH, resource limits, tp service, tp doctor and tp config. Hosts run the standard Paseo daemon or optional Porffor-compiled native paseo-tp. Check the connected host before acting.",
-    "Pick a workspace in the sidebar. Use Ctrl+K for the Command Palette and manager_layout_action for horizontal or vertical tabs, tab groups and split panes.",
+    "Use Ctrl+K for the Command Palette. Use manager_layout_action for tabs, groups, splits and pinned workspace order. List IDs and preview order with dryRun.",
     "Spydr's workspace tab coordinates subtasks. Use manager_views_action spydr_timeline for the focused run's Execution Timeline. Use manager_spydr_list and manager_spydr_action. Arena compares competing solutions.",
     "Explorer has Files, Changes, Disk, Processes (Resources), Subagents, Tasks, Board, Memory, Sortie and CUA. Auto-optimize shows the QoS decision log in Resources.",
     "Settings levels are Simple, Standard, Expert and Experimental. Look under Appearance for themes and Zen, Voice for hold-Space dictation, Git for configured and effective ugit, Plugins and Updates for maintenance. Vibe is a separate mode.",

@@ -201,6 +201,49 @@ describe("Manager live requests", () => {
   });
 });
 
+describe("Manager interface organization", () => {
+  test("forwards ordering previews to live TPUI at the matching scope", async () => {
+    const { bridge, api, events } = setup();
+    const pinned = layoutAction.input.parse({
+      action: "order_pinned_workspaces", id: "w", moveAfter: "w2", dryRun: true,
+    });
+    const tabs = layoutAction.input.parse({
+      action: "order_tabs", workspace: "library", sortBy: "lastActivity", direction: "asc", dryRun: true,
+    });
+    const groups = layoutAction.input.parse({
+      action: "order_groups", workspaceId: "w", order: ["grp-2", "grp-1"], dryRun: true,
+    });
+    for (const input of [pinned, tabs, groups]) {
+      expect(await layout(api, bridge, input)).toMatchObject({
+        ok: true, data: { action: input.action, dryRun: true },
+      });
+    }
+    expect(events).toMatchObject([
+      { domain: "layout", ...pinned },
+      { domain: "layout", ...tabs, workspaceId: "w" },
+      { domain: "layout", ...groups },
+    ]);
+    expect(events[0]).not.toHaveProperty("workspaceId");
+    expect(bridge.pollActions()).toEqual([]);
+  });
+
+  test("accepts tabbar colors, explicit collapse state and split ratios for TPUI to clamp", async () => {
+    const { bridge, api, events } = setup();
+    const requests = [
+      { action: "set_group_color", groupId: "grp-1", color: "slate" },
+      { action: "set_group_collapsed", groupId: "grp-1", collapsed: false },
+      { action: "resize_split", paneId: 2, ratio: 1.2 },
+    ];
+    for (const request of requests) {
+      expect((await layout(api, bridge, layoutAction.input.parse(request))).ok).toBe(true);
+    }
+    expect(events).toMatchObject(requests);
+    expect(layoutAction.input.safeParse({ action: "set_group_color", color: "pink" }).success).toBe(false);
+    expect(layoutAction.input.safeParse({ action: "resize_split", ratio: Infinity }).success).toBe(false);
+    expect(layoutAction.input.safeParse({ action: "order_tabs", sortBy: "title" }).success).toBe(false);
+  });
+});
+
 describe("MicroVM settings and lifecycle", () => {
   test("uses the live bridge for validated settings and exact local workspace targets", async () => {
     const { bridge, api, events } = setup();

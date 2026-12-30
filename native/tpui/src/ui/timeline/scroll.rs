@@ -117,8 +117,12 @@ pub(super) fn given_offset(ui: &Ui, list: egui::Id) -> (Option<f32>, bool) {
     (offset, grown.is_some())
 }
 
-/// Fades rows out above the composer, which they would otherwise be cut off at.
+/// Fades rows out above the composer, which they would otherwise be cut off at. Classic themes have
+/// an edge there.
 pub(super) fn paint_bottom_fade(ui: &Ui, p: &Palette, view: Rect) {
+    if p.classic_controls() {
+        return;
+    }
     const HEIGHT: f32 = 16.0;
     let screen = ui.ctx().content_rect();
     let page = |at| p.glass.map_or(p.surface0, |g| crate::ui::glass::card_color(screen, at, p, g));

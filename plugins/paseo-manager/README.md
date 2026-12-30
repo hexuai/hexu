@@ -23,6 +23,7 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | (same) | `list_ports`, `open_port`, `stop_forward` (`forwardId`), `forward` (auto local port), `reverse` (both ports; daemon-dependent). | `forward`, `reverse`, `stop_forward` |
 | `manager.layout.action` / `manager_layout_action` | `list`, `split_right`, `split_down`, `maximize`, `swap`, `focus_pane`, `equalize`, `unsplit` (`paneId`, `targetPaneId`). | |
 | (same) | `create_tab` (draft); `switch_tab`/`rename_tab`/`close_tab` (`agentId`); `group` (`agentIds`, name or `groupId`), `ungroup`, `rename_group`, `toggle_tabs` (`vertical?`). | `close_tab` |
+| (same) | [Organize pinned workspaces, tabs, groups, and splits](#organize-the-interface). | |
 | `manager.browser.action` / `manager_browser_action` | `list`, `open`, `focus`, `navigate`, `reload`, `back`, `forward`, `close` (`browserId`; HTTP/HTTPS without embedded credentials). | `close` |
 | `manager.schedules.action` / `manager_schedule_action` | `list`, `create`, `update`, `pause`, `resume`, `run_once`, `delete` (`scheduleId` or unique `query`). | `create`, `update`, `run_once`, `delete` |
 | `manager.subscriptions.action` / `manager_subscriptions_action` | `list`, `usage`, `routing`, `open`, `switch` (`accountId` = family default, or add agent to route one chat; excludes creds/raw responses). | `switch` |
@@ -45,6 +46,20 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 MicroVM defaults: `enabled`, `persistent`, `image`, `mount` (`read-only`/`read-write`), `network` (`offline`/`allow`), `cpus`, `memoryMiB`, `diskGiB` (see [limits/lifecycle](../../docs/research/agent-microvms.md#set-smolvm-limits)). Requires local TPUI; enable MicroVMs before changing state.
 
 Schedules: `prompt`, `cron`, `timezone?`; existing agent = heartbeat, workspace + provider = fresh runs. Updates keep omitted fields (workspace changes cwd for fresh runs; heartbeats keep agent); `maxRuns`/`expiresAt: null` clears limit.
+
+### Organize the interface
+
+Use `manager_layout_action` with `list` to find IDs in `pinnedWorkspaces`, `tabs`, `groupOrder`, and `layout`. Workspace-scoped organization uses the active workspace by default. Pass `workspaceId` or `workspace` to organize tabs and groups in another workspace.
+
+Use `order_pinned_workspaces` for the connected daemon's sidebar, `order_tabs` for tabs, or `order_groups` for group chips. Choose one ordering input.
+
+- `order` gives an ordered list of IDs. Omitted entries follow in their existing relative order.
+- `moveBefore` or `moveAfter` gives the anchor ID. Set the source with `id` for pinned workspaces, `agentId` for tabs, or `groupId` for groups.
+- `sortBy` sorts once by `name`, `activity` (also `lastActivity`), or `status`. Names sort case-insensitively and status uses TPUI priority. Group sorts use the latest activity or most urgent status of members on the group chip. Activity defaults to newest first and other keys default to ascending. Override with `direction` (`asc` or `desc`).
+
+Set `dryRun: true` to preview the result in `data.pinnedWorkspaces` (IDs and names), `data.tabs`, or `data.groupOrder`. Tabs stay pinned or unpinned and keep their group membership. Pins lead the strip and groups stay contiguous. An unpinned tab moved relative to a different group or free tab moves with its group if it has one. Group ordering rearranges group chips in their existing slots among free tabs.
+
+Use `set_group_color` with `groupId` and `color` (see the [schema](shared/surface.ts) for palette names). Use `set_group_collapsed` with `groupId` and `collapsed` set to `true` or `false`. Use `resize_split` with `ratio` to size the first side of the active layout's root split. Pass `paneId` to size that pane within its nearest split. TPUI clamps the ratio to 0.15 through 0.85.
 
 ## Live TPUI requests
 

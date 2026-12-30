@@ -450,12 +450,24 @@ pub(super) fn show_agent_settings(
     if let Some(i) = account_at {
         let mut account_style = style(i);
         let account_popup_id = ui.make_persistent_id("composer_account");
+        let movable = agent.route.is_none_or(|r| r.movable);
+        let stays = !movable && account.is_some_and(|a| matches!(a.family.as_str(), "grok" | "muse"));
+        let is_current = |a: &SubscriptionAccount| account.is_some_and(|current| current.id == a.id);
+        // The other accounts then stand below their own caption.
+        let continues = !movable && !stays;
+        let label = |a: &SubscriptionAccount| {
+            if a.is_default { format!("{} · Default", a.label) } else { a.label.clone() }
+        };
         let need_details = egui::Popup::is_id_open(ui.ctx(), account_popup_id) || may_open_menu;
-        let details: Vec<_> =
-            if need_details { agent.accounts.iter().map(|a| account_detail(a)).collect() } else { Vec::new() };
+        let mut details: Vec<_> =
+            if need_details { agent.accounts.iter().map(|a| (a, account_detail(a))).collect() } else { Vec::new() };
+        if continues {
+            details.sort_by_key(|(a, _)| !is_current(a));
+        }
         if need_details {
-            let rows = agent.accounts.iter().zip(&details);
-            account_style.menu_width = menu_width(ui, rows.map(|(a, d)| (&*a.label, &**d))) + 22.0;
+            let shown = |a, detail: &String| picker_summary(a).unwrap_or_else(|| detail.clone());
+            let rows: Vec<_> = details.iter().map(|(a, detail)| (label(a), shown(a, detail))).collect();
+            account_style.menu_width = menu_width(ui, rows.iter().map(|(l, d)| (&**l, &**d))) + 22.0;
             if active_api.is_some() || active_sub.is_some() {
                 account_style.menu_width = account_style.menu_width.max(USAGE_PANEL_WIDTH + 16.0);
             }
@@ -465,10 +477,7 @@ pub(super) fn show_agent_settings(
                 show_api_session_summary(ui, p, active, agent.session_metrics);
             } else if let Some(active) = active_sub {
                 *refresh_usage |= show_subscription_usage_card(ui, p, active, agent.refreshing_usage);
-                menu_separator(ui, p);
             }
-            let movable = agent.route.is_none_or(|r| r.movable);
-            let stays = !movable && account.is_some_and(|a| matches!(a.family.as_str(), "grok" | "muse"));
             if let Some(route) = agent.route {
                 if let Some(waiting) = route.waiting.as_deref() {
                     menu_message(ui, p, &format!("Switch pending · {waiting}"));
@@ -498,22 +507,23 @@ pub(super) fn show_agent_settings(
                     *new_account = Some(AccountPick::Switch(None, false));
                 }
             }
+            let mut is_captioned = !continues;
             menu_separator(ui, p);
-            for (a, detail) in agent.accounts.iter().zip(&details) {
-                let current = account.is_some_and(|current| current.id == a.id);
-                let label = if !movable && !stays && !current {
-                    format!("Continue on {}", a.label)
-                } else if a.is_default {
-                    format!("{} · Default", a.label)
-                } else {
-                    a.label.clone()
-                };
+            for (i, (a, detail)) in details.iter().enumerate() {
+                let current = is_current(a);
+                if !is_captioned && !current {
+                    if i > 0 {
+                        menu_separator(ui, p);
+                    }
+                    menu_caption(ui, p, "Continue on");
+                    is_captioned = true;
+                }
                 let gauge = (!a.is_api()).then(|| account_gauge(p, a)).flatten();
                 let summary = picker_summary(a);
                 let row = MenuRow {
                     icon: gauge.is_none().then_some(if a.is_api() { Icon::KeyRound } else { Icon::CircleUserRound }),
                     gauge,
-                    label: &label,
+                    label: &label(a),
                     detail: summary.as_deref().unwrap_or(detail),
                     usage_note: if summary.is_some() { detail } else { "" },
                     selected: !agent.follows_default && current,

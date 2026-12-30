@@ -2,6 +2,7 @@ mod active_ui;
 pub(crate) use active_ui::{Attachment, DictationContext};
 mod bundle;
 pub(crate) use bundle::digest as plugin_digest;
+mod organization;
 mod resources;
 mod settings;
 mod surface;
@@ -4351,6 +4352,7 @@ fn apply_spydr_settings_patch(
 
 #[cfg(test)]
 mod tests {
+    mod organization;
     use super::*;
     use crate::client::DaemonClientHandle;
     use crate::plugins::PluginListItem;

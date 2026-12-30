@@ -48,6 +48,10 @@ impl AppState {
             Ok(data) => json!({"ok":true,"message":"TPUI accepted the request.","data":data}),
             Err(message) => json!({"ok":false,"message":message}),
         };
+        self.send_surface_reply(id, result);
+    }
+
+    fn send_surface_reply(&self, id: &str, result: Value) {
         self.send_cmd(UiCommand::PluginRpc {
             plugin_id: PLUGIN.into(),
             method: "manager.ui.reply".into(),
@@ -81,7 +85,9 @@ impl AppState {
                 | ("subscriptions", "switch")
                 | ("system", "switch_host")
         );
-        let result = if p["dryRun"] == true || (guarded && p["confirm"] != true)
+        let dry_run = p["dryRun"] == true;
+        let organize = domain == "layout" && organization::supports(action);
+        let result = if (dry_run && !organize) || (guarded && p["confirm"] != true)
             || ((guarded || domain == "resources") && p.get("dryRun").is_some_and(|v| v != false))
         {
             Err("Execution requires confirmation and dryRun off.")
@@ -93,6 +99,7 @@ impl AppState {
         } else {
             match domain {
                 "resources" => self.manager_resources(ctx, action, p),
+                "layout" if organize => self.manager_organization(action, p),
                 "layout" => self.manager_layout(ctx, action, p, &request.id),
                 "browser" => self.manager_browser(ctx, action, p),
                 "terminal" => self.manager_terminal(ctx, action, p),
@@ -106,7 +113,7 @@ impl AppState {
             }
         };
         let applied = result.is_ok();
-        if applied && domain != "settings"
+        if applied && !dry_run && domain != "settings"
             && !matches!(
                 action,
                 "list"
@@ -135,6 +142,12 @@ impl AppState {
         {
             self.changes.everything();
             self.ping_manager_action(ctx, domain, p);
+        }
+        if dry_run && organize && let Ok(data) = result {
+            self.send_surface_reply(&request.id, json!({
+                "ok":true,"dryRun":true,"message":"TPUI previewed the request.","data":data
+            }));
+            return true;
         }
         if !matches!(&result, Ok(Value::Null)) {
             self.surface_reply(&request.id, result);
@@ -184,6 +197,8 @@ impl AppState {
             "list" => {
                 return Ok(json!({
                     "tabs": tabs,
+                    "groupOrder": self.manager_group_order(),
+                    "pinnedWorkspaces": self.manager_pinned_workspaces(self.pinned_workspace_ids()),
                     "groups": self.tab_groups.groups,
                     "layout": self.split_layout,
                     "vertical": self.config.tabs_on_left,
