@@ -1,5 +1,6 @@
 use super::DISC;
 use crate::icons::Icon;
+use crate::keybindings::ShortcutAction;
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
@@ -10,6 +11,7 @@ use crate::win2k::{self, Edge, Win2kIcon};
 use crate::{flow, motion};
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
+use std::borrow::Cow;
 
 /// Voice dictation toggle button beside the send disc.
 pub fn dictation_disc(
@@ -23,7 +25,8 @@ pub fn dictation_disc(
     let transcribing = state.dictation.is_transcribing();
     if p.win2k && !transcribing {
         let label = if recording { "Finish dictation" } else { "Dictate" };
-        let button = IconButton::new(Icon::MicVocal, label).shortcut("Ctrl+D").active(recording);
+        let keys = state.config.keybindings.display_for(ShortcutAction::ToggleDictation);
+        let button = IconButton::new(Icon::MicVocal, label).shortcut(&keys).active(recording);
         return button.show_at(ui, p, center, id.with("dictate")).clicked();
     }
     let rect = Rect::from_center_size(center, Vec2::splat(DISC));
@@ -64,23 +67,30 @@ pub fn dictation_disc(
         paint_icon(ui, Icon::MicVocal, center, 15.0, tint);
     }
 
-    let (label, shortcut) = if recording {
-        ("Finish dictation", Some("Ctrl+D"))
+    let label = if recording {
+        "Finish dictation"
     } else if transcribing {
-        ("Transcribing speech", None)
+        "Transcribing speech"
     } else {
-        ("Dictate", Some("Ctrl+D"))
+        "Dictate"
     };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !transcribing, label));
-    tooltip(resp, p, label, shortcut).clicked() && !transcribing
+    let keys = state.config.keybindings.display_for(ShortcutAction::ToggleDictation);
+    tooltip(resp, p, label, (!transcribing).then_some(&keys)).clicked() && !transcribing
 }
 
 /// What [`show_dictation_strip`] says before the first word where Enter ends the recording.
-pub const LISTENING: &str = "Listening. Press Enter or Ctrl+D to insert the text.";
+fn listening_text(state: &AppState) -> String {
+    match state.config.keybindings.display_for(ShortcutAction::ToggleDictation).as_str() {
+        "" => "Listening. Press Enter to insert the text.".to_owned(),
+        keys => format!("Listening. Press Enter or {keys} to insert the text."),
+    }
+}
 
 /// Live audio-reactive dictation status and partial transcript strip above a message field.
-/// `listening` stands in it until the first word, and `escape` says whether Escape cancels it.
-pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette, listening: &str, escape: bool) {
+/// `listening` stands in it until the first word instead of [`listening_text`], and `escape` says
+/// whether Escape cancels it.
+pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette, listening: Option<&str>, escape: bool) {
     let recording = state.dictation.is_recording();
     let transcribing = state.dictation.is_transcribing();
     if !recording && !transcribing {
@@ -160,12 +170,15 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette, list
             // Middle: live partial transcription or calm status text.
             let text_left = bars_left + bars_w + 6.0;
             let text_w = (right_x - text_left + 8.0).max(40.0);
-            let (display, color) = if !partial.is_empty() {
-                (partial.as_str(), p.foreground)
-            } else if recording {
-                (listening, p.foreground_muted)
+            let status = match listening {
+                _ if !recording => Cow::Borrowed("Transcribing"),
+                Some(text) => Cow::Borrowed(text),
+                None => Cow::Owned(listening_text(state)),
+            };
+            let (display, color) = if partial.is_empty() {
+                (&*status, p.foreground_muted)
             } else {
-                ("Transcribing", p.foreground_muted)
+                (partial.as_str(), p.foreground)
             };
             paint_truncated_text(
                 ui.painter(),
@@ -268,4 +281,22 @@ pub(super) fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> boo
     });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
     tooltip(resp, p, "Stop", Some("Esc")).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keybindings::KeyChord;
+
+    #[test]
+    fn the_dictation_strip_names_the_keys_of_the_user() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        let keys = |state: &mut AppState, chord: &str| {
+            let chord = KeyChord::parse(chord).unwrap();
+            state.config.keybindings.set_binding(ShortcutAction::ToggleDictation, chord);
+            listening_text(state)
+        };
+        assert_eq!(keys(&mut state, "Alt+M"), "Listening. Press Enter or Alt+M to insert the text.");
+        assert_eq!(keys(&mut state, ""), "Listening. Press Enter to insert the text.");
+    }
 }

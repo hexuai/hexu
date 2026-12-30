@@ -1062,7 +1062,7 @@ fn show_runtime_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
         ui,
         p,
         "Daemon runtime",
-        "Switch between native TurboPaseo and Standard Paseo on port 6767.",
+        "Switch port 6767 between TurboPaseo and Standard Paseo.",
     );
     card(ui, p, |ui| {
         if state.loading_runtimes && state.runtimes.is_none() {
@@ -1150,7 +1150,7 @@ fn runtime_option_card(
     busy: bool,
     width: f32,
 ) -> bool {
-    let enabled = info.installed && !busy;
+    let enabled = (info.installed || is_active) && !busy;
     let icon = match runtime {
         DaemonRuntime::TurboPaseo => Icon::Zap,
         DaemonRuntime::StandardPaseo => Icon::Server,
@@ -1173,7 +1173,8 @@ fn runtime_option_card(
     } else {
         match runtime {
             DaemonRuntime::TurboPaseo => "Install tp to use the native daemon.".to_owned(),
-            DaemonRuntime::StandardPaseo => "Not found on PATH or standard folders.".to_owned(),
+            DaemonRuntime::StandardPaseo if is_active => "Runs from a folder TPUI does not know.".to_owned(),
+            DaemonRuntime::StandardPaseo => "Not on PATH or in a usual folder.".to_owned(),
         }
     };
     let path_line = info
@@ -1212,7 +1213,7 @@ fn runtime_option_card(
                 paint_hover(ui, p, resp.id, rect, radius, resp.hovered());
             }
             let stroke = if is_active {
-                Stroke::new(2.0, p.accent_bright)
+                Stroke::new(2.0, p.accent_text())
             } else if enabled && (resp.hovered() || resp.has_focus()) {
                 Stroke::new(1.5, p.border_focus)
             } else {
@@ -1230,7 +1231,7 @@ fn runtime_option_card(
             let header_cy = rect.top() + pad + header_h * 0.5;
 
             let icon_tint = if is_active {
-                p.accent_bright
+                p.accent_text()
             } else if info.installed {
                 p.foreground
             } else {
@@ -1248,7 +1249,7 @@ fn runtime_option_card(
 
             let title_x = left + 22.0;
             let title_max_w = (badge_rect.left() - title_x - 8.0).max(1.0);
-            let title_color = if info.installed {
+            let title_color = if info.installed || is_active {
                 p.foreground
             } else {
                 p.foreground_muted

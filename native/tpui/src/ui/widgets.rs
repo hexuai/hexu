@@ -1053,9 +1053,11 @@ pub fn side_tooltip(resp: Response, p: &Palette, text: &str) -> Response {
     resp
 }
 
-/// The content of a tooltip: one line of text, with each of its keyboard shortcuts in a key cap.
+/// The content of a tooltip: one line of text, with each of its keyboard shortcuts in a key cap. An
+/// empty shortcut is that of an action the user took the keys from.
 pub fn tooltip_text(ui: &mut Ui, p: &Palette, text: &str, shortcut: Option<&str>) {
     let p = &p.on_own_surface();
+    let shortcut = shortcut.filter(|keys| !keys.is_empty());
     egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;

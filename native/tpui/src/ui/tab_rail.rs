@@ -261,11 +261,12 @@ pub(super) fn show_tab_rail(
     };
     let terminal_right = terminal::show_rail(ui, state, p, agent_right, &terminals, cy);
     let tabs_right = browser::show_rail(ui, state, p, terminal_right, &browsers, cy);
-    let (agent_icon, agent_label, agent_shortcut) = if state.selected_workspace_id.is_some() {
-        (Icon::Bot, "New agent", "Ctrl+T")
+    let (agent_icon, agent_label, agent_action) = if state.selected_workspace_id.is_some() {
+        (Icon::Bot, "New agent", ShortcutAction::NewAgent)
     } else {
-        (Icon::FolderPlus, "New workspace", "Ctrl+N")
+        (Icon::FolderPlus, "New workspace", ShortcutAction::NewWorkspace)
     };
+    let agent_key = state.config.keybindings.display_for(agent_action);
     let new_x = tabs_right + 18.0;
     let from = motion::mark(ui);
     let menu_id = id.with("new_tab_menu");
@@ -293,7 +294,7 @@ pub(super) fn show_tab_rail(
                 widgets::MenuRow {
                     icon: Some(agent_icon),
                     label: agent_label,
-                    shortcut: agent_shortcut,
+                    shortcut: &agent_key,
                     ..Default::default()
                 },
             );

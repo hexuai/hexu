@@ -13,6 +13,7 @@ use crate::motion::{self, Pill};
 use crate::pane::{self, Pane, Part};
 use crate::plugin_aot;
 use crate::icons::Icon;
+use crate::keybindings::ShortcutAction;
 use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree, identity_initial};
 use crate::protocol::AgentStatus;
@@ -778,7 +779,8 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
     let cy = bar_center(ui, bar);
     let id = ui.scope_id();
-    let toggle = IconButton::new(Icon::PanelLeft, "Hide sidebar").shortcut("Ctrl+B");
+    let toggle_key = state.config.keybindings.display_for(ShortcutAction::ToggleSidebar);
+    let toggle = IconButton::new(Icon::PanelLeft, "Hide sidebar").shortcut(&toggle_key);
     let toggle_x = bar.left() + ICON_COLUMN_X;
     if toggle
         .show_at(ui, p, Pos2::new(toggle_x, cy), id.with("hide"))
@@ -3276,9 +3278,10 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         };
     }
     x -= button_step;
+    let theme_key = state.config.keybindings.display_for(ShortcutAction::CycleTheme);
     let palette = IconButton::new(Icon::Palette, "Theme")
         .small()
-        .shortcut("Ctrl+Alt+T")
+        .shortcut(&theme_key)
         .show_at(ui, p, Pos2::new(x, cy), id.with("theme"));
     themes::show(&palette, bar.right() - ROW_INSET_X, state, p);
     x -= button_step;
@@ -3333,9 +3336,10 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     if state.vibe.shows_dock_orb() {
         super::vibe::show_dock_orb(ui, state, p, Pos2::new(x, cy), id.with("vibe"));
     } else {
+        let vibe_key = state.config.keybindings.display_for(ShortcutAction::VibeMode);
         let vibe_resp = IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
             .small()
-            .shortcut("Ctrl+Shift+J")
+            .shortcut(&vibe_key)
             .active(state.vibe.is_running())
             .show_at(ui, p, Pos2::new(x, cy), id.with("vibe"));
         state.vibe.set_dock_rect(vibe_resp.rect);
@@ -3350,8 +3354,9 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     } else {
         IconButton::new(Icon::Leaf, "Zen mode. Shades of grey, no animations.").small()
     };
+    let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
     if zen
-        .shortcut("Ctrl+Shift+H")
+        .shortcut(&zen_key)
         .show_at(ui, p, Pos2::new(x, cy), id.with("zen"))
         .clicked()
     {
@@ -3426,15 +3431,12 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         let clip_x = host_right - 14.0;
         let supported = state.features().clipboard_sync;
         let paused = state.clipboard_sync.paused;
+        let connected = matches!(state.connection, ConnectionState::Connected(_));
         let summary = state
             .clipboard_sync
-            .summary_text(&state.config.clipboard_sync, supported);
-        let action_hint = if paused {
-            "Click to resume."
-        } else {
-            "Click to pause."
-        };
-        let tooltip = format!("Clipboard sync · {summary}. {action_hint}");
+            .summary_text(&state.config.clipboard_sync, connected.then_some(supported));
+        let (is_paused, hint) = if paused { (" is paused", "Click to resume.") } else { ("", "Click to pause.") };
+        let tooltip = format!("Clipboard sync{is_paused}. {summary}. {hint}");
         if IconButton::new(Icon::ClipboardPaste, &tooltip)
             .small()
             .accent(!paused && supported)

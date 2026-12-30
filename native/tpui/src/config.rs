@@ -101,10 +101,10 @@ impl ContentWidthPreset {
 
     pub const fn detail(self) -> &'static str {
         match self {
-            Self::Narrow => "45% of the view",
-            Self::Default => "60% of the view",
-            Self::Wide => "80% of the view",
-            Self::Full => "100% of the view",
+            Self::Narrow => "45% of the view.",
+            Self::Default => "60% of the view.",
+            Self::Wide => "80% of the view.",
+            Self::Full => "100% of the view.",
         }
     }
 

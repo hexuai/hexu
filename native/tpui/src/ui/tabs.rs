@@ -8,6 +8,7 @@ use crate::compaction;
 use crate::display::{format_compact_count, model_name, plural, provider_name, relative_time};
 use crate::flow;
 use crate::icons::Icon;
+use crate::keybindings::ShortcutAction;
 use crate::markdown::{CachedMarkdown, InlineSpan, preview_job};
 use crate::motion::{self, Pill};
 use crate::protocol::{AgentStatus, AgentUsage, WorkspaceDescriptor};
@@ -2960,7 +2961,8 @@ fn show_tab(
     if hot {
         let center = Pos2::new(rect.right() - 14.0, cy);
         let close = IconButton::new(Icon::X, "Close tab").tiny();
-        let close = if active { close.shortcut("Ctrl+W") } else { close };
+        let close_key = if active { state.config.keybindings.display_for(ShortcutAction::CloseTab) } else { String::new() };
+        let close = close.shortcut(&close_key);
         if close
             .show_at(ui, p, center, ui.scope_id().with(("close_tab", id)))
             .clicked()
@@ -3047,11 +3049,12 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     }
 
     // Split actions. The keys work on the active tab only.
-    let key = |shortcut: &'static str| if tab.active { shortcut } else { "" };
-    if row(ui, Icon::Columns2, "Split right", key("Ctrl+\\"), false) {
+    let keys = &state.config.keybindings;
+    let key = |action| if tab.active { keys.display_for(action) } else { String::new() };
+    if row(ui, Icon::Columns2, "Split right", &key(ShortcutAction::SplitRight), false) {
         action = Some(Action::SplitWith(id.clone(), SplitAxis::Horizontal));
     }
-    if row(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\"), false) {
+    if row(ui, Icon::Rows2, "Split down", &key(ShortcutAction::SplitDown), false) {
         action = Some(Action::SplitWith(id.clone(), SplitAxis::Vertical));
     }
     let split_visible = state.is_split_visible();
@@ -3080,10 +3083,10 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
         }
     }
     if let Some(pane_id) = pane_id {
-        if row(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\"), false) {
+        if row(ui, Icon::SquareMinus, "Show only this pane", &key(ShortcutAction::UnsplitAll), false) {
             action = Some(Action::ShowOnly(id.clone()));
         }
-        if row(ui, Icon::X, "Close pane", key("Ctrl+Shift+W"), false) {
+        if row(ui, Icon::X, "Close pane", &key(ShortcutAction::CloseSplitPane), false) {
             action = Some(Action::CloseSplitPane(pane_id));
         }
     }
@@ -3138,7 +3141,7 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
         ui,
         Icon::X,
         "Close tab",
-        if tab.active { "Ctrl+W" } else { "" },
+        &key(ShortcutAction::CloseTab),
         false,
     ) {
         action = Some(Action::Close(id.clone()));

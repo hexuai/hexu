@@ -364,7 +364,7 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, in_s
             ui,
             p,
             Icon::Info,
-            Tone::Warning,
+            Tone::Info,
             "This daemon has no voice settings. Update the daemon to set them up here.",
         );
         return out;

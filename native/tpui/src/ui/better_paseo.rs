@@ -8,6 +8,7 @@ use crate::display::{
     single_line_summary,
 };
 use crate::icons::{FileIcon, Icon};
+use crate::keybindings::ShortcutAction;
 use crate::markdown::MdStyle;
 use crate::protocol::{
     AgentPermissionRequest, AgentSnapshot, AgentStatus, PermissionAnswer, ProviderSnapshotEntry, ProviderSubagentDescriptor, TodoItem,
@@ -2937,7 +2938,8 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
     title_resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title_text}, open Tasks board"))
     });
-    if tooltip(title_resp, p, "Open Tasks board", Some("Ctrl+Shift+Y"))
+    let keys = state.config.keybindings.display_for(ShortcutAction::OpenTasks);
+    if tooltip(title_resp, p, "Open Tasks board", Some(&keys))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
     {

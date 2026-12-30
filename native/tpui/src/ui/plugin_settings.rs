@@ -14,7 +14,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::format_memory;
 use crate::ui::settings::{
-    PluginAction, PluginsView, STACK_ROW_WIDTH, SettingsAction, heading_font, row_rule, section_gap,
+    PluginAction, PluginsView, STACK_ROW_WIDTH, SettingsAction, group_heading, row_rule, section_gap,
     section_heading, setting_row,
 };
 use crate::ui::widgets::{
@@ -242,7 +242,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "quick-terminal",
         name: "Quick terminal",
-        summary: "Ctrl+` slides the workspace shell down and back up. Outside text fields, ` is enough.",
+        summary: "Slides the workspace shell down and back up. Outside text fields the ` key opens it.",
         adds: &[(Place::Curtain, "Shell of the workspace")],
         page: None,
         standalone: true,
@@ -496,39 +496,9 @@ pub(super) fn show(
     let gallery = view.gallery;
     let index = browse.index(view);
     let check = view.features.plugin_source_updates || view.features.plugin_registry;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(16.0, 8.0);
-        for (value, label, icon) in [
-            (index.installed, "installed", Icon::Puzzle),
-            (index.enabled, "enabled", Icon::CircleCheck),
-            (index.updates, "updates", Icon::CircleArrowUp),
-        ] {
-            let tint = if label == "updates" && value > 0 {
-                p.accent_text()
-            } else {
-                p.foreground
-            };
-            let text = if label == "updates" {
-                plural(value, "update")
-            } else {
-                format!("{value} {label}")
-            };
-            let font = heading_font();
-            let width = ui.painter().layout_no_wrap(text.clone(), font.clone(), tint).size().x;
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(width + 22.0, ui_row(28.0)), Sense::hover());
-            paint_icon(ui, icon, rect.left_center() + Vec2::new(8.0, 0.0), 15.0, tint);
-            paint_cached_text(
-                ui.painter(),
-                rect.right_center(),
-                Align2::RIGHT_CENTER,
-                &text,
-                font,
-                tint,
-            );
-            resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
-        }
-    });
-    ui.add_space(10.0);
+    let count = format!("{} installed, {} enabled", index.installed, index.enabled);
+    let count = if index.updates > 0 { format!("{count}, {}", plural(index.updates, "update")) } else { count };
+    group_heading(ui, p, Icon::Puzzle, "Plugins", &count);
     let wide = ui.available_width() >= ui_row(430.0);
     let mut search = |ui: &mut Ui, width| {
         search_field(
@@ -560,9 +530,10 @@ pub(super) fn show(
     };
     if wide {
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - ui_row(180.0)).max(96.0);
-            search(ui, width);
-            ui.with_layout(Layout::right_to_left(Align::Center), &mut refresh);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                refresh(ui);
+                search(ui, ui.available_width());
+            });
         });
     } else {
         search(ui, ui.available_width());
@@ -856,10 +827,12 @@ fn show_row(
     );
     let y = cy + ui_row(21.0);
     if failed && wide && !expanded {
+        // The label stands under the text above it.
+        let inset = if p.win2k { 0.0 } else { 8.0 };
         let mut slot = ui.new_child(
             UiBuilder::new()
                 .max_rect(Rect::from_center_size(
-                    Pos2::new(left + width * 0.5, y),
+                    Pos2::new(left - inset + width * 0.5, y),
                     Vec2::new(width, ui_row(28.0)),
                 ))
                 .layout(Layout::left_to_right(Align::Center)),

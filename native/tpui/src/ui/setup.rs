@@ -588,21 +588,21 @@ impl Wizard {
             ui.add_space(6.0);
             let desc = wrapped_galley(
                 ui,
-                active.description(),
+                &active.description(&self.draft.keybindings),
                 ui_font(Weight::Regular, 13.0),
                 p.foreground_muted,
                 ui.available_width(),
             );
             ui.label(desc);
             ui.add_space(8.0);
-            for line in active.highlights() {
+            for line in active.highlights(&self.draft.keybindings) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (dot_r, _) = ui.allocate_exact_size(Vec2::new(8.0, ui_row(18.0)), Sense::hover());
                     ui.painter().circle_filled(dot_r.center(), 2.5, p.accent_bright);
                     let galley = wrapped_galley(
                         ui,
-                        line,
+                        &line,
                         ui_font(Weight::Regular, 12.5),
                         p.foreground,
                         (ui.available_width() - 4.0).max(60.0),

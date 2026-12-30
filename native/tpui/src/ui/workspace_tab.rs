@@ -3,6 +3,7 @@ use super::tabs::{
 };
 use crate::ask::RenameTarget;
 use crate::icons::Icon;
+use crate::keybindings::ShortcutAction;
 use crate::motion;
 use crate::state::AppState;
 use crate::tabs_layout::{PaneContent, SplitAxis};
@@ -436,7 +437,8 @@ impl Tab<'_> {
                 }
             }
             if self.split_content.is_some() {
-                let key = |shortcut: &'static str| if self.selected { shortcut } else { "" };
+                let keys = &state.config.keybindings;
+                let key = |action| if self.selected { keys.display_for(action) } else { String::new() };
                 let item = |ui: &mut Ui, icon: Icon, label: &str, shortcut: &str| {
                     menu_row(
                         ui,
@@ -450,20 +452,20 @@ impl Tab<'_> {
                     )
                     .clicked()
                 };
-                if item(ui, Icon::Columns2, "Split right", key("Ctrl+\\")) {
+                if item(ui, Icon::Columns2, "Split right", &key(ShortcutAction::SplitRight)) {
                     action = Some(Action::Split(SplitAxis::Horizontal));
                 }
-                if item(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\")) {
+                if item(ui, Icon::Rows2, "Split down", &key(ShortcutAction::SplitDown)) {
                     action = Some(Action::Split(SplitAxis::Vertical));
                 }
                 if let Some(pane_id) = split::replace_rows(ui, state, palette, self.split_pane_id) {
                     action = Some(Action::MoveToPane(pane_id));
                 }
                 if let Some(pane_id) = self.split_pane_id {
-                    if item(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\")) {
+                    if item(ui, Icon::SquareMinus, "Show only this pane", &key(ShortcutAction::UnsplitAll)) {
                         action = Some(Action::ShowOnlyPane);
                     }
-                    if item(ui, Icon::X, "Close pane", key("Ctrl+Shift+W")) {
+                    if item(ui, Icon::X, "Close pane", &key(ShortcutAction::CloseSplitPane)) {
                         action = Some(Action::CloseSplitPane(pane_id));
                     }
                 }

@@ -274,7 +274,7 @@ pub(super) fn show_missing(ui: &mut Ui, p: &Palette, connected: bool) {
     if connected {
         ui.label(muted(p, "Loading daemon settings"));
     } else {
-        notice(ui, p, Icon::Info, Tone::Warning, "Connect in Settings → Connection to manage daemon settings.");
+        notice(ui, p, Icon::Info, Tone::Info, "Connect in Settings → Connection to manage daemon settings.");
     }
 }
 
@@ -471,7 +471,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
     }
     if !has_agents && !has_prompt && config.tools.is_none() {
         let why = "This daemon has no settings for running agents. Update the daemon to set them up here.";
-        notice(ui, p, Icon::Info, Tone::Warning, why);
+        notice(ui, p, Icon::Info, Tone::Info, why);
     }
     // A gap goes before every section but the first.
     let mut is_below = !has_agents && !has_prompt && config.tools.is_none();

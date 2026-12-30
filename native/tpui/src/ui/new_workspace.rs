@@ -12,7 +12,7 @@ use crate::state::{AppState, WorkspacePlacement};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
-    DISC, LISTENING, Pill, USAGE_PANEL_WIDTH, account_detail, attach_button,
+    DISC, Pill, USAGE_PANEL_WIDTH, account_detail, attach_button,
     composer_column, composer_frame, composer_text_well, daybreak_pill, dictation_disc, fit_account_pills, fit_pills, model_usage_row_height, quota_gauge, send_disc,
     set_cursor_to_end, show_alias_preview, show_attachments, show_dictation_strip,
     show_model_usage_submenu, show_subscription_usage_card, space_below_composer, take_send_key,
@@ -215,7 +215,7 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
                 }
             });
         }
-        show_dictation_strip(ui, state, p, LISTENING, true);
+        show_dictation_strip(ui, state, p, None, true);
         let frame = composer_frame(p, focused, state.config.density.composer_pad_v());
         let frame = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());

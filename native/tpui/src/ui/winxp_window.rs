@@ -4,6 +4,7 @@
 
 use crate::display::home_relative;
 use crate::icons::Icon;
+use crate::keybindings::ShortcutAction;
 use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
@@ -287,7 +288,7 @@ fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
         let row = MenuRow {
             icon: Some(Icon::Search),
             label: "Command palette",
-            shortcut: "Ctrl+K",
+            shortcut: &state.config.keybindings.display_for(ShortcutAction::CommandCenter),
             ..Default::default()
         };
         if menu_row(ui, p, row).clicked() {

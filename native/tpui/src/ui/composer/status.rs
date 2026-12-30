@@ -3,6 +3,7 @@ use super::{show_background_work, show_foreground_wait_pill};
 use crate::config::AgentStepsLevel;
 use crate::display::format_compact_count;
 use crate::icons::Icon;
+use crate::keybindings::ShortcutAction;
 use crate::protocol::{BackgroundWorkItem, TodoItem};
 use crate::state::AppState;
 use crate::tabs_layout::{PaneContent, SplitAxis};
@@ -195,7 +196,8 @@ pub(super) fn show_status_pills(
         }
         let name = "Changes in this workspace";
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-        if tooltip(resp, p, name, Some("Ctrl+E")).clicked() {
+        let keys = state.config.keybindings.display_for(ShortcutAction::ToggleExplorer);
+        if tooltip(resp, p, name, Some(&keys)).clicked() {
             action = Some(PillAction::Changes);
         }
     }

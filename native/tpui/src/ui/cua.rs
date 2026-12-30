@@ -388,7 +388,7 @@ fn show_target_card(
         if let Some(reason) = &status.resolution.reason
             && !status.takeover.paused
         {
-            notice(ui, p, Icon::Info, Tone::Warning, reason);
+            notice(ui, p, Icon::Info, Tone::Info, reason);
         }
         let desktop = &status.private_desktop;
         if status.resolution.requested == CuaTarget::PrivateDesktop

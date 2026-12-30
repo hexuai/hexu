@@ -2,6 +2,7 @@
 
 use crate::config::{AlertMode, AppConfig, DensityPreset};
 use crate::icons::Icon;
+use crate::keybindings::{KeybindingsConfig, ShortcutAction};
 use crate::protocol::AgentStatus;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::widgets::{
@@ -14,6 +15,7 @@ use crate::{flow, motion};
 use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CornerRadius, Id, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
+use std::borrow::Cow;
 
 /// The size of the preview against the window.
 const SCALE: f32 = 0.76;
@@ -102,47 +104,62 @@ impl Feature {
         }
     }
 
-    pub(super) const fn description(self) -> &'static str {
-        match self {
+    pub(super) fn description(self, keys: &KeybindingsConfig) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Themes => "Each theme changes the whole window, title bar included. The preview shows the one you pick.",
             Self::SplitPanes => "Conversations, terminals, the browser and Computer Use can share the window in any layout.",
             Self::Orchestration => "Split a large task among agents, compare their answers and follow what they tell each other.",
             Self::ComputerUse => "Agents can click and type in a desktop of their own or in a Sortie cloud VM while you watch.",
-            Self::VoiceVibe => "Press Ctrl+D or the microphone and speak. Your words go into the message box.",
+            Self::VoiceVibe => match keys.display_for(ShortcutAction::ToggleDictation).as_str() {
+                "" => "Press the microphone and speak. Your words go into the message box.",
+                key => return format!("Press {key} or the microphone and speak. Your words go into the message box.").into(),
+            },
             Self::Observability => "Two pages under Tools show the load on this computer and the use of your accounts.",
             Self::Manager => "A chat at the top of the sidebar that knows the app and remembers what you prefer.",
-        }
+        })
     }
 
-    pub(super) const fn highlights(self) -> &'static [&'static str] {
+    /// Points under the description, with the keys as the user set them.
+    pub(super) fn highlights(self, keys: &KeybindingsConfig) -> Vec<Cow<'static, str>> {
+        let key = |action| Some(keys.display_for(action)).filter(|key| !key.is_empty());
         match self {
             // Its card has the themes themselves.
-            Self::Themes => &[],
-            Self::SplitPanes => &[
-                "Drag a tab to an edge, or split with Ctrl+\\ and Ctrl+Shift+\\",
-                "Ctrl+Shift+M sends one message to the agents of all panes",
+            Self::Themes => Vec::new(),
+            Self::SplitPanes => vec![
+                match (key(ShortcutAction::SplitRight), key(ShortcutAction::SplitDown)) {
+                    (Some(right), Some(down)) => format!("Drag a tab to an edge, or split with {right} and {down}").into(),
+                    _ => "Drag a tab to an edge, or split from its menu".into(),
+                },
+                match key(ShortcutAction::ToggleBroadcast) {
+                    Some(key) => format!("{key} sends one message to the agents of all panes").into(),
+                    None => "Multi-send gives one message to the agents of all panes".into(),
+                },
             ],
-            Self::Orchestration => &[
-                "Spydr splits a task into a web of smaller ones and checks each result",
-                "In the arena two agents answer the same question and a third is the judge",
-                "The agent graph shows who works on what",
+            Self::Orchestration => vec![
+                "Spydr splits a task into a web of smaller ones and checks each result".into(),
+                "In the arena two agents answer the same question and a third is the judge".into(),
+                "The agent graph shows who works on what".into(),
             ],
-            Self::ComputerUse => &[
-                "Watch the screen in a pane beside the conversation",
-                "Take over the mouse and keyboard at any time, then hand them back",
+            Self::ComputerUse => vec![
+                "Watch the screen in a pane beside the conversation".into(),
+                "Take over the mouse and keyboard at any time, then hand them back".into(),
             ],
-            Self::VoiceVibe => &[
-                "Models on this computer keep your voice here",
-                "Vibe mode (Ctrl+Shift+J) shows your agents as grooves of a record and plays their work",
+            Self::VoiceVibe => vec![
+                "Models on this computer keep your voice here".into(),
+                match key(ShortcutAction::VibeMode) {
+                    Some(key) => format!("Vibe mode ({key}) shows your agents as grooves of a record and plays their work"),
+                    None => "Vibe mode shows your agents as grooves of a record and plays their work".to_owned(),
+                }
+                .into(),
             ],
-            Self::Observability => &[
-                "Resources has the CPU, memory, disk and network use of each agent",
-                "Statistics counts tokens and cost from the transcripts on this computer",
+            Self::Observability => vec![
+                "Resources has the CPU, memory, disk and network use of each agent".into(),
+                "Statistics counts tokens and cost from the transcripts on this computer".into(),
             ],
-            Self::Manager => &[
-                "Ask for a setting, a past conversation or a plugin, and it goes there",
-                "Hold Alt+Space (Cmd+Space on macOS) anywhere to speak to it",
-                "Shift-click it to open it beside your conversation",
+            Self::Manager => vec![
+                "Ask for a setting, a past conversation or a plugin, and it goes there".into(),
+                "Hold Alt+Space (Cmd+Space on macOS) anywhere to speak to it".into(),
+                "Shift-click it to open it beside your conversation".into(),
             ],
         }
     }
@@ -640,7 +657,7 @@ fn paint_feature(ui: &mut Ui, p: &Palette, d: &AppConfig, feature: Feature, rect
         Feature::SplitPanes => paint_split_panes(painter, p, area),
         Feature::Orchestration => paint_agents(painter, p, area, time),
         Feature::ComputerUse => paint_computer_use(painter, p, area, time),
-        Feature::VoiceVibe => paint_dictation(painter, p, area, time),
+        Feature::VoiceVibe => paint_dictation(painter, p, &d.keybindings, area, time),
         Feature::Observability => paint_resources(painter, p, area),
         Feature::Manager => paint_manager(painter, p, area),
     }
@@ -856,16 +873,20 @@ fn paint_computer_use(painter: &Painter, p: &Palette, area: Rect, time: Option<f
 }
 
 /// The sound of a voice and the text it became.
-fn paint_dictation(painter: &Painter, p: &Palette, area: Rect, time: Option<f64>) {
+fn paint_dictation(painter: &Painter, p: &Palette, keys: &KeybindingsConfig, area: Rect, time: Option<f64>) {
     let body = paint_titled_panel(painter, p, area, Icon::MicVocal, "Dictation");
     let cy = area.top() + ui_row(12.0);
     text_right(painter, area.right() - PANEL_PAD, cy, "On this computer", p.foreground_muted);
 
-    let keys = [("Ctrl+D", "dictate"), ("Ctrl+Shift+J", "Vibe mode")];
+    let shown = [(ShortcutAction::ToggleDictation, "dictate"), (ShortcutAction::VibeMode, "Vibe mode")];
     let row = body.bottom() - ui_row(8.0);
     let mut x = body.left();
-    for (key, word) in keys {
-        x += paint_key(painter, p, x, row, key) + 5.0;
+    for (action, word) in shown {
+        let key = keys.display_for(action);
+        if key.is_empty() {
+            continue;
+        }
+        x += paint_key(painter, p, x, row, &key) + 5.0;
         x += text(painter, x, row, body.right() - x, word, Weight::Regular, p.foreground_muted) + 14.0;
     }
     let field = Rect::from_min_max(
@@ -983,6 +1004,35 @@ fn paint_manager(painter: &Painter, p: &Palette, area: Rect) {
         if found {
             let ring = row.shrink2(Vec2::new(0.0, 3.0));
             crate::ui::ping::paint_radar_ping(painter, p, ring, 0.0, None, false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keybindings::KeyChord;
+
+    #[test]
+    fn the_tour_names_the_keys_of_the_user() {
+        let mut keys = KeybindingsConfig::default();
+        let text = |keys: &KeybindingsConfig| {
+            let points = Feature::ALL.iter().flat_map(|card| card.highlights(keys));
+            let about = Feature::ALL.iter().map(|card| card.description(keys));
+            about.chain(points).collect::<Vec<_>>().join("\n")
+        };
+        let named = [
+            ShortcutAction::ToggleDictation,
+            ShortcutAction::SplitRight,
+            ShortcutAction::ToggleBroadcast,
+            ShortcutAction::VibeMode,
+        ];
+        for (action, chord) in named.into_iter().zip(["Alt+1", "Alt+2", "Alt+3", "Alt+4"]) {
+            assert!(text(&keys).contains(&action.default_binding().display_label()), "{action:?}");
+            keys.set_binding(action, KeyChord::parse(chord).unwrap());
+            assert!(text(&keys).contains(&keys.display_for(action)), "{action:?}");
+            keys.set_binding(action, KeyChord::parse("").unwrap());
+            assert!(!text(&keys).contains(chord) && !text(&keys).contains("()"), "{action:?}");
         }
     }
 }

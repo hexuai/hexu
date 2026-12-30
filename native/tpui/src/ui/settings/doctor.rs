@@ -106,8 +106,12 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
             }
         });
         if let Ok(Snapshot { report, .. }) = result {
-            for issue in &report.issues {
-                row_rule(ui, p);
+            for (at, issue) in report.issues.iter().enumerate() {
+                if at == 0 {
+                    row_rule(ui, p);
+                } else {
+                    ui.add_space(8.0);
+                }
                 super::notice(ui, p, super::Icon::TriangleAlert, super::Tone::Warning, issue);
             }
         }

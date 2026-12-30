@@ -86,7 +86,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     };
     let clipboard_sync_summary = state
         .clipboard_sync
-        .summary_text(&state.config.clipboard_sync, features.clipboard_sync);
+        .summary_text(&state.config.clipboard_sync, (tone == ConnectionTone::Connected).then_some(features.clipboard_sync));
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,

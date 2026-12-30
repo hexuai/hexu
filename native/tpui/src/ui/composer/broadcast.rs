@@ -1,6 +1,7 @@
 use super::DISC;
 use crate::display::plural;
 use crate::icons::Icon;
+use crate::keybindings::ShortcutAction;
 use crate::protocol::AgentStatus;
 use crate::state::AppState;
 use crate::tabs_layout::SplitPreset;
@@ -291,7 +292,8 @@ pub(super) fn show_broadcast_picker(
     } else {
         "Send to multiple tabs at once".to_owned()
     };
-    let resp = tooltip(resp, p, &tip, Some("Ctrl+Shift+M"));
+    let keys = state.config.keybindings.display_for(ShortcutAction::ToggleBroadcast);
+    let resp = tooltip(resp, p, &tip, Some(&keys));
 
     egui::Popup::menu(&resp)
         .id(popup_id)

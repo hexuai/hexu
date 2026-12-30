@@ -97,6 +97,7 @@ fastframe_icons::icons! {
         /// The mark of an issue on GitHub.
         Issue => "lucide/circle-dot",
         KeyRound => "lucide/key-round",
+        Keyboard => "lucide/keyboard",
         LayoutGrid => "lucide/layout-grid",
         Leaf => "lucide/leaf",
         Link => "lucide/link",
