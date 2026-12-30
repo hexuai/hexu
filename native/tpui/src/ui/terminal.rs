@@ -1085,7 +1085,7 @@ fn show_session_in_slot(
     }
 }
 
-/// Paints a non-intrusive, Palette-colored "Reconnecting..." status pill in the top-right
+/// Paints a non-intrusive, Palette-colored "Reconnecting" status pill in the top-right
 /// of the terminal pane. Returns `true` if the user clicked the Clear button to discard
 /// buffered keystrokes.
 #[cfg(tpui_ghostty)]
@@ -1100,9 +1100,9 @@ fn paint_reconnecting_banner(
     let ppp = ui.ctx().pixels_per_point();
     let painter = ui.painter().with_clip_rect(pane);
     let label = if buffered_bytes > 0 {
-        format!("Reconnecting... ({buffered_bytes} B queued)")
+        format!("Reconnecting ({buffered_bytes} B queued)")
     } else {
-        "Reconnecting...".to_owned()
+        "Reconnecting".to_owned()
     };
     let font = ui_font(Weight::Medium, 11.5);
     let text_galley = painter.layout_no_wrap(label.clone(), font.clone(), chrome.foreground);
@@ -3223,7 +3223,7 @@ mod tests {
         let texts = run_frame(&ctx, &mut state, vec![]);
         assert!(!texts.iter().any(|t| t.contains("Reconnecting")));
 
-        // Transient disconnect keeps terminal grid visible and renders Reconnecting... pill.
+        // Transient disconnect keeps terminal grid visible and renders the Reconnecting pill.
         event_tx
             .send(crate::client::DaemonEvent::Disconnected {
                 reason: "network switched".into(),
@@ -3245,8 +3245,8 @@ mod tests {
             ],
         );
         assert!(
-            texts.iter().any(|t| t.contains("Reconnecting... (3 B queued)")),
-            "expected Reconnecting... pill with queued bytes, got {texts:?}"
+            texts.iter().any(|t| t.contains("Reconnecting (3 B queued)")),
+            "expected the Reconnecting pill with queued bytes, got {texts:?}"
         );
         assert!(
             !texts.iter().any(|t| t == "Not connected"),

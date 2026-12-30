@@ -33,7 +33,7 @@ fn onboarding_self_install_dismissals_and_progress() {
     assert!(find("Install TurboPaseo", &mut state).is_none());
 
     state.tp_updates.installer.test_offer();
-    let never = find("Don't ask again", &mut state).unwrap();
+    let never = find("Don’t ask again", &mut state).unwrap();
     click_at(&ctx, &mut state, never);
     let saved = serde_json::to_value(&state.config).unwrap();
     state.config = serde_json::from_value(saved).unwrap();
@@ -44,14 +44,14 @@ fn onboarding_self_install_dismissals_and_progress() {
     state.config.dismiss_self_install = false;
     let install = find("Install TurboPaseo", &mut state).unwrap();
     click_at(&ctx, &mut state, install);
-    assert!(find("Installing TurboPaseo…", &mut state).is_some());
+    assert!(find("Installing TurboPaseo", &mut state).is_some());
     state.tp_updates.installer.progress = None;
     state.tp_updates.installer.installed = true;
     state.tp_updates.installer.cli_error = Some("offline".into());
     assert!(find("Relaunch TurboPaseo", &mut state).is_some());
     let retry = find("Retry tp CLI", &mut state).unwrap();
     click_at(&ctx, &mut state, retry);
-    assert!(find("Installing tp CLI…", &mut state).is_some());
+    assert!(find("Installing the tp CLI", &mut state).is_some());
 }
 
 #[test]

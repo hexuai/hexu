@@ -471,7 +471,7 @@ impl Daemon {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
                     if self.offers_cli_install()
-                        && TextButton::new(ButtonKind::Primary, "Download & install tp").show(ui, p).clicked()
+                        && TextButton::new(ButtonKind::Primary, "Install tp").show(ui, p).clicked()
                     {
                         self.install_cli(ui.ctx());
                     }

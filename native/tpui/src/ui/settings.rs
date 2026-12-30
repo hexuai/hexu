@@ -1798,30 +1798,8 @@ fn show_typography_section(
         });
     });
 
-    section_gap(ui);
-    let gap_card = ui.vertical(|ui| {
-        card(ui, p, |ui| {
-            changed |= ping_row(ui, "settings.split_pane_gap", |ui| {
-                let mut gap = f32::from(config.split_pane_gap);
-                if slider_row(
-                    ui,
-                    p,
-                    ("Split pane gap", "Space between split panes."),
-                    &mut gap,
-                    0.0..=f32::from(MAX_SPLIT_PANE_GAP),
-                    f32::from(DEFAULT_SPLIT_PANE_GAP),
-                    (1.0, " px"),
-                ) {
-                    config.split_pane_gap = gap as u8;
-                    return true;
-                }
-                false
-            });
-        });
-    });
-    search::highlight(ui, p, "Split pane gap", gap_card.response.rect);
-
     if config.settings_level < SettingsLevel::Standard {
+        changed |= split_view(ui, p, config);
         action.config_changed |= changed;
         return;
     }
@@ -1871,7 +1849,25 @@ fn show_typography_section(
             changed = true;
         }
     });
+    changed |= split_view(ui, p, config);
     action.config_changed |= changed;
+}
+
+fn split_view(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
+    section_gap(ui);
+    section_heading(ui, p, "Split view", "Set how conversations, terminals and pages share the window.");
+    card(ui, p, |ui| {
+        ping_row(ui, "settings.split_pane_gap", |ui| {
+            let mut gap = f32::from(config.split_pane_gap);
+            let range = 0.0..=f32::from(MAX_SPLIT_PANE_GAP);
+            let text = ("Split pane gap", "Space between split panes.");
+            let changed = slider_row(ui, p, text, &mut gap, range, f32::from(DEFAULT_SPLIT_PANE_GAP), (1.0, " px"));
+            if changed {
+                config.split_pane_gap = gap as u8;
+            }
+            changed
+        })
+    })
 }
 
 fn mono_font_note(ctx: &egui::Context, name: &str) -> &'static str {

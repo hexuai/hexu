@@ -3023,7 +3023,7 @@ mod tests {
         pick(&mut state, "Agent", "Agent b");
         assert_eq!(state.selected_agent_id.as_deref(), Some("b"));
         let menu = right_click(&ctx, &mut state, 7.0, dock.center());
-        let settings = find_text(&menu, "Open Voice & Vibe settings…").unwrap();
+        let settings = find_text(&menu, "Open Voice & Vibe settings").unwrap();
         click_at(&ctx, &mut state, 7.1, settings);
         assert!(state.vibe.minimized);
         assert_eq!(state.active_view, ActiveView::Settings);

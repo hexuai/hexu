@@ -107,7 +107,7 @@ Connects to Standard Paseo via JSON WebSocket; extensions enable when advertised
 
 **Settings → Local daemon** (via Settings, host switcher, or `Ctrl+K` / `Cmd+K` Command Center). Check home, PID, address, release, Linux limits first.
 
-If `tp` is missing, choose **Download & install tp**. TPUI verifies the download with SHA-256 and refreshes the daemon status after installation. **Install tp and paseo-tp** in **Settings → Updates** and **Install and start** in the setup wizard download a missing CLI before setting up the daemon.
+If `tp` is missing, choose **Install tp**. TPUI verifies the download with SHA-256 and refreshes the daemon status after installation. **Install tp and paseo-tp** in **Settings → Updates** and **Install and start** in the setup wizard download a missing CLI before setting up the daemon.
 
 1. Compare **TurboPaseo (native)** and **Standard Paseo** paths/versions (active badge = running).
 2. **Switching interrupts work.** Confirm after [compatibility check](#daemon-compatibility) to switch on port 6767.

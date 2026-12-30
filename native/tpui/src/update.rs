@@ -130,7 +130,7 @@ pub fn built_at() -> Option<i64> {
 pub fn build_time() -> Option<String> {
     let at = jiff::Timestamp::from_second(built_at()?).ok()?;
     let at = at.to_zoned_datetime(jiff::tz::TimeZone::system());
-    Some(at.strftime("%b %-d %Y, %H:%M").to_string())
+    Some(at.strftime("%b %-d, %Y, %H:%M").to_string())
 }
 
 /// Resolves the watch/restart path for a running executable.

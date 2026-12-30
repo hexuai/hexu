@@ -1772,7 +1772,7 @@ impl AppState {
                             .clamp(0.0, 100.0) as u32;
                         self.show_toast(format!("Uploading {file_name} ({pct}%)"));
                     } else {
-                        self.show_toast(format!("Uploading {file_name}..."));
+                        self.show_toast(format!("Uploading {file_name}"));
                     }
                 }
                 DaemonEvent::FileUploadFinished {

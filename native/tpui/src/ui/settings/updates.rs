@@ -9,7 +9,8 @@ use crate::config::{AppConfig, SettingsLevel};
 use crate::releases::ReleaseStatus;
 use crate::self_install::{self, CLI_DOWNLOAD_PROGRESS};
 use crate::tp::{self, Local, Trouble, UpdateCheck, UpdateOutcome};
-use crate::ui::widgets::{Tone, busy_button, confirm_dialog, toggle_switch};
+use crate::icons::Icon;
+use crate::ui::widgets::{Tone, busy_button, confirm_dialog, notice, toggle_switch};
 use crossbeam_channel::Receiver;
 
 /// Snapshot of the local `tp` installation and latest GitHub release check.
@@ -384,7 +385,8 @@ pub(crate) fn show_install(ui: &mut Ui, config: &mut AppConfig, p: &Palette, upd
             ui.strong("TurboPaseo is installed");
             ui.label(muted(p, &destination));
             if let Some(error) = &installer.cli_error {
-                ui.colored_label(p.status_warning, format!("Couldn’t install the tp CLI. {error}"));
+                ui.add_space(6.0);
+                notice(ui, p, Icon::TriangleAlert, Tone::Warning, &format!("Could not install the tp CLI. {error}"));
             } else {
                 ui.label(muted(p, format!("The tp CLI is ready in {bin}.")));
             }
@@ -396,7 +398,8 @@ pub(crate) fn show_install(ui: &mut Ui, config: &mut AppConfig, p: &Palette, upd
             ui.label(muted(p, format!("Install the app at {destination} and the tp CLI in {bin}.")));
         }
         if let Some(error) = &installer.error {
-            ui.colored_label(p.status_danger, format!("Installation error. {error}"));
+            ui.add_space(6.0);
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, &format!("Could not install TurboPaseo. {error}"));
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -416,7 +419,7 @@ pub(crate) fn show_install(ui: &mut Ui, config: &mut AppConfig, p: &Palette, upd
             if TextButton::new(ButtonKind::Ghost, later).show(ui, p).clicked() {
                 installer.plan = None;
             }
-            if !installer.installed && TextButton::new(ButtonKind::Ghost, "Don't ask again").show(ui, p).clicked() {
+            if !installer.installed && TextButton::new(ButtonKind::Ghost, "Don’t ask again").show(ui, p).clicked() {
                 installer.plan = None;
                 config.dismiss_self_install = true;
                 config.save();
@@ -613,7 +616,7 @@ fn show_daemon_card(
                     ui,
                     p,
                     "tp is not installed",
-                    "Download tp first, then install or update the local TurboPaseo daemon.",
+                    "tp installs and updates the TurboPaseo daemon of this computer.",
                     |ui| {
                         let progress = tp_updates.installer.progress;
                         let label = progress.unwrap_or("Install tp and paseo-tp");
@@ -629,7 +632,8 @@ fn show_daemon_card(
                     },
                 );
                 if let Some(Err(error)) = &tp_updates.last_outcome {
-                    ui.colored_label(p.status_danger, error);
+                    ui.add_space(12.0);
+                    notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
                 }
                 return;
             }
@@ -1078,7 +1082,7 @@ mod tests {
             ..Default::default()
         };
         let build = Build {
-            time: Some("Dec 29 2026, 22:00"),
+            time: Some("Dec 29, 2026, 22:00"),
             update_ready: false,
             updates_itself: false,
             managed_by_tp: true,
