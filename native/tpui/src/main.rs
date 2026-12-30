@@ -115,6 +115,7 @@ mod update;
 #[path = "../windows/resource.rs"]
 mod win_resource;
 mod wayland_dnd;
+mod gruvbox;
 mod macos9;
 mod win2k;
 mod winxp;

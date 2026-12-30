@@ -688,6 +688,7 @@ fn parse_terminal_theme(raw: &str) -> Option<TerminalTheme> {
             Some(TerminalTheme::SolarizedDark)
         }
         "nord" => Some(TerminalTheme::Nord),
+        "gruvbox_light" | "gruvbox-light" | "gruvboxlight" => Some(TerminalTheme::GruvboxLight),
         _ => None,
     }
 }

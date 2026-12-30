@@ -58,6 +58,11 @@ impl Token {
         if p.win2k {
             return self.win2k_color(p);
         }
+        if let Some(side) = crate::gruvbox::text_of(p)
+            && let Some(ink) = side.syntax(self)
+        {
+            return ink;
+        }
         let (dark, light) = match self {
             Self::Plain => return p.foreground,
             // The palette's own colours, which are readable on every theme's surfaces.

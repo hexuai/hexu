@@ -1,4 +1,5 @@
 use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
+use crate::gruvbox;
 use crate::macos9;
 use crate::win2k;
 use crate::winxp;
@@ -97,11 +98,15 @@ pub enum ThemeKind {
         alias = "os9"
     )]
     MacOs9,
+    #[serde(alias = "gruvbox-dark", alias = "gruvbox")]
+    GruvboxDark,
+    #[serde(alias = "gruvbox-light")]
+    GruvboxLight,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -119,6 +124,8 @@ impl ThemeKind {
         Self::Windows2000,
         Self::WinXp,
         Self::MacOs9,
+        Self::GruvboxDark,
+        Self::GruvboxLight,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -140,6 +147,8 @@ impl ThemeKind {
             Self::Windows2000 => "Windows 2000",
             Self::WinXp => "Windows XP",
             Self::MacOs9 => "Mac OS 9",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::GruvboxLight => "Gruvbox Light",
         }
     }
 
@@ -161,7 +170,9 @@ impl ThemeKind {
             Self::LiquidGlass => Self::Windows2000,
             Self::Windows2000 => Self::WinXp,
             Self::WinXp => Self::MacOs9,
-            Self::MacOs9 => Self::Light,
+            Self::MacOs9 => Self::GruvboxDark,
+            Self::GruvboxDark => Self::GruvboxLight,
+            Self::GruvboxLight => Self::Light,
         }
     }
 
@@ -206,6 +217,8 @@ impl ThemeKind {
             | "winxp-luna"
             | "windows-xp-luna"
             | "windows xp luna" => Some(Self::WinXp),
+            "gruvbox" | "gruvbox-dark" | "gruvboxdark" | "gruvbox dark" => Some(Self::GruvboxDark),
+            "gruvbox-light" | "gruvboxlight" | "gruvbox light" => Some(Self::GruvboxLight),
             _ => None,
         }
     }
@@ -235,6 +248,8 @@ impl ThemeKind {
             Self::Windows2000 => win2k::DESKTOP,
             Self::WinXp => winxp::LUNA_BLUE,
             Self::MacOs9 => macos9::THUMB,
+            Self::GruvboxDark => gruvbox::BRIGHT_ORANGE,
+            Self::GruvboxLight => gruvbox::FADED_ORANGE,
         }
     }
 
@@ -261,6 +276,7 @@ impl ThemeKind {
                 | Self::Windows2000
                 | Self::WinXp
                 | Self::MacOs9
+                | Self::GruvboxLight
         )
     }
 }
@@ -269,7 +285,7 @@ const fn premul(c: u8, a: u8) -> u8 {
     ((c as u16 * a as u16 + 127) / 255) as u8
 }
 
-const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+pub(crate) const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(premul(r, a), premul(g, a), premul(b, a), a)
 }
 
@@ -492,6 +508,11 @@ impl Palette {
     /// The terminal's 16 ANSI colours. Classic Windows themes use a readable dark Windows Console
     /// palette; other themes use the web app's hues with black and white derived from the theme.
     pub fn terminal_ansi(&self) -> [Color32; 16] {
+        match gruvbox::text_of(self) {
+            Some(gruvbox::Side::Dark) => return TerminalPalette::gruvbox_dark().ansi,
+            Some(gruvbox::Side::Light) => return gruvbox::light_terminal().ansi,
+            None => {}
+        }
         if self.win2k || self.winxp {
             let fg = self.terminal_fg();
             return [
@@ -563,6 +584,8 @@ impl Palette {
             ThemeKind::Windows2000 => Self::windows_2000(),
             ThemeKind::WinXp => Self::windows_xp(),
             ThemeKind::MacOs9 => Self::platinum(),
+            ThemeKind::GruvboxDark => gruvbox::dark(Self::dark_base()),
+            ThemeKind::GruvboxLight => gruvbox::light(Self::light()),
         }
     }
 
@@ -2304,6 +2327,7 @@ impl TerminalPalette {
             TerminalTheme::GruvboxDark => Self::gruvbox_dark(),
             TerminalTheme::SolarizedDark => Self::solarized_dark(),
             TerminalTheme::Nord => Self::nord(),
+            TerminalTheme::GruvboxLight => gruvbox::light_terminal(),
         }
     }
 
