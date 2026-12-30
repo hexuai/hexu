@@ -141,7 +141,6 @@ pub fn install() {
     if cfg!(test) {
         return;
     }
-    let started = Instant::now();
     let dir = directory(
         env::var_os("XDG_STATE_HOME").map(PathBuf::from),
         if cfg!(windows) {
@@ -151,6 +150,11 @@ pub fn install() {
         },
         env::home_dir(),
     );
+    install_hook(dir);
+}
+
+fn install_hook(dir: Option<PathBuf>) {
+    let started = Instant::now();
     panic::set_hook(Box::new(move |info| {
         let payload = info.payload_as_str().unwrap_or_default();
         if payload.starts_with("failed printing to stdout: Broken pipe") {
@@ -184,6 +188,50 @@ pub fn install() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panic_hook_groups_real_panics_and_redacts_payloads() {
+        const TEST_DIR: &str = "TP_TEST_CRASH_HOOK_DIR";
+        if let Some(dir) = env::var_os(TEST_DIR) {
+            install_hook(Some(dir.into()));
+            panic!("example-secret");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for _ in 0..2 {
+            let child = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "crash::tests::panic_hook_groups_real_panics_and_redacts_payloads",
+                ])
+                .env(TEST_DIR, dir.path())
+                .output()
+                .unwrap();
+            assert!(!child.status.success(), "{child:?}");
+            assert!(String::from_utf8_lossy(&child.stderr).contains("message redacted"));
+        }
+        let reports: Vec<_> = files::list(dir.path())
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        assert_eq!(reports.len(), 1);
+        let report = &reports[0];
+        assert!(fs::read(report.with_extension("lock")).unwrap().is_empty());
+        let body = read(report).unwrap();
+        assert!(!body.contains("example-secret"));
+        let log: Json = serde_json::from_str(&body).unwrap();
+        assert_eq!(log["page"], "tp CLI");
+        assert_eq!(log["kind"], "panic");
+        assert_eq!(log["count"], 2);
+        assert_eq!(log["times"].as_array().unwrap().len(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                report.metadata().unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
 
     #[test]
     fn tpui_state_path_rejects_relative_roots() {

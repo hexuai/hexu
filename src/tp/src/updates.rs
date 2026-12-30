@@ -317,6 +317,11 @@ impl Ui {
         sha(&self.path).ok()
     }
 }
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn is_macos_app_path(path: &Path) -> bool {
+    path.is_absolute() && path.extension().is_some_and(|ext| ext == "app")
+}
+
 pub fn installed_ui(p: &Paths) -> Option<Ui> {
     #[cfg(target_os = "macos")]
     {
@@ -325,7 +330,7 @@ pub fn installed_ui(p: &Paths) -> Option<Ui> {
             .unwrap_or_default();
         let recorded = PathBuf::from(rec.s("path"));
         let mut candidates = vec![];
-        if recorded.exists() {
+        if is_macos_app_path(&recorded) && recorded.is_dir() {
             if recorded.ends_with("TPUI.app") {
                 candidates.push(recorded.with_file_name("TurboPaseo.app"))
             }
@@ -1198,6 +1203,14 @@ mod mac;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn recorded_macos_ui_path_must_be_an_absolute_app_bundle() {
+        for path in ["/", "/Applications", "TurboPaseo.app", "/Applications/../"] {
+            assert!(!is_macos_app_path(Path::new(path)), "{path}");
+        }
+        assert!(is_macos_app_path(Path::new("/Applications/TurboPaseo.app")));
+    }
     #[test]
     fn tracks() {
         let list = json!([{"tag_name":"v99-tp-1","assets":[{"name":"a"}]},{"tag_name":"tpui-v1.0.0","assets":[{"name":"a"}]},{"tag_name":"tp-v2.0.0-3","assets":[{"name":"a"}]},{"tag_name":"tp-v3.0.0","draft":true,"assets":[{"name":"a"}]}]);

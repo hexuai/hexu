@@ -194,7 +194,8 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
     while !STOP.load(Ordering::Relaxed) {
         let j = match s.next(Duration::from_millis(150)) {
             Ok(Frame::Json(j)) => j,
-            Ok(Frame::Closed) | Err(_) => break,
+            Ok(Frame::Closed) => break,
+            Err(e) => return Err(e),
             _ => continue,
         };
         let payload = &j["payload"];
@@ -214,8 +215,9 @@ pub fn run(c: &Cli, p: &Paths) -> Result {
                 event.s("type"),
                 event.s("summary")
             );
-            if c.emit(event, text.trim_end()).is_err() {
-                break;
+            match c.write_output(event, text.trim_end()) {
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => break,
+                result => result?,
             }
         }
     }

@@ -171,7 +171,7 @@ fn warn(s: impl std::fmt::Display) {
 fn run(c: &Cli) -> Result<i32> {
     let p = Paths::new(c.get("home"));
     match c.command.as_str() {
-        "version" => println!("{VERSION}"),
+        "version" => cli::write_description(VERSION)?,
         "help" | "schema" => c.describe(&p)?,
         "config list" | "config set" | "config unset" | "config get" => settings::config(c, &p)?,
         "install" | "update" => updates::run(c, &p)?,
@@ -221,10 +221,23 @@ fn main() {
         .install_default()
         .expect("TLS provider already installed");
     let mut cli = Cli::default();
-    let code = match cli
-        .parse(env::args().skip(1).collect())
-        .and_then(|_| run(&cli))
-    {
+    let mut invalid = None;
+    let argv = env::args_os()
+        .skip(1)
+        .enumerate()
+        .map(|(i, arg)| {
+            arg.into_string().unwrap_or_else(|_| {
+                invalid.get_or_insert(i + 1);
+                String::new()
+            })
+        })
+        .collect();
+    let parsed = cli.parse(argv);
+    let code = match if let Some(n) = invalid {
+        Err(usage(format!("argument {n} contains invalid Unicode")))
+    } else {
+        parsed.and_then(|_| run(&cli))
+    } {
         Ok(code) => code,
         Err(e) => cli.report(e),
     };

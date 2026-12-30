@@ -23,6 +23,9 @@ fn find(words: &[String]) -> Option<(&'static Json, usize)> {
             .map(|j| (j, n))
     })
 }
+fn find_exact(words: &[String]) -> Option<(&'static Json, usize)> {
+    find(words).filter(|&(_, n)| n == words.len())
+}
 pub fn closest<'a>(word: &str, known: &[&'a str]) -> Option<&'a str> {
     let mut prefix = known
         .iter()
@@ -62,10 +65,8 @@ fn unknown(s: &str) -> Error {
 }
 fn synopsis(c: &Json) -> String {
     let mut out = format!("tp {}", name(c));
-    let mut options = false;
     for a in c.arr("args") {
         if name(a).starts_with('-') {
-            options = true;
             continue;
         }
         out += &if a.yes("required") {
@@ -77,9 +78,7 @@ fn synopsis(c: &Json) -> String {
             out += "..."
         }
     }
-    if options {
-        out += " [options]"
-    }
+    out += " [options]";
     out
 }
 fn table(rows: impl IntoIterator<Item = (String, String)>) -> String {
@@ -157,7 +156,7 @@ fn help(words: &[String], p: &Paths) -> Result<String> {
             name(first)
         ));
     }
-    let (cmd, _) = find(words).ok_or_else(|| unknown(&q))?;
+    let (cmd, _) = find_exact(words).ok_or_else(|| unknown(&q))?;
     let mut msg = format!(
         "{}\n\nUSAGE\n  {}\n\nEXAMPLES\n  {}",
         cmd.s("description"),
@@ -219,7 +218,8 @@ impl Cli {
                 .copied()
                 .find(|a| name(a) == k || a.s("short") == k)
         };
-        self.json = !io::stdout().is_terminal();
+        let auto_json = !io::stdout().is_terminal();
+        self.json = auto_json;
         let mut words = vec![];
         // Determine output even when an earlier argument is invalid.
         for scan in [true, false] {
@@ -272,13 +272,21 @@ impl Cli {
                     value = Some("true")
                 } else {
                     let target = matches!(key, "--home" | "--host");
-                    if value.is_none() && !(target && it.peek().is_some_and(|s| s.starts_with('-')))
+                    if value.is_none()
+                        && it
+                            .peek()
+                            .is_some_and(|s| s.as_str() == "-" || !s.starts_with('-'))
                     {
                         value = it.next().map(String::as_str)
                     }
                     if scan {
-                        if canonical == "--output" && matches!(value, Some("json" | "text")) {
-                            self.json = value == Some("json")
+                        if canonical == "--output" {
+                            match value {
+                                Some("auto") => self.json = auto_json,
+                                Some("json") => self.json = true,
+                                Some("text") => self.json = false,
+                                _ => {}
+                            }
                         }
                         continue;
                     }
@@ -316,18 +324,6 @@ impl Cli {
         if words[0] == "settings" {
             words[0] = "config".into()
         }
-        if matches!(words[0].as_str(), "version" | "computer-use") {
-            self.command = words.remove(0);
-            if self.has("help") {
-                self.command = "help".into();
-                return Ok(());
-            }
-            if !words.is_empty() {
-                return Err(usage(format!("unexpected argument \"{}\"", words[0])));
-            }
-            self.words = words;
-            return Ok(());
-        }
         let found = find(&words);
         if self.has("help") {
             self.command = "help".into();
@@ -340,7 +336,22 @@ impl Cli {
             };
             return Ok(());
         }
-        let (cmd, n) = found.ok_or_else(|| unknown(&words.join(" ")))?;
+        let (cmd, n) = found.ok_or_else(|| {
+            let group = &words[0];
+            if commands()
+                .iter()
+                .any(|c| name(c).starts_with(&format!("{group} ")))
+            {
+                let err = if words.len() == 1 {
+                    usage(format!("missing subcommand for tp {group}"))
+                } else {
+                    unknown(&words.join(" "))
+                };
+                err.hint(format!("see: tp {group} --help"))
+            } else {
+                unknown(&words.join(" "))
+            }
+        })?;
         self.command = name(cmd).into();
         let rest = &words[n..];
         if n == 1 && words[0] == "config" && !rest.is_empty() {
@@ -362,7 +373,7 @@ impl Cli {
             }
             return Ok(());
         }
-        let invalid = |msg: String| usage(msg).hint(format!("usage: {}", synopsis(cmd)));
+        let invalid = |msg: String| usage(msg).hint(format!("see: tp {} --help", name(cmd)));
         let mut positionals = Vec::new();
         let mut tail = rest;
         for a in cmd.arr("args").iter().filter(|a| !name(a).starts_with('-')) {
@@ -402,18 +413,18 @@ impl Cli {
     }
     pub fn describe(&self, p: &Paths) -> Result {
         if self.command == "help" {
-            println!("{}", help(&self.words, p)?);
-            return Ok(());
+            return write_description(help(&self.words, p)?);
         }
         let q = self.words.join(" ");
         let mut d = SPEC.clone();
         d["version"] = json!(VERSION);
+        let exact = find_exact(&self.words).map(|(cmd, _)| name(cmd));
         let list = d["commands"].as_array_mut().unwrap();
         list.retain(|j| {
             q.is_empty()
                 || name(j) == q
                 || name(j).starts_with(&format!("{q} "))
-                || find(&self.words).is_some_and(|(v, _)| name(v) == name(j))
+                || exact == Some(name(j))
         });
         if list.is_empty() {
             return Err(unknown(&q));
@@ -421,8 +432,7 @@ impl Cli {
         for j in list {
             j.as_object_mut().unwrap().shift_remove("examples");
         }
-        println!("{d:#}");
-        Ok(())
+        write_description(format_args!("{d:#}"))
     }
     pub fn note(&self, msg: impl std::fmt::Display) {
         if !self.quiet {
@@ -430,14 +440,20 @@ impl Cli {
         }
     }
     pub fn emit(&self, data: Json, text: impl std::fmt::Display) -> Result {
-        if self.json {
-            writeln!(io::stdout(), "{data}")?
-        } else {
-            writeln!(io::stdout(), "{text}")?
-        }
+        self.write_output(data, text)?;
         Ok(())
     }
-    pub fn report(&self, e: Error) -> i32 {
+    pub fn write_output(&self, data: Json, text: impl std::fmt::Display) -> io::Result<()> {
+        if self.json {
+            writeln!(io::stdout(), "{data}")
+        } else {
+            writeln!(io::stdout(), "{text}")
+        }
+    }
+    pub fn report(&self, mut e: Error) -> i32 {
+        if e.kind == "usage" && e.hint.is_none() {
+            e.hint = Some("see: tp --help".into());
+        }
         if var("TP_DEBUG").is_some() {
             eprintln!("{e:?}\n{}", std::backtrace::Backtrace::force_capture())
         }
@@ -458,6 +474,14 @@ impl Cli {
             .find(|j| j["kind"] == e.kind)
             .and_then(|j| j["exit_code"].as_i64())
             .unwrap_or(1) as i32
+    }
+}
+
+pub fn write_description(text: impl std::fmt::Display) -> Result {
+    match writeln!(io::stdout(), "{text}") {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(e.into()),
     }
 }
 
