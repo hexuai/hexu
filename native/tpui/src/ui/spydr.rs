@@ -20,7 +20,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
-    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, hairline, label_at, lines_tooltip, menu_message, menu_row, model_menu,
+    ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, fold_row, growing_field, hairline, label_at, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
     segmented_control, select, stepper, stepper_size, text_field, toggle_switch, truncated_galley, wrapped_galley,
 };
@@ -1555,13 +1555,8 @@ impl Page<'_> {
         }
         ui.add_space(8.0);
         divider(ui);
-        let expanded = self.view.options;
-        let icon = if expanded { Icon::ChevronUp } else { Icon::ChevronDown };
         let defaults = Settings::default();
-        ui.horizontal_wrapped(|ui| {
-            if TextButton::new(ButtonKind::Ghost, "Run options").icon(icon).show(ui, &p).clicked() {
-                self.view.options = !expanded;
-            }
+        fold_row(ui, &p, "Run options", &mut self.view.options, |ui| {
             if reset_defaults(ui, &p, settings, &defaults, draft.depth.is_some() || draft.force_split) {
                 draft.depth = None;
                 draft.force_split = false;
