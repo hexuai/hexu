@@ -193,7 +193,7 @@ Captures crash logs and can run an agent (most-used agent/model/thinking) to tri
 
 ### Vibe mode
 
-**Vibe mode** (`Ctrl+Shift+J`): agents as record grooves/typefaces; actions play notes, pointer bends light, old captions drift. Repeating phrase = question (`J` jumps), resolving chord = done, silence = idle. Hold Space to dictate (release sends; tap stays open until Enter), ducking music 50%; words fly into label and pulse on send. Other boxes use `Ctrl+D`/mic. Built-in YOLO UI auto-enables on entry and restores on exit.
+**Vibe mode** (`Ctrl+Shift+J`): agents as record grooves/typefaces; actions play notes, pointer bends light, old captions drift. Repeating phrase = question (`J` jumps), resolving chord = done, silence = idle. Hold Space to dictate (release sends; tap stays open until Enter), ducking music 50%; words fly into label and pulse on send. Other boxes use `Ctrl+D`/mic. Entry and exit leave YOLO mode unchanged; the top bar's lightning button turns it on.
 
 Top bar / `S` crossfades (2 s) 9 styles ([recorded notes](../../native/tpui/assets/instruments) + local synth; macOS/Windows default audio, macOS prompts once for mic; Linux PipeWire/PulseAudio/ALSA/FFmpeg): **Orbit** (organ swells, cellos, violins), **Focus** (upright piano, drone), **Drive** (kick, synth bass, backbeat claps), **Reggae** (steelpan, offbeat guitar, organ), **Jazz** (muted trumpet, upright bass, brushed drums), **Chiptune** (C64 SID arps, sawtooth bass), **Marimba** (wooden bars, hand drums), **Erhu** (erhu, guzheng, dizi flute, pipa tremolo), **Classic** (bells on read, louder plucks on bigger edits, drums on commands).
 
