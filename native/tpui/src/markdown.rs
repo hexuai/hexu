@@ -1982,6 +1982,39 @@ fn build_inline_job(
     job
 }
 
+/// `text` with what stands between backticks as code. Any other mark stays as written.
+pub fn code_spans(text: &str) -> Vec<InlineSpan> {
+    let parts: Vec<&str> = text.split('`').collect();
+    let codes = parts.iter().skip(1).step_by(2);
+    if parts.len() % 2 == 0 || codes.clone().any(|code| code.trim().is_empty() || code.contains('\n')) {
+        return vec![InlineSpan::Text(text.to_owned())];
+    }
+    let span = |(i, part): (usize, &&str)| match i % 2 {
+        0 => InlineSpan::Text((*part).to_owned()),
+        _ => InlineSpan::Code((*part).to_owned()),
+    };
+    parts.iter().enumerate().filter(|(_, part)| !part.is_empty()).map(span).collect()
+}
+
+/// `spans` in lines of at most `width`, for text that is part of a control.
+pub fn inline_galley(
+    ui: &Ui,
+    spans: &[InlineSpan],
+    p: &Palette,
+    (weight, size): (Weight, f32),
+    color: Color32,
+    width: f32,
+) -> Arc<Galley> {
+    let mut job = build_inline_job(spans, p, size, weight, color);
+    for section in &mut job.sections {
+        section.format.line_height = Some(line_height(size, 1.4));
+    }
+    job.wrap.max_width = width;
+    let mut galley = ui.painter().layout_job(job);
+    align_filled_rows(&mut galley);
+    galley
+}
+
 /// `spans` for a small preview that cannot be clicked: in one color, with no fill behind code.
 pub fn preview_job(spans: &[InlineSpan], size: f32, color: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();

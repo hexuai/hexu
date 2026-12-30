@@ -1,10 +1,10 @@
 //! The form for a question an agent asks, with its options and an answer in the user's own words.
 
 use crate::icons::Icon;
-use crate::markdown::{CachedMarkdown, MdStyle, first_text, line_height};
-use crate::protocol::{ToolCallDetail, AgentPermissionRequest, PermissionAnswer, Question};
+use crate::markdown::{CachedMarkdown, InlineSpan, MdStyle, code_spans, first_text, inline_galley, line_height};
+use crate::protocol::{ToolCallDetail, AgentPermissionRequest, PermissionAnswer, Question, QuestionOption};
 use crate::state::tool_label;
-use crate::theme::{Palette, ui_font, ui_row};
+use crate::theme::{Palette, ui_font, ui_px, ui_row};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, cached_no_wrap_galley, key_hints, paint_cached_text,
     paint_checkbox, paint_hover, paint_icon, paint_meter, row_galley_top, selected_fill, text_field,
@@ -36,14 +36,20 @@ struct Form {
 struct Entry {
     question: Question,
     text: CachedMarkdown,
+    /// The label and the description of each option.
+    options: Vec<[Vec<InlineSpan>; 2]>,
     picked: BTreeSet<usize>,
     other: String,
 }
 
 impl Entry {
     fn new(question: Question) -> Self {
+        let option = |option: &QuestionOption| {
+            [&option.label, option.description.as_deref().unwrap_or_default()].map(code_spans)
+        };
         Self {
             text: CachedMarkdown::from_text(question.question.clone()),
+            options: question.options.iter().map(option).collect(),
             question,
             picked: BTreeSet::new(),
             other: String::new(),
@@ -390,14 +396,18 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     let badge_w = if index < DIGIT_KEYS.len() { 26.0 } else { 0.0 };
     let text_w = (width - TEXT_X - badge_w).max(40.0);
     let p = &p.when_selected(picked);
-    let label = wrapped_galley(ui, &option.label, ui_font(Weight::Medium, 13.0), p.foreground, text_w);
-    let filled = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
-    let description = filled(&option.description).map(|text| {
-        wrapped_galley(ui, &text, ui_font(Weight::Regular, 13.0), p.foreground_muted, text_w)
-    });
+    let on_row = if picked && p.win2k { Palette { surface2: p.surface1, ..*p } } else { p.on_card() };
+    let galley = |spans: &[InlineSpan], weight, color| {
+        inline_galley(ui, spans, &on_row, (weight, ui_px(13.0)), color, text_w)
+    };
+    let [name, about] = &entry.options[index];
+    let label = galley(name, Weight::Medium, p.foreground);
+    let has_text = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.is_empty());
+    let description = has_text(&option.description).then(|| galley(about, Weight::Regular, p.foreground_muted));
     let mono = FontId::monospace(style.code_font_size);
-    let preview = filled(&option.preview)
-        .map(|text| wrapped_galley(ui, &text, mono, p.foreground, text_w - 2.0 * PREVIEW_PAD.x));
+    let preview = option.preview.as_ref().filter(|text| !text.is_empty());
+    let preview =
+        preview.map(|text| wrapped_galley(ui, text, mono, p.foreground, text_w - 2.0 * PREVIEW_PAD.x));
 
     let mut height = 2.0 * OPTION_PAD.y + label.size().y;
     if let Some(text) = &description {
@@ -411,7 +421,8 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     let id = ui.scope_id().with((&entry.question.question, index));
     let resp = ui.interact(rect, id, Sense::click());
     let role = if multi { egui::Role::CheckBox } else { egui::Role::RadioButton };
-    resp.widget_info(|| egui::WidgetInfo::selected(role, true, picked, &option.label));
+    let name = || name.iter().map(InlineSpan::text).collect::<String>();
+    resp.widget_info(|| egui::WidgetInfo::selected(role, true, picked, name()));
     if !ui.is_rect_visible(rect) {
         return resp.clicked();
     }
@@ -648,6 +659,21 @@ mod tests {
         let left = |wanted: &str| texts.iter().find(|(text, _)| text == wanted).unwrap().1;
         assert_eq!(left("Which one?"), left("A"));
         assert_eq!(left("Which one?"), left("About A"));
+    }
+
+    #[test]
+    fn the_code_of_an_option_shows_no_backticks() {
+        let request = request(json!([{ "question": "Which one?", "header": "H", "options": [
+            { "label": "Run `make test`", "description": "`CI` runs it" },
+            { "label": "Odd ` mark", "description": "Empty `` marks" },
+        ] }]));
+        let mut form = form(&request);
+        let texts = lefts(&mut form);
+        for wanted in ["Run make test", "CI runs it", "Odd ` mark", "Empty `` marks"] {
+            assert!(texts.iter().any(|(text, _)| text == wanted), "{wanted}");
+        }
+        form.entries[0].toggle(0);
+        assert_eq!(form.entries[0].answer().as_deref(), Some("Run `make test`"), "the agent gets its own words");
     }
 
     #[test]
