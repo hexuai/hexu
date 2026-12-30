@@ -35,21 +35,21 @@ The host launcher receives a cleared environment with only OS profile, search pa
 
 ### Set smolvm limits
 
-In **Settings → Experimental**, select smolvm or use Auto when it resolves to smolvm. Set **Default session** to **One-shot** or **Persistent**. Adjust each slider or use its reset button. The same limits are available under **New machines** in the launcher.
+In **Settings → Experimental**, select smolvm or use Auto when it resolves to smolvm. Set **Default session** to **One-shot** or **Persistent**. Adjust each slider or use its reset button. The same limits are available under **Size of new machines** in the launcher. TPUI shows binary units, so 1 GB is 1024 MiB.
 
 | Setting | Default | TPUI range | smolvm flag |
 | --- | --- | --- | --- |
 | CPUs | 2 | 1 to 16 vCPUs | `--cpus` |
-| Memory | 2048 MiB | 512 to 32768 MiB | `--mem` |
-| Disk | 10 GiB | 1 to 128 GiB | `--storage` |
+| Memory | 2 GB | 0.5 to 32 GB | `--mem` |
+| Disk | 10 GB | 1 to 128 GB | `--storage` |
 
-TPUI passes these limits to `machine run` and `machine create`. **Disk** sets the capacity for image layers and guest data. It does not cap writes to a shared host folder or the space used by RAM snapshots. **Active** shows the existing machine's limits. Changing defaults leaves that machine unchanged.
+TPUI passes these limits to `machine run` and `machine create`. **Disk** sets the capacity for image layers and guest data. It does not cap writes to a shared host folder or the space used by RAM snapshots. The status of a persistent machine shows its limits. Changing defaults leaves that machine unchanged.
 
 [Manager](../../plugins/paseo-manager/README.md#action-reference) can inspect runtimes and machine status, configure defaults and manage an existing local session.
 
 ### Keep a smolvm machine
 
-With **Auto** or **smolvm** selected, open **New microVM agent** and choose **Persistent smolvm**. Use a version that supports `machine create --label` and `machine ls --json`. TPUI tracks one machine per canonical project folder. The machine keeps its state when you leave the panel or close TPUI.
+With **Auto** or **smolvm** selected, open **New microVM agent** and choose **Persistent**. Use a version that supports `machine create --label` and `machine ls --json`. TPUI tracks one machine per canonical project folder. The machine keeps its state when you leave the panel or close TPUI.
 
 1. Select **Create and start** for a new machine. Use a trusted image whose default workload is safe to start. If TPUI already has a record for the folder, it checks `smolvm machine ls --json` and attaches to the matching machine.
 2. When the status reads **Running**, choose **Run in microVM**. Each prompt starts a new `machine exec` in `/workspace`. Guest files and background processes can persist between prompts. The harness controls its own conversation history.
@@ -58,7 +58,7 @@ With **Auto** or **smolvm** selected, open **New microVM agent** and choose **Pe
 
 TPUI probes for [RAM pause and resume](https://github.com/smol-machines/smolvm/blob/main/docs/pause-resume.md) and starts compatible machines with `--branchable`. **Suspend** uses `machine pause`. Host-backed image layers such as an unpacked root directory can prevent capture. Use a compatible image archive instead. Saved RAM can contain secrets. The shared host directory can change while the machine is suspended.
 
-After an interruption or external change, choose **Refresh status**. TPUI checks the ownership label, mount and network policy before each operation. After an interrupted create, TPUI also checks the resource limits before adopting the machine. If the machine is gone, TPUI clears its private record. If the selected image or access settings change, restore the original settings or destroy the machine before creating another. Settings changes do not revoke a running machine's existing access. A failed resume never triggers a fresh boot.
+After an interruption or external change, choose **Check again** beside its status. TPUI checks the ownership label, mount and network policy before each operation. After an interrupted create, TPUI also checks the resource limits before adopting the machine. If the machine is gone, TPUI clears its private record. If the selected image or access settings change, restore the original settings or destroy the machine before creating another. Settings changes do not revoke a running machine's existing access. A failed resume never triggers a fresh boot.
 
 ### Firecracker guest bundle
 

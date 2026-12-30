@@ -60,19 +60,6 @@ impl MicroVmBackend {
             Unknown => "Unsupported backend",
         }
     }
-
-    pub fn suspend(self) -> &'static str {
-        match self {
-            Firecracker => "RAM snapshots via the Firecracker API",
-            Tart => "RAM suspend with compatible guests (Linux from Tart 2.42)",
-            SmolVm => "RAM pause and resume on branchable machines",
-            DockerSandbox => "Local stop keeps files only",
-            Edera => "Zone suspend and version-dependent RAM export",
-            Lima => "RAM snapshots only with running, mount-free QEMU guests",
-            AppleContainer | Libkrun => "No portable RAM resume",
-            _ => "Resume support depends on the launcher",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +128,12 @@ impl Runtime {
 pub struct Report(Vec<(MicroVmBackend, Result<Runtime, &'static str>)>);
 
 impl Report {
+    #[cfg(test)]
+    pub fn of_custom(program: &str) -> Self {
+        let runtime = Runtime { backend: Custom, program: program.into(), smol: Default::default(), resource: None };
+        Self(vec![(Custom, Ok(runtime))])
+    }
+
     pub fn resolve(&self, choice: MicroVmBackend, settings: &Settings) -> Result<&Runtime, &'static str> {
         if choice == Auto {
             return self
@@ -206,9 +199,20 @@ pub fn launch(ctx: egui::Context, runtime: Runtime, settings: Settings, folder: 
 pub struct Panel {
     pub target: Option<(String, String, String)>,
     pub prompt: String,
+    /// Whether the task field takes the focus once it is drawn.
+    pub starts_typing: bool,
     pub result: Option<(MicroVmBackend, Job<String>)>,
     pub persistent: bool,
+    /// The last question to the machine of the workspace.
     pub session: Option<Job<smol::Session>>,
+    /// What that question does, for the reader.
+    pub doing: &'static str,
+    /// Whether its answer has been taken.
+    pub settled: bool,
+    /// The last answer that tells about the machine.
+    pub machine: Option<Job<smol::Session>>,
+    /// What the last task of the machine printed, or why an action failed.
+    pub output: Option<Result<String, String>>,
     pub confirm_destroy: Option<String>,
 }
 
