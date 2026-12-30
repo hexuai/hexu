@@ -9,7 +9,8 @@ use crate::ui::widgets::{
     paint_icon_at, paint_selection, paint_spinner, paint_status_indicator, paint_win2k_icon, truncated_galley,
 };
 use crate::ui::{composer_light, glass, home};
-use crate::win2k::{self, Edge, Win2kIcon};
+use crate::macos9;
+use crate::win2k::{self, Edge, Glyph, Win2kIcon};
 use crate::winxp;
 use crate::{flow, motion};
 use egui::emath::GuiRounding as _;
@@ -238,17 +239,60 @@ pub(super) fn show(ui: &mut Ui, outer: &Palette, p: &Palette, d: &AppConfig, sce
     if !ui.is_rect_visible(rect) {
         return;
     }
+    let radius = if p.win2k || p.macos9 { 0 } else { RADIUS };
     let shadow = egui::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(if outer.dark { 90 } else { 34 }) };
-    ui.painter().add(shadow.as_shape(rect, CornerRadius::same(RADIUS)));
+    ui.painter().add(shadow.as_shape(rect, CornerRadius::same(radius)));
     if let Some(material) = p.glass {
-        glass::paint_preview_aurora(ui.painter(), rect, CornerRadius::same(RADIUS), material);
+        glass::paint_preview_aurora(ui.painter(), rect, CornerRadius::same(radius), material);
     } else {
-        ui.painter().rect_filled(rect, RADIUS, p.surface_sidebar);
+        ui.painter().rect_filled(rect, radius, p.surface_sidebar);
     }
     let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     inside.set_clip_rect(rect.shrink(1.0).intersect(ui.clip_rect()));
     paint(&mut inside, p, d, scene, rect);
-    ui.painter().rect_stroke(rect, RADIUS, Stroke::new(1.0, outer.border_accent), StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, outer.border_accent), StrokeKind::Inside);
+}
+
+/// The title bar that a classic theme draws for the `window`. Returns where it ends.
+fn paint_titlebar(painter: &Painter, p: &Palette, window: Rect) -> f32 {
+    let bar = window.with_max_y(window.top() + ui_row(18.0));
+    if p.macos9 {
+        macos9::preview_bar(painter, bar);
+        return bar.bottom();
+    }
+    let title = |bar: Rect, right: f32| {
+        let left = bar.left() + 9.0;
+        text(painter, left, bar.center().y, (right - left - 5.0).max(20.0), "TurboPaseo", Weight::Bold, Color32::WHITE);
+        bar.bottom()
+    };
+    if p.win2k {
+        let bar = bar.translate(Vec2::new(0.0, 3.0)).shrink2(Vec2::new(3.0, 0.0));
+        win2k::paint_caption(painter, bar, win2k::CAPTION);
+        let size = Vec2::new(15.0, 13.0);
+        let mut at = Pos2::new(bar.right() - 2.0 - size.x, (bar.center().y - size.y * 0.5).round());
+        for (glyph, step) in [(Glyph::Cross, size.x + 2.0), (Glyph::Maximize, size.x), (Glyph::Minimize, 0.0)] {
+            let button = Rect::from_min_size(at, size);
+            win2k::paint_bevel(painter, button, win2k::FACE, Edge::Raised);
+            win2k::paint_glyph(painter, glyph, button.center(), Color32::BLACK);
+            at.x -= step;
+        }
+        return title(bar, at.x);
+    }
+    if p.winxp {
+        winxp::paint_titlebar(painter, bar, true, true);
+        let size = Vec2::splat(11.0);
+        let mut at = Pos2::new(bar.right() - 5.0 - size.x, (bar.center().y - size.y * 0.5).round());
+        for (kind, step) in [
+            (winxp::CaptionKind::Close, size.x + 2.0),
+            (winxp::CaptionKind::Maximize, size.x + 2.0),
+            (winxp::CaptionKind::Minimize, 0.0),
+        ] {
+            winxp::paint_caption_button(painter, Rect::from_min_size(at, size), kind, true, false, false, false);
+            at.x -= step;
+        }
+        return title(bar, at.x);
+    }
+    window.top()
 }
 
 fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
@@ -259,28 +303,8 @@ fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
     let parts = Parts::of(d, scene);
     let is_home = scene == Scene::Home;
     let painter = &ui.painter().clone();
-    let mut rect = rect;
-    if p.winxp {
-        let title_h = ui_row(18.0);
-        let titlebar = rect.with_max_y(rect.top() + title_h);
-        winxp::paint_titlebar(painter, titlebar, true, true);
-        let btn_s = 11.0;
-        let close = Rect::from_min_size(
-            Pos2::new(titlebar.right() - btn_s - 5.0, (titlebar.center().y - btn_s * 0.5).round()),
-            Vec2::splat(btn_s),
-        );
-        let max = close.translate(Vec2::new(-(btn_s + 2.0), 0.0));
-        let min = max.translate(Vec2::new(-(btn_s + 2.0), 0.0));
-        for (btn, kind) in [
-            (min, winxp::CaptionKind::Minimize),
-            (max, winxp::CaptionKind::Maximize),
-            (close, winxp::CaptionKind::Close),
-        ] {
-            winxp::paint_caption_button(painter, btn, kind, true, false, false, false);
-        }
-        text(painter, titlebar.left() + 9.0, titlebar.center().y, (min.left() - titlebar.left() - 14.0).max(20.0), "TurboPaseo", Weight::Bold, Color32::WHITE);
-        rect.min.y = titlebar.bottom();
-    }
+    let is_classic = p.classic_controls();
+    let rect = rect.with_min_y(paint_titlebar(painter, p, rect));
     let bar = ui_row(26.0);
     let side = (rect.width() * 0.35).clamp(172.0, 184.0).min(rect.width() * 0.4).round();
     let split = rect.left() + side;
@@ -295,22 +319,28 @@ fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
     let behind = painter.add(egui::Shape::Noop);
     let width = text(painter, split + 7.0, middle, main.width() - 14.0, name, Weight::Medium, p.foreground);
     let tab = Rect::from_center_size(Pos2::new(split + 7.0 + width * 0.5, middle), Vec2::new(width + 14.0, ui_row(18.0)));
-    if p.winxp {
-        winxp::paint_tab(painter, tab.with_max_y(main.top()), true, false, winxp::WINDOW);
+    if is_classic {
+        let tab = tab.with_max_y(main.top());
+        if p.winxp {
+            winxp::paint_tab(painter, tab, true, false, winxp::WINDOW);
+        } else if p.macos9 {
+            macos9::tab(painter, tab, true, false);
+        } else {
+            win2k::paint_tab(painter, tab, true);
+        }
         text(painter, split + 7.0, middle, main.width() - 14.0, name, Weight::Medium, p.foreground);
     } else {
         painter.set(behind, egui::Shape::rect_filled(tab.round_to_pixels(ui.pixels_per_point()), 4, p.surface3));
     }
-    // Classic Windows themes put the message box below the conversation instead of inside it.
-    let below = if p.win2k || p.winxp { 0.0 } else { 10.0 };
+    // The classic themes put the message box below the conversation instead of inside it.
+    let below = if is_classic { 0.0 } else { 10.0 };
     let composer = Rect::from_min_max(
         Pos2::new(main.left() + 10.0, main.bottom() - below - ui_row(42.0)),
         main.max - Vec2::new(10.0, below),
     );
-    let page = if p.win2k || p.winxp { main.with_max_y(composer.top() - 5.0) } else { main };
-    if !(p.win2k && is_home) {
-        let radius = if p.winxp { 2 } else { 7 };
-        painter.rect(page, radius, p.surface0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    let page = if is_classic { main.with_max_y(composer.top() - 5.0) } else { main };
+    if !(is_classic && is_home) {
+        paint_panel(painter, p, page);
     }
     let above = Rect::from_min_max(main.min + Vec2::new(10.0, 10.0), Pos2::new(composer.right(), page.bottom().min(composer.top()) - 6.0));
     if is_home {
@@ -446,8 +476,11 @@ fn paint_sidebar(painter: &Painter, p: &Palette, d: &AppConfig, parts: &Parts, s
     } else if p.winxp {
         let tree = Rect::from_min_max(Pos2::new(area.left() + 5.0, y - 3.0), area.max - Vec2::new(5.0, 6.0));
         winxp::paint_well(painter, tree);
+    } else if p.macos9 {
+        let tree = Rect::from_min_max(Pos2::new(area.left() + 5.0, y - 3.0), area.max - Vec2::new(5.0, 6.0));
+        macos9::field(painter, tree, false, false);
     }
-    let inset = if p.win2k || p.winxp { 7.0 } else { 5.0 };
+    let inset = if p.classic_controls() { 7.0 } else { 5.0 };
     let height = scaled("row", d.density.sidebar_row_height());
     let gap = scaled("gap", d.density.sidebar_row_spacing());
     let group = scaled("group", d.density.sidebar_group_gap());
@@ -573,9 +606,10 @@ fn paint_composer(painter: &Painter, p: &Palette, d: &AppConfig, scene: Scene, a
         text(painter, area.left() + 2.0, button.center().y, area.width() - 32.0, &how, Weight::Regular, p.foreground);
         return;
     }
-    painter.rect(area, 7, p.surface1, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
+    let radius = if p.macos9 { 4 } else { 7 };
+    painter.rect(area, radius, p.surface1, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
     if scene != Scene::Home && d.animate_interface && !motion::is_calm() {
-        composer_light::show_sample(painter, p, area, 7);
+        composer_light::show_sample(painter, p, area, radius);
     }
     let y = area.top() + ui_row(13.0);
     text(painter, area.left() + 9.0, y, area.width() - 18.0, "Message the agent", Weight::Regular, p.foreground_muted);
@@ -586,7 +620,13 @@ fn paint_composer(painter: &Painter, p: &Palette, d: &AppConfig, scene: Scene, a
 }
 
 fn paint_overview(painter: &Painter, p: &Palette, area: Rect) {
-    painter.rect(area, 7, p.surface0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    if p.win2k {
+        win2k::paint_bevel(painter, area, win2k::FACE, Edge::Raised);
+    } else if p.classic_controls() {
+        painter.rect(area, 4, p.surface1, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
+    } else {
+        painter.rect(area, 7, p.surface0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    }
     let (left, room) = (area.left() + 10.0, area.width() - 20.0);
     let line = ui_row(17.0);
     let mut y = area.top() + 7.0 + line * 0.5;
@@ -673,7 +713,13 @@ fn paint_panel(painter: &Painter, p: &Palette, rect: Rect) {
         win2k::paint_bevel(painter, rect, win2k::WINDOW, Edge::Sunken);
         return;
     }
-    let radius = if p.winxp { 2 } else { 7 };
+    let radius = if p.macos9 {
+        0
+    } else if p.winxp {
+        2
+    } else {
+        7
+    };
     painter.rect(rect, radius, p.surface0, Stroke::new(1.0, p.border), StrokeKind::Inside);
 }
 
@@ -694,14 +740,18 @@ fn paint_sent(painter: &Painter, p: &Palette, right: f32, top: f32, message: &st
     let galley = painter.layout_no_wrap(message.to_owned(), ui_font(Weight::Regular, TEXT), p.foreground);
     let size = Vec2::new((galley.size().x + 16.0).ceil(), ui_row(21.0));
     let bubble = Rect::from_min_size(Pos2::new(right - size.x, top), size);
-    painter.rect_filled(bubble, if p.win2k { 0 } else { 6 }, p.surface3);
+    if p.macos9 {
+        painter.rect(bubble, 0, p.surface3, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    } else {
+        painter.rect_filled(bubble, if p.win2k { 0 } else { 6 }, p.surface3);
+    }
     painter.galley(top_left(painter, bubble.left() + 8.0, bubble.center().y, galley.size().y), galley, p.foreground);
     bubble.bottom()
 }
 
 /// A button as wide as its label that ends at `right`, or starts at `left`.
 fn paint_small_button(painter: &Painter, p: &Palette, left: Option<f32>, right: f32, cy: f32, label: &str) -> Rect {
-    let ink = if p.win2k { Color32::BLACK } else { p.on_accent(p.accent) };
+    let ink = if p.win2k || p.macos9 { Color32::BLACK } else { p.on_accent(p.accent) };
     let galley = painter.layout_no_wrap(label.to_owned(), ui_font(Weight::Medium, TEXT), ink);
     let size = Vec2::new((galley.size().x + 18.0).ceil(), ui_row(19.0));
     let top = (cy - size.y * 0.5).round();
@@ -710,6 +760,8 @@ fn paint_small_button(painter: &Painter, p: &Palette, left: Option<f32>, right: 
         win2k::paint_bevel(painter, rect, win2k::FACE, Edge::Raised);
     } else if p.winxp {
         winxp::paint_button(painter, rect, winxp::XpButtonKind::Primary, false, false, false, false);
+    } else if p.macos9 {
+        macos9::frame(painter, rect, macos9::FACE, false);
     } else {
         painter.rect_filled(rect, 5, p.accent);
     }
@@ -768,6 +820,8 @@ fn paint_field(painter: &Painter, p: &Palette, rect: Rect, value: &str) {
         win2k::paint_bevel(painter, rect, win2k::WINDOW, Edge::Sunken);
     } else if p.winxp {
         winxp::paint_field_frame(painter, rect, false, false);
+    } else if p.macos9 {
+        macos9::field(painter, rect, false, false);
     } else {
         painter.rect(rect, 5, p.surface1, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
     }
@@ -849,7 +903,7 @@ fn paint_computer_use(painter: &Painter, p: &Palette, area: Rect, time: Option<f
     paint_small_button(painter, p, None, body.right(), area.top() + ui_row(12.0), "Take over");
 
     let screen = body.with_min_y(body.top() + PANEL_PAD);
-    painter.rect_filled(screen, if p.win2k || p.winxp { 0 } else { 5 }, p.surface3);
+    painter.rect_filled(screen, if p.classic_controls() { 0 } else { 5 }, p.surface3);
     let window = screen.shrink2(Vec2::new((screen.width() * 0.1).round(), (screen.height() * 0.09).round()));
     let page = paint_titled_panel(painter, p, window, Icon::Globe, "shop.example.com/checkout");
     let line = ui_row(15.0);
