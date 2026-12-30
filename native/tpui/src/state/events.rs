@@ -391,7 +391,7 @@ impl AppState {
                     self.board.disconnect();
                     self.cua.disconnect();
                     self.manager.disconnect();
-                    self.stop_resource_qos(ctx);
+                    self.stop_resource_qos(ctx, "Daemon disconnected");
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.

@@ -92,16 +92,20 @@ impl Metrics {
 
 type Processes<'a> = BTreeMap<Identity, &'a String>;
 
-pub(super) fn plan(
-    processes: &Processes<'_>,
+pub(super) fn plan<'a>(
+    processes: &Processes<'a>,
     history: &BTreeMap<String, History>,
     entries: &[Change],
     planned: &mut Vec<Change>,
     pressure: Pressure,
     report: &mut Report,
-) {
+) -> BTreeSet<&'a str> {
+    #[cfg(target_os = "linux")]
+    let mut cpu_limited = BTreeSet::new();
+    #[cfg(not(target_os = "linux"))]
+    let cpu_limited = BTreeSet::new();
     if processes.is_empty() {
-        return;
+        return cpu_limited;
     }
     let previous: BTreeMap<_, _> = entries.iter().map(|c| ((c.process, &c.control), c)).collect();
     #[cfg(target_os = "linux")]
@@ -225,12 +229,10 @@ pub(super) fn plan(
         }
         #[cfg(target_os = "linux")]
         if limited {
-            let detail = "No writable CPU cgroup or permission to restore nice";
-            let action = format!("PID {} CPU priority unchanged", process.pid);
-            report.error = Some(format!("{action}: {detail}"));
-            report.diagnostic(decision(DecisionKind::Refused, action).detail(detail));
+            cpu_limited.insert(agent.as_str());
         }
     }
+    cpu_limited
 }
 
 fn lower(control: &Control, original: i32, target: i32) -> bool {

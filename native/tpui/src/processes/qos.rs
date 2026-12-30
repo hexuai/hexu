@@ -13,6 +13,8 @@ const MIB: u64 = 1 << 20;
 const COOLDOWN: Duration = Duration::from_secs(10);
 const LOG_LIMIT: usize = 200;
 const JOURNAL: &str = "qos-restore-v1.json";
+pub(super) const CPU_LIMIT_NOTICE: &str =
+    "CPU priority unchanged: no writable group or permission to restore nice";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -58,34 +60,41 @@ const RECOVER: (f32, f32, u64, f32) = (75., 82., 50 * MIB, 0.10);
 pub fn policy_summary() -> String {
     format!(
         "Throttle after 2 samples at {:.0}% CPU, {:.0}% RAM, {} MiB/s disk I/O, or {:.0}% free disk space or less. Recovery uses {:.0}% CPU, {:.0}% RAM, {} MiB/s and {:.0}% free space, with 3 quiet samples and a {} s cooldown.",
-        ENTER.0, ENTER.1, ENTER.2 / MIB, ENTER.3 * 100.,
-        RECOVER.0, RECOVER.1, RECOVER.2 / MIB, RECOVER.3 * 100., COOLDOWN.as_secs()
+        ENTER.0,
+        ENTER.1,
+        ENTER.2 / MIB,
+        ENTER.3 * 100.,
+        RECOVER.0,
+        RECOVER.1,
+        RECOVER.2 / MIB,
+        RECOVER.3 * 100.,
+        COOLDOWN.as_secs()
     )
 }
 
 pub fn agent_policy_summary() -> String {
     format!(
         "Focused and High priority agents are protected. Low and Background agents yield under pressure. Normal agents yield at {AGENT_CPU:.0}% of one CPU core, {} MiB/s disk I/O, or the greater of {} MiB and one eighth of host RAM.",
-        AGENT_DISK / MIB, AGENT_MEMORY / MIB,
+        AGENT_DISK / MIB,
+        AGENT_MEMORY / MIB,
     )
 }
 
 impl Pressure {
-
     fn readings(self) -> String {
-        let free = self.free.map_or("unknown".into(), |free| format!("{:.1}%", free * 100.));
+        let free = self
+            .free
+            .map_or("unknown".into(), |free| format!("{:.1}%", free * 100.));
         format!(
             "CPU {:.1}% · RAM {:.1}% · Disk I/O {:.1} MiB/s · Free disk {free}",
-            self.cpu, self.memory, self.disk as f64 / MIB as f64
+            self.cpu,
+            self.memory,
+            self.disk as f64 / MIB as f64
         )
     }
 
     fn reason(self, recovering: bool) -> Option<&'static str> {
-        let (cpu, memory, disk, free) = if recovering {
-            RECOVER
-        } else {
-            ENTER
-        };
+        let (cpu, memory, disk, free) = if recovering { RECOVER } else { ENTER };
         if self.cpu >= cpu {
             Some("CPU saturation")
         } else if self.memory >= memory {
@@ -129,8 +138,8 @@ impl History {
         load: &Load,
         total_memory: u64,
     ) -> bool {
-        let raised =
-            matches!(self.priority, Priority::Low | Priority::Background) && priority == Priority::Normal;
+        let raised = matches!(self.priority, Priority::Low | Priority::Background)
+            && priority == Priority::Normal;
         self.priority = priority;
         self.protected = if focused {
             Some("Focused agent")
@@ -139,7 +148,10 @@ impl History {
         } else {
             None
         };
-        if let Some(reason) = self.protected.or(raised.then_some("Priority raised to Normal")) {
+        if let Some(reason) = self
+            .protected
+            .or(raised.then_some("Priority raised to Normal"))
+        {
             self.restore_reason = reason;
             self.busy = 0;
             self.quiet = 0;
@@ -147,8 +159,9 @@ impl History {
             self.changed = Some(now);
             return false;
         }
-        let runaway =
-            load.cpu >= AGENT_CPU || load.disk >= AGENT_DISK || load.memory >= (total_memory / 8).max(AGENT_MEMORY);
+        let runaway = load.cpu >= AGENT_CPU
+            || load.disk >= AGENT_DISK
+            || load.memory >= (total_memory / 8).max(AGENT_MEMORY);
         let reason = pressure
             .reason(self.active)
             .filter(|_| priority != Priority::Normal || runaway);
@@ -162,7 +175,9 @@ impl History {
             self.quiet = self.quiet.saturating_add(1);
             self.busy = 0;
         }
-        let cooled = self.changed.is_none_or(|t| now.duration_since(t) >= COOLDOWN);
+        let cooled = self
+            .changed
+            .is_none_or(|t| now.duration_since(t) >= COOLDOWN);
         if cooled && ((!self.active && self.busy >= 2) || (self.active && self.quiet >= 3)) {
             self.active = !self.active;
             if !self.active {
@@ -192,7 +207,11 @@ struct Identity {
 enum Control {
     Nice(Identity),
     Io(Identity),
-    Weight { group: String, inode: u64, cpu: bool },
+    Weight {
+        group: String,
+        inode: u64,
+        cpu: bool,
+    },
     Background,
     Class,
 }
@@ -267,7 +286,11 @@ impl Change {
     }
 
     fn transition(&self, lowering: bool) -> String {
-        let (from, to) = if lowering { (self.original, self.applied) } else { (self.applied, self.original) };
+        let (from, to) = if lowering {
+            (self.original, self.applied)
+        } else {
+            (self.applied, self.original)
+        };
         let value = |raw| {
             if matches!(self.control, Control::Io(_)) {
                 let label = match raw >> 13 {
@@ -303,16 +326,26 @@ impl Report {
 
     fn diagnostic(&mut self, event: QosEvent) {
         if !self.recent.iter().any(|old| {
-            old.agent == event.agent && old.kind == event.kind && old.trigger == event.trigger
-                && old.action == event.action && old.detail == event.detail
+            old.agent == event.agent
+                && old.kind == event.kind
+                && old.trigger == event.trigger
+                && old.action == event.action
+                && old.detail == event.detail
         }) {
             self.log(event);
         }
     }
 
     fn fail(&mut self, message: String) {
-        self.diagnostic(QosEvent::new(DecisionKind::Error, None, "QoS journal", "No change made by this operation".into())
-            .detail(message.clone()));
+        self.diagnostic(
+            QosEvent::new(
+                DecisionKind::Error,
+                None,
+                "QoS journal",
+                "No change made by this operation".into(),
+            )
+            .detail(message.clone()),
+        );
         self.error = Some(message);
     }
 }
@@ -397,26 +430,44 @@ impl Journal {
                 return true;
             }
             let reason = reason(entry);
-            let event = |kind, action| QosEvent::new(kind, Some(&entry.agent), reason, action).measured(pressure);
+            let event = |kind, action| {
+                QosEvent::new(kind, Some(&entry.agent), reason, action).measured(pressure)
+            };
             match apply(entry, false) {
                 Ok(true) => report.log(event(DecisionKind::Restored, entry.transition(false))),
-                Ok(false) => report.log(event(DecisionKind::Skipped, format!("{} unchanged", entry.target()))
-                    .detail("Process identity or scheduling value changed outside Auto-optimize")),
+                Ok(false) => report.log(
+                    event(
+                        DecisionKind::Skipped,
+                        format!("{} unchanged", entry.target()),
+                    )
+                    .detail("Process identity or scheduling value changed outside Auto-optimize"),
+                ),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    report.log(event(DecisionKind::Skipped, format!("{} unchanged", entry.target()))
-                        .detail("Process or control no longer exists"));
+                    report.log(
+                        event(
+                            DecisionKind::Skipped,
+                            format!("{} unchanged", entry.target()),
+                        )
+                        .detail("Process or control no longer exists"),
+                    );
                 }
                 Err(err) => {
                     let detail = if err.kind() == io::ErrorKind::PermissionDenied
                         && matches!(entry.control, Control::Nice(_))
                     {
-                        "cannot raise nice without privilege, takes effect on next process start".to_owned()
+                        "cannot raise nice without privilege, takes effect on next process start"
+                            .to_owned()
                     } else {
                         err.to_string()
                     };
                     report.error = Some(format!("Could not restore {}: {detail}", entry.target()));
-                    report.diagnostic(event(DecisionKind::Error, format!("Failed to restore {}", entry.transition(false)))
-                        .detail(detail));
+                    report.diagnostic(
+                        event(
+                            DecisionKind::Error,
+                            format!("Failed to restore {}", entry.transition(false)),
+                        )
+                        .detail(detail),
+                    );
                     return true;
                 }
             }
@@ -429,7 +480,13 @@ impl Journal {
         }
     }
 
-    fn apply(&mut self, mut changes: Vec<Change>, report: &mut Report, history: &BTreeMap<String, History>, pressure: Pressure) {
+    fn apply(
+        &mut self,
+        mut changes: Vec<Change>,
+        report: &mut Report,
+        history: &BTreeMap<String, History>,
+        pressure: Pressure,
+    ) {
         self.denied.retain(|_, (at, _)| at.elapsed() < COOLDOWN);
         changes.retain(|entry| {
             if let Some((_, message)) = self.denied.get(&(entry.process, entry.control.clone())) {
@@ -445,7 +502,9 @@ impl Journal {
         self.entries.extend(changes);
         if let Err(error) = self.save() {
             self.entries.truncate(old);
-            report.fail(format!("Skipped changes, could not save QoS journal: {error}"));
+            report.fail(format!(
+                "Skipped changes, could not save QoS journal: {error}"
+            ));
             return;
         }
         let mut index = 0;
@@ -456,15 +515,22 @@ impl Journal {
                 return true;
             }
             let trigger = history[&entry.agent].trigger();
-            let event = |kind, action| QosEvent::new(kind, Some(&entry.agent), &trigger, action).measured(Some(pressure));
+            let event = |kind, action| {
+                QosEvent::new(kind, Some(&entry.agent), &trigger, action).measured(Some(pressure))
+            };
             match native::apply(entry, true) {
                 Ok(true) => {
                     report.log(event(DecisionKind::Throttled, entry.transition(true)));
                     true
                 }
                 Ok(false) => {
-                    report.diagnostic(event(DecisionKind::Skipped, format!("{} unchanged", entry.target()))
-                        .detail("Process identity or scheduling value changed before the write"));
+                    report.diagnostic(
+                        event(
+                            DecisionKind::Skipped,
+                            format!("{} unchanged", entry.target()),
+                        )
+                        .detail("Process identity or scheduling value changed before the write"),
+                    );
                     false
                 }
                 Err(err) => {
@@ -503,6 +569,7 @@ pub(super) struct Engine {
     pub report: Report,
     retry: Option<Instant>,
     policy: Option<Policy>,
+    cpu_limited: BTreeSet<String>,
 }
 
 impl Engine {
@@ -513,22 +580,39 @@ impl Engine {
         let previous = self.policy.replace(policy.clone());
         if let Some(previous) = previous {
             let agents: BTreeSet<_> = previous.agents.keys().chain(policy.agents.keys()).collect();
-            let label = |priority: Option<&Priority>| priority.map_or("Outside policy", |p| p.label());
+            let label =
+                |priority: Option<&Priority>| priority.map_or("Outside policy", |p| p.label());
             for id in agents {
                 let before = previous.agents.get(id);
                 let after = policy.agents.get(id);
                 if before != after {
-                    self.report.log(QosEvent::new(DecisionKind::PolicyChanged, Some(id), "Agent policy updated",
-                        format!("{} → {}", label(before), label(after))));
+                    self.report.log(QosEvent::new(
+                        DecisionKind::PolicyChanged,
+                        Some(id),
+                        "Agent policy updated",
+                        format!("{} → {}", label(before), label(after)),
+                    ));
                 }
             }
             if previous.focus != policy.focus {
-                self.report.log(QosEvent::new(DecisionKind::PolicyChanged, policy.focus.as_deref(), "Focus changed",
-                    format!("Focus: {} → {}", previous.focus.as_deref().unwrap_or("None"), policy.focus.as_deref().unwrap_or("None"))));
+                self.report.log(QosEvent::new(
+                    DecisionKind::PolicyChanged,
+                    policy.focus.as_deref(),
+                    "Focus changed",
+                    format!(
+                        "Focus: {} → {}",
+                        previous.focus.as_deref().unwrap_or("None"),
+                        policy.focus.as_deref().unwrap_or("None")
+                    ),
+                ));
             }
         } else {
-            self.report.log(QosEvent::new(DecisionKind::PolicyChanged, None, "Policy enabled",
-                "Auto-optimize policy activated".into()));
+            self.report.log(QosEvent::new(
+                DecisionKind::PolicyChanged,
+                None,
+                "Policy enabled",
+                "Auto-optimize policy activated".into(),
+            ));
         }
     }
 
@@ -543,7 +627,8 @@ impl Engine {
             return false;
         }
         let Some(dir) = crate::session::state_dir() else {
-            self.report.fail("QoS needs a private state directory".into());
+            self.report
+                .fail("QoS needs a private state directory".into());
             return false;
         };
         match Journal::open(dir) {
@@ -563,10 +648,16 @@ impl Engine {
 
     pub(super) fn reset(&mut self, reason: &'static str) {
         if self.policy.take().is_some() {
-            self.report.log(QosEvent::new(DecisionKind::PolicyChanged, None, reason, "Auto-optimize policy deactivated".into()));
+            self.report.log(QosEvent::new(
+                DecisionKind::PolicyChanged,
+                None,
+                reason,
+                "Auto-optimize policy deactivated".into(),
+            ));
         }
         self.report.headroom = None;
         self.history.clear();
+        self.cpu_limited.clear();
         self.metrics = Default::default();
         self.retry = None;
         if self.journal.is_none()
@@ -584,7 +675,12 @@ impl Engine {
         }
     }
 
-    pub(super) fn sample(&mut self, snapshot: &ProcessSnapshot, policy: &Policy, show_headroom: bool) {
+    pub(super) fn sample(
+        &mut self,
+        snapshot: &ProcessSnapshot,
+        policy: &Policy,
+        show_headroom: bool,
+    ) {
         self.record_policy(policy);
         if !self.open() {
             return;
@@ -599,7 +695,10 @@ impl Engine {
             let Owner::Agent { id, .. } = &p.owner else {
                 continue;
             };
-            if p.pid <= 1 || p.pid == std::process::id() || p.started == 0 || !policy.agents.contains_key(id)
+            if p.pid <= 1
+                || p.pid == std::process::id()
+                || p.started == 0
+                || !policy.agents.contains_key(id)
             {
                 continue;
             }
@@ -627,23 +726,38 @@ impl Engine {
                 &load,
                 snapshot.total_memory,
             );
-            if !history.active && !was_active
+            if !history.active
+                && !was_active
                 && let Some(reason) = pressure.reason(false)
                 && let Some(detail) = history.protected
             {
-                self.report.diagnostic(QosEvent::new(DecisionKind::Skipped, Some(id), reason, "Priority unchanged".into())
+                self.report.diagnostic(
+                    QosEvent::new(
+                        DecisionKind::Skipped,
+                        Some(id),
+                        reason,
+                        "Priority unchanged".into(),
+                    )
                     .measured(Some(pressure))
-                    .detail(detail));
+                    .detail(detail),
+                );
             }
         }
         processes.retain(|_, id| self.history[*id].active);
         let journal = self.journal.as_mut().unwrap();
         let mut planned = Vec::new();
-        native::plan(
+        let cpu_limited = native::plan(
             &processes,
             &self.history,
             &journal.entries,
             &mut planned,
+            pressure,
+            &mut self.report,
+        );
+        record_cpu_limits(
+            &mut self.cpu_limited,
+            cpu_limited,
+            &self.history,
             pressure,
             &mut self.report,
         );
@@ -659,15 +773,48 @@ impl Engine {
             Some(pressure),
             native::apply,
         );
-        let already: BTreeSet<_> = journal.entries.iter().map(|c| (c.process, &c.control)).collect();
+        let already: BTreeSet<_> = journal
+            .entries
+            .iter()
+            .map(|c| (c.process, &c.control))
+            .collect();
         planned.retain(|c| !already.contains(&(c.process, &c.control)));
         journal.apply(planned, &mut self.report, &self.history, pressure);
         self.report.throttled = journal.entries.iter().map(|c| c.agent.clone()).collect();
     }
 }
 
+fn record_cpu_limits(
+    previous: &mut BTreeSet<String>,
+    current: BTreeSet<&str>,
+    history: &BTreeMap<String, History>,
+    pressure: Pressure,
+    report: &mut Report,
+) {
+    if !current.is_empty() {
+        report.error.get_or_insert_with(|| CPU_LIMIT_NOTICE.into());
+    }
+    previous.retain(|id| current.contains(id.as_str()));
+    for id in current {
+        if !previous.contains(id) {
+            previous.insert(id.to_owned());
+            report.log(
+                QosEvent::new(
+                    DecisionKind::Refused,
+                    Some(id),
+                    &history[id].trigger(),
+                    "CPU priority unchanged".into(),
+                )
+                .measured(Some(pressure))
+                .detail("No writable cgroup or permission to restore nice"),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     #[test]
@@ -738,7 +885,14 @@ mod tests {
             };
             assert!(!h.decide(now, priority, focused, hot, &load, 0));
             assert_eq!(
-                h.decide(now + Duration::from_secs(2), priority, focused, hot, &load, 0),
+                h.decide(
+                    now + Duration::from_secs(2),
+                    priority,
+                    focused,
+                    hot,
+                    &load,
+                    0
+                ),
                 expected
             );
         }
@@ -793,7 +947,10 @@ mod tests {
         let mut log = journal("denied");
         let dir = log.dir.clone();
         assert!(Journal::open(dir.clone()).is_err());
-        let id = Identity { pid: 53, started: 9 };
+        let id = Identity {
+            pid: 53,
+            started: 9,
+        };
         let entry = Change {
             agent: "test".into(),
             process: id,
@@ -830,11 +987,23 @@ mod tests {
         assert_eq!(event.kind, DecisionKind::Error);
         assert_eq!(event.trigger, "startup");
         assert!(event.action.contains("nice: 10 → 2"));
-        assert!(event.detail.as_deref().unwrap().contains("cannot raise nice"));
+        assert!(
+            event
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("cannot raise nice")
+        );
         drop(log);
         let mut log = Journal::open(dir.clone()).unwrap();
         assert_eq!(log.entries, [entry]);
-        log.restore(|_| false, &mut Report::default(), |_| "retry", None, |_, _| Ok(true));
+        log.restore(
+            |_| false,
+            &mut Report::default(),
+            |_| "retry",
+            None,
+            |_, _| Ok(true),
+        );
         assert!(!dir.join(JOURNAL).exists());
         drop(log);
         fs::remove_dir_all(dir).unwrap();
@@ -843,7 +1012,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn startup_and_disable_restore_live_ionice_and_skip_reused_pids() {
-        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
         let pid = child.id();
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
         let id = Identity {
@@ -867,7 +1039,12 @@ mod tests {
         let mut log = journal("live");
         let dir = log.dir.clone();
         let mut report = Report::default();
-        log.apply(vec![change.clone()], &mut report, &history, Pressure::default());
+        log.apply(
+            vec![change.clone()],
+            &mut report,
+            &history,
+            Pressure::default(),
+        );
         assert_eq!(ionice(), change.applied);
         let applied = report.recent.front().unwrap();
         assert_eq!(applied.kind, DecisionKind::Throttled);
@@ -884,7 +1061,10 @@ mod tests {
         };
         engine.reset("reused PID");
         assert_eq!(ionice(), change.applied);
-        assert_eq!(engine.report.recent.front().unwrap().kind, DecisionKind::Skipped);
+        assert_eq!(
+            engine.report.recent.front().unwrap().kind,
+            DecisionKind::Skipped
+        );
         assert!(!dir.join(JOURNAL).exists());
         let mut log = Journal::open(dir.clone()).unwrap();
         log.entries.push(change.clone());
@@ -921,13 +1101,20 @@ mod tests {
             original: 0,
             applied: 3 << 13,
         };
-        log.denied
-            .insert((id, change.control.clone()), (Instant::now(), "denied".into()));
+        log.denied.insert(
+            (id, change.control.clone()),
+            (Instant::now(), "denied".into()),
+        );
         let mut report = Report::default();
         report.fail("denied".into());
         let last = report.clone();
         report.error = None;
-        log.apply(vec![change], &mut report, &BTreeMap::new(), Pressure::default());
+        log.apply(
+            vec![change],
+            &mut report,
+            &BTreeMap::new(),
+            Pressure::default(),
+        );
         assert!(last == report);
         assert!(!dir.join(JOURNAL).exists());
         drop(log);
@@ -937,7 +1124,10 @@ mod tests {
     #[test]
     fn policy_log_records_priority_and_focus_changes_once() {
         let mut engine = Engine::default();
-        let mut policy = Policy { agents: BTreeMap::from([("agent".into(), Priority::Low)]), focus: None };
+        let mut policy = Policy {
+            agents: BTreeMap::from([("agent".into(), Priority::Low)]),
+            focus: None,
+        };
         engine.record_policy(&policy);
         engine.record_policy(&policy);
         assert_eq!(engine.report.recent.len(), 1);
@@ -954,10 +1144,79 @@ mod tests {
     }
 
     #[test]
+    fn cpu_capability_notice_is_logged_once_until_it_clears() {
+        let mut limited = BTreeSet::new();
+        let history = BTreeMap::from([(
+            "agent".into(),
+            History {
+                reason: "CPU saturation",
+                ..Default::default()
+            },
+        )]);
+        let mut report = Report::default();
+        for cpu in [91., 96.] {
+            let pressure = Pressure {
+                cpu,
+                ..Default::default()
+            };
+            record_cpu_limits(
+                &mut limited,
+                BTreeSet::from(["agent"]),
+                &history,
+                pressure,
+                &mut report,
+            );
+            assert_eq!(report.error.as_deref(), Some(CPU_LIMIT_NOTICE));
+            assert_eq!(report.recent.len(), 1);
+        }
+        assert_eq!(report.recent[0].kind, DecisionKind::Refused);
+        assert_eq!(report.recent[0].action, "CPU priority unchanged");
+        assert!(
+            report.recent[0]
+                .measurement
+                .as_deref()
+                .unwrap()
+                .contains("91.0%")
+        );
+        report.recent.clear();
+        record_cpu_limits(
+            &mut limited,
+            BTreeSet::from(["agent"]),
+            &history,
+            Pressure::default(),
+            &mut report,
+        );
+        assert!(
+            report.recent.is_empty(),
+            "eviction does not repeat an ongoing notice"
+        );
+        record_cpu_limits(
+            &mut limited,
+            BTreeSet::new(),
+            &history,
+            Pressure::default(),
+            &mut report,
+        );
+        record_cpu_limits(
+            &mut limited,
+            BTreeSet::from(["agent"]),
+            &history,
+            Pressure::default(),
+            &mut report,
+        );
+        assert_eq!(report.recent.len(), 1);
+    }
+
+    #[test]
     fn recent_log_is_bounded_and_newest_first() {
         let mut report = Report::default();
         for index in 0..=LOG_LIMIT {
-            report.log(QosEvent::new(DecisionKind::PolicyChanged, None, "test", index.to_string()));
+            report.log(QosEvent::new(
+                DecisionKind::PolicyChanged,
+                None,
+                "test",
+                index.to_string(),
+            ));
         }
         assert_eq!(report.recent.len(), LOG_LIMIT);
         assert_eq!(report.recent.front().unwrap().action, LOG_LIMIT.to_string());

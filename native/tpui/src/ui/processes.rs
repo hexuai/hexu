@@ -1127,7 +1127,9 @@ fn qos_header(ui: &mut Ui, state: &AppState, enabled: &mut bool) -> bool {
     super::widgets::checkbox(ui, p, enabled, "Auto-optimize");
     let report = &state.processes.qos;
     let count = report.throttled.len();
-    let (icon, label) = if count > 0 {
+    let (icon, label) = if count > 0 && report.error.is_some() {
+        (Icon::CircleAlert, format!("{count} throttled · Limited"))
+    } else if count > 0 {
         (Icon::Gauge, format!("{count} throttled"))
     } else if !*enabled {
         (Icon::CirclePause, "Off".to_owned())
