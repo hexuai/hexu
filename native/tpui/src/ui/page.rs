@@ -18,7 +18,7 @@ use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
 
 /// Draws the tabs and the page of a property sheet with the current view on it. Returns where a
 /// toast sits.
-pub(super) fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool, chrome: f32) -> Pos2 {
+pub(super) fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool, shell_right: f32) -> Pos2 {
     /// Space between the edge of the sheet and what is on it.
     const PAD: f32 = 6.0;
     let mut sheet = ui.available_rect_before_wrap();
@@ -30,7 +30,7 @@ pub(super) fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on
     paint_sheet(ui.painter(), p, sheet, winxp::WINDOW);
     let spacing = ui.spacing().item_spacing;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    show_tab_rail(ui, state, p, tabs_on_left, chrome);
+    show_tab_rail(ui, state, p, tabs_on_left, shell_right);
     ui.spacing_mut().item_spacing = spacing;
 
     let page = sheet.shrink(PAD);

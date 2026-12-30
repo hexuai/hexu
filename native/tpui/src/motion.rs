@@ -1,8 +1,7 @@
 //! Motion for the interface.
 //!
-//! A change is laid out, painted and clickable at its final place in the frame that makes it.
-//! Motion offsets or tints the painted result. Zen fades outlast ordinary effects, and motion
-//! asks for no frames at rest.
+//! Most effects offset or tint the painted result. Zen panels also animate their layout.
+//! Motion asks for no frames at rest.
 
 use crate::flow::{self, Slack};
 use crate::protocol::AgentStatus;
@@ -334,7 +333,7 @@ pub fn is_calm() -> bool {
     CALM.get()
 }
 
-/// Enables the panel and incoming text fades while other Zen effects stay still.
+/// Enables the panel transition and incoming text fade while other Zen effects stay still.
 pub fn set_zen_motion(enabled: bool) {
     ZEN_MOTION.set(enabled);
 }
@@ -343,24 +342,63 @@ pub fn zen_motion() -> bool {
     is_calm() && ZEN_MOTION.get()
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ZenControl {
+    Focus,
+    Vibe,
+    Zen,
+    Search,
+}
+
+pub(crate) fn zen_control_position(home: Pos2, slot: Pos2, visibility: f32) -> Pos2 {
+    slot + (home - slot) * visibility
+}
+
 #[derive(Default)]
 pub struct ZenPanels {
-    last: Option<(f64, f32)>,
+    // Linear progress runs in both directions so reversing a transition preserves its position.
+    last: Option<(f64, f64)>,
+    homes: [Option<Pos2>; 4],
 }
 
 impl ZenPanels {
-    pub fn update(&mut self, now: f64, zen: bool, enabled: bool) -> f32 {
+    pub fn update(&mut self, now: f64, zen: bool, enabled: bool) {
         let target = if zen { 0.0 } else { 1.0 };
-        let opacity = match self.last {
-            Some((last, opacity)) if enabled && opacity != target => {
-                let dt = (now - last).clamp(0.0, LONGEST_STEP);
-                let next = opacity + (target - opacity) * (1.0 - (-6.0 * dt).exp()) as f32;
-                if (target - next).abs() <= 0.01 { target } else { next }
+        let progress = match self.last {
+            Some((last, progress)) if enabled && progress != target => {
+                let dt = (now - last).clamp(0.0, 1.0 / 30.0);
+                if (target - progress).abs() <= dt + 1e-9 {
+                    target
+                } else {
+                    progress + (target - progress).signum() * dt
+                }
             }
             _ => target,
         };
-        self.last = Some((now, opacity));
-        opacity
+        self.last = Some((now, progress));
+    }
+
+    pub fn visibility(&self) -> f32 {
+        let progress = self.last.map_or(1.0, |(_, progress)| progress);
+        (progress * progress * (3.0 - 2.0 * progress)) as f32
+    }
+
+    pub(crate) fn record_home(&mut self, control: ZenControl, home: Pos2) {
+        self.homes[control as usize] = Some(home);
+    }
+
+    pub(crate) fn home(&self, control: ZenControl, fallback: Pos2) -> Pos2 {
+        self.homes[control as usize].unwrap_or(fallback)
+    }
+
+    pub fn moving(&self, zen: bool) -> bool {
+        self.last.is_some_and(|(_, progress)| progress != if zen { 0.0 } else { 1.0 })
+    }
+
+    pub fn request_frame(&self, ctx: &egui::Context, zen: bool) {
+        if self.moving(zen) {
+            next_frame(ctx);
+        }
     }
 }
 
@@ -838,39 +876,70 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zen_motion_panels_fade_in_both_directions_and_snap_at_rest() {
+    fn zen_motion_eases_panel_visibility_and_reverses_the_icons() {
         let mut panels = ZenPanels::default();
-        assert_eq!(panels.update(0.0, false, true), 1.0);
-        for (zen, target, first_frame) in [(true, 0.0, 1), (false, 1.0, 61)] {
-            let mut last = 1.0 - target;
-            let mut settled_at = None;
-            for step in 0..60 {
-                let opacity = panels.update(f64::from(first_frame + step) / 60.0, zen, true);
-                assert!((opacity - target).abs() <= (last - target).abs());
-                if step < 36 {
-                    assert_ne!(opacity, target);
-                    assert_ne!(last, opacity);
+        let slot = Pos2::new(1200.0, 25.0);
+        let home = Pos2::new(70.0, 790.0);
+        panels.record_home(ZenControl::Zen, home);
+        panels.update(0.0, false, true);
+        let mut previous = 1.0;
+        let mut entering = Vec::new();
+
+        for frame in 0..=120 {
+            let zen = frame <= 60;
+            panels.update(f64::from(frame) / 60.0, zen, true);
+            let visibility = panels.visibility();
+            let icon = zen_control_position(panels.home(ZenControl::Zen, slot), slot, visibility);
+            if frame <= 60 {
+                if frame > 0 {
+                    assert!(visibility < previous, "frame {frame}");
                 }
-                if opacity == target {
-                    settled_at.get_or_insert(step);
-                }
-                last = opacity;
+                entering.push(icon);
+            } else {
+                assert!(visibility > previous, "frame {frame}");
+                let reverse = entering[120 - frame as usize];
+                assert!(icon.distance(reverse) < 0.01);
             }
-            assert!((36..=54).contains(&settled_at.expect("panels settle")));
-            assert_eq!(last, target);
+            previous = visibility;
         }
+
+        // The first and last steps are much smaller than the step around the midpoint.
+        assert_eq!(entering[0], home);
+        assert_eq!(entering[60], slot);
+        assert!(entering[1].distance(home) < entering[30].distance(entering[29]) * 0.1);
+        assert!(entering[59].distance(slot) < entering[30].distance(entering[29]) * 0.1);
+        assert_eq!(panels.visibility(), 1.0);
     }
 
     #[test]
-    fn zen_motion_panels_clamp_stalls_and_honor_motion_off() {
+    fn zen_motion_clamps_stalls_and_requests_frames_only_while_moving() {
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).drop_without_applying_deltas();
+        }
         let mut stalled = ZenPanels::default();
         let mut capped = ZenPanels::default();
-        stalled.update(0.0, false, true);
+        let mut step = |time, zen, enabled| {
+            stalled.update(time, zen, enabled);
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| stalled.request_frame(ui.ctx(), zen));
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            out.drop_without_applying_deltas();
+            (stalled.visibility(), delay)
+        };
+
+        assert_eq!(step(0.0, false, true), (1.0, Duration::MAX));
         capped.update(0.0, false, true);
-        assert_eq!(stalled.update(20.0, true, true), capped.update(LONGEST_STEP, true, true));
-        assert_eq!(stalled.update(20.01, true, false), 0.0);
-        assert_eq!(stalled.update(20.02, false, false), 1.0);
-        assert_eq!(ZenPanels::default().update(0.0, true, true), 0.0);
+        capped.update(1.0 / 30.0, true, true);
+        assert_eq!(step(20.0, true, true), (capped.visibility(), Duration::from_nanos(1)));
+        assert_eq!(step(20.01, true, false), (0.0, Duration::MAX));
+        assert_eq!(step(20.02, false, false), (1.0, Duration::MAX));
+
+        assert_eq!(step(21.0, true, true).1, Duration::from_nanos(1));
+        for frame in 1..58 {
+            assert_eq!(step(21.0 + f64::from(frame) / 60.0, true, true).1, Duration::from_nanos(1));
+        }
+        assert_eq!(step(22.0, true, true), (0.0, Duration::MAX));
+        assert_eq!(step(23.0, true, true), (0.0, Duration::MAX));
     }
 
     #[test]

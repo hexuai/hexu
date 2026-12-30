@@ -438,7 +438,7 @@ Double-click panel edge to fit text. Animations (slides, folds, rows/tabs/stream
 
 Frames sync to refresh; disabling **Settings → Appearance → VSync** runs focused windows uncapped (more power, tearing; `--renderer glow` needs restart, ignored Wayland). **Max FPS** (`Uncapped`, presets, 15–1000) caps animated repaints (min with VSync; idle/input unaffected).
 
-**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) renders the app in grayscale with shaped status indicators. It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, panels fade in and out and incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores the theme and ordinary motion.
+**Zen mode** (`Ctrl+Shift+H`, leaf icon, **Settings → Appearance**, Command Center) renders the app in grayscale with shaped status indicators. It hides the sidebar, explorer, tab strip, turbine, traffic graph, and Arena duel. With **Animate the interface** enabled, side panels slide in and out over about one second as the chat resizes. The Focus, Vibe, Zen, and Command Palette icons move between their usual positions and the top-right control bar. Incoming replies fade in gently. Vibe uses Potato mode and browser pages keep their own animations. Leaving Zen mode restores the theme and ordinary motion.
 
 Tabs activate on mouse-down. Linux with unlimited `ulimit -l` locks memory out of swap until >1/16 RAM.
 

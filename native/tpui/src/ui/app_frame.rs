@@ -352,16 +352,21 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         winxp_window::hide();
         ui
     };
+    let shell_right = ui.available_rect_before_wrap().right();
     let zen = motion::is_calm();
-    let chrome = state.zen_panels.update(input_snap.now_time, zen, state.config.animate_interface);
-    let chrome_target = if zen { 0.0 } else { 1.0 };
-    let chrome_moving = !phone && chrome != chrome_target;
-    let sidebar_open = !phone && state.show_left_sidebar && !state.focus_mode && chrome > 0.0;
+    // Zen pauses ordinary motion. Its own transition follows the Motion setting directly.
+    state.zen_panels.update(input_snap.now_time, zen, !phone && state.config.animate_interface);
+    let chrome = state.zen_panels.visibility();
+    let chrome_moving = state.zen_panels.moving(zen);
+    let sidebar_available = !phone && state.show_left_sidebar && !state.focus_mode;
+    let sidebar_open = sidebar_available && chrome > 0.0;
     if !state.command_center.open && (!state.show_left_sidebar || (!phone && (state.focus_mode || chrome == 0.0))) {
         state.restore_theme_preview(&ctx);
     }
-    let tabs_on_left = !phone && !sidebar_open && !state.focus_mode && state.config.tabs_on_left && chrome > 0.0;
-    let explorer_open = !phone && state.show_right_explorer && !state.focus_mode && chrome > 0.0;
+    let left_tabs_available = !phone && !sidebar_available && !state.focus_mode && state.config.tabs_on_left;
+    let tabs_on_left = left_tabs_available && chrome > 0.0;
+    let explorer_available = !phone && state.show_right_explorer && !state.focus_mode;
+    let explorer_open = explorer_available && chrome > 0.0;
     let sidebar_from = motion::mark(ui);
     let mut paint_sides = |ui: &mut Ui| {
         if sidebar_open {
@@ -389,16 +394,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         paint_sides(ui)
     };
     let explorer_to = motion::mark(ui);
-    if chrome < 1.0 {
-        flow::fade_since(ui, sidebar_from, chrome);
-    }
 
     let p = state.palette;
     let center = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }))
         .show(ui, |ui| {
             if (win2k || winxp) && !phone {
-                return show_sheet(ui, state, &p, tabs_on_left, chrome);
+                return show_sheet(ui, state, &p, tabs_on_left, shell_right);
             }
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -414,7 +416,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                 }
                 rail_from
             } else {
-                show_tab_rail(ui, state, &p, tabs_on_left, chrome)
+                show_tab_rail(ui, state, &p, tabs_on_left, shell_right)
             };
             let rail_to = motion::mark(ui);
             ui.spacing_mut().item_spacing = spacing;
@@ -423,11 +425,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             }
             let mut card = ui.available_rect_before_wrap();
             card.max -= Vec2::splat(CARD_MARGIN);
-            if !sidebar_open && !tabs_on_left {
-                card.min.x += CARD_MARGIN;
-            }
+            let left_visibility = if sidebar_available || left_tabs_available { chrome } else { 0.0 };
+            card.min.x += (CARD_MARGIN * (1.0 - left_visibility)).round();
             // Where the card is on its way after a panel at its side opened or closed.
-            let panels = u64::from(sidebar_open || tabs_on_left) | u64::from(explorer_open) << 1;
+            let panels = u64::from(sidebar_available || left_tabs_available) | u64::from(explorer_available) << 1;
             let shown = motion::settle(egui::Id::unique("paseo_card"), panels, card);
             let window = ui.ctx().viewport_rect();
             let mut painter = ui.painter().clone();
@@ -554,7 +555,6 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_chord_indicator(&ctx, state, toast_anchor);
     ping::paint_overlay(&ctx, &state.palette);
     if chrome_moving {
-        motion::keep_moving();
         crate::render_cache::mark_transition();
     }
     if motion::is_moving() {
@@ -627,6 +627,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     vibe::paint_overlay(&ctx, state, input_snap.now_time);
     if motion::is_moving() {
         ctx.request_repaint();
+    }
+    if chrome_moving {
+        motion::keep_moving();
+        state.zen_panels.request_frame(&ctx, zen);
     }
 
     // 6. Record CPU frame time (VSync caps presentation to desktop refresh rate)
