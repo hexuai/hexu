@@ -508,7 +508,8 @@ pub(super) fn handle_inbound_tp_message(
                 .and_then(super::commands::explorer_prefetch_id)
             {
                 use super::events::ExplorerPrefetchResult;
-                let result = error.is_none().then(|| {
+                // Compact replies use an empty string when a binary file has no text payload.
+                let result = (error.is_none() && (!is_file || !content.is_empty())).then(|| {
                     if is_file {
                         ExplorerPrefetchResult::Text(content)
                     } else {
