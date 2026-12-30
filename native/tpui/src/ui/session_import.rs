@@ -1,8 +1,9 @@
 //! Lists the sessions that agent CLIs kept on the daemon's host, to go on with them in Paseo.
 
+use crate::display::{plural, provider_name, provider_name_cow, relative_time};
 use crate::icons::{BrandIcon, Icon};
 use crate::session_import::{Job, Session, SessionImport};
-use crate::state::{ActiveView, AppState, ConnectionState, plural, provider_name, provider_name_cow, relative_time};
+use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::settings::open_agents_section;

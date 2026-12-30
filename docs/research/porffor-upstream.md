@@ -1,8 +1,10 @@
 # Porffor fixes to send upstream
 
-Prepared 2026-12-24 vs Porffor `728a70c` (alpha 28); unsent. `AI_POLICY.md` requires disclosing AI tool/scope (code/repros written with Claude Code), full diff understanding, and human-written PR descriptions/comments (facts below are notes, not paste text).
+Prepared 2026-12-24 vs Porffor `728a70c` (alpha 28); unsent. `AI_POLICY.md` requires disclosing AI tool/scope, full diff understanding, and human-written PR descriptions/comments (facts below are notes, not paste text).
 
-One commit/branch in `.scratch/porf-up/` (`fs-watch` stacks on `process-signals`); repros in `.scratch/porf-up/repro/` ran on `728a70c` & branch. On alpha 30 only patches `01`, `04`, `05`, `06`, `08`, `10`, `11`, `13`, `26`, `27`, `28`, `29` remain in `patches/porffor/` ([verdicts](../guides/porffor-port.md#porffor-alpha-30)); others are in git history. Send `stream-web-adapters` first (no existing issues for first 4).
+One commit/branch in `.scratch/porf-up/` (`fs-watch` stacks on `process-signals`); repros in `.scratch/porf-up/repro/` ran on `728a70c` & branch. At the time of the alpha 30 review, only patches `01`, `04`, `05`, `06`, `08`, `10`, `11`, `13`, `26`, `27`, `28`, `29` remained in [`patches/porffor/`](../../patches/porffor/) ([verdicts](porffor-history.md#porffor-alpha-30)); others are in git history. Send `stream-web-adapters` first (no existing issues for first 4).
+
+[All documentation](../README.md) · [Port history](porffor-history.md) · [Streams](#stream-web-adapters) · [File watchers](#fs-watch) · [Garbage collection](#gc-idle-nursery) · [Compiler](#compiler-cold-unit-size-and-lazy-init) · [Submission questions](#ask-before-sending)
 
 ## `stream-web-adapters`
 

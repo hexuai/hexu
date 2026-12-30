@@ -75,7 +75,7 @@ export const tour: Chapter[] = [
     label: "Computer Use",
     title: "Watch or take over",
     summary: "Follow the agent’s cursor on an isolated desktop. Take control when you need to, then check live resource use on a Sortie cloud VM.",
-    guide: "tpui.md#computer-use-cua",
+    guide: "tpui.md#computer-use",
     steps: [
       { label: "Live desktop", seconds: 5, scene: "desktop" },
       { label: "Sortie VM stats", seconds: 5, scene: "stats" },

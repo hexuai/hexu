@@ -6,10 +6,13 @@ pub(crate) use details::{command_line, show_process_details, show_process_detail
 
 use crate::clipboard::write_clipboard_text;
 use crate::cpu_limit::{self, CpuLimit, DEFAULT_PERCENT, Group};
+use crate::display::{error_text, home_relative, plural, provider_name};
 use crate::flow;
 use crate::folder_sizes::{FolderSize, workspace_folders};
 use crate::gpu::{GpuInfo, summary_utilization, summary_vram};
 use crate::icons::Icon;
+use crate::motion;
+use crate::port_forward::{PortForwardDirection, PortForwardStatus};
 #[cfg(target_os = "linux")]
 use crate::io_throttle::{IoThrottleMode, IoThrottler, ThrottleLevel};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -19,9 +22,7 @@ use crate::processes::{
     ROW_SPARKLINE_LEN,
 };
 use crate::sidebar_tree::{identity_initial, project_location};
-use crate::state::{
-    AgentEntry, AppState, ConnectionState, error_text, home_relative, plural, provider_name,
-};
+use crate::state::{AgentEntry, AppState, ConnectionState};
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
 use crate::ui::agent_data::{AgentDataPage, agent_progress_text, show_agent_data};
 use crate::ui::fs_stats::{
@@ -37,7 +38,7 @@ use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, Tone, empty_state, first_baseline, hairline, hover_fill,
     CONTROL_HEIGHT, muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_disclosure, paint_icon, paint_meter,
     paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
-    paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control, selected_fill, text_tooltip,
+    paint_vertical_rule, paint_waiting_ring, pointer_in, row_galley_top, search_field, segmented_control, selected_fill, text_tooltip,
     tooltip, truncated_galley, MenuRow, context_menu, has_open_menu, menu_caption, menu_note, menu_row, menu_separator,
     submenu_row, SelectStyle, TILE_GAP, TILE_PAD, select,
 };
@@ -796,8 +797,68 @@ pub enum Action {
     },
     Confirm(u32, u64),
     End(u32, String),
+    Port(PortPillAction),
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     SetPriority(PriorityTarget, ProcessPriority),
+}
+
+/// Actions triggered by clicking or right-clicking a listening port pill or forward entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PortPillAction {
+    OpenInBrowser { port: u16, label: Option<String> },
+    OpenExternal { port: u16 },
+    CopyUrl(String),
+    StopForward(u64),
+    StartReverse { local_port: u16, remote_port: u16 },
+}
+
+/// Applies a [`PortPillAction`] against `state`, routing local ports directly to the built-in
+/// browser and remote ports through the auto-reconnecting Paseo network tunnel.
+pub(crate) fn apply_port_pill_action(ui: &Ui, state: &mut AppState, action: PortPillAction) {
+    match action {
+        PortPillAction::OpenInBrowser { port, label } => {
+            if state.is_local_host() {
+                state.open_in_paseo_browser(format!("http://127.0.0.1:{port}"));
+            } else {
+                state.start_forward_port(ui.ctx(), port, true, label);
+            }
+        }
+        PortPillAction::OpenExternal { port } => {
+            let url = if state.is_local_host() {
+                Some(format!("http://127.0.0.1:{port}"))
+            } else {
+                state
+                    .port_forwards
+                    .find_forward_for_remote_port(port)
+                    .filter(|f| matches!(f.status, PortForwardStatus::Active))
+                    .map(|f| f.local_http_url())
+            };
+            if let Some(url) = url {
+                if let Err(err) = crate::browser::open_external_url(&url) {
+                    state.show_toast(format!("Could not open browser: {err}"));
+                }
+            } else {
+                state.start_forward_port(ui.ctx(), port, false, None);
+                state.show_toast(format!(
+                    "Forwarding remote :{port}; open externally once active"
+                ));
+            }
+        }
+        PortPillAction::CopyUrl(url) => {
+            write_clipboard_text(ui.ctx(), &url);
+            state.show_toast(format!("Copied {url}"));
+        }
+        PortPillAction::StopForward(id) => {
+            state.stop_port_forward(id);
+            state.show_toast("Stopped port forward");
+        }
+        PortPillAction::StartReverse {
+            local_port,
+            remote_port,
+        } => {
+            state.start_reverse_port(ui.ctx(), local_port, remote_port, None);
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1313,6 +1374,14 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         {
             action = Some(port_action);
         }
+        if !state.port_forwards.forwards.is_empty() || !state.is_local_host() {
+            if let Some(fwd_action) =
+                show_port_forwards_card(ui, state, &p, "resources_port_forwards", false)
+            {
+                action = Some(Action::Port(fwd_action));
+            }
+            ui.add_space(8.0);
+        }
         if view.mode != ResourceMode::Simple {
             show_footprint_bar(ui, &p, &mut view);
         }
@@ -1437,6 +1506,9 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 Err(error) => format!("Could not end {name}: {}", error_text(&error)),
             };
             state.show_toast(message);
+        }
+        Some(Action::Port(port_action)) => {
+            apply_port_pill_action(ui, state, port_action);
         }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         Some(Action::SetPriority(target, priority)) if state.sees_processes() => {
@@ -3179,7 +3251,6 @@ struct ListeningPortItem {
     port: u16,
     pid: u32,
     process: String,
-    agent_id: Option<String>,
     owner_label: String,
 }
 
@@ -3210,7 +3281,6 @@ fn show_listening_ports_bar(
                 port,
                 pid: proc.pid,
                 process: proc.name.clone(),
-                agent_id,
                 owner_label,
             });
         }
@@ -3260,45 +3330,153 @@ fn show_listening_ports_bar(
             let resp = ui
                 .interact(crect, slot.id.with(("port", item.port)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let is_local = state.is_local_host();
+            let active_fwd = (!is_local)
+                .then(|| state.port_forwards.find_forward_for_remote_port(item.port))
+                .flatten();
             let active_filter = view.filter.trim() == format!(":{}", item.port);
-            let fill = if active_filter {
+            let fill = if active_fwd.is_some() {
+                Tone::Success.badge_fill(p)
+            } else if active_filter {
                 Tone::Info.fill(p).gamma_multiply(0.24)
             } else if resp.hovered() {
                 hover_fill(p)
             } else {
                 neutral_fill(p)
             };
+            let border = if resp.has_focus() {
+                p.border_focus
+            } else if active_fwd.is_some() {
+                Tone::Success.color(p)
+            } else if active_filter {
+                Tone::Info.fill(p)
+            } else {
+                p.border
+            };
             ui.painter().rect(
                 crect,
                 CornerRadius::same(5),
                 fill,
-                Stroke::new(1.0, if active_filter { Tone::Info.fill(p) } else { p.border }),
+                Stroke::new(1.0, border),
                 egui::StrokeKind::Inside,
             );
-            let text_col = if active_filter { Tone::Info.color(p) } else { p.foreground };
+            let text_col = if active_fwd.is_some() {
+                p.status_text(Tone::Success.color(p), p.surface1.blend(fill))
+            } else if active_filter {
+                Tone::Info.color(p)
+            } else {
+                p.foreground
+            };
             ui.painter()
                 .galley(crect.center() - galley.size() * 0.5, galley, text_col);
+            let spoken = if is_local {
+                format!("Open local port {} ({}) in built-in browser", item.port, item.process)
+            } else if let Some(fwd) = active_fwd {
+                format!(
+                    "Open forwarded port {} via local port {} in built-in browser",
+                    item.port, fwd.local_port
+                )
+            } else {
+                format!("Forward remote port {} ({}) to built-in browser", item.port, item.process)
+            };
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), spoken.clone())
+            });
             if resp.clicked() {
-                if let Some(aid) = &item.agent_id {
-                    action = Some(Action::Open(aid.clone()));
-                } else {
-                    let next = format!(":{}", item.port);
-                    if view.filter.trim() == next {
-                        view.filter.clear();
-                    } else {
-                        view.filter = next;
-                    }
-                    view.fold_depth = None;
-                    view.built_from = None;
-                    view.ui_rev = view.ui_rev.wrapping_add(1);
-                }
-            } else if resp.secondary_clicked() {
-                write_clipboard_text(ui.ctx(), &format!("http://localhost:{}", item.port));
+                action = Some(Action::Port(PortPillAction::OpenInBrowser {
+                    port: item.port,
+                    label: Some(item.process.clone()),
+                }));
             }
-            let tip = format!(
-                "http://localhost:{}\n{} (PID {}) · {}\nClick to open · Right-click to copy URL",
-                item.port, item.process, item.pid, item.owner_label
-            );
+            let copy_url = active_fwd
+                .map(crate::port_forward::PortForwardSummary::local_http_url)
+                .unwrap_or_else(|| format!("http://127.0.0.1:{}", item.port));
+            context_menu(&resp, |ui| {
+                let open_label = if is_local || active_fwd.is_some() {
+                    "Open in built-in browser"
+                } else {
+                    "Forward and open in browser"
+                };
+                if menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(Icon::Globe),
+                        label: open_label,
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+                {
+                    action = Some(Action::Port(PortPillAction::OpenInBrowser {
+                        port: item.port,
+                        label: Some(item.process.clone()),
+                    }));
+                    ui.close();
+                }
+                if menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(Icon::ExternalLink),
+                        label: "Open in external browser",
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+                {
+                    action = Some(Action::Port(PortPillAction::OpenExternal { port: item.port }));
+                    ui.close();
+                }
+                if menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(Icon::Copy),
+                        label: "Copy URL",
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+                {
+                    action = Some(Action::Port(PortPillAction::CopyUrl(copy_url.clone())));
+                    ui.close();
+                }
+                if let Some(fwd) = active_fwd {
+                    menu_separator(ui, p);
+                    if menu_row(
+                        ui,
+                        p,
+                        MenuRow {
+                            icon: Some(Icon::X),
+                            label: "Stop forward",
+                            danger: true,
+                            ..Default::default()
+                        },
+                    )
+                    .clicked()
+                    {
+                        action = Some(Action::Port(PortPillAction::StopForward(fwd.id)));
+                        ui.close();
+                    }
+                }
+            });
+            let tip = if is_local {
+                format!(
+                    "http://127.0.0.1:{}\n{} (PID {}) · {}\nClick to open in built-in browser · Right-click for options",
+                    item.port, item.process, item.pid, item.owner_label
+                )
+            } else if let Some(fwd) = active_fwd {
+                format!(
+                    "Remote :{} -> {}\n{} (PID {}) · {}\nClick to open in built-in browser · Right-click for options",
+                    item.port, fwd.local_http_url(), item.process, item.pid, item.owner_label
+                )
+            } else {
+                format!(
+                    "Remote :{}\n{} (PID {}) · {}\nClick to forward and open in built-in browser · Right-click for options",
+                    item.port, item.process, item.pid, item.owner_label
+                )
+            };
             text_tooltip(resp, p, &tip, ui_font(Weight::Regular, 11.5));
             x += cw + 6.0;
             shown += 1;
@@ -3897,8 +4075,32 @@ fn show_row(
         action = Some(picked);
     }
     let mut right = columns.name;
+    let mut port_hit = false;
     if right - left >= 150.0 {
-        right -= paint_ports(ui, p, &row.listening_ports, left + 80.0..=right, cy);
+        let mut port_action = None;
+        let label = match &row.kind {
+            RowKind::Process { info, .. } => Some(info.name.as_str()),
+            _ => None,
+        };
+        let (used, hit) = paint_interactive_ports(
+            ui,
+            p,
+            list.state,
+            resp.id.with("ports"),
+            &row.listening_ports,
+            label,
+            left + 80.0..=right,
+            cy,
+            &mut port_action,
+        );
+        right -= used;
+        port_hit = hit;
+        if let Some(pa) = port_action {
+            action = Some(Action::Port(pa));
+        }
+    }
+    if port_hit && matches!(action, Some(Action::Toggle(_) | Action::Inspect(_))) {
+        action = None;
     }
     let icon_at = Pos2::new(left + 8.0, cy);
     let name_at = left + 24.0;
@@ -4025,35 +4227,568 @@ fn show_row(
     action
 }
 
-/// Paints the ports a process listens on so that they end at the right of `room`, if they fit.
-/// Returns the width they took.
-pub(crate) fn paint_ports(
+/// Paints interactive clickable port pills right-aligned inside `room`.
+/// Left-click opens local ports directly in the built-in browser or starts a remote forward.
+/// Right-click opens a context menu with built-in browser, external browser, copy URL, and stop.
+/// Returns `(width_used, pointer_in_any_pill)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_interactive_ports(
     ui: &Ui,
     p: &Palette,
+    state: &AppState,
+    id_salt: egui::Id,
     ports: &[u16],
+    process_label: Option<&str>,
     room: std::ops::RangeInclusive<f32>,
     cy: f32,
-) -> f32 {
-    let text = match ports {
-        [] => return 0.0,
-        [a] => format!(":{a}"),
-        [a, b] => format!(":{a} :{b}"),
-        [a, rest @ ..] => format!(":{a} +{}", rest.len()),
-    };
-    let fill = Tone::Info.badge_fill(p);
-    let color = p.status_text(Tone::Info.color(p), p.surface1.blend(fill));
-    let galley = truncated_galley(ui.painter(), &text, ui_mono(10.5), color, 96.0);
-    let width = (galley.size().x + 10.0).ceil();
-    let left = room.end() - width;
-    if left - 8.0 <= *room.start() {
-        return 0.0;
+    action: &mut Option<PortPillAction>,
+) -> (f32, bool) {
+    if ports.is_empty() {
+        return (0.0, false);
     }
-    let top = (cy - 8.0).round_to_pixels(ui.pixels_per_point());
-    let pill = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, 16.0));
-    ui.painter().rect_filled(pill, CornerRadius::same(4), fill);
-    ui.painter()
-        .galley(pill.center() - galley.size() * 0.5, galley, color);
-    width + 8.0
+    let is_local = state.is_local_host();
+    let mut cursor_right = *room.end();
+    let mut any_hit = false;
+
+    // Show optional "+N" overflow chip when more than 2 ports exist.
+    let visible = if ports.len() > 2 { &ports[..1] } else { ports };
+    let extra_count = ports.len().saturating_sub(visible.len());
+    if extra_count > 0 {
+        let extra_text = format!("+{extra_count}");
+        let fill = neutral_fill(p);
+        let color = p.foreground_muted;
+        let galley = truncated_galley(ui.painter(), &extra_text, ui_mono(10.0), color, 40.0);
+        let w = (galley.size().x + 8.0).ceil();
+        let left = cursor_right - w;
+        if left - 8.0 > *room.start() {
+            let top = (cy - 8.0).round_to_pixels(ui.pixels_per_point());
+            let pill = Rect::from_min_size(Pos2::new(left, top), Vec2::new(w, 16.0));
+            ui.painter().rect_filled(pill, CornerRadius::same(4), fill);
+            ui.painter()
+                .galley(pill.center() - galley.size() * 0.5, galley, color);
+            cursor_right = left - 4.0;
+        }
+    }
+
+    for &port in visible.iter().rev() {
+        let active_fwd = (!is_local)
+            .then(|| state.port_forwards.find_forward_for_remote_port(port))
+            .flatten();
+        let (tone, text, show_spinner) = match active_fwd.map(|f| &f.status) {
+            Some(PortForwardStatus::Active) => {
+                let fwd = active_fwd.unwrap();
+                (
+                    Tone::Success,
+                    format!(":{port}->:{}", fwd.local_port),
+                    false,
+                )
+            }
+            Some(PortForwardStatus::Starting | PortForwardStatus::Reconnecting { .. }) => {
+                (Tone::Warning, format!(":{port}"), true)
+            }
+            Some(PortForwardStatus::Error(_)) => (Tone::Danger, format!(":{port}!"), false),
+            None => (Tone::Info, format!(":{port}"), false),
+        };
+        let base_fill = tone.badge_fill(p);
+        let color = p.status_text(tone.color(p), p.surface1.blend(base_fill));
+        let galley = truncated_galley(ui.painter(), &text, ui_mono(10.5), color, 108.0);
+        let spin_w = if show_spinner { 12.0 } else { 0.0 };
+        let width = (galley.size().x + 10.0 + spin_w).ceil();
+        let left = cursor_right - width;
+        if left - 8.0 <= *room.start() {
+            break;
+        }
+        let top = (cy - 8.0).round_to_pixels(ui.pixels_per_point());
+        let pill = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, 16.0));
+        let resp = ui
+            .interact(pill, id_salt.with(port), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
+        if hot || pointer_in(ui, pill) {
+            any_hit = true;
+        }
+        let fill = if hot {
+            tone.color(p).gamma_multiply(if p.dark { 0.30 } else { 0.22 })
+        } else {
+            base_fill
+        };
+        ui.painter().rect_filled(pill, CornerRadius::same(4), fill);
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                pill,
+                CornerRadius::same(4),
+                Stroke::new(1.0, p.border_focus),
+                egui::StrokeKind::Inside,
+            );
+        } else if hot {
+            ui.painter().rect_stroke(
+                pill,
+                CornerRadius::same(4),
+                Stroke::new(1.0, tone.color(p).gamma_multiply(0.55)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if show_spinner {
+            let center = Pos2::new(pill.left() + 8.0, cy);
+            if motion::is_on() {
+                paint_spinner(ui.painter(), center, 4.0, color, ui.input(|i| i.time));
+            } else {
+                paint_waiting_ring(ui.painter(), center, 4.0, color);
+            }
+            ui.painter().galley(
+                Pos2::new(pill.left() + 15.0, cy - galley.size().y * 0.5),
+                galley,
+                color,
+            );
+        } else {
+            ui.painter()
+                .galley(pill.center() - galley.size() * 0.5, galley, color);
+        }
+
+        let spoken = if is_local {
+            format!("Open port {port} in built-in browser")
+        } else if let Some(fwd) = active_fwd {
+            match &fwd.status {
+                PortForwardStatus::Active => format!(
+                    "Open forwarded remote port {port} via local port {} in built-in browser",
+                    fwd.local_port
+                ),
+                PortForwardStatus::Reconnecting { .. } => {
+                    format!("Remote port {port} forward reconnecting")
+                }
+                PortForwardStatus::Starting => format!("Starting remote port {port} forward"),
+                PortForwardStatus::Error(err) => {
+                    format!("Remote port {port} forward error: {err}")
+                }
+            }
+        } else {
+            format!("Forward remote port {port} to built-in browser")
+        };
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), spoken.clone())
+        });
+
+        if resp.clicked() {
+            *action = Some(PortPillAction::OpenInBrowser {
+                port,
+                label: process_label.map(str::to_owned),
+            });
+        }
+
+        let copy_url = active_fwd
+            .map(crate::port_forward::PortForwardSummary::local_http_url)
+            .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
+        context_menu(&resp, |ui| {
+            let open_label = if is_local || active_fwd.is_some() {
+                "Open in built-in browser"
+            } else {
+                "Forward and open in browser"
+            };
+            if menu_row(
+                ui,
+                p,
+                MenuRow {
+                    icon: Some(Icon::Globe),
+                    label: open_label,
+                    ..Default::default()
+                },
+            )
+            .clicked()
+            {
+                *action = Some(PortPillAction::OpenInBrowser {
+                    port,
+                    label: process_label.map(str::to_owned),
+                });
+                ui.close();
+            }
+            if menu_row(
+                ui,
+                p,
+                MenuRow {
+                    icon: Some(Icon::ExternalLink),
+                    label: "Open in external browser",
+                    ..Default::default()
+                },
+            )
+            .clicked()
+            {
+                *action = Some(PortPillAction::OpenExternal { port });
+                ui.close();
+            }
+            if menu_row(
+                ui,
+                p,
+                MenuRow {
+                    icon: Some(Icon::Copy),
+                    label: "Copy URL",
+                    ..Default::default()
+                },
+            )
+            .clicked()
+            {
+                *action = Some(PortPillAction::CopyUrl(copy_url.clone()));
+                ui.close();
+            }
+            if let Some(fwd) = active_fwd {
+                menu_separator(ui, p);
+                if menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(Icon::X),
+                        label: "Stop forward",
+                        danger: true,
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+                {
+                    *action = Some(PortPillAction::StopForward(fwd.id));
+                    ui.close();
+                }
+            }
+        });
+
+        let tip = if is_local {
+            format!("Open http://127.0.0.1:{port} in built-in browser\nRight-click for external browser or copy URL")
+        } else if let Some(fwd) = active_fwd {
+            match &fwd.status {
+                PortForwardStatus::Active => format!(
+                    "Forwarded :{port} -> {}\nClick to open in built-in browser · Right-click to stop",
+                    fwd.local_http_url()
+                ),
+                PortForwardStatus::Starting => format!("Starting forward for remote :{port}..."),
+                PortForwardStatus::Reconnecting { attempt, reason } => format!(
+                    "Reconnecting forward for remote :{port} (attempt {attempt}){}",
+                    reason
+                        .as_deref()
+                        .map(|r| format!(": {r}"))
+                        .unwrap_or_default()
+                ),
+                PortForwardStatus::Error(err) => {
+                    format!("Forward for remote :{port} failed: {err}")
+                }
+            }
+        } else {
+            format!("Click to forward remote :{port} -> built-in browser\nRight-click for options")
+        };
+        tooltip(resp, p, &tip, None);
+        cursor_right = left - 4.0;
+    }
+
+    let used = (*room.end() - cursor_right).max(0.0);
+    (if used > 0.0 { used + 4.0 } else { 0.0 }, any_hit)
+}
+
+#[derive(Clone, Debug, Default)]
+struct PortForwardFormState {
+    reverse_mode: bool,
+    primary_port: String,
+    secondary_port: String,
+    form_open: bool,
+}
+
+/// Renders active remote & reverse port forwards and quick start/stop controls.
+pub(crate) fn show_port_forwards_card(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    id_salt: &str,
+    compact: bool,
+) -> Option<PortPillAction> {
+    let is_local = state.is_local_host();
+    let forwards = &state.port_forwards.forwards;
+    if is_local && forwards.is_empty() {
+        return None;
+    }
+
+    let form_id = egui::Id::unique((id_salt, "pf_form"));
+    let mut form = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<PortForwardFormState>(form_id))
+        .unwrap_or_default();
+
+    let mut action = None;
+    let margin = if compact { 8.0 } else { 12.0 };
+    let can_reverse = state.features().reverse_network_tunnel;
+    let can_tunnel = state.features().network_tunnel;
+
+    egui::Frame::new()
+        .fill(p.surface1)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(margin as i8, 6))
+        .show(ui, |ui| {
+            ui.set_min_width((ui.available_width()).max(0.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let title = if forwards.is_empty() {
+                    "Port forwarding".to_owned()
+                } else {
+                    format!("Port forwards ({})", forwards.len())
+                };
+                ui.label(
+                    egui::RichText::new(title)
+                        .font(ui_font(Weight::Medium, 11.5))
+                        .color(p.foreground),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !is_local && can_tunnel {
+                        let toggle_label = if form.form_open { "Hide" } else { "+ Forward / Reverse" };
+                        if TextButton::new(ButtonKind::Secondary, toggle_label)
+                            .show(ui, p)
+                            .clicked()
+                        {
+                            form.form_open = !form.form_open;
+                        }
+                    }
+                });
+            });
+
+            if !forwards.is_empty() {
+                ui.add_space(4.0);
+                for fwd in forwards {
+                    let row_h = ui_row(26.0);
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), row_h),
+                        Sense::hover(),
+                    );
+                    let cy = rect.center().y;
+                    let (status_tone, status_text, is_spin) = match &fwd.status {
+                        PortForwardStatus::Active => (Tone::Success, "Active", false),
+                        PortForwardStatus::Starting => (Tone::Warning, "Starting", true),
+                        PortForwardStatus::Reconnecting { .. } => {
+                            (Tone::Warning, "Reconnecting", true)
+                        }
+                        PortForwardStatus::Error(_) => (Tone::Danger, "Error", false),
+                    };
+
+                    // Right side action buttons: Stop, Copy, Open (for Forward).
+                    let mut right = rect.right() - 12.0;
+                    let stop_btn = IconButton::new(Icon::X, "Stop forward").tiny().danger();
+                    if stop_btn
+                        .show_at(ui, p, Pos2::new(right, cy), ui.scope_id().with(("pf_stop", fwd.id)))
+                        .clicked()
+                    {
+                        action = Some(PortPillAction::StopForward(fwd.id));
+                    }
+                    right -= 22.0;
+
+                    let copy_target = match fwd.direction {
+                        PortForwardDirection::Forward => fwd.local_http_url(),
+                        PortForwardDirection::Reverse => {
+                            format!("127.0.0.1:{}", fwd.remote_port)
+                        }
+                    };
+                    if IconButton::new(Icon::Copy, "Copy address")
+                        .tiny()
+                        .show_at(ui, p, Pos2::new(right, cy), ui.scope_id().with(("pf_copy", fwd.id)))
+                        .clicked()
+                    {
+                        action = Some(PortPillAction::CopyUrl(copy_target));
+                    }
+                    right -= 22.0;
+
+                    if fwd.direction == PortForwardDirection::Forward
+                        && matches!(fwd.status, PortForwardStatus::Active)
+                    {
+                        if IconButton::new(Icon::Globe, "Open in built-in browser")
+                            .tiny()
+                            .show_at(
+                                ui,
+                                p,
+                                Pos2::new(right, cy),
+                                ui.scope_id().with(("pf_open", fwd.id)),
+                            )
+                            .clicked()
+                        {
+                            action = Some(PortPillAction::OpenInBrowser {
+                                port: fwd.remote_port,
+                                label: fwd.label.clone(),
+                            });
+                        }
+                        right -= 22.0;
+                    }
+
+                    // Status pill with icon + text.
+                    let sfill = status_tone.badge_fill(p);
+                    let sfg = p.status_text(status_tone.color(p), p.surface1.blend(sfill));
+                    let sg = truncated_galley(ui.painter(), status_text, ui_font(Weight::Medium, 10.0), sfg, 80.0);
+                    let sw = (sg.size().x + 20.0).ceil();
+                    let sleft = right - sw;
+                    if sleft > rect.left() + 80.0 {
+                        let spill = Rect::from_min_size(
+                            Pos2::new(sleft, (cy - 8.0).round_to_pixels(ui.pixels_per_point())),
+                            Vec2::new(sw, 16.0),
+                        );
+                        ui.painter().rect_filled(spill, CornerRadius::same(4), sfill);
+                        let icon_pos = Pos2::new(spill.left() + 8.0, cy);
+                        if is_spin {
+                            if motion::is_on() {
+                                paint_spinner(ui.painter(), icon_pos, 4.0, sfg, ui.input(|i| i.time));
+                            } else {
+                                paint_waiting_ring(ui.painter(), icon_pos, 4.0, sfg);
+                            }
+                        } else {
+                            let icon = match &fwd.status {
+                                PortForwardStatus::Active => Icon::CircleCheck,
+                                _ => Icon::CircleAlert,
+                            };
+                            paint_icon(ui, icon, icon_pos, 10.0, sfg);
+                        }
+                        ui.painter().galley(
+                            Pos2::new(spill.left() + 15.0, cy - sg.size().y * 0.5),
+                            sg,
+                            sfg,
+                        );
+                        let sresp = ui.interact(
+                            spill,
+                            ui.scope_id().with(("pf_status", fwd.id)),
+                            Sense::hover(),
+                        );
+                        let spoken = format!("Port forward status: {status_text}");
+                        sresp.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), spoken.clone())
+                        });
+                        if let PortForwardStatus::Error(err) = &fwd.status {
+                            tooltip(sresp, p, err, None);
+                        } else if let PortForwardStatus::Reconnecting { attempt, reason } = &fwd.status {
+                            let msg = format!(
+                                "Auto-reconnecting (attempt {attempt}){}",
+                                reason.as_deref().map(|r| format!(": {r}")).unwrap_or_default()
+                            );
+                            tooltip(sresp, p, &msg, None);
+                        }
+                        right = sleft - 6.0;
+                    }
+
+                    // Direction icon + port mapping label.
+                    let dir_icon = match fwd.direction {
+                        PortForwardDirection::Forward => Icon::ArrowDown,
+                        PortForwardDirection::Reverse => Icon::ArrowUp,
+                    };
+                    paint_icon(ui, dir_icon, Pos2::new(rect.left() + 8.0, cy), 12.0, p.foreground_muted);
+                    let mapping = match fwd.direction {
+                        PortForwardDirection::Forward => {
+                            format!("Remote :{} -> Local :{}", fwd.remote_port, fwd.local_port)
+                        }
+                        PortForwardDirection::Reverse => {
+                            if fwd.remote_port > 0 {
+                                format!("Local :{} -> Remote :{}", fwd.local_port, fwd.remote_port)
+                            } else {
+                                format!("Local :{} -> Remote ...", fwd.local_port)
+                            }
+                        }
+                    };
+                    paint_truncated_text(
+                        ui.painter(),
+                        rect.left() + 20.0,
+                        cy,
+                        (right - (rect.left() + 20.0)).max(0.0),
+                        &mapping,
+                        ui_mono(11.0),
+                        p.foreground,
+                    );
+                }
+            }
+
+            if form.form_open && !is_local && can_tunnel {
+                ui.add_space(6.0);
+                hairline(ui, p);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if super::widgets::tool_chip(
+                        ui,
+                        p,
+                        Some(Icon::ArrowDown),
+                        "Forward",
+                        !form.reverse_mode,
+                        "Forward a remote port to your local built-in browser",
+                    )
+                    .clicked()
+                    {
+                        form.reverse_mode = false;
+                    }
+                    if super::widgets::tool_chip(
+                        ui,
+                        p,
+                        Some(Icon::ArrowUp),
+                        "Reverse",
+                        form.reverse_mode,
+                        "Expose a local 127.0.0.1 port to the remote host",
+                    )
+                    .clicked()
+                    {
+                        form.reverse_mode = true;
+                    }
+                });
+                ui.add_space(4.0);
+                if form.reverse_mode && !can_reverse {
+                    ui.label(muted(
+                        p,
+                        "Update the remote Paseo daemon to enable reverse port forwarding.",
+                    ));
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let hint1 = if form.reverse_mode {
+                            "Local port"
+                        } else {
+                            "Remote port"
+                        };
+                        let r1 = ui.add(
+                            egui::TextEdit::singleline(&mut form.primary_port)
+                                .hint_text(hint1)
+                                .desired_width(82.0)
+                                .font(ui_mono(11.5)),
+                        );
+                        let mut submit = r1.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if form.reverse_mode {
+                            let r2 = ui.add(
+                                egui::TextEdit::singleline(&mut form.secondary_port)
+                                    .hint_text("Remote (0=auto)")
+                                    .desired_width(96.0)
+                                    .font(ui_mono(11.5)),
+                            );
+                            submit |= r2.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        }
+                        let btn_label = if form.reverse_mode { "Expose" } else { "Forward" };
+                        if TextButton::new(ButtonKind::Primary, btn_label)
+                            .show(ui, p)
+                            .clicked()
+                            || submit
+                        {
+                            if let Ok(primary) = form.primary_port.trim().parse::<u16>()
+                                && primary > 0
+                            {
+                                if form.reverse_mode {
+                                    let remote = form
+                                        .secondary_port
+                                        .trim()
+                                        .parse::<u16>()
+                                        .unwrap_or(primary);
+                                    action = Some(PortPillAction::StartReverse {
+                                        local_port: primary,
+                                        remote_port: remote,
+                                    });
+                                } else {
+                                    action = Some(PortPillAction::OpenInBrowser {
+                                        port: primary,
+                                        label: None,
+                                    });
+                                }
+                                form.primary_port.clear();
+                                form.secondary_port.clear();
+                            }
+                        }
+                    });
+                }
+            }
+        });
+
+    ui.ctx().data_mut(|d| d.insert_temp(form_id, form));
+    action
 }
 
 /// Asks to end a process, then does it: a cross first, and a worded button after a click on it.

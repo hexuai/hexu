@@ -27,9 +27,11 @@ pub mod help;
 pub mod home;
 pub(crate) mod link_card;
 pub(crate) mod link_menu;
+pub mod manager_dictation;
 mod mode_rates;
 pub mod new_workspace;
 pub mod overview;
+pub mod ping;
 mod plugin_settings;
 pub mod plugins;
 #[cfg(target_os = "ios")]
@@ -75,6 +77,7 @@ pub mod win2k_window;
 pub mod winxp_window;
 
 use crate::client::UiCommand;
+use crate::display::single_line_summary;
 use crate::icons::Icon;
 use crate::media;
 use crate::mermaid;
@@ -91,7 +94,7 @@ use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, confirm_dialog, muted, notice, paint_icon, pulse_phase, segmented_control,
-    single_line_summary, tooltip,
+    tooltip,
 };
 use egui::{
     Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
@@ -427,6 +430,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     state.tick_animations(input_snap.now_time);
     motion::tick(input_snap.now_time, state.config.animates_interface() && !win2k);
+    ping::begin_frame(&ctx, input_snap.now_time);
 
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
     let mut had_events = if input_snap.has_user_input {
@@ -438,6 +442,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         had_events = true;
         state.changes.everything();
     }
+    state.sync_manager(&ctx);
     crate::arena::tick(state, &ctx);
     crate::spydr::tick(state, &ctx);
     crate::bug_reports::tick(state, &ctx);
@@ -475,7 +480,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         mermaid::show_fullscreen_if_open(&ctx, &p);
         // Below the controls and the YOLO badge.
         let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, vibe::HUD_HEIGHT + ui_row(40.0));
+        manager_dictation::show(&ctx, state);
+        manager_dictation::show_rename_dialog(&ctx, state);
         show_toast(&ctx, state, toast_anchor);
+        ping::paint_overlay(&ctx, &state.palette);
         if win2k {
             win2k::dress(&ctx);
         }
@@ -852,7 +860,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     } else {
         timeline::above_jump_button(&ctx, toast_anchor)
     };
+    manager_dictation::show(&ctx, state);
+    manager_dictation::show_rename_dialog(&ctx, state);
     show_toast(&ctx, state, toast_anchor);
+    ping::paint_overlay(&ctx, &state.palette);
     if motion::is_moving() {
         crate::render_cache::mark_dynamic_animation();
     }
@@ -1443,6 +1454,10 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     if let Some(theme) = action.plugin_theme_changed {
         state.set_plugin_theme(ui.ctx(), theme.id);
     }
+    if action.manager_name_changed {
+        let next_name = state.config.manager_name.clone();
+        state.set_manager_name(&next_name, true);
+    }
     if action.config_changed {
         if previous_budgets != state.config.budgets {
             state.refresh_agent_budgets();
@@ -1946,12 +1961,12 @@ fn show_lan_pairing_incoming(ctx: &egui::Context, state: &mut AppState) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     state.lan.incoming.retain(|req| {
-        crate::state::parse_iso_secs(&req.expires_at).is_none_or(|exp| exp > now_secs)
+        crate::display::parse_iso_secs(&req.expires_at).is_none_or(|exp| exp > now_secs)
     });
     let Some(req) = state.lan.incoming.first().cloned() else {
         return;
     };
-    let remaining_secs = crate::state::parse_iso_secs(&req.expires_at)
+    let remaining_secs = crate::display::parse_iso_secs(&req.expires_at)
         .map(|exp| (exp - now_secs).max(0))
         .unwrap_or(120);
     ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -2111,10 +2126,66 @@ fn is_copy_command(modifiers: Modifiers, key: Key) -> bool {
 pub(crate) enum SpaceHold {
     Waiting { deadline: f64, field: egui::Id, agent: Option<String> },
     Held { stream: Option<String> },
+    ManagerHeld { started_at: f64 },
 }
 
 fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: f64) {
     use egui::Event;
+
+    // 1. Global Manager dictation shortcut: Cmd+Space (macOS) / Alt+Space (Linux & Windows)
+    // works from anywhere in the app (including focused inputs/views) without touching bare Space.
+    if let Some(SpaceHold::ManagerHeld { started_at }) = state.space_hold {
+        let still_held = (ctx.current_pass_index() > 0 && now == started_at)
+            || ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space));
+        if !still_held {
+            state.space_hold = None;
+            let held_to_talk = (now - started_at) >= manager_dictation::HOLD_TO_SEND_THRESHOLD_SECS;
+            state.release_manager_dictation_hold(ctx, held_to_talk);
+            return;
+        }
+        ctx.input_mut(|i| {
+            i.events.retain(|event| match event {
+                Event::Key { key: Key::Space, .. } => false,
+                Event::Text(text) => text != " ",
+                _ => true,
+            });
+        });
+        return;
+    }
+
+    let manager_shortcut_pressed = !state.vibe.active
+        && state.setup.is_none()
+        && state.manager_available()
+        && !state.manager.dictation.open
+        && ctx.input(|i| {
+            i.focused
+                && i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::Key {
+                            key: Key::Space,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } if manager_dictation::is_shortcut_modifiers(*modifiers)
+                    )
+                })
+        });
+    if manager_shortcut_pressed {
+        state.open_manager_dictation(ctx);
+        state.space_hold = Some(SpaceHold::ManagerHeld { started_at: now });
+        ctx.input_mut(|i| {
+            i.events.retain(|event| match event {
+                Event::Key { key: Key::Space, .. } => false,
+                Event::Text(text) => text != " ",
+                _ => true,
+            });
+        });
+        return;
+    }
+
+    // 2. Existing empty-composer bare Space hold-to-dictate behavior (unchanged).
     if !ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space)) {
         if let Some(SpaceHold::Held { stream: Some(id) }) = state.space_hold.take()
             && state.dictation.stream_id() == Some(&id)
@@ -2480,6 +2551,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let mut close_palette = false;
     // An open menu closes itself on Escape.
     let covered = state.add_project.open
+        || state.manager.dictation.open
+        || state.manager.rename_open
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || state.loss_question.is_some()
@@ -2501,6 +2574,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || egui::Popup::is_any_open(ctx);
     let on_board = on_board(state);
     let slash_searches = !on_board && !editing;
+    let search_escape = state.active_view == ActiveView::Settings
+        && !state.dictation.is_recording()
+        && !state.dictation.is_transcribing()
+        && settings::search_wants_escape(ctx);
     // Its form goes from one question to the next with the keys for Back and Forward.
     let asks_questions = state.pending_permissions_for_selected().iter().any(|request| request.questions().is_some());
 
@@ -2672,6 +2749,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         // nothing open.
         if !state.command_center.open
             && !overlay_open
+            && !search_escape
             && i.consume_key(Modifiers::NONE, Key::Escape)
         {
             if state.dictation.is_recording() || state.dictation.is_transcribing() {
@@ -3243,6 +3321,22 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         }]
+    }
+
+    #[test]
+    fn escape_clears_settings_search_and_keeps_it_ready_for_typing() {
+        use crate::config::SettingsLevel;
+        let (ctx, mut state) = test_ctx_and_state();
+        state.active_view = ActiveView::Settings;
+        state.config.settings_level = SettingsLevel::Simple;
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, press_with(Key::F, Modifiers::COMMAND));
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("sidebar".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Settings);
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("bubble".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::Enter));
+        assert_eq!(state.config.settings_level, SettingsLevel::Standard);
     }
 
     #[test]
@@ -7003,5 +7097,162 @@ mod tests {
         state.open_view(ActiveView::Settings);
         assert_eq!(run_titles(&mut state), vec!["Settings - TurboPaseo".to_owned()]);
         assert!(run_titles(&mut state).is_empty());
+    }
+
+    #[test]
+    fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits_or_cancels() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_ev_tx, ev_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle {
+            cmd_tx: tx,
+            event_rx: ev_rx,
+        });
+        state.connection = ConnectionState::Connected(Default::default());
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: crate::manager::PLUGIN.into(),
+            name: Some("Paseo Manager".into()),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        state.manager.agent_id = Some("mgr-agent-1".into());
+        state.composer_text = "draft text".into();
+        state.focus_composer = true;
+        run_pass(&ctx, &mut state, vec![]);
+
+        let shortcut_mod = if cfg!(target_os = "macos") {
+            Modifiers::MAC_CMD
+        } else {
+            Modifiers::ALT
+        };
+
+        let run_frame = |now: f64, events: Vec<egui::Event>, state: &mut AppState| {
+            let mut input = raw_input(events);
+            input.time = Some(now);
+            input.focused = true;
+            ctx.run_ui(input, |ui| render_app(ui, state))
+                .textures_delta
+                .clear();
+        };
+
+        // 1. Bare Space does NOT trigger Manager dictation and keeps normal typing intact.
+        run_frame(
+            1.0,
+            vec![
+                egui::Event::Key {
+                    key: Key::Space,
+                    physical_key: Some(Key::Space),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::Text(" ".into()),
+            ],
+            &mut state,
+        );
+        run_frame(
+            1.1,
+            vec![egui::Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            &mut state,
+        );
+        assert!(!state.manager.dictation.open);
+        assert_eq!(state.composer_text, "draft text ");
+
+        // 2. Platform shortcut (Cmd+Space on macOS, Alt+Space on Linux/Windows) opens the
+        //    centered Manager dictation overlay even while focused in a non-empty composer,
+        //    without inserting a space into the composer.
+        run_frame(
+            2.0,
+            vec![
+                egui::Event::Key {
+                    key: Key::Space,
+                    physical_key: Some(Key::Space),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: shortcut_mod,
+                },
+                egui::Event::Text(" ".into()),
+            ],
+            &mut state,
+        );
+        assert!(state.manager.dictation.open);
+        assert!(matches!(state.space_hold, Some(SpaceHold::ManagerHeld { .. })));
+        assert_eq!(state.composer_text, "draft text ");
+
+        // 3. Releasing after hold threshold finalizes dictation and auto-sends to Manager agent.
+        run_frame(
+            2.35,
+            vec![egui::Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed: false,
+                repeat: false,
+                modifiers: shortcut_mod,
+            }],
+            &mut state,
+        );
+        assert!(state.manager.dictation.auto_send_on_final);
+        state.handle_manager_dictation_final(&ctx, "pin workspace api to top".into());
+        assert!(!state.manager.dictation.open);
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                UiCommand::SendMessage { agent_id, text, .. }
+                    if agent_id == "mgr-agent-1" && text == "pin workspace api to top"
+            )),
+            "expected SendMessage directly to Manager agent, got {cmds:?}"
+        );
+
+        // 4. Re-opening and pressing Escape cancels cleanly without sending.
+        run_frame(
+            3.0,
+            vec![egui::Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed: true,
+                repeat: false,
+                modifiers: shortcut_mod,
+            }],
+            &mut state,
+        );
+        assert!(state.manager.dictation.open);
+        run_frame(
+            3.05,
+            vec![
+                egui::Event::Key {
+                    key: Key::Space,
+                    physical_key: Some(Key::Space),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: Some(Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            &mut state,
+        );
+        assert!(!state.manager.dictation.open);
+        while let Ok(cmd) = rx.try_recv() {
+            assert!(
+                !matches!(cmd, UiCommand::SendMessage { .. }),
+                "Escape cancel must not send a message: {cmd:?}"
+            );
+        }
     }
 }

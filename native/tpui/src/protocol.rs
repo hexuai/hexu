@@ -82,6 +82,12 @@ pub struct ServerFeatures {
     /// Daemon supports `agent.config.apply.request`.
     #[serde(default)]
     pub agent_config_apply: bool,
+    /// Daemon supports `network.tunnel.create_ticket.request` and binary TCP tunneling.
+    #[serde(default)]
+    pub network_tunnel: bool,
+    /// Daemon supports reverse loopback listeners (`ReverseListen`) over network tunnels.
+    #[serde(default)]
+    pub reverse_network_tunnel: bool,
     #[serde(default)]
     pub turbopaseo: u8,
 }
@@ -277,6 +283,8 @@ pub struct ServerInfo {
     pub hostname: String,
     #[serde(default)]
     pub version: String,
+    #[serde(default, alias = "releaseTag", alias = "buildTag")]
+    pub turbopaseo_tag: Option<String>,
     #[serde(default)]
     pub machine_kind: Option<String>,
     #[serde(default)]
@@ -301,6 +309,19 @@ pub struct Tp3ShmHint {
 impl ServerInfo {
     pub fn wire_protocol_version(&self) -> u8 {
         crate::turbopaseo::negotiate_protocol_version(self.features.turbopaseo)
+    }
+
+    /// Non-empty TurboPaseo release or build tag reported by the daemon, if any.
+    pub fn turbopaseo_tag(&self) -> Option<&str> {
+        self.turbopaseo_tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty())
+    }
+
+    /// Whether `server_info` identifies a TurboPaseo daemon build rather than stock Paseo.
+    pub fn is_turbopaseo_daemon(&self) -> bool {
+        self.wire_protocol_version() > 0 || self.turbopaseo_tag().is_some()
     }
 }
 
@@ -1373,12 +1394,24 @@ impl AgentOptionControl {
         match self {
             Self::Toggle { .. } => self.read_toggle(options),
             Self::Select { default_value, .. } => {
-                let value = self.read_select(options);
-                value.is_some() && value != default_value.as_deref()
+                let Some(value) = self.read_select(options) else {
+                    return false;
+                };
+                if let Some(def) = default_value.as_deref() {
+                    return value != def;
+                }
+                !is_inactive_select_value(value)
             }
             Self::Unknown => false,
         }
     }
+}
+
+fn is_inactive_select_value(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "default" | "standard" | "normal" | "off" | "false" | "disabled" | "none"
+    )
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -1522,7 +1555,21 @@ pub fn reconcile_provider_options(
             options.remove(key);
         }
     }
-    for builtin_key in ["service_tier", "fast_mode", "plan_mode"] {
+    for builtin_key in [
+        "service_tier",
+        "serviceTier",
+        "fast_mode",
+        "fast-mode",
+        "fastMode",
+        "fast",
+        "speed",
+        "tier",
+        "ultrafast",
+        "ultracode",
+        "plan_mode",
+        "auto_accept",
+        "agent",
+    ] {
         if !has_control(builtin_key) {
             options.remove(builtin_key);
         }

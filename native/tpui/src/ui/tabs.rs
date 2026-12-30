@@ -5,16 +5,14 @@
 
 use crate::ask::RenameTarget;
 use crate::compaction;
+use crate::display::{format_compact_count, model_name, plural, provider_name, relative_time};
 use crate::flow;
 use crate::icons::Icon;
 use crate::markdown::{CachedMarkdown, InlineSpan, preview_job};
 use crate::motion::{self, Pill};
 use crate::protocol::{AgentStatus, AgentUsage, WorkspaceDescriptor};
 use crate::session::{kept_scroll, recall, remember};
-use crate::state::{
-    ActiveView, AgentEntry, AppState, TimelineRowKind, format_compact_count, model_name,
-    plural, provider_name, relative_time,
-};
+use crate::state::{ActiveView, AgentEntry, AppState, TimelineRowKind};
 use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
 use crate::theme::{Palette, ui_font, ui_px, ui_row};
 use crate::ui::composer::{latest_todos, usage_tone};
@@ -322,15 +320,29 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             let entries = state.tab_groups.ordered_strip(&raw_tabs);
             let visual_tabs = state.tab_groups.visual_tabs(&raw_tabs);
             let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
-            let selected = state
-                .selected_agent_id
-                .as_deref()
-                .filter(|_| state.active_view == ActiveView::Conversation);
-
             let density = state.config.density;
             ui.spacing_mut().item_spacing.y = 0.0;
             show_left_header(ui, state, &p, raw_tabs.len());
             ui.add_space(density.sidebar_section_gap());
+            if state.manager_row_visible() {
+                let row_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
+                let mut mgr_action = None;
+                ui.allocate_ui(Vec2::new(row_width, 0.0), |ui| {
+                    mgr_action = super::sidebar::show_pinned_manager_row(ui, state, &p, None, 0.0);
+                });
+                match mgr_action {
+                    Some(super::sidebar::PinnedManagerAction::Unpin) => state.set_manager_pinned(false),
+                    Some(super::sidebar::PinnedManagerAction::Rename) => state.open_manager_rename(),
+                    Some(super::sidebar::PinnedManagerAction::OpenBeside) => state.open_manager_beside(),
+                    Some(super::sidebar::PinnedManagerAction::Open) => state.open_manager_chat(),
+                    None => {}
+                }
+                ui.add_space(density.sidebar_section_gap());
+            }
+            let selected = state
+                .selected_agent_id
+                .as_deref()
+                .filter(|_| state.active_view == ActiveView::Conversation);
             if entries.is_empty() {
                 let label = if state.tab_filter_query().is_some() && !state.workspace_tabs().is_empty() {
                     "No matching tabs"
@@ -1836,7 +1848,7 @@ fn paint_tab_preview_card(
         .filter(|&secs| secs >= crate::state::QUIET_WORKING_THRESHOLD_SECS);
     let status_badge = if let Some(secs) = quiet_secs {
         Some((
-            format!("Quiet {}", crate::state::format_duration_secs((secs / 60) * 60)),
+            format!("Quiet {}", crate::display::format_duration_secs((secs / 60) * 60)),
             p.dot_warning,
         ))
     } else {
@@ -1898,7 +1910,7 @@ fn paint_tab_preview_card(
         extra_tags.push((
             format!(
                 "No activity for {} · inspect or Stop",
-                crate::state::format_duration_secs((secs / 60) * 60)
+                crate::display::format_duration_secs((secs / 60) * 60)
             ),
             p.dot_warning,
         ));
@@ -2410,7 +2422,7 @@ fn show_group_chip(
             } else {
                 group.name.trim()
             },
-            crate::state::plural(visible_members.len(), "tab")
+            crate::display::plural(visible_members.len(), "tab")
         );
         tooltip(resp, p, &tip, None);
     }
@@ -2483,7 +2495,7 @@ fn paint_group_hover_card(
         p.foreground,
     );
     let most_urgent = super::subagents::busy_parts(&statuses).into_iter().next();
-    let summary = most_urgent.map_or_else(|| crate::state::plural(members.len(), "tab"), |(_, text)| text);
+    let summary = most_urgent.map_or_else(|| crate::display::plural(members.len(), "tab"), |(_, text)| text);
     let summary_color = p.foreground_muted;
     let sum_g = cached_no_wrap_galley(&painter, &summary, ui_font(Weight::Medium, 11.0), summary_color);
     painter.galley(
@@ -3685,5 +3697,45 @@ mod tests {
         let running_snippet = latest_tab_snippet(&state, id).expect("running tool snippet");
         assert_eq!(running_snippet.tone, SnippetTone::Running);
         assert_eq!(running_snippet.prefix.as_deref(), Some("Running Shell"));
+    }
+
+    #[test]
+    fn left_tabs_rail_pins_manager_at_top_outside_scroll_even_with_zero_tabs() {
+        let (ctx, mut state) = state_with_workspaces(0);
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: crate::manager::PLUGIN.into(),
+            name: Some("Paseo Manager".into()),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        assert!(state.manager_row_visible());
+
+        for view in [ActiveView::Conversation, ActiveView::Settings, ActiveView::Processes] {
+            state.active_view = view;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_left_tabs(ui, &mut state);
+                },
+            );
+            out.textures_delta.clear();
+            let texts: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|t| t == "Manager"),
+                "side-tab view must render pinned Manager row in {view:?}: {texts:?}"
+            );
+        }
     }
 }

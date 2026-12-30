@@ -24,12 +24,12 @@ function CuaWorkspacePanel(props: PluginWorkspacePanelProps) {
 export default function contribute(client: PluginClientContext) {
   const screen = client.addScreen({
     id: "cua",
-    title: "CUA",
+    title: "Computer Use",
     Component: CuaScreen,
   });
   const item = client.addSidebarHeaderItem({
     id: "cua",
-    title: "CUA",
+    title: "Computer Use",
     Component: CuaSidebarItem,
   });
   const cleanups = [screen, item];
@@ -41,7 +41,7 @@ export default function contribute(client: PluginClientContext) {
     cleanups.push(
       client.addWorkspacePanel({
         id: "workspace-cua",
-        title: "CUA",
+        title: "Computer Use",
         icon: "Monitor",
         locations: ["explorer"],
         Component: CuaWorkspacePanel,
@@ -50,7 +50,7 @@ export default function contribute(client: PluginClientContext) {
     const WorkspacePill = ({ workspaceId }: PluginComposerPillItemProps) => (
       <ComposerPill
         icon="Monitor"
-        label="CUA"
+        label="Computer Use"
         onPress={() => {
           const workspace = client.workspaceLayout(workspaceId);
           workspace.open(
@@ -64,7 +64,7 @@ export default function contribute(client: PluginClientContext) {
     cleanups.push(
       client.addComposerPillItem({
         id: "workspace-cua",
-        title: "Open CUA computer-use panel",
+        title: "Open Computer Use",
         Component: WorkspacePill,
       }),
     );

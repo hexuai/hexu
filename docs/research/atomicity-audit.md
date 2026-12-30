@@ -2,6 +2,8 @@
 
 This document maps user-facing actions across TurboPaseo (`native/tpui`, `tp/`, in-repo `plugins/cua-driver` and `plugins/sortie`) and companion repositories (`paseo`, `paseo-subscriptions`, `paseo-daybreak`, `paseo-yolo`, `paseo-cleanup`, `paseo-alias`, `paseo-cloud`) to their failure modes, rollback requirements, and fix designs.
 
+[All documentation](../README.md) · [Root causes](#shared-root-causes) · [TurboPaseo findings](#turbopaseo-scope-matrix-nativetpui-tp-pluginscua-driver-pluginssortie) · [Companion repositories](#companion-repositories-tracked-outside-this-repository)
+
 ## Shared Root Causes
 
 Five recurring patterns account for most atomicity defects across the stack:

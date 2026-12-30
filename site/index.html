@@ -48,7 +48,7 @@
     </div>
     <div class="get">
       <div class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh</code></pre></div>
-      <p>Installs TPUI and the native daemon on Linux x64, and the daemon on macOS. <a href="#install">Windows and other downloads</a></p>
+      <p>Installs TPUI and the native daemon on Linux x64 and macOS 13 or newer. <a href="#install">Windows and other downloads</a></p>
     </div>
   </div>
   <figure>
@@ -113,12 +113,12 @@
 
     <div class="group pair">
       <figure>
-        {{shot tpui-cua | CUA side panel showing local driver controls, isolated desktop status and a live screen preview beside an active agent | (min-width: 1000px) 590px, 94vw}}
-        <figcaption><h3>Computer use (CUA)</h3><p>Let agents drive your computer or an isolated Linux desktop with live screen preview and takeover controls. <a href="doc:tpui.md#computer-use-cua">About CUA</a></p></figcaption>
+        {{shot tpui-cua | Computer Use panel with four places to work in a grid, two of them showing a live screen, beside an agent | (min-width: 1000px) 590px, 94vw}}
+        <figcaption><h3>Computer Use</h3><p>Let agents drive your computer or a Linux desktop of their own. Watch both live, and take the mouse and keyboard when you want. <a href="doc:tpui.md#computer-use">About Computer Use</a></p></figcaption>
       </figure>
       <figure>
         {{shot tpui-split | Unified split panes showing an agent conversation with an inline diff beside an embedded browser and a terminal | (min-width: 1000px) 590px, 94vw}}
-        <figcaption><h3>Split panes for every tab</h3><p>Split agents, terminals, embedded browsers and CUA side by side or stacked in one workspace. <a href="doc:tpui.md#terminals-and-browser-tabs">About split panes</a></p></figcaption>
+        <figcaption><h3>Split panes for every tab</h3><p>Split agents, terminals, embedded browsers and Computer Use side by side or stacked in one workspace. <a href="doc:tpui.md#terminals-and-browser-tabs">About split panes</a></p></figcaption>
       </figure>
     </div>
 
@@ -197,13 +197,13 @@
       <div>
         <h3>With the installer, on Linux x64 and macOS</h3>
         <ol>
-          <li><p>Install <code>tp</code> and the native daemon in <code>~/.local</code>. On Linux x64 this includes TPUI. An existing <code>paseo</code> command stays as it is.</p>
+          <li><p>Install <code>tp</code> and the native daemon in <code>~/.local</code>. The installer includes TPUI on Linux x64 and macOS 13 or newer. An existing <code>paseo</code> command stays as it is.</p>
             <div class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh</code></pre></div></li>
           <li><p>If you already use Paseo, check for conflicts first. <code>tp migrate</code> asks before it fixes anything and backs up the files it changes. <a href="doc:daemon.md#migrate-from-paseo-or-paseo-bun">Migration guide</a></p>
             <div class="command"><pre><code>tp migrate</code></pre></div></li>
           <li><p>Start the daemon.</p>
             <div class="command"><pre><code>tp start</code></pre></div></li>
-          <li><p>Open the app on Linux x64. On macOS, get TPUI from the <a href="#downloads">downloads</a> or build it.</p>
+          <li><p>On macOS, open <strong>TurboPaseo</strong> from Applications. On Linux x64, run the command below.</p>
             <div class="command"><pre><code>tpui</code></pre></div></li>
         </ol>
       </div>
@@ -228,6 +228,7 @@ make tpui</code></pre></div>
 
 <section class="docs wrap" id="docs" aria-labelledby="docs-title">
   <h2 id="docs-title">Documentation</h2>
+  <p><a href="doc:docs/README.md">Browse all documentation by task</a>, including plugins, integrations and maintainer guides.</p>
   <ul>
     <li><a href="doc:README.md#quickstart">Quickstart</a><p>Connect TPUI to a daemon, or install the native one.</p></li>
     <li><a href="doc:tpui.md">TPUI guide</a><p>Every page of the app, its shortcuts and settings.</p></li>

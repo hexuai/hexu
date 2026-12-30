@@ -1,19 +1,20 @@
 use crate::ask::Ask;
 use crate::client::UiCommand;
+use crate::display::{model_name, relative_time, single_line_summary};
 use crate::motion::Pill;
 use crate::clipboard::write_clipboard_text;
 use crate::config::{ContentWidthPreset, DensityPreset, SidebarSort};
 use crate::diff_cache::with_explorer_state;
 use crate::icons::{FileIcon, Icon};
 use crate::session::kept_scroll;
-use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind, model_name, relative_time};
+use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
 use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
     MenuRow, menu_row, menu_separator, Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
     paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
-    put_line_edit, row_galley_top, selected_fill, single_line_summary, truncated_galley,
+    put_line_edit, row_galley_top, selected_fill, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -281,7 +282,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 85] = [
+    const ALL: [Self; 86] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -335,6 +336,7 @@ impl Command {
         Self::ExplorerTab(ExplorerTab::Board),
         Self::ExplorerTab(ExplorerTab::Sortie),
         Self::ExplorerTab(ExplorerTab::Cua),
+        Self::ExplorerTab(ExplorerTab::Memory),
         Self::TerminalTabs,
         Self::ToggleQuickTerminal,
         Self::BrowserTabs,
@@ -403,6 +405,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Board) => state.features().workspace_board,
             Self::ExplorerTab(ExplorerTab::Sortie) => state.sortie_available(),
             Self::ExplorerTab(ExplorerTab::Cua) => state.cua_available(),
+            Self::ExplorerTab(ExplorerTab::Memory) => state.manager_available(),
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
             Self::ToggleQuickTerminal => super::quick_terminal::is_usable(state),
             Self::Stroll => !state.config.zen_mode,
@@ -492,7 +495,7 @@ impl Command {
             Self::SplitVertical => "Split down",
             Self::SplitWithTerminal => "Split with terminal",
             Self::SplitWithBrowser => "Split with browser",
-            Self::SplitWithCua => "Split with CUA computer use",
+            Self::SplitWithCua => "Split with Computer Use",
             Self::CloseSplitPane => "Close pane",
             Self::UnsplitAll => "Show only this pane",
             Self::NextSplitPane => "Next pane",
@@ -530,7 +533,8 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Subagents) => "Explorer: subagents & swarm",
             Self::ExplorerTab(ExplorerTab::Board) => "Explorer: messaging board",
             Self::ExplorerTab(ExplorerTab::Sortie) => "Explorer: Sortie sessions",
-            Self::ExplorerTab(ExplorerTab::Cua) => "Explorer: CUA computer use",
+            Self::ExplorerTab(ExplorerTab::Cua) => "Explorer: Computer Use",
+            Self::ExplorerTab(ExplorerTab::Memory) => "Explorer: Manager memory",
             Self::TerminalTabs => "Workspace terminals",
             Self::ToggleQuickTerminal => "Quick terminal",
             Self::BrowserTabs => "Workspace browsers",
@@ -637,6 +641,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Board) => "workspace agents swarm coordination posts mentions",
             Self::ExplorerTab(ExplorerTab::Sortie) => "workspace sortie vm shell session logs",
             Self::ExplorerTab(ExplorerTab::Cua) => "cua computer use desktop screen control driver private",
+            Self::ExplorerTab(ExplorerTab::Memory) => "manager memory facts preferences notes compress",
             Self::TerminalTabs => "shell console bash",
             Self::ToggleQuickTerminal => "shell console bash quake drop down slide",
             Self::BrowserTabs => "web browser tab preview url page",
@@ -731,6 +736,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Board) => Icon::MessageSquare,
             Self::ExplorerTab(ExplorerTab::Sortie) => Icon::Server,
             Self::ExplorerTab(ExplorerTab::Cua) => Icon::Monitor,
+            Self::ExplorerTab(ExplorerTab::Memory) => Icon::Brain,
             Self::TerminalTabs | Self::ToggleQuickTerminal => Icon::SquareTerminal,
             Self::BrowserTabs => Icon::Globe,
             Self::NextAttention => Icon::Bell,
@@ -1102,11 +1108,11 @@ impl Item {
                 if dir.is_empty() {
                     ws.name_beside_title().to_owned()
                 } else {
-                    crate::state::home_relative(std::path::Path::new(dir))
+                    crate::display::home_relative(std::path::Path::new(dir))
                 }
             }),
             Self::Agent(id) | Self::Conversation { agent_id: id, .. } => state.agents.get(id).map(|entry| {
-                let provider = crate::state::provider_name(&state.providers, &entry.snapshot.provider);
+                let provider = crate::display::provider_name(&state.providers, &entry.snapshot.provider);
                 match entry.snapshot.model.as_deref() {
                     Some(m) if !m.is_empty() => {
                         format!(
@@ -1127,7 +1133,7 @@ impl Item {
             Self::Command(cmd) => match cmd {
                 Command::CopyWorkspacePath => state
                     .selected_directory()
-                    .map(|d| crate::state::home_relative(std::path::Path::new(d))),
+                    .map(|d| crate::display::home_relative(std::path::Path::new(d))),
                 Command::ZoomIn | Command::ZoomOut | Command::ZoomReset => None,
                 _ => None,
             },
@@ -3802,7 +3808,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
                 write_clipboard_text(ctx, &dir);
                 state.show_toast(format!(
                     "Copied {}",
-                    crate::state::home_relative(std::path::Path::new(&dir))
+                    crate::display::home_relative(std::path::Path::new(&dir))
                 ));
             }
         }

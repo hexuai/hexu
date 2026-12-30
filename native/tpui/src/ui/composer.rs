@@ -1,5 +1,9 @@
 use crate::client::UiCommand;
 use crate::config::{AgentStepsLevel, AppConfig, ContentWidthPreset, SendBehavior, SendShortcut};
+use crate::display::{
+    SUMMARY_LENGTH, format_compact_count, is_cloud_provider, plural, provider_entry_name,
+    provider_name, relative_time, single_line_summary,
+};
 use crate::icons::{BrandIcon, Icon};
 use crate::flow;
 use crate::motion;
@@ -9,10 +13,7 @@ use crate::protocol::{
     ProviderSnapshotEntry, ScheduleSummary, ScheduleTarget, TodoItem, thinking_label,
 };
 use crate::session::{kept_scroll, restore_focus};
-use crate::state::{
-    AppState, ConnectionState, ExplorerTab, ScheduleDerivedState, format_compact_count,
-    is_cloud_provider, plural, provider_entry_name, provider_name, relative_time,
-};
+use crate::state::{AppState, ConnectionState, ExplorerTab, ScheduleDerivedState};
 use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::{composer_light, frame_stats, overview, pull_request, queue, schedules, tab_drag};
@@ -20,7 +21,7 @@ use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, draggable_pill, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_SEPARATOR_HEIGHT, MenuRow, paint_win2k_icon, menu_row_height, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, confirm_removal, context_menu, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_SEPARATOR_HEIGHT, MenuRow, paint_win2k_icon, menu_row_height, ScrollKey, SelectStyle, Tone, confirm_removal, context_menu, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, text_tooltip, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use crate::win2k::{self, Edge, Win2kIcon};
@@ -723,17 +724,12 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     if let Some(provider_id) = new_provider {
         state.stage_provider_switch(&agent_id, provider_id);
     }
+    let mut staged_controls_input_changed = false;
     if let Some(model_id) = new_model {
         if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
             sw.model = model_id;
             sw.thinking_option_id = None;
-            state.reconcile_staged_switch_options_if_cached(&agent_id, &option_controls);
-            if let Some(key) = state.staged_switch_controls_key(&agent_id)
-                && let Some(opts) = state.staged_switches.get(&agent_id).map(|s| s.provider_options.clone())
-            {
-                state.ensure_provider_controls_loaded(key, &opts);
-            }
-            state.changes.pane(crate::pane::Pane::Composer);
+            staged_controls_input_changed = true;
         } else {
             state.request_set_model(&agent_id, model_id);
         }
@@ -741,6 +737,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     if let Some(mode_id) = new_mode {
         if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
             sw.mode_id = Some(mode_id);
+            staged_controls_input_changed = true;
         } else {
             state.request_set_mode(&agent_id, mode_id);
         }
@@ -748,9 +745,19 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     if let Some(thinking_option_id) = new_thinking {
         if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
             sw.thinking_option_id = thinking_option_id;
+            staged_controls_input_changed = true;
         } else {
             state.request_set_thinking(&agent_id, thinking_option_id);
         }
+    }
+    if staged_controls_input_changed {
+        state.reconcile_staged_switch_options_if_cached(&agent_id, &option_controls);
+        if let Some(key) = state.staged_switch_controls_key(&agent_id)
+            && let Some(opts) = state.staged_switches.get(&agent_id).map(|s| s.provider_options.clone())
+        {
+            state.ensure_provider_controls_loaded(key, &opts);
+        }
+        state.changes.pane(crate::pane::Pane::Composer);
     }
     if let Some((key, label, value)) = new_option {
         if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
@@ -1533,7 +1540,7 @@ fn show_status_pills(
         let open = state.cua_explorer_open() || cua_pane.is_some();
         let text = crate::ui::cua::cua_pane_title(state);
         let resp = draggable_pill(ui, state, p, &[(Mark::Icon(Icon::Monitor), text)], open);
-        let label = "Open CUA computer-use panel (drag or right-click to split)";
+        let label = "Open Computer Use (drag or right-click to split)";
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
         if resp.is_pointer_button_down_on()
             && ui.input(|i| i.pointer.primary_pressed())
@@ -2746,22 +2753,52 @@ fn daybreak_status(daybreak: Option<DaybreakState<'_>>) -> &'static str {
     }
 }
 
+fn is_speed_control_key(key: &str) -> bool {
+    matches!(
+        key.trim().to_ascii_lowercase().as_str(),
+        "service_tier" | "servicetier" | "fast_mode" | "fast-mode" | "fastmode" | "fast" | "speed" | "ultrafast" | "tier"
+    )
+}
+
+fn option_control_tint(p: &Palette, key: &str) -> Color32 {
+    if is_speed_control_key(key) {
+        p.status_text(p.status_warning, p.surface1)
+    } else if key.eq_ignore_ascii_case("auto_accept") {
+        p.status_text(p.status_success, p.surface1)
+    } else {
+        p.accent_bright
+    }
+}
+
 pub(super) fn option_control_icon(control: &AgentOptionControl) -> Icon {
-    match control.icon() {
-        Some("zap") => Icon::Zap,
-        Some("list-todo") | Some("list-checks") => Icon::ListChecks,
-        Some("shield-check") => Icon::ShieldCheck,
-        Some("sparkles") => Icon::Sparkles,
-        Some("brain") => Icon::Brain,
-        Some("gauge") => Icon::Gauge,
-        Some("globe") => Icon::Globe,
-        Some("search") => Icon::Search,
-        Some("wrench") => Icon::Wrench,
-        _ => match control.key() {
-            Some("service_tier") | Some("fast_mode") => Icon::Zap,
-            Some("plan_mode") => Icon::ListChecks,
-            _ => Icon::SlidersHorizontal,
-        },
+    if let Some(raw_icon) = control.icon() {
+        let norm: String = raw_icon
+            .chars()
+            .filter(|c| !matches!(c, '-' | '_' | ' '))
+            .flat_map(char::to_lowercase)
+            .collect();
+        match norm.as_str() {
+            "zap" => return Icon::Zap,
+            "listtodo" | "listchecks" => return Icon::ListChecks,
+            "shieldcheck" => return Icon::ShieldCheck,
+            "workflow" | "waypoints" => return Icon::Waypoints,
+            "bot" => return Icon::Bot,
+            "sparkles" => return Icon::Sparkles,
+            "brain" => return Icon::Brain,
+            "gauge" => return Icon::Gauge,
+            "globe" => return Icon::Globe,
+            "search" => return Icon::Search,
+            "wrench" => return Icon::Wrench,
+            _ => {}
+        }
+    }
+    match control.key().unwrap_or_default().to_ascii_lowercase().as_str() {
+        k if is_speed_control_key(k) => Icon::Zap,
+        "plan_mode" => Icon::ListChecks,
+        "auto_accept" => Icon::ShieldCheck,
+        "ultracode" => Icon::Waypoints,
+        "agent" => Icon::Bot,
+        _ => Icon::SlidersHorizontal,
     }
 }
 
@@ -2781,36 +2818,42 @@ pub(super) fn option_control_pill<'a>(
             let selected_value = control.read_select(options);
             let selected_choice = selected_value
                 .and_then(|v| choices.iter().find(|choice| choice.value == v));
-            let text = selected_choice
+            let choice_label = selected_choice
                 .map(|choice| choice.label.as_str())
                 .unwrap_or_else(|| control.label());
+            let pill_text: std::borrow::Cow<'a, str> = if selected_choice.is_some()
+                && matches!(
+                    choice_label.trim().to_ascii_lowercase().as_str(),
+                    "on" | "off" | "enabled" | "disabled" | "true" | "false" | "default" | "none"
+                )
+                && !control.label().eq_ignore_ascii_case(choice_label)
+            {
+                std::borrow::Cow::Owned(format!("{}: {choice_label}", control.label()))
+            } else {
+                std::borrow::Cow::Borrowed(choice_label)
+            };
             let (rate_detail, _) = selected_choice
                 .map(|choice| {
                     super::mode_rates::option_choice_hint(
                         provider,
                         model_id,
+                        key,
                         &choice.value,
                         &choice.label,
                     )
                 })
                 .unwrap_or(("", ""));
             let tooltip = if !rate_detail.is_empty() {
-                format!("{}: {text} · {rate_detail}", control.label())
+                format!("{}: {choice_label} · {rate_detail}", control.label())
             } else {
-                format!("{}: {text}", control.label())
+                format!("{}: {choice_label}", control.label())
             };
             let active = control.is_active(options);
-            let tint = active.then(|| {
-                if key == "service_tier" || key == "fast_mode" {
-                    p.status_text(p.status_warning, p.surface1)
-                } else {
-                    p.accent_bright
-                }
-            });
+            let tint = active.then(|| option_control_tint(p, key));
             Some(Pill {
                 icon,
                 brand: None,
-                text: std::borrow::Cow::Borrowed(text),
+                text: pill_text,
                 tooltip,
                 tint,
                 gauge: None,
@@ -2820,7 +2863,7 @@ pub(super) fn option_control_pill<'a>(
             let enabled = control.read_toggle(options);
             let state_word = if enabled { "On" } else { "Off" };
             let (rate_detail, _) =
-                super::mode_rates::option_choice_hint(provider, model_id, key, label);
+                super::mode_rates::option_choice_hint(provider, model_id, key, key, label);
             let tooltip = if !rate_detail.is_empty() {
                 format!("{}: {state_word} · {rate_detail}", control.label())
             } else if let Some(desc) = control.description() {
@@ -2828,13 +2871,7 @@ pub(super) fn option_control_pill<'a>(
             } else {
                 format!("{}: {state_word}", control.label())
             };
-            let tint = enabled.then(|| {
-                if key == "fast_mode" {
-                    p.status_text(p.status_warning, p.surface1)
-                } else {
-                    p.accent_bright
-                }
-            });
+            let tint = enabled.then(|| option_control_tint(p, key));
             Some(Pill {
                 icon,
                 brand: None,
@@ -2874,6 +2911,7 @@ pub(super) fn show_option_control(
                         let (rate_detail, usage_note) = super::mode_rates::option_choice_hint(
                             provider,
                             model_id,
+                            key,
                             &choice.value,
                             &choice.label,
                         );
@@ -2923,6 +2961,7 @@ pub(super) fn show_option_control(
                         let (rate_detail, rate_note) = super::mode_rates::option_choice_hint(
                             provider,
                             model_id,
+                            key,
                             &choice.value,
                             &choice.label,
                         );
@@ -3732,7 +3771,7 @@ pub fn show_alias_preview(ui: &mut Ui, p: &Palette, preview: &Result<String, Str
     };
     let cy = rect.center().y - 2.0;
     paint_icon(ui, icon, Pos2::new(rect.left() + 22.0, cy), 14.0, tint);
-    let line = crate::ui::widgets::single_line_summary(text, 400);
+    let line = crate::display::single_line_summary(text, 400);
     paint_truncated_text(
         ui.painter(),
         rect.left() + 36.0,
@@ -4693,7 +4732,7 @@ mod tests {
         assert!(!state.show_cua_composer_pill());
         let idle_texts = render_pills(&state);
         assert!(!idle_texts.iter().any(|t| t.starts_with("Sortie")), "{idle_texts:?}");
-        assert!(!idle_texts.iter().any(|t| t.starts_with("CUA")), "{idle_texts:?}");
+        assert!(!idle_texts.iter().any(|t| t.starts_with("Computer Use")), "{idle_texts:?}");
 
         // Sortie with 0 running or running in another workspace stays hidden.
         state.set_sortie_running(Some(("ws-1".into(), 0)));
@@ -4718,7 +4757,7 @@ mod tests {
         state.show_right_explorer = false;
         state.explorer.active_tab = ExplorerTab::Files;
 
-        // CUA with idle/off status stays hidden even if local driver binary is available.
+        // Computer Use with idle/off status stays hidden even if local driver binary is available.
         let mut status = CuaStatus::default();
         status.workspace_id = Some("ws-1".into());
         status.agent_id = Some("agent-0".into());
@@ -4727,9 +4766,9 @@ mod tests {
         status.private_desktop.state = PrivateDesktopState::Stopped;
         state.cua.status = Some(status.clone());
         assert!(!state.show_cua_composer_pill());
-        assert!(!render_pills(&state).iter().any(|t| t.starts_with("CUA")));
+        assert!(!render_pills(&state).iter().any(|t| t.starts_with("Computer Use")));
 
-        // Active CUA status for a different workspace or agent stays hidden.
+        // Active status for a different workspace or agent stays hidden.
         let mut other_ws = status.clone();
         other_ws.workspace_id = Some("ws-other".into());
         other_ws.resolution.effective = EffectiveTarget::ThisComputer;
@@ -4742,31 +4781,31 @@ mod tests {
         state.cua.status = Some(other_agent);
         assert!(!state.show_cua_composer_pill());
 
-        // CUA active via effective target (Local / Desktop), takeover pause, running driver/desktop,
-        // pending call, preview capture, open Explorer tab, or open split pane all show the pill.
+        // Active via effective target (Local / Desktop), takeover pause, running driver/desktop,
+        // pending call, open Explorer tab, or open split pane all show the pill.
         let mut local_active = status.clone();
         local_active.resolution.effective = EffectiveTarget::ThisComputer;
         state.cua.status = Some(local_active);
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA · Local"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use · Local"));
 
         let mut desktop_active = status.clone();
         desktop_active.resolution.effective = EffectiveTarget::PrivateDesktop;
         state.cua.status = Some(desktop_active);
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA · Desktop"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use · Desktop"));
 
         let mut paused = status.clone();
         paused.takeover.paused = true;
         state.cua.status = Some(paused);
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA · Paused"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use · Paused"));
 
         let mut local_running = status.clone();
         local_running.local.running = true;
         state.cua.status = Some(local_running);
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use"));
 
         let mut desktop_running = status.clone();
         desktop_running.private_desktop.state = PrivateDesktopState::Running;
@@ -4778,15 +4817,11 @@ mod tests {
         assert!(state.show_cua_composer_pill());
         state.cua.pending_call = None;
 
-        state.cua.preview.loading = true;
-        assert!(state.show_cua_composer_pill());
-        state.cua.preview.loading = false;
-
-        // Idle CUA shows while its Explorer tab is open (unless in focus mode).
+        // Idle Computer Use shows while its Explorer tab is open (unless in focus mode).
         state.show_right_explorer = true;
         state.explorer.active_tab = ExplorerTab::Cua;
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use"));
         state.focus_mode = true;
         assert!(!state.show_cua_composer_pill());
         state.focus_mode = false;
@@ -4794,10 +4829,10 @@ mod tests {
         state.explorer.active_tab = ExplorerTab::Files;
         assert!(!state.show_cua_composer_pill());
 
-        // Idle CUA shows while a CUA split pane is open.
+        // Idle Computer Use shows while its split pane is open.
         state.open_content_in_split(PaneContent::cua(Some("ws-1".into())), SplitAxis::Horizontal);
         assert!(state.show_cua_composer_pill());
-        assert!(render_pills(&state).iter().any(|t| t == "CUA"));
+        assert!(render_pills(&state).iter().any(|t| t == "Computer Use"));
     }
 
     fn make_heartbeat_schedule(
@@ -5547,5 +5582,120 @@ mod tests {
             }
             other => panic!("expected SetOption for plan_mode, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn composer_option_controls_cover_claude_cursor_grok_opencode_omp_factory_and_copilot() {
+        let (_, state) = crate::ui::tests::test_ctx_and_state();
+        let p = &state.palette;
+
+        // 1. Claude: fast_mode toggle + ultracode toggle with PascalCase "Workflow" icon.
+        let claude_fast: AgentOptionControl = serde_json::from_value(json!({
+            "type": "toggle",
+            "key": "fast_mode",
+            "label": "Fast",
+            "icon": "zap"
+        }))
+        .unwrap();
+        let claude_ultracode: AgentOptionControl = serde_json::from_value(json!({
+            "type": "toggle",
+            "key": "ultracode",
+            "label": "Ultracode",
+            "icon": "Workflow"
+        }))
+        .unwrap();
+        let opts = json!({ "fast_mode": true, "ultracode": true }).as_object().unwrap().clone();
+        let fast_pill = option_control_pill(p, "claude", "claude-opus-5-5", &claude_fast, &opts).unwrap();
+        assert_eq!(fast_pill.icon, Icon::Zap);
+        assert!(fast_pill.tooltip.contains("2× · credits only"), "tooltip: {}", fast_pill.tooltip);
+        assert!(fast_pill.tint.is_some());
+        let ultra_pill = option_control_pill(p, "claude", "claude-opus-5-5", &claude_ultracode, &opts).unwrap();
+        assert_eq!(ultra_pill.icon, Icon::Waypoints);
+        assert_eq!(ultra_pill.tint, Some(p.accent_bright));
+
+        // 2. Cursor ACP: fast select without defaultValue ("off" inactive, "on" active + rate detail).
+        let cursor_fast: AgentOptionControl = serde_json::from_value(json!({
+            "type": "select",
+            "key": "fast",
+            "label": "Fast",
+            "icon": "zap",
+            "choices": [
+                { "value": "off", "label": "Off" },
+                { "value": "on", "label": "On" }
+            ]
+        }))
+        .unwrap();
+        let off_opts = json!({ "fast": "off" }).as_object().unwrap().clone();
+        let off_pill = option_control_pill(p, "cursor", "grok-4.7-500k", &cursor_fast, &off_opts).unwrap();
+        assert_eq!(off_pill.text.as_ref(), "Fast: Off");
+        assert!(off_pill.tint.is_none(), "Cursor Fast=off must not highlight as active");
+        let on_opts = json!({ "fast": "on" }).as_object().unwrap().clone();
+        let on_pill = option_control_pill(p, "cursor", "grok-4.7-500k", &cursor_fast, &on_opts).unwrap();
+        assert_eq!(on_pill.text.as_ref(), "Fast: On");
+        assert!(on_pill.tint.is_some(), "Cursor Fast=on must highlight as active");
+        assert!(on_pill.tooltip.contains("1.5× vs 500K"), "tooltip: {}", on_pill.tooltip);
+
+        // 3. Grok Build & Factory & OpenCode & OMP speed/auto_accept controls.
+        let grok_speed: AgentOptionControl = serde_json::from_value(json!({
+            "type": "select",
+            "key": "service_tier",
+            "label": "Speed",
+            "defaultValue": "default",
+            "choices": [
+                { "value": "default", "label": "Standard" },
+                { "value": "fast", "label": "Fast" }
+            ]
+        }))
+        .unwrap();
+        let fast_tier = json!({ "service_tier": "fast" }).as_object().unwrap().clone();
+        let grok_pill = option_control_pill(p, "grok", "grok-4.5", &grok_speed, &fast_tier).unwrap();
+        assert!(grok_pill.tooltip.contains("2× in · 3× out"), "tooltip: {}", grok_pill.tooltip);
+
+        let factory_speed: AgentOptionControl = serde_json::from_value(json!({
+            "type": "select",
+            "key": "service_tier",
+            "label": "Speed",
+            "defaultValue": "default",
+            "choices": [
+                { "value": "default", "label": "Standard" },
+                { "value": "ultrafast", "label": "Ultrafast" }
+            ]
+        }))
+        .unwrap();
+        let ultra_tier = json!({ "service_tier": "ultrafast" }).as_object().unwrap().clone();
+        let factory_pill = option_control_pill(p, "factory-droid", "gpt-6.2-sol", &factory_speed, &ultra_tier).unwrap();
+        assert!(factory_pill.tooltip.contains("3×"), "tooltip: {}", factory_pill.tooltip);
+
+        let omp_pill = option_control_pill(p, "omp", "openai/gpt-6-astra", &claude_fast, &opts).unwrap();
+        assert!(omp_pill.tooltip.contains("2×"), "tooltip: {}", omp_pill.tooltip);
+
+        let opencode_auto: AgentOptionControl = serde_json::from_value(json!({
+            "type": "toggle",
+            "key": "auto_accept",
+            "label": "Auto Accept",
+            "icon": "shield-check"
+        }))
+        .unwrap();
+        let auto_opts = json!({ "auto_accept": true }).as_object().unwrap().clone();
+        let auto_pill = option_control_pill(p, "opencode", "openai/gpt-6.2-sol", &opencode_auto, &auto_opts).unwrap();
+        assert_eq!(auto_pill.icon, Icon::ShieldCheck);
+        assert_eq!(auto_pill.tint, Some(p.status_text(p.status_success, p.surface1)));
+
+        // 4. Copilot ACP: agent select without defaultValue treats ""="Default" as inactive.
+        let copilot_agent: AgentOptionControl = serde_json::from_value(json!({
+            "type": "select",
+            "key": "agent",
+            "label": "Agent",
+            "choices": [
+                { "value": "", "label": "Default" },
+                { "value": "reviewer", "label": "Reviewer" }
+            ]
+        }))
+        .unwrap();
+        let def_agent = json!({ "agent": "" }).as_object().unwrap().clone();
+        let def_pill = option_control_pill(p, "copilot", "claude-opus-4.8", &copilot_agent, &def_agent).unwrap();
+        assert_eq!(def_pill.icon, Icon::Bot);
+        assert_eq!(def_pill.text.as_ref(), "Agent: Default");
+        assert!(def_pill.tint.is_none());
     }
 }

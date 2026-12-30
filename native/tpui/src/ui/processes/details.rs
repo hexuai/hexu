@@ -1,8 +1,8 @@
 //! What is known about one process, shown under its row.
 
 use super::{disk_text, format_memory, format_rate, format_uptime, net_split};
+use crate::display::home_relative;
 use crate::processes::ProcessInfo;
-use crate::state::home_relative;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::widgets::{copy_button_at, neutral_fill, paint_cached_text, row_galley_top};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};

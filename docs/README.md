@@ -1,31 +1,80 @@
 # TurboPaseo documentation
 
-## Guides (`guides/`)
+Start with the [quickstart](../README.md#quickstart) to open TPUI with an existing daemon or install the native daemon.
 
-- [TPUI](guides/tpui.md): install, build, and use the native desktop client.
-- [Native daemon](guides/daemon.md): install, migrate, and configure the Porffor daemon (`tp`).
-- [Porffor port](guides/porffor-port.md): build architecture, compiler patches, verification.
-- [Model usage](guides/model-usage.md): picker rate hints, billing routes, refresh steps.
-- [CUA driver plugin](../plugins/cua-driver/README.md): `@trycua/cua-driver` setup for local or private-desktop computer use.
+[Getting started](#getting-started) · [TPUI](#using-tpui) · [Daemon and CLI](#native-daemon-and-cli) · [Plugins](#plugins-and-integrations) · [Performance](#performance-and-benchmarks) · [Research](#architecture-and-research) · [Releases](#releases-and-maintainer-guides)
 
-## Releases (`releases/`)
+## Getting started
 
-- [Release checklist](releases/releases.md)
+Choose the path that matches what you already run.
 
-## Performance (`performance/`)
+- [I have a Paseo daemon](guides/tpui.md#install-or-build). Install just the desktop client and [connect to your host](guides/tpui.md#connect-to-a-daemon).
+- [I need a daemon](guides/daemon.md#installation). Check platform requirements and where the installer puts each program.
+- [I want to switch from Paseo or Paseo Bun](guides/daemon.md#migrate-from-paseo-or-paseo-bun). Check for conflicts, switch services and verify the result.
+- [I use iOS or Android](../native/tpui/mobile/README.md). Pair a phone, connect directly or build the mobile client.
 
-- [Overview and log](performance/performance.md)
-- [TPUI frame times and scaling](performance/performance-tpui.md)
-- [Runtime, speech, and storage](performance/performance-runtime.md)
-- [Benchmark artifacts](performance/benchmarks/): raw JSON, HTML reports, flamegraphs, picker profiles.
+## Using TPUI
 
-## Research (`research/`)
+Use the [desktop guide](guides/tpui.md) for setup and keyboard shortcuts, or [search Settings](guides/tpui.md#find-a-setting) for a specific control.
 
-- Porffor: [research](research/porffor-research.md), [roadmap](research/porffor-roadmap.md), [upstream fixes](research/porffor-upstream.md)
-- Dictation: [research](research/dictation-research.md), [roadmap](research/dictation-roadmap.md), [transcription benchmark](research/transcription-benchmark.md)
-- [Picker performance](research/picker-performance.md), [Turso vs SQLite](research/turso-vs-sqlite.md), [agent suspend](research/agent-suspend-research.md)
-- [Paseo upstream fixes](research/upstream.md), [ideas](research/ideas.md)
+- [Find a workspace](guides/tpui.md#finding-a-workspace), [import sessions](guides/tpui.md#importing-sessions) or [review an agent's changes](guides/tpui.md#agents-and-changes).
+- [Split terminals and browser tabs](guides/tpui.md#terminals-and-browser-tabs) or [post to the workspace board](guides/tpui.md#workspace-board).
+- [Compare answers in Agent arena](guides/tpui.md#agent-arena) or [divide work with Spydr](guides/tpui.md#spydr).
+- [Model and reasoning usage](guides/model-usage.md). Interpret picker prices and effort hints, then check [recorded usage](guides/tpui.md#statistics) or [set a budget](guides/tpui.md#budgets-and-voice).
+- [Inspect processes and clean up](guides/tpui.md#resources-and-cleanup) or [report a crash](guides/tpui.md#bug-reports).
+- [Change themes and motion](guides/tpui.md#appearance-and-motion) or [follow agents in Stroll, Vibe mode and the graph](guides/tpui.md#ambient-views).
 
-## Images (`images/`)
+## Native daemon and CLI
 
-[Logo](images/logo.png), [screenshots](images/screenshots/), [charts and flamegraphs](images/charts/)
+Use the [daemon guide](guides/daemon.md) to run the native service with `tp` or [manage it from TPUI](guides/tpui.md#local-daemon-control).
+
+- [Command reference](guides/daemon.md#commands). Check health and logs, apply updates or roll back a release.
+- [Resource limits](guides/daemon.md#memory-and-cpu-limits). Cap the daemon, [contain individual workspaces](guides/daemon.md#per-workspace-containment) or [limit disk I/O](guides/daemon.md#automatic-disk-io-limits-on-linux).
+- [Storage](guides/daemon.md#temporary-filesystem). Configure temporary files, caches and [worktree locations](guides/daemon.md#worktrees-on-xfs).
+- [Scripts and agents](guides/daemon.md#scripts-and-agents). Select an output format and inspect the command schema.
+
+## Plugins and integrations
+
+Start with [bundled plugins](guides/daemon.md#bundled-plugins) for the daemon or [plugin settings](guides/tpui.md#plugins-and-yolo-mode) for discovery, updates, subscriptions and YOLO mode.
+
+- [Computer Use](../plugins/cua-driver/README.md). Prepare the host and take control of a local or container desktop.
+- [Manager](../plugins/paseo-manager/README.md). Pin the assistant, use voice commands and manage its saved preferences.
+- [Sortie](../plugins/sortie/README.md). Browse VM sessions, logs and live resource use.
+- [On-demand MCP proxy](../scripts/mcp-on-demand/README.md). Start Blender and SolidCraft servers on demand on Linux.
+- [Skills](guides/tpui.md#skills). Install skills locally or on the daemon, including the [plugin UI adaptation guide](../native/tpui/skills/tpui-plugin/SKILL.md).
+- [Server plugins without Node.js](guides/porffor-port.md#external-plugins-without-nodejs). Check compiler requirements and cache behavior.
+
+## Performance and benchmarks
+
+Use the [performance log](performance/performance.md) to find measurements by feature, rejected changes and links to [benchmark files](performance/benchmarks/).
+
+- [Desktop performance](performance/performance-tpui.md). Compare Electron and TPUI, inspect frame latency and open CPU flamegraphs.
+- [Daemon performance](performance/performance-runtime.md). Compare Porffor and Node.js startup, requests, memory and terminal throughput.
+- [Picker and web timing](research/picker-performance.md). Reproduce the split and mention benchmarks and inspect profiles.
+- [Transcription benchmark](research/transcription-benchmark.md). Compare speech engines by latency, noise tolerance and accuracy.
+- [SQLite, libSQL and Turso](research/turso-vs-sqlite.md). Check query compatibility, contention and scaling results.
+
+## Architecture and research
+
+These studies record findings and proposals for specific revisions. Use the guides above for current behavior.
+
+- [Atomicity audit](research/atomicity-audit.md). Trace failed actions, recovery requirements and proposed fixes across repositories.
+- [Agent suspension](research/agent-suspend-research.md). Compare restart recovery with ways to preserve processes across a reboot.
+- [Dictation research](research/dictation-research.md). Find sources of delay and recognition errors.
+- [Dictation roadmap](research/dictation-roadmap.md). Follow the proposed experiments from recording to prediction.
+- [Porffor research](research/porffor-research.md). Understand compilation, runtime tradeoffs and early measurements.
+- [Porffor roadmap](research/porffor-roadmap.md). Find experiment priorities and acceptance criteria.
+- [Port history](research/porffor-history.md). Look up compiler patch decisions, Paseo rebases and past test results.
+- [Porffor upstream candidates](research/porffor-upstream.md). Find compiler fixes, reproducers and submission constraints.
+- [Paseo and other upstream projects](research/upstream.md). Check which issues and fixes were reported or verified.
+- [Ideas](research/ideas.md). Browse unscheduled proposals for comparisons, recovery and verification.
+
+## Releases and maintainer guides
+
+Download [published releases](https://github.com/maci0/turbopaseo/releases) or use these references to build and verify a release.
+
+- [Porffor port](guides/porffor-port.md). Build from the pinned sources, replay the CLI and run the upstream tests.
+- [Release checklist](releases/releases.md). Verify platform builds, tag a release and recover missing macOS assets.
+- [Linux packaging](../native/tpui/linux/README.md) and [macOS builds](../native/tpui/macos/README.md). Build and test the desktop packages.
+- [Rate table refresh](guides/model-usage.md#refresh-the-api-table). Regenerate and review model picker prices.
+- [Site assets](images/). Find the [logo](images/logo.png), [screenshots](images/screenshots/), [charts](images/charts/) and [test badge](badges/upstream-paseo-tests.json).

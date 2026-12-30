@@ -4,6 +4,7 @@ use crate::ask::{self, Ask};
 use crate::band::Band;
 use crate::daemon_socket::DaemonSocket;
 use crate::diff_stream::{DiffProgress, DiffRead};
+use crate::display::{error_text, parse_iso_secs};
 use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
@@ -42,7 +43,6 @@ use crate::protocol::{
     build_subscribe_timeline, build_switch_provider, build_terminal_heartbeat, build_terminal_input,
     build_unwatch_terminals, build_workspace_create, controls_from_features, options_from_features,
 };
-use crate::state::{error_text, parse_iso_secs};
 use crate::turbopaseo::{
     AgentFastDelta, AgentSnapshotOrDelta, TpC2sOp, TpInboundMessage, TpInboundRef, TpStreamEvent,
     TurbopaseoClientSession, WorkspaceFastDelta, WorkspaceOrDelta, agent_action, simple_req,
@@ -342,6 +342,7 @@ pub enum UiCommand {
     },
     WatchBoard(Option<(u64, String)>),
     WatchCua(Option<(u64, crate::cua::CuaWatchTarget)>),
+    WatchManager(Option<u64>),
     /// Changes the settings of the daemon that are in the patch.
     SetDaemonConfig(Value),
     ListLocalSpeechModels,
@@ -539,6 +540,7 @@ struct Requests {
     plugin_streams: HashMap<String, (String, u64)>,
     board: Option<BoardWatch>,
     cua: Option<BoardWatch>,
+    manager: Option<BoardWatch>,
     /// Agent by request.
     timelines: HashMap<String, String>,
     /// Agent by request, for the agent graph.
@@ -744,6 +746,24 @@ impl Requests {
                 Value::Object(input),
             ));
             self.cua = Some(BoardWatch { watch, request_id, subscription_id: None });
+        }
+        messages
+    }
+
+    fn watch_manager(&mut self, next: Option<u64>) -> Vec<String> {
+        let mut messages = Vec::new();
+        if let Some(id) = self.manager.take().and_then(|m| m.subscription_id) {
+            messages.push(build_release_subscription(&next_req_id("unsub"), &id));
+        }
+        if let Some(watch) = next {
+            let request_id = next_req_id("manager");
+            messages.push(build_plugin_rpc_subscribe(
+                &request_id,
+                crate::manager::PLUGIN,
+                "manager.ui.actions.watch",
+                json!({}),
+            ));
+            self.manager = Some(BoardWatch { watch, request_id, subscription_id: None });
         }
         messages
     }
@@ -1478,6 +1498,10 @@ pub enum DaemonEvent {
         refresh_usage: bool,
         reason: String,
     },
+    CuaPicture {
+        call: u64,
+        result: Result<crate::cua::Picture, String>,
+    },
     PluginCallAnswered {
         plugin_id: String,
         method: String,
@@ -1496,6 +1520,10 @@ pub enum DaemonEvent {
     CuaStatus {
         watch: u64,
         result: Result<crate::cua::CuaStatus, String>,
+    },
+    ManagerEvent {
+        watch: u64,
+        result: Result<Value, String>,
     },
     PluginSettingsChanged {
         plugin_id: String,
@@ -2356,6 +2384,9 @@ async fn run_client_loop(
                                 }
                                 UiCommand::WatchCua(next) => {
                                     pending_ops.extend(requests.watch_cua(next).into_iter().map(TpC2sOp::RawJson));
+                                }
+                                UiCommand::WatchManager(next) => {
+                                    pending_ops.extend(requests.watch_manager(next).into_iter().map(TpC2sOp::RawJson));
                                 }
                                 UiCommand::PluginRpc { plugin_id, method, input } => {
                                     let req_id = next_req_id("prpc");
@@ -3319,6 +3350,8 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
         UiCommand::WatchBoard(None) => return None,
         UiCommand::WatchCua(Some((watch, _))) => DaemonEvent::CuaStatus { watch, result: Err(error()) },
         UiCommand::WatchCua(None) => return None,
+        UiCommand::WatchManager(Some(watch)) => DaemonEvent::ManagerEvent { watch, result: Err(error()) },
+        UiCommand::WatchManager(None) => return None,
         UiCommand::Ask(ask) => DaemonEvent::Answered { ask, output: Err(error()) },
         UiCommand::SendMessage { client_message_id, .. } => {
             DaemonEvent::MessageAnswered { client_message_id, queued: false, error: Some(error()) }
@@ -3716,6 +3749,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::WatchTerminals(_)
         | UiCommand::WatchBoard(_)
         | UiCommand::WatchCua(_)
+        | UiCommand::WatchManager(_)
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)
         | UiCommand::DetachAgent(_)
@@ -4852,7 +4886,16 @@ fn handle_inbound_session_value(
         "plugin.rpc.invoke.response" => {
             let req_id = payload.get("requestId").and_then(Value::as_str).unwrap_or("");
             if let Some((plugin_id, method, call)) = requests.plugin_calls.remove(req_id) {
-                let output = Ok(payload.get("output").cloned().unwrap_or(Value::Null));
+                let output = payload.get("output").cloned().unwrap_or(Value::Null);
+                if plugin_id == crate::cua::PLUGIN && call & crate::cua::PICTURE != 0 {
+                    let (tx, ctx) = (tx.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let result = crate::cua::read_picture(output);
+                        emit(&tx, &ctx, DaemonEvent::CuaPicture { call, result });
+                    });
+                    return None;
+                }
+                let output = Ok(output);
                 emit(
                     tx,
                     ctx,
@@ -4895,6 +4938,13 @@ fn handle_inbound_session_value(
             if request.starts_with("cua-") {
                 return Some(vec![build_release_subscription(&next_req_id("unsub"), stream)]);
             }
+            if let Some(manager) = requests.manager.as_mut().filter(|m| m.request_id == request) {
+                manager.subscription_id = Some(stream.to_owned());
+                return None;
+            }
+            if request.starts_with("manager-") {
+                return Some(vec![build_release_subscription(&next_req_id("unsub"), stream)]);
+            }
             match requests.plugin_subs.remove(request) {
                 Some(Some((plugin_id, sub))) => {
                     requests.plugin_streams.insert(stream.to_owned(), (plugin_id.clone(), sub));
@@ -4927,12 +4977,27 @@ fn handle_inbound_session_value(
         {
             let watch = requests.cua.as_ref()?.watch;
             let result = if let Some(event) = payload.get("event") {
-                crate::cua::CuaStatus::deserialize(event).map_err(|e| format!("Invalid CUA update: {e}"))
+                crate::cua::CuaStatus::deserialize(event).map_err(|e| format!("Invalid update: {e}"))
             } else {
                 requests.cua = None;
-                Err(payload.get("error").and_then(Value::as_str).unwrap_or("CUA watch closed").to_owned())
+                Err(payload.get("error").and_then(Value::as_str).unwrap_or("The daemon stopped sending updates.").to_owned())
             };
             emit(tx, ctx, DaemonEvent::CuaStatus { watch, result });
+        }
+        "plugin.rpc.event" | "plugin.rpc.closed"
+            if requests.manager.as_ref().is_some_and(|manager| {
+                manager.subscription_id.is_some()
+                    && manager.subscription_id.as_deref() == payload.get("subscriptionId").and_then(Value::as_str)
+            }) =>
+        {
+            let watch = requests.manager.as_ref()?.watch;
+            let result = if let Some(event) = payload.get("event") {
+                Ok(event.clone())
+            } else {
+                requests.manager = None;
+                Err(payload.get("error").and_then(Value::as_str).unwrap_or("Manager watch closed").to_owned())
+            };
+            emit(tx, ctx, DaemonEvent::ManagerEvent { watch, result });
         }
         "plugin.rpc.event" => {
             let stream = payload.get("subscriptionId").and_then(Value::as_str).unwrap_or("");
@@ -6103,6 +6168,8 @@ fn handle_inbound_session_value(
                 emit(tx, ctx, DaemonEvent::BoardFeed { watch: board.watch, result: Err(reason) });
             } else if let Some(cua) = requests.cua.take_if(|c| Some(c.request_id.as_str()) == req_id) {
                 emit(tx, ctx, DaemonEvent::CuaStatus { watch: cua.watch, result: Err(reason) });
+            } else if let Some(manager) = requests.manager.take_if(|m| Some(m.request_id.as_str()) == req_id) {
+                emit(tx, ctx, DaemonEvent::ManagerEvent { watch: manager.watch, result: Err(reason) });
             } else if let Some((plugin_id, method, call)) =
                 req_id.and_then(|id| requests.plugin_calls.remove(id))
             {
@@ -8360,6 +8427,64 @@ mod tests {
         assert!(matches!(
             err_events.as_slice(),
             [DaemonEvent::CuaStatus { watch: 3, result: Err(reason) }] if reason.contains("CUA disabled")
+        ));
+    }
+
+    #[test]
+    fn manager_watch_tracks_subscription_events_and_errors() {
+        let mut requests = Requests::default();
+        let msg: Value = serde_json::from_str(&requests.watch_manager(Some(1))[0]).unwrap();
+        assert_eq!(msg["message"]["pluginId"], crate::manager::PLUGIN);
+        assert_eq!(msg["message"]["method"], "manager.ui.actions.watch");
+        let req1 = msg["message"]["requestId"].as_str().unwrap().to_owned();
+
+        let msg2: Value = serde_json::from_str(&requests.watch_manager(Some(2))[0]).unwrap();
+        let req2 = msg2["message"]["requestId"].as_str().unwrap().to_owned();
+
+        let (_, release) = receive(
+            &mut requests,
+            &json!({"type": "plugin.rpc.subscribe.response", "payload": {"requestId": req1, "subscriptionId": "old-mgr"}}),
+        );
+        assert!(release[0].contains("old-mgr"));
+
+        assert!(
+            receive(
+                &mut requests,
+                &json!({"type": "plugin.rpc.subscribe.response", "payload": {"requestId": req2, "subscriptionId": "cur-mgr"}}),
+            )
+            .1
+            .is_empty()
+        );
+        let (events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "plugin.rpc.event",
+                "payload": {
+                    "subscriptionId": "cur-mgr",
+                    "event": { "type": "action", "action": { "id": "a1", "kind": "open_settings", "payload": { "section": "plugins" } } }
+                }
+            }),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::ManagerEvent { watch: 2, result: Ok(val) }]
+                if val["type"] == "action" && val["action"]["kind"] == "open_settings"
+        ));
+
+        assert!(requests.watch_manager(None)[0].contains("cur-mgr"));
+
+        let req3 = serde_json::from_str::<Value>(&requests.watch_manager(Some(3))[0]).unwrap()
+            ["message"]["requestId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (err_events, _) = receive(
+            &mut requests,
+            &json!({"type": "rpc_error", "payload": {"requestId": req3, "error": "Manager disabled"}}),
+        );
+        assert!(matches!(
+            err_events.as_slice(),
+            [DaemonEvent::ManagerEvent { watch: 3, result: Err(reason) }] if reason.contains("Manager disabled")
         ));
     }
 
