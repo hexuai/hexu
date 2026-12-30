@@ -1,7 +1,8 @@
 use crate::config::WorkspaceNames;
+use crate::display::{model_name, provider_name_cow};
 use crate::navigate::{Recency, bundles};
 use crate::protocol::{AgentStatus, WorkspaceDescriptor, is_main_name};
-use crate::state::{AgentEntry, AppState, SidebarGrouping, model_name, provider_name_cow};
+use crate::state::{AgentEntry, AppState, SidebarGrouping};
 use crate::subagents::parent_id;
 use crate::theme::identity_color;
 use egui::Color32;
@@ -1128,7 +1129,7 @@ impl SidebarTree {
                 let provider = if desc.provider.trim().is_empty() {
                     Cow::Borrowed("Internal")
                 } else {
-                    crate::state::provider_label_cow(desc.provider.trim())
+                    crate::display::provider_label_cow(desc.provider.trim())
                 };
                 meta.push_str(provider.as_ref());
                 meta.push_str(" · ");

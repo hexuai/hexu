@@ -77,6 +77,7 @@ pub mod win2k_window;
 pub mod winxp_window;
 
 use crate::client::UiCommand;
+use crate::display::single_line_summary;
 use crate::icons::Icon;
 use crate::media;
 use crate::mermaid;
@@ -93,7 +94,7 @@ use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, confirm_dialog, muted, notice, paint_icon, pulse_phase, segmented_control,
-    single_line_summary, tooltip,
+    tooltip,
 };
 use egui::{
     Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
@@ -1963,12 +1964,12 @@ fn show_lan_pairing_incoming(ctx: &egui::Context, state: &mut AppState) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     state.lan.incoming.retain(|req| {
-        crate::state::parse_iso_secs(&req.expires_at).is_none_or(|exp| exp > now_secs)
+        crate::display::parse_iso_secs(&req.expires_at).is_none_or(|exp| exp > now_secs)
     });
     let Some(req) = state.lan.incoming.first().cloned() else {
         return;
     };
-    let remaining_secs = crate::state::parse_iso_secs(&req.expires_at)
+    let remaining_secs = crate::display::parse_iso_secs(&req.expires_at)
         .map(|exp| (exp - now_secs).max(0))
         .unwrap_or(120);
     ctx.request_repaint_after(std::time::Duration::from_secs(1));

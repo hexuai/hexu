@@ -4,11 +4,12 @@ mod index;
 mod preview;
 
 use crate::config::{AppConfig, PluginUiMode};
+use crate::display::{home_relative, plural, single_line_summary};
 use crate::flow;
 use crate::icons::Icon;
 use crate::plugin_aot::{AotLoadStatus, AotPluginStatusView, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
-use crate::state::{ActiveView, home_relative, plural};
+use crate::state::ActiveView;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::format_memory;
@@ -19,7 +20,7 @@ use crate::ui::settings::{
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, card, confirm_removal, copy_button, hairline, muted,
     notice, paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_truncated_text, pointer_in,
-    search_field, segmented_control, single_line_summary, titled_block, toggle_switch, tool_chip, tooltip,
+    search_field, segmented_control, titled_block, toggle_switch, tool_chip, tooltip,
     wrapped_galley,
 };
 use egui::{

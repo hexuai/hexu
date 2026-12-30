@@ -4,12 +4,13 @@
 use crate::agent_data::Kind;
 use crate::clipboard::write_clipboard_text;
 use crate::config::SendBehavior;
+use crate::display::{home_relative, plural, provider_name};
 use crate::folder_sizes::{FolderSize, workspace_folders};
 use crate::fs_stats::{HealthLevel, format_compact_count};
 use crate::icons::Icon;
 use crate::processes::{Owner, ProcessInfo};
 use crate::scratch::{self, Listing};
-use crate::state::{AgentEntry, AppState, home_relative, plural, provider_name};
+use crate::state::{AgentEntry, AppState};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::agent_data::{GONE, title_of};
 use crate::ui::plugins::list_card;

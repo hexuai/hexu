@@ -1,0 +1,366 @@
+use crate::client::{DaemonClientHandle, DaemonEvent, TimelinePage, UiCommand};
+use crate::config::AppConfig;
+use crate::protocol::{AgentSnapshot, ProjectDescriptor, ServerInfo, WorkspaceDescriptor};
+use crate::state::{ActiveView, AppState, ComposerDraft};
+use crate::theme::ThemeKind;
+
+#[test]
+fn first_workspace_opens_when_it_arrives_after_an_empty_agent_list() {
+    let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let workspaces = |ids: &[&str]| DaemonEvent::WorkspacesSnapshot {
+        workspaces: ids
+            .iter()
+            .map(|id| WorkspaceDescriptor { id: (*id).into(), ..Default::default() })
+            .collect(),
+        empty_projects: Vec::new(),
+    };
+
+    events.send(DaemonEvent::AgentsSnapshot(Vec::new())).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.selected_workspace_id, None);
+    events.send(workspaces(&["first"])).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.selected_workspace_id.as_deref(), Some("first"));
+
+    // Only once: a view that was closed since stays closed.
+    state.selected_workspace_id = None;
+    events.send(workspaces(&["first", "second"])).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.selected_workspace_id, None);
+}
+
+#[test]
+fn empty_projects_event_preserves_workspace_and_agent_baselines() {
+    let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+
+    events
+        .send(DaemonEvent::WorkspacesSnapshot {
+            workspaces: vec![WorkspaceDescriptor {
+                id: "ws-1".into(),
+                name: "Alpha".into(),
+                ..Default::default()
+            }],
+            empty_projects: vec![ProjectDescriptor {
+                project_id: "stale-empty".into(),
+                ..Default::default()
+            }],
+        })
+        .unwrap();
+    events
+        .send(DaemonEvent::AgentsSnapshot(vec![(
+            AgentSnapshot {
+                id: "ag-1".into(),
+                workspace_id: Some("ws-1".into()),
+                ..Default::default()
+            },
+            None,
+        )]))
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+
+    events
+        .send(DaemonEvent::EmptyProjects(vec![ProjectDescriptor {
+            project_id: "new-empty".into(),
+            project_display_name: "New Empty".into(),
+            ..Default::default()
+        }]))
+        .unwrap();
+    events
+        .send(DaemonEvent::WorkspaceUpsert(WorkspaceDescriptor {
+            id: "ws-2".into(),
+            name: "Beta".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+    events
+        .send(DaemonEvent::WorkspaceDelta(Box::new(
+            crate::turbopaseo::WorkspaceDelta {
+                id: "ws-1".into(),
+                status: Some("idle".into()),
+                ..Default::default()
+            },
+        )))
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+
+    assert_eq!(
+        state
+            .empty_projects
+            .iter()
+            .map(|p| p.project_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["new-empty"]
+    );
+    assert_eq!(
+        state.workspaces.get("ws-1").map(|w| w.name.as_str()),
+        Some("Alpha")
+    );
+    assert_eq!(
+        state.workspaces.get("ws-2").map(|w| w.name.as_str()),
+        Some("Beta")
+    );
+    assert_eq!(
+        state.agents.get("ag-1").and_then(|a| a.snapshot.workspace_id.as_deref()),
+        Some("ws-1")
+    );
+
+    events.send(DaemonEvent::EmptyProjects(Vec::new())).unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(state.empty_projects.is_empty());
+    assert!(state.workspaces.contains_key("ws-1"));
+    assert!(state.agents.contains_key("ag-1"));
+}
+
+#[test]
+fn agent_created_after_leaving_page_still_opens_tab() {
+    let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let ctx = egui::Context::default();
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.active_view = ActiveView::Conversation;
+    state.creating = true;
+    events
+        .send(DaemonEvent::AgentCreated {
+            agent: AgentSnapshot {
+                id: "created-away".into(),
+                workspace_id: Some("ws".into()),
+                status: "running".into(),
+                ..Default::default()
+            },
+            error: None,
+        })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert!(state.open_tabs.iter().any(|id| id == "created-away"));
+    assert!(!state.closed_tabs.contains("created-away"));
+}
+
+#[test]
+fn a_new_status_of_another_agent_concerns_only_its_rows_and_the_tabs() {
+    use crate::pane::Changes;
+    use crate::turbopaseo::AgentFastDelta;
+    let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let ctx = egui::Context::default();
+    let changes = |agent: &AgentSnapshot, state: &mut AppState| {
+        state.changes = crate::pane::Changes::default();
+        events.send(DaemonEvent::AgentUpsert(agent.clone(), None)).unwrap();
+        state.drain_daemon_events(&ctx);
+        std::mem::take(&mut state.changes)
+    };
+    let agent = |id: &str| AgentSnapshot {
+        id: id.into(),
+        status: "idle".into(),
+        workspace_id: Some("ws".into()),
+        ..Default::default()
+    };
+    let (shown, mut other) = (agent("shown"), agent("other"));
+    changes(&shown, &mut state);
+    changes(&other, &mut state);
+    state.select_agent("shown".into());
+
+    other.status = "running".into();
+    let mut expected = Changes::default();
+    expected.pane(crate::pane::Pane::Tabs);
+    expected.listed("other", Some("ws"));
+    assert_eq!(changes(&other, &mut state), expected);
+
+    other.title = Some("Another title".into());
+    let mut everything = Changes::default();
+    everything.everything();
+    assert_eq!(changes(&other, &mut state), everything);
+
+    // An update that holds only what changed says the same.
+    let mut changes = |delta: AgentFastDelta| {
+        events.send(DaemonEvent::AgentFastDelta(delta)).unwrap();
+        state.drain_daemon_events(&ctx);
+        std::mem::take(&mut state.changes)
+    };
+    let ends = AgentFastDelta { id: "other".into(), status: Some("idle".into()), ..Default::default() };
+    assert_eq!(changes(ends), expected);
+    let shown = AgentFastDelta { id: "shown".into(), status: Some("running".into()), ..Default::default() };
+    assert_eq!(changes(shown), everything);
+}
+
+#[test]
+fn an_update_of_a_workspace_that_is_not_open_concerns_only_its_row() {
+    use crate::pane::Changes;
+    use crate::turbopaseo::WorkspaceFastDelta;
+    let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    for id in ["open", "other"] {
+        state.workspaces.insert(id.into(), WorkspaceDescriptor { id: id.into(), ..Default::default() });
+    }
+    state.selected_workspace_id = Some("open".into());
+    let mut row = Changes::default();
+    row.listed("other", None);
+    let mut everything = Changes::default();
+    everything.everything();
+    for (id, expected) in [("open", &everything), ("other", &row), ("new", &everything)] {
+        state.changes = Changes::default();
+        let delta = WorkspaceFastDelta { id: id.into(), status: Some("running".into()), ..Default::default() };
+        events.send(DaemonEvent::WorkspaceFastDelta(delta)).unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+        assert_eq!(state.changes, *expected, "the workspace {id}");
+    }
+}
+
+#[test]
+fn what_no_panel_shows_changes_none() {
+    let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let frame = crate::protocol::TerminalFrame::Output(b"text".to_vec());
+    for event in [
+        DaemonEvent::HistoryRead { agent_id: "a".into(), read: None },
+        DaemonEvent::TerminalFrame { generation: 0, frame },
+    ] {
+        events.send(event).unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+        assert_eq!(state.changes, crate::pane::Changes::default());
+    }
+}
+
+#[test]
+fn a_loaded_history_concerns_only_what_shows_it() {
+    use crate::pane::{Changes, Pane};
+    let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    let ctx = egui::Context::default();
+    for id in ["shown", "other"] {
+        let agent = AgentSnapshot { id: id.into(), status: "idle".into(), ..Default::default() };
+        events.send(DaemonEvent::AgentUpsert(agent, None)).unwrap();
+    }
+    state.drain_daemon_events(&ctx);
+    state.select_agent("shown".into());
+    for (id, panes) in [("shown", &[Pane::Composer, Pane::Explorer, Pane::Tabs][..]), ("other", &[])] {
+        for event in [
+            DaemonEvent::TimelineLoaded { agent_id: id.into(), page: TimelinePage::default() },
+            DaemonEvent::TimelineFailed { agent_id: id.into(), reason: "a test".into() },
+        ] {
+            state.changes = Changes::default();
+            events.send(event).unwrap();
+            state.drain_daemon_events(&ctx);
+            let mut expected = Changes::default();
+            expected.rows(id, 0);
+            panes.iter().for_each(|pane| expected.pane(*pane));
+            assert_eq!(state.changes, expected, "the history of {id}");
+        }
+    }
+}
+
+#[test]
+fn daemon_hot_reload_reconnect_preserves_drafts_tabs_and_refreshes_timelines() {
+    let ctx = egui::Context::default();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    let mut state = AppState::new(
+        "ws://127.0.0.1:6767/ws".into(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::TextRendering::default(),
+        Some(DaemonClientHandle { cmd_tx, event_rx }),
+        AppConfig::default(),
+    );
+    state.open_tabs = vec!["a1".into(), "a2".into()];
+    state.selected_agent_id = Some("a1".into());
+    state.composer_text = "unsent active draft".into();
+    state.drafts.insert(
+        "a2".into(),
+        ComposerDraft { text: "unsent background draft".into(), images: Vec::new() },
+    );
+
+    // Simulate disconnect during daemon worker hot-reload, then reconnect.
+    event_tx
+        .send(DaemonEvent::Disconnected { reason: "daemon restarting".into() })
+        .unwrap();
+    state.drain_daemon_events(&ctx);
+    assert_eq!(state.composer_text, "unsent active draft");
+    assert_eq!(state.drafts["a2"].text, "unsent background draft");
+    assert_eq!(state.open_tabs, vec!["a1", "a2"]);
+
+    let mut info = ServerInfo::default();
+    info.server_id = "srv-handover".into();
+    info.hostname = "localhost".into();
+    info.features.agents_survive_restart = true;
+    info.features.terminals_survive_restart = true;
+    event_tx.send(DaemonEvent::Connected(info)).unwrap();
+    state.drain_daemon_events(&ctx);
+
+    assert_eq!(state.composer_text, "unsent active draft");
+    assert_eq!(state.drafts["a2"].text, "unsent background draft");
+    assert_eq!(state.open_tabs, vec!["a1", "a2"]);
+    let mut fetched_a1 = false;
+    let mut subscribed = false;
+    while let Ok(cmd) = cmd_rx.try_recv() {
+        match cmd {
+            UiCommand::FetchTimeline { agent_id, .. } if agent_id == "a1" => fetched_a1 = true,
+            UiCommand::SubscribeTimelines { agent_ids }
+                if agent_ids.contains(&"a1".to_owned()) && agent_ids.contains(&"a2".to_owned()) =>
+            {
+                subscribed = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(subscribed, "reconnect must re-subscribe open tabs");
+    assert!(fetched_a1, "reconnect must refresh the selected agent timeline");
+}

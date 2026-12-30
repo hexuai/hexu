@@ -2,7 +2,7 @@ use super::{
     ButtonKind, Palette, RichText, TextButton, Ui, card, muted, row_rule, section_gap,
     section_heading, status_row,
 };
-use crate::state::plural;
+use crate::display::plural;
 use crate::theme::{ui_font, ui_row};
 use crate::tp::{self, Daemon, Report, Trouble};
 use crate::ui::widgets::paint_cached_text;

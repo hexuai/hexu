@@ -3,24 +3,25 @@
 use crate::client::UiCommand;
 use crate::clipboard::write_clipboard_text;
 use crate::cron::{self, Picked, Repeat};
+use crate::display::{
+    SUMMARY_LENGTH, capitalize, clock_time, head, home_relative, model_name, plural, provider_name,
+    relative_time, single_line_summary,
+};
 use crate::flow;
 use crate::icons::{BrandIcon, Icon};
 use crate::protocol::{ScheduleCadence, ScheduleRun, ScheduleSummary, ScheduleTarget};
 use crate::session::{recall, remember};
-use crate::state::{
-    AppState, ConnectionState, ScheduleDerivedState, ScheduleDraft, capitalize, clock_time, home_relative, model_name,
-    plural, provider_name, relative_time,
-};
+use crate::state::{AppState, ConnectionState, ScheduleDerivedState, ScheduleDraft};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
-    head, ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SUMMARY_LENGTH, SelectStyle, growing_field, menu_row, select,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, growing_field, menu_row, select,
     text_field, TextButton, Tone, badge, cached_no_wrap_galley,
     confirm_removal, copy_icon, empty_state, hairline, mark_copied, muted, notice, page,
     page_header, paint_cached_text, paint_hover, paint_icon, paint_spinner, paint_truncated_text,
     pointer_in, row_galley_top, search_field, segmented_control, show_with_end_fades,
-    single_line_summary, tooltip, wrapped_galley,
+    tooltip, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, Layout, Margin, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
@@ -1041,7 +1042,7 @@ fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleD
                 ui,
                 p,
                 usable_providers(state),
-                |provider| crate::state::is_cloud_provider(provider),
+                |provider| crate::display::is_cloud_provider(provider),
                 |ui, provider| {
                     let label = provider_name(&state.providers, provider);
                     let brand = BrandIcon::for_provider(provider);

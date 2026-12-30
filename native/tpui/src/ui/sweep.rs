@@ -1,8 +1,9 @@
 //! Goes through the workspaces that were quiet for a week, one card at a time.
 
+use crate::display::plural;
 use crate::icons::Icon;
 use crate::navigate::{DAY, WEEK};
-use crate::state::{AppState, plural};
+use crate::state::AppState;
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::switcher::paint_last_message;

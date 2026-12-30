@@ -1,9 +1,10 @@
 //! YOLO mode control room: live status, pending queue, and auto-approval audit feed.
 
+use crate::display::relative_time;
 use crate::icons::Icon;
 use crate::protocol::{AgentPermissionRequest, PermissionAnswer, ToolCallDetail};
 use crate::session::{recall, remember};
-use crate::state::{AppState, YoloAuditEntry, relative_time};
+use crate::state::{AppState, YoloAuditEntry};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::question::{asked, title as request_title};

@@ -2,6 +2,7 @@ pub mod daemon_control;
 mod doctor;
 pub mod updates;
 
+use crate::display::home_relative;
 use crate::motion::Pill;
 use crate::alerts;
 use crate::config::{
@@ -22,7 +23,7 @@ use crate::plugin_aot::{AotPluginHost, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{DaemonRelayStatus, WorktreeSettings};
 use crate::session::{recall, remember};
-use crate::state::{ActiveView, LanPairingState, home_relative};
+use crate::state::{ActiveView, LanPairingState};
 use crate::theme::{Palette, TerminalPalette, ThemeKind, ui_font, ui_row};
 use crate::ui::daemon_settings::{self, DaemonView};
 use crate::ui::plugin_settings;
