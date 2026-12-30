@@ -271,7 +271,7 @@ fn handle_clipboard_events_full(
 ) {
     let has_relevant = ctx.input(|i| {
         i.events.iter().any(|ev| match ev {
-            egui::Event::PasteImage(_) => true,
+            egui::Event::Copy | egui::Event::PasteImage(_) => true,
             egui::Event::Key {
                 key,
                 pressed: true,
@@ -290,6 +290,9 @@ fn handle_clipboard_events_full(
     }
 
     let terminal_focused = state.terminal_has_focus(ctx);
+    if terminal_focused {
+        crate::markdown::reserve_keyboard_copy(ctx);
+    }
     let active_terminal = terminal_focused
         .then(|| state.active_terminal_id(Some(ctx)))
         .flatten();

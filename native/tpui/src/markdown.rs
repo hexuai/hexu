@@ -970,6 +970,51 @@ pub(crate) fn has_active_selection(ctx: &egui::Context) -> bool {
     })
 }
 
+fn keyboard_copy_reservation_id(ctx: &egui::Context) -> Id {
+    Id::new(("markdown_keyboard_copy_reserved", ctx.viewport_id()))
+}
+
+pub(crate) fn reserve_keyboard_copy(ctx: &egui::Context) {
+    let id = keyboard_copy_reservation_id(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(id, pass));
+}
+
+fn keyboard_copy_requested(ctx: &egui::Context) -> bool {
+    let copy_pressed = ctx.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::Copy)
+                || matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::C,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.command_only()
+                )
+        })
+    });
+    if !copy_pressed {
+        return false;
+    }
+
+    let id = keyboard_copy_reservation_id(ctx);
+    if ctx.data(|data| data.get_temp::<u64>(id)) == Some(ctx.cumulative_pass_nr()) {
+        return false;
+    }
+
+    let Some(focused) = ctx.memory(|memory| memory.focused()) else {
+        return true;
+    };
+    let Some(editor) = egui::TextEdit::load_state(ctx, focused) else {
+        return true;
+    };
+    // A caret in the chat composer leaves Copy available to the transcript.
+    focused == crate::ui::composer::composer_id()
+        && editor.cursor.char_range().is_none_or(|range| range.is_empty())
+}
+
 struct DocSelectionInput {
     time: f64,
     pointer_pos: Option<Pos2>,
@@ -977,7 +1022,6 @@ struct DocSelectionInput {
     primary_down: bool,
     secondary_clicked: bool,
     shift: bool,
-    copy_pressed: bool,
     select_all_pressed: bool,
     holds_selection: bool,
     selection_dragged: bool,
@@ -995,22 +1039,8 @@ impl DocSelectionInput {
             primary_down,
             secondary_clicked,
             shift,
-            copy_pressed,
             select_all_pressed,
         ) = ui.input(|i| {
-            let copy = !text_edit_focused
-                && i.events.iter().any(|ev| {
-                    matches!(ev, egui::Event::Copy)
-                        || matches!(
-                            ev,
-                            egui::Event::Key {
-                                key: egui::Key::C,
-                                pressed: true,
-                                modifiers,
-                                ..
-                            } if modifiers.command && !modifiers.shift && !modifiers.alt
-                        )
-                });
             let select_all = !text_edit_focused
                 && i.events.iter().any(|ev| {
                     matches!(
@@ -1042,7 +1072,6 @@ impl DocSelectionInput {
                 i.pointer.primary_down(),
                 i.pointer.button_clicked(PointerButton::Secondary),
                 shift,
-                copy,
                 select_all,
             )
         });
@@ -1075,7 +1104,6 @@ impl DocSelectionInput {
             primary_down,
             secondary_clicked,
             shift,
-            copy_pressed,
             select_all_pressed,
             holds_selection,
             selection_dragged,
@@ -1756,7 +1784,7 @@ fn finish_doc_selection(
                 let text = extract_selected_text(blocks, snapped_start, snapped_end);
                 active.cached_text = Some(Arc::<str>::from(text.as_str()));
             }
-            if (input.copy_pressed || menu_copy)
+            if (menu_copy || keyboard_copy_requested(ctx))
                 && let Some(text) = active.cached_text.clone()
                 && !text.is_empty()
             {

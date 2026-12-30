@@ -622,3 +622,90 @@ fn image_preview_scrollwheel_zooms_without_scrolling_conversation() {
         "conversation should scroll normally after closing preview: y0={y0} y_scrolled={y_scrolled}"
     );
 }
+
+fn assert_chat_copy_with_composer_focus(select_draft: bool, expected: &str) {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.config.animate_interface = false;
+    state.focus_composer = true;
+    state.composer_text = "Composer draft".into();
+    let message = "Transcript selection";
+    state
+        .timelines
+        .entry("agent-0".into())
+        .or_insert_with(|| AgentTimeline::new("agent-0"))
+        .push_item(
+            TimelineItem::AssistantMessage {
+                text: message.into(),
+                message_id: None,
+            },
+            "2026-12-27T10:00:00Z",
+            Some(1),
+        );
+    run_pass(&ctx, &mut state, vec![]);
+    let (shapes, _) = shapes_and_page(&mut state, &ctx);
+    let (start, end) = shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == message => {
+                let left = text.pos + Vec2::new(0.5, text.galley.size().y / 2.0);
+                let right = left + Vec2::new(text.galley.size().x - 1.0, 0.0);
+                Some((
+                    shape.transform_after_tessellation * left,
+                    shape.transform_after_tessellation * right,
+                ))
+            }
+            _ => None,
+        })
+        .expect("the assistant message is visible");
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    run_pass(
+        &ctx,
+        &mut state,
+        vec![egui::Event::PointerMoved(start), button(start, true)],
+    );
+    run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(end)]);
+    run_pass(&ctx, &mut state, vec![button(end, false)]);
+    assert!(crate::markdown::has_active_selection(&ctx));
+
+    let composer = crate::ui::composer::composer_id();
+    ctx.memory_mut(|memory| memory.request_focus(composer));
+    if select_draft {
+        crate::ui::composer::select_all(&ctx, composer, &state.composer_text);
+    }
+    assert!(ctx.text_edit_focused());
+    assert!(ctx.memory(|memory| memory.has_focus(composer)));
+
+    for modifiers in [
+        Modifiers::CTRL | Modifiers::COMMAND,
+        Modifiers::MAC_CMD | Modifiers::COMMAND,
+    ] {
+        let out = ctx.run_ui(raw_input(super::press_with(Key::C, modifiers)), |ui| {
+            render_app(ui, &mut state);
+        });
+        let copies: Vec<_> = out
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copies, [expected]);
+    }
+}
+
+#[test]
+fn chat_copy_uses_transcript_selection_with_a_focused_composer_caret() {
+    assert_chat_copy_with_composer_focus(false, "Transcript selection");
+}
+
+#[test]
+fn chat_copy_prefers_the_focused_composer_selection() {
+    assert_chat_copy_with_composer_focus(true, "Composer draft");
+}
