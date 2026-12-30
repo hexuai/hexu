@@ -1,13 +1,14 @@
 use crate::client::UiCommand;
 use crate::config::WorkspaceIsolation;
+use crate::display::{
+    home_relative, is_cloud_provider, provider_label, provider_name, relative_time,
+    single_line_summary, unlisted_model_name,
+};
 use crate::icons::{BrandIcon, Icon};
 use crate::plugins::{DaybreakState, SubscriptionAccount, expand_draft_alias};
 use crate::protocol::{ProviderSnapshotEntry, WorkspaceDescriptor, WorktreeAction, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
-use crate::state::{
-    AppState, WorkspacePlacement, home_relative, is_cloud_provider, provider_label, provider_name,
-    relative_time,
-};
+use crate::state::{AppState, WorkspacePlacement};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
@@ -25,7 +26,7 @@ use crate::ui::widgets::{
     menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height,
     message_editor_for_chat, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner,
     paint_path, paint_truncated_text, search_field,
-    segmented_control, select, single_line_summary, text_field, tooltip,
+    segmented_control, select, text_field, tooltip,
 };
 use egui::{Align, Layout, Pos2, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -757,11 +758,16 @@ pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, m
         Some(id) => models.iter().find(|m| m.id == id),
         None => models.iter().find(|m| m.is_default == Some(true)),
     };
-    let name = known.map_or_else(|| model.unwrap_or("Provider default"), |model| model.name());
+    let name = match (known, model) {
+        (Some(known), _) => known.name().into(),
+        (None, Some(id)) => unlisted_model_name(id),
+        (None, None) => std::borrow::Cow::Borrowed("Provider default"),
+    };
     let brand = known
         .and_then(|m| BrandIcon::for_model(&m.id, m.name(), provider))
-        .or_else(|| model.and_then(|id| BrandIcon::for_model(id, name, provider)))
-        .or_else(|| BrandIcon::for_provider(provider));
+        .or_else(|| model.and_then(|id| BrandIcon::for_model(id, &name, provider)))
+        // The provider's pill beside it has the provider's mark, as in the composer.
+        .filter(|brand| Some(*brand) != BrandIcon::for_provider(provider));
     let label = provider_name(providers, provider);
     let pill = |icon, brand, text: String, tooltip: String| Pill {
         icon,
@@ -778,7 +784,7 @@ pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, m
     };
     [
         pill(Icon::for_provider(provider), BrandIcon::for_provider(provider), label.clone(), format!("Provider: {label}")),
-        pill(Icon::Sparkles, brand, name.to_owned(), model_tip),
+        pill(Icon::Sparkles, brand, name.into_owned(), model_tip),
     ]
 }
 
@@ -850,6 +856,23 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     // The daemon decides whether the login may use it once the chat has started.
     let request = |requested| DaybreakState { requested, blocked: None, pending: false, error: None };
     let daybreak = state.offers_daybreak_for_draft().then(|| state.new_workspace.daybreak.unwrap_or(true));
+    let controls_key = state.new_workspace_controls_key();
+    let draft_options_snapshot = state.new_workspace.provider_options.clone();
+    let cached_controls = state.ensure_provider_controls_loaded(controls_key, &draft_options_snapshot);
+    let (option_controls, effective_options) = match cached_controls {
+        Some(c) if c.error.is_none() => {
+            let mut merged = c.default_options;
+            for (k, v) in &state.new_workspace.provider_options {
+                if v.is_null() {
+                    merged.remove(k);
+                } else {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+            (c.controls, merged)
+        }
+        _ => (Vec::new(), state.new_workspace.provider_options.clone()),
+    };
     let AppState { providers, new_workspace: draft, subscriptions, .. } = state;
     let entry = providers.iter().find(|e| e.provider == draft.provider);
     let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
@@ -892,6 +915,24 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         pills.push(pill(Icon::Brain, None, text.clone(), format!("Thinking: {text}")));
         pills.len() - 1
     });
+    let resolved_model_id = selected_model
+        .map(|m| m.id.as_str())
+        .or(draft.model.as_deref())
+        .unwrap_or("");
+    let option_entries: Vec<(usize, &crate::protocol::AgentOptionControl)> = option_controls
+        .iter()
+        .filter_map(|control| {
+            let pill = super::composer::option_control_pill(
+                p,
+                &draft.provider,
+                resolved_model_id,
+                control,
+                &effective_options,
+            )?;
+            pills.push(pill);
+            Some((pills.len() - 1, control))
+        })
+        .collect();
     let chosen_account = match draft.subscription_account_id.as_deref() {
         Some(id) => accounts.iter().find(|a| a.id == id),
         None => accounts.iter().find(|a| a.is_default),
@@ -948,8 +989,14 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let model_style = style(1, model_menu_width(ui, &draft.provider, models, true));
     let mut picked_provider = None;
     let mut picked_thinking: Option<Option<String>> = None;
+    let mut picked_option: Option<(String, String, serde_json::Value)> = None;
     let mut picked_account: Option<Option<String>> = None;
     let mut refresh_usage = false;
+    let may_open_menu = ui.input(|i| {
+        i.pointer.any_released()
+            || i.key_pressed(egui::Key::Enter)
+            || i.key_pressed(egui::Key::Space)
+    });
     select(ui, p, "new_ws_provider", text(0), style(0, 260.0), |ui| {
         picked_provider = provider_menu(ui, p, providers, &draft.provider);
     });
@@ -979,6 +1026,22 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
                 picked_thinking = Some(Some(choice));
             }
         });
+    }
+    for (i, control) in option_entries {
+        if let Some(change) = super::composer::show_option_control(
+            ui,
+            p,
+            "new_ws_opt",
+            &draft.provider,
+            resolved_model_id,
+            control,
+            &effective_options,
+            &pills[i],
+            widths[i],
+            may_open_menu,
+        ) {
+            picked_option = Some(change);
+        }
     }
     if let Some(i) = account_at {
         let details: Vec<_> = accounts.iter().map(|a| account_detail(a)).collect();
@@ -1025,12 +1088,22 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     {
         draft.daybreak = Some(!is_on);
     }
+    let mut controls_input_changed = false;
     if let Some(model) = picked_model {
         draft.model = model;
         draft.thinking_option_id = None;
+        controls_input_changed = true;
     }
     if let Some(thinking) = picked_thinking {
         draft.thinking_option_id = thinking;
+        controls_input_changed = true;
+    }
+    if let Some((key, _, value)) = picked_option {
+        if value.is_null() {
+            draft.provider_options.remove(&key);
+        } else {
+            draft.provider_options.insert(key, value);
+        }
     }
     if let Some(account) = picked_account {
         draft.subscription_account_id = account;
@@ -1039,8 +1112,16 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         draft.provider = provider;
         draft.model = None;
         draft.thinking_option_id = None;
+        draft.provider_options.clear();
         draft.subscription_account_id = None;
         draft.daybreak = None;
+        controls_input_changed = true;
+    }
+    if controls_input_changed {
+        state.reconcile_draft_options_if_cached(&option_controls);
+        let next_key = state.new_workspace_controls_key();
+        let next_opts = state.new_workspace.provider_options.clone();
+        state.ensure_provider_controls_loaded(next_key, &next_opts);
     }
     if refresh_usage {
         state.refresh_subscriptions_usage();

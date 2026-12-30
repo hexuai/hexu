@@ -1,6 +1,8 @@
 # Desktop pickers and web turn timing
 
-[Charts](../performance/benchmarks/tpui-pickers.html) · [JSON](../performance/benchmarks/tpui-pickers.json)
+Compare desktop split and mention pickers with their baselines and inspect timing for streamed web turns.
+
+[All documentation](../README.md) · [Profiles](#profiles) · [Reproduction](#reproduction) · [Desktop sweep](#verification-and-remaining-costs) · [Charts](../performance/benchmarks/tpui-pickers.html) · [JSON](../performance/benchmarks/tpui-pickers.json)
 
 ## Scope and acceptance
 
@@ -23,10 +25,13 @@ Cleared >=10% @ 100 agents (mentions) & 1K (empty split). Empty split: borrowed 
 
 ## Profiles
 
-User-ins samples (baseline diff widths; reverse/folded in [picker-profiles/](../performance/benchmarks/picker-profiles/); 0 lost; profiled separately from acceptance runs; no `bpftrace`/`CAP_DAC_READ_SEARCH`; kernel/scheduler/I/O/off-CPU unmeasured; 8 KiB DWARF left 14/338/656 unresolved candidate samples, so remaining functions cannot be ranked):
-- Empty split (`9570c4c` vs `4e9458a`, period 1,000,003, filter+libc 98.4% base): `13,920→36` ([before](../performance/benchmarks/picker-profiles/split_empty-before.svg)/[after](../performance/benchmarks/picker-profiles/split_empty-after.svg)/[diff](../performance/benchmarks/picker-profiles/split_empty-diff-before.svg))
-- `@` (`58fedd2`, period 50,009, ranking code: 958 baseline samples): `2,355→357` ([before](../performance/benchmarks/picker-profiles/mention-before.svg)/[after](../performance/benchmarks/picker-profiles/mention-after.svg)/[diff](../performance/benchmarks/picker-profiles/mention-diff-before.svg))
-- `@task` (`58fedd2`, period 50,009, ranking code: 984 baseline samples): `2,209→703` ([before](../performance/benchmarks/picker-profiles/partial-before.svg)/[after](../performance/benchmarks/picker-profiles/partial-after.svg)/[diff](../performance/benchmarks/picker-profiles/partial-diff-before.svg))
+At 10K, choose a diff by the run that sets the frame widths. The [profiles](../performance/benchmarks/picker-profiles/) capture user-space instructions separately from acceptance runs. No samples were lost. Without `bpftrace` or `CAP_DAC_READ_SEARCH`, the study excludes kernel, scheduler, I/O and off-CPU time. The 8 KiB DWARF stacks left 14, 338 and 656 candidate samples unresolved, so the remaining functions cannot be ranked.
+
+| Workload and samples | Flamegraphs | Diff by width | Folded stacks |
+| --- | --- | --- | --- |
+| Empty split (`9570c4c` vs `4e9458a`, period 1,000,003, filter+libc 98.4% base): `13,920→36` | [Before](../performance/benchmarks/picker-profiles/split_empty-before.svg) · [After](../performance/benchmarks/picker-profiles/split_empty-after.svg) | [Before](../performance/benchmarks/picker-profiles/split_empty-diff-before.svg) · [After](../performance/benchmarks/picker-profiles/split_empty-diff.svg) | [Before](../performance/benchmarks/picker-profiles/split_empty-before.folded) · [After](../performance/benchmarks/picker-profiles/split_empty-after.folded) |
+| `@` (`58fedd2`, period 50,009, ranking code: 958 baseline samples): `2,355→357` | [Before](../performance/benchmarks/picker-profiles/mention-before.svg) · [After](../performance/benchmarks/picker-profiles/mention-after.svg) | [Before](../performance/benchmarks/picker-profiles/mention-diff-before.svg) · [After](../performance/benchmarks/picker-profiles/mention-diff.svg) | [Before](../performance/benchmarks/picker-profiles/mention-before.folded) · [After](../performance/benchmarks/picker-profiles/mention-after.folded) |
+| `@task` (`58fedd2`, period 50,009, ranking code: 984 baseline samples): `2,209→703` | [Before](../performance/benchmarks/picker-profiles/partial-before.svg) · [After](../performance/benchmarks/picker-profiles/partial-after.svg) | [Before](../performance/benchmarks/picker-profiles/partial-diff-before.svg) · [After](../performance/benchmarks/picker-profiles/partial-diff.svg) | [Before](../performance/benchmarks/picker-profiles/partial-before.folded) · [After](../performance/benchmarks/picker-profiles/partial-after.folded) |
 
 ## Reproduction
 

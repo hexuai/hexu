@@ -6,6 +6,7 @@ mod look;
 mod web;
 
 use crate::arena::{ModelChoice, available};
+use crate::display::{format_duration_secs, model_name, plural, provider_name};
 use crate::flow;
 use crate::icons::{BrandIcon, Icon};
 use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
@@ -13,11 +14,11 @@ use crate::session::{recall, remember};
 use crate::spydr::{
     AGENTS, Call, Depth, Draft, Event, Merge, Place, Role, Settings, Spydr, Status, TASKS, Task, TaskId, WORKERS, What,
 };
-use crate::state::{AppState, ConnectionState, format_duration_secs, model_name, plural, provider_name};
+use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card,
+    CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card, checkbox,
     ScrollKey, confirm_removal, copy_button, empty_state, fold_icon, growing_field, label_at, lines_tooltip, menu_message, menu_row, model_menu,
     model_menu_width, muted, notice, page, page_column, page_header, paint_icon, paint_truncated_text,
     segmented_control, select, text_field, toggle_switch, truncated_galley, wrapped_galley,
@@ -215,7 +216,7 @@ impl Page<'_> {
     fn show_save_error(&self, ui: &mut Ui, p: &Palette) {
         if let Some(error) = &self.spydr().save_error {
             let text = format!("The runs could not be saved and will be lost when the window closes: {error}");
-            notice(ui, p, Icon::TriangleAlert, Tone::Danger, &text);
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, &text);
             ui.add_space(12.0);
         }
     }
@@ -652,7 +653,7 @@ impl Page<'_> {
         match (task.status, at_work) {
             (Status::AwaitingApproval, _) => say(Icon::Star, Group::NeedsYou, "Needs your approval"),
             (Status::Closed, _) => say(Icon::CircleCheck, Group::Done, "Done"),
-            (Status::Failed, _) => say(Icon::TriangleAlert, Group::Failed, "Failed"),
+            (Status::Failed, _) => say(Icon::CircleX, Group::Failed, "Failed"),
             (_, Some(call)) => {
                 let (icon, text) = match call.role {
                     Role::Decomposer => (Icon::GitFork, "Deciding on a split"),
@@ -778,7 +779,7 @@ impl Page<'_> {
 
         if !task.error.is_empty() {
             ui.add_space(12.0);
-            notice(ui, &p, Icon::TriangleAlert, Tone::Danger, &task.error);
+            notice(ui, &p, Icon::CircleAlert, Tone::Danger, &task.error);
         }
         if let Some(chat) = task.failed_chat.as_ref().filter(|chat| state.agents.contains_key(*chat)) {
             ui.add_space(8.0);
@@ -1041,7 +1042,7 @@ impl Page<'_> {
         let is_wide = half < width;
         let place = |ui: &mut Ui, draft: &mut Draft| {
             label(ui, "Workspace");
-            self.workspace_select(ui, draft, half);
+            super::workspace_picker::show(ui, self.state, &p, "spydr_workspace", half, &mut draft.workspace, None);
         };
         let levels = |ui: &mut Ui, draft: &mut Draft| {
             label(ui, "Depth of the web");
@@ -1071,11 +1072,7 @@ impl Page<'_> {
         self.show_numbers(ui, width, settings);
         if depth.unwrap_or(settings.max_depth) != Some(0) {
             ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                toggle_switch(ui, &p, &mut draft.force_split, "Always split");
-                ui.add(egui::Label::new(muted(&p, "Always split, even where one agent could do it all")).wrap());
-            });
+            checkbox(ui, &p, &mut draft.force_split, "Always split, even where one agent could do it all");
         }
         ui.add_space(18.0);
 
@@ -1146,40 +1143,6 @@ impl Page<'_> {
             Some("Choose an available provider and model. Each role can have its own in the settings.")
         } else {
             None
-        }
-    }
-
-    fn workspace_select(&self, ui: &mut Ui, draft: &mut Draft, width: f32) {
-        let (state, p) = (self.state, &self.p);
-        let chosen = draft.workspace.as_ref().and_then(|id| state.workspaces.get(id));
-        let workspace_label = |ws: &crate::protocol::WorkspaceDescriptor| {
-            format!("{} · {}", ws.effective_project_name(), ws.display_name())
-        };
-        let text = chosen.map(workspace_label);
-        let style = SelectStyle { width: Some(width), ..Default::default() };
-        let mut picked = None;
-        let text = text.as_deref().unwrap_or("Choose a workspace");
-        select(ui, p, "spydr_workspace", text, style, |ui| {
-            let mut is_empty = true;
-            for id in &state.sorted_workspace_ids {
-                let workspace = state.workspaces.get(id).filter(|workspace| !workspace.directory().is_empty());
-                let Some(workspace) = workspace else { continue };
-                is_empty = false;
-                let row = MenuRow {
-                    label: &workspace_label(workspace),
-                    selected: draft.workspace.as_ref() == Some(id),
-                    ..Default::default()
-                };
-                if menu_row(ui, p, row).clicked() {
-                    picked = Some(id.clone());
-                }
-            }
-            if is_empty {
-                menu_message(ui, p, "No workspaces");
-            }
-        });
-        if picked.is_some() {
-            draft.workspace = picked;
         }
     }
 
@@ -1346,7 +1309,7 @@ fn tell(look: &Look, event: &Event) -> (Icon, Color32, String) {
         What::Again => (Icon::RotateCcw, look.asks, format!("New attempt. {text}")),
         What::Offered => (Icon::Star, look.asks, "Needs your approval".to_owned()),
         What::Closed => (Icon::CircleCheck, look.done, "Done".to_owned()),
-        What::Failed => (Icon::TriangleAlert, look.failed, text.clone()),
+        What::Failed => (Icon::CircleX, look.failed, text.clone()),
         What::Retried => (Icon::RotateCcw, look.p.foreground_muted, "Tried again".to_owned()),
     }
 }
@@ -1693,7 +1656,7 @@ fn model_selects(
                 label(ui, "Provider");
                 select(ui, p, "provider", text, style, |ui| {
                     let usable = providers.iter().filter(|provider| available(provider));
-                    let is_cloud = |entry: &&ProviderSnapshotEntry| crate::state::is_cloud_provider(&entry.provider);
+                    let is_cloud = |entry: &&ProviderSnapshotEntry| crate::display::is_cloud_provider(&entry.provider);
                     let count = super::new_workspace::show_cloud_separated(ui, p, usable, is_cloud, |ui, provider| {
                         let label = provider_name(providers, &provider.provider);
                         let brand = BrandIcon::for_provider(&provider.provider);
@@ -1716,18 +1679,20 @@ fn model_selects(
             let entry = providers.iter().find(|entry| entry.provider == choice.provider);
             let models = entry.and_then(|entry| entry.models.as_deref()).unwrap_or_default();
             let model = choice.model.as_deref();
-            let text = model.map_or("Provider default", |id| model_name(providers, &choice.provider, id));
+            let text = model.map_or("Provider default".into(), |id| model_name(providers, &choice.provider, id));
             let model_brand = model
-                .and_then(|id| BrandIcon::for_model(id, text, &choice.provider))
+                .and_then(|id| BrandIcon::for_model(id, &text, &choice.provider))
                 .or_else(|| {
                     models
                         .iter()
                         .find(|m| m.is_default == Some(true))
                         .and_then(|m| BrandIcon::for_model(&m.id, m.name(), &choice.provider))
                 })
-                .or_else(|| BrandIcon::for_provider(&choice.provider));
+                // The field beside it has the provider's mark.
+                .filter(|brand| Some(*brand) != BrandIcon::for_provider(&choice.provider));
             let menu_width = model_menu_width(ui, &choice.provider, models, true);
             let style = SelectStyle {
+                icon: Some(Icon::Sparkles),
                 brand: model_brand,
                 width: Some(width),
                 menu_width,
@@ -1736,7 +1701,7 @@ fn model_selects(
             let mut model = None;
             ui.vertical(|ui| {
                 label(ui, "Model");
-                select(ui, p, "model", text, style, |ui| {
+                select(ui, p, "model", &text, style, |ui| {
                     model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
                 });
             });

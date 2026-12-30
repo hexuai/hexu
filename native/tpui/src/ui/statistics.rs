@@ -1,10 +1,9 @@
 //! The Statistics page: tokens, cost, requests and written lines of all agents on this computer.
 
+use crate::display::{home_relative, model_name, provider_name, relative_time};
 use crate::icons::Icon;
 use crate::sidebar_tree::identity_initial;
-use crate::state::{
-    ActiveView, AppState, home_relative, model_name, provider_name, relative_time,
-};
+use crate::state::{ActiveView, AppState};
 use crate::statistics::Data;
 use crate::statistics::prices::Prices;
 use crate::statistics::report::{
@@ -238,7 +237,7 @@ fn project_name(state: &AppState, folder: &str) -> String {
 fn name_of(state: &AppState, data: &Data, part: Part, key: &str, provider: &str) -> String {
     match part {
         Part::Model if key.is_empty() => "Unknown model".to_owned(),
-        Part::Model => model_name(&state.providers, provider, key).to_owned(),
+        Part::Model => model_name(&state.providers, provider, key).into_owned(),
         Part::Effort => effort_name(key),
         Part::Provider => provider_name(&state.providers, key),
         Part::Project => project_name(state, key),

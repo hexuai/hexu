@@ -34,7 +34,7 @@ impl Usage {
 
     pub fn mode(self, id: &str) -> &'static str {
         let key = match id {
-            "fast_mode" | "fast-mode" => "fast",
+            "fast_mode" | "fast-mode" | "fastmode" | "fast mode" => "fast",
             "ultra_fast" | "ultra-fast" | "ultra fast" => "ultrafast",
             id => id,
         };
@@ -143,7 +143,7 @@ fn grok(id: &str) -> Usage {
         "claude-haiku-5-5" => HAIKU,
         _ if GPT6.contains(&id) => Usage::new(
             "Fast 2×",
-            "Above 272K input tokens, multiply either speed's prices by 2 for input and cache and 1.5 for output.",
+            "Above 272K input tokens, multiply either speed’s prices by 2 for input and cache and 1.5 for output.",
         )
         .with_modes(FAST_TWO),
         _ => Usage::default(),
@@ -238,8 +238,8 @@ pub(super) fn lookup(agent: &str, id: &str) -> Usage {
         .with_modes(&[("fast", "2×"), ("ultrafast", "3× promo / 6×")]),
         "claude" | "claude-cloud" => claude(model.strip_suffix("[1m]").unwrap_or(model)),
         "anthropic" if model == "claude-haiku-5-5" => HAIKU,
-        "grok" | "grok-cloud" | "cursor" => grok(model.strip_suffix("-fast").unwrap_or(model)),
-        "copilot" | "github-copilot" => copilot(model.strip_suffix("-fast").unwrap_or(model)),
+        "grok" | "grok-cloud" | "cursor" | "cursor-acp" => grok(model.strip_suffix("-fast").unwrap_or(model)),
+        "copilot" | "copilot-acp" | "github-copilot" => copilot(model.strip_suffix("-fast").unwrap_or(model)),
         "kiro" => kiro(model),
         "qoder" => qoder(&model.to_ascii_lowercase()),
         "junie" if model == "eco" => Usage::new("Lower cost", "Eco switches to a cheaper model after planning."),
@@ -248,7 +248,7 @@ pub(super) fn lookup(agent: &str, id: &str) -> Usage {
             "high" | "ultra" => Usage::new("Higher cost", "Amp routes by capability and cost."),
             _ => Usage::default(),
         },
-        "factory-droid" => factory::lookup(model),
+        "factory" | "factory-droid" => factory::lookup(model),
         _ => catalog::lookup(provider, model),
     }
 }
@@ -261,6 +261,50 @@ pub(super) fn agent_mode(provider: &str, model: &str, mode: &str) -> (&'static s
         }
         _ => lookup(provider, model).hint(mode),
     }
+}
+
+/// Rate multiplier detail and note for a provider option choice across all harnesses
+/// (e.g., Codex `service_tier`, Claude/OMP `fast_mode`, Cursor ACP `fast` select with `on`/`off`,
+/// Grok/OpenCode/Factory/OCI speed tiers).
+pub(super) fn option_choice_hint(
+    provider: &str,
+    model: &str,
+    control_key: &str,
+    choice_value: &str,
+    choice_label: &str,
+) -> (&'static str, &'static str) {
+    let usage = lookup(provider, model);
+    let value_key = choice_value.trim().to_ascii_lowercase();
+    let (detail, note) = usage.hint(&value_key);
+    if !detail.is_empty() {
+        return (detail, note);
+    }
+    let label_key = choice_label.trim().to_ascii_lowercase();
+    if label_key != value_key {
+        let (detail, note) = usage.hint(&label_key);
+        if !detail.is_empty() {
+            return (detail, note);
+        }
+    }
+    if value_key == "priority" {
+        let (detail, note) = usage.hint("fast");
+        if !detail.is_empty() {
+            return (detail, note);
+        }
+    }
+    let key_norm = control_key.trim().to_ascii_lowercase();
+    let is_fast_key = matches!(key_norm.as_str(), "fast" | "fast_mode" | "fast-mode" | "fastmode");
+    let inactive_choice = matches!(
+        value_key.as_str(),
+        "" | "default" | "standard" | "normal" | "off" | "false" | "disabled" | "none"
+    ) || matches!(
+        label_key.as_str(),
+        "default" | "standard" | "normal" | "off" | "false" | "disabled" | "none"
+    );
+    if is_fast_key && !inactive_choice {
+        return usage.hint("fast");
+    }
+    ("", "")
 }
 
 pub(super) fn command(provider: &str, model: &str, command: &str) -> &'static str {
@@ -330,5 +374,33 @@ mod tests {
                 .0
                 .contains("sample")
         );
+    }
+
+    #[test]
+    fn option_choice_hint_covers_all_harnesses_and_option_shapes() {
+        for (provider, model, key, value, label, expected) in [
+            ("codex", "gpt-6.2-sol", "service_tier", "priority", "Fast", "2×"),
+            ("codex", "gpt-6.2-sol", "service_tier", "priority", "Priority", "2×"),
+            ("codex", "gpt-6.2-sol", "service_tier", "ultrafast", "Ultrafast", "6× included"),
+            ("codex", "gpt-6.2-sol", "service_tier", "default", "Normal", ""),
+            ("claude", "claude-opus-5-5", "fast_mode", "fast_mode", "Fast", "2× · credits only"),
+            ("cursor", "grok-4.7-500k", "fast", "on", "On", "1.5× vs 500K"),
+            ("cursor", "grok-4.7-500k", "fast", "off", "Off", ""),
+            ("acp:cursor", "claude-opus-5-5", "fast", "true", "Enabled", "2×"),
+            ("grok", "grok-4.5", "service_tier", "fast", "Fast", "2× in · 3× out"),
+            ("omp", "openai/gpt-6-astra", "fast_mode", "fast_mode", "Fast", "2×"),
+            ("opencode", "openai/gpt-6.2-sol", "service_tier", "ultrafast", "Ultrafast", "3× promo / 6×"),
+            ("opencode", "openai/gpt-5.4", "service_tier", "flex", "Flex", "0.5×"),
+            ("factory", "gpt-6.2-sol", "service_tier", "ultrafast", "Ultrafast", "3×"),
+            ("factory-droid", "gpt-6.2-astra", "service_tier", "fast", "Fast", "2×"),
+            ("copilot", "claude-opus-4.8", "fast", "on", "On", "2×"),
+            ("opencode", "oci/xai.grok-4.6", "service_tier", "priority", "Priority", "2×"),
+        ] {
+            assert_eq!(
+                option_choice_hint(provider, model, key, value, label).0,
+                expected,
+                "{provider}/{model} {key}={value} ({label})"
+            );
+        }
     }
 }

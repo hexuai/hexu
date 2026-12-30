@@ -1,0 +1,535 @@
+use super::{ActiveView, AgentEntry, AppState, ConnectionState};
+use crate::ask::Ask;
+use crate::client::UiCommand;
+use crate::config::WorkspaceIsolation;
+use crate::display::home_relative;
+use crate::protocol::{
+    BranchItem, GithubRepoItem, ProjectDescriptor, WorkspaceDescriptor, WorktreeAction,
+};
+use crate::search::DaemonSearch;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkspacePlacement {
+    #[default]
+    Project,
+    NoProject,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NewWorkspaceDraft {
+    pub provider: String,
+    pub cwd: String,
+    pub project_id: Option<String>,
+    pub placement: WorkspacePlacement,
+    pub worktree_action: WorktreeAction,
+    /// Base/checkout branch for new worktree.
+    pub ref_name: Option<String>,
+    pub branch_name: String,
+    pub title: String,
+    /// When set, creates a new agent inside this existing workspace.
+    pub workspace_id: Option<String>,
+    pub model: Option<String>,
+    pub mode_id: Option<String>,
+    pub thinking_option_id: Option<String>,
+    #[serde(default)]
+    pub provider_options: serde_json::Map<String, serde_json::Value>,
+    pub subscription_account_id: Option<String>,
+    /// The Daybreak switch of a Codex draft, once it was used.
+    pub daybreak: Option<bool>,
+    pub prompt: String,
+    #[serde(skip)]
+    pub branches: DaemonSearch<BranchItem>,
+    /// The folder `branches` belongs to.
+    #[serde(skip)]
+    pub branches_cwd: String,
+    /// Stable client idempotency key reused across disconnect-retries of the same draft.
+    #[serde(skip)]
+    pub pending_idempotency_key: Option<String>,
+}
+
+impl NewWorkspaceDraft {
+    pub(super) fn set_project(&mut self, project_id: Option<String>, root: String) {
+        self.placement = WorkspacePlacement::Project;
+        if self.project_id != project_id || self.cwd != root {
+            self.ref_name = None;
+            self.branch_name.clear();
+        }
+        self.project_id = project_id;
+        self.cwd = root;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AddProjectTab {
+    #[default]
+    Existing,
+    Clone,
+    NewFolder,
+}
+
+/// The Add project dialog.
+#[derive(Clone, Debug, Default)]
+pub struct AddProjectState {
+    pub open: bool,
+    /// Focuses the first input in the tab.
+    pub focus: bool,
+    pub tab: AddProjectTab,
+    pub folders: DaemonSearch<String>,
+    pub repos: DaemonSearch<GithubRepoItem>,
+    /// The row that was picked in the list of the tab.
+    pub picked: Option<usize>,
+    pub name: String,
+    /// The folder a new or cloned project goes into.
+    pub location: String,
+    /// What the daemon is doing.
+    pub busy: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct WorkspaceArchiveSnapshot {
+    pub workspace: Option<WorkspaceDescriptor>,
+    pub was_pinned: bool,
+    pub active_agent: Option<String>,
+    pub removed_agents: Vec<(String, AgentEntry)>,
+    pub open_tabs: Vec<String>,
+    pub tab_order: BTreeMap<String, Vec<String>>,
+    pub selected_workspace_id: Option<String>,
+    pub selected_agent_id: Option<String>,
+}
+
+impl AppState {
+    /// Returns the cached `(uri, bytes)` real project icon for `cwd` (longest-prefix match on project root).
+    pub fn project_icon_for_cwd(&self, cwd: &str) -> Option<&(String, Arc<[u8]>)> {
+        self.project_icon_id_for_cwd(cwd).and_then(|pid| self.project_icons.get(pid))
+    }
+
+    pub fn project_icon_color_for_cwd(&self, cwd: &str) -> Option<egui::Color32> {
+        self.project_icon_id_for_cwd(cwd).and_then(|pid| self.project_icon_colors.get(pid)).copied()
+    }
+
+    pub fn project_icon_color(&self, project_id: &str) -> Option<egui::Color32> {
+        self.project_icon_colors.get(project_id).copied()
+    }
+
+    fn project_icon_id_for_cwd(&self, cwd: &str) -> Option<&str> {
+        let norm = cwd.trim_end_matches('/');
+        if let Some(pid) = self.project_by_root.get(norm)
+            && self.project_icons.contains_key(pid)
+        {
+            return Some(pid);
+        }
+        // Walk ancestors from the closest one, even when this checkout has no icon.
+        norm.rmatch_indices('/').find_map(|(end, _)| {
+            let pid = self.project_by_root.get(&norm[..end])?;
+            (end > 0 && self.project_icons.contains_key(pid)).then_some(pid.as_str())
+        })
+    }
+
+    pub fn project_icon_for_project_id(&self, project_id: &str) -> Option<&(String, Arc<[u8]>)> {
+        self.project_icons.get(project_id)
+    }
+
+    /// Extracts the directory path from a sidebar `collapse_key` (`prj:<id>` or `host:<id>:<path>`)
+    /// and finds its icon.
+    pub fn project_icon_for_collapse_key(&self, key: &str) -> Option<&(String, Arc<[u8]>)> {
+        if let Some(pid) = key.strip_prefix("prj:")
+            && let Some(icon) = self.project_icons.get(pid)
+        {
+            return Some(icon);
+        }
+        if let Some(icon) = self.project_icons.get(key) {
+            return Some(icon);
+        }
+        let dir = key
+            .strip_prefix("host:")
+            .and_then(|rest| rest.split_once(':'))
+            .map(|(_, path)| path)
+            .unwrap_or(key);
+        self.project_icon_for_cwd(dir)
+    }
+
+    /// The agents with a tab in the active workspace. A subagent has one while it is selected, and
+    /// for as long as it is grouped, pinned or shown in a pane.
+    pub fn workspace_tabs(&self) -> Vec<String> {
+        if let Some(ws_id) = self.selected_workspace_id.as_deref() {
+            let mut default_tabs: Vec<String> = self
+                .workspace_agents(ws_id)
+                .into_iter()
+                .filter(|id| !self.closed_tabs.contains(id))
+                .collect();
+            let grouped = self.tab_groups.groups.iter().flat_map(|group| &group.members);
+            let panes = self.split_visible_agents();
+            let placed = grouped.chain(self.tab_groups.pinned_tabs()).chain(&panes).filter(|id| {
+                let agent = self.agents.get(*id);
+                agent.is_some_and(|agent| agent.snapshot.workspace_id.as_deref() == Some(ws_id))
+            });
+            for id in placed.chain(self.selected_agent_id.iter().filter(|id| self.agents.contains_key(*id))) {
+                if !self.closed_tabs.contains(id) && !default_tabs.contains(id) {
+                    default_tabs.push(id.clone());
+                }
+            }
+            if let Some(custom) = self.tab_order.get(ws_id) {
+                let present: HashSet<&str> = default_tabs.iter().map(String::as_str).collect();
+                let mut ordered = Vec::with_capacity(default_tabs.len());
+                let mut seen: HashSet<&str> = HashSet::with_capacity(default_tabs.len());
+                for id in custom {
+                    if present.contains(id.as_str()) && seen.insert(id.as_str()) {
+                        ordered.push(id.clone());
+                    }
+                }
+                for id in default_tabs {
+                    if !seen.contains(id.as_str()) {
+                        ordered.push(id);
+                    }
+                }
+                return ordered;
+            }
+            return default_tabs;
+        }
+        self.open_tabs
+            .iter()
+            .filter(|id| !self.closed_tabs.contains(*id))
+            .cloned()
+            .collect()
+    }
+
+    pub fn workspace_is_pinned(&self, workspace_id: &str) -> bool {
+        self.pinned_ids.contains(workspace_id)
+            || self
+                .workspaces
+                .get(workspace_id)
+                .is_some_and(WorkspaceDescriptor::is_pinned)
+    }
+
+    /// The open agent to select when entering a workspace.
+    pub fn agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
+        self.active_agent_by_workspace
+            .get(workspace_id)
+            .filter(|id| self.agents.contains_key(*id) && !self.closed_tabs.contains(*id))
+            .cloned()
+            .or_else(|| self.latest_agent_in(workspace_id))
+            .or_else(|| {
+                self.agents
+                    .iter()
+                    .find(|(id, a)| {
+                        !self.closed_tabs.contains(*id)
+                            && a.snapshot.workspace_id.as_deref() == Some(workspace_id)
+                    })
+                    .map(|(id, _)| id.clone())
+            })
+    }
+
+    pub fn select_workspace(&mut self, workspace_id: String) {
+        self.selected_workspace_id = Some(workspace_id.clone());
+        self.sweep_version = self.sweep_version.wrapping_add(1);
+        self.active_view = ActiveView::Conversation;
+        self.changes.pane(crate::pane::Pane::Sidebar);
+        self.warm_workspace_timelines(&workspace_id);
+        let target = self.agent_for_workspace(&workspace_id);
+        if let Some(agent_id) = target {
+            self.select_agent(agent_id);
+        } else {
+            let prev = self.selected_agent_id.clone();
+            self.swap_draft(prev.as_deref(), None);
+            self.selected_agent_id = None;
+            self.history_cursor = None;
+            if self.show_right_explorer {
+                self.sync_explorer_for_selected();
+            }
+        }
+    }
+
+    pub fn toggle_workspace_pin(&mut self, workspace_id: String) {
+        let was_pinned = self.workspace_is_pinned(&workspace_id);
+        let prev_pinned_at = self
+            .workspaces
+            .get(&workspace_id)
+            .and_then(|ws| ws.pinned_at.clone());
+        self.pending_workspace_pins
+            .entry(workspace_id.clone())
+            .or_insert((was_pinned, prev_pinned_at));
+        let now_pinned = !was_pinned;
+        if now_pinned {
+            self.pinned_ids.insert(workspace_id.clone());
+        } else {
+            self.pinned_ids.remove(&workspace_id);
+        }
+        if let Some(ws) = self.workspaces.get_mut(&workspace_id) {
+            ws.pinned_at = now_pinned.then(|| jiff::Timestamp::now().to_string());
+        }
+        self.send_cmd(UiCommand::SetWorkspacePin {
+            workspace_id,
+            pinned: now_pinned,
+        });
+        self.rebuild_sorted_workspaces();
+    }
+
+    /// Archives a workspace at once. `force` says that the user agreed to what is lost with it.
+    pub fn archive_workspace(&mut self, workspace_id: String, force: bool) {
+        let page = self.active_view;
+        let snapshot_open_tabs = self.open_tabs.clone();
+        let snapshot_tab_order = self.tab_order.clone();
+        let snapshot_selected_ws = self.selected_workspace_id.clone();
+        let snapshot_selected_agent = self.selected_agent_id.clone();
+        let workspace = self.workspaces.remove(&workspace_id);
+        let was_pinned = self.pinned_ids.remove(&workspace_id);
+        let active_agent = self.active_agent_by_workspace.remove(&workspace_id);
+        // Defer `arena.close_workspace` until the daemon confirms the archive so a rejected
+        // archive never cancels live Arena runs.
+        let removed_agent_ids: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|(_, a)| a.snapshot.workspace_id.as_deref() == Some(&workspace_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut removed_agents = Vec::with_capacity(removed_agent_ids.len());
+        for aid in removed_agent_ids {
+            if let Some(entry) = self.agents.remove(&aid) {
+                removed_agents.push((aid.clone(), entry));
+            }
+            self.forget_tab(&aid);
+        }
+        self.pending_workspace_archives.insert(
+            workspace_id.clone(),
+            WorkspaceArchiveSnapshot {
+                workspace,
+                was_pinned,
+                active_agent,
+                removed_agents,
+                open_tabs: snapshot_open_tabs,
+                tab_order: snapshot_tab_order,
+                selected_workspace_id: snapshot_selected_ws,
+                selected_agent_id: snapshot_selected_agent,
+            },
+        );
+        if self.selected_workspace_id.as_deref() == Some(&workspace_id) {
+            self.selected_workspace_id = None;
+            self.selected_agent_id = None;
+        }
+        self.rebuild_sorted_agents();
+        self.rebuild_sorted_workspaces();
+        if self.selected_workspace_id.is_none()
+            && let Some(next_ws) = self.sorted_workspace_ids.first().cloned()
+        {
+            self.select_workspace(next_ws);
+        }
+        self.new_workspace.workspace_id.take_if(|id| *id == workspace_id);
+        self.stay_on(page);
+        self.sidebar_tree.mark_dirty();
+        self.ask(Ask::ArchiveWorkspace { workspace_id: workspace_id.clone(), force });
+        let several = self.tell_archived("Workspace") > 1;
+        let can_undo = self.features().workspace_archive_undo && !several;
+        self.toast_undo = Some(workspace_id).filter(|_| can_undo);
+    }
+
+    pub(crate) fn restore_failed_workspace_archive(&mut self, workspace_id: &str) {
+        let Some(snap) = self.pending_workspace_archives.remove(workspace_id) else {
+            return;
+        };
+        if let Some(ws) = snap.workspace {
+            self.workspaces.entry(workspace_id.to_owned()).or_insert(ws);
+        }
+        if snap.was_pinned {
+            self.pinned_ids.insert(workspace_id.to_owned());
+        }
+        if let Some(active) = snap.active_agent {
+            self.active_agent_by_workspace
+                .entry(workspace_id.to_owned())
+                .or_insert(active);
+        }
+        for (aid, entry) in snap.removed_agents {
+            self.agents.entry(aid).or_insert(entry);
+        }
+        for tab in snap.open_tabs {
+            if self.agents.contains_key(&tab) && !self.open_tabs.contains(&tab) {
+                self.open_tabs.push(tab);
+            }
+        }
+        for (ws_id, order) in snap.tab_order {
+            self.tab_order.entry(ws_id).or_insert(order);
+        }
+        if snap.selected_workspace_id.as_deref() == Some(workspace_id) {
+            self.selected_workspace_id = snap.selected_workspace_id;
+            self.selected_agent_id = snap.selected_agent_id;
+        }
+        self.rebuild_sorted_agents();
+        self.rebuild_sorted_workspaces();
+        self.sidebar_tree.mark_dirty();
+    }
+
+    /// Opens new-agent page for a workspace, or new-workspace page.
+    pub fn open_new_agent_in_workspace(&mut self, workspace_id: Option<String>) {
+        if let Some(id) = &workspace_id {
+            if self.workspaces.contains_key(id) && self.selected_workspace_id.as_ref() != Some(id) {
+                self.select_workspace(id.clone());
+            }
+        } else if self.new_workspace.prompt.is_empty() && self.new_workspace_images.is_empty() {
+            self.use_project_in_view();
+        }
+        self.new_workspace.workspace_id = workspace_id;
+        self.active_view = ActiveView::NewWorkspace;
+    }
+
+    /// Sets the New workspace page to the project of the workspace in view.
+    fn use_project_in_view(&mut self) {
+        let workspace = self.selected_workspace_id.as_ref().and_then(|id| self.workspaces.get(id));
+        if let Some(workspace) = workspace
+            && let Some(root) = workspace.project_root_path.clone().filter(|root| !root.is_empty())
+        {
+            let project_id = workspace.project_id.clone();
+            self.new_workspace.set_project(project_id, root);
+        }
+    }
+
+    /// The workspace the New agent page is open for.
+    pub fn starts_agent_in(&self) -> Option<&str> {
+        (self.active_view == ActiveView::NewWorkspace)
+            .then_some(self.new_workspace.workspace_id.as_deref())
+            .flatten()
+    }
+
+    /// Opens the Add project dialog. One that waits for the daemon is shown as it was left.
+    pub fn open_add_project(&mut self) {
+        if self.add_project.busy.is_none() {
+            self.add_project = AddProjectState {
+                focus: true,
+                location: self.new_project_location(),
+                ..Default::default()
+            };
+        }
+        self.add_project.open = true;
+    }
+
+    /// The folder used last, or else the one that holds the first project.
+    fn new_project_location(&self) -> String {
+        let remembered = self.config.project_location.trim();
+        if !remembered.is_empty() {
+            return remembered.to_owned();
+        }
+        let roots = self.projects.values().map(|project| &project.project_root_path);
+        let parent = roots.min().and_then(|root| std::path::Path::new(root).parent());
+        parent.map_or_else(|| "~".to_owned(), home_relative)
+    }
+
+    /// Sends what adds a project. `busy` says what the daemon is doing meanwhile.
+    pub fn submit_project(&mut self, busy: String, command: UiCommand) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.add_project.error = Some("Not connected to the daemon".to_owned());
+            return;
+        }
+        self.add_project.error = None;
+        self.add_project.busy = Some(busy);
+        self.send_cmd(command);
+    }
+
+    /// Goes on to a workspace in the project, unless the dialog was closed meanwhile.
+    pub(super) fn project_added(&mut self, project: ProjectDescriptor) {
+        let id = project.project_id.clone();
+        let root = project.project_root_path.trim_end_matches('/').to_owned();
+        self.add_project.busy = None;
+        if self.add_project.tab != AddProjectTab::Existing {
+            self.config.project_location = self.add_project.location.trim().to_owned();
+            self.config.save();
+        }
+        if std::mem::take(&mut self.add_project.open) {
+            self.new_workspace.workspace_id = None;
+            self.new_workspace.set_project(Some(id.clone()), root.clone());
+            self.active_view = ActiveView::NewWorkspace;
+            self.focus_composer = true;
+        } else {
+            self.show_toast(format!("Added {}", project.effective_name()));
+        }
+        let of_project = |ws: &WorkspaceDescriptor| ws.project_id.as_deref() == Some(id.as_str());
+        if !self.workspaces.values().any(of_project) {
+            self.empty_projects.retain(|other| other.project_id != id);
+            self.empty_projects.push(project.clone());
+        }
+        self.project_by_root.insert(root, id.clone());
+        self.projects.insert(id, project);
+        self.projects_changed();
+    }
+
+    pub(super) fn projects_changed(&mut self) {
+        // Workspace groups and search results include project names and roots.
+        self.workspaces_version = self.workspaces_version.wrapping_add(1);
+        self.sidebar_tree.mark_dirty();
+    }
+
+    /// Opens the New workspace page for a project.
+    pub fn open_new_workspace_for_project(&mut self, project_id: Option<String>, dir: String) {
+        let project_id =
+            project_id.or_else(|| self.project_by_root.get(dir.trim_end_matches('/')).cloned());
+        self.new_workspace.workspace_id = None;
+        self.new_workspace.set_project(project_id, dir);
+        self.active_view = ActiveView::NewWorkspace;
+    }
+
+    /// The project the New workspace page is set to.
+    pub fn new_workspace_project(&self) -> Option<&ProjectDescriptor> {
+        let draft = &self.new_workspace;
+        if draft.placement == WorkspacePlacement::NoProject {
+            return None;
+        }
+        let root = draft.cwd.trim().trim_end_matches('/');
+        let id = draft.project_id.as_ref().or_else(|| self.project_by_root.get(root))?;
+        let empty = || self.empty_projects.iter().find(|project| &project.project_id == id);
+        self.projects.get(id).or_else(empty)
+    }
+
+    /// Whether the New workspace page makes a git worktree.
+    pub fn makes_worktree(&self) -> bool {
+        self.new_workspace.workspace_id.is_none()
+            && self.new_workspace.placement == WorkspacePlacement::Project
+            && self.config.new_workspace_isolation == WorkspaceIsolation::NewWorktree
+            && self.new_workspace_project().is_none_or(ProjectDescriptor::is_git)
+    }
+
+    /// New agent's folder (empty for projectless workspaces).
+    pub fn new_agent_folder(&self) -> &str {
+        let draft = &self.new_workspace;
+        match draft.workspace_id.as_ref() {
+            Some(id) => self.workspaces.get(id).map_or("", |ws| ws.directory()),
+            None if draft.placement == WorkspacePlacement::NoProject => "",
+            None => draft.cwd.trim(),
+        }
+    }
+
+    /// Why the New workspace page cannot start yet.
+    pub fn new_workspace_lacks(&self) -> Option<&'static str> {
+        let draft = &self.new_workspace;
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            Some("Not connected to the daemon")
+        } else if self.new_agent_folder().is_empty()
+            && (draft.workspace_id.is_some() || draft.placement == WorkspacePlacement::Project)
+        {
+            Some("Choose a project first")
+        } else if self.makes_worktree()
+            && draft.worktree_action == WorktreeAction::Checkout
+            && draft.ref_name.is_none()
+        {
+            Some("Choose the branch to check out first")
+        } else {
+            None
+        }
+    }
+
+    /// Notes the daemon's answer. Returns whether the New workspace page is still in view. The
+    /// message box, which was disabled meanwhile, gets the cursor back then.
+    pub(super) fn finish_creating(&mut self) -> bool {
+        self.creating = false;
+        let on_page = self.active_view == ActiveView::NewWorkspace;
+        self.focus_composer |= on_page && !self.add_project.open;
+        on_page
+    }
+
+    /// Opens the New Workspace view pre-filled with a project's root directory.
+    pub fn open_new_workspace_in_dir(&mut self, dir: String) {
+        self.open_new_workspace_for_project(None, dir);
+    }
+}

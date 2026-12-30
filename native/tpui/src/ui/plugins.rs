@@ -1,6 +1,9 @@
 //! Built-in and compiled plugin screens.
 
 use crate::accounts::AccountTask;
+use crate::display::{
+    clock_time, error_text, home_relative, plural, provider_label, provider_name, relative_time,
+};
 use crate::flow;
 use crate::motion;
 use crate::client::UiCommand;
@@ -12,14 +15,12 @@ use crate::plugins::{
 use crate::processes::LongRunning;
 use crate::protocol::AgentStatus;
 use crate::session::{recall, remember, remember_flag};
-use crate::state::{
-    AppState, clock_time, error_text, home_relative, plural, provider_label, provider_name,
-    relative_time,
-};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::accounts::{account_menu, add_button, resets_line, usage_note};
 use crate::ui::composer::{take_enter, usage_tone};
 use crate::ui::processes::{end_button, paint_cpu_use, paint_name};
+use crate::ui::timeline::{open_connection_settings, show_unconnected, unconnected_note};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, TextButton, Tone, badge, confirm_removal, copy_button_at, elided_galley,
     empty_state, growing_field, hairline, hover_fill, muted, notice, page, page_column, page_header,
@@ -212,6 +213,9 @@ pub fn show_better_paseo_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 groups[group].push(ws_id);
             }
             if groups.iter().all(Vec::is_empty) {
+                if query.is_empty() && show_unconnected(ui, state, &p) {
+                    return;
+                }
                 let (title, detail) = if query.is_empty() {
                     ("No tasks yet", "Workspaces you start show up here.")
                 } else {
@@ -260,6 +264,9 @@ pub fn show_better_paseo_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 groups[group].push(id);
             }
             if groups.iter().all(Vec::is_empty) {
+                if query.is_empty() && show_unconnected(ui, state, &p) {
+                    return;
+                }
                 let (title, detail) = if query.is_empty() {
                     ("No tasks yet", "Workspaces you start show up here.")
                 } else {
@@ -613,6 +620,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
     let mut refresh = false;
     let mut added = None;
     let mut action: Option<(String, AccountAction)> = None;
+    let mut to_connection = false;
     let subs = &state.subscriptions;
 
     page(ui, "paseo_subscriptions_screen", PAGE_WIDTH, |ui| {
@@ -663,6 +671,10 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(8.0);
         }
         if subs.accounts.is_empty() {
+            if let Some(clicked) = unconnected_note(ui, &p, &state.connection) {
+                to_connection = clicked;
+                return;
+            }
             let detail = "Choose Add account to sign in to a provider.";
             empty_state(ui, &p, Icon::Gauge, "No accounts", detail, None);
             return;
@@ -702,6 +714,9 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
         }
     });
 
+    if to_connection {
+        open_connection_settings(state);
+    }
     if refresh {
         state.refresh_subscriptions_usage();
         ui.ctx().request_repaint();
@@ -759,7 +774,8 @@ fn subscription_availability(ui: &mut Ui, p: &Palette, accounts: &[SubscriptionA
                 }
                 let seg_w = (usable_w * count as f32 / accounts.len() as f32).max(4.0);
                 let segment = Rect::from_min_size(Pos2::new(x, track.top()), Vec2::new(seg_w, track.height()));
-                ui.painter().rect_filled(segment, track_r, tone.fill(p));
+                let color = if tone == Tone::Neutral { p.dot_idle } else { tone.fill(p) };
+                ui.painter().rect_filled(segment, track_r, color);
                 x += seg_w + gap;
             }
             ui.add_space(4.0);
@@ -804,7 +820,8 @@ fn account_card(
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal(|ui| {
-                ui.set_min_height(ui_row(24.0));
+                // The height of the menu button, or the row grows after the switch is placed.
+                ui.set_min_height(ui_row(CONTROL_HEIGHT));
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let mut enabled = !account.disabled;
@@ -1190,14 +1207,14 @@ pub fn show_aliases_screen(ui: &mut Ui, state: &mut AppState) {
         ui.add_space(20.0);
 
         if let Some(error) = &state.aliases.load_error {
-            notice(ui, &p, Icon::TriangleAlert, Tone::Danger, &format!("Could not load the aliases: {error}"));
+            notice(ui, &p, Icon::CircleAlert, Tone::Danger, &format!("Could not load the aliases: {error}"));
             ui.add_space(8.0);
             reload = TextButton::new(ButtonKind::Secondary, "Try again").show(ui, &p).clicked();
             ui.add_space(16.0);
         }
 
         if state.aliases.aliases.is_empty() && state.aliases.revision.is_empty() {
-            if state.aliases.load_error.is_none() {
+            if state.aliases.load_error.is_none() && !show_unconnected(ui, state, &p) {
                 empty_state(ui, &p, Icon::SquareSlash, "Loading aliases", "Reading them from the daemon.", None);
             }
             return;
@@ -1581,6 +1598,7 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
         (format!("{} checked", plural(checked, "agent")), Tone::Neutral)
     };
 
+    let mut to_connection = false;
     page(ui, "paseo_cleanup_screen", PAGE_WIDTH, |ui| {
         let subtitle = "End stuck subagents, and archive what was quiet for a week.";
         page_header(ui, &p, "Cleanup", subtitle, |ui| {
@@ -1593,7 +1611,7 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
             });
         });
         if let Some(error) = &cleanup.error {
-            notice(ui, &p, Icon::TriangleAlert, Tone::Danger, error);
+            notice(ui, &p, Icon::CircleAlert, Tone::Danger, error);
             ui.add_space(16.0);
         }
         if let Some(message) = &cleanup.last_message {
@@ -1644,6 +1662,10 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
         let stale = &cleanup.stale.1;
         let is_stuck = !cleanup.stuck_agents.is_empty() || !provider_candidates.is_empty() || !long_running.is_empty();
         if !is_stuck && stale.is_empty() {
+            if let Some(clicked) = unconnected_note(ui, &p, &state.connection) {
+                to_connection = clicked;
+                return;
+            }
             let sampling = state.sees_processes() && state.processes.snapshot.cores == 0;
             let (title, detail) = if scanning || sampling {
                 ("Scanning", "Checking transcripts, provider subagent status and subprocesses.")
@@ -1691,6 +1713,9 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
         clean = super::stale::show(ui, &p, stale);
     });
 
+    if to_connection {
+        open_connection_settings(state);
+    }
     if let Some(clean) = clean {
         super::stale::apply(state, clean);
     }

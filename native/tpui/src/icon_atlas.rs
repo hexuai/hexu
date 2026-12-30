@@ -3,7 +3,7 @@
 //! With every rasterized icon in one `egui::TextureHandle`, icons need no `TextureId` switches of
 //! their own, which would split tessellation and add GPU draw calls.
 
-use crate::icons::{BrandIcon, FileIcon, Icon, darken_pale};
+use crate::icons::{BrandIcon, FileIcon, Icon, Under, darken_pale};
 use crate::ui::widgets::FxBuildHasher;
 use egui::{ColorImage, Pos2, Rect, TextureHandle, TextureId, TextureOptions};
 use std::cell::RefCell;
@@ -101,10 +101,19 @@ const PAD: usize = 2;
 
 static NEXT_CTX_UID: AtomicU64 = AtomicU64::new(1);
 
+/// The set that an icon's number belongs to, and the colors it is drawn in.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Kind {
+    Ui,
+    Win2k,
+    File(Under),
+    Brand { dark: bool },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct AtlasKey {
     ctx_uid: u64,
-    kind: u8,
+    kind: Kind,
     discriminant: u16,
     px: u16,
 }
@@ -231,7 +240,7 @@ fn rasterize_svg(svg_bytes: &[u8], px: u32) -> Option<ColorImage> {
 fn lookup_or_pack(
     ctx: &egui::Context,
     ctx_id: u64,
-    kind: u8,
+    kind: Kind,
     discriminant: u16,
     px: u16,
     rasterize: impl FnOnce(u32) -> Option<ColorImage>,
@@ -245,7 +254,7 @@ fn lookup_or_pack(
     if let Some(entry) = ATLAS.with(|a| a.borrow().entries.get(&key).copied()) {
         return Some(entry);
     }
-    let preloaded = if kind == 0 {
+    let preloaded = if kind == Kind::Ui {
         PRELOADED_ICONS
             .get()
             .and_then(|lock| lock.try_lock().ok())
@@ -285,7 +294,7 @@ fn lookup_or_pack(
 #[inline]
 pub fn icon_entry(ctx: &egui::Context, ctx_id: u64, icon: Icon, size: f32, ppp: f32) -> Option<AtlasEntry> {
     let px = (size * ppp).round().clamp(1.0, 256.0) as u16;
-    lookup_or_pack(ctx, ctx_id, 0, icon as u16, px, |p| {
+    lookup_or_pack(ctx, ctx_id, Kind::Ui, icon as u16, px, |p| {
         rasterize_svg(icon.bytes(), p)
     })
 }
@@ -299,7 +308,7 @@ pub fn win2k_icon_entry(
     ppp: f32,
 ) -> Option<AtlasEntry> {
     let px = (size * ppp).round().clamp(1.0, 256.0) as u16;
-    lookup_or_pack(ctx, ctx_id, 3, icon as u16, px, |p| rasterize_svg(&icon.svg(p), p))
+    lookup_or_pack(ctx, ctx_id, Kind::Win2k, icon as u16, px, |p| rasterize_svg(&icon.svg(p), p))
 }
 
 #[inline]
@@ -307,19 +316,13 @@ pub fn file_icon_entry(
     ctx: &egui::Context,
     ctx_id: u64,
     icon: FileIcon,
-    dark: bool,
+    under: Under,
     size: f32,
     ppp: f32,
 ) -> Option<AtlasEntry> {
     let px = (size * ppp).round().clamp(1.0, 256.0) as u16;
-    let kind = if dark { 1 } else { 2 };
-    lookup_or_pack(ctx, ctx_id, kind, icon as u16, px, |p| {
-        if dark {
-            rasterize_svg(icon.bytes(), p)
-        } else {
-            let svg = std::str::from_utf8(icon.bytes()).unwrap_or_default();
-            rasterize_svg(darken_pale(svg).as_bytes(), p)
-        }
+    lookup_or_pack(ctx, ctx_id, Kind::File(under), icon as u16, px, |p| {
+        rasterize_svg(icon.svg_on(under).as_bytes(), p)
     })
 }
 
@@ -333,8 +336,7 @@ pub fn brand_icon_entry(
     ppp: f32,
 ) -> Option<AtlasEntry> {
     let px = (size * ppp).round().clamp(1.0, 256.0) as u16;
-    let kind = if dark { 3 } else { 4 };
-    lookup_or_pack(ctx, ctx_id, kind, icon as u16, px, |p| {
+    lookup_or_pack(ctx, ctx_id, Kind::Brand { dark }, icon as u16, px, |p| {
         if dark {
             rasterize_svg(icon.bytes(), p)
         } else {
@@ -342,4 +344,36 @@ pub fn brand_icon_entry(
             rasterize_svg(darken_pale(svg).as_bytes(), p)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win2k::Win2kIcon;
+
+    /// Each set counts its icons from zero, and a change of theme keeps the atlas.
+    #[test]
+    fn icons_of_different_sets_never_share_an_entry() {
+        let ctx = egui::Context::default();
+        let id = ctx_uid(&ctx);
+        let brand = BrandIcon::OpenAi;
+        let classic = *Win2kIcon::ALL.iter().find(|icon| **icon as u16 == brand as u16).expect("as many icons");
+        let file = *FileIcon::ALL.iter().find(|icon| **icon as u16 == brand as u16).expect("as many icons");
+        let ui = *Icon::ALL.iter().find(|icon| **icon as u16 == brand as u16).expect("as many icons");
+        let entries = [
+            icon_entry(&ctx, id, ui, 16.0, 1.0),
+            win2k_icon_entry(&ctx, id, classic, 16.0, 1.0),
+            file_icon_entry(&ctx, id, file, Under::Light, 16.0, 1.0),
+            file_icon_entry(&ctx, id, file, Under::Dark, 16.0, 1.0),
+            file_icon_entry(&ctx, id, file, Under::Glass, 16.0, 1.0),
+            brand_icon_entry(&ctx, id, brand, false, 16.0, 1.0),
+            brand_icon_entry(&ctx, id, brand, true, 16.0, 1.0),
+        ]
+        .map(|entry| entry.expect("a drawing"));
+        for (i, a) in entries.iter().enumerate() {
+            assert!(entries[i + 1..].iter().all(|b| (a.tex_id, a.uv) != (b.tex_id, b.uv)), "entry {i}");
+        }
+        let again = win2k_icon_entry(&ctx, id, classic, 16.0, 1.0).expect("a drawing");
+        assert_eq!((again.tex_id, again.uv), (entries[1].tex_id, entries[1].uv), "packed once");
+    }
 }

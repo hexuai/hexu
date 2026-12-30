@@ -531,6 +531,36 @@ fn candidate_backends() -> &'static [BackendSpec] {
     }
 }
 
+/// Measures three seconds of local input without opening a dictation stream.
+pub fn test_microphone(ctx: egui::Context) -> Arc<std::sync::OnceLock<Result<f32, String>>> {
+    let result = Arc::new(std::sync::OnceLock::new());
+    if cfg!(test) {
+        let _ = result.set(Err("Microphone capture is disabled in tests.".into()));
+        return result;
+    }
+    let reply = result.clone();
+    let worker = std::thread::Builder::new().name("mic-check".into()).spawn(move || {
+        let mic = MicCapture::start(None);
+        let end = Instant::now() + std::time::Duration::from_secs(3);
+        let mut peak: Option<f32> = None;
+        let measured = loop {
+            match mic.rx.recv_deadline(end) {
+                Ok(MicEvent::Frame(frame)) => peak = Some(peak.unwrap_or(0.0).max(frame.rms)),
+                Ok(MicEvent::BackendReady(_)) => {}
+                Ok(MicEvent::Unavailable(reason)) => break Err(reason),
+                Err(_) => break peak.ok_or_else(|| "No audio received. Check the input device and permissions.".to_owned()),
+            }
+        };
+        drop(mic);
+        let _ = reply.set(measured);
+        ctx.request_repaint();
+    });
+    if let Err(err) = worker {
+        let _ = result.set(Err(err.to_string()));
+    }
+    result
+}
+
 /// The thread that reads the microphone.
 struct MicCapture {
     stop: Arc<AtomicBool>,

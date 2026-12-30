@@ -1,17 +1,18 @@
 //! Explorer Processes tab: agent-grouped, coalesced, filterable workspace process manager.
 
-use super::{MARGIN, sub_bar, sub_bar_height, tab_scroll, view_id};
+use super::{MARGIN, show_waiting, sub_bar, sub_bar_height, tab_scroll, view_id};
 use crate::clipboard::write_clipboard_text;
 use crate::diff_cache::{
     ProcessConfirmTarget, ProcessFoldMode, ProcessGroupMode, ProcessQuickFilter, ProcessSort,
     with_explorer_state,
 };
+use crate::display::{error_text, home_relative, plural};
 use crate::flow;
 use crate::icons::Icon;
 use crate::pane::Pane;
 use crate::processes::{Owner, ProcessInfo};
 use crate::protocol::AgentStatus;
-use crate::state::{ActiveView, AppState, error_text, home_relative, plural};
+use crate::state::{ActiveView, AppState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::processes::{
     PortPillAction, apply_port_pill_action, command_line, cpu_tone, format_cpu, format_memory,
@@ -1760,12 +1761,12 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         return;
     }
     if !state.has_resources_view() {
-        let hint = state
-            .remote_resources
-            .unsupported
-            .as_deref()
-            .unwrap_or("Process inspection is not available for this daemon.");
-        empty_state(ui, &p, Icon::Cpu, "Processes unavailable", hint, None);
+        match state.no_resources_text() {
+            Some(text) => {
+                empty_state(ui, &p, Icon::Cpu, "Processes not available", &text, None);
+            }
+            None => show_waiting(ui, &p, &state.connection, "Loading processes"),
+        }
         return;
     }
     let has_sample = if state.sees_processes() {
@@ -2355,7 +2356,7 @@ fn show_workspace_row(
         ui.painter().rect_stroke(
             rect,
             radius,
-            Stroke::new(1.5, p.accent),
+            Stroke::new(1.0, p.border_focus),
             egui::StrokeKind::Inside,
         );
     }
@@ -2815,8 +2816,8 @@ fn measure_count_pill(ui: &Ui, p: &Palette, text: &str) -> f32 {
 
 fn paint_count_pill(ui: &Ui, p: &Palette, left: f32, cy: f32, text: &str, emphasized: bool) {
     let (fill, color) = if emphasized {
-        let fill = p.accent.gamma_multiply(if p.dark { 0.22 } else { 0.14 });
-        let color = p.status_text(p.accent, p.surface_sidebar.blend(fill));
+        let fill = p.accent_tint(if p.dark { 0.22 } else { 0.14 });
+        let color = p.status_text(p.accent_text(), p.surface_sidebar.blend(fill));
         (fill, color)
     } else {
         (neutral_fill(p), p.foreground_muted)
@@ -3362,6 +3363,25 @@ mod tests {
     }
 
     #[test]
+    fn the_tab_says_why_it_shows_no_processes() {
+        let ctx = egui::Context::default();
+        let mut state = test_state();
+        state.show_right_explorer = true;
+        state.explorer.active_tab = ExplorerTab::Processes;
+        state.remote_resources.unsupported = Some("not on this daemon".into());
+        let mut shows = |connection: ConnectionState, wanted: &str| {
+            state.connection = connection;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show_right_explorer(ui, &mut state));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == wanted))
+        };
+        let elsewhere = serde_json::from_value(serde_json::json!({ "hostname": "elsewhere" })).unwrap();
+        assert!(shows(ConnectionState::Connected(elsewhere), "Processes not available"));
+        assert!(shows(ConnectionState::Disconnected("gone".into()), "Not connected"));
+        assert!(shows(ConnectionState::Connecting(String::new()), "Loading processes"));
+    }
+
+    #[test]
     fn plural_formats_process_and_other_nouns_correctly() {
         assert_eq!(plural(0, "process"), "0 processes");
         assert_eq!(plural(1, "process"), "1 process");
@@ -3901,7 +3921,7 @@ mod tests {
                 descendant_count: 0,
             },
         };
-        let mut worst = |inspected: bool, under: Color32| {
+        let worst = |inspected: bool, under: Color32| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 show_workspace_row(ui, &state, &p, &row, &[], inspected, None, true, 8);
             });

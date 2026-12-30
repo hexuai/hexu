@@ -1,9 +1,10 @@
 //! Finding a workspace among hundreds: where the user has been, focus sets, bundles of related
 //! workspaces, how long each has been quiet, and the words to look for in a half-remembered search.
 
+use crate::display::parse_iso_secs;
 use crate::markdown::InlineSpan;
 use crate::protocol::{AgentStatus, WorkspaceDescriptor};
-use crate::state::{AppState, SidebarGrouping, TimelineRowKind, parse_iso_secs};
+use crate::state::{AppState, SidebarGrouping, TimelineRowKind};
 use crate::ui::tabs::{clean_snippet, message_snippet};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};

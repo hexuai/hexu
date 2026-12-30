@@ -1150,11 +1150,13 @@ fn galley_from_rows(
 
     let mut scratch = BackgroundScratch::default();
 
-    for placed_row in &mut rows {
+    let last_row = rows.len().saturating_sub(1);
+    for (i, placed_row) in rows.iter_mut().enumerate() {
         rect |= placed_row.rect();
 
+        let wraps = i < last_row && !placed_row.ends_with_newline;
         let row = Arc::make_mut(&mut placed_row.row);
-        row.visuals = tessellate_row(point_scale, &job, &format_summary, &mut scratch, row);
+        row.visuals = tessellate_row(point_scale, &job, &format_summary, &mut scratch, row, wraps);
 
         mesh_bounds |= row.visuals.mesh_bounds.translate(placed_row.pos.to_vec2());
         num_vertices += row.visuals.mesh.vertices.len();
@@ -1215,6 +1217,7 @@ fn tessellate_row(
     format_summary: &FormatSummary,
     scratch: &mut BackgroundScratch,
     row: &mut Row,
+    wraps: bool,
 ) -> RowVisuals {
     if row.glyphs.is_empty() {
         return Default::default();
@@ -1226,7 +1229,7 @@ fn tessellate_row(
     mesh.reserve_vertices(row.glyphs.len() * 4);
 
     if format_summary.any_background {
-        add_row_backgrounds(point_scale, job, scratch, row, &mut mesh);
+        add_row_backgrounds(point_scale, job, scratch, row, wraps, &mut mesh);
     }
 
     let glyph_index_start = mesh.indices.len();
@@ -1269,14 +1272,20 @@ fn has_background(format: &TextFormat) -> bool {
 
 /// Create background for glyphs that have them.
 /// Creates as few rectangular regions as possible.
+/// The space that a row wraps at gets no background.
 fn add_row_backgrounds(
     point_scale: PointScale,
     job: &LayoutJob,
     scratch: &mut BackgroundScratch,
     row: &Row,
+    wraps: bool,
     mesh: &mut Mesh,
 ) {
-    if row.glyphs.is_empty() {
+    let glyphs = match row.glyphs.split_last() {
+        Some((last, before)) if wraps && last.chr == ' ' => before,
+        _ => &row.glyphs[..],
+    };
+    if glyphs.is_empty() {
         return;
     }
 
@@ -1321,7 +1330,7 @@ fn add_row_backgrounds(
     let mut run_start: Option<(&TextFormat, Rect)> = None;
     let mut last_rect = Rect::NAN;
 
-    for glyph in &row.glyphs {
+    for glyph in glyphs {
         let format = &job.sections[glyph.section_index as usize].format;
         let rect = glyph.font_rect();
 

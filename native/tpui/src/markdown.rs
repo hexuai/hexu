@@ -1,7 +1,7 @@
+use crate::display::{error_text, home_relative};
 use crate::highlight::{LineHighlighter, Tokens, append_line, is_ready, prepare, tokens};
 use crate::icons::{FileIcon, Icon};
 use crate::session::kept_scroll;
-use crate::state::{error_text, home_relative};
 use crate::theme::{Palette, ui_font};
 use crate::ui::explorer::{sub_bar, sub_bar_height};
 use crate::ui::find;
@@ -180,6 +180,7 @@ fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> La
 struct LayoutCacheKey {
     dark: bool,
     surface0: Color32,
+    code_fill: Color32,
     foreground: Color32,
     accent: Color32,
     font_size_bits: u32,
@@ -190,6 +191,7 @@ impl LayoutCacheKey {
         Self {
             dark: p.dark,
             surface0: p.surface0,
+            code_fill: p.surface2,
             foreground: p.foreground,
             accent: p.accent_bright,
             font_size_bits: font_size.to_bits(),
@@ -316,9 +318,6 @@ impl CachedJob {
         job.wrap.break_anywhere = false;
 
         let mut galley = ui.painter().layout_job(job);
-        if let Some(job) = without_fill_at_wraps(&galley) {
-            galley = ui.painter().layout_job(job);
-        }
         align_filled_rows(&mut galley);
         self.galley_key = Some(gkey);
         self.galley = Some(Arc::clone(&galley));
@@ -656,7 +655,7 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
         let document = match &mut document {
             Ok(document) => document,
             Err(error) => {
-                empty_state(ui, p, Icon::CircleAlert, "Cannot show this file", error, None);
+                empty_state(ui, p, Icon::CircleAlert, "No preview", error, None);
                 return;
             }
         };
@@ -670,7 +669,7 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
                 let gutter = ((ui.available_width() - 680.0) / 2.0).clamp(16.0, 120.0);
                 egui::Frame::new().inner_margin(Margin::symmetric(gutter.round() as i8, 20)).show(ui, |ui| {
                     let cwd = path.parent().and_then(|parent| parent.to_str());
-                    document.render(ui, p, style, cwd);
+                    document.render(ui, &p.on_card(), style, cwd);
                 });
             }
         });
@@ -722,6 +721,9 @@ fn read_file_preview(path: &std::path::Path) -> Result<String, String> {
     use std::io::Read as _;
     const MAX_BYTES: u64 = 2 * 1024 * 1024;
     let metadata = std::fs::metadata(path).map_err(|err| error_text(&err))?;
+    if metadata.is_dir() {
+        return Err("It is a folder. The button at the top right opens it".into());
+    }
     if !metadata.is_file() {
         return Err("The link does not lead to a file".into());
     }
@@ -1687,6 +1689,8 @@ fn render_table(
     if columns == 0 {
         return;
     }
+    let header = p.on_card();
+    let palette_of = |row: usize| if row == 0 && has_header { &header } else { p };
     let weight_of = |row: usize| {
         if row == 0 && has_header {
             Weight::SemiBold
@@ -1710,7 +1714,7 @@ fn render_table(
             let width = match cell.natural_width {
                 Some((k, width)) if k == measure_key => width,
                 _ => {
-                    let mut job = build_inline_job(&cell.spans, p, font_size, weight_of(r), color);
+                    let mut job = build_inline_job(&cell.spans, palette_of(r), font_size, weight_of(r), color);
                     // Keep the built job on `cell.cache` for the layout pass.
                     if cell.cache.job_key != Some(key) || cell.cache.job.is_none() {
                         cell.cache.job = Some(Arc::new(job.clone()));
@@ -1785,7 +1789,7 @@ fn render_table(
                                 p,
                                 font_size,
                                 width - 2.0 * PAD_X,
-                                || build_inline_job(spans, p, font_size, weight_of(r), color),
+                                || build_inline_job(spans, palette_of(r), font_size, weight_of(r), color),
                             )
                         })
                         .collect();
@@ -1920,54 +1924,6 @@ fn align_filled_rows(galley: &mut Arc<Galley>) {
     }
 }
 
-/// The job of `galley` with no fill behind the space that a row of inline code wraps at, or `None`
-/// when there is no such space.
-fn without_fill_at_wraps(galley: &Galley) -> Option<LayoutJob> {
-    let filled = |format: &TextFormat| format.background != Color32::TRANSPARENT;
-    if !galley.job.sections.iter().any(|s| filled(&s.format)) {
-        return None;
-    }
-    let mut job: Option<LayoutJob> = None;
-    let mut bytes = galley.job.text.char_indices().map(|(at, _)| ByteIndex(at));
-    let (_, rows) = galley.rows.split_last()?;
-    for row in rows {
-        let last = row.char_count_including_newline().0.checked_sub(1);
-        let Some(at) = last.and_then(|last| bytes.nth(last)) else {
-            continue;
-        };
-        if row.glyphs.last().is_none_or(|glyph| glyph.chr != ' ') {
-            continue;
-        }
-        let job = job.get_or_insert_with(|| (*galley.job).clone());
-        let Some(i) = job.sections.iter().position(|s| s.byte_range.contains(&at)) else {
-            continue;
-        };
-        let code = job.sections[i].clone();
-        if !filled(&code.format) {
-            continue;
-        }
-        let after = ByteIndex(at.0 + 1);
-        let part = |range: Range<ByteIndex>, format: TextFormat| LayoutSection {
-            byte_range: range,
-            format,
-            ..code.clone()
-        };
-        let space = TextFormat {
-            background: Color32::TRANSPARENT,
-            background_margin: Margin::ZERO,
-            ..code.format.clone()
-        };
-        let parts = [
-            part(code.byte_range.start..at, code.format.clone()),
-            part(at..after, space),
-            part(after..code.byte_range.end, code.format.clone()),
-        ];
-        let parts = parts.into_iter().filter(|s| !s.byte_range.is_empty());
-        job.sections.splice(i..=i, parts);
-    }
-    job
-}
-
 /// The font of inline code in text of `size`.
 fn inline_code_font(size: f32) -> FontId {
     FontId::monospace((size * 0.86 * 2.0).round() * 0.5)
@@ -2024,6 +1980,39 @@ fn build_inline_job(
         job.append(span.text(), 0.0, format);
     }
     job
+}
+
+/// `text` with what stands between backticks as code. Any other mark stays as written.
+pub fn code_spans(text: &str) -> Vec<InlineSpan> {
+    let parts: Vec<&str> = text.split('`').collect();
+    let codes = parts.iter().skip(1).step_by(2);
+    if parts.len() % 2 == 0 || codes.clone().any(|code| code.trim().is_empty() || code.contains('\n')) {
+        return vec![InlineSpan::Text(text.to_owned())];
+    }
+    let span = |(i, part): (usize, &&str)| match i % 2 {
+        0 => InlineSpan::Text((*part).to_owned()),
+        _ => InlineSpan::Code((*part).to_owned()),
+    };
+    parts.iter().enumerate().filter(|(_, part)| !part.is_empty()).map(span).collect()
+}
+
+/// `spans` in lines of at most `width`, for text that is part of a control.
+pub fn inline_galley(
+    ui: &Ui,
+    spans: &[InlineSpan],
+    p: &Palette,
+    (weight, size): (Weight, f32),
+    color: Color32,
+    width: f32,
+) -> Arc<Galley> {
+    let mut job = build_inline_job(spans, p, size, weight, color);
+    for section in &mut job.sections {
+        section.format.line_height = Some(line_height(size, 1.4));
+    }
+    job.wrap.max_width = width;
+    let mut galley = ui.painter().layout_job(job);
+    align_filled_rows(&mut galley);
+    galley
 }
 
 /// `spans` for a small preview that cannot be clicked: in one color, with no fill behind code.
@@ -2840,21 +2829,49 @@ mod tests {
     #[test]
     fn inline_code_has_no_fill_behind_the_space_it_wraps_at() {
         let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
         let output = ctx.run_ui(Default::default(), |ui| {
-            let spans = [InlineSpan::Code("aaaa bbbb cccc".to_owned())];
+            let spans = [
+                InlineSpan::Text("See ".to_owned()),
+                InlineSpan::Code("bun run bench --filter renderer --iterations 200 -v".to_owned()),
+                InlineSpan::Text(" now.".to_owned()),
+            ];
             let p = Palette::for_theme(crate::theme::ThemeKind::Light);
-            let mut job = build_inline_job(&spans, &p, 14.0, Weight::Regular, p.foreground);
-            job.wrap.max_width = 70.0;
-            let wrapped = ui.painter().layout_job(job);
-            let job = without_fill_at_wraps(&wrapped).unwrap();
-            let galley = ui.painter().layout_job(job);
-            let texts = |galley: &Galley| galley.rows.iter().map(|row| row.text()).collect::<Vec<_>>();
-            assert_eq!(texts(&wrapped), texts(&galley));
-            assert!(galley.rows.len() > 1);
-            for (before, row) in wrapped.rows.iter().zip(&galley.rows).take(1) {
-                assert!(row.visuals.mesh_bounds.right() < before.visuals.mesh_bounds.right());
+            let plain = build_inline_job(&spans, &p, 14.0, Weight::Regular, p.foreground);
+            let margin = plain.sections[1].format.background_margin.rightf();
+            assert!(margin > 0.0);
+            let mut wraps = 0;
+            for width in 60..=400 {
+                let mut job = plain.clone();
+                job.wrap.max_width = width as f32;
+                let galley = ui.painter().layout_job(job);
+                let (last, rows) = galley.rows.split_last().expect("rows");
+                assert!(last.text().ends_with("now."));
+                for row in rows.iter().filter(|row| row.glyphs.len() > 1 && row.text() != "See " && row.text().ends_with(' ')) {
+                    let shown = &row.glyphs[row.glyphs.len() - 2];
+                    let end = row.visuals.mesh_bounds.right();
+                    assert!((end - shown.max_x() - margin).abs() <= 1.0, "{width}: {:?} ends at {end}", row.text());
+                    wraps += 1;
+                }
             }
-            assert!(without_fill_at_wraps(&galley).is_none_or(|job| job == *galley.job));
+            assert!(wraps > 100, "{wraps}");
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn inline_code_stands_out_on_a_gray_card() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Windows2000);
+        let mut md = CachedMarkdown::from_text("Run `cargo test` now".to_owned());
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut fill = |p: &Palette| {
+                let galley = md.single_paragraph_galley(ui, p, 14.0, 400.0).unwrap();
+                galley.job.sections.iter().map(|section| section.format.background).find(|c| *c != Color32::TRANSPARENT)
+            };
+            assert_eq!(fill(&p), Some(p.surface2));
+            assert_ne!(fill(&p.on_card()), Some(p.surface1), "one document is shown on a page and on a card");
+            assert_eq!(fill(&p), Some(p.surface2));
         });
         output.drop_without_applying_deltas();
     }

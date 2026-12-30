@@ -777,7 +777,7 @@ impl TpCli {
         cpu_limit::run_within(&mut command, timeout).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => Trouble::Missing,
             _ => {
-                let raw = crate::state::error_text(&error);
+                let raw = crate::display::error_text(&error);
                 let detail = error_detail(&raw);
                 Trouble::Failed(format!("tp {label} failed: {detail}"))
             }
@@ -965,7 +965,7 @@ pub fn check_updates(local: &Local) -> Result<UpdateCheck, String> {
     match cpu_limit::run_within(&mut command, CHECK) {
         Ok(text) => parse_update_check(&text),
         Err(error) => {
-            let text = crate::state::error_text(&error);
+            let text = crate::display::error_text(&error);
             if text.contains("unknown option --check") || text.contains("takes no --check") {
                 let latest = crate::releases::latest_tag(&crate::releases::github_base())?;
                 Ok(fallback_update_check(local, &latest))
@@ -1134,7 +1134,7 @@ pub fn reload_daemon(local: &Local) -> Result<(), String> {
     match cpu_limit::run_within(&mut command, CHANGE) {
         Ok(_) => wait_until_ready(Report::runs_turbopaseo),
         Err(error) => {
-            let text = crate::state::error_text(&error);
+            let text = crate::display::error_text(&error);
             if text.contains("unknown command") || text.contains("no command") {
                 return restart_daemon(local);
             }
@@ -1157,7 +1157,7 @@ pub fn restart_daemon(local: &Local) -> Result<(), String> {
     let words = ["restart", "--home", local.report.home.as_str(), "--json"];
     let mut command = in_shell(tp.as_os_str(), &folder, &words);
     cpu_limit::run_within(&mut command, CHANGE)
-        .map_err(|error| message_of(&crate::state::error_text(&error)))?;
+        .map_err(|error| message_of(&crate::display::error_text(&error)))?;
     wait_until_ready(Report::runs_turbopaseo)
 }
 
@@ -1170,7 +1170,7 @@ pub fn switch(local: &Local) -> Result<(), String> {
         let folder = format!("TP_PREFIX={}", local.report.prefix);
         let tp = Path::new(&local.report.prefix).join("bin").join(if cfg!(windows) { "tp.exe" } else { "tp" });
         let mut command = in_shell(tp.as_os_str(), &folder, words);
-        cpu_limit::run_within(&mut command, CHANGE).map_err(|error| message_of(&crate::state::error_text(&error)))?;
+        cpu_limit::run_within(&mut command, CHANGE).map_err(|error| message_of(&crate::display::error_text(&error)))?;
         return wait_until_ready(Report::runs_turbopaseo);
     };
     let file = override_file(unit).ok_or("There is no folder for the settings of the service")?;
@@ -1229,7 +1229,7 @@ fn restart_service(unit: &str) -> Result<(), String> {
         let mut command = host::command("systemctl", &[]);
         command.arg("--user").args(words);
         cpu_limit::run_within(&mut command, CHANGE)
-            .map_err(|error| format!("systemctl failed: {}", crate::state::error_text(&error)))?;
+            .map_err(|error| format!("systemctl failed: {}", crate::display::error_text(&error)))?;
     }
     Ok(())
 }
