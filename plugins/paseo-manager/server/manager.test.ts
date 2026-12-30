@@ -634,6 +634,29 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(queued.some((a) => a.kind === "select_agent" && a.payload.agentId === "a-sortie" && a.payload.ping === true)).toBe(true);
   });
 
+  test("opens a past chat beside Manager using only openBeside", async () => {
+    const bridge = new UiBridge();
+    const { paseo } = createFakePaseo();
+    paseo.agents.list = (async ({ page }: { page?: { cursor?: string } }) =>
+      page?.cursor === "older"
+        ? { entries: [{ agent: { id: "checkout", title: "Checkout retries" } }] }
+        : {
+            entries: [
+              { agent: { id: "catalog", title: "Catalog cleanup" } },
+              { agent: { id: "archived", title: "Checkout", archivedAt: "2026-12-24" } },
+            ],
+            pageInfo: { hasMore: true, endCursor: "older" },
+          }) as typeof paseo.agents.list;
+
+    const result = await searchAgentsAction(paseo, bridge, { query: "checkout", openBeside: true });
+
+    expect(result.totalScanned).toBe(3);
+    expect(result.openedAgentId).toBe("checkout");
+    expect(bridge.pollActions()).toEqual([
+      expect.objectContaining({ kind: "split_pane", payload: { axis: "horizontal", agentId: "checkout" } }),
+    ]);
+  });
+
   test("enables and disables plugins safely with guardrails for paseo-manager and required plugins", async () => {
     const bridge = new UiBridge();
     const fake = createFakePaseo();

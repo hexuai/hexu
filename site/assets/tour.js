@@ -10,7 +10,7 @@
   const rail = tour.querySelector(".chapters");
   const pills = [...rail.children];
   const stories = [...tour.querySelectorAll(".chapter")];
-  const steps = [...tour.querySelectorAll(".steps button")];
+  const steps = [...tour.querySelectorAll(".steps [data-seconds]")];
   const stage = tour.querySelector(".stage");
   const vibe = tour.querySelector(".vibe");
   const views = steps.map((_, i) => stage.querySelector(`[data-view="${i}"]`) ?? vibe);
@@ -18,9 +18,10 @@
   const sum = list => list.reduce((seconds, step) => seconds + duration(step), 0);
   const total = sum(steps);
   const chapters = stories.map(story => {
-    const own = [...story.querySelectorAll(".steps button")];
+    const own = [...story.querySelectorAll(".steps [data-seconds]")];
     return { first: steps.indexOf(own[0]), seconds: sum(own) };
   });
+  const disc = vibe.querySelector(".disc video");
   const sound = vibe.querySelector(".sound");
   const audio = vibe.querySelector("audio");
   const orb = vibe.querySelector(".orb");
@@ -36,6 +37,7 @@
   let clip;
   let opener;
   let pointed = false;
+  let linkActive = false;
 
   // Assign sources on demand so reduced motion and unvisited chapters cost only a poster.
   function load(video) {
@@ -120,6 +122,11 @@
     }).observe(video);
   }
 
+  // The recording changes views after the opening disc animation.
+  disc.addEventListener("timeupdate", () => {
+    if (disc.currentTime >= 3) disc.currentTime = 0;
+  });
+
   function updateSound() {
     cancelAnimationFrame(fade);
     if (vibe.hidden || !visible || document.hidden || tour.classList.contains("paused") || sound.ariaPressed !== "true") {
@@ -180,9 +187,15 @@
     play.ariaLabel = playing ? "Pause tour" : "Play tour";
     updateSound();
     if (clip) playback(clip, playing && !asleep);
+    const discVisible = views[at] === vibe && ["full", "restore"].includes(vibe.dataset.mode);
+    playback(disc, discVisible && !asleep && !reduced.matches && !tour.classList.contains("paused"));
+    if (reduced.matches && disc.hasAttribute("src")) {
+      disc.removeAttribute("src");
+      disc.load();
+    }
     if (playing && !asleep) {
       // The next recording starts without a gap.
-      const next = views[(at + 1) % steps.length].querySelector("video");
+      const next = views[(at + 1) % steps.length].querySelector(":scope > video");
       if (next && !next.hasAttribute("src")) {
         next.preload = "auto";
         load(next);
@@ -198,6 +211,10 @@
       view.classList.remove("leaving");
     }
     for (const view of stage.querySelectorAll(":scope > .arriving")) view.classList.remove("arriving");
+  }
+
+  function stopHash() {
+    return `#tour/${pills[chapter].dataset.slug}/${steps[at].dataset.slug}`;
   }
 
   function show(index) {
@@ -221,6 +238,7 @@
       pill.style.setProperty("--part", i < chapter ? 1 : 0);
       stories[i].classList.toggle("current", i === chapter);
     });
+    if (linkActive && location.hash !== stopHash()) history.replaceState(history.state, "", stopHash());
     const pill = pills[chapter];
     rail.scrollTo({ left: pill.offsetLeft - (rail.clientWidth - pill.offsetWidth) / 2, behavior: reduced.matches ? "auto" : "smooth" });
 
@@ -228,7 +246,7 @@
       clip.pause();
       clip.currentTime = 0;
     }
-    clip = view.querySelector("video");
+    clip = view.querySelector(":scope > video");
     if (view === vibe) {
       vibe.dataset.mode = step.dataset.mode;
       orb.ariaExpanded = String(step.dataset.mode === "menu");
@@ -255,6 +273,7 @@
 
   // Moves by hand also tell screen readers where they lead.
   function go(index) {
+    linkActive = true;
     if (!tour.classList.contains("paused")) playing = !reduced.matches;
     show(index);
     announce.textContent = `Stop ${at + 1} of ${steps.length}. ${pills[chapter].textContent}: ${steps[at].textContent}`;
@@ -272,6 +291,7 @@
 
   // A selected scene stays open for interaction until Play resumes the script.
   function inspect(index) {
+    linkActive = true;
     playing = false;
     tour.classList.remove("paused");
     if (index === undefined) sync();
@@ -305,11 +325,33 @@
   pills.forEach((pill, i) => pill.onclick = () => jump(i));
   steps.forEach((step, i) => step.onclick = () => {
     if (!step.hasAttribute("data-demo")) return inspect(i);
+    linkActive = true;
     playing = !reduced.matches;
     tour.classList.remove("paused");
     show(i);
   });
-  play.onclick = toggle;
+  play.onclick = () => {
+    linkActive = true;
+    history.replaceState(history.state, "", stopHash());
+    toggle();
+  };
+  for (const button of tour.querySelectorAll(".copy-stop")) {
+    let feedback;
+    const status = button.querySelector("span");
+    button.onclick = async () => {
+      const url = new URL(stopHash(), location.href);
+      try {
+        await navigator.clipboard.writeText(url.href);
+        status.textContent = "Copied";
+        announce.textContent = "Tour stop link copied";
+      } catch {
+        status.textContent = "Copy failed";
+        announce.textContent = "Could not copy tour stop link";
+      }
+      clearTimeout(feedback);
+      feedback = setTimeout(() => status.textContent = "", 1500);
+    };
+  }
   close.onclick = () => theater(false);
   tour.querySelector("[data-prev]").onclick = () => go(at - 1);
   tour.querySelector("[data-next]").onclick = () => go(at + 1);
@@ -382,10 +424,13 @@
   };
 
   link.hidden = tour.hidden = false;
-  function openTour(startChapter = 0) {
+  function openTour(startChapter = 0, stop = -1) {
+    linkActive = true;
     playing = !reduced.matches;
     tour.classList.remove("paused");
-    if (startChapter > 0 && startChapter < pills.length) {
+    if (stop >= 0) {
+      inspect(stop);
+    } else if (startChapter > 0 && startChapter < pills.length) {
       jump(startChapter);
     } else {
       show(0);
@@ -397,23 +442,25 @@
     openTour(0);
   };
   function openFromHash() {
-    const raw = location.hash.replace(/^#/, "").toLowerCase();
-    if (raw !== "tour" && !raw.startsWith("tour/")) return;
-    let targetChapter = 0;
-    if (raw.startsWith("tour/")) {
-      const slug = raw.slice(5);
-      const idx = pills.findIndex(pill => {
-        const text = pill.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-        return text === slug || text.includes(slug);
-      });
-      if (idx >= 0) targetChapter = idx;
+    const raw = location.hash.slice(1).toLowerCase();
+    if (raw !== "tour" && !raw.startsWith("tour/")) {
+      linkActive = false;
+      return;
     }
+    const [, chapterSlug, stopSlug] = raw.split("/");
+    let targetChapter = pills.findIndex(pill => pill.dataset.slug === chapterSlug);
+    if (targetChapter < 0 && chapterSlug && !stopSlug) {
+      targetChapter = pills.findIndex(pill => pill.dataset.slug.includes(chapterSlug));
+    }
+    const targetStep = targetChapter < 0 || !stopSlug ? -1 : steps.findIndex(step =>
+      stories[targetChapter].contains(step) && step.dataset.slug === stopSlug);
     tour.scrollIntoView({ behavior: "instant" });
-    openTour(targetChapter);
+    openTour(Math.max(0, targetChapter), targetStep);
   }
   window.addEventListener("hashchange", openFromHash);
   reduced.addEventListener("change", () => {
     if (reduced.matches && playing) toggle();
+    else sync();
   });
   document.addEventListener("visibilitychange", sync);
   new IntersectionObserver(([entry]) => {

@@ -176,10 +176,20 @@ export function benchmarks(readme: string, startupOnly = false): string {
 
 export function validateTour(chapters: Chapter[]) {
   if (!chapters.length) throw new Error("Empty tour");
+  const chapterSlugs = new Set<string>();
+  const stopSlugs = new Set<string>();
+  const validateSlug = (slugs: Set<string>, slug: string) => {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slugs.has(slug)) {
+      throw new Error(`Invalid or duplicate tour slug: ${slug}`);
+    }
+    slugs.add(slug);
+  };
   for (const chapter of chapters) {
+    validateSlug(chapterSlugs, chapter.slug);
     if (!chapter.steps.length) throw new Error(`Empty chapter: ${chapter.label}`);
     docUrl(chapter.guide);
     for (const step of chapter.steps) {
+      validateSlug(stopSlugs, step.slug);
       if (!Number.isFinite(step.seconds) || step.seconds <= 0) throw new Error(`Invalid timing: ${step.label}`);
       if ("demo" in step) checkDemo(step.demo);
       if ("shot" in step && !findPicture(step.shot)) throw new Error(`Missing screenshot: ${step.shot}`);
@@ -198,16 +208,18 @@ function renderGallery() {
 export function renderTour(readme: string) {
   validateTour(tour);
   const total = tour.reduce((sum, { steps }) => sum + steps.length, 0);
-  const chapters = tour.map(({ label }) => `<button type="button">${escapeHtml(label)}</button>`);
+  const chapters = tour.map(({ label, slug }) => `<button type="button" data-slug="${escapeHtml(slug)}">${escapeHtml(label)}</button>`);
   const stories = tour.map(({ title, summary, guide, steps }) => {
     const buttons = steps.map(step => {
       const theme = step.theme ? ` data-theme="${escapeHtml(step.theme)}"` : "";
       const clip = "demo" in step ? " data-demo" : "";
       const mode = "vibe" in step ? ` data-mode="${step.vibe}"` : "";
-      return `<button type="button" data-seconds="${step.seconds}"${theme}${mode}${clip}>${escapeHtml(step.label)}</button>`;
+      return `<div class="step"><button type="button" data-seconds="${step.seconds}" data-slug="${escapeHtml(step.slug)}"${theme}${mode}${clip}>${escapeHtml(step.label)}</button>
+        <button type="button" class="copy-stop" aria-label="Copy link to current tour stop" title="Copy link"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a4 4 0 0 0 5.7 0l4-4a4 4 0 0 0-5.7-5.7l-2 2M14 11a4 4 0 0 0-5.7 0l-4 4a4 4 0 0 0 5.7 5.7l2-2"/></svg><span></span></button></div>`;
     });
     return `<article class="chapter"><h3>${escapeHtml(title)}</h3><p>${escapeHtml(summary)}</p>
-      <div class="steps">${buttons.join("")}</div><a href="${docUrl(guide)}">Read the guide</a></article>`;
+      <div class="steps">${buttons.join("")}</div>
+      <a href="${docUrl(guide)}">Read the guide</a></article>`;
   });
   const views = tour.flatMap(({ steps }) => steps).flatMap((step, index) => {
     if ("vibe" in step) return [];
@@ -417,6 +429,7 @@ export async function build(daemonRelease: Release, uiRelease: Release = daemonR
   html = html.replace("{{looks}}", renderLooks);
   html = await replaceAsync(html, /\{\{(shot|frame) ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g,
     (kind, name, alt, sizes) => shot(name, alt, sizes, kind === "shot"));
+  html = await replaceAsync(html, /\{\{poster ([^}]+)\}\}/g, async name => (await picture(name)).full);
   html = await replaceAsync(html, /\{\{demo ([^}]+)\}\}/g, name => demo(name));
   html = await replaceAsync(html, /"doc:([^"]+)"/g, (target) => `"${docUrl(target)}"`);
   html = html

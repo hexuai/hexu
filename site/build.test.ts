@@ -33,6 +33,20 @@ test("every tour stop has a valid duration and every screenshot and guide headin
   }
 });
 
+test("every tour stop has a unique, rendered URL slug", () => {
+  const slugs = tour.flatMap(chapter => chapter.steps.map(step => step.slug));
+  expect(new Set(slugs).size).toBe(slugs.length);
+  const html = renderTour(readFileSync(join(import.meta.dir, "../README.md"), "utf8"));
+  for (const chapter of tour) {
+    expect(html).toContain(`data-slug="${chapter.slug}"`);
+    for (const step of chapter.steps) {
+      expect(step.slug).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+      expect(html).toContain(`data-seconds="${step.seconds}" data-slug="${step.slug}"`);
+    }
+  }
+  expect(html).toContain('aria-label="Copy link to current tour stop"');
+});
+
 test("TPUI screenshots have enough resolution for the full-window tour", async () => {
   const dir = join(import.meta.dir, "../docs/images/screenshots");
   for (const file of readdirSync(dir).filter(file => /^tpui-.*\.(png|webp)$/.test(file))) {
@@ -63,6 +77,8 @@ test("the showcase and tour share HD video and poster pairs", async () => {
   expect(names).toContain("spydr");
   expect(names).toContain("triage");
   expect(names).toContain("quick-terminal");
+  expect(names).toContain("past-chat");
+  expect(names).toContain("tab-groups");
   expect(html).not.toContain("{{shot tpui-spydr");
   expect(cards.sort()).toEqual(names);
   expect(clips.sort()).toEqual(names);
@@ -85,18 +101,19 @@ test("the showcase and tour share HD video and poster pairs", async () => {
   }
 });
 
-test("the tour has 54 stops on one stage and no recording loads by itself", () => {
+test("the tour has 56 stops on one stage and no recording loads by itself", () => {
   const html = renderTour(readFileSync(join(import.meta.dir, "../README.md"), "utf8"));
   const steps = tour.flatMap(chapter => chapter.steps);
-  expect(steps.length).toBe(54);
-  expect(html).toContain("Stop <b>1</b> of 54");
-  expect(html.match(/data-seconds="/g)?.length).toBe(54);
+  expect(steps.length).toBe(56);
+  expect(html).toContain("Stop <b>1</b> of 56");
+  expect(html.match(/data-seconds="/g)?.length).toBe(56);
   expect(html.match(/class="stage"/g)?.length).toBe(1);
   // Vibe Mode shares one scene. Every other stop has a view with its number.
   const views = [...html.matchAll(/data-view="(\d+)" hidden>/g)].map(match => Number(match[1]));
   expect(views).toEqual(steps.flatMap((step, i) => "vibe" in step ? [] : [i]));
   expect(html).not.toMatch(/<video[^>]* src=/);
   expect(html).not.toContain("autoplay");
+  expect(html).toContain('poster="{{poster tpui-vibe-full}}" data-src="demos/vibe.webm"');
 });
 
 test("each theme has a real screenshot, its documented launch option and a place on the page", () => {

@@ -168,6 +168,14 @@
       {{demo graph}}
       <div class="say"><h3>Agent Graph</h3><p>All agents as a galaxy, with a comet for every message between them. <a href="doc:tpui.md#agent-graph">About the graph</a></p></div>
     </article>
+    <article class="tile" data-topic="agents" id="past-chat">
+      {{demo past-chat}}
+      <div class="say"><h3>Find a past chat</h3><p>Ask Manager to find a conversation by title or workspace and open it beside the current chat.</p></div>
+    </article>
+    <article class="tile" data-topic="agents" id="local-dictation">
+      {{shot tpui-dictation-models | Voice settings with a local transcription model selected | (min-width: 704px) 530px, 92vw}}
+      <div class="say"><h3>Local dictation</h3><p>Download a Whisper or Moonshine model for offline speech-to-text. With a local daemon, audio stays on your device. Pick a model and test the microphone in <strong>Settings → Voice</strong>. Hold <kbd>Space</kbd> in an empty chat composer, hold <kbd>Ctrl+Space</kbd> to speak to Manager or use push-to-talk in Vibe Mode.</p><p><a href="doc:tpui.md#budgets-and-voice">Set up local dictation</a></p></div>
+    </article>
     <article class="tile" data-topic="agents">
       {{demo board}}
       <div class="say"><h3>Let agents talk to each other</h3><p>Every workspace has a board. Agents and people post updates there, and a post that starts with an @handle queues a turn for that agent. <a href="doc:tpui.md#workspace-board">Workspace board</a></p></div>
@@ -209,7 +217,7 @@
       <div class="say"><h3>Unified split panes</h3><p>Drag an agent, terminal, browser or Computer Use tab to any pane edge to split it. Drop a pane header in the center of another pane to swap them. <a href="doc:tpui.md#terminals-and-browser-tabs">About split panes</a></p></div>
     </article>
     <article class="tile" data-topic="terminals" id="vertical-tabs">
-      {{shot tpui-tabs | The pinned Manager above colored Checkout, Storefront and Operations groups in the vertical tab rail | (min-width: 704px) 530px, 92vw}}
+      {{demo tab-groups}}
       <div class="say"><h3>Vertical tabs and tab groups</h3><p>Move tabs to the left, group them by task and give each group a color. Collapse a group to put it aside. Manager stays pinned at the top.</p></div>
     </article>
     <article class="tile third" data-topic="terminals" id="remote">

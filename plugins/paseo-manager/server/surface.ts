@@ -52,7 +52,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_layout_action",
-      "List chat tabs, groups and panes. Split right or down, maximize, focus, swap with targetPaneId, equalize or unsplit. Create a draft tab, switch, rename or close by agentId. Group agentIds using name or groupId. Toggle vertical tabs. Confirm close_tab.",
+      "List chat tabs, groups and panes. Split right or down with an optional agentId, maximize, focus, swap with targetPaneId, equalize or unsplit. Create a draft tab, switch, rename or close by agentId. Group agentIds using name or groupId. Toggle vertical tabs. Confirm close_tab.",
       layoutAction.input,
       layout,
     ),

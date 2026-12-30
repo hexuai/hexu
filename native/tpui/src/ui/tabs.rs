@@ -2394,16 +2394,22 @@ fn show_group_chip(
     }
 
     let mut action = None;
-    context_menu(&resp, |ui| {
-        let member_count = if state.tab_filter_query().is_some() {
-            group.members.iter().filter(|id| state.agents.contains_key(*id)).count()
-        } else {
-            visible_members.len()
-        };
-        if let Some(asked) = show_group_menu(ui, p, group, member_count) {
-            action = Some(asked);
-        }
-    });
+    egui::Popup::context_menu(&resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let member_count = if state.tab_filter_query().is_some() {
+                group.members.iter().filter(|id| state.agents.contains_key(*id)).count()
+            } else {
+                visible_members.len()
+            };
+            if let Some(asked) = show_group_menu(ui, p, group, member_count) {
+                if !matches!(asked, Action::RenameGroup(..)) {
+                    ui.close();
+                }
+                action = Some(asked);
+            }
+        });
     if resp.clicked() && action.is_none() && !tab_drag::is_active(ui.ctx()) {
         action = Some(Action::ToggleGroupCollapsed(group.id.clone()));
     }
@@ -3422,6 +3428,37 @@ mod tests {
             texts(&shapes),
             ["Open tabs", "2", "main task 0", "App", "fix-login task 0", "fix-login · App"]
         );
+    }
+
+    #[test]
+    fn group_menu_stays_open_when_editing_the_name() {
+        let (ctx, mut state) = state_with_workspaces(1);
+        let group = state.tab_groups.create_group(Some("ws-main-0".into()), Some("Shipping".into()));
+        let text_positions = |shapes: &[egui::Shape]| {
+            shapes.iter().filter_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == "Shipping" => Some(text.pos + egui::vec2(4.0, 6.0)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let away = Pos2::new(800.0, 300.0);
+        let chip = text_positions(&left_tabs(&ctx, &mut state, away))[0];
+        let click = |state: &mut AppState, pos, button| {
+            for pressed in [true, false] {
+                left_tabs_after(&ctx, state, vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE },
+                ]);
+            }
+        };
+        click(&mut state, chip, egui::PointerButton::Secondary);
+        let open = left_tabs(&ctx, &mut state, chip);
+        assert!(texts(&open).contains(&"Collapse group"));
+        let name = *text_positions(&open).last().unwrap();
+        assert_ne!(name, chip);
+        click(&mut state, name, egui::PointerButton::Primary);
+        let edited = left_tabs_after(&ctx, &mut state, vec![egui::Event::Text(" Review".into())]);
+        assert!(texts(&edited).contains(&"Collapse group"));
+        assert!(state.tab_groups.get(&group).unwrap().name.contains("Review"));
     }
 
     #[test]
