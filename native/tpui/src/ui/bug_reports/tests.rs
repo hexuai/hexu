@@ -400,7 +400,7 @@ fn filed(of_daemon: bool, fixable: bool) -> Case {
     for step in [Step::Cause, Step::Issue] {
         filed.set_progress(step, Progress::Done);
     }
-    (filed.of_daemon, filed.note, filed.place) = (of_daemon, "The issue is filed".into(), "/work/bug".into());
+    (filed.component, filed.note, filed.place) = (if of_daemon { Component::Paseo } else { Component::Tpui }, "The issue is filed".into(), "/work/bug".into());
     filed.triage = Some(prompts::Triage { verdict: Verdict::Bug, confidence: Confidence::High, reproduced: true, fixable, ..Default::default() });
     filed.issue_link = Some(Link { number: 25, url: "https://github.com/o/n/issues/25".into(), ..Link::default() });
     filed.run = Some(Run::of("agent-0"));
@@ -788,5 +788,27 @@ fn completed_report_offers_github_recheck_and_direct_pr_linking() {
         screen.page(vec![Event::Text("#35".into())]);
         screen.click("Link", Screen::page);
         assert_eq!(screen.actions(), [Action::LinkPull { id: ID.into(), reference: "#35".into() }]);
+    }
+}
+
+#[test]
+fn crash_rows_and_details_show_each_component() {
+    for (component, label, icon) in [
+        (Component::Tpui, "TPUI", Icon::Monitor),
+        (Component::Paseo, "paseo-tp", Icon::Server),
+        (Component::Tp, "tp CLI", Icon::SquareTerminal),
+    ] {
+        assert_eq!(component_badge(component), (icon, label));
+        let mut crash = case(Step::Cause, Stage::New);
+        crash.component = component;
+        let mut screen = Screen::new(vec![crash.clone()]);
+        screen.page(Vec::new());
+        assert!(screen.texts.contains(&format!("{label} · Crash")), "{}", screen.texts);
+        assert!(screen.nodes.iter().any(|node| node.1.contains(&format!("{label} · Crash"))));
+        screen.frame(Vec::new(), |ui, state| {
+            let palette = state.palette;
+            show_case(ui, &palette, state, &crash, &mut Vec::new());
+        });
+        assert!(screen.texts.lines().any(|text| text == label), "{}", screen.texts);
     }
 }

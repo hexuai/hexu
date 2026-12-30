@@ -156,3 +156,58 @@ fn each_page_has_its_name() {
     }
     assert_eq!(ActiveView::ALL.len() + 1, PAGES.len());
 }
+
+#[test]
+fn detects_and_groups_cli_records_alongside_gui_and_daemon_logs() {
+    let state = folder("components");
+    let dir = state.join(FOLDER);
+    let cli = dir.join(CLI_FOLDER);
+    std::fs::create_dir_all(&cli).expect("CLI log folder");
+    let panic = log("no value", "src/a.rs:1:1", &["tpui::a"]);
+    let daemon = CrashLog { kind: Kind::Daemon, ..panic.clone() };
+    add(&dir, panic.clone(), 10).expect("TPUI crash");
+    add(&dir, daemon.clone(), 20).expect("daemon crash");
+    assert!(panic.id().starts_with("tpui-"));
+    assert!(daemon.id().starts_with("paseo-"));
+
+    let event = |at, version, line| {
+        let location = format!("tp/index.ts:{line}:1");
+        let record = serde_json::json!({
+            "kind": "cli", "message": "Uncaught exception (TypeError)",
+            "location": location, "frames": [location], "version": version,
+            "times": [at], "count": 1, "ended": true
+        });
+        std::fs::write(cli.join(format!("{at}.json")), record.to_string()).expect("CLI crash");
+    };
+    event(30, "1.2.2", 9);
+    event(40, "1.2.3", 9);
+    event(50, "1.2.3", 10);
+    std::fs::write(cli.join("partial.json.tmp"), "{").expect("unpublished draft");
+    std::fs::write(cli.join("oversized.json"), " ".repeat(MOST_CLI_BYTES as usize + 1)).expect("oversized record");
+
+    let logs = load(&state);
+    assert_eq!(logs.iter().map(|(_, log)| log.component()).collect::<Vec<_>>(),
+        [Component::Tp, Component::Tp, Component::Paseo, Component::Tpui]);
+    let (id, cli_log) = &logs[1];
+    assert!(id.starts_with("tp-"));
+    assert_ne!(*id, logs[0].0);
+    assert_eq!((cli_log.times.as_slice(), cli_log.count, cli_log.version.as_str()), (&[30, 40][..], 2, "1.2.3"));
+    assert_eq!(load(&state), logs, "reading again does not count the same events twice");
+    forget(&state, id);
+    assert_eq!(load(&state).len(), 3);
+    assert!(cli.join("50.json").is_file(), "forgetting this case leaves the other CLI crash");
+    std::fs::remove_dir_all(state).expect("removed");
+}
+
+#[test]
+fn existing_daemon_logs_keep_their_bug_id_when_the_crash_returns() {
+    let state = folder("legacy-daemon");
+    let dir = state.join(FOLDER);
+    let daemon = CrashLog { kind: Kind::Daemon, count: 1, times: vec![20], ..log("uncaught", "", &[]) };
+    let legacy = daemon.id().replacen("paseo-", "tpui-", 1);
+    write_private(&dir, &format!("{legacy}.json"), &serde_json::to_vec(&daemon).expect("JSON")).expect("legacy log");
+    add(&dir, daemon, 30).expect("repeat");
+    let [(id, log)] = load(&state).try_into().expect("one crash");
+    assert_eq!((id, log.component(), log.count), (legacy, Component::Paseo, 2));
+    std::fs::remove_dir_all(state).expect("removed");
+}

@@ -490,7 +490,7 @@ fn a_crash_of_the_daemon_is_fixed_only_when_the_user_says_so() {
         let mut app = App::new(Level::FullAuto);
         let crash = CrashLog { kind: crash::Kind::Daemon, ..log(1) };
         app.reports.take_crashes(vec![(ID.into(), crash)], &app.settings, &app.state, &app.ctx);
-        assert!(app.case().of_daemon);
+        assert!(app.case().is_daemon());
         app.answer(prepared());
         app.drive_provisioning();
         app.agent("running");
@@ -521,7 +521,7 @@ fn a_crash_of_the_daemon_is_fixed_only_when_the_user_says_so() {
     for has_fix in [Some(true), Some(false), None] {
         app.known(merged(has_fix));
         let case = app.reports.question().expect("the user is asked");
-        assert!(case.of_daemon && case.note.contains("update of the Paseo daemon"), "{}", case.note);
+        assert!(case.is_daemon() && case.note.contains("update of the Paseo daemon"), "{}", case.note);
         app.reports.questions.clear();
     }
 }
@@ -530,6 +530,7 @@ fn a_crash_of_the_daemon_is_fixed_only_when_the_user_says_so() {
 fn the_daemon_log_is_read_after_each_connection() {
     let mut app = App::new(Level::Pull);
     app.reports.lock = std::env::current_exe().and_then(std::fs::File::open).ok();
+    app.reports.next_cli_scan = now() + CLI_SCAN_INTERVAL;
     let has_work = |app: &App| app.reports.has_work(true, &app.state.agents, 60).is_ok();
     assert!(!has_work(&app));
     app.reports.on_listed();
@@ -1182,7 +1183,7 @@ exit 1
     let mut case = Case {
         id: ID.into(),
         is_crash: true,
-        of_daemon: true,
+        component: Component::Paseo,
         title: "porffor: out of memory (span 188 pages)".into(),
         step: Step::Issue,
         stage: Stage::Done,
@@ -1547,4 +1548,54 @@ fn stop_and_errors_during_workspace_provisioning_stop_case_cleanly() {
     app.reports.on_workspace_created(ID, Err("directory missing".into()));
     assert_eq!(app.case().stage, Stage::Stopped);
     assert!(app.case().note.contains("directory missing"), "{}", app.case().note);
+}
+
+#[test]
+fn crash_component_survives_saving_and_reads_legacy_cases() {
+    let saved: Saved = serde_json::from_value(json!({
+        "cases": [
+            {"id": "tpui-first", "is_crash": true},
+            {"id": "tpui-second", "is_crash": true, "of_daemon": false},
+            {"id": "tpui-third", "is_crash": true, "of_daemon": true},
+            {"id": "tp-fourth", "is_crash": true, "component": "tp"}
+        ]
+    })).expect("legacy and current cases");
+    let components = |saved: &Saved| saved.cases.iter().map(|case| case.component).collect::<Vec<_>>();
+    assert_eq!(components(&saved), [Component::Tpui, Component::Tpui, Component::Paseo, Component::Tp]);
+    let bytes = serde_json::to_vec(&saved).expect("saved cases");
+    assert_eq!(components(&serde_json::from_slice(&bytes).expect("reopened cases")), components(&saved));
+}
+
+#[test]
+fn cli_crashes_make_one_case_and_route_agents_to_cli_source() {
+    let mut app = App::new(Level::Triage);
+    let record = CrashLog { kind: crash::Kind::Cli, location: "tp/index.ts:24:2".into(), ..log(1) };
+    let id = record.id();
+    let settings = Settings { look_up: false, ..app.settings.clone() };
+    for count in [1, 2] {
+        let crash = CrashLog { count, ..record.clone() };
+        app.reports.take_crashes(vec![(id.clone(), crash)], &settings, &app.state, &app.ctx);
+    }
+    assert_eq!(app.reports.saved.cases.len(), 1);
+    let case = app.reports.case(&id).expect("CLI crash case");
+    assert_eq!(case.component, Component::Tp);
+    assert_eq!(app.reports.crash(&id).expect("crash").count, 2);
+    let triage = prompts::triage_prompt(&Facts { component: case.component, is_crash: true, ..Facts::default() });
+    let fix = prompts::fix_prompt(1, &Task { component: case.component, ..Task::default() });
+    assert!(triage.contains("a crash of the tp CLI"));
+    for prompt in [triage, fix] {
+        assert!(prompt.contains("`source/tp/`") && prompt.contains("`source/src/tp/`"));
+        assert!(!prompt.contains("`source/paseo`"));
+    }
+}
+
+#[test]
+fn cli_crash_scans_are_due_without_daemon_reconnects() {
+    let mut app = App::new(Level::Triage);
+    app.reports.lock = Some(std::fs::File::open(std::env::current_exe().expect("test executable")).expect("test lock"));
+    app.reports.next_cli_scan = now() + CLI_SCAN_INTERVAL;
+    assert!(matches!(app.reports.has_work(true, &app.state.agents, 60), Err(Some(_))));
+    app.reports.next_cli_scan = now() - 1;
+    assert!(app.reports.has_work(true, &app.state.agents, 60).is_ok());
+    assert!(matches!(app.reports.has_work(false, &app.state.agents, 60), Err(None)));
 }

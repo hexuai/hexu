@@ -1202,9 +1202,10 @@ export function progress(label: string, total: number): ((done: number) => void)
 }
 
 /** Reports errors in the selected format and exits with the matching code. */
-export function report(error: unknown): never {
+export function report(error: unknown, onUnexpected?: () => void): never {
   const known = toTpError(error);
   const { kind, message, hint } = known;
+  if (kind === "internal") onUnexpected?.();
   if (process.env.TP_DEBUG && error instanceof Error) console.error(error.stack);
   if (format === "json") console.error(JSON.stringify({ error: { kind, message, ...(hint !== undefined && { hint }) } }));
   else {

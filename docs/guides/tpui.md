@@ -387,7 +387,7 @@ Open the card menu to rename an account, configure its proxy or change its routi
 
 ## Bug reports
 
-TPUI captures crash logs and can run an agent (most-used agent/model/thinking) to triage, file an issue, or draft a fix PR in `~/turbopaseo-bugs`, creating one workspace per bug under the **TurboPaseo Bug Triage** project. Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description+screenshots); agent asks in chat.
+Bug reports collects crashes from TPUI, the paseo-tp daemon, and the tp CLI. TPUI can run an agent (most-used agent/model/thinking) to triage, file an issue, or draft a fix PR in `~/turbopaseo-bugs`, creating one workspace per bug under the **TurboPaseo Bug Triage** project. Starts via post-crash **Find the cause** or **Tools → Bug reports → Report a bug** (description+screenshots); agent asks in chat.
 
 ### Automation levels and publishing
 
@@ -406,11 +406,12 @@ Check the provider before starting a bug report agent.
 
 ### Crash detection and prerequisites
 
-TPUI checks for crashes at startup and when reconnecting to a local daemon.
+TPUI shows fatal TPUI crashes on the next start. On Windows it records TPUI panics only. While open, TPUI checks for tp CLI crashes in the background. The CLI records unexpected JavaScript failures with the error type, command name, and available source locations. It omits free-form error text.
 
 - Recurring crashes reuse Bug ID; skips prompts if PR open or **Don't ask again**.
 - Shows missing prereqs (Git, Rust, authenticated [GitHub CLI](https://cli.github.com)) with commands.
-- Local daemon required. Fatal TPUI crashes prompt next start (Windows logs panics only). Daemon crashes detect on reconnect from `daemon.log`; fixes require clicking **Write a fix** (even in **Full auto**), touch only this repo's daemon code, never open `paseo` submodule PRs. Disable in Bug reports settings or **Settings → Plugins**.
+- Bug reports requires a local daemon. **Settings → Bug reports → paseo-tp crashes** controls whether TPUI scans the local daemon log on reconnect. Daemon fixes require clicking **Write a fix** even in **Full auto** and can change only code in this repository.
+- Disable crash triage in **Settings → Bug reports** or **Settings → Plugins**.
 
 ![A fix that waits for approval, with its files and the text of the pull request](../images/screenshots/tpui-bug-reports.png)
 

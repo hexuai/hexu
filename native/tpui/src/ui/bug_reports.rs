@@ -4,6 +4,7 @@ use crate::bug_reports::github::{Link, LinkState, PullStatus};
 use crate::bug_reports::needs::{AgentChoice, Check, Need};
 use crate::bug_reports::prompts::{Confidence, FollowUp, Verdict};
 use crate::bug_reports::{Action, BugReports, Case, Consent, Lack, Level, Progress, Run, Settings, Stage, Step, obstacle};
+use crate::crash::Component;
 use crate::display::{
     capitalize, format_duration_secs, home_relative, model_name, plural, provider_name, relative_time,
     single_line_summary,
@@ -79,7 +80,7 @@ fn standing(case: &Case) -> (&'static str, Tone) {
             (Some(LinkState::Open), _) if case.status.as_ref().is_some_and(|status| !status.failed.is_empty()) => ("Checks failed", Tone::Warning),
             (Some(LinkState::Open), _) => ("In review", Tone::Info),
             (Some(LinkState::Closed), _) => ("Closed", Tone::Neutral),
-            (None, Some(triage)) if triage.verdict != Verdict::Bug => (triage.verdict.label(case.of_daemon), Tone::Neutral),
+            (None, Some(triage)) if triage.verdict != Verdict::Bug => (triage.verdict.label(case.component), Tone::Neutral),
             (None, _) if case.issue_link.is_some() => ("Issue filed", Tone::Success),
             (None, _) => ("Done", Tone::Success),
         },
@@ -244,7 +245,7 @@ fn show_overview(
         ("History", cases.iter().copied().filter(|case| case.stage == Stage::Done || (case.stage == Stage::New && case.muted)).collect()),
     ];
     if cases.is_empty() && !reports.form.open {
-        let detail = "When TPUI crashes, the crash log shows up here and you are asked what to do. You can also describe something that is broken.";
+        let detail = "Crash logs from TPUI, paseo-tp, and the tp CLI appear here. You can also describe something that is broken.";
         let report = TextButton::new(ButtonKind::Secondary, "Report a bug").icon(Icon::Bug);
         let can_report = !reports.is_elsewhere();
         if empty_state(ui, p, Icon::ShieldCheck, "No crashes", detail, can_report.then_some(report)) {
@@ -276,6 +277,15 @@ fn show_group(ui: &mut Ui, p: &Palette, state: &AppState, title: &str, cases: &[
         }
     });
     ui.add_space(20.0);
+}
+
+fn component_badge(component: Component) -> (Icon, &'static str) {
+    let icon = match component {
+        Component::Tpui => Icon::Monitor,
+        Component::Paseo => Icon::Server,
+        Component::Tp => Icon::SquareTerminal,
+    };
+    (icon, component.label())
 }
 
 /// What a case is and when it was seen last.
@@ -324,11 +334,12 @@ fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width
     paint_hover(ui, p, resp.id, rect, CornerRadius::ZERO, resp.hovered() || resp.has_focus());
     // In line with the content of a [`card`].
     let icon_at = Pos2::new(rect.left() + 24.0, rect.center().y);
-    if case.is_under_way() {
+    if case.is_crash {
+        paint_icon(ui, component_badge(case.component).0, icon_at, 16.0, p.foreground_muted);
+    } else if case.is_under_way() {
         paint_spinner(ui.painter(), icon_at, 6.0, p.accent_text(), ui.input(|i| i.time));
     } else {
-        let icon = if case.is_crash { Icon::TriangleAlert } else { Icon::Bug };
-        paint_icon(ui, icon, icon_at, 16.0, p.foreground_muted);
+        paint_icon(ui, Icon::Bug, icon_at, 16.0, p.foreground_muted);
     }
     let (label, tone) = standing(case);
     let mut right = rect.right() - 16.0;
@@ -345,8 +356,13 @@ fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, badge_width
     let title = title_line(case, 160);
     paint_truncated_text(ui.painter(), left, rect.top() + height * 0.34, right - left, &title, ui_font(Weight::Medium, 13.0), p.foreground);
     let facts = case_facts(state, case);
+    let facts = if case.is_crash {
+        format!("{} · {facts}", component_badge(case.component).1)
+    } else {
+        facts
+    };
     paint_truncated_text(ui.painter(), left, rect.top() + height * 0.69, right - left, &facts, ui_font(Weight::Regular, 12.0), p.foreground_muted);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title}, {label}")));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title}, {facts}, {label}")));
     if resp.clicked() {
         todo.push(Do::Open(Some(case.id.clone())));
     }
@@ -651,6 +667,10 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
         ui.spacing_mut().item_spacing.x = 8.0;
         let (label, tone) = standing(case);
         badge(ui, p, tone, label);
+        if case.is_crash {
+            let (icon, name) = component_badge(case.component);
+            icon_line(ui, p, icon, p.foreground_muted, name);
+        }
         ui.label(muted(p, case_facts(state, case)));
         ui.label(RichText::new(&case.id).font(ui_mono(11.5)).color(p.foreground_muted));
         copy_button(ui, p, "Copy the Bug ID", &case.id);
@@ -733,7 +753,7 @@ fn show_fix_offer(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case) -> (S
     ui.add_space(4.0);
     ui.label(muted(p, "It adds a test that fails without the fix, and runs the checks of the repository. Nothing is published yet."));
     let repository = case.repository(&state.config.bug_reports);
-    let limit = if case.of_daemon {
+    let limit = if case.is_daemon() {
         format!(
             "This crash is in the daemon. A fix can change what {repository} has of it, such as its native parts and its build. \
              For a change in its paseo folder, which is a repository of its own, TPUI opens no pull request."
@@ -1365,7 +1385,7 @@ fn show_diagnosis(ui: &mut Ui, p: &Palette, case: &Case) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let tone = if triage.verdict == Verdict::Bug { Tone::Danger } else { Tone::Neutral };
-            badge(ui, p, tone, triage.verdict.label(case.of_daemon));
+            badge(ui, p, tone, triage.verdict.label(case.component));
             let sure = match triage.confidence {
                 Confidence::High => Tone::Success,
                 Confidence::Medium => Tone::Info,
@@ -1375,7 +1395,7 @@ fn show_diagnosis(ui: &mut Ui, p: &Palette, case: &Case) {
             if triage.reproduced {
                 badge(ui, p, Tone::Success, "Reproduced");
             }
-            if triage.verdict == Verdict::Bug && !triage.fixable && !case.of_daemon {
+            if triage.verdict == Verdict::Bug && !triage.fixable && !case.is_daemon() {
                 badge(ui, p, Tone::Warning, "No simple fix");
             }
         });
@@ -1455,11 +1475,13 @@ fn show_evidence(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: 
         ui.add(egui::Label::new(RichText::new(single_line_summary(&log.message, 400)).font(ui_mono(12.5)).color(p.foreground)).wrap().selectable(true));
         ui.add_space(8.0);
         let after = format_duration_secs(log.uptime.cast_signed());
-        ui.label(muted(p, match (log.is_of_daemon(), log.ended) {
-            (true, _) if log.version.is_empty() => "The daemon ended.".to_owned(),
-            (true, _) => format!("The daemon ended, in version {}.", log.version),
-            (_, true) => format!("TPUI ended, {after} after the start, in version {}.", log.version),
-            (_, false) => format!("TPUI went on, {after} after the start, in version {}.", log.version),
+        ui.label(muted(p, match (log.component(), log.ended) {
+            (Component::Paseo, _) if log.version.is_empty() => "paseo-tp ended.".to_owned(),
+            (Component::Paseo, _) => format!("paseo-tp ended, in version {}.", log.version),
+            (Component::Tp, _) if log.version.is_empty() => format!("tp CLI ended {after} after the start."),
+            (Component::Tp, _) => format!("tp CLI ended {after} after the start, in version {}.", log.version),
+            (Component::Tpui, true) => format!("TPUI ended, {after} after the start, in version {}.", log.version),
+            (Component::Tpui, false) => format!("TPUI went on, {after} after the start, in version {}.", log.version),
         }));
         ui.add_space(10.0);
         let key = egui::Id::unique(("bug_log_open", &case.id));
@@ -1626,10 +1648,11 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 4.0;
         let ended = log.is_some_and(|log| log.ended);
-        let title = match (case.of_daemon, ended) {
-            (true, _) => "The daemon crashed",
-            (_, true) => "TPUI crashed",
-            (_, false) => "Something in TPUI crashed",
+        let title = match (case.component, ended) {
+            (Component::Paseo, _) => "paseo-tp crashed",
+            (Component::Tp, _) => "tp CLI crashed",
+            (Component::Tpui, true) => "TPUI crashed",
+            (Component::Tpui, false) => "Something in TPUI crashed",
         };
         ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 16.0)).color(p.foreground));
         // The title says that it is a crash.
@@ -1732,13 +1755,13 @@ pub fn show_settings(
     let mut todo = Vec::new();
     crate::ui::settings::group_heading(ui, p, Icon::Bug, "Bug reports", "Choose how TPUI handles crashes and reports you file.");
     card(ui, p, |ui| {
-        setting_row(ui, p, "Bug reports", "Keep a log of each crash, and have an agent look for the cause.", |ui| {
+        setting_row(ui, p, "Bug reports", "Show TPUI, paseo-tp, and tp CLI crashes and have an agent look for the cause.", |ui| {
             toggle_switch(ui, p, is_on, "Bug reports");
         });
         if *is_on {
             row_rule(ui, p);
-            setting_row(ui, p, "Daemon crashes", "Look for them in its log when TPUI connects to the daemon of this computer. Fixes begin only when you say so.", |ui| {
-                toggle_switch(ui, p, &mut settings.daemon, "Daemon crashes");
+            setting_row(ui, p, "paseo-tp crashes", "Look for crashes in the local daemon log on reconnect. Fixes begin only when you say so.", |ui| {
+                toggle_switch(ui, p, &mut settings.daemon, "paseo-tp crashes");
             });
         }
     });

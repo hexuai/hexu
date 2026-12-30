@@ -21,7 +21,7 @@ pub use workspace::{TRIAGE_PROJECT_NAME, WorkspaceCatalog};
 use crate::alerts::AlertTarget;
 use crate::ask::Ask;
 use crate::client::UiCommand;
-use crate::crash::{self, CrashLog};
+use crate::crash::{self, Component, CrashLog};
 use crate::protocol::{AgentSnapshot, CreateAgentParams, ProjectDescriptor, ProviderSnapshotEntry, Sandbox, ServerFeatures};
 use crate::redact::Rules;
 use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState};
@@ -54,6 +54,7 @@ const STATUS_AGE: i64 = 600;
 /// How long a window waits before it tries again to take care of the cases, in seconds. After a crash
 /// the old process keeps the lock until the system has written its memory to disk.
 const LOCK_RETRY: i64 = 10;
+const CLI_SCAN_INTERVAL: i64 = 15;
 /// How long the crates for a build may take, for each of the two projects.
 const DOWNLOAD: Duration = Duration::from_secs(600);
 const STOPPED: &str = "Stopped by you";
@@ -334,9 +335,8 @@ pub struct Case {
     /// The Bug ID, such as `tpui-0123456789abcdef`.
     pub id: String,
     pub is_crash: bool,
-    /// The Paseo daemon crashed and not the app. A fix can change only what this repository has of it, and
-    /// begins only when the user says so.
-    pub of_daemon: bool,
+    #[serde(default, alias = "of_daemon", deserialize_with = "case_component")]
+    pub component: Component,
     pub title: String,
     /// What the user wrote.
     pub report: String,
@@ -386,7 +386,25 @@ pub struct Case {
     pub history: Vec<Event>,
 }
 
+fn case_component<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Component, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Component(Component),
+        Legacy(bool),
+    }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Component(component) => component,
+        Stored::Legacy(true) => Component::Paseo,
+        Stored::Legacy(false) => Component::Tpui,
+    })
+}
+
 impl Case {
+    pub fn is_daemon(&self) -> bool {
+        self.component == Component::Paseo
+    }
+
     pub const fn progress(&self, step: Step) -> Progress {
         self.progress[step as usize]
     }
@@ -476,7 +494,7 @@ impl Case {
         let is_hard = self.triage.as_ref().is_some_and(|triage| !triage.fixable);
         fix.map(|doubt| format!("{doubt}, so have a look"))
             .or_else(|| file.map(|file| format!("The change touches {file}, which can run on other computers")))
-            .or_else(|| self.of_daemon.then(|| "The change is for the Paseo daemon, so have a look".to_owned()))
+            .or_else(|| self.is_daemon().then(|| "The change is for the Paseo daemon, so have a look".to_owned()))
             .or_else(|| is_hard.then(|| "The diagnosis saw no simple fix, so have a look".to_owned()))
     }
 
@@ -692,6 +710,7 @@ pub struct BugReports {
     look_at_daemon: bool,
     /// When to try for the lock again.
     next_try: i64,
+    next_cli_scan: i64,
     listed: bool,
     checking: bool,
     /// Cases whose results are being read.
@@ -823,7 +842,8 @@ impl Desk {
     }
 
     fn look_up(&self, case: &Case) -> Result<Found, String> {
-        self.repository(case)?.look_up(&case.id, crash::REVISION)
+        let revision = if case.component == Component::Tpui { crash::REVISION } else { "" };
+        self.repository(case)?.look_up(&case.id, revision)
     }
 
     /// Makes the folder that the agent works in.
@@ -874,7 +894,7 @@ impl Desk {
         }
         std::fs::create_dir_all(place.join(prompts::out_folder(case.attempt))).map_err(text)?;
         repository.check_out(&place.join("source"))?;
-        let has_daemon = case.of_daemon && github::add_daemon_source(&place.join("source"));
+        let has_daemon = case.is_daemon() && github::add_daemon_source(&place.join("source"));
         let sandbox = self.sandbox(case, &place);
         self.go_on()?;
         cleanup_place.0 = None;
@@ -890,7 +910,7 @@ impl Desk {
             known: words,
             attempt: case.attempt,
             confined: sandbox.is_some(),
-            of_daemon: case.of_daemon,
+            component: case.component,
             has_daemon,
             version: log.map(|log| log.version.clone()).unwrap_or_default(),
         };
@@ -916,7 +936,7 @@ impl Desk {
             Some(log) => {
                 // Nobody would notice if a quoted text told the agent to do something.
                 let log = if case.alone { &log.without_quotes() } else { log };
-                let whose = if case.of_daemon { "the Paseo daemon" } else { "TPUI" };
+                let whose = case.component.label();
                 format!("# Crash of {whose}\n\nBug ID: {}\n\n{}\n", case.id, github::quoted(&clean(&log.report())))
             }
             None => format!(
@@ -958,7 +978,8 @@ impl Desk {
             alone: case.alone,
             refused,
             confined,
-            daemon_in: case.of_daemon.then(|| case.repository(&self.settings)),
+            component: case.component,
+            daemon_in: case.is_daemon().then(|| case.repository(&self.settings)),
             is_hard: case.triage.as_ref().is_some_and(|triage| !triage.fixable),
             wish,
         };
@@ -1466,8 +1487,10 @@ impl BugReports {
         for (id, log) in known {
             let case = self.saved.cases.iter_mut().find(|case| case.id == *id);
             let case = if let Some(case) = case { case } else {
-                let of_daemon = log.is_of_daemon();
-                let case = Case { id: id.clone(), is_crash: true, of_daemon, title: log.title(), created: log.last(), updated: log.last(), ..Case::default() };
+                let case = Case {
+                    id: id.clone(), is_crash: true, component: log.component(), title: log.title(),
+                    created: log.last(), updated: log.last(), ..Case::default()
+                };
                 self.saved.cases.push(case);
                 self.saved.cases.last_mut().expect("the case that was just added")
             };
@@ -1522,9 +1545,12 @@ impl BugReports {
         let ended = match (&found.pull, found.has_fix) {
             (Some(pull), _) if pull.state == LinkState::Open => Some("A pull request for this crash is open"),
             // Whether the daemon has the change is not known.
-            (Some(pull), _) if pull.state == LinkState::Merged && case.of_daemon => {
+            (Some(pull), _) if pull.state == LinkState::Merged && case.is_daemon() => {
                 case.note = "A pull request for this crash was merged, so an update of the Paseo daemon may help".into();
                 None
+            }
+            (Some(pull), _) if pull.state == LinkState::Merged && case.component == Component::Tp => {
+                Some("A pull request for this crash was merged. Check for a newer tp version")
             }
             (Some(pull), Some(false) | None) if pull.state == LinkState::Merged => {
                 Some("This crash is fixed in a newer version. Update TPUI to get it")
@@ -1536,7 +1562,7 @@ impl BugReports {
             case.end(note);
             return self.save();
         }
-        if found.has_fix == Some(true) && !case.of_daemon {
+        if found.has_fix == Some(true) && !case.is_daemon() {
             case.note = "It was fixed before and is back".into();
         }
         if case.stage == Stage::Done {
@@ -1693,7 +1719,7 @@ impl BugReports {
                 (Step::Pull, _) if case.is_draft() => "The pull request is open as a draft",
                 (Step::Pull, _) => "The pull request is open",
                 (Step::Cause, Verdict::Bug) => "The cause is known",
-                (Step::Cause, verdict) => verdict.label(case.of_daemon),
+                (Step::Cause, verdict) => verdict.label(case.component),
                 (Step::Issue, _) => "The issue is filed",
                 (Step::Fix, _) => "The fix is in the checkout",
             };
@@ -1709,7 +1735,7 @@ impl BugReports {
         let is_loose = settings.sandbox && !case.run.as_ref().is_some_and(|run| run.confined);
         let held = if !is_automatic || next != Step::Fix {
             None
-        } else if case.of_daemon {
+        } else if case.is_daemon() {
             Some("The crash is in the Paseo daemon, so the agent goes on only when you say so")
         } else {
             is_loose.then_some("The agent is not in a sandbox, so it goes on only when you say so")
@@ -1750,6 +1776,7 @@ impl BugReports {
                 (self.lock, self.saved, self.rules, self.used, self.sandbox) = (lock, saved, rules, used, sandbox);
                 self.opened = true;
                 self.next_try = now() + LOCK_RETRY;
+                self.next_cli_scan = now() + CLI_SCAN_INTERVAL;
                 if self.lock.is_some() {
                     self.resume();
                     self.take_crashes(crashes, settings, state, ctx);
@@ -1759,7 +1786,9 @@ impl BugReports {
             }
             Outcome::Elsewhere => self.next_try = now() + LOCK_RETRY,
             Outcome::Crashes(logs) => {
-                if self.lock.is_some() {
+                let changed = logs.len() != self.crashes.len()
+                    || logs.iter().any(|(id, log)| self.crashes.get(id) != Some(log));
+                if self.lock.is_some() && changed {
                     self.take_crashes(logs, settings, state, ctx);
                 }
             }
@@ -1796,7 +1825,7 @@ impl BugReports {
                         let Some(case) = self.case_mut(&id) else { return };
                         case.title.clone_from(&draft.title);
                         let how = triage.confidence.label().to_lowercase();
-                        case.note(format!("{}: {} ({how})", triage.verdict.label(case.of_daemon), triage.title), "");
+                        case.note(format!("{}: {} ({how})", triage.verdict.label(case.component), triage.title), "");
                         (case.triage, case.issue) = (Some(triage), draft);
                         self.sync_workspace_title(&id, state);
                         self.go_on(&id, Step::Cause, settings, state, ctx);
@@ -2492,7 +2521,7 @@ impl BugReports {
             let left = self.next_try - now();
             return if left <= 0 { Ok(()) } else { Err(Some(Duration::from_secs(left.unsigned_abs()))) };
         }
-        let mut wait: Option<i64> = None;
+        let mut wait = self.lock.as_ref().map(|_| self.next_cli_scan);
         for case in &self.saved.cases {
             let Some(run) = &case.run else { continue };
             let agent = agents.get(&run.agent).map(|entry| &entry.snapshot);
@@ -2566,7 +2595,7 @@ fn restart(case: &mut Case) {
     *case = Case {
         id: std::mem::take(&mut case.id),
         is_crash: case.is_crash,
-        of_daemon: case.of_daemon,
+        component: case.component,
         title: std::mem::take(&mut case.title),
         report: std::mem::take(&mut case.report),
         pictures: case.pictures,
@@ -2694,8 +2723,11 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
     }
     reports.ask_about_found();
     if is_on && reports.lock.is_some() {
-        let looks = std::mem::take(&mut reports.look_at_daemon) && settings.daemon && obstacle(state).is_none();
-        if has_news || looks {
+        let scanning = reports.jobs.contains_key("crashes");
+        let looks = !scanning && std::mem::take(&mut reports.look_at_daemon) && settings.daemon && obstacle(state).is_none();
+        let scan_cli = now() >= reports.next_cli_scan;
+        if !scanning && (has_news || looks || scan_cli) {
+            reports.next_cli_scan = now() + CLI_SCAN_INTERVAL;
             let daemon = crate::places::paseo_home().filter(|_| looks).map(|home| (home, server(state).to_owned()));
             reports.job("crashes", &settings, ctx, move |desk| {
                 if let Some((home, server)) = daemon {

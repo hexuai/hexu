@@ -1,18 +1,22 @@
 //! Keeps a log of each crash of the app. A panic is written down where it happens. A signal such as
 //! a segmentation fault leaves a few raw lines in a file that is open already, and the next start
-//! makes a log of them. Crashes of the Paseo daemon come from the log of the daemon.
+//! makes a log of them. Daemon crashes come from its log, and the tp CLI writes its own records.
 //!
 //! The logs are as private as the app's other files. `redact` cleans them before they go anywhere.
 
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
 use crate::session::write_private;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 pub const FOLDER: &str = "crashes";
+const CLI_FOLDER: &str = "tp";
+const MOST_CLI_BYTES: u64 = 4096;
 /// The commit that this build was made from. Empty for builds that are not releases.
 pub const REVISION: &str = env!("TPUI_REVISION");
 /// What a crash that the user asks for in the settings says.
@@ -75,6 +79,35 @@ pub enum Kind {
     Signal,
     /// Of the Paseo daemon on this computer.
     Daemon,
+    Cli,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Component {
+    #[default]
+    Tpui,
+    #[serde(rename = "paseo-tp")]
+    Paseo,
+    Tp,
+}
+
+impl Component {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tpui => "TPUI",
+            Self::Paseo => "paseo-tp",
+            Self::Tp => "tp CLI",
+        }
+    }
+
+    const fn id_prefix(self) -> &'static str {
+        match self {
+            Self::Tpui => "tpui",
+            Self::Paseo => "paseo",
+            Self::Tp => "tp",
+        }
+    }
 }
 
 /// One crash, or the same one several times. Times are in Unix seconds.
@@ -106,12 +139,21 @@ pub struct CrashLog {
 }
 
 impl CrashLog {
+    pub const fn component(&self) -> Component {
+        match self.kind {
+            Kind::Panic | Kind::Signal => Component::Tpui,
+            Kind::Daemon => Component::Paseo,
+            Kind::Cli => Component::Tp,
+        }
+    }
+
     /// Names the crash, the same for each time and each computer it happens on.
     pub fn id(&self) -> String {
         let kind: &[u8] = match self.kind {
             Kind::Panic => b"panic",
             Kind::Signal => b"signal",
             Kind::Daemon => b"daemon",
+            Kind::Cli => b"cli",
         };
         let mut hash = fnv_bytes(FNV_OFFSET, kind);
         let mut add = |text: &str| hash = fnv_bytes(fnv_bytes(hash, text.as_bytes()), &[0xff]);
@@ -125,13 +167,16 @@ impl CrashLog {
             // Nothing else tells two crashes in one file apart. The line moves with each version, and
             // then the user is asked once more.
             add(line);
+            if self.kind == Kind::Cli {
+                self.frames.iter().take(4).for_each(|frame| add(frame));
+            }
             if self.kind == Kind::Signal {
                 add(&self.version);
                 self.frames.iter().take(4).for_each(|frame| add(frame.split('[').next().unwrap_or(frame)));
             }
         }
         own.into_iter().for_each(&mut add);
-        format!("tpui-{hash:016x}")
+        format!("{}-{hash:016x}", self.component().id_prefix())
     }
 
     pub fn is_of_daemon(&self) -> bool {
@@ -139,7 +184,7 @@ impl CrashLog {
     }
 
     pub fn is_test(&self) -> bool {
-        self.message == TEST_MESSAGE
+        self.component() == Component::Tpui && self.message == TEST_MESSAGE
     }
 
     pub fn last(&self) -> i64 {
@@ -163,10 +208,12 @@ impl CrashLog {
             ("Message", &self.message),
             ("Location", &self.location),
             ("Thread", &self.thread),
+            ("Component", self.component().label()),
             ("Kind", match self.kind {
                 Kind::Panic => "panic",
                 Kind::Signal => "signal",
                 Kind::Daemon => "end of the Paseo daemon",
+                Kind::Cli => "uncaught CLI error",
             }),
             ("The app", match (self.kind, self.ended) {
                 (Kind::Daemon, _) => "",
@@ -376,7 +423,15 @@ fn add(dir: &Path, mut log: CrashLog, at: i64) -> std::io::Result<()> {
     // Two threads can panic at once.
     static WRITING: Mutex<()> = Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    let name = format!("{}.json", log.id());
+    let id = log.id();
+    let mut name = format!("{id}.json");
+    if let Some(hash) = id.strip_prefix("paseo-") {
+        // Keep the Bug ID of a daemon crash already stored under its old prefix.
+        let legacy = format!("tpui-{hash}.json");
+        if dir.join(&legacy).is_file() {
+            name = legacy;
+        }
+    }
     if let Some(known) = read(&dir.join(&name)) {
         log.times = known.times;
         log.count = known.count;
@@ -394,7 +449,32 @@ fn read(path: &Path) -> Option<CrashLog> {
 
 /// Removes what is known about a crash.
 pub fn forget(state: &Path, id: &str) {
-    let _ = std::fs::remove_file(state.join(FOLDER).join(format!("{id}.json")));
+    let dir = state.join(FOLDER);
+    if id.starts_with("tp-") {
+        for (path, log) in cli_records(&dir) {
+            if log.id() == id {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    } else {
+        let _ = std::fs::remove_file(dir.join(format!("{id}.json")));
+    }
+}
+
+fn cli_records(dir: &Path) -> impl Iterator<Item = (PathBuf, CrashLog)> {
+    std::fs::read_dir(dir.join(CLI_FOLDER)).into_iter().flatten().flatten().filter_map(|entry| {
+        let path = entry.path();
+        if path.extension()? != "json" || !entry.file_type().ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path).ok()?.take(MOST_CLI_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MOST_CLI_BYTES {
+            return None;
+        }
+        let log: CrashLog = serde_json::from_slice(&bytes).ok()?;
+        (log.kind == Kind::Cli && log.count == 1 && log.times.len() == 1).then_some((path, log))
+    })
 }
 
 /// All crashes that are kept, the last one first. Reads files and may run a program, so it is not for
@@ -404,18 +484,39 @@ pub fn load(state: &Path) -> Vec<(String, CrashLog)> {
     let own = RECORDER.get().and_then(|recorder| recorder.native.as_deref());
     signals::collect(&dir, own);
     let files = std::fs::read_dir(&dir).into_iter().flatten().flatten();
-    let mut logs: Vec<(String, CrashLog)> = files
+    let mut logs: Vec<(String, CrashLog, Vec<PathBuf>)> = files
         .filter_map(|file| {
             let name = file.file_name().into_string().ok()?;
-            let id = name.strip_suffix(".json").filter(|id| id.starts_with("tpui-"))?;
-            Some((id.to_owned(), read(&file.path())?))
+            let id = name.strip_suffix(".json").filter(|id| id.starts_with("tpui-") || id.starts_with("paseo-"))?;
+            let path = file.path();
+            Some((id.to_owned(), read(&path)?, vec![path]))
         })
         .collect();
-    logs.sort_by_key(|(_, log)| std::cmp::Reverse(log.last()));
-    for (id, _) in logs.drain(logs.len().min(MOST_LOGS)..) {
-        forget(state, &id);
+
+    // Each CLI invocation publishes a separate record, so concurrent crashes cannot overwrite
+    // each other. Group them by signature here.
+    let mut cli = HashMap::<String, Vec<(PathBuf, CrashLog)>>::new();
+    for (path, log) in cli_records(&dir) {
+        cli.entry(log.id()).or_default().push((path, log));
     }
-    logs
+    for (id, mut records) in cli {
+        records.sort_unstable_by(|(a, first), (b, next)| first.last().cmp(&next.last()).then_with(|| a.cmp(b)));
+        let count = u32::try_from(records.len()).unwrap_or(u32::MAX);
+        let (last_path, mut log) = records.pop().expect("a CLI crash group has a record");
+        let older = records.len().saturating_sub(MOST_TIMES - 1);
+        log.times.splice(..0, records[older..].iter().map(|(_, record)| record.last()));
+        log.count = count;
+        let paths = records.into_iter().map(|(path, _)| path).chain([last_path]).collect();
+        logs.push((id, log, paths));
+    }
+
+    logs.sort_by(|(a, first, _), (b, next, _)| next.last().cmp(&first.last()).then_with(|| a.cmp(b)));
+    for (_, _, paths) in logs.drain(logs.len().min(MOST_LOGS)..) {
+        for path in paths {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    logs.into_iter().map(|(id, log, _)| (id, log)).collect()
 }
 
 /// The frames of a backtrace of the standard library, without those of the panic itself.
