@@ -3887,8 +3887,12 @@ pub fn command_box(ui: &mut Ui, p: &Palette, text: &str) {
     let galley = wrapped_galley(ui, text, ui_mono(12.0), p.foreground, (width - 52.0).max(80.0));
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, (galley.size().y + 16.0).round()), Sense::hover());
     ui.painter().rect(rect, 6, field_fill(p), Stroke::new(1.0, p.border), StrokeKind::Inside);
+    let first_row = galley.rows.first().map_or(galley.size().y, |row| row.height());
     ui.painter().galley(rect.min + Vec2::new(12.0, 8.0), galley, p.foreground);
-    let button = Rect::from_center_size(Pos2::new(rect.right() - 20.0, rect.center().y), Vec2::splat(24.0));
+    let button = Rect::from_center_size(
+        Pos2::new(rect.right() - 20.0, (rect.top() + 8.0 + first_row / 2.0).round()),
+        Vec2::splat(24.0),
+    );
     // A scope would let the next row start below the button instead of the box.
     copy_button(&mut ui.new_child(egui::UiBuilder::new().max_rect(button)), p, "Copy the command", text);
 }
