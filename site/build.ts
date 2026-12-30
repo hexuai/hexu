@@ -5,6 +5,8 @@
 // and downloads from the latest GitHub release.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
+import { tour, type Chapter } from "./tour.ts";
+import { scenes, vibe } from "./scenes.ts";
 
 const REPO = "maci0/turbopaseo";
 const GITHUB = `https://github.com/${REPO}`;
@@ -52,8 +54,15 @@ function findPicture(name: string): string | undefined {
   return findDoc(`${name}.webp`) ?? findDoc(`${name}.png`);
 }
 
+// Multiple sections may request the same picture concurrently.
+const pictures = new Map<string, ReturnType<typeof writePicture>>();
+function picture(name: string) {
+  if (!pictures.has(name)) pictures.set(name, writePicture(name));
+  return pictures.get(name)!;
+}
+
 /** Writes the picture in full and smaller widths and returns what an `<img>` needs to choose one. */
-async function picture(name: string): Promise<{ full: string; srcset: string; width: number; height: number }> {
+async function writePicture(name: string): Promise<{ full: string; srcset: string; width: number; height: number }> {
   const file = findPicture(name);
   if (!file) throw new Error(`docs/ has no picture ${name}`);
   const data = await Bun.file(file).arrayBuffer();
@@ -82,7 +91,7 @@ async function hero(alt: string): Promise<string> {
 const STACKS = ["Node + Electron", "Node + TPUI", "Native + TPUI"];
 
 /** The medians table of README.md as bar charts. */
-export function benchmarks(readme: string): string {
+export function benchmarks(readme: string, startupOnly = false): string {
   if (!readme.includes(`| Metric | ${STACKS.join(" | ")} |`)) throw new Error("The columns of the medians table in README.md changed");
   const metrics = [
     { row: "UI ready and connected", title: "UI ready and connected", part: 0 },
@@ -90,6 +99,7 @@ export function benchmarks(readme: string): string {
     { row: "Combined memory (RSS / PSS)", title: "Combined memory (PSS)", part: 1 },
   ];
   return metrics
+    .filter(({ row }) => !startupOnly || row !== "Combined memory (RSS / PSS)")
     .map(({ row, title, part }) => {
       const line = readme.split("\n").find((text) => text.startsWith(`| ${row} |`));
       if (!line) throw new Error(`README.md has no medians for ${row}`);
@@ -105,6 +115,49 @@ export function benchmarks(readme: string): string {
       return `<table class="bars"><caption>${title}</caption><tbody>${rows.join("")}</tbody></table>`;
     })
     .join("\n");
+}
+
+export function validateTour(chapters: Chapter[]) {
+  if (!chapters.length) throw new Error("Empty tour");
+  for (const chapter of chapters) {
+    if (!chapter.steps.length) throw new Error(`Empty chapter: ${chapter.label}`);
+    docUrl(chapter.guide);
+    for (const step of chapter.steps) {
+      if (!Number.isFinite(step.seconds) || step.seconds <= 0) throw new Error(`Invalid timing: ${step.label}`);
+      if ("shot" in step && !findPicture(step.shot)) throw new Error(`Missing screenshot: ${step.shot}`);
+    }
+  }
+}
+
+function renderTour(readme: string) {
+  validateTour(tour);
+  const pills = tour.map(({ label }) => `<button type="button">${escapeHtml(label)}</button>`);
+  const chapters = tour.map(({ title, summary, guide, steps }) => {
+    const buttons = steps.map(step => {
+      const theme = step.theme ? ` data-theme="${escapeHtml(step.theme)}"` : "";
+      const mode = "vibe" in step ? ` data-mode="${step.vibe}"` : "";
+      return `<button type="button" data-seconds="${step.seconds}"${theme}${mode}>${escapeHtml(step.label)}</button>`;
+    });
+    const views = steps.map((step, index) => {
+      if ("vibe" in step) return "";
+      let content: string;
+      if ("shot" in step) content = `{{shot ${step.shot} | ${step.alt} | (min-width: 1200px) 800px, (min-width: 860px) 60vw, 94vw}}`;
+      else if ("scene" in step) content = scenes[step.scene];
+      else content = `<div class="numbers">${benchmarks(readme, true)}
+        <p>Linux VM medians. Shorter is better. <a href="#benchmarks">Test setup</a></p>
+        <p>In a separate <a href="doc:performance-tpui.md#1-whole-frame-latency-retained-gpu-panels-paners">Linux frame test</a>, median UI CPU time was under 1 ms at load 9 to 13.</p></div>`;
+      const flag = step.theme ? `<code>tpui --theme ${escapeHtml(step.theme)}</code>` : "";
+      const kind = "scene" in step ? step.scene : "shot" in step ? "capture" : "chart";
+      return `<div class="view" data-scene="${kind}"${step.theme ? ` data-look="${escapeHtml(step.theme)}"` : ""} data-view="${index}" hidden>${content}${flag}</div>`;
+    });
+    return `<article class="chapter" hidden>
+      <div class="story"><h3>${escapeHtml(title)}</h3><p>${escapeHtml(summary)}</p>
+      <div class="steps">${buttons.join("")}</div><a href="${docUrl(guide)}">Read the guide</a></div>
+      <div class="stage">${views.join("")}${steps.some(step => "vibe" in step) ? vibe : ""}</div>
+    </article>`;
+  });
+  return `<div class="chapters" role="group" aria-label="Chapters">${pills.join("")}</div>
+    <div class="player">${chapters.join("")}</div>`;
 }
 
 const DOWNLOADS = [
@@ -180,6 +233,7 @@ const QUOTED: [string, string][] = [
   ["README.md", "43.25–43.31 ms on native versus 436.7–438.8 ms on Node"],
   ["README.md", "Node handled more concurrent `fetchAgents` requests and had lower median `checkoutStatus` latency"],
   ["README.md", "Medians from three alternating rounds with a 1200×800 window and software rendering under Xvfb"],
+  ["performance-tpui.md", "PGO @ load 9-13: UI CPU median p50 `0.37-0.63 ms`"],
   ["performance-tpui.md", "503.7 MB / 1,132.3 MB"],
   ["performance-tpui.md", "98.2 MB / 379.7 MB"],
 ];
@@ -232,11 +286,13 @@ export async function build(release: Release): Promise<void> {
   if (!versions) throw new Error("README.md no longer names the measured versions");
 
   rmSync(OUT, { recursive: true, force: true });
+  pictures.clear();
   mkdirSync(join(OUT, "images"), { recursive: true });
   cpSync(join(import.meta.dir, "assets"), join(OUT, "assets"), { recursive: true });
   copyBadges(OUT);
 
   let html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
+  html = html.replace("{{tour}}", () => renderTour(readme));
   html = await replaceAsync(html, /\{\{shot ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g, shot);
   html = await replaceAsync(html, /\{\{glass ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g, glass);
   html = await replaceAsync(html, /\{\{hero ([^}]+)\}\}/g, hero);

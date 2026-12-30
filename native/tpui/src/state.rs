@@ -3053,6 +3053,8 @@ pub struct TerminalDock {
     pub mouse_button: Option<egui::PointerButton>,
     pub mouse_cell: Option<(u16, u16)>,
     pub focus: Option<egui::Id>,
+    /// Whether this split terminal pane was active on the previous frame (for focus transitions).
+    pub was_active: bool,
     /// The next size and colours that go to the daemon take the terminal over.
     pub claim: bool,
     pub window_focused: bool,
@@ -4140,7 +4142,7 @@ impl AppState {
             .filter(|p| p.enabled && !p.path.is_empty())
             .filter_map(|p| {
                 let dir = std::path::PathBuf::from(&p.path);
-                crate::plugin_aot::find_client_entry(&dir).map(|_| (p.id.clone(), dir))
+                self.gallery.files.entries.get(&p.id).filter(|local| local.code).map(|_| (p.id.clone(), dir))
             })
             .collect();
         if targets.is_empty() {
@@ -5397,22 +5399,57 @@ impl AppState {
 
     pub fn pause_schedule(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::PauseSchedule { schedule_id });
     }
 
     pub fn resume_schedule(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::ResumeSchedule { schedule_id });
     }
 
     pub fn run_schedule_once(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::RunScheduleOnce { schedule_id });
     }
 
     pub fn delete_schedule(&mut self, schedule_id: String) {
         self.schedules.pending_actions.insert(schedule_id.clone());
+        self.changes.pane(crate::pane::Pane::Composer);
         self.send_cmd(UiCommand::DeleteSchedule { schedule_id });
+    }
+
+    fn has_runnable_heartbeat(&self, agent_id: &str) -> bool {
+        self.schedules.items.iter().any(|s| {
+            matches!(&s.target, ScheduleTarget::Agent { agent_id: id } if id == agent_id)
+                && self.schedule_derived_state(s).is_runnable()
+        })
+    }
+
+    fn maybe_refresh_schedules_for_agent(
+        &mut self,
+        agent_id: &str,
+        waiting_changed: bool,
+        running_changed: bool,
+    ) {
+        if !matches!(self.connection, ConnectionState::Connected(_))
+            || self.client.is_none()
+            || self.schedules.loading
+        {
+            return;
+        }
+        let should_refresh =
+            waiting_changed || (running_changed && self.has_runnable_heartbeat(agent_id));
+        if should_refresh
+            && self
+                .schedules
+                .last_fetched
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            self.refresh_schedules();
+        }
     }
 
     /// Derives the displayed state of a schedule, matching Paseo's own precedence:
@@ -5901,6 +5938,9 @@ impl AppState {
         max_events: usize,
     ) -> bool {
         let mut had_local = self.poll_local_diff_events(ctx);
+        if self.gallery.poll(ctx) {
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
         if had_local {
             self.changes.everything();
         }
@@ -6565,20 +6605,34 @@ impl AppState {
                     if budgets_enabled {
                         budget_updates.insert(delta.id.to_string());
                     }
+                    let mut schedule_signal = None;
                     if let Some(entry) = self.agents.get_mut(delta.id.as_ref()) {
                         let was_running = entry.snapshot.is_running();
+                        let was_waiting = waiting_background_work(&entry.snapshot);
                         let before = entry.snapshot.agent_status();
                         delta.apply_to(&mut entry.snapshot);
-                        if !was_running && entry.snapshot.is_running() {
+                        let now_running = entry.snapshot.is_running();
+                        let now_waiting = waiting_background_work(&entry.snapshot);
+                        if !was_running && now_running {
                             entry.snapshot.rate_limit_notice_at = None;
                         }
                         note_status(&entry.snapshot, before);
                         self.compacting.observe(&entry.snapshot);
+                        if was_waiting != now_waiting || was_running != now_running {
+                            schedule_signal = Some((
+                                entry.snapshot.id.clone(),
+                                was_waiting != now_waiting,
+                                was_running != now_running,
+                            ));
+                        }
                     } else {
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
                         let entry = self.agent_entry(snap, None);
                         self.agents.insert(id, entry);
+                    }
+                    if let Some((id, waiting_changed, running_changed)) = schedule_signal {
+                        self.maybe_refresh_schedules_for_agent(&id, waiting_changed, running_changed);
                     }
                     agents_dirty = true;
                 }
@@ -6586,6 +6640,7 @@ impl AppState {
                     if budgets_enabled {
                         budget_updates.insert(delta.id.clone());
                     }
+                    let mut schedule_signal = None;
                     if delta.archived_at.is_some() {
                         if self.agents.contains_key(&delta.id)
                             && self.pending_archives.contains(&ArchiveTarget::Agent(delta.id.clone()))
@@ -6603,6 +6658,7 @@ impl AppState {
                         }
                     } else if let Some(entry) = self.agents.get_mut(&delta.id) {
                         let was_running = entry.snapshot.is_running();
+                        let was_waiting = waiting_background_work(&entry.snapshot);
                         let before = entry.snapshot.agent_status();
                         let prev_provider = delta.provider.is_some().then(|| entry.snapshot.provider.clone());
                         if let Some(proj) = delta.project.take() {
@@ -6616,8 +6672,10 @@ impl AppState {
                         let renamed = delta.title.is_some();
                         let had_title = entry.snapshot.title.is_some();
                         delta.apply_to(&mut entry.snapshot);
+                        let now_running = entry.snapshot.is_running();
+                        let now_waiting = waiting_background_work(&entry.snapshot);
                         let provider_changed = prev_provider.is_some_and(|p| p != entry.snapshot.provider);
-                        if provider_changed || (!was_running && entry.snapshot.is_running()) {
+                        if provider_changed || (!was_running && now_running) {
                             entry.snapshot.rate_limit_notice_at = None;
                         }
                         note_status(&entry.snapshot, before);
@@ -6625,12 +6683,22 @@ impl AppState {
                             entry.title_lower = AgentEntry::search_text(&entry.snapshot, &entry.project_label);
                         }
                         self.compacting.observe(&entry.snapshot);
+                        if was_waiting != now_waiting || was_running != now_running {
+                            schedule_signal = Some((
+                                entry.snapshot.id.clone(),
+                                was_waiting != now_waiting,
+                                was_running != now_running,
+                            ));
+                        }
                     } else {
                         let proj = delta.project.take();
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
                         let entry = self.agent_entry(snap, proj);
                         self.agents.insert(id, entry);
+                    }
+                    if let Some((id, waiting_changed, running_changed)) = schedule_signal {
+                        self.maybe_refresh_schedules_for_agent(&id, waiting_changed, running_changed);
                     }
                     agents_dirty = true;
                 }
@@ -6671,18 +6739,37 @@ impl AppState {
                             }
                             let existing_proj =
                                 proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
+                            let mut schedule_signal = None;
                             if let Some(before) = self.agents.get(&snap.id) {
                                 let previous = &before.snapshot;
+                                let was_running = previous.is_running();
+                                let was_waiting = waiting_background_work(previous);
+                                let now_running = snap.is_running();
+                                let now_waiting = waiting_background_work(&snap);
                                 if snap.provider == previous.provider
-                                    && (!snap.is_running() || previous.is_running())
+                                    && (!now_running || was_running)
                                 {
                                     snap.rate_limit_notice_at = previous.rate_limit_notice_at;
                                 }
                                 note_status(&snap, previous.agent_status());
+                                if was_waiting != now_waiting || was_running != now_running {
+                                    schedule_signal = Some((
+                                        snap.id.clone(),
+                                        was_waiting != now_waiting,
+                                        was_running != now_running,
+                                    ));
+                                }
                             }
                             let entry = self.agent_entry(snap, existing_proj);
                             let id = entry.snapshot.id.clone();
                             self.agents.insert(id.clone(), entry);
+                            if let Some((aid, waiting_changed, running_changed)) = schedule_signal {
+                                self.maybe_refresh_schedules_for_agent(
+                                    &aid,
+                                    waiting_changed,
+                                    running_changed,
+                                );
+                            }
                             if self.yolo_mode {
                                 let live: HashSet<String> = self
                                     .agents
@@ -7505,6 +7592,9 @@ impl AppState {
                 }
 
                 DaemonEvent::PluginsListed(list) => {
+                    self.gallery.files.scan(ctx, &list, crate::local_diff::is_local_daemon(&self.daemon_url));
+                    self.gallery.revision = Default::default();
+                    self.changes.pane(crate::pane::Pane::Conversation);
                     self.plugins = list;
                     for sub in std::mem::take(&mut self.aot_subs_lost) {
                         self.aot_subs.remove(&sub);
@@ -7512,6 +7602,8 @@ impl AppState {
                 }
                 DaemonEvent::PluginCatalogLoaded(list) => {
                     self.plugin_catalog = list;
+                    self.gallery.revision = Default::default();
+                    self.changes.pane(crate::pane::Pane::Conversation);
                 }
                 DaemonEvent::PluginLogsLoaded { plugin_id, entries } => {
                     self.plugin_logs.insert(plugin_id, entries);
@@ -7688,6 +7780,7 @@ impl AppState {
                     self.schedules.loaded = true;
                     self.schedules.loading = false;
                     self.schedules.error = None;
+                    self.changes.pane(crate::pane::Pane::Composer);
                 }
                 DaemonEvent::SchedulesFailed(err) => {
                     self.schedules.loading = false;
@@ -7700,6 +7793,7 @@ impl AppState {
                         Some(existing) => *existing = schedule,
                         None => self.schedules.items.push(schedule),
                     }
+                    self.changes.pane(crate::pane::Pane::Composer);
                     self.show_toast("Schedule saved");
                 }
                 DaemonEvent::ScheduleSaved(Err(reason)) => {
@@ -7727,11 +7821,13 @@ impl AppState {
                     }
                     self.schedules.loaded = true;
                     self.schedules.error = None;
+                    self.changes.pane(crate::pane::Pane::Composer);
                 }
                 DaemonEvent::ScheduleDeleted(id) => {
                     self.schedules.pending_actions.remove(&id);
                     self.schedules.items.retain(|s| s.id != id);
                     self.schedules.logs.remove(&id);
+                    self.changes.pane(crate::pane::Pane::Composer);
                     self.show_toast("Schedule deleted");
                 }
                 DaemonEvent::ScheduleLogsLoaded { schedule_id, runs } => {
@@ -7754,6 +7850,7 @@ impl AppState {
                     reason,
                 } => {
                     self.schedules.pending_actions.remove(&schedule_id);
+                    self.changes.pane(crate::pane::Pane::Composer);
                     self.show_toast(reason);
                 }
                 DaemonEvent::DictationAck {
@@ -9523,6 +9620,7 @@ impl AppState {
 
         let old_agent_status = self.agent_status(&snap.id);
         let old_was_running = before.snapshot.is_running();
+        let old_waiting = waiting_background_work(&before.snapshot);
         let old_attention_pos = if old_agent_status != AgentStatus::Idle && self.attention_rows_fresh() {
             let probe = (snap.id.clone(), old_agent_status);
             self.attention_rows
@@ -9549,7 +9647,15 @@ impl AppState {
         let entry = self.agent_entry(snap, existing_proj);
         let id = entry.snapshot.id.clone();
         let new_is_running = entry.snapshot.is_running();
+        let new_waiting = waiting_background_work(&entry.snapshot);
         self.agents.insert(id.clone(), entry);
+        if old_waiting != new_waiting || old_was_running != new_is_running {
+            self.maybe_refresh_schedules_for_agent(
+                &id,
+                old_waiting != new_waiting,
+                old_was_running != new_is_running,
+            );
+        }
         if old_was_running != new_is_running {
             if new_is_running {
                 if !self.running_agent_ids.iter().any(|existing| existing == &id) {
@@ -10134,7 +10240,7 @@ impl AppState {
             .and_then(|a| crate::subagents::parent_id(&a.snapshot))
             .map(ToOwned::to_owned)
             .filter(|p| p != id && self.agents.contains_key(p) && !self.closed_tabs.contains(p));
-        self.drop_tab(id);
+        let remaining_split_content = self.drop_tab(id);
         if self.selected_agent_id.as_deref() == Some(id) {
             let remaining: Vec<String> = visible_before
                 .into_iter()
@@ -10158,6 +10264,12 @@ impl AppState {
                 }
             }
         }
+        if !self.is_split()
+            && let Some(content) = remaining_split_content
+            && !content.is_agent()
+        {
+            self.open_single_content(content);
+        }
         self.subscribe_timelines();
     }
 
@@ -10172,29 +10284,35 @@ impl AppState {
     }
 
     /// Removes tab from strip (keeps draft for reopening via sidebar).
-    fn drop_tab(&mut self, id: &str) {
+    /// Returns the surviving split pane content if closing this tab collapsed a split layout.
+    fn drop_tab(&mut self, id: &str) -> Option<PaneContent> {
         self.closed_tabs.insert(id.to_owned());
         self.closing_tabs.remove(id);
         self.open_tabs.retain(|t| t != id);
         self.tab_groups.remove_tab(id);
         self.tab_groups.unpin(id);
         self.broadcast.remove_target(id);
+        let mut remaining_single = None;
         if let Some(mut layout) = self.split_layout.take() {
             let mut keep_split = true;
             while let Some(pane_id) = layout.pane_for_agent(id) {
-                if layout.close_pane(pane_id).is_some() {
+                if let Some(rem) = layout.close_pane_content(pane_id) {
                     keep_split = false;
+                    remaining_single = rem;
                     break;
                 }
             }
             if keep_split {
                 self.split_layout = Some(layout);
+            } else {
+                self.clear_split_docks();
             }
         }
         forget(&reading_key(id));
         if let Some(tl) = self.timelines.get_mut(id) {
             tl.current = false;
         }
+        remaining_single
     }
 
     /// Brings back the closed tabs of a workspace.
@@ -10512,7 +10630,7 @@ impl AppState {
             return;
         }
         if let Some(pane_id) = target_pane
-            && self.split_layout.is_some()
+            && self.is_split_visible()
         {
             self.active_view = ActiveView::Conversation;
             let shown_in = self
@@ -10527,7 +10645,7 @@ impl AppState {
                 self.set_split_pane_content(pane_id, content);
                 return;
             }
-            let left_behind = shown_in.and_then(|_| self.next_unshown_tab().map(PaneContent::agent));
+            let left_behind = shown_in.and_then(|_| self.next_unshown_content(Some(&content)));
             if let Some(layout) = &mut self.split_layout {
                 layout.split_pane_content_at(pane_id, zone, Some(content.clone()));
                 if left_behind.is_some() {
@@ -10552,8 +10670,11 @@ impl AppState {
             self.open_single_content(content);
             return;
         }
-        if existing.as_ref() == Some(&content) {
-            existing = self.next_unshown_tab().map(PaneContent::agent).or(existing);
+        if existing.as_ref().is_some_and(|e| e.same_target(&content)) {
+            existing = self.next_unshown_content(Some(&content)).or(existing);
+        }
+        if self.split_layout.is_some() {
+            self.clear_split_docks();
         }
         self.active_view = ActiveView::Conversation;
         self.split_layout = Some(SplitLayout::new_split_content_at(
@@ -10588,8 +10709,19 @@ impl AppState {
             .as_mut()
             .is_some_and(|layout| layout.move_pane(source_pane, target_pane, zone));
         if changed {
+            if zone == SplitDropZone::Center {
+                let a = self.browser.pane_url_drafts.remove(&source_pane);
+                let b = self.browser.pane_url_drafts.remove(&target_pane);
+                if let Some(draft) = b {
+                    self.browser.pane_url_drafts.insert(source_pane, draft);
+                }
+                if let Some(draft) = a {
+                    self.browser.pane_url_drafts.insert(target_pane, draft);
+                }
+            }
             self.sync_selection_to_active_pane();
             self.subscribe_timelines();
+            self.changes.everything();
         }
     }
 
@@ -10675,6 +10807,20 @@ impl AppState {
 
     pub fn is_split(&self) -> bool {
         self.split_layout.is_some()
+    }
+
+    /// Whether a multi-pane split layout is currently visible on screen.
+    pub fn is_split_visible(&self) -> bool {
+        self.active_view == ActiveView::Conversation && self.split_layout.is_some()
+    }
+
+    fn clear_split_docks(&mut self) {
+        let pane_ids: Vec<u64> = self.split_terminal_docks.keys().copied().collect();
+        for pid in pane_ids {
+            self.observe_terminal_slot(TerminalSlot::SplitPane(pid), None, 24, 80);
+        }
+        self.split_terminal_docks.clear();
+        self.browser.pane_url_drafts.clear();
     }
 
     /// Whether the panels show a workspace only in the list of the sidebar.
@@ -10796,11 +10942,7 @@ impl AppState {
     pub fn split_has_agent_pane(&self) -> bool {
         self.split_layout
             .as_ref()
-            .is_some_and(|layout| {
-                layout.has_agent_pane()
-                    || (self.selected_agent_id.is_some()
-                        && layout.pane_ids().into_iter().any(|id| layout.content_of_pane(id).is_none()))
-            })
+            .is_some_and(SplitLayout::has_agent_pane)
     }
 
     pub fn is_split_showing_terminal(&self) -> bool {
@@ -10837,26 +10979,68 @@ impl AppState {
                 .is_some_and(PaneContent::is_browser)
     }
 
-    /// Picks the next open tab not already shown on screen, to populate a newly opened split pane.
-    fn next_unshown_tab(&self) -> Option<String> {
-        let shown: HashSet<String> = if let Some(layout) = &self.split_layout {
-            layout.visible_agents().into_iter().collect()
+    /// Picks the next open tab (Agent, Terminal, or Browser) not currently visible on screen.
+    fn next_unshown_content(&self, exclude: Option<&PaneContent>) -> Option<PaneContent> {
+        let mut shown: Vec<PaneContent> = if self.is_split_visible() {
+            self.split_visible_contents()
         } else {
-            self.selected_agent_id.iter().cloned().collect()
+            self.current_view_content().into_iter().collect()
         };
+        if let Some(ex) = exclude {
+            shown.push(ex.clone());
+        }
+        let is_shown = |cand: &PaneContent| shown.iter().any(|s| s.same_target(cand));
+
+        // 1. Prefer an unshown agent tab (starting after selected_agent_id, including selected_agent_id
+        // itself when it is not currently visible, e.g. while viewing Terminal or Browser).
         let visual = self.visual_workspace_tabs();
         if let Some(cur) = self.selected_agent_id.as_deref()
-            && let Some(pos) = visual.iter().position(|id| id == cur)
+            && self.agents.contains_key(cur)
         {
-            let mut after = visual[pos + 1..].iter().chain(&visual[..pos]);
-            if let Some(found) = after.find(|id| self.agents.contains_key(*id) && !shown.contains(*id)) {
-                return Some(found.clone());
+            let cur_content = PaneContent::agent(cur);
+            if !is_shown(&cur_content) {
+                return Some(cur_content);
+            }
+            if let Some(pos) = visual.iter().position(|id| id == cur) {
+                let mut after = visual[pos + 1..].iter().chain(&visual[..pos]);
+                if let Some(found) = after.find(|id| {
+                    self.agents.contains_key(*id) && !is_shown(&PaneContent::agent((*id).clone()))
+                }) {
+                    return Some(PaneContent::agent(found.clone()));
+                }
             }
         }
-        visual
-            .into_iter()
-            .chain(self.open_tabs.iter().cloned())
-            .find(|id| self.agents.contains_key(id) && !shown.contains(id))
+        for id in visual.into_iter().chain(self.open_tabs.iter().cloned()) {
+            let cand = PaneContent::agent(id);
+            if self.is_valid_pane_content(&cand) && !is_shown(&cand) {
+                return Some(cand);
+            }
+        }
+
+        // 2. Unshown workspace terminal tabs.
+        if cfg!(tpui_ghostty) && self.selected_directory().is_some() {
+            let ws = self
+                .terminal_tabs
+                .workspace
+                .clone()
+                .or_else(|| self.selected_workspace_id.clone());
+            for term in self.tab_terminals() {
+                let cand = PaneContent::terminal(Some(term.id.clone()), ws.clone());
+                if !is_shown(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+
+        // 3. Unshown browser tabs.
+        for tab in &self.browser.tabs {
+            let cand = PaneContent::browser(Some(tab.browser_id.clone()));
+            if !is_shown(&cand) {
+                return Some(cand);
+            }
+        }
+
+        None
     }
 
     fn ensure_agent_loaded_for_pane(&mut self, agent_id: &str) {
@@ -10879,15 +11063,21 @@ impl AppState {
 
     /// Splits the active pane or single view along `axis` with `target` (or the next unshown tab).
     pub fn split_active_content(&mut self, axis: SplitAxis, target: Option<PaneContent>) {
+        let was_split_visible = self.is_split_visible();
         let first_before = self.current_view_content();
         let second = target
             .filter(|c| self.is_valid_pane_content(c))
-            .or_else(|| self.next_unshown_tab().map(PaneContent::agent));
+            .or_else(|| self.next_unshown_content(first_before.as_ref()));
         self.active_view = ActiveView::Conversation;
-        if let Some(layout) = &mut self.split_layout {
+        if was_split_visible
+            && let Some(layout) = &mut self.split_layout
+        {
             let active = layout.active_pane;
             layout.split_pane_content(active, axis, second.clone());
         } else {
+            if self.split_layout.is_some() {
+                self.clear_split_docks();
+            }
             self.split_layout = Some(SplitLayout::new_split_content(
                 first_before.clone(),
                 second.clone(),
@@ -10910,21 +11100,55 @@ impl AppState {
         self.split_active_content(axis, target_agent.map(PaneContent::agent));
     }
 
-    /// Opens `content` in a split beside the current view, focusing it if already shown in a pane.
+    /// Splits a tab from its right-click menu ("Split right" / "Split down").
+    /// If `content` is already shown in a visible split pane, splits that pane; if it is the
+    /// currently visible single view, splits it with the next unshown tab; otherwise opens
+    /// `content` beside the current view or active pane.
+    pub fn split_content_tab(&mut self, content: PaneContent, axis: SplitAxis) {
+        if !self.is_valid_pane_content(&content) {
+            return;
+        }
+        if self.is_split_visible()
+            && let Some(pane_id) = self
+                .split_layout
+                .as_ref()
+                .and_then(|layout| layout.pane_for_content(&content))
+        {
+            self.split_pane_with_content(pane_id, axis, None);
+            return;
+        }
+        if !self.is_split_visible()
+            && self
+                .current_view_content()
+                .as_ref()
+                .is_some_and(|cur| cur.same_target(&content))
+        {
+            self.split_active_content(axis, None);
+        } else {
+            self.split_active_content(axis, Some(content));
+        }
+    }
+
+    /// Opens `content` in a split beside the current view, focusing it if already shown in a visible pane.
     pub fn open_content_in_split(&mut self, content: PaneContent, axis: SplitAxis) {
         if !self.is_valid_pane_content(&content) {
             return;
         }
-        if let Some(pane_id) = self
-            .split_layout
-            .as_ref()
-            .and_then(|layout| layout.pane_for_content(&content))
+        if self.is_split_visible()
+            && let Some(pane_id) = self
+                .split_layout
+                .as_ref()
+                .and_then(|layout| layout.pane_for_content(&content))
         {
-            self.active_view = ActiveView::Conversation;
             self.focus_split_pane(pane_id);
             return;
         }
-        if self.split_layout.is_none() && self.current_view_content().as_ref() == Some(&content) {
+        if !self.is_split_visible()
+            && self
+                .current_view_content()
+                .as_ref()
+                .is_some_and(|cur| cur.same_target(&content))
+        {
             self.split_active_content(axis, None);
         } else {
             self.split_active_content(axis, Some(content));
@@ -10938,11 +11162,14 @@ impl AppState {
         axis: SplitAxis,
         target: Option<PaneContent>,
     ) {
-        self.active_view = ActiveView::Conversation;
+        let was_split_visible = self.is_split_visible();
         let second = target
             .filter(|c| self.is_valid_pane_content(c))
-            .or_else(|| self.next_unshown_tab().map(PaneContent::agent));
-        if let Some(layout) = &mut self.split_layout {
+            .or_else(|| self.next_unshown_content(None));
+        self.active_view = ActiveView::Conversation;
+        if was_split_visible
+            && let Some(layout) = &mut self.split_layout
+        {
             layout.split_pane_content(pane_id, axis, second.clone());
             if let Some(ref content) = second {
                 self.ensure_content_loaded_for_pane(content);
@@ -10964,14 +11191,43 @@ impl AppState {
     pub fn apply_split_preset_contents(&mut self, contents: Vec<PaneContent>, preset: SplitPreset) {
         let mut valid = Vec::new();
         for c in contents {
-            if self.is_valid_pane_content(&c) && !valid.contains(&c) {
+            if self.is_valid_pane_content(&c) && !valid.iter().any(|v: &PaneContent| v.same_target(&c)) {
                 valid.push(c);
             }
         }
         if valid.len() < 2 {
             for id in self.visual_workspace_tabs() {
                 let candidate = PaneContent::agent(id);
-                if self.is_valid_pane_content(&candidate) && !valid.contains(&candidate) {
+                if self.is_valid_pane_content(&candidate)
+                    && !valid.iter().any(|v| v.same_target(&candidate))
+                {
+                    valid.push(candidate);
+                    if valid.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+        }
+        if valid.len() < 2 && cfg!(tpui_ghostty) && self.selected_directory().is_some() {
+            let ws = self
+                .terminal_tabs
+                .workspace
+                .clone()
+                .or_else(|| self.selected_workspace_id.clone());
+            for term in self.tab_terminals() {
+                let candidate = PaneContent::terminal(Some(term.id.clone()), ws.clone());
+                if !valid.iter().any(|v| v.same_target(&candidate)) {
+                    valid.push(candidate);
+                    if valid.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+        }
+        if valid.len() < 2 {
+            for tab in &self.browser.tabs {
+                let candidate = PaneContent::browser(Some(tab.browser_id.clone()));
+                if !valid.iter().any(|v| v.same_target(&candidate)) {
                     valid.push(candidate);
                     if valid.len() >= 2 {
                         break;
@@ -10986,6 +11242,9 @@ impl AppState {
         let Some(layout) = SplitLayout::from_preset_contents(&valid, preset) else {
             return;
         };
+        if self.split_layout.is_some() {
+            self.clear_split_docks();
+        }
         self.active_view = ActiveView::Conversation;
         self.split_layout = Some(layout);
         for content in &valid {
@@ -11089,7 +11348,7 @@ impl AppState {
                 .workspace
                 .clone()
                 .filter(|id| self.workspaces.contains_key(id));
-            let colors = crate::protocol::TerminalColors::from(&self.palette);
+            let colors = crate::protocol::TerminalColors::from(&self.terminal_palette());
             self.send_cmd(UiCommand::CreateTerminal {
                 cwd,
                 workspace,
@@ -11967,16 +12226,25 @@ impl AppState {
             self.terminal_tabs.error = None;
             // The daemon rejects unknown workspace IDs and looks up workspaces by folder.
             let workspace = self.terminal_tabs.workspace.clone().filter(|id| self.workspaces.contains_key(id));
-            let colors = crate::protocol::TerminalColors::from(&self.palette);
+            let colors = crate::protocol::TerminalColors::from(&self.terminal_palette());
             self.send_cmd(UiCommand::CreateTerminal { cwd, workspace, rows: 24, cols: 80, colors, quick: None });
         }
     }
 
+    /// Resolves the active terminal color scheme (independent of the app theme unless `MatchApp`).
+    pub fn terminal_palette(&self) -> crate::theme::TerminalPalette {
+        crate::theme::TerminalPalette::resolve(self.config.terminal_theme, &self.palette)
+    }
+
     pub fn terminal_has_focus(&self, ctx: &egui::Context) -> bool {
         let has_focus = |dock: &TerminalDock| dock.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)));
-        let split_focused = self.active_view == ActiveView::Conversation
-            && self.is_split()
-            && self.split_terminal_docks.values().any(has_focus);
+        let split_focused = self.is_split_visible()
+            && self
+                .split_layout
+                .as_ref()
+                .filter(|layout| layout.active_content().is_some_and(PaneContent::is_terminal))
+                .and_then(|layout| self.split_terminal_docks.get(&layout.active_pane))
+                .is_some_and(has_focus);
         (self.active_view == ActiveView::Terminal && has_focus(&self.terminal_dock)
             || split_focused
             || self.quick_terminal.open_id().is_some() && has_focus(&self.quick_terminal.dock))
@@ -13562,6 +13830,7 @@ impl AppState {
     pub fn toggle_zen_mode(&mut self, ctx: &egui::Context) {
         self.config.zen_mode = !self.config.zen_mode;
         self.config.save();
+        self.changes.pane(crate::pane::Pane::Sidebar);
         ctx.request_repaint();
     }
 
@@ -13796,6 +14065,12 @@ pub fn format_compact_count(n: usize) -> String {
     } else {
         n.to_string()
     }
+}
+
+/// Background work items that wait rather than run (such as heartbeats).
+fn waiting_background_work(snap: &AgentSnapshot) -> usize {
+    snap.background_work
+        .map_or(0, |work| work.count.saturating_sub(work.running_count.unwrap_or(work.count)))
 }
 
 /// How long before `now` something happened, such as "5m" or "3d".

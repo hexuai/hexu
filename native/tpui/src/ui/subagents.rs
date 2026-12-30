@@ -207,6 +207,27 @@ pub fn pill(
     parts: &[(Mark, String)],
     open: bool,
 ) -> Response {
+    pill_with_sense(ui, state, p, parts, open, Sense::click())
+}
+
+pub fn draggable_pill(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    parts: &[(Mark, String)],
+    open: bool,
+) -> Response {
+    pill_with_sense(ui, state, p, parts, open, Sense::click_and_drag())
+}
+
+fn pill_with_sense(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    parts: &[(Mark, String)],
+    open: bool,
+    sense: Sense,
+) -> Response {
     let font = ui_font(Weight::Regular, 12.0);
     let texts: Vec<_> = parts
         .iter()
@@ -224,7 +245,7 @@ pub fn pill(
         })
         .collect();
     let gaps = PART_GAP * (parts.len() - 1) as f32;
-    let (rect, resp, color) = pill_frame(ui, p, gaps + widths.iter().sum::<f32>(), open);
+    let (rect, resp, color) = pill_frame_with_sense(ui, p, gaps + widths.iter().sum::<f32>(), open, sense);
     let cy = rect.center().y;
     let mut x = rect.left();
     for (((mark, _), text), width) in parts.iter().zip(texts).zip(widths) {
@@ -248,8 +269,18 @@ pub fn pill(
 /// The border and fill of a pill whose content is `width` wide. Returns where the content goes and
 /// the colour of its text.
 pub fn pill_frame(ui: &mut Ui, p: &Palette, width: f32, open: bool) -> (Rect, Response, egui::Color32) {
+    pill_frame_with_sense(ui, p, width, open, Sense::click())
+}
+
+fn pill_frame_with_sense(
+    ui: &mut Ui,
+    p: &Palette,
+    width: f32,
+    open: bool,
+    sense: Sense,
+) -> (Rect, Response, egui::Color32) {
     let size = Vec2::new((2.0 * PAD + width).ceil(), ui_row(CONTROL_HEIGHT));
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
     let hot = resp.hovered() || resp.has_focus() || open;
     let fill = p.surface1.blend(hover_fill(p).gamma_multiply(motion::hover(resp.id, hot)));
     let radius = CornerRadius::same((rect.height() * 0.5) as u8);

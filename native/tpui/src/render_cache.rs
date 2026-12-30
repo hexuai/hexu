@@ -1128,7 +1128,11 @@ pub fn compute_frame_key(
             | ((state.config.content_width as u64) << 32)
             | (u64::from(state.config.user_bubble_percent) << 40),
     );
-    h = hash_u64(h, u64::from(state.config.terminal_font_size.to_bits()));
+    h = hash_u64(
+        h,
+        u64::from(state.config.terminal_font_size.to_bits())
+            | ((state.config.terminal_theme as u64) << 32),
+    );
     h = hash_u64(h, state.mono_font.changes);
 
     // Selection & connection

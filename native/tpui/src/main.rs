@@ -497,7 +497,7 @@ impl eframe::App for PaseoApp {
             let now = self.state.start_instant.elapsed().as_secs_f64();
             let previous = frame.info().cpu_usage;
             let stats = &mut self.state.frame_stats;
-            stats.begin_frame(now, perf::cpu_time(), previous, eframe::egui_wgpu::winit::thread_time());
+            stats.begin_frame(now, perf::cpu_time, previous, eframe::egui_wgpu::winit::thread_time());
         }
         #[cfg(target_os = "ios")]
         {

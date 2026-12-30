@@ -37,7 +37,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, SelectStyle, TextButton,
     cached_no_wrap_galley, context_menu, copy_button, dialog_backdrop, diff_sign_width,
     empty_state, hairline, has_open_menu, label_at, menu_row, menu_separator, muted,
-    neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon, paint_meter,
+    neutral_fill, paint_cached_text, paint_file_icon, paint_focus_ring, paint_hover, paint_icon, paint_meter,
     paint_path, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
     row_galley_top, scroll_with_key, search_field, segmented_control, select,
     show_with_end_fades, tooltip,
@@ -117,7 +117,11 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         TabAction::Refresh => state.refresh_explorer_for_selected(),
         TabAction::SplitCua(axis) => {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
-            state.open_content_in_split(content, axis);
+            state.split_content_tab(content, axis);
+        }
+        TabAction::OpenCuaInSplit => {
+            let content = PaneContent::cua(state.selected_workspace_id.clone());
+            state.open_content_in_split(content, SplitAxis::Horizontal);
         }
         TabAction::MoveCuaToPane(pane_id) => {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
@@ -218,6 +222,7 @@ enum TabAction {
     Switch,
     Refresh,
     SplitCua(SplitAxis),
+    OpenCuaInSplit,
     MoveCuaToPane(u64),
     ShowOnlyCua,
     CloseCuaPane(u64),
@@ -267,8 +272,12 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             _ => true,
         };
         let shown = tabs.into_iter().filter(|(tab, ..)| is_shown(*tab));
-        // The refresh button stays clear of the tabs.
-        let room = ui.available_width() - CONTROL_HEIGHT;
+        let can_split_cua = state.explorer.active_tab == ExplorerTab::Cua
+            && state.cua_available()
+            && !(state.is_split_visible() && state.is_split_showing_cua());
+        // The buttons at the end stay clear of the tabs.
+        let buttons = if can_split_cua { CONTROL_HEIGHT * 2.0 + TabStyle::WIDE.gap } else { CONTROL_HEIGHT };
+        let room = ui.available_width() - buttons;
         let fits = |style: &TabStyle| {
             let width = |tab, label, count| {
                 let unread = if tab == ExplorerTab::Board { board_unread } else { 0 };
@@ -298,8 +307,10 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                 ExplorerTab::Cua => "CUA computer use",
                 _ => label,
             };
+            let draggable = tab == ExplorerTab::Cua && state.cua_available();
             let response = if let Some(style) = style {
-                let button = tab_button(ui, p, &pill, style, label, count, unread, active);
+                let sense = if draggable { Sense::click_and_drag() } else { Sense::click() };
+                let button = tab_button(ui, p, &pill, style, label, count, unread, active, sense);
                 if matches!(
                     tab,
                     ExplorerTab::Tasks | ExplorerTab::Subagents | ExplorerTab::Board | ExplorerTab::Cua
@@ -310,13 +321,14 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                 }
             } else {
                 let button = IconButton::new(icon, tip).active(active);
-                let button = if has_small_icons { button.small() } else { button }.show(ui, p);
+                let button = if has_small_icons { button.small() } else { button };
+                let button = if draggable { button.show_draggable(ui, p) } else { button.show(ui, p) };
                 if unread > 0 {
                     paint_unread_corner_badge(ui, p, button.rect, unread);
                 }
                 button
             };
-            if tab == ExplorerTab::Cua && state.cua_available() {
+            if draggable {
                 if response.is_pointer_button_down_on()
                     && ui.input(|i| i.pointer.primary_pressed())
                     && let Some(pos) =
@@ -330,11 +342,28 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                         pos,
                         pos - response.rect.min,
                     );
+                } else if response.drag_started_by(egui::PointerButton::Primary)
+                    && !tab_drag::is_tracking(ui.ctx())
+                    && let Some(origin) = ui.input(|i| {
+                        i.pointer
+                            .press_origin()
+                            .or_else(|| i.pointer.interact_pos())
+                    })
+                {
+                    let content = PaneContent::cua(state.selected_workspace_id.clone());
+                    tab_drag::begin_content_press(
+                        ui.ctx(),
+                        state,
+                        content,
+                        origin,
+                        origin - response.rect.min,
+                    );
                 }
                 let cua_pane = state
                     .split_layout
                     .as_ref()
-                    .and_then(|layout| layout.pane_for_cua());
+                    .and_then(|layout| layout.pane_for_cua())
+                    .filter(|_| state.is_split_visible());
                 context_menu(&response, |ui| {
                     let row = |ui: &mut Ui, icon: Icon, label: &str| {
                         menu_row(
@@ -386,6 +415,13 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                 .clicked()
             {
                 action = TabAction::Refresh;
+            }
+            if can_split_cua
+                && IconButton::new(Icon::Columns2, "Open CUA in split pane")
+                    .show(ui, p)
+                    .clicked()
+            {
+                action = TabAction::OpenCuaInSplit;
             }
         });
     });
@@ -508,16 +544,22 @@ fn tab_button(
     count: usize,
     unread: usize,
     active: bool,
+    sense: Sense,
 ) -> Response {
     let text = TabText::new(ui, p, style, label, count, unread);
     let label_w = text.name.size().x;
     let size = Vec2::new(text.width(style), CONTROL_HEIGHT);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
     let hovered = resp.hovered() || resp.has_focus();
     if p.win2k {
         crate::win2k::paint_tab(ui.painter(), rect, active);
         if hovered {
             crate::win2k::paint_focus(ui.painter(), rect.shrink(3.0), p.foreground);
+        }
+    } else if p.winxp {
+        crate::winxp::paint_tab(ui.painter(), rect, active, hovered);
+        if resp.has_focus() {
+            paint_focus_ring(ui, p, rect.shrink(2.0), &resp);
         }
     } else {
         let bare = !active || pill.select(ui, resp.id, rect);

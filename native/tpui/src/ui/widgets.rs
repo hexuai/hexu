@@ -689,6 +689,11 @@ impl<'a> IconButton<'a> {
         self.paint(ui, p, rect, resp)
     }
 
+    pub fn show_draggable(self, ui: &mut Ui, p: &Palette) -> Response {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(self.size), Sense::click_and_drag());
+        self.paint(ui, p, rect, resp)
+    }
+
     /// Paints and senses the button at `center` without taking layout space.
     pub fn show_at(self, ui: &Ui, p: &Palette, center: Pos2, id: Id) -> Response {
         let rect = snapped_square(ui, center, self.size);
@@ -3363,7 +3368,8 @@ fn segmented_control_inner<T: Copy + PartialEq>(
 ) -> Option<T> {
     const PAD_X: f32 = 10.0;
     const TIGHT_PAD_X: f32 = 5.0;
-    const INSET: f32 = 2.0;
+    // The buttons of the classic Windows themes have no track around them.
+    let inset = if p.win2k || p.winxp { 0.0 } else { 2.0 };
     let galleys = |font: &FontId| -> Vec<_> {
         let galley = |(value, label): &(T, &str)| {
             let strong = *value == current || p.win2k || p.winxp;
@@ -3375,7 +3381,7 @@ fn segmented_control_inner<T: Copy + PartialEq>(
     let widths = |galleys: &[Arc<egui::Galley>], pad: f32| -> Vec<f32> {
         galleys.iter().map(|g| (g.size().x + 2.0 * pad).ceil()).collect()
     };
-    let room = ui.available_width() - 2.0 * INSET;
+    let room = ui.available_width() - 2.0 * inset;
     let mut font = ui_font(Weight::Medium, 12.0);
     let mut texts = galleys(&font);
     let mut cells = widths(&texts, PAD_X);
@@ -3393,7 +3399,7 @@ fn segmented_control_inner<T: Copy + PartialEq>(
     }
     let (galleys, widths) = (texts, cells);
     let size = Vec2::new(
-        widths.iter().sum::<f32>() + 2.0 * INSET,
+        widths.iter().sum::<f32>() + 2.0 * inset,
         ui_row(CONTROL_HEIGHT),
     );
     let (rect, slot) = ui.allocate_exact_size(size, Sense::hover());
@@ -3412,11 +3418,11 @@ fn segmented_control_inner<T: Copy + PartialEq>(
     }
     let mut picked = None;
     let pill = motion::Pill::new(ui, slot.id.with("pill"));
-    let mut x = rect.left() + INSET;
+    let mut x = rect.left() + inset;
     for (((value, label), galley), width) in choices.iter().zip(galleys).zip(widths) {
         let cell = Rect::from_min_size(
-            Pos2::new(x, rect.top() + INSET),
-            Vec2::new(width, rect.height() - 2.0 * INSET),
+            Pos2::new(x, rect.top() + inset),
+            Vec2::new(width, rect.height() - 2.0 * inset),
         );
         x += width;
         let resp = ui.interact(cell, slot.id.with(*label), Sense::click());
@@ -3427,7 +3433,6 @@ fn segmented_control_inner<T: Copy + PartialEq>(
         }
         if p.win2k {
             // Toggle buttons side by side, of which one is latched.
-            let cell = cell.expand2(Vec2::new(0.0, INSET));
             let held = resp.is_pointer_button_down_on();
             let edge = if selected || held { Edge::Pressed } else { Edge::Raised };
             win2k::paint_bevel(ui.painter(), cell, win2k::FACE, edge);
@@ -3439,7 +3444,6 @@ fn segmented_control_inner<T: Copy + PartialEq>(
                 win2k::paint_focus(ui.painter(), cell.shrink(4.0), Color32::BLACK);
             }
         } else if p.winxp {
-            let cell = cell.expand2(Vec2::new(0.0, INSET));
             let held = resp.is_pointer_button_down_on();
             winxp::paint_button(
                 ui.painter(),

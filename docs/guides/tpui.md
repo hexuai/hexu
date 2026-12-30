@@ -47,9 +47,9 @@ Agent, terminal, browser, and CUA tabs split identically: drag to viewport/pane 
 
 Agents use Paseo tools on these tabs (incl. stock daemons): `browser_*` (incl. frames; off until enabled in daemon settings or empty browser tab; agent-clicked popups open as background tabs), `capture_terminal`, `send_terminal_keys`. Page `confirm`/`prompt` works for user clicks/typing; under agent control, auto-denies and reports to agent.
 
-Right-click links to copy or **Open in → Built-in/External browser**; left-click default in **Settings → Chat → Links** (**Open in → Settings**); Ctrl/Cmd-click opens externally. Defaults to bundled JetBrains Mono; **Settings → Text and layout** sets installed monospace font and terminal size; box/block/arrow glyphs join on pixel edges; low-contrast text flips light/dark.
+Right-click links to copy or **Open in → Built-in/External browser**; left-click default in **Settings → Chat → Links** (**Open in → Settings**); Ctrl/Cmd-click opens externally. Defaults to bundled JetBrains Mono and **White on Black** terminal colors across all app themes; **Settings → Appearance → Terminal style** picks the terminal scheme independently, **Settings → Text and layout** sets installed monospace font and terminal size; box/block/arrow glyphs join on pixel edges; low-contrast text flips light/dark.
 
-**Ctrl+\`**, palette **Quick terminal**, or backtick when no text field or terminal has focus toggles the workspace Quick Terminal (runs until `exit`; dark translucent except Win 2000; disabling in **Settings → Plugins** shows as a tab).
+**Ctrl+\`**, palette **Quick terminal**, or backtick when no text field or terminal has focus toggles the workspace Quick Terminal (runs until `exit`; uses the selected terminal style, translucent except Win 2000; disabling in **Settings → Plugins** shows as a tab).
 
 ## Skills
 
@@ -155,12 +155,17 @@ First scan reads all transcripts + Paseo history (minutes); open TPUI refreshes 
 
 ## Plugins and YOLO mode
 
+**Settings → Plugins** counts installed and enabled daemon plugins and known updates. **All** also shows built-in pages and directory entries loaded through **Discover**. Search by name, ID, description, source, author or category.
+
+- Select a card to inspect its source, preview, capabilities, UI choice and diagnostics. Select the preview to enlarge it. Use the arrow keys to switch screenshots and Escape to close. Without a screenshot, the preview illustrates the interface with sample data.
+- A daemon plugin’s switch controls the plugin on the host. Open its details to restart it or read its log. A standalone page’s switch controls its visibility in this app. Use **Remove** and confirm to uninstall a plugin. Required plugins stay enabled and installed.
+- In **Discover**, select **Install** and review the source. Choose **Trust and install** only if you trust the plugin to run with the daemon’s permissions.
+- Choose **Check for updates** on supported daemons. **Updates** lists available changes. **Update** applies the revision proposed by the daemon. Local checkouts stay under your control. Bundled plugins update with TurboPaseo.
+
 - **YOLO mode** (sidebar; hide in **Settings → Plugins**): auto-approve 15 min, 30 min, 1 h, or **Until turned off** (timer, **Add 15 min**, **Keep on**); `/yolo`, `/yolo off`, `/yolo log`. Shows if the daemon's `paseo-yolo` is on and can turn it off; for its UI open row → **Plugin UI** → **Turn on** (compile if prompted).
-- **Settings → Plugins → Browse:** search registry (name/author/category) → **Install**, review → **Trust and install** (runs with daemon permissions).
 - **Aliases** (`paseo-alias`): lists slash commands (search at >=6); appears after save, keeping form text+error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
 - **Daybreak / nested:** `paseo-daybreak` adds Codex **Daybreak** on New workspace (even with **Plugin UI**; other compiled-plugin composer items show in chats only). `nested-workspaces` is web-only (TPUI nests natively).
 - **Subscriptions** (`paseo-subscriptions`): accounts/limits, **Add account** (Claude, Codex, Grok Build, Antigravity, Muse Code), re-auth/rename/remove/confirmed banked reset; API keys, Azure/Bedrock/Vertex, proxies, shared session folders, and order stay on plugin page.
-- **Settings → Plugins** lists plugins (failed first with errors) and slot diagrams; click inspects slots, switches UI, opens page/log, restarts, removes.
 
 ## Bug reports
 
@@ -197,7 +202,7 @@ Captures crash logs and can run an agent (most-used agent/model/thinking) to tri
 
 ### Vibe mode
 
-**Vibe mode** (`Ctrl+Shift+J`): agents as record grooves/typefaces; actions play notes, pointer bends light, old captions drift. Repeating phrase = question (`J` jumps), resolving chord = done, silence = idle. Hold Space to dictate (release sends; tap stays open until Enter), ducking music 50%; words fly into label and pulse on send. Other boxes use `Ctrl+D`/mic. Entry and exit leave YOLO mode unchanged; the top bar's lightning button turns it on.
+**Vibe mode** (`Ctrl+Shift+J`, sidebar footer disc): agents as record grooves/typefaces; actions play notes, pointer bends light, old captions drift. Repeating phrase = question (`J` jumps), resolving chord = done, silence = idle. Hold Space to dictate (release sends; tap stays open until Enter), ducking music 50%; words fly into label and pulse on send. Other boxes use `Ctrl+D`/mic. Entry and exit leave YOLO mode unchanged; the top bar's lightning button turns it on.
 
 Top bar / `S` crossfades (2 s) 9 styles ([recorded notes](../../native/tpui/assets/instruments) + local synth; macOS/Windows default audio, macOS prompts once for mic; Linux PipeWire/PulseAudio/ALSA/FFmpeg): **Orbit** (organ swells, cellos, violins), **Focus** (upright piano, drone), **Drive** (kick, synth bass, backbeat claps), **Reggae** (steelpan, offbeat guitar, organ), **Jazz** (muted trumpet, upright bass, brushed drums), **Chiptune** (C64 SID arps, sawtooth bass), **Marimba** (wooden bars, hand drums), **Erhu** (erhu, guzheng, dizi flute, pipa tremolo), **Classic** (bells on read, louder plucks on bigger edits, drums on commands).
 
@@ -229,7 +234,7 @@ Double-click side-panel edge to fit visible text. Animations (slides, folds, row
 
 Animated frames sync to refresh. Disabling **Settings → Appearance → VSync** redraws focused windows uncapped (more power, possible tearing; `--renderer glow` needs restart, ignored on Wayland). **Max FPS** (`Uncapped`, presets, 15-1000) caps animated repaints without waking idle frames or delaying input (min with VSync).
 
-**Zen mode** (`Ctrl+Shift+H`, top-right leaf, **Settings → Appearance**, `Ctrl+K`) makes window grayscale and still (stops spinners/pulses/cursor/scroll; hides turbine/traffic graph/Arena duel; locks Vibe to Potato; replaces dot colors with shapes for failed/rate-limited/finished/idle; browser animations continue); off restores theme/motion.
+**Zen mode** (`Ctrl+Shift+H`, sidebar footer leaf, **Settings → Appearance**, `Ctrl+K`) makes window grayscale and still (stops spinners/pulses/cursor/scroll; hides turbine/traffic graph/Arena duel; locks Vibe to Potato; replaces dot colors with shapes for failed/rate-limited/finished/idle; browser animations continue); off restores theme/motion.
 
 Tabs activate on mouse-down. Linux with unlimited `ulimit -l` locks memory out of swap until >1/16 RAM.
 

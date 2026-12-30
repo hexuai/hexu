@@ -164,8 +164,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
 
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
         let footer_width = ui.max_rect().width();
-        let vibe_extra = if state.vibe.shows_dock_orb() { 26.0 } else { 0.0 };
-        let separate_status = footer_width < 188.0 + ui_row(185.0) + vibe_extra;
+        let separate_status = footer_width < 240.0 + ui_row(185.0);
         let footer_height = ui_row(28.0)
             + FOOTER_CONTROLS_HEIGHT
             + if separate_status { ui_row(22.0) } else { 0.0 };
@@ -2944,11 +2943,15 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     // The buttons end level with the page card.
     let cy = bar.bottom() - 22.0;
     let id = ui.scope_id();
-    let mut x = bar.right() - ROW_INSET_X - 14.0;
-    let button_step = 26.0;
+    let has_yolo = state.config.builtin_plugin_uis.use_yolo();
+    let compact_row = has_yolo && bar.width() < 233.0;
+    let button_step = if compact_row { 24.0 } else { 26.0 };
+    let util_pad = if compact_row { 13.0 } else { 14.0 };
+    let mut extra_gap = if compact_row { 4.0 } else { 7.0 };
+    let mut x = bar.right() - ROW_INSET_X - util_pad;
     let utility_group = Rect::from_min_max(
-        Pos2::new(x - 3.0 * button_step - 14.0, cy - 14.0),
-        Pos2::new(x + 14.0, cy + 14.0),
+        Pos2::new(x - 3.0 * button_step - util_pad, cy - 14.0),
+        Pos2::new(x + util_pad, cy + 14.0),
     );
     ui.painter().rect(
         utility_group,
@@ -3003,9 +3006,8 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         .accent(state.update_ready)
         .show_at(ui, p, Pos2::new(x, cy), id.with("restart"))
         .clicked();
-    let mut extra_gap = 7.0;
-    if state.config.builtin_plugin_uis.use_yolo() {
-        x -= button_step + 7.0;
+    if has_yolo {
+        x -= button_step + extra_gap;
         extra_gap = 0.0;
         let left = state.yolo_until.map(|until| (until - state.frame_now_secs).max(0) / 60 + 1);
         let yolo_tip = if let Some(minutes) = left.filter(|_| state.yolo_mode) {
@@ -3033,22 +3035,45 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
             state.request_toggle_yolo_mode();
         }
     }
-    let first_icon = bar.left() + ROW_INSET_X + 12.0 + button_step;
+    x -= button_step + extra_gap;
     if state.vibe.shows_dock_orb() {
-        x = (x - button_step - extra_gap).max(first_icon);
-        extra_gap = 0.0;
-        super::vibe::show_dock_orb(ui, state, p, Pos2::new(x, cy), id.with("vibe_dock"));
+        super::vibe::show_dock_orb(ui, state, p, Pos2::new(x, cy), id.with("vibe"));
+    } else {
+        let vibe_resp = IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
+            .small()
+            .shortcut("Ctrl+Shift+J")
+            .active(state.vibe.is_running())
+            .show_at(ui, p, Pos2::new(x, cy), id.with("vibe"));
+        state.vibe.set_dock_rect(vibe_resp.rect);
+        if vibe_resp.clicked() {
+            let ctx = ui.ctx().clone();
+            state.toggle_vibe_mode(&ctx);
+        }
     }
+    x -= button_step;
+    let zen = if state.config.zen_mode {
+        IconButton::new(Icon::Leaf, "Leave Zen mode").small().active(true)
+    } else {
+        IconButton::new(Icon::Leaf, "Zen mode. Shades of grey, no animations.").small()
+    };
+    if zen
+        .shortcut("Ctrl+Shift+H")
+        .show_at(ui, p, Pos2::new(x, cy), id.with("zen"))
+        .clicked()
+    {
+        let ctx = ui.ctx().clone();
+        state.toggle_zen_mode(&ctx);
+    }
+    let first_icon = bar.left() + ROW_INSET_X + 12.0 + button_step;
     let mut plugin_event = None;
     if state.config.experimental_aot_plugins {
-        let mut gap = extra_gap;
         let plugins = state.aot_plugins.loaded_outputs().filter(|(plugin_id, _)| state.lists_compiled(plugin_id));
         for (plugin_id, item) in plugins.flat_map(|(id, out)| out.footer_icons.iter().map(move |item| (id, item))) {
-            let next = x - button_step - gap;
+            let next = x - button_step;
             if next < first_icon {
                 break;
             }
-            (x, gap) = (next, 0.0);
+            x = next;
             let id = id.with((plugin_id, &item.id));
             if let Some(event) = plugin_aot::show_footer_icon(ui, p, item, Pos2::new(x, cy), id) {
                 plugin_event = Some((plugin_id.to_owned(), event));

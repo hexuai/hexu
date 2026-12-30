@@ -531,6 +531,7 @@ fn render_leaf(
                     state,
                     pane_id,
                     id.as_deref(),
+                    is_active,
                 ) {
                     visible_browsers.push(bid);
                 }
@@ -605,6 +606,9 @@ fn swap_rows(ui: &mut Ui, state: &AppState, p: &Palette, pane_id: u64) -> Option
 /// shows the tab already. Returns the picked one.
 pub(super) fn replace_rows(ui: &mut Ui, state: &AppState, p: &Palette, own: Option<u64>) -> Option<u64> {
     let mut picked = None;
+    if !state.is_split_visible() {
+        return None;
+    }
     for (pane_id, name) in pane_names(state) {
         let label = format!("Show in place of {name}");
         let row = MenuRow { icon: Some(Icon::LayoutGrid), label: &label, ..Default::default() };
@@ -655,6 +659,11 @@ fn render_pane_header(
     let header_hot = pointer_in(ui, rect);
     // The free part of the header focuses and drags the pane. The controls lie on top of it.
     let grip = ui.interact(rect, id.with("grip"), Sense::click_and_drag());
+    let grip = if !tab_drag::is_active(ui.ctx()) {
+        grip.on_hover_cursor(CursorIcon::Grab)
+    } else {
+        grip
+    };
     let mut right = rect.right() - 14.0;
     // The keys work on the active pane only.
     let key = |shortcut: &'static str| if is_active { shortcut } else { "" };
@@ -806,9 +815,10 @@ fn render_pane_header(
         WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), &title_text)
     });
     let popup_id = id.with("picker_popup");
-    if (picker_resp.is_pointer_button_down_on() || grip.is_pointer_button_down_on())
-        && ui.input(|i| i.pointer.primary_pressed())
+    let grip_hit = |pos: Pos2| grip.is_pointer_button_down_on() && pos.x <= right;
+    if ui.input(|i| i.pointer.primary_pressed())
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+        && (picker_resp.is_pointer_button_down_on() || grip_hit(pos))
     {
         tab_drag::begin_pane_press(
             ui.ctx(),
@@ -817,6 +827,24 @@ fn render_pane_header(
             content.cloned(),
             pos,
             (pos.x - picker_rect.left()).clamp(0.0, picker_rect.width()),
+        );
+    } else if (picker_resp.drag_started_by(egui::PointerButton::Primary)
+        || grip.drag_started_by(egui::PointerButton::Primary))
+        && !tab_drag::is_tracking(ui.ctx())
+        && let Some(origin) = ui.input(|i| {
+            i.pointer
+                .press_origin()
+                .or_else(|| i.pointer.interact_pos())
+        })
+        && (picker_rect.contains(origin) || origin.x <= right)
+    {
+        tab_drag::begin_pane_press(
+            ui.ctx(),
+            state,
+            pane_id,
+            content.cloned(),
+            origin,
+            (origin.x - picker_rect.left()).clamp(0.0, picker_rect.width()),
         );
     }
     if tab_drag::dragged_pane(ui.ctx()) == Some(pane_id) {
@@ -1614,5 +1642,656 @@ mod tests {
         assert_eq!(state.active_view, ActiveView::Terminal);
         assert_eq!(state.terminal_tabs.selected.as_deref(), Some("term-1"));
         let _ = term_pane;
+    }
+
+    fn unified_split_fixture() -> (
+        egui::Context,
+        AppState,
+        tokio::sync::mpsc::UnboundedReceiver<crate::client::UiCommand>,
+        tokio::sync::mpsc::UnboundedReceiver<crate::browser::BrowserCommand>,
+    ) {
+        use crate::browser::{BrowserHandle, BrowserTabSummary};
+        use crate::client::DaemonClientHandle;
+        use crate::plugins::PluginListItem;
+        use crate::protocol::{TerminalInfo, WorkspaceDescriptor};
+
+        let ctx = egui::Context::default();
+        crate::ui::accept_slow_clicks(&ctx);
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.config.animate_interface = false;
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+        state.connection = ConnectionState::Connected(Default::default());
+        state.workspaces.insert(
+            "ws-1".into(),
+            WorkspaceDescriptor {
+                id: "ws-1".into(),
+                name: "main".into(),
+                workspace_directory: Some("/tmp/ws".into()),
+                ..Default::default()
+            },
+        );
+        state.selected_workspace_id = Some("ws-1".into());
+        state.plugins.push(PluginListItem {
+            id: crate::cua::PLUGIN.into(),
+            name: Some("CUA Driver".into()),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        for (id, title) in [("ag-0", "Main Agent"), ("ag-1", "Helper Agent")] {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                provider: "claude".into(),
+                cwd: "/tmp/ws".into(),
+                status: "idle".into(),
+                workspace_id: Some("ws-1".into()),
+                title: Some(title.into()),
+                ..Default::default()
+            };
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snap, None));
+            state.open_tabs.push(id.into());
+        }
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        state.select_agent("ag-0".into());
+
+        state.terminal_tabs.workspace = Some("ws-1".into());
+        state.terminal_tabs.cwd = Some("/tmp/ws".into());
+        state.terminal_tabs.listed = true;
+        state.terminal_tabs.entries = vec![
+            TerminalInfo {
+                id: "term-1".into(),
+                name: "ShellOne".into(),
+                title: Some("ShellOne".into()),
+                cwd: "/tmp/ws".into(),
+                is_script: Some(false),
+            },
+            TerminalInfo {
+                id: "term-2".into(),
+                name: "ShellTwo".into(),
+                title: Some("ShellTwo".into()),
+                cwd: "/tmp/ws".into(),
+                is_script: Some(false),
+            },
+        ];
+        state.terminal_tabs.selected = Some("term-1".into());
+
+        let (handle, browser_cmds) = BrowserHandle::for_tests();
+        state.browser.handle = Some(handle);
+        state.browser.tabs = vec![
+            BrowserTabSummary {
+                browser_id: "br-1".into(),
+                workspace_id: "ws-1".into(),
+                url: "http://localhost:3000/".into(),
+                title: "WebApp".into(),
+                ..BrowserTabSummary::default()
+            },
+            BrowserTabSummary {
+                browser_id: "br-2".into(),
+                workspace_id: "ws-1".into(),
+                url: "http://localhost:8080/docs".into(),
+                title: "DocsPage".into(),
+                ..BrowserTabSummary::default()
+            },
+        ];
+        state.browser.selected_tab_id = Some("br-1".into());
+        (ctx, state, cmd_rx, browser_cmds)
+    }
+
+    fn run_frame_shapes(
+        ctx: &egui::Context,
+        state: &mut AppState,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1350.0, 820.0))),
+            time: Some(ctx.input(|i| i.time) + 1.0 / 60.0),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| render_app(ui, state));
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    fn find_tab_text_center(
+        state: &AppState,
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+    ) -> Pos2 {
+        let min_y = crate::ui::titlebar::top_offset(state);
+        let max_y = min_y + crate::ui::sidebar::BAR_HEIGHT;
+        shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == needle && t.pos.y >= min_y && t.pos.y <= max_y =>
+                {
+                    let visible = t.visual_bounding_rect().intersect(s.clip_rect);
+                    (visible.width() > 2.0 && visible.height() > 2.0).then(|| visible.center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!("expected visible tab label {needle:?} in y=[{min_y}, {max_y}]")
+            })
+    }
+
+    fn simulate_drag(ctx: &egui::Context, state: &mut AppState, from: Pos2, to: Pos2) {
+        let mods = egui::Modifiers::NONE;
+        run_frame_shapes(ctx, state, vec![egui::Event::PointerMoved(from)]);
+        run_frame_shapes(
+            ctx,
+            state,
+            vec![egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: mods,
+            }],
+        );
+        let mid = from.lerp(to, 0.35);
+        run_frame_shapes(ctx, state, vec![egui::Event::PointerMoved(mid)]);
+        run_frame_shapes(ctx, state, vec![egui::Event::PointerMoved(to)]);
+        assert!(
+            crate::ui::tab_drag::is_active(ctx),
+            "drag from {from:?} to {to:?} should be active before release"
+        );
+        run_frame_shapes(
+            ctx,
+            state,
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: mods,
+            }],
+        );
+        run_frame_shapes(ctx, state, Vec::new());
+    }
+
+    #[test]
+    fn pointer_drag_to_split_works_for_all_tab_types_and_pairwise_combinations() {
+        use crate::state::{ActiveView, ExplorerTab};
+
+        let (ctx, mut state, _cmd_rx, _br_rx) = unified_split_fixture();
+        state.show_left_sidebar = false;
+        state.show_right_explorer = true;
+        // Wide enough for the names of the tabs.
+        state.right_explorer_width = 430.0;
+        state.explorer.active_tab = ExplorerTab::Cua;
+        let right_edge = Pos2::new(820.0, 400.0);
+
+        // 1-3 & 5 test dragging terminal tabs from the top tab bar (shown when libghostty-vt is built).
+        #[cfg(tpui_ghostty)]
+        {
+            // 1. Drag Terminal tab ("ShellOne") onto Agent conversation right edge -> Agent + Terminal.
+            let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
+            let shell1_pos = find_tab_text_center(&state, &shapes, "ShellOne");
+            simulate_drag(&ctx, &mut state, shell1_pos, right_edge);
+            assert!(state.is_split_visible());
+            assert!(state.split_layout.as_ref().unwrap().pane_for_agent("ag-0").is_some());
+            assert!(state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").is_some());
+
+            // 2. From single Terminal view ("ShellOne"), drag Terminal tab ("ShellTwo") onto right edge -> Terminal + Terminal.
+            state.unsplit_to_content(Some(PaneContent::terminal(Some("term-1".into()), Some("ws-1".into()))));
+            assert_eq!(state.active_view, ActiveView::Terminal);
+            let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
+            let shell2_pos = find_tab_text_center(&state, &shapes, "ShellTwo");
+            simulate_drag(&ctx, &mut state, shell2_pos, right_edge);
+            assert!(state.is_split_visible());
+            assert!(state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").is_some());
+            assert!(state.split_layout.as_ref().unwrap().pane_for_terminal("term-2").is_some());
+
+            // 3. From single Terminal view ("ShellOne"), drag Browser tab ("WebApp") onto right edge -> Terminal + Browser.
+            state.unsplit_to_content(Some(PaneContent::terminal(Some("term-1".into()), Some("ws-1".into()))));
+            let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
+            let webapp_pos = find_tab_text_center(&state, &shapes, "WebApp");
+            simulate_drag(&ctx, &mut state, webapp_pos, right_edge);
+            assert!(state.is_split_visible());
+            assert!(state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").is_some());
+            assert!(state.split_layout.as_ref().unwrap().pane_for_browser("br-1").is_some());
+        }
+
+        // 4. From single Browser view ("WebApp"), drag CUA tab from Right Explorer onto right edge -> Browser + CUA.
+        state.unsplit_to_content(Some(PaneContent::browser(Some("br-1".into()))));
+        assert_eq!(state.active_view, ActiveView::Browser);
+        let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
+        let cua_pos = find_tab_text_center(&state, &shapes, "CUA");
+        simulate_drag(&ctx, &mut state, cua_pos, right_edge);
+        assert!(state.is_split_visible());
+        assert!(state.split_layout.as_ref().unwrap().pane_for_browser("br-1").is_some());
+        assert!(state.split_layout.as_ref().unwrap().pane_for_cua().is_some());
+
+        // 5. From single Terminal view ("ShellOne"), drag Agent tab ("Main Agent") onto right edge -> Terminal + Agent.
+        // Verifies DragSnapshot preserves ActiveView::Terminal across press-selection and discard passes.
+        state.unsplit_to_content(Some(PaneContent::terminal(Some("term-1".into()), Some("ws-1".into()))));
+        assert_eq!(state.active_view, ActiveView::Terminal);
+        let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
+        let agent_pos = find_tab_text_center(&state, &shapes, "Main Agent");
+        simulate_drag(&ctx, &mut state, agent_pos, right_edge);
+        assert!(state.is_split_visible());
+        assert!(
+            state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").is_some(),
+            "terminal view must stay on the left when dragging an agent tab onto it"
+        );
+        assert!(state.split_layout.as_ref().unwrap().pane_for_agent("ag-0").is_some());
+
+        // 6. From single Agent view ("Main Agent"), drag CUA tab onto right edge -> CUA + Agent.
+        state.unsplit_all(Some("ag-0".into()));
+        let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
+        let cua_pos = find_tab_text_center(&state, &shapes, "CUA");
+        simulate_drag(&ctx, &mut state, cua_pos, right_edge);
+        assert!(state.is_split_visible());
+        assert!(state.split_layout.as_ref().unwrap().pane_for_agent("ag-0").is_some());
+        assert!(state.split_layout.as_ref().unwrap().pane_for_cua().is_some());
+
+        // 7. From single Agent view ("Main Agent"), drag Browser tab ("WebApp") onto right edge -> Agent + Browser.
+        state.unsplit_all(Some("ag-0".into()));
+        let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
+        let webapp_pos = find_tab_text_center(&state, &shapes, "WebApp");
+        simulate_drag(&ctx, &mut state, webapp_pos, right_edge);
+        assert!(state.is_split_visible());
+        assert!(state.split_layout.as_ref().unwrap().pane_for_agent("ag-0").is_some());
+        assert!(state.split_layout.as_ref().unwrap().pane_for_browser("br-1").is_some());
+    }
+
+    #[test]
+    fn split_actions_shortcuts_and_no_agent_splits_work_uniformly() {
+        use crate::state::ActiveView;
+
+        let (ctx, mut state, _cmd_rx, _br_rx) = unified_split_fixture();
+
+        // 1. Right-clicking "Split right" on a Terminal tab already in a split actually splits that pane.
+        state.apply_split_preset_contents(
+            vec![
+                PaneContent::agent("ag-0"),
+                PaneContent::terminal(Some("term-1".into()), Some("ws-1".into())),
+            ],
+            SplitPreset::SideBySide,
+        );
+        assert_eq!(state.split_layout.as_ref().unwrap().pane_ids().len(), 2);
+        state.split_content_tab(
+            PaneContent::terminal(Some("term-1".into()), Some("ws-1".into())),
+            SplitAxis::Vertical,
+        );
+        assert_eq!(
+            state.split_layout.as_ref().unwrap().pane_ids().len(),
+            3,
+            "splitting a terminal tab already in a split pane must add a 3rd pane"
+        );
+
+        // 2. While viewing standalone Terminal with a hidden background Conversation split,
+        // Ctrl+\ splits the visible Terminal rather than hijacking the hidden split.
+        state.active_view = ActiveView::Terminal;
+        state.terminal_tabs.selected = Some("term-1".into());
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+        #[cfg(tpui_ghostty)]
+        assert!(
+            state.terminal_has_focus(&ctx),
+            "standalone terminal should have keyboard focus"
+        );
+        run_frame_shapes(
+            &ctx,
+            &mut state,
+            vec![egui::Event::Key {
+                key: egui::Key::Backslash,
+                physical_key: Some(egui::Key::Backslash),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        assert!(state.is_split_visible());
+        assert_eq!(state.split_layout.as_ref().unwrap().pane_ids().len(), 2);
+        assert!(
+            state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").is_some(),
+            "Ctrl+\\ while viewing Terminal must split that Terminal"
+        );
+
+        // 3. Closing the Agent tab in [Agent | Terminal] collapses cleanly to ActiveView::Terminal.
+        state.apply_split_preset_contents(
+            vec![
+                PaneContent::agent("ag-0"),
+                PaneContent::terminal(Some("term-1".into()), Some("ws-1".into())),
+            ],
+            SplitPreset::SideBySide,
+        );
+        state.close_tab("ag-0");
+        assert!(!state.is_split());
+        assert_eq!(state.active_view, ActiveView::Terminal);
+        assert_eq!(state.terminal_tabs.selected.as_deref(), Some("term-1"));
+
+        // 4. Right-clicking an Agent tab while viewing Terminal splits [Terminal | Agent].
+        state.select_agent("ag-1".into());
+        state.active_view = ActiveView::Terminal;
+        state.terminal_tabs.selected = Some("term-1".into());
+        state.split_content_tab(PaneContent::agent("ag-1"), SplitAxis::Horizontal);
+        assert!(state.is_split_visible());
+        assert!(state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").is_some());
+        assert!(state.split_layout.as_ref().unwrap().pane_for_agent("ag-1").is_some());
+
+        // 5. Splits work cleanly even with zero agents (Terminal + Browser, Terminal + Terminal, Browser + CUA).
+        state.agents.clear();
+        state.open_tabs.clear();
+        state.selected_agent_id = None;
+        state.unsplit_to_content(Some(PaneContent::terminal(Some("term-1".into()), Some("ws-1".into()))));
+        state.split_active(SplitAxis::Horizontal, None);
+        assert!(state.is_split_visible());
+        assert!(state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").is_some());
+        #[cfg(tpui_ghostty)]
+        assert!(
+            state.split_layout.as_ref().unwrap().pane_for_terminal("term-2").is_some(),
+            "with no agents, splitting Terminal 1 should pair it with unshown Terminal 2"
+        );
+        #[cfg(not(tpui_ghostty))]
+        assert!(
+            state.split_layout.as_ref().unwrap().pane_for_browser("br-1").is_some(),
+            "without ghostty terminal tabs, splitting pairs with unshown Browser 1"
+        );
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+
+        state.apply_split_preset_contents(
+            vec![
+                PaneContent::browser(Some("br-1".into())),
+                PaneContent::cua(Some("ws-1".into())),
+            ],
+            SplitPreset::SideBySide,
+        );
+        assert!(state.is_split_visible());
+        assert!(!state.split_has_agent_pane());
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+    }
+
+    #[cfg(tpui_ghostty)]
+    #[test]
+    fn split_terminal_focus_routes_to_active_pane_and_surrenders_on_blur() {
+        let (ctx, mut state, _cmd_rx, _br_rx) = unified_split_fixture();
+        state.apply_split_preset_contents(
+            vec![
+                PaneContent::terminal(Some("term-1".into()), Some("ws-1".into())),
+                PaneContent::terminal(Some("term-2".into()), Some("ws-1".into())),
+            ],
+            SplitPreset::SideBySide,
+        );
+        let p1 = state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").unwrap();
+        let p2 = state.split_layout.as_ref().unwrap().pane_for_terminal("term-2").unwrap();
+        state.focus_split_pane(p1);
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+
+        let focus1 = state.split_terminal_docks.get(&p1).and_then(|d| d.focus).unwrap();
+        let focus2 = state.split_terminal_docks.get(&p2).and_then(|d| d.focus).unwrap();
+        assert!(ctx.memory(|m| m.has_focus(focus1)), "pane 1 terminal must have focus");
+        assert!(!ctx.memory(|m| m.has_focus(focus2)), "inactive pane 2 terminal must not have focus");
+
+        // Switching focus to pane 2 routes keyboard focus to pane 2 and surrenders pane 1.
+        state.focus_split_pane(p2);
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+        assert!(ctx.memory(|m| m.has_focus(focus2)), "pane 2 terminal must gain focus on switch");
+        assert!(!ctx.memory(|m| m.has_focus(focus1)), "pane 1 terminal must surrender focus");
+
+        // Ctrl+Shift+\ while pane 2 terminal is focused splits vertically into 3 panes,
+        // Ctrl+Shift+W closes the active pane, and Ctrl+Alt+\ unsplits.
+        run_frame_shapes(
+            &ctx,
+            &mut state,
+            vec![egui::Event::Key {
+                key: egui::Key::Backslash,
+                physical_key: Some(egui::Key::Backslash),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            }],
+        );
+        assert_eq!(state.split_layout.as_ref().unwrap().pane_ids().len(), 3);
+
+        // Focus back to terminal pane 2 and close it via Ctrl+Shift+W.
+        state.focus_split_pane(p2);
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+        assert!(state.terminal_has_focus(&ctx));
+        run_frame_shapes(
+            &ctx,
+            &mut state,
+            vec![egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: Some(egui::Key::W),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            }],
+        );
+        assert_eq!(state.split_layout.as_ref().unwrap().pane_ids().len(), 2);
+
+        // Focus terminal pane 1 and unsplit via Ctrl+Alt+\.
+        state.focus_split_pane(p1);
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+        assert!(state.terminal_has_focus(&ctx));
+        run_frame_shapes(
+            &ctx,
+            &mut state,
+            vec![egui::Event::Key {
+                key: egui::Key::Backslash,
+                physical_key: Some(egui::Key::Backslash),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+            }],
+        );
+        assert!(!state.is_split());
+        assert_eq!(state.active_view, crate::state::ActiveView::Terminal);
+    }
+
+    fn find_pane_header_text_center(
+        state: &AppState,
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+        min_x: f32,
+    ) -> Pos2 {
+        // Split pane headers sit below the custom titlebar and top tab bar.
+        let min_y = crate::ui::titlebar::top_offset(state) + crate::ui::sidebar::BAR_HEIGHT;
+        shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == needle && t.pos.y >= min_y && t.pos.x >= min_x =>
+                {
+                    let visible = t.visual_bounding_rect().intersect(s.clip_rect);
+                    (visible.width() > 2.0 && visible.height() > 2.0).then(|| visible.center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!("expected pane header label {needle:?} at x >= {min_x}, y >= {min_y}")
+            })
+    }
+
+    fn has_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> bool {
+        shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Text(t) => t.galley.text() == needle,
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn dragging_split_pane_headers_swaps_and_repositions_all_pane_types_cleanly() {
+        let (ctx, mut state, _cmd_rx, _br_rx) = unified_split_fixture();
+        state.show_left_sidebar = false;
+        state.show_right_explorer = false;
+
+        // Build a 2x2 grid with all 4 content types:
+        // Top row: [Agent("ag-0") | Terminal("term-1")]
+        // Bottom row: [Browser("br-1") | CUA]
+        state.apply_split_preset_contents(
+            vec![
+                PaneContent::agent("ag-0"),
+                PaneContent::terminal(Some("term-1".into()), Some("ws-1".into())),
+                PaneContent::browser(Some("br-1".into())),
+                PaneContent::cua(Some("ws-1".into())),
+            ],
+            SplitPreset::Grid2x2,
+        );
+        let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
+
+        // 1. Drag Terminal pane header onto Browser pane Center -> swaps Terminal and Browser!
+        let term_hdr = find_pane_header_text_center(&state, &shapes, "ShellOne", 600.0);
+        let browser_hdr = find_pane_header_text_center(&state, &shapes, "WebApp", 0.0);
+        let browser_center = Pos2::new(browser_hdr.x + 260.0, browser_hdr.y + 150.0);
+        let term_pane_before = state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").unwrap();
+        let browser_pane_before = state.split_layout.as_ref().unwrap().pane_for_browser("br-1").unwrap();
+
+        // Mid-drag check: verifies drag ghost and "Swap panes" overlay render visibly.
+        let mods = egui::Modifiers::NONE;
+        run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(term_hdr)]);
+        run_frame_shapes(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: term_hdr,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: mods,
+            }],
+        );
+        run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(term_hdr.lerp(browser_center, 0.3))]);
+        let hover_shapes = run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(browser_center)]);
+        assert_eq!(crate::ui::tab_drag::dragged_pane(&ctx), Some(term_pane_before));
+        assert!(has_text(&hover_shapes, "Swap panes"), "center hover should display Swap panes preview");
+        run_frame_shapes(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: browser_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: mods,
+            }],
+        );
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+
+        let layout = state.split_layout.as_ref().unwrap();
+        assert_eq!(layout.pane_ids().len(), 4, "swap must not duplicate panes");
+        assert_eq!(layout.pane_for_terminal("term-1"), Some(browser_pane_before));
+        assert_eq!(layout.pane_for_browser("br-1"), Some(term_pane_before));
+        assert_eq!(layout.active_pane, browser_pane_before);
+
+        // 2. Drag CUA pane header onto itself -> clean no-op with no drop preview.
+        let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
+        let cua_pane_before = state.split_layout.as_ref().unwrap().pane_for_cua().unwrap();
+        let cua_hdr = find_pane_header_text_center(&state, &shapes, "CUA", 600.0);
+        let cua_self = Pos2::new(cua_hdr.x + 80.0, cua_hdr.y + 120.0);
+        let snapshot_before_self_drag = state.split_layout.clone();
+        run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(cua_hdr)]);
+        run_frame_shapes(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: cua_hdr,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: mods,
+            }],
+        );
+        let self_hover_shapes = run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(cua_self)]);
+        assert_eq!(crate::ui::tab_drag::dragged_pane(&ctx), Some(cua_pane_before));
+        assert!(!has_text(&self_hover_shapes, "Swap panes"));
+        assert!(!has_text(&self_hover_shapes, "Move left"));
+        run_frame_shapes(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: cua_self,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: mods,
+            }],
+        );
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+        assert_eq!(
+            state.split_layout.as_ref().unwrap().root,
+            snapshot_before_self_drag.as_ref().unwrap().root,
+            "dropping a pane onto itself must be a no-op"
+        );
+
+        // 3. Drag CUA pane header onto Agent pane's Left edge -> moves CUA left of Agent,
+        // collapses CUA's old bottom-row parent split cleanly, and never duplicates panes.
+        let shapes = run_frame_shapes(&ctx, &mut state, Vec::new());
+        let cua_hdr = find_pane_header_text_center(&state, &shapes, "CUA", 600.0);
+        let agent_hdr = find_pane_header_text_center(&state, &shapes, "Main Agent", 0.0);
+        let agent_left_edge = Pos2::new(36.0, agent_hdr.y + 120.0);
+        run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(cua_hdr)]);
+        run_frame_shapes(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: cua_hdr,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: mods,
+            }],
+        );
+        run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(cua_hdr.lerp(agent_left_edge, 0.4))]);
+        let edge_shapes = run_frame_shapes(&ctx, &mut state, vec![egui::Event::PointerMoved(agent_left_edge)]);
+        assert_eq!(crate::ui::tab_drag::dragged_pane(&ctx), Some(cua_pane_before));
+        assert!(has_text(&edge_shapes, "Move left"), "left-edge hover should display Move left preview");
+        run_frame_shapes(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: agent_left_edge,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: mods,
+            }],
+        );
+        run_frame_shapes(&ctx, &mut state, Vec::new());
+
+        let layout = state.split_layout.as_ref().unwrap();
+        assert_eq!(layout.pane_ids().len(), 4, "repositioning must keep exactly 4 panes");
+        let cua_pane = layout.pane_for_cua().unwrap();
+        let agent_pane = layout.pane_for_agent("ag-0").unwrap();
+        let ids = layout.pane_ids();
+        assert_eq!(ids[0], cua_pane, "CUA should now be the leftmost pane before Agent");
+        assert_eq!(ids[1], agent_pane, "Agent should immediately follow CUA");
+        assert_eq!(layout.active_pane, cua_pane);
+
+        // 4. Verify Right, Top, and Bottom pane-to-pane repositioning on a 2-pane [Agent | Terminal] split.
+        state.apply_split_preset_contents(
+            vec![
+                PaneContent::agent("ag-0"),
+                PaneContent::terminal(Some("term-1".into()), Some("ws-1".into())),
+            ],
+            SplitPreset::SideBySide,
+        );
+        let p_ag = state.split_layout.as_ref().unwrap().pane_for_agent("ag-0").unwrap();
+        let p_term = state.split_layout.as_ref().unwrap().pane_for_terminal("term-1").unwrap();
+
+        // Move Agent to Right of Terminal -> [Terminal | Agent]
+        state.drop_pane_into_split(p_ag, p_term, crate::tabs_layout::SplitDropZone::Right);
+        let layout = state.split_layout.as_ref().unwrap();
+        assert_eq!(layout.pane_ids(), vec![p_term, p_ag]);
+        assert!(matches!(layout.root, SplitNode::Split { axis: SplitAxis::Horizontal, .. }));
+
+        // Move Terminal to Bottom of Agent -> [Agent / Terminal]
+        state.drop_pane_into_split(p_term, p_ag, crate::tabs_layout::SplitDropZone::Bottom);
+        let layout = state.split_layout.as_ref().unwrap();
+        assert_eq!(layout.pane_ids(), vec![p_ag, p_term]);
+        assert!(matches!(layout.root, SplitNode::Split { axis: SplitAxis::Vertical, .. }));
+
+        // Move Terminal to Top of Agent -> [Terminal / Agent]
+        state.drop_pane_into_split(p_term, p_ag, crate::tabs_layout::SplitDropZone::Top);
+        let layout = state.split_layout.as_ref().unwrap();
+        assert_eq!(layout.pane_ids(), vec![p_term, p_ag]);
+        assert!(matches!(layout.root, SplitNode::Split { axis: SplitAxis::Vertical, .. }));
     }
 }
