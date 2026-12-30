@@ -158,16 +158,13 @@ pub(super) fn show_tab_rail(
         Pos2::new(zen_right - 45.0, cy),
         Vec2::new(120.0, 28.0),
     );
-    if in_zen {
-        ui.painter().rect_filled(zen_bar, 8.0, p.surface1);
+    if flying || in_zen {
+        ui.painter().rect_filled(zen_bar, 8.0, p.surface1.gamma_multiply(state.zen_panels.bar()));
     }
-    if !flying && !in_zen {
-        state.zen_panels.record_home(ZenControl::Focus, Pos2::new(right, cy));
-        if sidebar_hidden {
-            state.zen_panels.record_home(ZenControl::Vibe, Pos2::new(right - 30.0, cy));
-            state.zen_panels.record_home(ZenControl::Zen, Pos2::new(right - 60.0, cy));
-            state.zen_panels.record_home(ZenControl::Search, Pos2::new(right - 90.0, cy));
-        }
+    if !flying && !in_zen && sidebar_hidden {
+        state.zen_panels.record_home(ZenControl::Vibe, Pos2::new(right - 30.0, cy));
+        state.zen_panels.record_home(ZenControl::Zen, Pos2::new(right - 60.0, cy));
+        state.zen_panels.record_home(ZenControl::Search, Pos2::new(right - 90.0, cy));
     }
     if in_zen {
         right = zen_right;
@@ -178,8 +175,7 @@ pub(super) fn show_tab_rail(
         IconButton::new(Icon::Maximize2, "Focus mode")
     };
     let focus_key = state.config.keybindings.display_for(ShortcutAction::FocusMode);
-    if !flying
-        && focus
+    if focus
         .shortcut(&focus_key)
         .show_at(ui, p, Pos2::new(right, cy), id.with("focus"))
         .clicked()
@@ -234,20 +230,19 @@ pub(super) fn show_tab_rail(
     if flying {
         let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("zen_control_flight"));
         let painter = ui.ctx().layer_painter(layer);
-        painter.rect_filled(zen_bar, 8.0, p.surface1.gamma_multiply(state.zen_panels.bar()));
         let normal_focus = if state.show_right_explorer && !state.focus_mode {
             zen_right - state.right_explorer_width
         } else {
             zen_right
         };
         for (index, (control, icon)) in [
-            (ZenControl::Focus, if state.focus_mode { Icon::Minimize2 } else { Icon::Maximize2 }),
             (ZenControl::Vibe, Icon::Disc3),
             (ZenControl::Zen, Icon::Leaf),
             (ZenControl::Search, Icon::Search),
         ].into_iter().enumerate() {
-            let slot = Pos2::new(zen_right - index as f32 * 30.0, cy);
-            let fallback = Pos2::new(normal_focus - index as f32 * 30.0, cy);
+            let beside_focus = (index + 1) as f32 * 30.0;
+            let slot = Pos2::new(zen_right - beside_focus, cy);
+            let fallback = Pos2::new(normal_focus - beside_focus, cy);
             let home = state.zen_panels.home(control, fallback);
             let flight = state.zen_panels.flight(control);
             let center = motion::zen_control_position(home, slot, flight);
@@ -260,7 +255,6 @@ pub(super) fn show_tab_rail(
                 vibe::paint_dock_orb_in_zen_flight(&painter, state, p, center);
             } else {
                 let tint = match control {
-                    ZenControl::Focus if state.focus_mode => p.foreground,
                     ZenControl::Search if state.command_center.open => p.foreground,
                     ZenControl::Zen => p.foreground.lerp_to_gamma(p.foreground_muted, flight),
                     _ => p.foreground_muted,

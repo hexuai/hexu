@@ -50,7 +50,7 @@ fn panel_buttons_slide_aside_for_the_zen_controls_and_back() {
             let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
             out.textures_delta.clear();
             let update = out.platform_output.accesskit_update.take().expect("accessible names");
-            ["Split down", "Split right"].map(|name| {
+            ["Focus mode", "Split down", "Split right"].map(|name| {
                 let at = update.nodes.iter().find(|(_, node)| node.label() == Some(name));
                 at.unwrap_or_else(|| panic!("no button {name}")).1.bounds().expect("its place").x0
             })
@@ -67,12 +67,13 @@ fn panel_buttons_slide_aside_for_the_zen_controls_and_back() {
                 for (now, before) in now.iter().zip(before) {
                     assert!((now - before).abs() <= most, "from {before} to {now} in frame {frame}, zen {zen}");
                 }
+                assert!(now[0] - now[1] >= 30.0 && now[1] - now[2] == 30.0, "{now:?} in frame {frame}");
                 before = now;
             }
             assert!(!state.zen_panels.flying());
             if zen {
-                let moved = panel - 90.0;
-                assert!(before.iter().zip(home).all(|(now, home)| (now - home - moved).abs() <= 1.0));
+                let moved = [panel, panel - 90.0, panel - 90.0];
+                assert!((0..3).all(|at| (before[at] - home[at] - moved[at]).abs() <= 1.0), "{home:?} to {before:?}");
             } else {
                 assert_eq!(before, home);
             }
