@@ -422,6 +422,12 @@ impl ZenPanels {
         1.0 - self.eased(0.0, 0.4)
     }
 
+    /// How far the panel buttons have moved aside, from 0 to 1. They wait until the tabs beside them have
+    /// nearly faded, and are out of the way before the controls land.
+    pub fn room(&self) -> f32 {
+        self.eased(0.25, 0.65)
+    }
+
     /// Grayscale blend for [`set_desaturation`].
     pub fn desaturation(&self) -> f32 {
         self.eased(0.0, 0.8)
@@ -966,13 +972,14 @@ mod tests {
     const CONTROLS: [ZenControl; 4] = [ZenControl::Zen, ZenControl::Vibe, ZenControl::Search, ZenControl::Focus];
 
     /// Everything that the window reads from the transition, each going from 0 to 1 into Zen mode.
-    fn zen_look(panels: &ZenPanels) -> [f32; 8] {
+    fn zen_look(panels: &ZenPanels) -> [f32; 9] {
         let [zen, vibe, search, focus] = CONTROLS.map(|control| 1.0 - panels.flight(control));
-        [1.0 - panels.visibility(), 1.0 - panels.tabs(), panels.desaturation(), panels.bar(), zen, vibe, search, focus]
+        let [docks, tabs] = [panels.visibility(), panels.tabs()].map(|shown| 1.0 - shown);
+        [docks, tabs, panels.desaturation(), panels.bar(), panels.room(), zen, vibe, search, focus]
     }
 
     /// Sample at 60 Hz, reversing direction after each frame listed in `turns`.
-    fn zen_looks(frames: usize, turns: &[usize]) -> Vec<[f32; 8]> {
+    fn zen_looks(frames: usize, turns: &[usize]) -> Vec<[f32; 9]> {
         let mut panels = ZenPanels::default();
         panels.update(0.0, false, true);
         let frame = |frame: usize| {
@@ -986,12 +993,12 @@ mod tests {
     #[test]
     fn leaving_zen_mode_plays_entering_it_backwards() {
         let looks = zen_looks(144, &[0, 72]);
-        assert_eq!(looks[0], [0.0; 8]);
-        assert_eq!(looks[72], [1.0; 8], "all parts arrive with the last frame");
-        assert_eq!(looks[144], [0.0; 8]);
-        assert!(looks[71] != [1.0; 8]);
+        assert_eq!(looks[0], [0.0; 9]);
+        assert_eq!(looks[72], [1.0; 9], "all parts arrive with the last frame");
+        assert_eq!(looks[144], [0.0; 9]);
+        assert!(looks[71] != [1.0; 9]);
         for frame in 1..=72 {
-            for part in 0..8 {
+            for part in 0..9 {
                 let (before, now) = (looks[frame - 1][part], looks[frame][part]);
                 assert!(now >= before, "part {part} goes back in frame {frame}");
                 assert!((now - looks[144 - frame][part]).abs() < 1e-4, "part {part} in frame {frame}");
@@ -1004,27 +1011,29 @@ mod tests {
         for turn in [1, 5, 20, 36, 50, 71] {
             let looks = zen_looks(2 * turn + 1, &[0, turn]);
             for (frame, pair) in looks.windows(2).enumerate() {
-                for part in 0..8 {
+                for part in 0..9 {
                     // The bar fades in fastest: at most 1.5 times its average step.
                     let step = (pair[1][part] - pair[0][part]).abs();
                     assert!(step <= 1.5 / (0.3 * 72.0) + 1e-4, "part {part} jumps by {step} in frame {frame}");
                 }
             }
-            assert_eq!(looks[2 * turn], [0.0; 8], "it takes as long back as it came");
+            assert_eq!(looks[2 * turn], [0.0; 9], "it takes as long back as it came");
         }
     }
 
     #[test]
     fn color_leaves_first_and_the_tabs_make_way_for_the_controls() {
         let looks = zen_looks(72, &[0]);
-        let [panels, tabs, color, bar, leaf, .., focus] = looks[4];
+        let [panels, tabs, color, bar, room, leaf, .., focus] = looks[4];
         assert!(color > 0.0 && tabs > 0.0, "the first frames answer the key");
-        assert_eq!([bar, leaf, focus], [0.0; 3]);
+        assert_eq!([bar, room, leaf, focus], [0.0; 4]);
         assert!(panels < 0.01, "{panels}");
-        for [_, tabs, _, bar, leaf, vibe, search, focus] in looks {
+        for [_, tabs, _, bar, room, leaf, vibe, search, focus] in looks {
             assert!(leaf < 0.5 || tabs == 1.0, "the leaf passes over tabs");
             assert!(leaf >= vibe && vibe >= search && search >= focus);
             assert!(bar == 0.0 || leaf > 0.8, "the bar is there before the leaf");
+            assert!(room == 0.0 || tabs > 0.6, "the buttons move over the tabs");
+            assert!(room == 1.0 || leaf < 0.82, "the leaf lands on the buttons");
         }
     }
 
@@ -1064,20 +1073,20 @@ mod tests {
             (zen_look(&stalled), delay)
         };
 
-        assert_eq!(step(0.0, false, true), ([0.0; 8], Duration::MAX));
+        assert_eq!(step(0.0, false, true), ([0.0; 9], Duration::MAX));
         capped.update(0.0, false, true);
         capped.update(1.0 / 30.0, true, true);
         assert!(capped.desaturation() > 0.0);
         assert_eq!(step(20.0, true, true), (zen_look(&capped), Duration::from_nanos(1)));
-        assert_eq!(step(20.01, true, false), ([1.0; 8], Duration::MAX));
-        assert_eq!(step(20.02, false, false), ([0.0; 8], Duration::MAX));
+        assert_eq!(step(20.01, true, false), ([1.0; 9], Duration::MAX));
+        assert_eq!(step(20.02, false, false), ([0.0; 9], Duration::MAX));
 
         assert_eq!(step(21.0, true, true).1, Duration::from_nanos(1));
         for frame in 1..70 {
             assert_eq!(step(21.0 + f64::from(frame) / 60.0, true, true).1, Duration::from_nanos(1));
         }
-        assert_eq!(step(22.2, true, true), ([1.0; 8], Duration::MAX));
-        assert_eq!(step(23.0, true, true), ([1.0; 8], Duration::MAX));
+        assert_eq!(step(22.2, true, true), ([1.0; 9], Duration::MAX));
+        assert_eq!(step(23.0, true, true), ([1.0; 9], Duration::MAX));
     }
 
     #[test]

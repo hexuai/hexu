@@ -265,14 +265,22 @@ pub(super) fn show_tab_rail(
                     ZenControl::Zen => p.foreground.lerp_to_gamma(p.foreground_muted, flight),
                     _ => p.foreground_muted,
                 };
+                if matches!(control, ZenControl::Zen) && !p.win2k && !p.winxp {
+                    let mut ground = painter.clone();
+                    ground.multiply_opacity(state.zen_panels.bar());
+                    let rect = Rect::from_center_size(center, Vec2::splat(28.0));
+                    widgets::paint_latched(&ground, p, rect, 6, widgets::selected_fill(p));
+                }
                 widgets::paint_icon_at(ui.ctx(), &painter, icon, center, size, tint);
             }
         }
-        // The tabs keep the room that they have at rest while they fade.
-        if sidebar_hidden {
-            right -= 90.0;
-        }
     }
+    if flying && sidebar_hidden {
+        right -= 90.0;
+    }
+    // Without a sidebar the room for three controls is there already.
+    let aside = if flying && !sidebar_hidden { 90.0 * state.zen_panels.room() } else { 0.0 };
+    right -= aside;
 
     let in_conversation =
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
@@ -369,6 +377,8 @@ pub(super) fn show_tab_rail(
         }
     }
 
+    // The tabs keep the room that they have at rest while they fade.
+    right += aside;
     let tabs_from = motion::mark(ui);
     if chrome == 0.0 {
         return tabs_from;
