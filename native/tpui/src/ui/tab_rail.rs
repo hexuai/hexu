@@ -98,8 +98,10 @@ pub(super) fn show_tab_rail(
         flow::fade_since(ui, from, chrome);
     }
     right -= 30.0;
-    // The explorer button is away in Zen mode, so the last control takes its place.
-    let zen_right = shell_right - 8.0 - 14.0;
+    // The explorer button is away in Zen mode, so the last control takes its place. Controls
+    // that came from this bar stay where they were, under the pointer that pressed one.
+    let from_bar = !state.show_left_sidebar || state.focus_mode;
+    let zen_right = shell_right - 8.0 - 14.0 - if from_bar { 30.0 } else { 0.0 };
     let zen_bar = Rect::from_center_size(
         Pos2::new(zen_right - 45.0, cy),
         Vec2::new(120.0, 28.0),
@@ -182,9 +184,9 @@ pub(super) fn show_tab_rail(
         let painter = ui.ctx().layer_painter(layer);
         painter.rect_filled(zen_bar, 8.0, p.surface1.gamma_multiply(1.0 - chrome));
         let normal_focus = if state.show_right_explorer && !state.focus_mode {
-            zen_right - 30.0 - state.right_explorer_width
+            shell_right - 52.0 - state.right_explorer_width
         } else {
-            zen_right - 30.0
+            shell_right - 52.0
         };
         for (index, (control, icon)) in [
             (ZenControl::Focus, if state.focus_mode { Icon::Minimize2 } else { Icon::Maximize2 }),
