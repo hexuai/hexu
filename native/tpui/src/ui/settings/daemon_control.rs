@@ -671,6 +671,9 @@ impl DaemonControlState {
                             self.lifecycle_notice = Some((Tone::Success, msg));
                             self.refresh_status(ctx);
                         }
+                        Err(Trouble::Missing) => {
+                            self.status = Some(Err(Trouble::Missing));
+                        }
                         Err(trouble) => {
                             self.lifecycle_notice =
                                 Some((Tone::Danger, trouble.display_message().to_owned()));
@@ -797,19 +800,19 @@ pub(super) fn show(
     ui: &mut Ui,
     p: &Palette,
     state: &mut DaemonControlState,
+    installer: &mut crate::self_install::Installer,
     local_agents: LocalAgents,
 ) {
     state.poll(ui.ctx());
-    if !state.initialized {
+    if !state.initialized && !state.loading_status {
         state.refresh_all(ui.ctx());
     }
 
-    show_status_card(ui, p, state);
+    show_status_card(ui, p, state, installer);
 
     section_gap(ui);
     show_runtime_card(ui, p, state);
 
-    // If `tp` is not installed, stop after showing the install hint and runtime cards.
     if matches!(state.status, Some(Err(Trouble::Missing))) {
         show_confirm_dialog(ui, p, state, local_agents);
         return;
@@ -824,7 +827,12 @@ pub(super) fn show(
     show_confirm_dialog(ui, p, state, local_agents);
 }
 
-fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
+fn show_status_card(
+    ui: &mut Ui,
+    p: &Palette,
+    state: &mut DaemonControlState,
+    installer: &mut crate::self_install::Installer,
+) {
     super::group_heading(
         ui,
         p,
@@ -843,18 +851,21 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
                     p.dot_warning,
                 ),
                 |ui| {
-                    let btn = busy_button(
-                        TextButton::new(ButtonKind::Secondary, "Check again").icon(Icon::RefreshCw),
-                        state.loading_status,
-                    );
-                    if ui.add_enabled_ui(!state.loading_status, |ui| btn.show(ui, p)).inner.clicked()
-                    {
+                    let enabled = !state.loading_status && installer.progress.is_none();
+                    let label = installer.progress.unwrap_or("Download & install tp");
+                    let button = busy_button(TextButton::new(ButtonKind::Primary, label), !enabled);
+                    if ui.add_enabled_ui(enabled, |ui| button.show(ui, p)).inner.clicked() {
+                        installer.install_missing_cli(ui.ctx());
+                    }
+                    if enabled && TextButton::new(ButtonKind::Secondary, "Check again").show(ui, p).clicked() {
                         state.refresh_all(ui.ctx());
                     }
                 },
             );
-            ui.add_space(10.0);
-            command_box(ui, p, tp::INSTALL_COMMAND);
+            if let Some(error) = &installer.cli_error {
+                ui.add_space(10.0);
+                notice(ui, p, Icon::CircleAlert, Tone::Danger, &format!("Could not install tp. {error}"));
+            }
             return;
         }
 
@@ -2242,7 +2253,7 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    show(ui, &p, state, local_agents);
+                    show(ui, &p, state, &mut Default::default(), local_agents);
                 });
             });
         });
@@ -2281,6 +2292,39 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             },
         ]
+    }
+
+    #[test]
+    fn missing_tp_offers_download_and_shows_install_errors() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::for_theme(ThemeKind::PaseoDark);
+        let mut state = seeded_state(false);
+        state.status = Some(Err(Trouble::Missing));
+        let mut installer = crate::self_install::Installer::default();
+        let frame = |events, state: &mut DaemonControlState, installer: &mut crate::self_install::Installer| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 500.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show_status_card(ui, &p, state, installer));
+            output.textures_delta.clear();
+            output
+        };
+        let label = "Download & install tp";
+        let out = frame(vec![], &mut state, &mut installer);
+        let button = button_center(&out, label).expect("missing tp download button");
+        frame(click_at(button), &mut state, &mut installer);
+        assert_eq!(installer.progress, Some(crate::self_install::CLI_DOWNLOAD_PROGRESS));
+
+        installer.progress = None;
+        installer.cli_error = Some("Connection refused".into());
+        let out = frame(vec![], &mut state, &mut installer);
+        assert!(out.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.text().contains("Connection refused")
+        )));
+        assert!(button_center(&out, label).is_some());
     }
 
     #[test]

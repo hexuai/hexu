@@ -11,10 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Command shown when `tp` is not installed locally.
-pub const INSTALL_COMMAND: &str =
-    "curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh";
-
 /// Timeout for local inspection commands.
 const CHECK: Duration = Duration::from_secs(30);
 /// Also bound older launchers that wait 30 seconds per network request.
@@ -141,7 +137,7 @@ const APART: &str = ".local/turbopaseo";
 fn program() -> (PathBuf, Option<PathBuf>) {
     let name = if cfg!(windows) { "tp.exe" } else { "tp" };
     let in_folder = |folder: &Path| Some(folder.join("bin").join(name)).filter(|path| path.is_file());
-    if let Some(folder) = std::env::var_os("TP_PREFIX").map(PathBuf::from) {
+    if let Some(folder) = std::env::var_os("TP_PREFIX").filter(|value| !value.is_empty()).map(PathBuf::from) {
         return (in_folder(&folder).unwrap_or_else(|| name.into()), None);
     }
     let home = std::env::home_dir().unwrap_or_default();
@@ -1374,7 +1370,20 @@ impl TpCli {
         } else {
             let folder = prefix.map(|folder| folder.to_string_lossy().into_owned());
             let envs = folder.as_deref().map(|folder| [("TP_PREFIX", folder)]);
-            let mut cmd = host::command(&bin, envs.as_ref().map_or(&[], |envs| &envs[..]));
+            let envs = envs.as_ref().map_or(&[][..], |envs| &envs[..]);
+            let mut cmd = if host::is_flatpak() && !bin.is_absolute() {
+                // A missing host program otherwise looks like a failure of flatpak-spawn.
+                let mut cmd = host::command("/bin/sh", envs);
+                cmd.args([
+                    "-c",
+                    r#"command -v "$1" >/dev/null || { echo TPUI_HOST_TP_MISSING >&2; exit 127; }; exec "$@""#,
+                    "sh",
+                ]);
+                cmd.arg(&bin);
+                cmd
+            } else {
+                host::command(&bin, envs)
+            };
             cmd.args(args);
             cmd
         };
@@ -1383,6 +1392,9 @@ impl TpCli {
             _ => {
                 let raw = crate::display::error_text(&error);
                 let detail = error_detail(&raw);
+                if host::is_flatpak() && detail == "TPUI_HOST_TP_MISSING" {
+                    return Trouble::Missing;
+                }
                 Trouble::Failed(format!("tp {label} failed: {detail}"))
             }
         })
@@ -2666,14 +2678,10 @@ exit 0
     }
 }
 
-/// Install a verified launcher without replacing another installation, then let it install the runtime.
+/// Install only the local daemon runtime using an available launcher.
 pub(crate) fn install_for_setup(cli: &TpCli) -> Result<(), Trouble> {
     if cfg!(test) {
         return Err(Trouble::Missing);
-    }
-    if matches!(cli.status(), Err(Trouble::Missing)) {
-        let bin = crate::self_install::bin_dir().ok_or(Trouble::Missing)?;
-        crate::self_install::install_cli(&bin, "https://github.com").map_err(Trouble::Failed)?;
     }
     // Only fetch the daemon. A standalone app may already own the desktop entry.
     let mut args = vec!["update".to_owned(), "--only".to_owned(), "paseo-tp".to_owned(), "--json".to_owned()];
