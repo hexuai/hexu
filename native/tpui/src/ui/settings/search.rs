@@ -160,7 +160,7 @@ const GROUPS: &[Destination] = &[
         group(
             Plugins,
             "Compiled plugins",
-            "experimental aot porffor cache build plugin catalog",
+            "cache build from source compile all",
         ),
         SettingsLevel::Experimental,
     ),
