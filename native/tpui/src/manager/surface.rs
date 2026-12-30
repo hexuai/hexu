@@ -11,6 +11,10 @@ fn field<'a>(p: &'a Value, key: &str) -> Result<&'a str, &'static str> {
         .ok_or("Missing action parameter.")
 }
 
+fn timeline_row(p: &Value, key: &str) -> Result<u64, &'static str> {
+    field(p, key)?.parse().map_err(|_| "Invalid timeline row ID.")
+}
+
 pub(super) fn web_url(p: &Value) -> Result<String, &'static str> {
     let raw = field(p, "url")?;
     let parsed = url::Url::parse(raw).map_err(|_| "Invalid web address.")?;
@@ -72,7 +76,7 @@ impl AppState {
                 | ("layout", "close_tab")
                 | ("browser", "close")
                 | ("ports", "forward" | "reverse" | "stop_forward")
-                | ("views", "archive" | "arena_launch" | "board_post" | "memory_compress" | "dictation_start" | "sortie_stats" | "sortie_open")
+                | ("views", "archive" | "arena_launch" | "board_post" | "memory_compress" | "dictation_start" | "sortie_stats" | "sortie_open" | "review_send")
                 | ("subscriptions", "switch")
                 | ("system", "switch_host")
         );
@@ -116,6 +120,7 @@ impl AppState {
                     | "qos_log"
                     | "sortie_stats"
                     | "sortie_open"
+                    | "review_turn"
                     | "timeline_inspect"
                     | "focus_sets"
                     | "sweep_list"
@@ -528,6 +533,59 @@ impl AppState {
 
     fn manager_views(&mut self, ctx: &egui::Context, action: &str, p: &Value, id: &str) -> Reply {
         match action {
+            "review_open" | "review_turn" | "review_stage" | "review_send" => {
+                let agent = field(p, "agentId")?;
+                let entry = self.agents.get(agent).ok_or("Unknown agent.")?;
+                match action {
+                    "review_turn" => {
+                        let prompt = p.get("promptRowId").map(|_| timeline_row(p, "promptRowId")).transpose()?;
+                        let Some(timeline) = self.timelines.get(agent).filter(|t| !t.rows.is_empty()) else {
+                            self.fetch_timeline(agent);
+                            return Ok(json!({"loading":true}));
+                        };
+                        return crate::ui::explorer::manager_turn_edits(&timeline.rows, prompt,
+                            p["offset"].as_u64().unwrap_or(0) as usize, &entry.snapshot.cwd);
+                    }
+                    "review_open" => {
+                        self.select_agent(agent.into());
+                        self.focus_mode = false;
+                        self.show_right_explorer = true;
+                        self.explorer.active_tab = ExplorerTab::Changes;
+                        self.sync_explorer_for_selected();
+                    }
+                    "review_stage" | "review_send" => {
+                        if !matches!(self.connection, ConnectionState::Connected(_))
+                            || self.selected_agent_id.as_deref() != Some(agent)
+                            || self.active_view != ActiveView::Conversation
+                            || self.viewing_provider_subagent.is_some()
+                            || self.broadcast.active
+                        {
+                            return Err("Open the target conversation with review_open first.");
+                        }
+                        let text = field(p, "text")?;
+                        if action == "review_send" {
+                            if !text.starts_with("Review ") || self.composer_text.trim() != text {
+                                return Err("The current review draft differs from the confirmed text.");
+                            }
+                            if !self.pasted_images.is_empty() {
+                                return Err("Remove composer attachments before sending review comments.");
+                            }
+                            self.send_composer_message();
+                            return Ok(json!({"sendRequested":true}));
+                        }
+                        if self.explorer.current_cwd != entry.snapshot.cwd {
+                            return Err("The diff does not belong to the selected conversation.");
+                        }
+                        return crate::ui::explorer::manager_stage_review(
+                            self, field(p, "path")?,
+                            p["line"].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)
+                                .ok_or("Specify a positive line number.")?,
+                            field(p, "side")?, text,
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+            }
             "sortie_open" | "sortie_stats" => {
                 if !matches!(self.connection, ConnectionState::Connected(_)) || !self.has_plugin("sortie") {
                     return Err("Sortie plugin unavailable.");
@@ -553,11 +611,8 @@ impl AppState {
                 if !self.agents.contains_key(agent) {
                     return Err("Unknown agent.");
                 }
-                let parse_row = |key| {
-                    field(p, key)?.parse::<u64>().map_err(|_| "Invalid timeline row ID.")
-                };
-                let prompt = p.get("promptRowId").map(|_| parse_row("promptRowId")).transpose()?;
-                let span = (action == "timeline_jump").then(|| parse_row("spanRowId")).transpose()?;
+                let prompt = p.get("promptRowId").map(|_| timeline_row(p, "promptRowId")).transpose()?;
+                let span = (action == "timeline_jump").then(|| timeline_row(p, "spanRowId")).transpose()?;
                 let Some(timeline) = self.timelines.get(agent).filter(|t| !t.rows.is_empty()) else {
                     self.fetch_timeline(agent);
                     return Ok(json!({"loading":true}));

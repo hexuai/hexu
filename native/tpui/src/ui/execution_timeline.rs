@@ -293,22 +293,29 @@ fn events(rows: &[TimelineRow], now_ms: Option<i64>, by_program: bool) -> Vec<Ev
         .collect()
 }
 
-pub(crate) fn manager_turn(
+pub(crate) fn prompt_turn(
     rows: &[TimelineRow],
     prompt: Option<u64>,
-    span: Option<u64>,
-    offset: usize,
-    running: bool,
-) -> Result<serde_json::Value, &'static str> {
-    use serde_json::json;
+) -> Result<(&TimelineRow, &[TimelineRow], bool), &'static str> {
     let start = rows.iter().rposition(|row| {
         matches!(row.kind, TimelineRowKind::User { .. }) && prompt.is_none_or(|id| row.id == id)
     }).ok_or("Prompt unavailable in loaded history.")?;
     let prompt = &rows[start];
     let tail = &rows[start + 1..];
     let next = tail.iter().position(|row| matches!(row.kind, TimelineRowKind::User { .. }));
-    let active = running && next.is_none();
-    let rows = &tail[..next.unwrap_or(tail.len())];
+    Ok((prompt, &tail[..next.unwrap_or(tail.len())], next.is_none()))
+}
+
+pub(crate) fn manager_turn(
+    history: &[TimelineRow],
+    prompt: Option<u64>,
+    span: Option<u64>,
+    offset: usize,
+    running: bool,
+) -> Result<serde_json::Value, &'static str> {
+    use serde_json::json;
+    let (prompt, rows, latest) = prompt_turn(history, prompt)?;
+    let active = running && latest;
     let summary = summarize_turn(prompt, rows, active);
     let events = events(rows, active.then(|| jiff::Timestamp::now().as_millisecond()), false);
     if span.is_some_and(|id| !events.iter().any(|event| event.row_id == id)) {
@@ -326,6 +333,10 @@ pub(crate) fn manager_turn(
         "promptRowId": prompt.id.to_string(),
         "durationMs": summary.span_ms,
         "spanCount": events.len(),
+        "recentPrompts": history.iter().rev().filter_map(|row| {
+            let TimelineRowKind::User { text, .. } = &row.kind else { return None };
+            Some(json!({"rowId":row.id.to_string(),"preview":crate::display::single_line_summary(text, 75)}))
+        }).take(6).collect::<Vec<_>>(),
         "offset": offset,
         "spans": spans
     }))

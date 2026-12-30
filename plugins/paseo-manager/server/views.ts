@@ -68,6 +68,10 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
     throw new Error("Specify workspace or workspaceId.");
   if (action === "arena_launch" && !input.prompt) throw new Error("Specify prompt.");
   if (action === "board_post" && !input.text) throw new Error("Specify text.");
+  if (action === "review_send" && (!input.agentId || !input.text))
+    throw new Error("Specify agentId and the exact review draft as text.");
+  if (action === "review_stage" && (!input.agentId || !input.path || !input.line || !input.side || !input.text))
+    throw new Error("Specify agentId, path, line, side and comment text.");
   if (action === "explorer" && !input.tab) throw new Error("Specify tab.");
   if (
     action === "open_file" &&
@@ -77,11 +81,15 @@ export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
       path.split(/[\\/]/).some((p) => !p || p === ".." || p === "."))
   )
     throw new Error("Specify a workspace-relative file path.");
+  if (action === "review_send") {
+    const check = preview(input, true, "send review draft to " + input.agentId);
+    if (check) return check;
+  }
   return dispatch(
     paseo,
     bridge,
     "views",
     input,
-    ["archive", "arena_launch", "board_post", "memory_compress", "dictation_start", "sortie_stats", "sortie_open"].includes(action),
+    ["archive", "arena_launch", "board_post", "memory_compress", "dictation_start", "sortie_stats", "sortie_open", "review_send"].includes(action),
   );
 }
