@@ -327,12 +327,16 @@ pub(super) fn show_rows(
             _ => false,
         };
         let img_gen = if has_images { crate::media::inline_preview_generation() } else { 0 };
+        let mut row_key = u64::from(turn.is_latest)
+            | (u64::from(nested) << 1)
+            | (u64::from(ctx.live) << 2)
+            | (img_gen << 3);
+        if ctx.find_key != 0 {
+            row_key ^= ctx.find_key.rotate_left(17);
+        }
         let part = Part {
-            live,
-            key: u64::from(turn.is_latest)
-                | (u64::from(nested) << 1)
-                | (u64::from(ctx.live) << 2)
-                | (img_gen << 3),
+            live: live || ctx.find_key != 0,
+            key: row_key,
             // The first row of a turn also shows a summary of those below it.
             fresh_below: if turn_start == Some(i) { f32::NEG_INFINITY } else { changed.saturating_sub(i) as f32 },
             ..Part::new(Pane::Conversation, ui.scope_id().with(("row", rows[i].id)))

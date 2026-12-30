@@ -641,55 +641,73 @@ pub fn show_settings_screen(
     };
 
     page(ui, "paseo_settings_screen", PAGE_WIDTH, |ui| {
-        let path = format!("Local settings file · {}", home_relative(&AppConfig::config_path()));
-        let mut actions = |ui: &mut Ui| {
-            action.start_setup = TextButton::new(ButtonKind::Secondary, "Setup wizard")
-                .show(ui, &p).clicked();
-            action.start_tour = TextButton::new(ButtonKind::Secondary, "Feature tour")
-                .icon(Icon::Sparkles)
-                .show(ui, &p).clicked();
+        let prev_spacing_y = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let header_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = crate::ui::widgets::FxHasher::default();
+            (config.settings_level as u8, config.ui_font_size.to_bits()).hash(&mut h);
+            h.finish()
         };
-        if ui.available_width() < ui_row(380.0) {
-            page_header(ui, &p, "Settings", &path, |_| {});
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                actions(ui);
+        let header_part = crate::pane::Part {
+            key: header_key,
+            live: search::wants_escape(ui.ctx()),
+            ..crate::pane::Part::new(crate::pane::Pane::Page, ui.scope_id().with("settings_top_header"))
+        };
+        crate::pane::row(ui, header_part, |ui| {
+            ui.spacing_mut().item_spacing.y = prev_spacing_y;
+            let path = format!("Local settings file · {}", home_relative(&AppConfig::config_path()));
+            let mut actions = |ui: &mut Ui| {
+                action.start_setup = TextButton::new(ButtonKind::Secondary, "Setup wizard")
+                    .show(ui, &p).clicked();
+                action.start_tour = TextButton::new(ButtonKind::Secondary, "Feature tour")
+                    .icon(Icon::Sparkles)
+                    .show(ui, &p).clicked();
+            };
+            if ui.available_width() < ui_row(380.0) {
+                page_header(ui, &p, "Settings", &path, |_| {});
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                    actions(ui);
+                });
+                ui.add_space(10.0);
+            } else {
+                page_header(ui, &p, "Settings", &path, actions);
+            }
+            action.config_changed |= search::show(ui, &p, &mut section, &mut config.settings_level);
+            ui.add_space(12.0);
+            let levels = SettingsLevel::ALL.map(|level| (level, level.label()));
+            let count = |level| SettingsSection::ALL.iter().filter(|s| s.minimum() == level).count();
+            let exp_count = count(SettingsLevel::Experimental);
+            let exp_word = if exp_count == 1 { "section" } else { "sections" };
+            let hint = match config.settings_level {
+                SettingsLevel::Simple => format!(
+                    "{} more sections in Standard, {} in Expert, {} in Experimental. Hidden settings keep their values.",
+                    count(SettingsLevel::Standard),
+                    count(SettingsLevel::Expert),
+                    exp_count,
+                ),
+                SettingsLevel::Standard => format!(
+                    "{} more sections in Expert, {} in Experimental. Search includes all levels.",
+                    count(SettingsLevel::Expert),
+                    exp_count,
+                ),
+                SettingsLevel::Expert => format!(
+                    "{exp_count} more {exp_word} in Experimental. Search includes all levels.",
+                ),
+                SettingsLevel::Experimental => {
+                    "All sections and controls are visible, including opt-in Experimental previews.".to_owned()
+                }
+            };
+            setting_row(ui, &p, "Settings level", &hint, |ui| {
+                if let Some(level) = segmented_control(ui, &p, &levels, config.settings_level) {
+                    config.settings_level = level;
+                    action.config_changed = true;
+                }
             });
-            ui.add_space(10.0);
-        } else {
-            page_header(ui, &p, "Settings", &path, actions);
-        }
-        action.config_changed |= search::show(ui, &p, &mut section, &mut config.settings_level);
-        ui.add_space(12.0);
-        let levels = SettingsLevel::ALL.map(|level| (level, level.label()));
-        let count = |level| SettingsSection::ALL.iter().filter(|s| s.minimum() == level).count();
-        let exp_count = count(SettingsLevel::Experimental);
-        let exp_word = if exp_count == 1 { "section" } else { "sections" };
-        let hint = match config.settings_level {
-            SettingsLevel::Simple => format!(
-                "{} more sections in Standard, {} in Expert, {} in Experimental. Hidden settings keep their values.",
-                count(SettingsLevel::Standard),
-                count(SettingsLevel::Expert),
-                exp_count,
-            ),
-            SettingsLevel::Standard => format!(
-                "{} more sections in Expert, {} in Experimental. Search includes all levels.",
-                count(SettingsLevel::Expert),
-                exp_count,
-            ),
-            SettingsLevel::Expert => format!(
-                "{exp_count} more {exp_word} in Experimental. Search includes all levels.",
-            ),
-            SettingsLevel::Experimental => {
-                "All sections and controls are visible, including opt-in Experimental previews.".to_owned()
-            }
-        };
-        setting_row(ui, &p, "Settings level", &hint, |ui| {
-            if let Some(level) = segmented_control(ui, &p, &levels, config.settings_level) {
-                config.settings_level = level;
-                action.config_changed = true;
-            }
+            0.0
         });
+        ui.spacing_mut().item_spacing.y = prev_spacing_y;
         ui.add_space(16.0);
         let level = config.settings_level;
         if section.minimum() > level {
@@ -738,8 +756,23 @@ pub fn show_settings_screen(
         let top = nav_top(nav, view);
         crate::flow::keep_still(nav.x_range());
         let shown = section;
-        let mut column = ui.new_child(egui::UiBuilder::new().max_rect(nav.translate(Vec2::new(0.0, top - nav.top()))));
-        let picked = show_left_nav(&mut column, &mut section, &p, level, signs);
+        let nav_rect = nav.translate(Vec2::new(0.0, top - nav.top()));
+        let mut column = ui.new_child(egui::UiBuilder::new().max_rect(nav_rect));
+        let nav_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = crate::ui::widgets::FxHasher::default();
+            (section as u8, level as u8, signs.update, signs.warning, config.ui_font_size.to_bits()).hash(&mut h);
+            h.finish()
+        };
+        let mut picked = None;
+        let nav_part = crate::pane::Part {
+            place: nav_rect,
+            key: nav_key,
+            ..crate::pane::Part::new(crate::pane::Pane::Page, ui.scope_id().with("settings_left_nav"))
+        };
+        crate::pane::area(&mut column, nav_part, |ui| {
+            picked = show_left_nav(ui, &mut section, &p, level, signs);
+        });
         if let Some(picked) = picked.filter(|_| section != shown) {
             let (target, align) = if top > nav.top() {
                 // The new section starts beside the first name, not in the middle, unless that moves
@@ -1131,19 +1164,79 @@ fn show_appearance_section(
     plugin_themes: &[(String, AotPluginTheme)],
     action: &mut SettingsAction,
 ) {
-    ping_row(ui, "settings.theme", |ui| {
-        let theme_name = plugin_themes.iter()
-            .find(|(_, theme)| config.active_plugin_theme.as_deref() == Some(theme.id.as_str()))
-            .map_or(config.theme.name(), |(_, theme)| theme.name.as_str());
-        group_heading(ui, p, Icon::Palette, "Theme", &format!("Selected · {theme_name}. Auto follows the system appearance."));
+    let ping_active = super::ping::active_target(ui.ctx()).is_some();
+    let themes_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = crate::ui::widgets::FxHasher::default();
+        (config.theme as u8, config.active_plugin_theme.as_deref(), config.ui_font_size.to_bits()).hash(&mut h);
+        for (id, theme) in plugin_themes {
+            (id.as_str(), theme.id.as_str(), theme.name.as_str()).hash(&mut h);
+        }
+        h.finish()
+    };
+    let themes_part = crate::pane::Part {
+        key: themes_key,
+        live: ping_active,
+        exact_clip: true,
+        ..crate::pane::Part::new(crate::pane::Pane::Page, ui.scope_id().with("settings_appearance_themes"))
+    };
+    crate::pane::row(ui, themes_part, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ping_row(ui, "settings.theme", |ui| {
+            let theme_name = plugin_themes.iter()
+                .find(|(_, theme)| config.active_plugin_theme.as_deref() == Some(theme.id.as_str()))
+                .map_or(config.theme.name(), |(_, theme)| theme.name.as_str());
+            group_heading(ui, p, Icon::Palette, "Theme", &format!("Selected · {theme_name}. Auto follows the system appearance."));
+        });
+        let current = config.active_plugin_theme.is_none().then_some(config.theme);
+        if let Some(kind) = theme_grid(ui, p, &ThemeKind::ALL, current) {
+            config.theme = kind;
+            config.active_plugin_theme = None;
+            action.theme_changed = Some(kind);
+            action.config_changed = true;
+        }
+        0.0
     });
-    let current = config.active_plugin_theme.is_none().then_some(config.theme);
-    if let Some(kind) = theme_grid(ui, p, &ThemeKind::ALL, current) {
-        config.theme = kind;
-        config.active_plugin_theme = None;
-        action.theme_changed = Some(kind);
-        action.config_changed = true;
-    }
+    let refresh_hz = ui
+        .input(|i| i.viewport().monitor_refresh_rate)
+        .filter(|rate| rate.is_finite() && *rate > 0.0)
+        .map(|rate| rate.round() as u32);
+    let shift_down = ui.input(|i| i.modifiers.shift);
+    let rest_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = crate::ui::widgets::FxHasher::default();
+        (
+            config.theme as u8,
+            config.active_plugin_theme.as_deref(),
+            config.titlebar_style as u8,
+            config.density as u8,
+            config.terminal_theme as u8,
+            config.zen_mode,
+            config.animate_interface,
+        )
+            .hash(&mut h);
+        (
+            config.animate_home,
+            config.settings_level as u8,
+            config.vsync,
+            config.max_fps,
+            config.ui_font_size.to_bits(),
+            refresh_hz,
+            shift_down && config.effective_max_fps().is_some(),
+        )
+            .hash(&mut h);
+        for (id, theme) in plugin_themes {
+            (id.as_str(), theme.id.as_str(), theme.name.as_str()).hash(&mut h);
+        }
+        h.finish()
+    };
+    let rest_part = crate::pane::Part {
+        key: rest_key,
+        live: ping_active,
+        exact_clip: true,
+        ..crate::pane::Part::new(crate::pane::Pane::Page, ui.scope_id().with("settings_appearance_rest"))
+    };
+    crate::pane::row(ui, rest_part, |ui| {
     if !plugin_themes.is_empty() {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         section_gap(ui);
@@ -1256,6 +1349,8 @@ fn show_appearance_section(
             ui.add_space(10.0);
             notice(ui, p, Icon::Info, Tone::Neutral, &hint);
         }
+    });
+    0.0
     });
 }
 

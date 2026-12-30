@@ -122,6 +122,8 @@ pub(super) struct RowContext<'a> {
     remote_image_requests: &'a RefCell<Vec<String>>,
     /// True only when the active Find bar has a non-empty query.
     find_active: bool,
+    /// Key covering active Find query and current match for retained rows.
+    find_key: u64,
     execution_selection: &'a Cell<Option<u64>>,
     execution_jump: &'a Cell<Option<u64>>,
 }

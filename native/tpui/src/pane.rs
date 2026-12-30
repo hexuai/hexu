@@ -636,7 +636,7 @@ impl Panes {
             || crate::render_cache::is_replay_enabled()
             || crate::render_cache::is_recording()
             || cfg!(target_os = "ios")
-            || state.find.open
+            || (state.find.open && (state.is_split() || state.find.is_settling()))
             || state.dictation.is_active()
             || state.wayland_dnd_hovering
             || state.next_look.is_some()
@@ -858,6 +858,12 @@ struct Kept {
     place: Rect,
     /// Nothing outside of this was painted.
     clip: Rect,
+    /// Horizontal span of all shapes painted in this part, for exact clip-width reuse.
+    drawn_x: egui::Rangef,
+    /// True when the part was recorded at full width for sliding dock clipping.
+    allow_narrow_x: bool,
+    /// True when the part was recorded with exact viewport clipping (no vertical margin).
+    exact_clip: bool,
     /// `place` with actual laid-out height.
     area: Rect,
     /// What the body returned.
@@ -1022,9 +1028,23 @@ impl Kept {
         let seen = area.intersect(clip);
         // Sideways overhang (e.g. row fill) clips to the viewport.
         let cut = self.clip.translate(by);
-        if clip.x_range() != cut.x_range()
-            || seen.is_positive() && (seen.top() < cut.top() || seen.bottom() > cut.bottom())
-        {
+        let x_ok = if clip.x_range() == cut.x_range() {
+            true
+        } else if self.allow_narrow_x {
+            !seen.is_positive() || (seen.left() >= cut.left() && seen.right() <= cut.right())
+        } else if self.drawn_x.min <= self.drawn_x.max {
+            let min_x = self.drawn_x.min + by.x;
+            let max_x = self.drawn_x.max + by.x;
+            min_x >= cut.left() && max_x <= cut.right() && min_x >= clip.left() && max_x <= clip.right()
+        } else {
+            self.drawn_x.min > self.drawn_x.max
+        };
+        let y_ok = if self.exact_clip {
+            clip.y_range() == cut.y_range()
+        } else {
+            !seen.is_positive() || (seen.top() >= cut.top() && seen.bottom() <= cut.bottom())
+        };
+        if !x_ok || !y_ok {
             return Err("clip");
         }
         if self.due.is_some_and(|due| f.now >= due) {
@@ -1496,11 +1516,24 @@ pub struct Part {
     pub key: u64,
     /// When daemon events changed the pane, the part is as it was if its body returned less than this.
     pub fresh_below: f32,
+    /// Allow horizontal clip narrowing inside the recorded clip (for sliding docks).
+    pub allow_narrow_x: bool,
+    /// Keep the exact viewport clip rect in [`row`] instead of expanding vertically by [`MARGIN`].
+    pub exact_clip: bool,
 }
 
 impl Part {
     pub const fn new(pane: Pane, id: Id) -> Self {
-        Self { pane, id, place: Rect::NOTHING, live: false, key: 0, fresh_below: f32::NEG_INFINITY }
+        Self {
+            pane,
+            id,
+            place: Rect::NOTHING,
+            live: false,
+            key: 0,
+            fresh_below: f32::NEG_INFINITY,
+            allow_narrow_x: false,
+            exact_clip: false,
+        }
     }
 }
 
@@ -1637,6 +1670,31 @@ impl Recording {
         let mut painted = ctx.graphics_mut(|g| std::mem::replace(g.entry(layer), around.painted));
         let mut shapes = take_shapes(&mut painted);
         win2k::dress_part(ctx, layer, &mut shapes);
+        let mut drawn_x = egui::Rangef::NOTHING;
+        for clipped in &shapes {
+            let b = clipped.shape.visual_bounding_rect();
+            if b.is_positive() {
+                drawn_x.min = drawn_x.min.min(b.left());
+                drawn_x.max = drawn_x.max.max(b.right());
+            }
+        }
+        for mark in &notes.marks {
+            match &mark.what {
+                What::Part(part, by, clip) => {
+                    if part.drawn_x.min <= part.drawn_x.max {
+                        drawn_x.min = drawn_x.min.min((part.drawn_x.min + by.x).max(clip.left()));
+                        drawn_x.max = drawn_x.max.max((part.drawn_x.max + by.x).min(clip.right()));
+                    }
+                }
+                What::Moving(part) => {
+                    let b = part.area.translate(part.by).intersect(part.clip);
+                    if b.is_positive() {
+                        drawn_x.min = drawn_x.min.min(b.left());
+                        drawn_x.max = drawn_x.max.max(b.right());
+                    }
+                }
+            }
+        }
         let (first, floating) = around.widgets;
         let (last, floats) = widget_counts(ctx, layer);
         // Frees its place on the GPU for what comes now.
@@ -1709,6 +1767,9 @@ impl Recording {
             shown: Cell::new(f.pass),
             place,
             clip: wide,
+            drawn_x,
+            allow_narrow_x: self.part.allow_narrow_x,
+            exact_clip: self.part.exact_clip,
             area,
             answer,
             key,
@@ -1746,9 +1807,32 @@ pub fn show_with_key(
     place: Rect,
     body: impl FnOnce(&mut Ui) -> f32,
 ) -> f32 {
+    show_inner(ui, pane, key, place, false, body)
+}
+
+/// Like [`show_with_key`], recording at full `place` width so a sliding dock stays GPU-retained
+/// while its horizontal clip narrows or widens across transition frames.
+pub fn show_sliding(
+    ui: &mut Ui,
+    pane: Pane,
+    key: u64,
+    place: Rect,
+    body: impl FnOnce(&mut Ui) -> f32,
+) -> f32 {
+    show_inner(ui, pane, key, place, true, body)
+}
+
+fn show_inner(
+    ui: &mut Ui,
+    pane: Pane,
+    key: u64,
+    place: Rect,
+    allow_narrow_x: bool,
+    body: impl FnOnce(&mut Ui) -> f32,
+) -> f32 {
     let clip = ui.clip_rect();
     let id = Id::unique(("pane", pane as u8));
-    let (area, answer) = match find(ui, Part { place, key, ..Part::new(pane, id) }) {
+    let (area, answer) = match find(ui, Part { place, key, allow_narrow_x, ..Part::new(pane, id) }) {
         Ok(part) => {
             ui.skip_ahead_auto_ids(1);
             (place, part.answer)
@@ -1756,11 +1840,21 @@ pub fn show_with_key(
         Err(recording) => {
             // In a `Ui` of its own it takes as many ids from `ui` as when it is kept.
             let mut child = ui.new_child(UiBuilder::new().id_salt(id).max_rect(place));
+            let wide = if allow_narrow_x && clip.width() < place.width() {
+                let full = Rect::from_x_y_ranges(place.x_range(), clip.y_range());
+                let is_beside = FRAME.get().pointer.is_some_and(|pos| full.contains(pos) && !clip.contains(pos));
+                if recording.kept.is_none() || is_beside { clip } else { full }
+            } else {
+                clip
+            };
+            if wide != clip {
+                child.set_clip_rect(wide);
+            }
             let answer = body(&mut child);
             let area = child.min_rect();
             // Registers its own widget, needed on replay too.
             drop(child);
-            recording.finish(ui, place, [clip; 2], answer);
+            recording.finish(ui, place, [clip, wide], answer);
             (area, answer)
         }
     };
@@ -1869,7 +1963,7 @@ pub fn row(ui: &mut Ui, part: Part, body: impl FnOnce(&mut Ui) -> f32) -> f32 {
             let wide = clip.expand2(Vec2::new(0.0, MARGIN));
             let is_beside = FRAME.get().pointer.is_some_and(|pos| wide.contains(pos) && !clip.contains(pos));
             // Offscreen portions of a row must never appear hovered.
-            let wide = if recording.kept.is_none() || is_beside { clip } else { wide };
+            let wide = if part.exact_clip || recording.kept.is_none() || is_beside { clip } else { wide };
             child.set_clip_rect(wide);
             let answer = body(&mut child);
             let height = child.cursor().top() - start.y;

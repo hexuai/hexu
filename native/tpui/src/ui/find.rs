@@ -96,6 +96,8 @@ pub struct Find {
     searched: Option<(Searched, Instant)>,
     /// Scrolls to the current match.
     go: bool,
+    /// True after a Find scroll request until the next timeline frame applies it.
+    scrolled: bool,
     /// The first message in view, where a new search starts.
     pub first_row: Option<u64>,
     typed: Option<Instant>,
@@ -308,6 +310,31 @@ fn hits_in(
 }
 
 impl Find {
+    pub fn render_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        if !self.open {
+            return u64::from(self.has_room);
+        }
+        let mut h = crate::ui::widgets::FxHasher::default();
+        self.open.hash(&mut h);
+        self.query.hash(&mut h);
+        self.at.hash(&mut h);
+        self.hits.len().hash(&mut h);
+        self.hits.get(self.at).map(|hit| (hit.row, hit.nth)).hash(&mut h);
+        self.go.hash(&mut h);
+        self.scrolled.hash(&mut h);
+        self.has_room.hash(&mut h);
+        h.finish()
+    }
+
+    pub const fn is_settling(&self) -> bool {
+        !self.has_room || self.focus || self.go || self.scrolled
+    }
+
+    pub fn clear_scrolled(&mut self) {
+        self.scrolled = false;
+    }
+
     pub fn open(&mut self) {
         self.open = true;
         self.focus = true;
@@ -656,6 +683,8 @@ pub fn make_room(ui: &Ui, find: &mut Find) -> f32 {
         find.has_room = find.open;
         let by = if find.open { -BAR_ROOM } else { BAR_ROOM };
         ui.scroll_with_delta_animation(Vec2::new(0.0, by), egui::style::ScrollAnimation::none());
+        find.scrolled = true;
+        crate::pane::stays_live();
         ui.ctx().request_discard("room for the find bar");
     }
     if find.open { BAR_ROOM } else { 0.0 }
@@ -673,6 +702,8 @@ pub fn follow(ui: &Ui, find: &mut Find, at: Option<(Rect, bool)>) {
     let clear = ui.clip_rect().shrink2(Vec2::new(0.0, 64.0));
     if !exact || !clear.contains_rect(rect) {
         ui.scroll_to_rect_animation(rect, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+        find.scrolled = true;
+        crate::pane::stays_live();
         ui.ctx().request_repaint();
     }
     find.go = !exact;
@@ -1071,6 +1102,27 @@ mod tests {
         assert_eq!(find.at, 0);
         find.step(false, 0);
         assert_eq!(find.at, 2);
+    }
+
+    #[test]
+    fn render_key_tracks_every_find_state_change() {
+        let mut find = Find::default();
+        let closed = find.render_key();
+        find.open = true;
+        let open_empty = find.render_key();
+        assert_ne!(closed, open_empty);
+        find.query = "alpha".into();
+        let with_query = find.render_key();
+        assert_ne!(open_empty, with_query);
+        let mut tl = timeline(vec![user(1, "alpha alpha")]);
+        find.search("a", &mut tl);
+        let after_search = find.render_key();
+        assert_ne!(with_query, after_search);
+        find.step(true, 0);
+        let after_step = find.render_key();
+        assert_ne!(after_search, after_step);
+        find.go = false;
+        assert_ne!(after_step, find.render_key());
     }
 
     #[test]

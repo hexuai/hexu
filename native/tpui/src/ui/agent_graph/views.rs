@@ -402,7 +402,7 @@ impl Layout {
 }
 
 struct Board<'a> {
-    ui: &'a Ui,
+    ui: &'a mut Ui,
     g: &'a Galaxy,
     roster: &'a Roster,
     p: Palette,
@@ -443,6 +443,7 @@ impl Board<'_> {
             }
             GraphMode::Classic => unreachable!(),
         }
+        let hover_pos = self.ui.input(|i| i.pointer.hover_pos());
         for pos in self.first..self.end {
             let i = self.roster.order[pos];
             let b = &self.g.bodies[i];
@@ -455,30 +456,69 @@ impl Board<'_> {
                 _ => cell.shrink2(vec2(0.0, 5.0)),
             };
             let active = i == self.current;
-            let resp = self.ui.interact(r, self.ui.scope_id().with(("agent", &b.id)), Sense::click());
-            resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, active, &n.description));
-            let hot = resp.hovered() || resp.has_focus();
-            if resp.clicked() || resp.double_clicked() {
-                self.jump = Some(pos);
-                self.open = resp.double_clicked() || !resp.clicked_by(PointerButton::Primary);
-            }
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            let focus = resp.has_focus();
-            if hot {
+            let widget_id = self.ui.scope_id().with(("agent", &b.id));
+            let clip = p.clip_rect().intersect(r);
+            let is_hot_now = hover_pos.is_some_and(|pt| clip.contains(pt))
+                || self.ui.memory(|m| m.has_focus(widget_id));
+            if is_hot_now {
                 self.preview = Some(i);
             }
-            let pen = p.with_clip_rect(p.clip_rect().intersect(r));
-            let (icon, tint, caption) = body_status(palette, b, palette.foreground_muted);
-            let tile = Tile { ui: self.ui, p: &pen, r, palette, b, n, active, hot, icon, tint, caption };
-            match self.mode {
-                GraphMode::Guild => tile.member(),
-                GraphMode::Platinum => tile.computer(),
-                GraphMode::Sortie => tile.blade(pos),
-                GraphMode::Spydr => tile.port(pos % 2 == 0 || l.columns == 1),
-                GraphMode::Classic => unreachable!(),
+            let mut tile_key = widgets::FxHasher::default();
+            (
+                self.mode,
+                pos,
+                i,
+                active,
+                self.roster.version,
+                b.archived,
+                b.status as u8,
+                b.context.map(f32::to_bits),
+                motion::is_on(),
+            )
+                .hash(&mut tile_key);
+            let part = pane::Part {
+                place: r,
+                key: tile_key.finish(),
+                ..pane::Part::new(Pane::Page, self.ui.scope_id().with(("graph_tile", self.mode as u8, &b.id)))
+            };
+            let mut tile_ui = self.ui.new_child(egui::UiBuilder::new().max_rect(r));
+            tile_ui.set_clip_rect(clip);
+            let mut jump = None;
+            let mut open = false;
+            let mut preview = false;
+            pane::area(&mut tile_ui, part, |ui| {
+                let resp = ui.interact(r, widget_id, Sense::click());
+                resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, active, &n.description));
+                let hot = resp.hovered() || resp.has_focus();
+                if resp.clicked() || resp.double_clicked() {
+                    jump = Some(pos);
+                    open = resp.double_clicked() || !resp.clicked_by(PointerButton::Primary);
+                }
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let focus = resp.has_focus();
+                if hot {
+                    preview = true;
+                }
+                let pen = ui.painter().with_clip_rect(clip);
+                let (icon, tint, caption) = body_status(palette, b, palette.foreground_muted);
+                let tile = Tile { ui, p: &pen, r, palette, b, n, active, hot, icon, tint, caption };
+                match self.mode {
+                    GraphMode::Guild => tile.member(),
+                    GraphMode::Platinum => tile.computer(),
+                    GraphMode::Sortie => tile.blade(pos),
+                    GraphMode::Spydr => tile.port(pos % 2 == 0 || l.columns == 1),
+                    GraphMode::Classic => unreachable!(),
+                }
+                if focus {
+                    outline(&pen, r.shrink(2.0), 3, 2.0, palette.foreground);
+                }
+            });
+            if let Some(pos) = jump {
+                self.jump = Some(pos);
             }
-            if focus {
-                outline(&pen, r.shrink(2.0), 3, 2.0, palette.foreground);
+            self.open |= open;
+            if preview {
+                self.preview = Some(i);
             }
         }
     }

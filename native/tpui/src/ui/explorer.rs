@@ -92,7 +92,7 @@ pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
         .show_dock(ui, fit::DockEdge::Right, width, frame, visibility, |ui| {
             let rect = ui.max_rect();
             state.right_explorer_width = rect.width() + 1.0;
-            pane::show(ui, Pane::Explorer, rect, |ui| {
+            pane::show_sliding(ui, Pane::Explorer, 0, rect, |ui| {
                 show_explorer(ui, state, &p);
                 0.0
             });

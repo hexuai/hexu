@@ -318,6 +318,32 @@ fn smooth(t: f32) -> f32 {
 /// What the thread that prepares the graph hands over: its atlas, the sky, and what draws them.
 type Drawn = (skybox::Loaded, Option<skybox::Loaded>, Option<Press>);
 
+/// Reusable per-frame scratch and text caches for [`View`].
+#[derive(Default)]
+struct FrameScratch {
+    discs: Vec<NameDisc>,
+    cells: Vec<usize>,
+    links: Vec<(usize, usize)>,
+    taken: Vec<Rect>,
+    systems: Vec<usize>,
+    system_named: Vec<bool>,
+    body_sides: Vec<Option<NameSide>>,
+    row_height: Option<(u32, u32, f32)>,
+    title_cache: Option<(TitleCacheKey, String, String)>,
+    axis_cache: Option<((i64, i64, u32), String, [String; 3])>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct TitleCacheKey {
+    only: Option<usize>,
+    read: usize,
+    all: usize,
+    is_connected: bool,
+    agents: usize,
+    messages: usize,
+    entries_bits: u64,
+}
+
 /// How the user looks at the graph.
 pub struct View {
     now: Camera,
@@ -347,6 +373,7 @@ pub struct View {
     /// Frame scratch. Neither list retains projected values for the next frame.
     projected: Vec<Shown>,
     clarity: Vec<f32>,
+    scratch: FrameScratch,
     /// Sky viewport rect.
     rect: Rect,
     /// Where the card was, so that the picture below it does not react.
@@ -388,6 +415,7 @@ impl Default for View {
             animation: 0.0,
             projected: Vec::new(),
             clarity: Vec::new(),
+            scratch: FrameScratch::default(),
             touched: 0.0,
             rect: Rect::NOTHING,
             card: Rect::NOTHING,
@@ -756,22 +784,35 @@ impl Scene<'_> {
                 painter.add(Shape::Mesh(self.graph.view.mesh.clone()));
             }
         }
-        let mut discs = Vec::with_capacity(shown.len() + 1);
-        discs.extend(shown.iter().map(|s| {
-            let radius = self.name_obstacle_radius(s, Some(s.body) == selected);
-            (s.body, s.seen.at, (radius + 4.0).powi(2))
+        let mut scratch = std::mem::take(&mut self.graph.view.scratch);
+        scratch.discs.clear();
+        scratch.discs.reserve(shown.len() + 1);
+        scratch.discs.extend(shown.iter().map(|s| {
+            let radius = self.name_obstacle_radius(s, Some(s.body) == selected) + 4.0;
+            (s.body, s.seen.at, radius, radius * radius)
         }));
         if let Some(sun) = self.lens.see(Vec3::default()) {
-            discs.push((usize::MAX, sun.at, (25.5 * sun.scale + 4.0).powi(2)));
+            let radius = 25.5 * sun.scale + 4.0;
+            scratch.discs.push((usize::MAX, sun.at, radius, radius * radius));
         }
-        let discs = NameDiscs::new(self.view, discs);
+        let discs = NameDiscs::new_reusing(
+            self.view,
+            std::mem::take(&mut scratch.discs),
+            std::mem::take(&mut scratch.cells),
+            std::mem::take(&mut scratch.links),
+        );
         // Names alone in the dark would be all there is until the first picture is ready.
         let mut system = None;
         if texture.is_some() {
-            let (fading, names) = self.place_names(&painter, &mut shown, selected, fade, &discs);
+            let (fading, names) = self.place_names(&painter, &mut shown, selected, fade, &discs, &mut scratch);
             is_fading |= fading;
             system = self.draw_names(ui, &painter, &shown, selected, hovered, names);
         }
+        let (discs_buf, cells_buf, links_buf) = discs.into_parts();
+        scratch.discs = discs_buf;
+        scratch.cells = cells_buf;
+        scratch.links = links_buf;
+        self.graph.view.scratch = scratch;
         if let Some(shown) = shown.iter().find(|shown| Some(shown.body) == lit && lit != selected) {
             let mut painter = painter.clone();
             painter.multiply_opacity(self.graph.galaxy.bodies[shown.body].lit);
@@ -1079,6 +1120,9 @@ impl Scene<'_> {
             clear[body.body] = body.clear;
         }
         let recent = galaxy.span.1 - 86_400;
+        let quiet_base = egui::lerp(0.62..=0.10, self.graph.view.dim);
+        let is_present = self.graph.view.time.is_none();
+        let link_clip = self.view.expand(80.0);
         for link in &galaxy.links {
             let to = &galaxy.bodies[link.to];
             let from = link.from.map(|at| &galaxy.bodies[at]);
@@ -1092,7 +1136,7 @@ impl Scene<'_> {
             if count == 0 || presence < 0.05 {
                 continue;
             }
-            let mut quiet = egui::lerp(0.62..=0.10, self.graph.view.dim);
+            let mut quiet = quiet_base;
             // Everyone hears from the user, so only what is recent shows without a light.
             if link.from.is_none() {
                 let is_old = link.times[count - 1] < recent && time == i64::MAX;
@@ -1111,16 +1155,17 @@ impl Scene<'_> {
             };
             let sight = clear[link.to].max(link.from.map_or(0.0, |at| clear[at])).max(0.25);
             let strength = presence * egui::lerp(quiet * sight..=1.0, lit);
+            let count_log2 = if link.kind == LinkKind::Wrote { (count as f32).log2() } else { 0.0 };
             let width = match link.kind {
                 LinkKind::Started => 0.9,
-                LinkKind::Wrote => 1.0 + 0.42 * (count as f32).log2(),
+                LinkKind::Wrote => 1.0 + 0.42 * count_log2,
             };
             let curve = self.link_curve(link);
             let seen = |way: f32| project(curve.at(way));
             let (Some(a), Some(b)) = (seen(0.0), seen(1.0)) else {
                 continue;
             };
-            if !self.view.expand(80.0).intersects(Rect::from_two_pos(a.at, b.at)) {
+            if !link_clip.intersects(Rect::from_two_pos(a.at, b.at)) {
                 continue;
             }
             let steps = ((a.at.distance(b.at) / 16.0) as u16).clamp(5, 26);
@@ -1128,8 +1173,8 @@ impl Scene<'_> {
             // Small lights show which way messages went.
             let has_lights = link.kind == LinkKind::Wrote
                 && (link.from.is_some() || is_lit)
-                && self.graph.view.time.is_none();
-            let lights = if has_lights { (1.0 + (count as f32).log2()).min(f32::from(gpu::MOST_LIGHTS)) as u16 } else { 0 };
+                && is_present;
+            let lights = if has_lights { (1.0 + count_log2).min(f32::from(gpu::MOST_LIGHTS)) as u16 } else { 0 };
             // Neither another agent nor one more message moves the lights that are there.
             let own = chance(from.map_or(0, |from| from.seed.rotate_left(16)) ^ to.seed);
             let phase = progress + own;
@@ -1352,13 +1397,23 @@ impl Scene<'_> {
     }
 
     /// Finds the names that fit and fades them in, and the others out. Returns whether some still change.
-    fn place_names(&mut self, painter: &Painter, shown: &mut [Shown], selected: Option<usize>, fade: f32, discs: &NameDiscs) -> (bool, Names) {
+    fn place_names(
+        &mut self,
+        painter: &Painter,
+        shown: &mut [Shown],
+        selected: Option<usize>,
+        fade: f32,
+        discs: &NameDiscs,
+        scratch: &mut FrameScratch,
+    ) -> (bool, Names) {
         let view = self.view;
-        let mut taken = vec![
+        let taken = &mut scratch.taken;
+        taken.clear();
+        taken.extend_from_slice(&[
             Rect::from_min_size(view.min, Vec2::new(300.0, 58.0)),
             self.time_line_rect(),
             self.graph.view.card,
-        ];
+        ]);
         let mut labels = Names { user: self.your_name(painter), systems: Vec::new() };
         if let Some((rect, _)) = &labels.user {
             taken.push(rect.expand(3.0));
@@ -1376,21 +1431,25 @@ impl Scene<'_> {
             is_free
         };
         let galaxy = &self.graph.galaxy;
-        let mut systems: Vec<usize> = (0..galaxy.systems.len()).filter(|&at| {
+        let systems = &mut scratch.systems;
+        systems.clear();
+        systems.extend((0..galaxy.systems.len()).filter(|&at| {
             let system = &galaxy.systems[at];
             let least = if system.named > 0.0 { 14.0 } else { 16.0 };
             system.members > 0 && self.lens.see(system.at).is_some_and(|middle| system.radius * middle.scale >= least)
-        }).collect();
+        }));
         systems.sort_by(|a, b| {
             let key = |at: &usize| (galaxy.systems[*at].named > 0.0, galaxy.systems[*at].radius);
             let (a, b) = (key(a), key(b));
             b.0.cmp(&a.0).then(b.1.total_cmp(&a.1))
         });
-        let mut system_named = vec![false; galaxy.systems.len()];
-        for at in systems {
+        let system_named = &mut scratch.system_named;
+        system_named.clear();
+        system_named.resize(galaxy.systems.len(), false);
+        for &at in systems.iter() {
             let system = &galaxy.systems[at];
             if let Some((rect, galley)) = self.system_name(painter, system, discs) {
-                system_named[at] = fits(&mut taken, rect, system.named, None);
+                system_named[at] = fits(taken, rect, system.named, None);
                 if system_named[at] || system.named > 0.0 {
                     labels.systems.push((at, (rect, galley)));
                 }
@@ -1410,11 +1469,26 @@ impl Scene<'_> {
             })
             .collect();
         order.sort_by(|(a, x), (b, y)| b.cmp(a).then(y.radius.total_cmp(&x.radius)));
-        let mut body_sides = vec![None; galaxy.bodies.len()];
-        let row = painter.fonts_mut(|fonts| {
-            [Weight::Medium, Weight::SemiBold].map(|weight| fonts.row_height(&ui_font(weight, NAME_SIZE)))
-                .into_iter().fold(f32::INFINITY, f32::min)
-        });
+        let body_sides = &mut scratch.body_sides;
+        body_sides.clear();
+        body_sides.resize(galaxy.bodies.len(), None);
+        let row_key = (
+            painter.ctx().pixels_per_point().to_bits(),
+            self.state.config.ui_font_size.to_bits(),
+        );
+        let row = match scratch.row_height {
+            Some((p, f, h)) if (p, f) == row_key => h,
+            _ => {
+                let h = painter.fonts_mut(|fonts| {
+                    [Weight::Medium, Weight::SemiBold]
+                        .map(|weight| fonts.row_height(&ui_font(weight, NAME_SIZE)))
+                        .into_iter()
+                        .fold(f32::INFINITY, f32::min)
+                });
+                scratch.row_height = Some((row_key.0, row_key.1, h));
+                h
+            }
+        };
         let mut names = 0;
         for ((is_selected, ..), shown) in order {
             if names == MOST_NAMES {
@@ -1434,7 +1508,7 @@ impl Scene<'_> {
                 continue;
             };
             let side = name_side(body.name_side, |side| {
-                spots[side as usize].is_some_and(|rect| fits(&mut taken, rect, body.named, Some(shown.body)))
+                spots[side as usize].is_some_and(|rect| fits(taken, rect, body.named, Some(shown.body)))
             });
             if let Some(side) = side
                 && let Some(rect) = spots[side as usize]
@@ -1446,12 +1520,12 @@ impl Scene<'_> {
         }
         let galaxy = &mut self.graph.galaxy;
         let mut is_fading = false;
-        for (system, named) in galaxy.systems.iter_mut().zip(system_named) {
+        for (system, &named) in galaxy.systems.iter_mut().zip(system_named.iter()) {
             is_fading |= ease(&mut system.named, named, fade);
         }
         labels.systems.sort_unstable_by_key(|(at, _)| *at);
         let fade_out = 1.0 - (1.0 - fade).sqrt();
-        for (body, side) in galaxy.bodies.iter_mut().zip(body_sides) {
+        for (body, &side) in galaxy.bodies.iter_mut().zip(body_sides.iter()) {
             if let Some(side) = side {
                 body.name_side = side;
             }
@@ -1631,36 +1705,63 @@ impl Scene<'_> {
         self.graph.view.time.map_or(i64::MAX, |time| time as i64)
     }
 
-    fn show_title(&self, painter: &Painter) {
-        let galaxy = &self.graph.galaxy;
+    fn show_title(&mut self, painter: &Painter) {
         let at = self.view.min + Vec2::new(MARGIN + 4.0, MARGIN);
         // The controls are to the right of it.
         let room = (self.view.width() - 316.0).max(0.0);
         if room < 12.0 {
             return;
         }
-        let only = galaxy.only().map(|only| format!("Agent graph · {}", galaxy.systems[only].name));
-        let title = only.as_deref().unwrap_or("Agent graph");
-        let title = truncated_galley(painter, title, ui_font(Weight::SemiBold, 17.0), INK, room);
-        let below = at.y + title.size().y + 3.0;
-        write(painter, at, title, 1.0);
         let (read, all) = self.graph.progress(&self.state.agents);
         let is_connected = matches!(self.state.connection, ConnectionState::Connected(_));
-        let text = if all == 0 {
-            if is_connected { "No agents yet" } else { "Waiting for the daemon" }.to_owned()
-        } else if read < all && is_connected {
-            format!("Reading agent histories · {read} of {all}")
+        let only = self.graph.galaxy.only();
+        let totals = if all > 0 && (read >= all || !is_connected) {
+            self.graph.galaxy.totals(self.time())
         } else {
-            let totals = galaxy.totals(self.time());
-            let plural = |n: usize, what: &str| format!("{} {what}{}", grouped(n), if n == 1 { "" } else { "s" });
-            [
-                plural(totals.agents, "agent"),
-                plural(totals.messages, "message"),
-                format!("{} history entries", format_compact_count(totals.entries as usize)),
-            ]
-            .join(" · ")
+            Default::default()
         };
-        let line = truncated_galley(painter, &text, ui_font(Weight::Regular, 12.5), SOFT_INK, room);
+        let key = TitleCacheKey {
+            only,
+            read,
+            all,
+            is_connected,
+            agents: totals.agents,
+            messages: totals.messages,
+            entries_bits: totals.entries.to_bits(),
+        };
+        let needs_build = self
+            .graph
+            .view
+            .scratch
+            .title_cache
+            .as_ref()
+            .is_none_or(|(k, ..)| *k != key);
+        if needs_build {
+            let galaxy = &self.graph.galaxy;
+            let title = only.map_or_else(
+                || "Agent graph".to_owned(),
+                |only| format!("Agent graph · {}", galaxy.systems[only].name),
+            );
+            let text = if all == 0 {
+                if is_connected { "No agents yet" } else { "Waiting for the daemon" }.to_owned()
+            } else if read < all && is_connected {
+                format!("Reading agent histories · {read} of {all}")
+            } else {
+                let plural = |n: usize, what: &str| format!("{} {what}{}", grouped(n), if n == 1 { "" } else { "s" });
+                [
+                    plural(totals.agents, "agent"),
+                    plural(totals.messages, "message"),
+                    format!("{} history entries", format_compact_count(totals.entries as usize)),
+                ]
+                .join(" · ")
+            };
+            self.graph.view.scratch.title_cache = Some((key, title, text));
+        }
+        let (_, title_str, text_str) = self.graph.view.scratch.title_cache.as_ref().unwrap();
+        let title = truncated_galley(painter, title_str, ui_font(Weight::SemiBold, 17.0), INK, room);
+        let below = at.y + title.size().y + 3.0;
+        write(painter, at, title, 1.0);
+        let line = truncated_galley(painter, text_str, ui_font(Weight::Regular, 12.5), SOFT_INK, room);
         write(painter, Pos2::new(at.x, below), line, 1.0);
     }
 
@@ -1926,7 +2027,7 @@ impl Scene<'_> {
 
         let font = ui_font(Weight::Regular, 11.0);
         let below = rect.bottom() - 10.0;
-        let mark = |x: f32, align: Align2, text: String| {
+        let mark = |x: f32, align: Align2, text: &str| {
             paint_cached_text(painter, Pos2::new(x, below), align, text, font.clone(), SOFT_INK);
         };
         if let Some(at) = resp.hover_pos() {
@@ -1934,19 +2035,37 @@ impl Scene<'_> {
             painter.vline(x, bars.y_range(), Stroke::new(1.0, INK.gamma_multiply(0.5)));
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             let half = 44.0_f32.min(bars.width() * 0.5);
-            mark(x.clamp(bars.left() + half, bars.right() - half), Align2::CENTER_CENTER, moment(time_at(x) as i64));
+            let label = moment(time_at(x) as i64);
+            mark(x.clamp(bars.left() + half, bars.right() - half), Align2::CENTER_CENTER, &label);
         } else {
+            let axis_key = (first, last, bars.width().to_bits());
+            let rebuild_axis = self
+                .graph
+                .view
+                .scratch
+                .axis_cache
+                .as_ref()
+                .is_none_or(|(k, ..)| *k != axis_key);
+            if rebuild_axis {
+                let first_label = moment(first);
+                let format = if last - first >= 172_800 { "%b %-d" } else { "%H:%M" };
+                let ticks = [0.25_f32, 0.5, 0.75].map(|fraction| {
+                    let x = bars.left() + bars.width() * fraction;
+                    local(time_at(x) as i64, format)
+                });
+                self.graph.view.scratch.axis_cache = Some((axis_key, first_label, ticks));
+            }
+            let (_, first_label, ticks) = self.graph.view.scratch.axis_cache.as_ref().unwrap();
             if bars.width() > 120.0 {
-                mark(bars.left(), Align2::LEFT_CENTER, moment(first));
+                mark(bars.left(), Align2::LEFT_CENTER, first_label);
             }
             if bars.width() > 460.0 {
-                for fraction in [0.25, 0.5, 0.75] {
+                for (fraction, label) in [0.25_f32, 0.5, 0.75].into_iter().zip(ticks.iter()) {
                     let x = bars.left() + bars.width() * fraction;
-                    let format = if last - first >= 172_800 { "%b %-d" } else { "%H:%M" };
-                    mark(x, Align2::CENTER_CENTER, local(time_at(x) as i64, format));
+                    mark(x, Align2::CENTER_CENTER, label);
                 }
             }
-            mark(bars.right(), Align2::RIGHT_CENTER, "Now".to_owned());
+            mark(bars.right(), Align2::RIGHT_CENTER, "Now");
         }
         resp.widget_info(|| WidgetInfo::labeled(egui::Role::Slider, true, "Time line"));
 
@@ -2209,7 +2328,7 @@ fn name_side(previous: NameSide, mut fits: impl FnMut(NameSide) -> bool) -> Opti
         .find(|&side| fits(side))
 }
 
-type NameDisc = (usize, Pos2, f32);
+type NameDisc = (usize, Pos2, f32, f32);
 
 /// The spots for a name of `size` that is `below` away from the middle of its disc.
 fn spots_around(at: Pos2, below: f32, size: Vec2, view: Rect) -> [Option<Rect>; 4] {
@@ -2237,20 +2356,33 @@ struct NameDiscs {
 impl NameDiscs {
     const CELL: f32 = 64.0;
 
-    fn new(view: Rect, discs: Vec<NameDisc>) -> Self {
+    #[cfg(test)]
+    fn new(view: Rect, discs: Vec<(usize, Pos2, f32)>) -> Self {
+        let discs = discs.into_iter().map(|(id, c, r2)| (id, c, r2.sqrt(), r2)).collect();
+        Self::new_reusing(view, discs, Vec::new(), Vec::new())
+    }
+
+    fn new_reusing(view: Rect, discs: Vec<NameDisc>, mut cells: Vec<usize>, mut links: Vec<(usize, usize)>) -> Self {
         let size = [view.width(), view.height()].map(|side| (side / Self::CELL) as usize + 1);
-        let (cells, links) = (vec![0; size[0] * size[1]], Vec::with_capacity(discs.len() * 4));
+        cells.clear();
+        cells.resize(size[0] * size[1], 0);
+        links.clear();
+        links.reserve(discs.len() * 4);
         let mut grid = Self { discs, corner: view.min, size, cells, links };
         for at in 0..grid.discs.len() {
-            let (_, center, radius_squared) = grid.discs[at];
+            let (_, center, radius, _) = grid.discs[at];
             // A point more, because the grid rounds.
-            let around = Rect::from_center_size(center, Vec2::splat(2.0 * radius_squared.sqrt() + 2.0));
+            let around = Rect::from_center_size(center, Vec2::splat(2.0 * radius + 2.0));
             for cell in grid.cells_of(around) {
                 grid.links.push((at, grid.cells[cell]));
                 grid.cells[cell] = grid.links.len();
             }
         }
         grid
+    }
+
+    fn into_parts(self) -> (Vec<NameDisc>, Vec<usize>, Vec<(usize, usize)>) {
+        (self.discs, self.cells, self.links)
     }
 
     /// What is outside the view counts to the cells at its edge.
@@ -2269,7 +2401,7 @@ impl NameDiscs {
             let mut link = self.cells[cell];
             while link > 0 {
                 let (at, before) = self.links[link - 1];
-                let (id, center, radius_squared) = self.discs[at];
+                let (id, center, _, radius_squared) = self.discs[at];
                 if Some(id) != own && !clears(rect.clamp(center).distance_sq(center), radius_squared) {
                     return false;
                 }
@@ -2539,7 +2671,7 @@ mod tests {
         let part = |seed: u32| crate::agent_graph::chance(seed);
         // Some lie outside the view, and some are larger than it.
         let at = |seed: u32| view.min + Vec2::new(part(seed) * 1600.0 - 300.0, part(seed + 1) * 1100.0 - 200.0);
-        let list: Vec<NameDisc> =
+        let list: Vec<(usize, Pos2, f32)> =
             (0..20).map(|i| (i as usize, at(i * 5), (part(i * 5 + 2).powi(8) * 600.0 + 1.0).powi(2))).collect();
         let grid = NameDiscs::new(view, list.clone());
         let mut free = 0;

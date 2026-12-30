@@ -131,9 +131,20 @@ pub(super) fn scene(name: &str) -> App {
         return app;
     }
     let mut app = App::new();
-    if matches!(name, "GraphOrbit" | "GraphNear") {
+    if matches!(
+        name,
+        "GraphOrbit" | "GraphNear" | "GraphGuild" | "GraphPlatinum" | "GraphSortie" | "GraphSpydr"
+    ) {
+        use crate::config::GraphMode;
         app.add_workspaces(320);
         super::populate_graph(&mut app.state, 320);
+        app.state.config.agent_graph_mode = match name {
+            "GraphGuild" => GraphMode::Guild,
+            "GraphPlatinum" => GraphMode::Platinum,
+            "GraphSortie" => GraphMode::Sortie,
+            "GraphSpydr" => GraphMode::Spydr,
+            _ => GraphMode::Classic,
+        };
         app.state.config.show_cpu_use = false;
         app.state.config.show_fps_hud = false;
         return app;
@@ -180,6 +191,50 @@ pub(super) fn scene(name: &str) -> App {
             state.timelines.insert("ag-0".into(), timeline);
             state.find.open();
             state.find.query = "t".into();
+        }
+        "ZenFlight" => {
+            state.config.animate_interface = true;
+            state.show_right_explorer = true;
+            state.explorer.active_tab = ExplorerTab::Files;
+            state.explorer.files = (0..200).map(|i| file(&format!("file{i}.rs"))).collect();
+        }
+        "Platinum" | "PlatinumSettings" | "PlatinumBoard" => {
+            state.theme = crate::theme::ThemeKind::MacOs9;
+            state.config.theme = state.theme;
+            state.config.titlebar_style = crate::config::TitlebarStyle::Custom;
+            state.sync_theme(&app.ctx);
+            match name {
+                "PlatinumSettings" => state.open_view(ActiveView::Settings),
+                "PlatinumBoard" => {
+                    state.show_right_explorer = true;
+                    state.explorer.active_tab = ExplorerTab::Board;
+                }
+                _ => {
+                    state.show_right_explorer = true;
+                    state.explorer.active_tab = ExplorerTab::Files;
+                    state.explorer.files = (0..200).map(|i| file(&format!("file{i}.rs"))).collect();
+                }
+            }
+        }
+        "GlassSortie" | "GlassBoard" | "GlassSpydr" | "AeroSortie" | "AeroBoard" | "AeroSpydr" => {
+            let theme = if name.starts_with("Glass") {
+                crate::theme::ThemeKind::LiquidGlass
+            } else {
+                crate::theme::ThemeKind::VistaAero
+            };
+            state.theme = theme;
+            state.config.theme = theme;
+            state.config.titlebar_style = crate::config::TitlebarStyle::Custom;
+            state.sync_theme(&app.ctx);
+            if name.ends_with("Sortie") {
+                state.show_right_explorer = true;
+                state.explorer.active_tab = ExplorerTab::Sortie;
+            } else if name.ends_with("Board") {
+                state.show_right_explorer = true;
+                state.explorer.active_tab = ExplorerTab::Board;
+            } else {
+                state.open_view(ActiveView::Spydr);
+            }
         }
         "VistaAero" | "LiquidGlass" => {
             state.theme = crate::theme::ThemeKind::from_name(name).unwrap();
@@ -272,6 +327,20 @@ pub fn run() {
         "AgentGraph",
         "GraphOrbit",
         "GraphNear",
+        "GraphGuild",
+        "GraphPlatinum",
+        "GraphSortie",
+        "GraphSpydr",
+        "ZenFlight",
+        "Platinum",
+        "PlatinumSettings",
+        "PlatinumBoard",
+        "GlassSortie",
+        "GlassBoard",
+        "GlassSpydr",
+        "AeroSortie",
+        "AeroBoard",
+        "AeroSpydr",
         "Arena",
         "Spydr",
         "Spydr.Loaded",
@@ -452,6 +521,9 @@ pub fn run() {
                     if theme_change && std::env::var_os("TPUI_BENCH_CURTAIN_PROFILE").is_some() {
                         CURTAIN_PROFILE.set(Some([0; 5]));
                     }
+                }
+                if name == "ZenFlight" && (i == warm || i == warm + 75) {
+                    app.state.toggle_zen_mode(&app.ctx);
                 }
                 let allocs = ALLOCS.load(Relaxed);
                 if let Some(c) = &counters {
