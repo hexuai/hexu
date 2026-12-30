@@ -248,6 +248,26 @@ impl TpUpdatesState {
             && (self.daemon_updated_since_restart || local.report.daemon_needs_restart())
     }
 
+    /// Cached local TurboPaseo daemon detection (`Some(tag)` when `tp` sees a running
+    /// TurboPaseo daemon, with `None` for the tag if the running process predates an update).
+    pub(crate) fn running_turbopaseo_daemon(&self) -> Option<Option<&str>> {
+        let local = self.local()?;
+        if !local.report.runs_turbopaseo() {
+            return None;
+        }
+        let tag = (!self.daemon_needs_restart())
+            .then(|| {
+                local
+                    .report
+                    .tag
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|tag| !tag.is_empty())
+            })
+            .flatten();
+        Some(tag)
+    }
+
     /// Test helper: injects a progress/done channel for deterministic unit tests.
     #[cfg(test)]
     fn attach_update_channel(&mut self) -> crossbeam_channel::Sender<UpdateEvent> {

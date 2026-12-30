@@ -277,6 +277,8 @@ pub struct ServerInfo {
     pub hostname: String,
     #[serde(default)]
     pub version: String,
+    #[serde(default, alias = "releaseTag", alias = "buildTag")]
+    pub turbopaseo_tag: Option<String>,
     #[serde(default)]
     pub machine_kind: Option<String>,
     #[serde(default)]
@@ -301,6 +303,19 @@ pub struct Tp3ShmHint {
 impl ServerInfo {
     pub fn wire_protocol_version(&self) -> u8 {
         crate::turbopaseo::negotiate_protocol_version(self.features.turbopaseo)
+    }
+
+    /// Non-empty TurboPaseo release or build tag reported by the daemon, if any.
+    pub fn turbopaseo_tag(&self) -> Option<&str> {
+        self.turbopaseo_tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|tag| !tag.is_empty())
+    }
+
+    /// Whether `server_info` identifies a TurboPaseo daemon build rather than stock Paseo.
+    pub fn is_turbopaseo_daemon(&self) -> bool {
+        self.wire_protocol_version() > 0 || self.turbopaseo_tag().is_some()
     }
 }
 
