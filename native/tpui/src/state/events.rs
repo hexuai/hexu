@@ -145,7 +145,8 @@ impl AppState {
                 | DaemonEvent::Rtt(_)
                 | DaemonEvent::HistoryRead { .. }
                 | DaemonEvent::ArchivedAgentsListed { .. }
-                | DaemonEvent::TerminalFrame { .. } => None,
+                | DaemonEvent::TerminalFrame { .. }
+                | DaemonEvent::TerminalResumed { .. } => None,
                 DaemonEvent::TimelineLoaded { agent_id, .. } | DaemonEvent::TimelineFailed { agent_id, .. } => {
                     self.note_history(agent_id);
                     None
@@ -325,9 +326,11 @@ impl AppState {
                     self.alias_not_saved("the connection dropped. Check the list once it is back.");
                     self.terminal_dock.observing = None;
                     self.terminal_dock.ready = false;
+                    self.terminal_dock.reconnecting = self.terminal_dock.shown.is_some();
                     for dock in self.split_terminal_docks.values_mut() {
                         dock.observing = None;
                         dock.ready = false;
+                        dock.reconnecting = dock.shown.is_some();
                     }
                     self.pending_terminal_pane = None;
                     if std::mem::take(&mut self.terminal_tabs.creating) {
@@ -1377,11 +1380,17 @@ impl AppState {
                             }
                             _ => false,
                         };
-                        if (matches!(live.item, TimelineItem::ToolCall { .. })
-                            && self.selected_agent_id.as_deref() == Some(agent_id.as_str()))
-                            || (affects_explorer_tasks
-                                && (self.selected_agent_id.as_deref() == Some(agent_id.as_str())
-                                    || in_selected_ws))
+                        let is_selected = self.selected_agent_id.as_deref() == Some(agent_id.as_str());
+                        if is_selected
+                            && matches!(
+                                live.item,
+                                TimelineItem::ToolCall { .. } | TimelineItem::UserMessage { .. }
+                            )
+                        {
+                            self.changes.pane(crate::pane::Pane::Composer);
+                        }
+                        if (matches!(live.item, TimelineItem::ToolCall { .. }) && is_selected)
+                            || (affects_explorer_tasks && (is_selected || in_selected_ws))
                         {
                             self.changes.pane(crate::pane::Pane::Explorer);
                         }
@@ -1946,6 +1955,11 @@ impl AppState {
                     }
                 }
                 DaemonEvent::TerminalFrame { generation, frame } => self.apply_terminal_frame(generation, frame),
+                DaemonEvent::TerminalResumed {
+                    generation,
+                    stream_epoch,
+                    stream_offset,
+                } => self.apply_terminal_resumed(generation, stream_epoch, stream_offset),
                 DaemonEvent::TerminalEnded { generation, error } => {
                     let slot = self.slot_for_terminal_generation(generation);
                     if let Some(slot) = slot {
@@ -1958,6 +1972,9 @@ impl AppState {
                             dock.grid = None;
                         }
                         dock.ready = false;
+                        dock.reconnecting = false;
+                        dock.stream_cursor = None;
+                        dock.pending_input.clear();
                         let id = dock.observing.clone();
                         match error {
                             Some(error) if !quick || error != "Terminal not found" => {
@@ -2410,6 +2427,9 @@ impl AppState {
             }
         } else if workspaces_listed && std::mem::take(&mut self.open_first_later) {
             self.open_first();
+        }
+        if listed || workspaces_listed || agents_dirty || workspaces_dirty {
+            self.resolve_pending_deep_link(listed, workspaces_listed);
         }
         if warm {
             self.queue_timelines();

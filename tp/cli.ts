@@ -73,6 +73,36 @@ const INSTALL_SERVICE: Arg = {
   type: "boolean",
   description: "create and enable ~/.config/systemd/user/paseo.service when no Paseo user service exists (Linux)",
 };
+const SSH_LIST: Arg = {
+  name: "--list",
+  type: "boolean",
+  description: "list Host aliases parsed from ~/.ssh/config (skipping wildcards)",
+};
+const SSH_BOOTSTRAP: Arg = {
+  name: "--bootstrap",
+  type: "boolean",
+  description: "install and/or start paseo-tp on the remote host via SSH if missing or stopped",
+};
+const SSH_PORT: Arg = {
+  name: "--port",
+  type: "integer",
+  description: "local port for the SSH tunnel (defaults to a deterministic port per host)",
+};
+const SSH_REMOTE_PORT: Arg = {
+  name: "--remote-port",
+  type: "integer",
+  description: "remote paseo-tp listen port (auto-detected from remote daemon config by default)",
+};
+const SSH_NO_OPEN: Arg = {
+  name: "--no-open",
+  type: "boolean",
+  description: "set up the tunnel and register the host without launching tpui",
+};
+const SSH_CONFIG: Arg = {
+  name: "--config",
+  type: "path",
+  description: "SSH config file to read instead of ~/.ssh/config",
+};
 const GLOBAL: Arg[] = [
   {
     name: "--output",
@@ -193,6 +223,15 @@ const MIGRATION_OUTCOME: Field[] = [
   { name: "backup_path", type: "string", nullable: true },
   { name: "detail", type: "string", nullable: true },
 ];
+const SSH_HOST: Field[] = [
+  { name: "alias", type: "string" },
+  { name: "hostname", type: "string", nullable: true },
+  { name: "user", type: "string", nullable: true },
+  integer("port", "configured SSH port"),
+  { name: "identity_file", type: "string", nullable: true },
+  { name: "proxy_jump", type: "string", nullable: true },
+  { name: "source", type: "string", description: "SSH config file where the alias was defined" },
+];
 const NETWORK: ErrorKind[] = ["not_found", "unavailable", "timeout", "checksum"];
 const INSTALL: ErrorKind[] = [...NETWORK, "conflict", "io", "locked"];
 const START: ErrorKind[] = ["not_found", "parse", "unsupported", "daemon", "io"];
@@ -201,7 +240,7 @@ export const COMMANDS: Command[] = [
   {
     name: "install",
     description: "Install the latest release, or a local build",
-    notes: "Installs the native CLI as paseo-tp, seeds bundled plugins in PASEO_HOME/plugins, and on Linux x64 and Windows x64 installs the tpui desktop client. Pass --appimage on Linux x64 to install tpui as an AppImage. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
+    notes: "Installs the native CLI as paseo-tp, seeds bundled plugins in PASEO_HOME/plugins on fresh or TurboPaseo-managed homes (leaving unmigrated existing Paseo homes untouched until you run tp migrate or tp plugins sync), and on Linux x64 and Windows x64 installs the tpui desktop client. Pass --appimage on Linux x64 to install tpui as an AppImage. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
     examples: ["tp install", "tp install --appimage", "tp install dist/paseo-tp-linux-x64"],
     effects: "idempotent",
     args: [{ name: "file", type: "path", description: "paseo-tp from make dist" }, APPIMAGE],
@@ -454,6 +493,55 @@ export const COMMANDS: Command[] = [
     output: { cardinality: "single", fields: [...DAEMON, ...TARGET, CHANGED] },
   },
   {
+    name: "ssh",
+    description: "Connect to a remote Paseo daemon using ~/.ssh/config without manual relay pairing",
+    notes: "Delegates transport to ssh so Host aliases, User, Port, IdentityFile, ProxyJump, and the SSH agent work automatically. Checks whether paseo-tp is installed and running remotely (pass --bootstrap to install or start it), establishes a persistent local port forward, registers the endpoint in <PASEO_HOME>/hosts.json for TPUI, and optionally opens tpui. Pass --list to enumerate concrete Host aliases from ~/.ssh/config.",
+    examples: [
+      "tp ssh --list",
+      "tp ssh --list --json",
+      "tp ssh devbox",
+      "tp ssh devbox --bootstrap",
+      "tp ssh devbox --port 16767 --no-open --json",
+    ],
+    effects: "idempotent",
+    args: [
+      { name: "host", type: "string", description: "SSH host alias from ~/.ssh/config or user@host target" },
+      SSH_LIST,
+      SSH_BOOTSTRAP,
+      SSH_PORT,
+      SSH_REMOTE_PORT,
+      SSH_NO_OPEN,
+      SSH_CONFIG,
+      HOME,
+    ],
+    errors: ["not_found", "unavailable", "daemon", "io"],
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "config_path", type: "string", nullable: true, description: "present with --list" },
+        { name: "exists", type: "boolean", nullable: true, description: "present with --list" },
+        { name: "hosts", type: "array", nullable: true, items: { type: "object", fields: SSH_HOST }, description: "present with --list" },
+        { name: "host", type: "string", nullable: true },
+        { name: "config_alias", type: "boolean", nullable: true },
+        { name: "resolved_hostname", type: "string", nullable: true },
+        { name: "user", type: "string", nullable: true },
+        integer("ssh_port", "configured SSH port"),
+        { name: "proxy_jump", type: "string", nullable: true },
+        { name: "remote_installed", type: "boolean", nullable: true },
+        { name: "remote_running", type: "boolean", nullable: true },
+        { name: "bootstrapped", type: "boolean", nullable: true },
+        { name: "tunnel_reused", type: "boolean", nullable: true },
+        integer("local_port", "local forwarded port"),
+        integer("remote_port", "remote daemon port"),
+        { name: "ws_url", type: "string", nullable: true },
+        { name: "server_id", type: "string", nullable: true },
+        { name: "hosts_file", type: "string", nullable: true },
+        { name: "opened_tpui", type: "boolean", nullable: true },
+        { name: "changed", type: "boolean", nullable: true },
+      ],
+    },
+  },
+  {
     name: "config list",
     aliases: ["config"],
     description: "Show daemon settings",
@@ -660,7 +748,27 @@ export function parse(argv: string[]): Invocation {
   }
   const words: string[] = [];
   const options: Record<string, string> = {};
-  const local = [HOME, FORCE, FOLLOW, LINES, DRY_RUN, CHECK, ONLY, APPIMAGE, FIX, APPLY, YES, INCLUDE_DAEMON, INSTALL_SERVICE];
+  const local = [
+    HOME,
+    FORCE,
+    FOLLOW,
+    LINES,
+    DRY_RUN,
+    CHECK,
+    ONLY,
+    APPIMAGE,
+    FIX,
+    APPLY,
+    YES,
+    INCLUDE_DAEMON,
+    INSTALL_SERVICE,
+    SSH_LIST,
+    SSH_BOOTSTRAP,
+    SSH_PORT,
+    SSH_REMOTE_PORT,
+    SSH_NO_OPEN,
+    SSH_CONFIG,
+  ];
   const known = [...GLOBAL, ...local];
   let onlyWords = false;
   for (let index = 0; index < argv.length; index++) {

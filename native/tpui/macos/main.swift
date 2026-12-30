@@ -6,6 +6,16 @@ final class Menus: NSObject {
         if let key = item.keyEquivalent.utf8.first { tpui_menu_key(key) }
     }
 
+    @objc func handleGetURL(
+        _ event: NSAppleEventDescriptor,
+        withReplyEvent reply: NSAppleEventDescriptor
+    ) {
+        _ = reply
+        guard let raw = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue
+        else { return }
+        raw.withCString { tpui_open_url($0) }
+    }
+
     func install() {
         guard let bar = NSApp.mainMenu else { return }
         func add(_ name: String) -> NSMenu {
@@ -37,6 +47,12 @@ final class Menus: NSObject {
 }
 
 let menus = Menus()
+NSAppleEventManager.shared().setEventHandler(
+    menus,
+    andSelector: #selector(Menus.handleGetURL(_:withReplyEvent:)),
+    forEventClass: AEEventClass(kInternetEventClass),
+    andEventID: AEEventID(kAEGetURL)
+)
 let observer = NotificationCenter.default.addObserver(
     forName: NSApplication.didFinishLaunchingNotification, object: nil, queue: .main
 ) { _ in

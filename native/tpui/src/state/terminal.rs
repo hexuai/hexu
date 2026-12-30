@@ -2,8 +2,84 @@ use super::{ActiveView, AppState, ConnectionState, ExplorerTab};
 use crate::client::{TerminalSlot, UiCommand};
 use crate::protocol::TerminalInfo;
 use crate::tabs_layout::PaneContent;
-use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+/// Maximum bytes buffered per terminal while temporarily disconnected (4 KiB).
+pub const MAX_PENDING_TERMINAL_INPUT_BYTES: usize = 4096;
+/// Maximum age of buffered keystrokes while reconnecting (30 seconds).
+pub const MAX_PENDING_TERMINAL_INPUT_AGE: Duration = Duration::from_secs(30);
+
+/// Last acknowledged byte position in the daemon's per-terminal output stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalStreamCursor {
+    pub epoch: String,
+    pub offset: u64,
+    /// Bytes of synthetic `replayPreamble` still expected before raw PTY output bytes resume.
+    pub pending_preamble_bytes: u64,
+}
+
+impl TerminalStreamCursor {
+    pub fn advance(&mut self, frame_len: usize) {
+        let len = frame_len as u64;
+        let skip = self.pending_preamble_bytes.min(len);
+        self.pending_preamble_bytes -= skip;
+        self.offset = self.offset.saturating_add(len - skip);
+    }
+}
+
+/// Bounded FIFO buffer for terminal keystrokes typed during a brief transient disconnect.
+#[derive(Clone, Debug, Default)]
+pub struct PendingTerminalInput {
+    entries: VecDeque<(Instant, String)>,
+    total_bytes: usize,
+}
+
+impl PendingTerminalInput {
+    pub fn push(&mut self, data: String, now: Instant) -> bool {
+        self.prune(now);
+        if data.is_empty() {
+            return true;
+        }
+        if self.total_bytes.saturating_add(data.len()) > MAX_PENDING_TERMINAL_INPUT_BYTES {
+            return false;
+        }
+        self.total_bytes += data.len();
+        self.entries.push_back((now, data));
+        true
+    }
+
+    pub fn prune(&mut self, now: Instant) {
+        while let Some((queued_at, _)) = self.entries.front() {
+            if now.saturating_duration_since(*queued_at) > MAX_PENDING_TERMINAL_INPUT_AGE {
+                if let Some((_, dropped)) = self.entries.pop_front() {
+                    self.total_bytes = self.total_bytes.saturating_sub(dropped.len());
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn drain_valid(&mut self, now: Instant) -> Vec<String> {
+        self.prune(now);
+        self.total_bytes = 0;
+        self.entries.drain(..).map(|(_, data)| data).collect()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+
+    pub fn len_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
 
 #[derive(Default)]
 pub struct TerminalTabs {
@@ -118,6 +194,8 @@ pub struct TerminalDock {
     pub generation: u64,
     pub observing: Option<String>,
     pub ready: bool,
+    /// True while reattaching an existing terminal screen after a transient disconnect.
+    pub reconnecting: bool,
     pub error: Option<String>,
     pub size: Option<(u16, u16)>,
     pub anchor: Option<(u16, u16)>,
@@ -139,6 +217,10 @@ pub struct TerminalDock {
     pub held_keys: Vec<egui::Key>,
     /// What was typed before the daemon sent the terminal. The shell gets it afterwards.
     pub typed_ahead: Vec<egui::Event>,
+    /// Keystrokes typed during a transient disconnect, flushed in order on stream resume.
+    pub pending_input: PendingTerminalInput,
+    /// Last acknowledged `(epoch, byte_offset)` cursor for zero-drop terminal stream resume.
+    pub stream_cursor: Option<TerminalStreamCursor>,
     /// The terminal that `grid` shows. It stays there until the daemon has sent it again.
     pub shown: Option<String>,
     /// Monotonic counter bumped when terminal output, scroll, or resize changes visible cells.
@@ -526,28 +608,117 @@ impl AppState {
             .max(1);
         let generation = self.next_terminal_generation;
         let quick = slot == TerminalSlot::Quick;
+        let supports_resume = self.features().terminal_stream_resume;
         let dock = self.dock_for_slot_mut(slot);
         let old = std::mem::take(dock);
         // The Quick Terminal comes down again with what it showed.
         let hides = quick && terminal_id.is_none();
+        let same_terminal = terminal_id.is_some() && old.shown == terminal_id;
         #[cfg(tpui_ghostty)]
-        let known = old.grid.filter(|_| hides || old.shown == terminal_id);
+        let known = old.grid.filter(|_| hides || same_terminal);
+        #[cfg(tpui_ghostty)]
+        let has_known_grid = known.is_some();
+        #[cfg(not(tpui_ghostty))]
+        let has_known_grid = false;
+        let preserved_cursor = if hides || same_terminal { old.stream_cursor } else { None };
+        let preserved_pending_input = if same_terminal {
+            old.pending_input
+        } else {
+            PendingTerminalInput::default()
+        };
+        let resume = if supports_resume && same_terminal && has_known_grid {
+            preserved_cursor
+                .as_ref()
+                .map(|cursor| (cursor.epoch.clone(), cursor.offset))
+        } else {
+            None
+        };
         *dock = TerminalDock {
             generation,
             observing: terminal_id.clone(),
+            reconnecting: same_terminal && old.reconnecting,
             size: terminal_id.as_ref().map(|_| (rows, cols)),
+            pending_input: preserved_pending_input,
+            stream_cursor: preserved_cursor,
             // Show empty screen until daemon replies so typing routes here.
             #[cfg(tpui_ghostty)]
             grid: known.or_else(|| terminal_id.as_ref().and_then(|_| crate::terminal::Terminal::new(rows, cols))),
             shown: if hides { old.shown } else { terminal_id.clone() },
             ..TerminalDock::default()
         };
-        self.send_cmd(UiCommand::ObserveTerminal { slot, terminal_id, generation, rows, cols });
+        self.send_cmd(UiCommand::ObserveTerminal {
+            slot,
+            terminal_id,
+            generation,
+            rows,
+            cols,
+            resume,
+        });
     }
 
     pub fn observe_terminal(&mut self, quick: bool, terminal_id: Option<String>, rows: u16, cols: u16) {
         let slot = if quick { TerminalSlot::Quick } else { TerminalSlot::Main };
         self.observe_terminal_slot(slot, terminal_id, rows, cols);
+    }
+
+    fn flush_pending_terminal_input(&mut self, slot: TerminalSlot) {
+        let (terminal_id, chunks) = {
+            let dock = self.dock_for_slot_mut(slot);
+            let Some(terminal_id) = dock.observing.clone() else {
+                return;
+            };
+            (terminal_id, dock.pending_input.drain_valid(Instant::now()))
+        };
+        for data in chunks {
+            if !data.is_empty() {
+                self.send_cmd(UiCommand::SendTerminalInput {
+                    terminal_id: terminal_id.clone(),
+                    data,
+                });
+            }
+        }
+    }
+
+    pub(super) fn apply_terminal_resumed(
+        &mut self,
+        generation: u64,
+        stream_epoch: Option<String>,
+        stream_offset: Option<u64>,
+    ) {
+        let Some(slot) = self.slot_for_terminal_generation(generation) else {
+            return;
+        };
+        let is_split = matches!(slot, TerminalSlot::SplitPane(_));
+        let ready = {
+            let dock = self.dock_for_slot_mut(slot);
+            if generation != dock.generation {
+                return;
+            }
+            dock.reconnecting = false;
+            dock.error = None;
+            if let (Some(epoch), Some(offset)) = (stream_epoch, stream_offset) {
+                dock.stream_cursor = Some(TerminalStreamCursor {
+                    epoch,
+                    offset,
+                    pending_preamble_bytes: 0,
+                });
+            }
+            #[cfg(tpui_ghostty)]
+            {
+                dock.ready = dock.grid.is_some();
+            }
+            #[cfg(not(tpui_ghostty))]
+            {
+                dock.ready = false;
+            }
+            dock.ready
+        };
+        if ready {
+            self.flush_pending_terminal_input(slot);
+        }
+        if is_split {
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
     }
 
     pub(super) fn apply_terminal_frame(&mut self, generation: u64, frame: crate::protocol::TerminalFrame) {
@@ -592,8 +763,15 @@ impl AppState {
         {
             let dock = self.dock_for_slot_mut(slot);
             let mut reply_cmd = None;
+            let mut became_ready = false;
             match frame {
-                ReplayBegin { rows, cols } => {
+                ReplayBegin {
+                    rows,
+                    cols,
+                    stream_epoch,
+                    stream_offset,
+                    preamble_bytes,
+                } => {
                     dock.ready = false;
                     dock.error = None;
                     dock.ime_preedit = None;
@@ -601,6 +779,14 @@ impl AppState {
                     dock.screen_erase_epoch = dock.screen_erase_epoch.wrapping_add(1);
                     dock.content_revision = dock.content_revision.wrapping_add(1);
                     dock.link_hover.clear_hover();
+                    dock.stream_cursor =
+                        stream_epoch
+                            .zip(stream_offset)
+                            .map(|(epoch, offset)| TerminalStreamCursor {
+                                epoch,
+                                offset,
+                                pending_preamble_bytes: preamble_bytes,
+                            });
                     dock.incoming = crate::terminal::Terminal::new(rows, cols);
                     if dock.incoming.is_none() {
                         dock.grid = None;
@@ -619,10 +805,13 @@ impl AppState {
                     dock.find.reset_results();
                     dock.kitty_textures.clear();
                     dock.kitty_storage_gen = 0;
+                    dock.stream_cursor = None;
                     dock.grid = crate::terminal::Terminal::new(rows, cols);
                     if let Some(grid) = &mut dock.grid {
                         grid.write(&data);
                         dock.ready = true;
+                        dock.reconnecting = false;
+                        became_ready = true;
                     } else {
                         dock.error = Some("Could not initialize Ghostty".into());
                     }
@@ -640,6 +829,9 @@ impl AppState {
                         }
                     }
                     dock.content_revision = dock.content_revision.wrapping_add(1);
+                    if let Some(cursor) = &mut dock.stream_cursor {
+                        cursor.advance(data.len());
+                    }
                     let reply = if let Some(grid) = dock.incoming.as_mut().or(dock.grid.as_mut()) {
                         if dock.ready {
                             grid.write_live(&data)
@@ -673,7 +865,12 @@ impl AppState {
                         dock.grid = Some(grid);
                     }
                     dock.ready = dock.grid.is_some();
+                    dock.reconnecting = false;
+                    became_ready = dock.ready;
                 }
+            }
+            if became_ready {
+                self.flush_pending_terminal_input(slot);
             }
             if let Some(cmd) = reply_cmd {
                 self.send_cmd(cmd);
@@ -733,6 +930,156 @@ impl AppState {
             if let Some(duration) = done.duration {
                 self.notify_terminal_command_finished(terminal_id, done.exit_code, duration);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::{DaemonClientHandle, DaemonEvent};
+    use crate::config::AppConfig;
+    use crate::protocol::ServerInfo;
+    use crate::theme::ThemeKind;
+
+    #[test]
+    fn terminal_stream_cursor_and_pending_input_bounds() {
+        let mut cursor = TerminalStreamCursor {
+            epoch: "ep-1".into(),
+            offset: 100,
+            pending_preamble_bytes: 8,
+        };
+        // First 5 bytes are part of replayPreamble -> offset stays 100.
+        cursor.advance(5);
+        assert_eq!(cursor.offset, 100);
+        assert_eq!(cursor.pending_preamble_bytes, 3);
+        // Next 10 bytes contain remaining 3 preamble bytes + 7 real PTY bytes.
+        cursor.advance(10);
+        assert_eq!(cursor.offset, 107);
+        assert_eq!(cursor.pending_preamble_bytes, 0);
+        // Pure live output advances 1:1.
+        cursor.advance(25);
+        assert_eq!(cursor.offset, 132);
+
+        // Bounded FIFO pending input queue (4 KiB / 30s).
+        let t0 = Instant::now();
+        let mut queue = PendingTerminalInput::default();
+        assert!(queue.push("ls".into(), t0));
+        assert!(queue.push(" -la\n".into(), t0 + Duration::from_secs(5)));
+        assert_eq!(queue.len_bytes(), 7);
+        // Exceeding 4 KiB cap is rejected without corrupting earlier entries.
+        assert!(!queue.push(
+            "x".repeat(MAX_PENDING_TERMINAL_INPUT_BYTES),
+            t0 + Duration::from_secs(6)
+        ));
+        assert_eq!(queue.len_bytes(), 7);
+        // Entries older than 30s expire while newer entries stay.
+        let flushed = queue.drain_valid(t0 + Duration::from_secs(32));
+        assert_eq!(flushed, vec![" -la\n".to_owned()]);
+        assert!(queue.is_empty());
+        assert_eq!(queue.len_bytes(), 0);
+    }
+
+    #[cfg(tpui_ghostty)]
+    #[test]
+    fn terminal_roaming_resumes_at_offset_and_flushes_buffered_input() {
+        let ctx = egui::Context::default();
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::TextRendering::default(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+
+        let mut info = ServerInfo::default();
+        info.server_id = "srv-roam".into();
+        info.features.terminal_stream_resume = true;
+        state.connection = ConnectionState::Connected(info.clone());
+
+        // Initial attach receives ReplayBegin cursor + live output.
+        state.observe_terminal(false, Some("t1".into()), 24, 80);
+        let gen1 = state.terminal_dock.generation;
+        while cmd_rx.try_recv().is_ok() {}
+        state.apply_terminal_frame(
+            gen1,
+            crate::protocol::TerminalFrame::ReplayBegin {
+                rows: 24,
+                cols: 80,
+                stream_epoch: Some("epoch-9".into()),
+                stream_offset: Some(50),
+                preamble_bytes: 8,
+            },
+        );
+        state.apply_terminal_frame(gen1, crate::protocol::TerminalFrame::ReplayData(b"hi".to_vec()));
+        state.apply_terminal_frame(gen1, crate::protocol::TerminalFrame::ReplayEnd);
+        state.apply_terminal_frame(
+            gen1,
+            crate::protocol::TerminalFrame::Output(b"\x1b[?2004hhello".to_vec()),
+        );
+        assert_eq!(
+            state.terminal_dock.stream_cursor,
+            Some(TerminalStreamCursor {
+                epoch: "epoch-9".into(),
+                offset: 55,
+                pending_preamble_bytes: 0,
+            })
+        );
+        assert!(!state.terminal_dock.reconnecting);
+
+        // Transient disconnect keeps grid + cursor, marks reconnecting, and buffers typed input.
+        event_tx
+            .send(DaemonEvent::Disconnected { reason: "wifi switched".into() })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.terminal_dock.reconnecting);
+        assert!(state.terminal_dock.grid.is_some());
+        assert!(state.terminal_dock.pending_input.push("pwd\n".into(), Instant::now()));
+
+        // Reconnect re-observes same terminal with exact resume cursor.
+        event_tx.send(DaemonEvent::Connected(info)).unwrap();
+        state.drain_daemon_events(&ctx);
+        while cmd_rx.try_recv().is_ok() {}
+        state.observe_terminal(false, Some("t1".into()), 24, 80);
+        let gen2 = state.terminal_dock.generation;
+        let observe_cmd = cmd_rx.try_recv().expect("ObserveTerminal sent");
+        match observe_cmd {
+            UiCommand::ObserveTerminal { terminal_id, resume, .. } => {
+                assert_eq!(terminal_id.as_deref(), Some("t1"));
+                assert_eq!(resume, Some(("epoch-9".into(), 55)));
+            }
+            other => panic!("expected ObserveTerminal, got {other:?}"),
+        }
+
+        // Server confirms seamless resume -> reconnecting clears and buffered input flushes.
+        event_tx
+            .send(DaemonEvent::TerminalResumed {
+                generation: gen2,
+                stream_epoch: Some("epoch-9".into()),
+                stream_offset: Some(55),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.terminal_dock.reconnecting);
+        assert!(state.terminal_dock.ready);
+        assert!(state.terminal_dock.pending_input.is_empty());
+        let flushed = cmd_rx.try_recv().expect("buffered keystrokes flushed");
+        assert!(matches!(
+            flushed,
+            UiCommand::SendTerminalInput { terminal_id, data } if terminal_id == "t1" && data == "pwd\n"
+        ));
+
+        // Older daemon (terminal_stream_resume = false) omits resume cursor cleanly.
+        let legacy = ServerInfo::default();
+        state.connection = ConnectionState::Connected(legacy);
+        while cmd_rx.try_recv().is_ok() {}
+        state.observe_terminal(false, Some("t1".into()), 24, 80);
+        match cmd_rx.try_recv().expect("ObserveTerminal sent") {
+            UiCommand::ObserveTerminal { resume, .. } => assert_eq!(resume, None),
+            other => panic!("expected ObserveTerminal, got {other:?}"),
         }
     }
 }

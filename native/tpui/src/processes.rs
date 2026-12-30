@@ -314,6 +314,43 @@ pub struct ProcessSnapshot {
     pub workspace_cgroups: Vec<WorkspaceCgroupStat>,
 }
 
+/// Active non-helper child process spawned by an agent, unwrapped past shell wrappers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForegroundProcess {
+    pub pid: u32,
+    pub name: String,
+    pub args: String,
+    pub started_at: i64,
+}
+
+impl ForegroundProcess {
+    /// Readable single-line command line for display.
+    pub fn command_line(&self) -> String {
+        let name = self.name.trim();
+        let args = self.args.trim();
+        if args.is_empty() {
+            return name.to_owned();
+        }
+        // Unwrap `sh -c <cmd>` / `bash -lc <cmd>` when the wrapper had no visible child process.
+        if matches!(name, "sh" | "bash" | "zsh" | "fish")
+            && let Some(rest) = args
+                .strip_prefix("-c ")
+                .or_else(|| args.strip_prefix("-lc "))
+                .or_else(|| args.strip_prefix("-ec "))
+        {
+            let inner = rest.trim();
+            if !inner.is_empty() {
+                return inner.to_owned();
+            }
+        }
+        if name.is_empty() {
+            args.to_owned()
+        } else {
+            format!("{name} {args}")
+        }
+    }
+}
+
 /// Processes of one agent with the same command that have run for long.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LongRunning {
@@ -329,6 +366,87 @@ pub struct LongRunning {
 }
 
 impl ProcessSnapshot {
+    /// Most recently started active non-helper child process owned by `agent_id`, unwrapped past
+    /// shell wrappers. Excludes the agent's own process, helper binaries, MCP servers, and
+    /// processes started before `min_started_at` (with a small clock-skew allowance).
+    pub fn agent_foreground_process(
+        &self,
+        agent_id: &str,
+        min_started_at: Option<i64>,
+    ) -> Option<ForegroundProcess> {
+        if !self
+            .processes
+            .iter()
+            .any(|p| matches!(&p.owner, Owner::Agent { id, .. } if id == agent_id))
+        {
+            return None;
+        }
+        let by_pid: HashMap<u32, &ProcessInfo> =
+            self.processes.iter().map(|p| (p.pid, p)).collect();
+        let mut children: HashMap<u32, Vec<&ProcessInfo>> = HashMap::new();
+        for process in &self.processes {
+            children.entry(process.parent).or_default().push(process);
+        }
+        let of_agent =
+            |p: &ProcessInfo| matches!(&p.owner, Owner::Agent { id, .. } if id == agent_id);
+        let mut best: Option<ForegroundProcess> = None;
+        for process in &self.processes {
+            if !of_agent(process) {
+                continue;
+            }
+            if let Some(min_ts) = min_started_at
+                && process.started_at > 0
+                && process.started_at + 2 < min_ts
+            {
+                continue;
+            }
+            let parent = |p: &&ProcessInfo| {
+                by_pid.get(&p.parent).copied().filter(|up| of_agent(up))
+            };
+            let above: Vec<&ProcessInfo> =
+                std::iter::successors(Some(process), parent).take(64).collect();
+            let program = above.last().filter(|top| {
+                by_pid
+                    .get(&top.parent)
+                    .is_some_and(|up| up.owner == Owner::Paseo)
+            });
+            let is_non_command = |p: &ProcessInfo| {
+                program.is_some_and(|program| p.pid == program.pid || p.is_part_of(program))
+                    || p.is_mcp_server()
+            };
+            if is_non_command(process) || above[1..].iter().any(|up| !is_non_command(up)) {
+                continue;
+            }
+            let below = |p: &ProcessInfo| children.get(&p.pid).map_or(&[][..], Vec::as_slice);
+            let mut command = process;
+            for _ in 0..8 {
+                let wraps = command.is_wrapper()
+                    || program.is_some_and(|program| command.is_part_of(program));
+                let [only] = below(command) else { break };
+                if !wraps {
+                    break;
+                }
+                command = only;
+            }
+            let candidate = ForegroundProcess {
+                pid: command.pid,
+                name: command.name.clone(),
+                args: command.args.clone(),
+                started_at: process.started_at.max(command.started_at),
+            };
+            let replace = match &best {
+                None => true,
+                Some(current) => {
+                    (candidate.started_at, candidate.pid) > (current.started_at, current.pid)
+                }
+            };
+            if replace {
+                best = Some(candidate);
+            }
+        }
+        best
+    }
+
     /// What agents started an hour or more before `now` and still runs, oldest first. Leaves out the
     /// programs of the agents and their helpers.
     pub fn long_running(&self, now: i64) -> Vec<LongRunning> {
@@ -2198,5 +2316,69 @@ mod tests {
         parse_listening_tcp(sample, &mut map);
         assert_eq!(map.get(&123456), Some(&6767));
         assert!(!map.contains_key(&654321));
+    }
+
+    #[test]
+    fn agent_foreground_process_unwraps_shell_and_excludes_helpers_and_mcp() {
+        let info = |pid: u32, parent: u32, started_at: i64, owner: Owner, cmd: &str| {
+            let (name, args) = cmd.split_once(' ').unwrap_or((cmd, ""));
+            ProcessInfo {
+                live_cwd: None,
+                pid,
+                parent,
+                started: 0,
+                started_at,
+                name: name.into(),
+                args: args.into(),
+                owner,
+                cpu: 0.0,
+                memory: 0,
+                disk: DiskUse::default(),
+                net: NetUse::default(),
+                gpu: 0.0,
+                vram: 0,
+                listening_ports: Vec::new(),
+                active_connections: Vec::new(),
+                open_scratch_paths: Vec::new(),
+                threads: 0,
+                open_fds: 0,
+            }
+        };
+        let of = |id: &str| Owner::Agent { id: id.into(), cwd: None, workspace: None };
+        let snapshot = ProcessSnapshot {
+            processes: vec![
+                info(10, 1, 1000, Owner::Paseo, "paseo"),
+                info(20, 10, 1001, of("a"), "codex"),
+                info(21, 20, 1002, of("a"), "codex-code-mode-host"),
+                info(22, 20, 1003, of("a"), "playwright-mcp --port 9"),
+                // Pre-turn command (started at 1050, before turn start 1100)
+                info(23, 20, 1050, of("a"), "old-task"),
+                // Current-turn shell wrapper -> cargo test --locked
+                info(24, 20, 1105, of("a"), "bash -lc cargo test --locked"),
+                info(25, 24, 1105, of("a"), "cargo test --locked"),
+            ],
+            ..ProcessSnapshot::default()
+        };
+
+        let found = snapshot
+            .agent_foreground_process("a", Some(1100))
+            .expect("should find unwrapped foreground command");
+        assert_eq!(found.pid, 25);
+        assert_eq!(found.name, "cargo");
+        assert_eq!(found.args, "test --locked");
+        assert_eq!(found.command_line(), "cargo test --locked");
+        assert_eq!(found.started_at, 1105);
+
+        // Without child process, wrapper `bash -lc ...` still yields readable command_line.
+        let wrapper_only = ForegroundProcess {
+            pid: 24,
+            name: "bash".into(),
+            args: "-lc cargo test --locked".into(),
+            started_at: 1105,
+        };
+        assert_eq!(wrapper_only.command_line(), "cargo test --locked");
+
+        // No matching processes for another agent -> None.
+        assert!(snapshot.agent_foreground_process("other", Some(1100)).is_none());
     }
 }

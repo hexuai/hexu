@@ -365,6 +365,13 @@ pub fn changes_in(secs: i64) {
     }
 }
 
+/// The part changes after `wait`, scheduling a single wakeup without spinning idle frames.
+pub fn changes_in_duration(wait: Duration) {
+    if OWNER.get().is_some() && !wait.is_zero() {
+        ask(wait);
+    }
+}
+
 /// The part shows a time in seconds, or a figure that is counted all the time.
 pub fn changes_every_second() {
     if OWNER.get().is_some() {
@@ -564,6 +571,7 @@ impl Panes {
             || state.next_look.is_some()
             || egui::Popup::is_any_open(ctx)
             || ctx.with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false)
+            || crate::markdown::has_active_selection(ctx)
             // Assistive technology reads the widgets of each frame.
             || ctx.accesskit_node_builder(Id::NULL, |_| ()).is_some();
         #[cfg(feature = "bench")]

@@ -63,6 +63,11 @@ const GROUPS: &[Destination] = &[
     ),
     group(Sidebar, "Manager", "pin chat assistant name dictation shortcut tabs rail"),
     group(
+        Keybindings,
+        "Keyboard shortcuts",
+        "keybindings shortcuts hotkeys chords remap bindings conflicts reset split maximize",
+    ),
+    group(
         Chat,
         "Composer",
         "send with shortcut enter ctrl cmd newline while agent running steer queue interrupt behavior",
@@ -87,6 +92,11 @@ const GROUPS: &[Destination] = &[
         Voice,
         "Shortcuts",
         "microphone mic input test dictate dictation hold space delay keyboard shortcut toggle ctrl cmd d",
+    ),
+    group(
+        Voice,
+        "Audio",
+        "mute system audio speakers output while dictating recording restore",
     ),
     group(
         Voice,
