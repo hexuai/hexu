@@ -3,6 +3,7 @@
 //! Compare paint across builds with per-frame hashes from `--bench-digest` for selected scenes.
 
 pub mod render;
+pub mod interactions;
 
 use crate::client::{DaemonClientHandle, Replay};
 use crate::config::AppConfig;
