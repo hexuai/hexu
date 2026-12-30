@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
 // Builds the release of tpui for what it runs most. A first build counts what runs in the session of
 // tpui-session.ts and the scenes of `--bench-digest`, and the second is optimized with these counts.
+// On Linux, tpui-link.ts also puts what a start runs together in the file.
 // Needs what tpui-session.ts needs, and `llvm-profdata` with the LLVM version of rustc, from
 // `rustup component add llvm-tools` or the system.
 // usage: tpui-pgo.ts <target folder>. The result is <target folder>/release/tpui.
 import { $ } from "bun";
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const [folder] = Bun.argv.slice(2);
@@ -30,9 +31,11 @@ if (!(await $`${profdata} --version`.text()).includes(`version ${major}.`)) {
 }
 
 const work = join(target, "pgo");
-const [raw, home, profile] = ["raw", "home", "tpui.profdata"].map((name) => join(work, name));
+const [raw, home, profile, startRaw] = ["raw", "home", "tpui.profdata", "start"].map((name) =>
+  join(work, name),
+);
 rmSync(work, { recursive: true, force: true });
-for (const dir of [raw, home]) mkdirSync(dir, { recursive: true });
+for (const dir of [raw, home, startRaw]) mkdirSync(dir, { recursive: true });
 
 // With `--target`, the flags stay away from build scripts and macros.
 const build = (flags: string[], args: string[], env = {}) =>
@@ -46,9 +49,8 @@ const built = join(target, host, "release/tpui");
 
 // As a feature, `bench` would give all functions other names than in the second build. The linker of the
 // system, because `zig cc` refuses the options for counting.
-await build([`-Cprofile-generate=${raw}`], ["--", "--cfg", 'feature="bench"'], {
-  [`CARGO_TARGET_${host.toUpperCase().replaceAll("-", "_")}_LINKER`]: "cc",
-});
+const linkerVariable = `CARGO_TARGET_${host.toUpperCase().replaceAll("-", "_")}_LINKER`;
+await build([`-Cprofile-generate=${raw}`], ["--", "--cfg", 'feature="bench"'], { [linkerVariable]: "cc" });
 await $`${process.execPath} ${join(import.meta.dir, "tpui-session.ts")} ${built}`.quiet();
 await $`${built} --bench-digest`.quiet().env({
   PATH: process.env.PATH ?? "",
@@ -59,7 +61,63 @@ await $`${built} --bench-digest`.quiet().env({
   XDG_DATA_HOME: join(home, "data"),
 });
 await $`${profdata} merge -o ${profile} ${raw}`;
-await build([`-Cprofile-use=${profile}`, "-Cllvm-args=-pgo-warn-missing-function=false"], []);
+const linking = process.platform === "linux" ? await startLinking() : {};
+await build([`-Cprofile-use=${profile}`, "-Cllvm-args=-pgo-warn-missing-function=false"], [], linking);
+if (process.platform === "linux" && !Buffer.from(await Bun.file(built).arrayBuffer()).includes(".text.start\0")) {
+  throw new Error("tpui-link.ts did not link tpui");
+}
 
 mkdirSync(join(target, "release"), { recursive: true });
 cpSync(built, join(target, "release/tpui"));
+
+/** Records which functions starts run, and gives the environment with which tpui-link.ts puts them together. */
+async function startLinking(): Promise<Record<string, string>> {
+  const LLVM_PROFILE_FILE = join(startRaw, "%p-%m.profraw");
+  // A window that shows agents and a conversation.
+  const session = join(import.meta.dir, "tpui-session.ts");
+  await $`${process.execPath} ${session} ${built} warm=2`.quiet().env({ ...process.env, LLVM_PROFILE_FILE });
+  // The first and the second start of a new user, as the second one uses what the first one kept.
+  for (const display of ["x11", "wayland"]) {
+    const root = join(work, `home-${display}`);
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const env = {
+      PATH: process.env.PATH ?? "",
+      HOME: root,
+      XDG_RUNTIME_DIR: root,
+      LLVM_PROFILE_FILE,
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent",
+    };
+    const twice = 'for i in 1 2; do "$0" --bench-startup-json --url ws://127.0.0.1:9/ws || exit; done';
+    if (display === "x11") await $`xvfb-run -a sh -c ${twice} ${built}`.quiet().env(env);
+    else {
+      const socket = "tpui-pgo";
+      const weston = Bun.spawn(["weston", "--backend=headless", `--socket=${socket}`], { env, stdout: "ignore", stderr: "ignore" });
+      try {
+        for (let waited = 0; !existsSync(join(root, socket)); waited += 50) {
+          if (weston.exitCode !== null || waited > 20_000) throw new Error("Weston did not start");
+          await Bun.sleep(50);
+        }
+        await $`sh -c ${twice} ${built}`.quiet().env({ ...env, WAYLAND_DISPLAY: socket });
+      } finally {
+        weston.kill();
+        await weston.exited;
+      }
+    }
+  }
+  const merged = join(work, "start.profdata");
+  await $`${profdata} merge -o ${merged} ${startRaw}`;
+  // A private function has its file in front of its name.
+  const functions = (await $`${profdata} show --covered ${merged}`.quiet().text())
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.replace(/^.*;/, ""));
+  if (functions.length === 0) throw new Error("the profile of the starts names no functions");
+  const list = join(work, "start.txt");
+  writeFileSync(list, functions.join("\n"));
+  return {
+    [linkerVariable]: join(import.meta.dir, "tpui-link.ts"),
+    TPUI_LINKER: process.env[linkerVariable] ?? "cc",
+    TPUI_NM: existsSync(bundled) ? join(bundled, "../llvm-nm") : "nm",
+    TPUI_START_FUNCTIONS: list,
+  };
+}

@@ -100,7 +100,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: builds/tpui-target
-          key: tpui-release-${{ matrix.host }}-1.101.0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml', 'Makefile', 'scripts/tpui-pgo.ts') }}
+          key: tpui-release-${{ matrix.host }}-1.101.0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml', 'Makefile', 'scripts/tpui-pgo.ts', 'scripts/tpui-link.ts') }}
           restore-keys: |
             tpui-release-${{ matrix.host }}-1.101.0-
       # OSTree can reuse runtime objects across SDK updates. Cache before installing the test app.
@@ -116,7 +116,7 @@ jobs:
         if: matrix.host == 'linux-x64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools flatpak flatpak-builder mesa-vulkan-drivers xvfb
+          sudo apt-get install -y squashfs-tools flatpak flatpak-builder mesa-vulkan-drivers xvfb weston
           # Ubuntu 24.04 keeps programs without an AppArmor profile from making sandboxes.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo

@@ -56,13 +56,16 @@ pub fn open(dir: &Path, template: &CrashLog) -> Option<String> {
             return None;
         }
     }
-    // The first call loads a library, which must not happen in the handler.
+    // The first call loads a library, which must not happen in the handler. It also reads the unwind
+    // tables of the app, which the start does not wait for.
     #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
-    // SAFETY: the array has room for the one frame that is asked for.
-    unsafe {
-        let mut frame = [std::ptr::null_mut(); 1];
-        backtrace(frame.as_mut_ptr(), 1);
-    }
+    let _ = std::thread::Builder::new().name("tpui-init-trace".into()).spawn(|| {
+        // SAFETY: the array has room for the one frame that is asked for.
+        unsafe {
+            let mut frame = [std::ptr::null_mut(); 1];
+            backtrace(frame.as_mut_ptr(), 1);
+        }
+    });
     for (at, (signal, _)) in SIGNALS.iter().enumerate() {
         // SAFETY: both actions are valid for the calls, and the old one is leaked so that the handler
         // can use it at any time.
