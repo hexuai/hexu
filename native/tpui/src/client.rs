@@ -2944,7 +2944,7 @@ async fn run_client_loop(
     }
 }
 
-const NOT_CONNECTED: &str = "The daemon is not connected";
+pub(crate) const NOT_CONNECTED: &str = "The daemon is not connected";
 const CONNECTION_DROPPED: &str = "Connection dropped before the daemon answered";
 
 /// The answer to a command that cannot be sent, because the daemon is not connected. The match has
