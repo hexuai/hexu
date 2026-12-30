@@ -19,7 +19,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, growing_field, menu_row, select,
     text_field, TextButton, Tone, badge, cached_no_wrap_galley,
     confirm_removal, copy_icon, empty_state, hairline, mark_copied, muted, notice, page,
-    page_header, paint_cached_text, paint_hover, paint_icon, paint_spinner, paint_truncated_text,
+    page_header, paint_cached_text, paint_hover, paint_icon, paint_provider, paint_spinner, paint_truncated_text,
     pointer_in, row_galley_top, search_field, segmented_control, show_with_end_fades,
     tooltip, wrapped_galley,
 };
@@ -1108,11 +1108,10 @@ fn show_schedule_row(
         right = paint_run_sparkline(ui, p, right, rect.center().y, &logs.runs, resp.id.with("spark")) - 12.0;
     }
 
-    let icon = row.target.provider.as_deref().map_or(Icon::Clock, Icon::for_provider);
     let line = ui_row(9.0);
     let cy = rect.center().y;
     let dial_center = Pos2::new(rect.left() + 24.0, cy);
-    paint_schedule_dial(ui, p, dial_center, icon, schedule, row.derived, state.frame_now_secs);
+    paint_schedule_dial(ui, p, dial_center, row.target.provider.as_deref(), schedule, row.derived, state.frame_now_secs);
 
     let kind = if schedule.is_heartbeat() { "Heartbeat" } else { "Schedule" };
     let mut badges = vec![(Tone::Neutral, kind)];
@@ -1226,7 +1225,7 @@ fn facts(state: &AppState, row: &Row<'_>) -> Vec<(&'static str, String)> {
     if let ScheduleTarget::NewAgent { config } = &schedule.target {
         let provider = (!config.provider.is_empty()).then(|| provider_name(&state.providers, &config.provider).to_owned());
         let model = config.model.as_deref().filter(|model| !model.is_empty());
-        let model = model.map(|model| model_name(&state.providers, &config.provider, model).to_owned());
+        let model = model.map(|model| model_name(&state.providers, &config.provider, model).into_owned());
         let agent: Vec<_> = provider.into_iter().chain(model).collect();
         facts.push(("Agent", agent.join(", ")));
         facts.push(("Folder", home_relative(Path::new(&config.cwd))));
@@ -1563,7 +1562,7 @@ fn show_upcoming_timeline(
                     .map(|c| if c == "now" { "firing now".to_owned() } else { format!("in {c}") })
                     .unwrap_or_default();
                 let pill_font = ui_mono(11.5);
-                let pill_fill = p.accent.gamma_multiply(0.14);
+                let pill_fill = p.accent_tint(0.14);
                 let pill_color = p.status_text(p.accent_bright, p.surface1.blend(pill_fill));
                 let pill_galley = cached_no_wrap_galley(
                     ui.painter(),
@@ -1651,7 +1650,7 @@ fn show_upcoming_timeline(
                     ui.painter().rect_filled(
                         lead,
                         CornerRadius::same(2),
-                        p.accent.gamma_multiply(0.35),
+                        p.accent_tint(0.35),
                     );
                 }
 
@@ -1732,12 +1731,13 @@ fn paint_schedule_dial(
     ui: &Ui,
     p: &Palette,
     center: Pos2,
-    icon: Icon,
+    provider: Option<&str>,
     schedule: &ScheduleSummary,
     derived: ScheduleDerivedState,
     now_secs: i64,
 ) {
     let radius = 11.5;
+    let icon = provider.map_or(Icon::Clock, Icon::for_provider);
     match derived {
         ScheduleDerivedState::Active => {
             ui.painter()
@@ -1747,7 +1747,10 @@ fn paint_schedule_dial(
             {
                 paint_progress_arc(ui.painter(), center, radius, progress, p.dot_success);
             }
-            paint_icon(ui, icon, center, 13.0, p.foreground);
+            match provider {
+                Some(provider) => paint_provider(ui, p, provider, center, 13.0),
+                None => paint_icon(ui, icon, center, 13.0, p.foreground_muted),
+            }
         }
         ScheduleDerivedState::Paused => {
             ui.painter()

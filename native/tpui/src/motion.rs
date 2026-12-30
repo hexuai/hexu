@@ -480,6 +480,7 @@ pub struct Pill {
     at: ShapeIdx,
     clip: Rect,
     target: Cell<Option<(Id, Rect, Rect)>>,
+    place: Cell<Option<Rect>>,
 }
 
 impl Pill {
@@ -489,13 +490,20 @@ impl Pill {
             at: ui.painter().add(Shape::Noop),
             clip: ui.clip_rect(),
             target: Cell::new(None),
+            place: Cell::new(None),
         }
+    }
+
+    /// Reports the selected row of a theme in which the row paints its own fill.
+    pub fn select_unpainted(&self, rect: Rect) {
+        self.place.set(Some(rect));
     }
 
     /// Reports the selected row or tab `key`. Returns whether the fill has yet to reach it when
     /// this frame is painted.
     pub fn select(&self, ui: &Ui, key: Id, rect: Rect) -> bool {
         self.target.set(Some((key, rect, ui.clip_rect())));
+        self.place.set(Some(rect));
         MOTION.with_borrow(|m| {
             let glide = m.glides.iter().find(|g| g.id == self.id);
             m.on && glide.is_some_and(|g| {
@@ -506,12 +514,13 @@ impl Pill {
 
     /// Where the selected row or tab was reported.
     pub fn place(&self) -> Option<Rect> {
-        self.target.get().map(|(_, rect, _)| rect)
+        self.place.get()
     }
 
     /// Moves the fill along with a row or tab that is on its way, and cuts it off at `clip`.
     pub fn carry(&self, by: Vec2, clip: Rect) {
         self.target.set(self.target.get().map(|(key, rect, old)| (key, rect.translate(by), old.intersect(clip))));
+        self.place.set(self.place.get().map(|rect| rect.translate(by)));
     }
 
     /// Glides the fill from the previous selection when it changes.

@@ -15,9 +15,22 @@ use eframe::{egui_wgpu, wgpu};
 use egui::{
     Color32, CornerRadius, Id, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::f32::consts::TAU;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+thread_local! {
+    static ACTIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this frame is drawn in a glass theme, for code that has no palette at hand.
+pub fn is_active() -> bool {
+    ACTIVE.with(Cell::get)
+}
+
+pub fn set_active(active: bool) {
+    ACTIVE.with(|a| a.set(active));
+}
 
 /// Stores the desktop/iOS wgpu swapchain format for `glass.wgsl`.
 pub fn set_target_format(ctx: &egui::Context, format: wgpu::TextureFormat) {
@@ -535,6 +548,30 @@ pub fn card_color(screen: Rect, at: Pos2, p: &Palette, g: GlassMaterial) -> Colo
     aurora_sample(u, v, g).blend(with_alpha(p.surface0, g.card_alpha))
 }
 
+/// Paints the fill of the main content card under code that lies on the shell backdrop, which is too
+/// bright in places for the colors of the code. Does nothing in themes without glass.
+pub fn paint_code_plate(painter: &Painter, rect: Rect, p: &Palette) {
+    if let Some(g) = p.glass {
+        painter.rect_filled(rect, CornerRadius::ZERO, with_alpha(p.surface0, g.card_alpha));
+    }
+}
+
+/// The color of the code plate where the backdrop leaves the text the least contrast.
+pub fn code_plate_color(p: &Palette) -> Option<Color32> {
+    static COLORS: [OnceLock<Color32>; 2] = [OnceLock::new(), OnceLock::new()];
+    let g = p.glass?;
+    Some(*COLORS[g.kind as usize].get_or_init(|| {
+        const STEPS: usize = 32;
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::splat(STEPS as f32));
+        let ink = if p.dark { Color32::WHITE } else { Color32::BLACK };
+        (0..=STEPS)
+            .flat_map(|x| (0..=STEPS).map(move |y| Pos2::new(x as f32, y as f32)))
+            .map(|at| card_color(screen, at, p, g))
+            .min_by(|a, b| crate::theme::contrast(*a, ink).total_cmp(&crate::theme::contrast(*b, ink)))
+            .unwrap_or(p.surface0)
+    }))
+}
+
 /// Paints the main content card's translucent glass backdrop + subtle top optical sheen.
 pub fn paint_frosted_card_bg(painter: &Painter, card: Rect, radius: f32, p: &Palette, g: GlassMaterial) {
     let base = with_alpha(p.surface0, g.card_alpha);
@@ -609,15 +646,22 @@ const CORNER: [f32; 2] = [0.134, 0.5];
 const EDGE: f32 = 1.0;
 
 /// A glass body with smooth edges. A mesh has hard ones, so it ends in a ring of its color `edge`,
-/// whose edges the tessellator smooths.
+/// whose edges the tessellator smooths. An opaque body lies on a filled shape instead, as thin ones
+/// show gaps between mesh and ring in their corners.
 fn smooth_body(rect: Rect, radius: f32, edge: Color32, body: impl FnOnce(Rect, f32) -> Mesh) -> [Shape; 2] {
-    let ring = Shape::rect_stroke(
-        rect,
-        CornerRadius::same(radius.round() as u8),
-        Stroke::new(EDGE, edge),
-        StrokeKind::Inside,
-    );
-    [ring, Shape::mesh(body(rect.shrink(EDGE), (radius - EDGE).max(0.0)))]
+    let corners = CornerRadius::same(radius.round() as u8);
+    let under = if edge.is_opaque() {
+        Shape::rect_filled(rect, corners, edge)
+    } else {
+        Shape::rect_stroke(rect, corners, Stroke::new(EDGE, edge), StrokeKind::Inside)
+    };
+    [under, Shape::mesh(body(rect.shrink(EDGE), (radius - EDGE).max(0.0)))]
+}
+
+/// Whether `painter` draws for a disabled control. The layers of a glass body would show through each
+/// other there, so it is one flat shape.
+fn is_faded(painter: &Painter) -> bool {
+    painter.opacity() <= painter.ctx().global_style().visuals.disabled_alpha
 }
 
 /// Builds a single minimal-vertex rounded-rect mesh with vertical Vista Aero gloss cap,
@@ -1124,11 +1168,16 @@ pub fn paint_glass_control(
         }
     };
 
-    painter.extend(smooth_body(rect, r, upper_mid.lerp_to_gamma(lower_mid, 0.5), |rect, r| {
+    let middle = upper_mid.lerp_to_gamma(lower_mid, 0.5);
+    let cr = CornerRadius::same(r.round() as u8);
+    if is_faded(painter) {
+        painter.rect(rect, cr, middle, Stroke::new(1.0, border), StrokeKind::Inside);
+        return;
+    }
+    painter.extend(smooth_body(rect, r, middle, |rect, r| {
         build_glass_rect_mesh(rect, r, top, upper_mid, lower_mid, bottom, top_rim, bot_rim)
     }));
     if border.a() > 0 {
-        let cr = CornerRadius::same(r.round() as u8);
         painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
     }
 }
@@ -1241,10 +1290,14 @@ fn paint_liquid_glass_control(
         }
     };
 
+    let cr = CornerRadius::same(radius.round() as u8);
+    if is_faded(painter) {
+        painter.rect(rect, cr, mid, Stroke::new(1.0, outer_border), StrokeKind::Inside);
+        return;
+    }
     painter.extend(smooth_body(rect, radius, mid, |rect, r| {
         build_liquid_glass_rect_mesh(rect, r, top, mid, bottom, top_rim, bot_l, bot_r)
     }));
-    let cr = CornerRadius::same(radius.round() as u8);
     if outer_border.a() > 0 {
         painter.rect_stroke(rect, cr, Stroke::new(1.0, outer_border), StrokeKind::Inside);
     }

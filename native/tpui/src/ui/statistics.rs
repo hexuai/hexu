@@ -237,7 +237,7 @@ fn project_name(state: &AppState, folder: &str) -> String {
 fn name_of(state: &AppState, data: &Data, part: Part, key: &str, provider: &str) -> String {
     match part {
         Part::Model if key.is_empty() => "Unknown model".to_owned(),
-        Part::Model => model_name(&state.providers, provider, key).to_owned(),
+        Part::Model => model_name(&state.providers, provider, key).into_owned(),
         Part::Effort => effort_name(key),
         Part::Provider => provider_name(&state.providers, key),
         Part::Project => project_name(state, key),

@@ -5,7 +5,7 @@ mod search;
 pub(super) use search::wants_escape as search_wants_escape;
 pub mod updates;
 
-use crate::display::home_relative;
+use crate::display::{home_relative, plural};
 use crate::motion::Pill;
 use crate::alerts;
 use crate::config::{
@@ -257,6 +257,43 @@ pub enum LanSettingsAction {
     },
 }
 
+/// The agents of the daemon on this computer, for the questions asked before it is replaced.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LocalAgents {
+    /// How many work now. Zero while the window shows another computer.
+    pub working: usize,
+    /// Whether the daemon hands them over. False when it is too old to, or not known.
+    pub survive_restart: bool,
+}
+
+impl LocalAgents {
+    fn fate(self) -> &'static str {
+        if self.survive_restart {
+            "Agents and terminals keep running."
+        } else {
+            "Agents at work can be interrupted, terminals stay open."
+        }
+    }
+
+    fn restart_button(self) -> ButtonKind {
+        if self.survive_restart { ButtonKind::Primary } else { ButtonKind::Danger }
+    }
+
+    fn show_notice(self, ui: &mut Ui, p: &Palette) {
+        if self.working == 0 {
+            return;
+        }
+        ui.add_space(8.0);
+        let verb = if self.working == 1 { "is" } else { "are" };
+        let who = format!("{} {verb} working", plural(self.working, "agent"));
+        if self.survive_restart {
+            notice(ui, p, Icon::Info, Tone::Neutral, &format!("{who} and will keep running."));
+        } else {
+            notice(ui, p, Icon::TriangleAlert, Tone::Warning, &format!("{who} and will be interrupted."));
+        }
+    }
+}
+
 pub struct LanConnectionView<'a> {
     pub supported: bool,
     pub current_daemon_url: &'a str,
@@ -420,8 +457,6 @@ pub struct Build<'a> {
     pub managed_by_tp: bool,
     pub package_label: &'a str,
     pub status: &'a crate::releases::ReleaseStatus,
-    /// Which release is being installed, or why one was not.
-    pub note: Option<&'a str>,
 }
 
 /// Full-view structured Settings screen with left section navigation.
@@ -442,7 +477,7 @@ pub fn show_settings_screen(
     paseo_skills_host: Option<&str>,
     bug_reports: super::bug_reports::SettingsView<'_>,
     daemon_control: &mut daemon_control::DaemonControlState,
-    working_agents: usize,
+    local_agents: LocalAgents,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
     let p = *palette;
@@ -521,7 +556,7 @@ pub fn show_settings_screen(
                 paseo_skills_host,
                 bug_reports,
                 daemon_control,
-                working_agents,
+                local_agents,
                 &mut section,
                 &mut action,
             );
@@ -536,13 +571,17 @@ pub fn show_settings_screen(
         let shown = section;
         let mut column = ui.new_child(egui::UiBuilder::new().max_rect(nav.translate(Vec2::new(0.0, top - nav.top()))));
         let picked = show_left_nav(&mut column, &mut section, &p, level, signs);
-        if let Some(picked) = picked.filter(|_| section != shown && top > nav.top()) {
-            // The new section starts beside the first name, not in the middle, unless that moves the
-            // picked name out of view.
-            let below = (picked.bottom() - top + 2.0 * NAV_MARGIN - view.height()).max(0.0);
-            let start = nav.top() - NAV_MARGIN + ui.spacing().item_spacing.y + below;
-            let start = Rect::from_min_size(Pos2::new(nav.left(), start), Vec2::splat(1.0));
-            ui.scroll_to_rect_animation(start, Some(Align::Min), egui::style::ScrollAnimation::none());
+        if let Some(picked) = picked.filter(|_| section != shown) {
+            let (target, align) = if top > nav.top() {
+                // The new section starts beside the first name, not in the middle, unless that moves
+                // the picked name out of view.
+                let below = (picked.bottom() - top + 2.0 * NAV_MARGIN - view.height()).max(0.0);
+                let start = nav.top() - NAV_MARGIN + ui.spacing().item_spacing.y + below;
+                (Rect::from_min_size(Pos2::new(nav.left(), start), Vec2::splat(1.0)), Some(Align::Min))
+            } else {
+                (picked.expand2(Vec2::new(0.0, NAV_MARGIN)), None)
+            };
+            ui.scroll_to_rect_animation(target, align, egui::style::ScrollAnimation::none());
         }
         // The first heading stands level with the first name on the left.
         let heading_h = ui.fonts_mut(|f| f.row_height(&heading_font()));
@@ -570,7 +609,7 @@ pub fn show_settings_screen(
                 paseo_skills_host,
                 bug_reports,
                 daemon_control,
-                working_agents,
+                local_agents,
                 &mut section,
                 &mut action,
             );
@@ -730,7 +769,7 @@ fn show_section_body(
     paseo_skills_host: Option<&str>,
     bug_view: super::bug_reports::SettingsView<'_>,
     daemon_control_state: &mut daemon_control::DaemonControlState,
-    working_agents: usize,
+    local_agents: LocalAgents,
     active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
@@ -808,11 +847,11 @@ fn show_section_body(
             );
         }
         SettingsSection::LocalDaemon => {
-            daemon_control::show(ui, p, daemon_control_state, working_agents);
+            daemon_control::show(ui, p, daemon_control_state, local_agents);
         }
         SettingsSection::Doctor => doctor::show(ui, p),
         SettingsSection::Updates => {
-            updates::show(ui, config, p, build, tp_updates, working_agents, action)
+            updates::show(ui, config, p, build, tp_updates, local_agents, action)
         }
     }
     if offer_connection {
@@ -852,43 +891,12 @@ fn show_appearance_section(
             .map_or(config.theme.name(), |(_, theme)| theme.name.as_str());
         group_heading(ui, p, Icon::Palette, "Theme", &format!("Selected · {theme_name}. Auto follows the system appearance."));
     });
-    const GAP: f32 = 12.0;
-    let width = ui.available_width();
-    let cols = if width >= ui_row(630.0) {
-        4
-    } else if width >= ui_row(480.0) {
-        3
-    } else if width >= ui_row(310.0) {
-        2
-    } else {
-        1
-    };
-    // Whole-point edges align the final card with the column.
-    let left = |col: usize| ((width + GAP) * col as f32 / cols as f32).floor();
-    ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-    for row in ThemeKind::ALL.chunks(cols) {
-        ui.horizontal(|ui| {
-            for (col, &kind) in row.iter().enumerate() {
-                let selected =
-                    config.active_plugin_theme.is_none() && config.theme == kind;
-                let card_w = left(col + 1) - left(col) - GAP;
-                let preview: &[Palette] = if kind == ThemeKind::Auto {
-                    &[
-                        Palette::for_theme(ThemeKind::Light),
-                        Palette::for_theme(ThemeKind::PaseoDark),
-                    ]
-                } else {
-                    &[Palette::for_theme(kind)]
-                };
-                if theme_card(ui, kind.name(), preview, selected, card_w, p).clicked() && !selected
-                {
-                    config.theme = kind;
-                    config.active_plugin_theme = None;
-                    action.theme_changed = Some(kind);
-                    action.config_changed = true;
-                }
-            }
-        });
+    let current = config.active_plugin_theme.is_none().then_some(config.theme);
+    if let Some(kind) = theme_grid(ui, p, &ThemeKind::ALL, current) {
+        config.theme = kind;
+        config.active_plugin_theme = None;
+        action.theme_changed = Some(kind);
+        action.config_changed = true;
     }
     if !plugin_themes.is_empty() {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -899,13 +907,13 @@ fn show_appearance_section(
             "Plugin themes",
             "Themes from loaded plugins.",
         );
-        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-        for row in plugin_themes.chunks(cols) {
+        ui.spacing_mut().item_spacing = Vec2::splat(THEME_GAP);
+        let widths = theme_columns(ui.available_width());
+        for row in plugin_themes.chunks(widths.len()) {
             ui.horizontal(|ui| {
-                for (col, (_, theme)) in row.iter().enumerate() {
+                for (&card_w, (_, theme)) in widths.iter().zip(row) {
                     let selected =
                         config.active_plugin_theme.as_deref() == Some(theme.id.as_str());
-                    let card_w = left(col + 1) - left(col) - GAP;
                     let preview = [Palette::from_plugin_theme(theme)];
                     if theme_card(ui, &theme.name, &preview, selected, card_w, p).clicked()
                         && !selected
@@ -954,12 +962,12 @@ fn show_appearance_section(
             "Terminal style",
             &format!("{} applies to tabs, split panes and the quick terminal.", config.terminal_theme.label()),
         );
-        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-        for row in TerminalTheme::ALL.chunks(cols) {
+        ui.spacing_mut().item_spacing = Vec2::splat(THEME_GAP);
+        let widths = theme_columns(ui.available_width());
+        for row in TerminalTheme::ALL.chunks(widths.len()) {
             ui.horizontal(|ui| {
-                for (col, &preset) in row.iter().enumerate() {
+                for (&card_w, &preset) in widths.iter().zip(row) {
                     let selected = config.terminal_theme == preset;
-                    let card_w = left(col + 1) - left(col) - GAP;
                     let preview = TerminalPalette::resolve(preset, p);
                     if terminal_theme_card(ui, preset, &preview, selected, card_w, p).clicked()
                         && !selected
@@ -1043,7 +1051,7 @@ fn show_max_fps_rows(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
     ];
     let before = config.effective_max_fps();
     let mut cap = before;
-    setting_row(ui, p, "Max FPS", "Limits the frame rate of animations.", |ui| {
+    setting_row(ui, p, "Max FPS", "Limit the frame rate of animations.", |ui| {
         cap = segmented_control(ui, p, CHOICES, cap).unwrap_or(cap);
     });
     if let Some(fps) = cap {
@@ -1058,6 +1066,47 @@ fn show_max_fps_rows(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
     }
     config.max_fps = if cap == before { config.max_fps } else { cap };
     cap != before
+}
+
+const THEME_GAP: f32 = 12.0;
+
+/// The widths of the cards beside each other in `width`.
+fn theme_columns(width: f32) -> Vec<f32> {
+    let cols = if width >= 460.0 { 3 } else { 2 };
+    // Whole-point edges align the final card with the column.
+    let left = |col: usize| ((width + THEME_GAP) * col as f32 / cols as f32).floor();
+    (0..cols).map(|col| left(col + 1) - left(col) - THEME_GAP).collect()
+}
+
+/// Cards of `themes` in rows. Returns the one picked instead of `current`.
+pub(super) fn theme_grid(
+    ui: &mut Ui,
+    p: &Palette,
+    themes: &[ThemeKind],
+    current: Option<ThemeKind>,
+) -> Option<ThemeKind> {
+    let mut picked = None;
+    let widths = theme_columns(ui.available_width());
+    ui.spacing_mut().item_spacing = Vec2::splat(THEME_GAP);
+    for row in themes.chunks(widths.len()) {
+        ui.horizontal(|ui| {
+            for (&width, &kind) in widths.iter().zip(row) {
+                let selected = current == Some(kind);
+                let preview: &[Palette] = if kind == ThemeKind::Auto {
+                    &[
+                        Palette::for_theme(ThemeKind::Light),
+                        Palette::for_theme(ThemeKind::PaseoDark),
+                    ]
+                } else {
+                    &[Palette::for_theme(kind)]
+                };
+                if theme_card(ui, kind.name(), preview, selected, width, p).clicked() && !selected {
+                    picked = Some(kind);
+                }
+            }
+        });
+    }
+    picked
 }
 
 /// A miniature of the app in the colours of a theme above its name. A theme that is light or dark
@@ -1584,7 +1633,7 @@ fn slider_row(
         let is_default = (*value - default).abs() < f32::EPSILON;
         ui.add_enabled_ui(!is_default, |ui| {
             let tip = format!("Reset to {default}{unit}");
-            let reset = IconButton::new(Icon::RotateCcw, &tip).small();
+            let reset = IconButton::new(Icon::Undo2, &tip).small();
             if reset.show(ui, p).clicked() {
                 *value = default;
             }
@@ -1759,7 +1808,7 @@ fn show_voice_shortcuts_section(
                 // The row runs right to left. The reset slot stays reserved so the slider never shifts.
                 ui.add_enabled_ui(delay_ms != default_ms, |ui| {
                     let tip = format!("Reset to {:.1} s", f64::from(default_ms) / 1000.0);
-                    if IconButton::new(Icon::RotateCcw, &tip)
+                    if IconButton::new(Icon::Undo2, &tip)
                         .small()
                         .show(ui, p)
                         .clicked()
@@ -1909,7 +1958,7 @@ fn show_chat_section(
             ui,
             p,
             "Expand reasoning",
-            "Opens thinking blocks as they stream.",
+            "Open thinking blocks as they stream.",
             |ui| {
                 changed |= toggle_switch(
                     ui,
@@ -2001,7 +2050,7 @@ fn show_skills_section(
                 skill_card_heading(ui, p, "TPUI skills", Icon::Monitor, p.accent_bright);
                 ui.label(muted(
                     p,
-                    "Let agents group open tabs, write plugins for tpui, and tidy names and project icons.",
+                    "Let agents group open tabs, write plugins for TPUI, and tidy names and project icons.",
                 ));
                 skill_card_footer(ui, p, "This computer", p.accent_bright);
                 action.install_tpui_skills |=
@@ -2163,7 +2212,7 @@ fn show_notifications_section(
     p: &Palette,
     action: &mut SettingsAction,
 ) {
-    group_heading(ui, p, Icon::Bell, "Notifications", "Choose when to get desktop alerts while you're in another window.");
+    group_heading(ui, p, Icon::Bell, "Notifications", "Choose when to get desktop alerts while you’re in another window.");
     let mut changed = false;
     if !alerts::SUPPORTED {
         notice(ui, p, Icon::Info, Tone::Neutral, "Desktop alerts are unavailable on this system.");
@@ -2184,7 +2233,7 @@ fn show_notifications_section(
             row_rule(ui, p);
             ui.add_enabled_ui(config.desktop_alerts, |ui| {
                 let sound = &mut config.alerts.sound;
-                setting_row(ui, p, "Sound", "Plays with each notification.", |ui| {
+                setting_row(ui, p, "Sound", "Play one with each notification.", |ui| {
                     changed |= toggle_switch(ui, p, sound, "Sound");
                 });
                 row_rule(ui, p);
@@ -2518,12 +2567,12 @@ fn show_sidebar_section(
             ui,
             p,
             "CPU use",
-            "Marks workspaces and projects that keep the processor busy.",
+            "Mark workspaces and projects that keep the processor busy.",
             |ui| changed |= toggle_switch(ui, p, &mut config.show_cpu_use, "CPU use"),
         );
         row_rule(ui, p);
         let nested_subtitle = if config.builtin_plugin_uis.use_nested_workspaces() {
-            "Places a project inside the one that contains it."
+            "Place a project inside the one that contains it."
         } else {
             "Nested projects are off in the plugin settings."
         };
@@ -2758,7 +2807,7 @@ fn show_connection_section(
             );
             if let Some(err) = lan_view.state.error.as_deref() {
                 ui.add_space(8.0);
-                crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+                crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
             }
             ui.add_space(16.0);
             let submit_enter = pin_resp.lost_focus()
@@ -2808,7 +2857,7 @@ fn show_connection_section(
             });
         } else if let Some(err) = lan_view.state.error.as_deref() {
             row_rule(ui, p);
-            crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+            crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
         }
     });
 
@@ -2896,7 +2945,7 @@ fn show_connection_section(
             });
             if let Some(err) = lan_view.state.relay_errors.get(&host.id) {
                 ui.add_space(4.0);
-                crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+                crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
                 ui.add_space(4.0);
             }
         }
@@ -2947,7 +2996,7 @@ fn show_connection_section(
         );
         if let Some(err) = lan_view.state.manual_error.as_deref() {
             ui.add_space(8.0);
-            crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+            crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
         }
         ui.add_space(16.0);
         if TextButton::new(ButtonKind::Secondary, "Add remote")
@@ -3022,7 +3071,7 @@ fn show_git_section(
     card(ui, p, |ui| {
         let offered = daemon.git.as_mut().and_then(|git| git.use_ugit.as_mut());
         let subtitle = match &offered {
-            Some(_) => "Runs ugit in place of git.",
+            Some(_) => "Run ugit in place of git.",
             None => "This daemon only runs git.",
         };
         let mut unavailable = false;
@@ -3317,8 +3366,8 @@ mod tests {
         };
         assert!(has_text("Links"));
         assert!(has_text("Open links in"));
-        assert!(has_text("Built-in Browser"));
-        assert!(has_text("External Browser"));
+        assert!(has_text("Built-in browser"));
+        assert!(has_text("External browser"));
     }
 
     #[test]
