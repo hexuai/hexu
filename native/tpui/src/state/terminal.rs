@@ -343,15 +343,15 @@ impl AppState {
         #[cfg(tpui_ghostty)]
         let encoded = {
             let dock = if self.quick_terminal.dock.observing.as_deref() == Some(terminal_id) {
-                Some(&self.quick_terminal.dock)
+                Some(&mut self.quick_terminal.dock)
             } else if self.terminal_dock.observing.as_deref() == Some(terminal_id) {
-                Some(&self.terminal_dock)
+                Some(&mut self.terminal_dock)
             } else {
                 self.split_terminal_docks
-                    .values()
+                    .values_mut()
                     .find(|d| d.observing.as_deref() == Some(terminal_id))
             };
-            dock.and_then(|d| d.grid.as_ref())
+            dock.and_then(|d| d.grid.as_mut())
                 .and_then(|g| g.paste(text))
                 .unwrap_or_else(|| text.to_owned())
         };
