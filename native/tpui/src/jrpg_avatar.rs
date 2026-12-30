@@ -1,4 +1,4 @@
-//! Deterministic 16x16 JRPG-style pixel portrait generator, custom owner avatar encoder,
+//! Deterministic 32x32 JRPG-style pixel portrait generator, custom owner avatar encoder,
 //! and bounded GPU texture cache for Workspace Board members.
 
 use crate::theme::Palette;
@@ -10,7 +10,7 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-pub const SPRITE_SIZE: usize = 16;
+pub const SPRITE_SIZE: usize = 32;
 const CUSTOM_AVATAR_PX: u32 = 96;
 const MAX_CUSTOM_AVATAR_BYTES: usize = 8 * 1024 * 1024;
 const MAX_AVATAR_TEXTURES: usize = 256;
@@ -206,7 +206,7 @@ pub fn paint_avatar(
 }
 
 // ---------------------------------------------------------------------------
-// Deterministic 16x16 JRPG portrait pixel synthesizer
+// Deterministic 32x32 JRPG portrait pixel synthesizer
 // ---------------------------------------------------------------------------
 
 struct Rng {
@@ -398,7 +398,7 @@ const IRIS_COLORS: &[Rgb] = &[
 
 const OUTLINE: Rgb = [26, 22, 34];
 
-/// Generates a deterministic 16x16 RGBA JRPG character portrait for `seed_key`.
+/// Generates a deterministic 32x32 RGBA JRPG character portrait for `seed_key`.
 pub fn generate_jrpg_rgba(seed_key: &str, dark: bool) -> [u8; SPRITE_SIZE * SPRITE_SIZE * 4] {
     let mut rng = Rng::from_key(seed_key);
     let (bg_a, bg_b) = rng.pick(if dark { BACKDROPS_DARK } else { BACKDROPS_LIGHT });
@@ -416,615 +416,484 @@ pub fn generate_jrpg_rgba(seed_key: &str, dark: bool) -> [u8; SPRITE_SIZE * SPRI
     let blush = rng.range(3) == 0;
 
     let mut c = Canvas::new(bg_a);
-
-    // 1. Background gradient + JRPG motif
-    for y in 0..16 {
-        let row_col = blend(bg_a, bg_b, y as u16, 15);
-        for x in 0..16 {
-            c.set(x, y, row_col);
+    let glow = blend(bg_b, trim, if dark { 2 } else { 1 }, 5);
+    for y in 0..32 {
+        for x in 0..32 {
+            let d = (2 * x - 31) * (2 * x - 31) + (2 * y - 38) * (2 * y - 38);
+            c.set(
+                x,
+                y,
+                blend(glow, bg_a, (d / (100 + bg_motif as i32 * 4)).min(12) as u16, 12),
+            );
         }
     }
-    let sparkle = if dark {
-        blend(bg_b, [255, 255, 255], 3, 8)
-    } else {
-        blend(bg_a, [255, 255, 255], 5, 8)
+
+    let ink = blend(OUTLINE, hair.shadow, 1, 6);
+    let lip = blend(skin.shadow, [132, 36, 64], 1, 2);
+    let rose = blend(skin.base, [247, 85, 100], 2, 5);
+    let steel = Ramp {
+        shadow: [65, 68, 111],
+        base: [127, 153, 183],
+        light: [219, 244, 255],
     };
-    let shade = blend(bg_a, OUTLINE, 2, 10);
-    match bg_motif {
-        0 => {
-            // Starry night / guild sparks
-            c.set(2, 2, sparkle);
-            c.set(13, 3, sparkle);
-            c.set(1, 9, sparkle);
-            c.set(14, 10, sparkle);
-        }
-        1 => {
-            // Castle stone arch frame
-            for x in 0..16 {
-                c.set(x, 0, shade);
-            }
-            for y in 0..16 {
-                c.set(0, y, shade);
-                c.set(15, y, shade);
-            }
-            c.set(1, 1, shade);
-            c.set(14, 1, shade);
-        }
-        2 => {
-            // Diagonal guild sash
-            for i in 0..16 {
-                c.set(i, i, sparkle);
-                c.set(i, (i + 1) % 16, blend(bg_a, sparkle, 1, 2));
-            }
-        }
-        3 => {
-            // Arcane diamond halo behind head
-            for &(x, y) in &[(7, 1), (8, 1), (2, 6), (13, 6), (3, 3), (12, 3)] {
-                c.set(x, y, sparkle);
-            }
-        }
-        4 => {
-            // Checkered subtle pixel dither at corners
-            for y in 0..4 {
-                for x in 0..16 {
-                    if (x + y) % 2 == 0 {
-                        c.set(x, y, blend(bg_a, bg_b, 1, 2));
+    let cloth = if outfit_style < 3 { steel } else { outfit };
+    let gold = [255, 207, 100];
+    let white = [255, 250, 231];
+    let mut colors = [None; 128];
+    for (symbol, color) in [
+        (b'#', ink),
+        (b'h', hair.shadow),
+        (b'H', hair.base),
+        (b'X', hair.light),
+        (b's', skin.shadow),
+        (b'S', skin.base),
+        (b'L', skin.light),
+        (b'r', rose),
+        (b'm', lip),
+        (b'c', cloth.shadow),
+        (b'C', cloth.base),
+        (b'B', cloth.light),
+        (b'o', outfit.shadow),
+        (b'O', outfit.base),
+        (b'P', outfit.light),
+        (b'g', gold),
+        (b't', trim),
+        (b'w', white),
+        (b'i', iris),
+        (b'I', blend(iris, white, 2, 5)),
+        (b'a', steel.shadow),
+        (b'A', steel.base),
+        (b'W', steel.light),
+    ] {
+        colors[symbol as usize] = Some(color);
+    }
+
+    // Half sprites end at the center seam. Dots leave earlier layers visible.
+    let mut half = |top: i32, rows: &[&str]| {
+        for (dy, row) in rows.iter().enumerate() {
+            debug_assert!(row.len() <= SPRITE_SIZE / 2);
+            for (dx, symbol) in row.bytes().rev().enumerate() {
+                if let Some(color) = colors[symbol as usize] {
+                    for x in [15 - dx as i32, 16 + dx as i32] {
+                        c.set(x, top + dy as i32, color);
                     }
                 }
             }
         }
-        5 => {
-            // Sunlit horizon band
-            for x in 0..16 {
-                c.set(x, 11, sparkle);
-                c.set(x, 12, blend(bg_b, sparkle, 1, 2));
-            }
-        }
-        6 => {
-            // Forest / twin pillars
-            for y in 1..15 {
-                c.set(1, y, shade);
-                c.set(14, y, shade);
-            }
-        }
-        _ => {
-            // Soft vignette corners
-            for &(x, y) in &[(0, 0), (1, 0), (0, 1), (15, 0), (14, 0), (15, 1)] {
-                c.set(x, y, shade);
-            }
-        }
+    };
+    match hair_style % 3 {
+        0 => half(
+            15,
+            &[
+                "#Hhhhhhhhhhh",
+                "#HHhhhhhhhhh",
+                "#Hhhhhhhhhhh",
+                "#hhHhhhhhhhh",
+                "#hHHhhhhhhhh",
+                "#HHhhhhhhhhh",
+                "#XHhhhhhhhhhh",
+                "#HHhhhhhhhhhh",
+                "#HhhHhhhhhhhh",
+                "#hHHhhhhhhhhh",
+                "#HHhhhhhhhhhh",
+                "#Hhhhhhhhhhhh",
+                "#hhhhhhhhhhhh",
+            ],
+        ),
+        1 => half(
+            15,
+            &[
+                "#Hhhhhhhhhhh",
+                "#HHhhhhhhhhh",
+                "#Hhhhhhhhhhh",
+                "#hHHhhhhhhhh",
+                "#HHhhhhhhhhhh",
+                "#HhhHhhhhhhhh",
+                "#hhHHhhhhhhh",
+                "#HHhhhhh###",
+                "#h###..###",
+            ],
+        ),
+        _ => half(
+            15,
+            &[
+                "#hhhhhhhhhh",
+                "#hhhhhhhhhh",
+                "#hhhhhhhhhh",
+                "#hhhhhhhhhh",
+                "#hhhhhhhhh",
+                "#hhhhhhhh",
+                "#hhhhhhh",
+            ],
+        ),
+    }
+    half(
+        23,
+        &[
+            "####",
+            "#oo#sss",
+            "#OPo#sSS",
+            "#oOPo#sSS",
+            "##cc#oOPo#sSS",
+            "#BBCC#oOPo#sS",
+            "#BCCCcc#oOPo#s",
+            "#BCCccCC#oOPo##",
+            "#CCccCCcc#oOPogg",
+            "#CccCCccc#oOOgt",
+        ],
+    );
+    half(
+        10,
+        &[
+            "#ssssssssss",
+            "#ssSSSSSSSS",
+            "#sSSSSSSSSS",
+            "#sSLLLLLLLL",
+            "#sSLLLLLLLL",
+            "#sSLLLLLLLL",
+            "#sSLLLLLLLL",
+            "#sSSLLLLLLL",
+            "#sSSLLLLLLL",
+            "#sSSLLLLLLL",
+            "#sSSSLLLLLL",
+            "#sSSSSLLLL",
+            "#sSSSSSLL",
+            "#ssSSSSS",
+            "#sssSS",
+            "#sss",
+        ],
+    );
+    if face_shape < 2 {
+        half(22, &["#sSSSSSSS", "#sSSSSS", "#ssSS"]);
+    }
+    if accessory == 6 {
+        half(
+            15,
+            &[
+                "##..............",
+                "#SS##...........",
+                "#sSSS#..........",
+                "#mmsS#.........",
+                "#msS#.........",
+                "#sS#.........",
+                "#g#.........",
+                "g..........",
+            ],
+        );
+    } else {
+        half(
+            16,
+            &[
+                "##..........",
+                "#SS#.........",
+                "#msS#........",
+                "#msS#........",
+                "#sS#........",
+                "#g#........",
+            ],
+        );
+    }
+    half(
+        14,
+        if eye_style < 4 {
+            &["#hhh...", "....h.."]
+        } else {
+            &[".hhh...", "h......"]
+        },
+    );
+    half(
+        16,
+        if eye_style % 2 == 0 {
+            &["######..", "#wwi#wS.", "#w#i#wS.", ".w#IwS..", "..ss..."]
+        } else {
+            &[".......", "######..", "#wwi#wS.", ".w#IwS..", "..ss..."]
+        },
+    );
+    if blush {
+        half(20, &["rrr......"]);
+    }
+    half(
+        22,
+        match mouth_style % 3 {
+            0 => &["m..", ".mm"],
+            1 => &["mm"],
+            _ => &["mm", "r"],
+        },
+    );
+    if accessory == 7 {
+        half(16, &["########", "a.....##", "a.....a.", "a.....a.", ".aaaaa.."]);
     }
 
-    // 2. Back hair layer (behind head & shoulders for longer styles)
-    match hair_style {
-        3 | 5 | 7 | 13 => {
-            // Long straight / twin tails / braids / elf-swept
-            c.fill_rect(3, 5, 12, 13, hair.shadow);
-            c.fill_rect(4, 6, 11, 12, hair.base);
-            if hair_style == 5 {
-                // Twin tails flaring out
-                c.fill_rect(2, 7, 3, 13, hair.base);
-                c.fill_rect(12, 7, 13, 13, hair.base);
-                c.set(2, 8, hair.light);
-                c.set(13, 8, hair.light);
-            } else if hair_style == 7 {
-                // Braids with trim ties
-                c.fill_rect(3, 10, 4, 14, hair.base);
-                c.fill_rect(11, 10, 12, 14, hair.base);
-                c.set(3, 13, trim);
-                c.set(12, 13, trim);
-            }
-        }
-        6 => {
-            // High ponytail crest
-            c.fill_rect(11, 3, 13, 10, hair.shadow);
-            c.fill_rect(12, 4, 13, 9, hair.base);
-            c.set(12, 5, hair.light);
-        }
-        2 | 4 => {
-            // Bob / fluffy curly silhouette
-            c.fill_rect(3, 4, 12, 11, hair.shadow);
-            c.fill_rect(4, 5, 11, 10, hair.base);
-        }
+    half(
+        2,
+        &[
+            "#####",
+            "###HHHHH",
+            "##HHHHHHHH",
+            "#HHHXXXHHHH",
+            "#HHXXXXXXHHH",
+            "#HHXXHHXHHHH",
+            "#XHHHHHHHHHH",
+            "#HHHHHHHHHHH",
+            "#HHHhhHHHHHH",
+            "#HHh#HHHHHHH",
+            "#HHh#HHHHHHH",
+            "#HHh#sssssss",
+            "#HHh#.......",
+            "#XHh#.......",
+            "#HHh#.......",
+            "#Hh#.......",
+            "#Hh#.......",
+            "#h#.......",
+            "#.......",
+        ],
+    );
+    if hair_style % 2 == 0 {
+        half(
+            14,
+            &[
+                "#XHh#.......",
+                "#HHh#.......",
+                "#HHh#.......",
+                "#Hh#.......",
+                "#Hh#.......",
+                "#Hh#.......",
+                "#Hh#.......",
+                "#hh#.......",
+                "#h#.......",
+                "#h#.......",
+                "#.......",
+            ],
+        );
+    }
+    if hair_style >= 10 && matches!(accessory, 0 | 6 | 7 | 10..=13) {
+        half(
+            2,
+            &[
+                "##..........",
+                "#H###.......",
+                "#HXHH##.....",
+                "#HHHHH.....",
+                "#HHH......",
+            ],
+        );
+    }
+    match accessory {
+        1 => half(
+            0,
+            &[
+                "####",
+                "#PPPOO#",
+                "#POOOOoo#",
+                "#POOOOoo#.",
+                "#POOOOooo##",
+                "#PPOOOOOooo#",
+                "#ggggggggggg",
+                "###oooooooooo",
+                "###PPOOOOOOOOOPP",
+                "#PPPPPPPPPPPPOOO",
+                "################",
+            ],
+        ),
+        2 => half(
+            6,
+            &[
+                "######",
+                "##PPPOOOOO",
+                "#PPOOOOOOOoo",
+                "#OOOOooo####",
+                "#ooo####....",
+                "###.........",
+            ],
+        ),
+        3 => half(
+            5,
+            &[
+                "####....",
+                "#gggg#...",
+                "#aWWAA#..",
+                "#gWAaa###",
+                "#gAaaa#gg",
+                "##gggg#..",
+                "####....",
+            ],
+        ),
+        4 => half(
+            0,
+            &[
+                "####",
+                "###PPOOO",
+                "##PPPOOOOo",
+                "#PPOOOOoooo",
+                "#PPOOoo#####",
+                "#POoo##.....",
+                "#POo#.......",
+                "#POo#........",
+                "#POo#........",
+                "#POo#.........",
+                "#POo#.........",
+                "#POo#.........",
+                "#POo#.........",
+                "#POo#.........",
+                "#POo#.........",
+                "#POo#.........",
+                "#POo#.........",
+                "#POo#.........",
+                "#POo#.........",
+                "#POo#.........",
+                "#POo#.........",
+                "#OOo#.........",
+                "#OOo#.........",
+                "#Ooo#.........",
+                "#ooo#.........",
+                "#oo#..........",
+            ],
+        ),
+        5 => half(
+            1,
+            &[
+                "#####",
+                "###WAAAg",
+                "#WWAAAAAg",
+                "#WWAAAAAAg",
+                "#WAAAAAAAAg",
+                "#WAAAAAAAaag",
+                "#AAAAaaaaagg",
+                "#aaaggggggAA",
+                "#ggg######AA",
+                "#AA#......#A",
+                "#Aa#.......#",
+                "#Aa#........",
+                "#Aa#........",
+                "#Wa#........",
+                "#Aa#........",
+                "#Aa#........",
+                "#Aa#........",
+                "#aa#........",
+                "#a#........",
+                "#........",
+            ],
+        ),
+        8 => half(
+            0,
+            &[
+                "##...........",
+                "#H##.........",
+                "#HXH##.......",
+                "#Hmrh##......",
+                "#HmrSh#......",
+                "#HmrShh#.....",
+                "#HhhHHHH.....",
+                "#HHHHHH.....",
+            ],
+        ),
+        9 => half(
+            3,
+            &[
+                "###...........",
+                "#PPP##........",
+                "#POOOO#.......",
+                "#POoo#gg#.....",
+                "#Oooo#gt#.....",
+                "#ooo##OO#.....",
+                "###.#POO#.....",
+                "#OO#......",
+                "#o#.......",
+            ],
+        ),
         _ => {}
     }
-
-    // 3. Class outfit / shoulders / collar (y = 11..15)
-    c.fill_rect(3, 12, 12, 15, outfit.base);
-    c.fill_rect(2, 13, 13, 15, outfit.base);
-    // Shoulder shading & outline
-    for x in 3..=12 {
-        c.set(x, 12, outfit.shadow);
+    if outfit_style >= 7 || accessory == 10 {
+        half(
+            25,
+            &[
+                "##......",
+                "#PO#####.",
+                "#POOOOooo#",
+                "#oPPOOOOOoo",
+                "#ooOPPPPOOOO",
+                "#OooooOOOOOO",
+                "#POOOOoooooo",
+            ],
+        );
+    } else {
+        half(28, &["##", "#gg", "#gt", "#go"]);
     }
-    c.fill_rect(4, 13, 11, 15, outfit.base);
-    c.set(2, 13, OUTLINE);
-    c.set(13, 13, OUTLINE);
-    c.set(2, 14, outfit.shadow);
-    c.set(13, 14, outfit.shadow);
-    c.set(2, 15, outfit.shadow);
-    c.set(13, 15, outfit.shadow);
-    // Neck
-    c.fill_rect(7, 11, 8, 12, skin.shadow);
-
-    match outfit_style {
-        0 => {
-            // Paladin plate pauldrons + chest emblem
-            c.fill_rect(2, 12, 4, 14, outfit.light);
-            c.fill_rect(11, 12, 13, 14, outfit.light);
-            c.set(3, 12, trim);
-            c.set(12, 12, trim);
-            c.set(7, 14, trim);
-            c.set(8, 14, trim);
-        }
-        1 => {
-            // Mage high collar + arcane brooch
-            c.fill_rect(5, 11, 6, 13, outfit.light);
-            c.fill_rect(9, 11, 10, 13, outfit.light);
-            c.set(7, 13, trim);
-            c.set(8, 13, trim);
-            c.set(7, 14, iris);
-            c.set(8, 14, iris);
-        }
-        2 => {
-            // Rogue cloak collar + trim clasp
-            c.fill_rect(4, 11, 11, 13, outfit.shadow);
-            c.fill_rect(5, 12, 10, 13, outfit.base);
-            c.set(7, 13, trim);
-        }
-        3 => {
-            // Ranger tunic + diagonal leather strap
-            c.set(5, 12, trim);
-            c.set(6, 13, trim);
-            c.set(7, 14, trim);
-            c.set(8, 15, trim);
-            c.set(4, 13, outfit.light);
-        }
-        4 => {
-            // Alchemist coat + scarf
-            c.fill_rect(5, 12, 10, 13, trim);
-            c.fill_rect(9, 13, 10, 15, trim);
-            c.set(6, 12, outfit.light);
-        }
-        5 => {
-            // Bard ruffled collar
-            for x in 5..=10 {
-                c.set(x, 12, if x % 2 == 0 { [244, 240, 232] } else { trim });
-            }
-            c.set(7, 13, trim);
-            c.set(8, 13, trim);
-        }
-        6 => {
-            // Ronin crossed haori lapel
-            c.set(6, 12, [242, 238, 228]);
-            c.set(7, 13, [242, 238, 228]);
-            c.set(9, 12, trim);
-            c.set(8, 13, trim);
-            c.set(7, 14, trim);
-        }
-        7 => {
-            // Scholar white collar + tie
-            c.set(6, 12, [244, 244, 248]);
-            c.set(9, 12, [244, 244, 248]);
-            c.fill_rect(7, 13, 8, 15, trim);
-        }
-        8 => {
-            // Knight cape drape + twin shoulder clasps
-            c.set(5, 12, trim);
-            c.set(10, 12, trim);
-            c.fill_rect(6, 13, 9, 15, outfit.light);
-        }
-        _ => {
-            // Tinkerer vest + belt buckles
-            c.fill_rect(6, 13, 9, 15, outfit.shadow);
-            c.set(6, 14, trim);
-            c.set(9, 14, trim);
-        }
-    }
-
-    // 4. Head & face silhouette (y = 4..11)
-    // Outline around head
-    c.fill_rect(5, 3, 10, 11, OUTLINE);
-    c.fill_rect(4, 4, 11, 10, OUTLINE);
-    // Skin fill
-    c.fill_rect(5, 4, 10, 10, skin.base);
-    match face_shape {
-        0 => {
-            // Classic oval
-            c.fill_rect(6, 11, 9, 11, skin.shadow);
-            c.set(5, 10, skin.shadow);
-            c.set(10, 10, skin.shadow);
-        }
-        1 => {
-            // Youthful round
-            c.fill_rect(5, 10, 10, 10, skin.base);
-            c.fill_rect(6, 11, 9, 11, skin.base);
-            c.set(6, 11, skin.shadow);
-            c.set(9, 11, skin.shadow);
-        }
-        2 => {
-            // Angular hero jaw
-            c.set(5, 10, OUTLINE);
-            c.set(10, 10, OUTLINE);
-            c.fill_rect(6, 10, 9, 10, skin.base);
-            c.fill_rect(7, 11, 8, 11, skin.shadow);
-        }
-        _ => {
-            // Elf / pointed ears
-            c.fill_rect(6, 11, 9, 11, skin.shadow);
-            c.set(3, 7, skin.base);
-            c.set(4, 7, skin.base);
-            c.set(3, 8, skin.shadow);
-            c.set(12, 7, skin.base);
-            c.set(11, 7, skin.base);
-            c.set(12, 8, skin.shadow);
-        }
-    }
-    // Forehead highlight & nose dot
-    c.fill_rect(6, 5, 9, 5, skin.light);
-    c.set(7, 8, skin.shadow);
-    // Standard ears (unless elf ears already drawn)
-    if face_shape != 3 {
-        c.set(4, 7, skin.base);
-        c.set(4, 8, skin.shadow);
-        c.set(11, 7, skin.base);
-        c.set(11, 8, skin.shadow);
-    }
-
-    // 5. Eyes & expression (y = 7..10)
-    let eye_white: Rgb = [248, 250, 255];
-    match eye_style {
-        0 => {
-            // Classic bright JRPG hero eyes with white specular
-            c.set(6, 7, iris);
-            c.set(6, 8, OUTLINE);
-            c.set(5, 7, eye_white);
-            c.set(9, 7, iris);
-            c.set(9, 8, OUTLINE);
-            c.set(10, 7, eye_white);
-        }
-        1 => {
-            // Determined narrowed eyes
-            c.set(5, 7, OUTLINE);
-            c.set(6, 7, iris);
-            c.set(9, 7, iris);
-            c.set(10, 7, OUTLINE);
-            c.set(5, 6, hair.shadow);
-            c.set(6, 6, hair.shadow);
-            c.set(9, 6, hair.shadow);
-            c.set(10, 6, hair.shadow);
-        }
-        2 => {
-            // Cheerful happy / curved eyes
-            c.set(5, 7, OUTLINE);
-            c.set(6, 7, OUTLINE);
-            c.set(9, 7, OUTLINE);
-            c.set(10, 7, OUTLINE);
-            c.set(6, 8, iris);
-            c.set(9, 8, iris);
-        }
-        3 => {
-            // Wink
-            c.set(5, 7, eye_white);
-            c.set(6, 7, iris);
-            c.set(6, 8, OUTLINE);
-            c.set(9, 8, OUTLINE);
-            c.set(10, 7, OUTLINE);
-        }
-        4 => {
-            // Wide arcane eyes
-            c.set(5, 7, iris);
-            c.set(6, 7, eye_white);
-            c.set(5, 8, OUTLINE);
-            c.set(6, 8, iris);
-            c.set(9, 7, eye_white);
-            c.set(10, 7, iris);
-            c.set(9, 8, iris);
-            c.set(10, 8, OUTLINE);
-        }
-        5 => {
-            // Stoic dark
-            c.set(6, 7, OUTLINE);
-            c.set(6, 8, iris);
-            c.set(9, 7, OUTLINE);
-            c.set(9, 8, iris);
-        }
-        6 => {
-            // Half-lid calm
-            c.set(5, 7, skin.shadow);
-            c.set(6, 7, skin.shadow);
-            c.set(9, 7, skin.shadow);
-            c.set(10, 7, skin.shadow);
-            c.set(6, 8, iris);
-            c.set(9, 8, iris);
-        }
-        _ => {
-            // Bright jewel eyes
-            c.set(6, 7, eye_white);
-            c.set(6, 8, iris);
-            c.set(9, 7, eye_white);
-            c.set(9, 8, iris);
-        }
-    }
-
-    if blush {
-        let rosy = blend(skin.base, [238, 112, 128], 1, 2);
-        c.set(5, 9, rosy);
-        c.set(10, 9, rosy);
-    }
-
-    let lip = blend(skin.shadow, [156, 72, 78], 1, 2);
-    match mouth_style {
-        0 => {
-            // Gentle smile
-            c.set(7, 10, lip);
-            c.set(8, 10, lip);
-        }
-        1 => {
-            // Confident smirk
-            c.set(7, 10, lip);
-            c.set(8, 10, lip);
-            c.set(9, 9, lip);
-        }
-        2 => {
-            // Cheerful grin
-            c.set(7, 10, eye_white);
-            c.set(8, 10, eye_white);
-            c.set(6, 9, lip);
-            c.set(9, 9, lip);
-        }
-        3 => {
-            // Serious line
-            c.set(7, 10, skin.shadow);
-            c.set(8, 10, skin.shadow);
-        }
-        4 => {
-            // Small surprised 'o'
-            c.set(7, 10, OUTLINE);
-        }
-        _ => {
-            // Warm smile
-            c.set(7, 10, lip);
-            c.set(8, 10, lip);
-            c.set(6, 9, skin.shadow);
-        }
-    }
-
-    // 6. Front hair crown & bangs (y = 1..6)
-    // Crown base
-    c.fill_rect(4, 3, 11, 5, hair.base);
-    c.fill_rect(5, 2, 10, 4, hair.base);
-    // Top specular shine
-    c.fill_rect(6, 3, 9, 3, hair.light);
-    // Sideburns / framing
-    c.set(4, 5, hair.shadow);
-    c.set(4, 6, hair.base);
-    c.set(11, 5, hair.shadow);
-    c.set(11, 6, hair.base);
-
-    match hair_style {
-        0 => {
-            // Spiky JRPG protagonist
-            c.set(4, 2, hair.base);
-            c.set(6, 1, hair.light);
-            c.set(8, 1, hair.base);
-            c.set(10, 1, hair.light);
-            c.set(12, 2, hair.base);
-            c.set(5, 5, hair.base);
-            c.set(7, 6, hair.base);
-            c.set(9, 5, hair.shadow);
-        }
-        1 => {
-            // Swept-side bangs
-            c.fill_rect(5, 5, 8, 5, hair.base);
-            c.set(5, 6, hair.shadow);
-            c.set(6, 6, hair.base);
-            c.set(7, 4, hair.light);
-            c.set(8, 4, hair.light);
-        }
-        2 => {
-            // Clean bob cut
-            c.fill_rect(5, 5, 10, 5, hair.base);
-            c.set(4, 7, hair.base);
-            c.set(4, 8, hair.shadow);
-            c.set(11, 7, hair.base);
-            c.set(11, 8, hair.shadow);
-        }
-        3 => {
-            // Long straight with parted bangs
-            c.set(5, 5, hair.base);
-            c.set(6, 5, hair.base);
-            c.set(9, 5, hair.base);
-            c.set(10, 5, hair.base);
-            c.set(4, 7, hair.base);
-            c.set(11, 7, hair.base);
-        }
-        4 => {
-            // Fluffy curly
-            for &(x, y) in &[(4, 2), (7, 1), (9, 1), (11, 2), (3, 4), (12, 4), (3, 6), (12, 6)] {
-                c.set(x, y, hair.base);
-            }
-            c.set(5, 3, hair.light);
-            c.set(10, 3, hair.light);
-        }
-        5 => {
-            // Twin tails bangs
-            c.fill_rect(5, 5, 10, 5, hair.base);
-            c.set(7, 5, skin.light);
-            c.set(3, 5, trim);
-            c.set(12, 5, trim);
-        }
-        6 => {
-            // High ponytail swept back
-            c.fill_rect(5, 2, 10, 3, hair.light);
-            c.set(11, 2, trim);
-            c.set(5, 5, hair.base);
-        }
-        7 => {
-            // Twin braids bangs
-            c.fill_rect(5, 5, 10, 5, hair.base);
-            c.set(8, 5, skin.light);
-        }
-        8 => {
-            // Short neat crop
-            c.fill_rect(5, 3, 10, 4, hair.base);
-            c.fill_rect(6, 3, 8, 3, hair.light);
-        }
-        9 => {
-            // Wild anime tufts
-            c.set(3, 3, hair.base);
-            c.set(5, 1, hair.light);
-            c.set(7, 2, hair.light);
-            c.set(10, 1, hair.base);
-            c.set(12, 3, hair.base);
-            c.set(6, 6, hair.base);
-            c.set(9, 6, hair.base);
-        }
-        10 => {
-            // Scholar side-part
-            c.set(6, 4, hair.shadow);
-            c.set(6, 5, hair.base);
-            c.fill_rect(7, 4, 10, 5, hair.base);
-            c.set(8, 3, hair.light);
-        }
-        11 => {
-            // Pompadour / crest
-            c.fill_rect(5, 1, 10, 3, hair.base);
-            c.fill_rect(6, 1, 9, 2, hair.light);
-        }
-        12 => {
-            // Undercut
-            c.fill_rect(5, 2, 10, 4, hair.base);
-            c.set(4, 5, hair.shadow);
-            c.set(11, 5, hair.shadow);
-            c.set(4, 6, skin.base);
-            c.set(11, 6, skin.base);
-        }
-        _ => {
-            // Elf-swept wisps
-            c.set(5, 5, hair.base);
-            c.set(6, 6, hair.light);
-            c.set(10, 5, hair.base);
-            c.set(9, 6, hair.light);
-        }
-    }
-
-    // 7. Headwear & accessories
-    match accessory {
-        0 | 1 => {} // Clean portrait (2/14 chance of no extra headwear)
-        2 => {
-            // Hero headband
-            for x in 4..=11 {
-                c.set(x, 4, trim);
-            }
-            c.set(7, 4, outfit.light);
-            c.set(8, 4, outfit.light);
-        }
-        3 => {
-            // Round scholar glasses
-            let frame = [234, 214, 146];
-            for &(x, y) in &[(5, 6), (6, 6), (4, 7), (7, 7), (5, 8), (6, 8)] {
-                c.set(x, y, frame);
-            }
-            for &(x, y) in &[(9, 6), (10, 6), (8, 7), (11, 7), (9, 8), (10, 8)] {
-                c.set(x, y, frame);
+    if !matches!(accessory, 1 | 2 | 3 | 5) {
+        let fringe: &[&str] = match hair_style % 4 {
+            0 => &[
+                "HHXHHHHHHHHHHHH",
+                "HXHHHHHHhHHXHHH",
+                "HHHHhHHHhhHHHHH",
+                "HHHhHHHHh#hHHHH",
+                "HHh#HHHh#shhHHH",
+                "Hh#HHHh#sss#hHH",
+                "h#HHhh#sLLLs#hH",
+                "#Hhh#ssLLLLLs#h",
+                "hh#s",
+                "#s",
+            ],
+            1 => &[
+                "HHHHHHHHHXHHHHH",
+                "HHHHHhHHHHHHHHH",
+                "HHHHHhHHHhHHHHH",
+                "HHHHhhHHHhhHHHH",
+                "HHHh#hHHHh#hHHH",
+                "HHh#shHHh#s#hHH",
+                "Hh#ss#HHh#ss#hH",
+                "h#sLL#Hh#LLLs#h",
+                "#s....h#.....s#",
+                "......#",
+            ],
+            2 => &[
+                "HHHHHHHHHHHHHHH",
+                "HHHHHHHHHHhHHHH",
+                "HHHhHHHHHhhHHHH",
+                "HHhHHHHHh#HHHHH",
+                "HhHHHHhh#HHHHhH",
+                "hHHHhh#sHHHhh#H",
+                "HHhh#sshHhh#ssh",
+                "hh#sLLhh#ssLLL#",
+                "#s...h#",
+            ],
+            _ => &[
+                "HHHHHHHHHHHHHHH",
+                "HHHHHHHhHHHHHHH",
+                "HHHHHHhhhHHHHHH",
+                "HHHHHh###hHHHHH",
+                "HHHHh#sss#hHHHH",
+                "HHHh#ssLLs#hHHH",
+                "HHh#sLLLLLs#hHH",
+                "Hh#sLLLLLLLs#hH",
+                "h#s.........s#h",
+                "#.............#",
+            ],
+        };
+        for (dy, row) in fringe.iter().enumerate() {
+            for (dx, symbol) in row.bytes().enumerate() {
+                if let Some(color) = colors[symbol as usize] {
+                    let x = if hair_style < 7 {
+                        8 + dx as i32
+                    } else {
+                        23 - dx as i32
+                    };
+                    c.set(x, 6 + dy as i32, color);
+                }
             }
         }
-        4 => {
-            // Dark rectangular specs
-            let frame = [44, 48, 64];
-            c.set(4, 7, frame);
-            c.set(7, 7, frame);
-            c.set(8, 7, frame);
-            c.set(11, 7, frame);
-            c.set(5, 6, frame);
-            c.set(6, 6, frame);
-            c.set(9, 6, frame);
-            c.set(10, 6, frame);
-        }
-        5 => {
-            // Golden circlet / tiara with gem
-            for x in 5..=10 {
-                c.set(x, 4, [242, 206, 78]);
-            }
-            c.set(7, 3, [242, 206, 78]);
-            c.set(8, 3, [242, 206, 78]);
-            c.set(7, 4, iris);
-            c.set(8, 4, iris);
-        }
-        6 => {
-            // Royal JRPG crown
-            let gold = [246, 208, 72];
-            let gold_dark = [194, 146, 36];
-            c.fill_rect(5, 2, 10, 3, gold);
-            c.set(5, 1, gold);
-            c.set(7, 1, gold);
-            c.set(8, 1, gold);
-            c.set(10, 1, gold);
-            c.set(6, 2, gold_dark);
-            c.set(9, 2, gold_dark);
-            c.set(7, 3, [224, 58, 78]);
-            c.set(8, 3, [224, 58, 78]);
-        }
-        7 => {
-            // Wizard hat brim + pointed peak
-            c.fill_rect(2, 4, 13, 4, outfit.shadow);
-            c.fill_rect(4, 2, 11, 3, outfit.base);
-            c.fill_rect(6, 1, 9, 1, outfit.base);
-            c.fill_rect(5, 3, 10, 3, trim);
-        }
-        8 => {
-            // Traveler hood framing head
-            c.fill_rect(3, 2, 12, 3, outfit.base);
-            c.fill_rect(3, 4, 4, 11, outfit.shadow);
-            c.fill_rect(11, 4, 12, 11, outfit.shadow);
-            c.fill_rect(4, 2, 11, 2, outfit.light);
-        }
-        9 => {
-            // Adventurer scarf around neck
-            c.fill_rect(4, 11, 11, 12, trim);
-            c.set(5, 12, outfit.light);
-            c.set(10, 13, trim);
-            c.set(11, 14, trim);
-        }
-        10 => {
-            // Hair ribbon / bow
-            c.set(10, 2, trim);
-            c.set(11, 2, trim);
-            c.set(12, 2, trim);
-            c.set(11, 1, trim);
-            c.set(11, 3, trim);
-        }
-        11 => {
-            // Winged / horned helm crest
-            let metal = [208, 218, 232];
-            c.fill_rect(4, 3, 11, 4, metal);
-            c.set(3, 2, metal);
-            c.set(2, 1, trim);
-            c.set(12, 2, metal);
-            c.set(13, 1, trim);
-        }
-        12 => {
-            // Arcane monocle
-            let gold = [242, 206, 78];
-            c.set(9, 6, gold);
-            c.set(10, 6, gold);
-            c.set(8, 7, gold);
-            c.set(11, 7, gold);
-            c.set(9, 8, gold);
-            c.set(10, 8, gold);
-            c.set(11, 9, gold);
-            c.set(11, 10, gold);
-        }
-        _ => {
-            // Feather plume + ear gems
-            c.set(11, 2, trim);
-            c.set(12, 1, [246, 246, 250]);
-            c.set(13, 1, trim);
-            c.set(4, 9, trim);
-            c.set(11, 9, trim);
-        }
     }
-
+    if matches!(accessory, 0 | 11) {
+        for x in 7..25 {
+            let y = 11 - (x - 15_i32).abs() / 4;
+            c.set(x, y, ink);
+            c.set(x, y + 1, gold);
+        }
+        c.fill_rect(14, 11, 17, 13, ink);
+        c.fill_rect(15, 11, 16, 13, trim);
+        c.set(15, 11, white);
+    }
+    c.set(15, 20, skin.shadow);
+    c.set(16, 20, skin.base);
     c.to_rgba()
 }
 
@@ -1035,6 +904,7 @@ mod tests {
 
     #[test]
     fn jrpg_portrait_generation_is_deterministic_and_visually_diverse() {
+        assert_eq!(SPRITE_SIZE, 32);
         let a1 = generate_jrpg_rgba("agent-parser", true);
         let a2 = generate_jrpg_rgba("agent-parser", true);
         assert_eq!(a1, a2, "same key must always produce identical pixels");
@@ -1047,6 +917,9 @@ mod tests {
         for i in 0..200 {
             let key = format!("member-{i}");
             let px = generate_jrpg_rgba(&key, true);
+            assert_eq!(px.len(), 32 * 32 * 4);
+            assert!(px.chunks_exact(4).all(|p| p[3] == 255));
+            assert!(px.chunks_exact(4).collect::<HashSet<_>>().len() >= 16);
             assert!(unique.insert(px), "unexpected portrait collision for {key}");
         }
         assert_eq!(unique.len(), 200);
@@ -1068,6 +941,7 @@ mod tests {
 
         let t1 = avatar_texture(&ctx, "parser", None, true, 0);
         let t2 = avatar_texture(&ctx, "parser", None, true, 0);
+        assert_eq!(t1.resolution(), [32, 32]);
         assert_eq!(t1.id(), t2.id());
         assert_eq!(cache_stats(), (1, 1));
 
@@ -1101,6 +975,10 @@ mod tests {
             decoded.resolution(),
             [CUSTOM_AVATAR_PX as usize, CUSTOM_AVATAR_PX as usize]
         );
+
+        let center = decoded[(48, 48)];
+        assert_eq!(center.b(), 180);
+        assert_eq!(center.a(), 255);
 
         assert!(encode_custom_avatar_png(&[]).is_err());
         assert!(encode_custom_avatar_png(b"not an image").is_err());

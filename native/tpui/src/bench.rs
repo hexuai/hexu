@@ -1374,6 +1374,16 @@ pub fn digest() {
         *frame += 1;
     };
 
+    if std::env::var("TPUI_SCENES").as_deref() == Ok("Spydr.Loaded") {
+        alone(|| {
+            let mut app = render::scene("Spydr.Loaded");
+            for i in 0..120 {
+                show("Spydr.Loaded", &mut app, vec![pointer(576.0, 110.0 + i as f32 * 4.0)]);
+                assert_eq!(app.state.spydr.tasks().len(), 341);
+            }
+        });
+    }
+
     for display in crate::config::ChatDisplay::ALL {
         for steps in crate::config::AgentStepsLevel::ALL {
             alone(|| {

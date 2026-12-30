@@ -14,6 +14,7 @@ use crate::state::{ActiveView, AppState, ConnectionState, TimelineRowKind};
 use crate::ui::composer_light::Circling;
 use egui::epaint::{ClippedPrimitive, ClippedShape, Primitive, Vertex};
 use egui::{Color32, Id, LayerId, Mesh, Order, Pos2, Rect, Response, Sense, Shape, TextureId, Ui, Vec2};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -372,6 +373,10 @@ fn clip_poly_plane(
 
 /// Clips all triangles of `src` strictly inside `clip`, returning the compacted mesh and its AABB.
 pub(crate) fn clip_mesh_to_rect(src: &Mesh, clip: Rect) -> (Mesh, Rect) {
+    clip_mesh(Cow::Borrowed(src), clip)
+}
+
+fn clip_mesh(src: Cow<'_, Mesh>, clip: Rect) -> (Mesh, Rect) {
     if src.is_empty() || !clip.is_positive() {
         return (Mesh::with_texture(src.texture_id), Rect::NOTHING);
     }
@@ -385,7 +390,7 @@ pub(crate) fn clip_mesh_to_rect(src: &Mesh, clip: Rect) -> (Mesh, Rect) {
         return (Mesh::with_texture(src.texture_id), Rect::NOTHING);
     }
     if clip.contains_rect(bounds) {
-        return (src.clone(), bounds);
+        return (src.into_owned(), bounds);
     }
 
     let mut out = Mesh::with_texture(src.texture_id);
@@ -499,6 +504,11 @@ pub(crate) fn clip_mesh_to_rect(src: &Mesh, clip: Rect) -> (Mesh, Rect) {
     (out, out_bounds)
 }
 
+#[cfg(test)]
+thread_local! {
+    static BATCH_DETAIL_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Merges CPU-clipped primitives into the fewest `Arc<Mesh>` draw batches, keeping painter's
 /// Z-order where sub-AABBs of different textures intersect.
 fn batch_primitives(prims: Vec<ClippedPrimitive>, screen: Rect) -> Vec<(Rect, Shape)> {
@@ -529,6 +539,11 @@ fn batch_primitives(prims: Vec<ClippedPrimitive>, screen: Rect) -> Vec<(Rect, Sh
         }
     }
 
+    let mut texture = None;
+    let one_texture = prims.iter().all(|job| {
+        let Primitive::Mesh(mesh) = &job.primitive else { return true };
+        *texture.get_or_insert(mesh.texture_id) == mesh.texture_id
+    });
     let mut batches: Vec<Batch> = Vec::with_capacity(8);
     let mut sub_rects: Vec<Rect> = Vec::with_capacity(16);
 
@@ -537,7 +552,7 @@ fn batch_primitives(prims: Vec<ClippedPrimitive>, screen: Rect) -> Vec<(Rect, Sh
             continue;
         };
         let clip = prim.clip_rect.intersect(screen);
-        let (clipped, bounds) = clip_mesh_to_rect(&mesh, clip);
+        let (clipped, bounds) = clip_mesh(Cow::Owned(mesh), clip);
         if clipped.is_empty() || !bounds.is_positive() {
             continue;
         }
@@ -546,7 +561,11 @@ fn batch_primitives(prims: Vec<ClippedPrimitive>, screen: Rect) -> Vec<(Rect, Sh
         // Split into tight AABBs per quad or triangle (once, at bake time), so that hollow borders
         // and card-edge masks do not collide with the icons inside them.
         sub_rects.clear();
-        if tex != TextureId::default() && clipped.vertices.len() % 4 == 0 {
+        #[cfg(test)]
+        BATCH_DETAIL_SCANS.update(|count| count + usize::from(!one_texture));
+        if one_texture {
+            sub_rects.push(bounds);
+        } else if tex != TextureId::default() && clipped.vertices.len() % 4 == 0 {
             for quad in clipped.vertices.chunks_exact(4) {
                 let mut r = Rect::NOTHING;
                 for v in quad {
@@ -1951,12 +1970,23 @@ pub(crate) fn mesh_shapes(primitives: Vec<ClippedPrimitive>) -> impl Iterator<It
 
 /// The frame drawn so far as finished triangles, each clipped to where it shows.
 pub fn picture(ctx: &egui::Context, screen: Rect) -> Vec<(Rect, Shape)> {
+    let primitives = picture_primitives(ctx);
+    #[cfg(feature = "bench")]
+    {
+        use crate::bench::render::{CurtainPhase, profile_curtain};
+        profile_curtain(CurtainPhase::Batch, || batch_primitives(primitives, screen))
+    }
+    #[cfg(not(feature = "bench"))]
+    batch_primitives(primitives, screen)
+}
+
+pub(crate) fn picture_primitives(ctx: &egui::Context) -> Vec<ClippedPrimitive> {
     let layers = ordered_layers(ctx);
     let shapes = ctx.graphics(|g| {
         let lists = layers.iter().filter_map(|layer| g.get(*layer));
         lists.flat_map(|list| list.all_entries().cloned()).collect()
     });
-    batch_primitives(ctx.tessellate(shapes, ctx.pixels_per_point()), screen)
+    ctx.tessellate(shapes, ctx.pixels_per_point())
 }
 
 /// Renders one complete frame (`layout + paint + tessellate`) into GPU-ready `&[ClippedPrimitive]`.
@@ -2329,6 +2359,41 @@ fn ordered_layers(ctx: &egui::Context) -> Vec<LayerId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batching_skips_detail_scans_when_no_texture_boundaries_can_overlap() {
+        let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(100.0, 100.0));
+        let job = |texture, shift: f32| {
+            let mut mesh = Mesh::with_texture(texture);
+            let bounds = Rect::from_min_max(Pos2::new(10.0 + shift, 10.0), Pos2::new(40.0 + shift, 50.0));
+            mesh.add_rect_with_uv(bounds, Rect::ZERO, Color32::WHITE);
+            ClippedPrimitive { clip_rect: screen, primitive: Primitive::Mesh(mesh) }
+        };
+        let jobs = vec![job(TextureId::default(), 0.0), job(TextureId::default(), 20.0)];
+        BATCH_DETAIL_SCANS.set(0);
+        let fast = batch_primitives(jobs.clone(), screen);
+        assert_eq!(BATCH_DETAIL_SCANS.take(), 0);
+        let mut mixed = jobs;
+        mixed.push(job(TextureId::Managed(1), 200.0));
+        assert_eq!(batch_primitives(mixed, screen), fast);
+        assert_eq!(BATCH_DETAIL_SCANS.take(), 2);
+    }
+
+    #[test]
+    fn batching_keeps_the_buffers_of_a_mesh_inside_its_clip() {
+        let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(100.0, 100.0));
+        let bounds = Rect::from_min_max(Pos2::new(10.0, 20.0), Pos2::new(40.0, 50.0));
+        let mut mesh = Mesh::default();
+        mesh.add_colored_rect(bounds, Color32::WHITE);
+        let vertices = mesh.vertices.as_ptr();
+        let indices = mesh.indices.as_ptr();
+        let picture = batch_primitives(vec![ClippedPrimitive { clip_rect: screen, primitive: Primitive::Mesh(mesh) }], screen);
+        let [(clip, Shape::Mesh(mesh))] = picture.as_slice() else { panic!("expected one batch") };
+        assert_eq!(*clip, screen);
+        assert_eq!(mesh.calc_bounds(), bounds);
+        assert_eq!(mesh.vertices.as_ptr(), vertices);
+        assert_eq!(mesh.indices.as_ptr(), indices);
+    }
 
     #[test]
     fn clip_mesh_preserves_inside_culls_outside_and_clips_straddling() {

@@ -21,21 +21,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
-    let workspace = state
-        .sees_processes()
-        .then(|| {
-            let workspace = state
-                .workspaces
-                .get(state.selected_workspace_id.as_ref()?)?;
-            workspace
-                .workspace_directory
-                .as_ref()
-                .or(workspace.project_root_path.as_ref())
-                .map(std::path::PathBuf::from)
-        })
-        .flatten();
+    state.sync_skills(ui.ctx());
     let library = &mut state.skills;
-    library.sync(ui.ctx(), workspace);
     library.load_usage();
     let p = state.palette;
     let mut error = None;
@@ -925,5 +912,24 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(taken.width() <= 300.0, "{taken:?}");
+    }
+}
+
+impl AppState {
+    pub(crate) fn sync_skills(&mut self, ctx: &egui::Context) {
+        let workspace = self
+            .sees_processes()
+            .then(|| {
+                let workspace = self
+                    .workspaces
+                    .get(self.selected_workspace_id.as_ref()?)?;
+                workspace
+                    .workspace_directory
+                    .as_ref()
+                    .or(workspace.project_root_path.as_ref())
+                    .map(std::path::PathBuf::from)
+            })
+            .flatten();
+        self.skills.sync(ctx, workspace);
     }
 }

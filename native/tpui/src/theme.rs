@@ -102,9 +102,9 @@ pub enum ThemeKind {
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
     pub const ALL: [Self; 17] = [
+        Self::Auto,
         Self::Light,
         Self::PaseoDark,
-        Self::Auto,
         Self::Zinc,
         Self::Midnight,
         Self::Claude,
@@ -124,7 +124,7 @@ impl ThemeKind {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Light => "Light",
-            Self::PaseoDark => "Paseo Dark",
+            Self::PaseoDark => "Dark",
             Self::Auto => "Auto",
             Self::Zinc => "Zinc",
             Self::Midnight => "Midnight",

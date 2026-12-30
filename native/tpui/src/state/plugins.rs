@@ -610,6 +610,20 @@ impl AppState {
                     call: Some(call),
                 } => {
                     let plugin_id = plugin_id.to_owned();
+                    if plugin_id == "sortie" && method == "sessions.list" && input["job"] == 0
+                        && let Some(warm) = &mut self.sidebar_prefetch.sortie
+                        && warm.matches(input["workspaceId"].as_str())
+                    {
+                        if let Some(reply) = warm.reply.take() {
+                            self.answer_sortie_prefetch(call, Ok(reply));
+                            continue;
+                        }
+                        if warm.awaiting && warm.waiting_call.is_none() {
+                            warm.waiting_call = Some(call);
+                            self.aot_calls.insert((plugin_id, call));
+                            continue;
+                        }
+                    }
                     if plugin_id == "sortie" && method == "terminals.start"
                         && matches!(input["action"].as_str(), Some("stop" | "release" | "sync"))
                     {
@@ -883,6 +897,16 @@ impl AppState {
             }
             self.aliases.error = Some(error);
         }
+    }
+
+    pub(super) fn answer_sortie_prefetch(&mut self, call: u64, result: Result<serde_json::Value, String>) {
+        self.aot_calls.remove(&("sortie".into(), call));
+        if let Ok(reply) = &result {
+            self.handle_plugin_rpc_response("sortie", "sessions.list", false, reply.clone());
+        } else {
+            self.aot_feed.answered = true;
+        }
+        self.answer_plugin("sortie".into(), call, result);
     }
 
     pub(crate) fn sortie_available(&self) -> bool {

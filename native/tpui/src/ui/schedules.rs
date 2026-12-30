@@ -38,7 +38,6 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
 
-const AUTO_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum ScheduleBucket {
@@ -562,14 +561,8 @@ pub fn focus_agent_heartbeats(state: &AppState, agent_id: &str) {
 pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
     // Keep relative countdowns and standing state fresh while the view is open.
     let connected = matches!(state.connection, ConnectionState::Connected(_));
-    if connected
-        && !state.schedules.loading
-        && state
-            .schedules
-            .last_fetched
-            .is_none_or(|t| t.elapsed() >= AUTO_REFRESH_INTERVAL)
-    {
-        state.refresh_schedules();
+    if connected {
+        state.refresh_schedules_if_due();
     }
     if !state.schedules.items.is_empty() {
         let now = state.frame_now_secs;

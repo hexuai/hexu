@@ -258,13 +258,17 @@ impl AppState {
                 .is_some_and(WorkspaceDescriptor::is_pinned)
     }
 
-    /// The open agent to select when entering a workspace.
-    pub fn agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
+    pub(super) fn indexed_agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
         self.active_agent_by_workspace
             .get(workspace_id)
             .filter(|id| self.pinned_manager_agent() != Some(id.as_str()) && self.agents.contains_key(*id) && !self.closed_tabs.contains(*id))
             .cloned()
             .or_else(|| self.latest_agent_in(workspace_id))
+    }
+
+    /// The open agent to select when entering a workspace.
+    pub fn agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
+        self.indexed_agent_for_workspace(workspace_id)
             .or_else(|| {
                 self.agents
                     .iter()

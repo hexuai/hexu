@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=TP_DARWIN_STUBS_SHA256");
     println!("cargo:rerun-if-changed=../../tp/VERSION");
     println!("cargo:rerun-if-env-changed=TP_RELEASE_TAG");
     let version = include_str!("../../tp/VERSION").trim();

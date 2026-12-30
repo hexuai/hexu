@@ -505,6 +505,10 @@ pub(super) fn handle_inbound_tp_message(
             }
             if is_file {
                 emit(tx, ctx, DaemonEvent::FileContentLoaded { cwd, path, content, error });
+            } else if let Some((_, cwd)) = requests.files_root_prefetch
+                .take_if(|(id, _)| Some(id.as_str()) == request_id.as_deref())
+            {
+                emit(tx, ctx, DaemonEvent::PrefetchedFilesRoot { cwd, entries, error });
             } else {
                 emit(tx, ctx, DaemonEvent::FileListLoaded { cwd, path, entries, error });
             }

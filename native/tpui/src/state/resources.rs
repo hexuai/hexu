@@ -568,6 +568,19 @@ impl AppState {
         id.map(String::as_str)
     }
 
+    pub(super) fn prefetch_resources(&mut self, ctx: &egui::Context) {
+        if self.sees_processes() {
+            self.processes.prefetch_sample(ctx);
+        } else if self.is_remote_resources()
+            && !self.remote_resources.in_flight
+            && self.remote_resources.last_requested.is_none()
+        {
+            self.remote_resources.in_flight = true;
+            self.remote_resources.last_requested = Some(Instant::now());
+            self.send_cmd(UiCommand::FetchHostResources { include_fs: false });
+        }
+    }
+
     pub fn refresh_resources(&mut self, ctx: &egui::Context) {
         if self.sees_processes() {
             self.processes.request_refresh();

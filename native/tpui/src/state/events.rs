@@ -12,7 +12,7 @@ use super::tabs::MAX_CLOSED_TABS;
 use super::{
     ActiveView, AgentEntry, AgentTimeline, AppState, ConnectionState, ExplorerTab, OnAgents,
     PendingPermissionResponse, RTT_HISTORY, RemoteImageState, RemoteResourcesState,
-    TimelineRowKind, normalize_explorer_dir_path,
+    TimelineRowKind,
 };
 use crate::client::{ArchiveTarget, DaemonEvent, TerminalSlot, UiCommand, shown_address};
 use crate::compaction;
@@ -165,12 +165,17 @@ impl AppState {
                 }
                 // No panel shows the graph or a terminal.
                 DaemonEvent::TimelineStreamItem { .. }
+                | DaemonEvent::PrefetchedFilesRoot { .. }
+                | DaemonEvent::BoardPrefetched { .. }
                 | DaemonEvent::Rtt(_)
                 | DaemonEvent::HistoryRead { .. }
                 | DaemonEvent::ArchivedAgentsListed { .. }
                 | DaemonEvent::TerminalFrame { .. }
                 | DaemonEvent::TerminalResumed { .. } => None,
                 DaemonEvent::TimelineLoaded { agent_id, .. } | DaemonEvent::TimelineFailed { agent_id, .. } => {
+                    if self.sidebar_prefetch.history_answered(agent_id) {
+                        self.changes.pane(crate::pane::Pane::Sidebar);
+                    }
                     self.note_history(agent_id);
                     None
                 }
@@ -412,6 +417,7 @@ impl AppState {
                     self.explorer.committed_diff_files.clear();
                     self.explorer.diff_resync_pending = false;
                     self.checkout_status_requested.clear();
+                    self.reset_sidebar_prefetch();
                     self.board.disconnect();
                     self.cua.disconnect();
                     self.manager.disconnect();
@@ -439,6 +445,11 @@ impl AppState {
                     for (plugin_id, call) in std::mem::take(&mut self.aot_calls) {
                         let error = "The connection dropped before the daemon answered";
                         self.answer_plugin(plugin_id, call, Err(error.to_owned()));
+                    }
+                }
+                DaemonEvent::BoardPrefetched { workspace, feed } => {
+                    if self.board.receive_prefetch(workspace, feed) {
+                        self.changes.pane(crate::pane::Pane::Explorer);
                     }
                 }
                 DaemonEvent::BoardFeed { watch, result } => {
@@ -1728,38 +1739,11 @@ impl AppState {
                         self.note_agent_status_mutation(&agent_id, ws_id.as_deref(), before_agent, before_ws);
                     }
                 }
-                DaemonEvent::FileListLoaded {
-                    cwd,
-                    path,
-                    entries,
-                    error,
-                } => {
-                    if !self.explorer.takes_answer_for(&cwd) {
-                        continue;
-                    }
-                    self.explorer.current_cwd = cwd;
-                    let dir_key = normalize_explorer_dir_path(&path);
-                    self.explorer
-                        .file_tree
-                        .apply_loaded(&dir_key, entries.clone(), error.clone());
-                    let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
-                    let matches_active_folder = dir_key == active_folder;
-                    if matches_active_folder
-                        || (self.config.explorer_files_view == crate::config::FilesViewMode::Tree
-                            && dir_key.is_empty()
-                            && active_folder.is_empty())
-                    {
-                        self.explorer.current_path = dir_key.clone();
-                        self.explorer.files = self
-                            .explorer
-                            .file_tree
-                            .get_dir(&dir_key)
-                            .map(|d| d.entries.clone())
-                            .unwrap_or(entries);
-                        self.explorer.file_error = error;
-                        self.explorer.files_loaded = true;
-                    }
-                    self.changes.pane(crate::pane::Pane::Explorer);
+                DaemonEvent::FileListLoaded { cwd, path, entries, error } => {
+                    self.receive_file_list(cwd, &path, entries, error);
+                }
+                DaemonEvent::PrefetchedFilesRoot { cwd, entries, error } => {
+                    self.receive_prefetched_files(cwd, entries, error);
                 }
                 DaemonEvent::FileContentLoaded {
                     cwd,
@@ -1789,6 +1773,9 @@ impl AppState {
                     if self.tab_prefetch.awaiting_images() {
                         self.changes.pane(crate::pane::Pane::Tabs);
                         self.changes.pane(crate::pane::Pane::Chrome);
+                    }
+                    if self.sidebar_prefetch.awaiting_images(&self.tab_prefetch) {
+                        self.changes.pane(crate::pane::Pane::Sidebar);
                     }
                     crate::media::wake_preview_panes(ctx);
                 }
@@ -2347,7 +2334,18 @@ impl AppState {
                     refresh_usage,
                     output,
                 } => {
-                    self.handle_plugin_rpc_response(&plugin_id, &method, refresh_usage, output);
+                    if plugin_id == "sortie" && method == "sessions.list"
+                        && let Some(warm) = &mut self.sidebar_prefetch.sortie
+                        && std::mem::take(&mut warm.awaiting)
+                    {
+                        if let Some(call) = warm.waiting_call.take() {
+                            self.answer_sortie_prefetch(call, Ok(output));
+                        } else {
+                            warm.reply = Some(output);
+                        }
+                    } else {
+                        self.handle_plugin_rpc_response(&plugin_id, &method, refresh_usage, output);
+                    }
                 }
                 DaemonEvent::PluginRpcFailed {
                     plugin_id,
@@ -2357,7 +2355,14 @@ impl AppState {
                 } => {
                     let reads_accounts =
                         plugin_id == "paseo-subscriptions" && method == "subscriptions.state";
-                    if reads_accounts && refresh_usage {
+                    if plugin_id == "sortie" && method == "sessions.list"
+                        && let Some(warm) = &mut self.sidebar_prefetch.sortie
+                        && std::mem::take(&mut warm.awaiting)
+                    {
+                        if let Some(call) = warm.waiting_call.take() {
+                            self.answer_sortie_prefetch(call, Err(reason));
+                        }
+                    } else if reads_accounts && refresh_usage {
                         if std::mem::take(&mut self.subscriptions_refreshing) {
                             self.subscriptions_revision =
                                 self.subscriptions_revision.wrapping_add(1);

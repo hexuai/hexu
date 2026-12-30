@@ -2,6 +2,8 @@ mod accounts;
 mod agent_data;
 mod agent_graph;
 mod alerts;
+#[cfg(target_os = "macos")]
+mod alerts_macos;
 mod answers;
 mod arena;
 mod ask;
@@ -54,6 +56,9 @@ mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
 mod mac_menu;
+#[cfg(target_os = "macos")]
+#[path = "../macos/appkit.rs"]
+mod macos_appkit;
 mod manager;
 mod markdown;
 mod media;
@@ -1259,6 +1264,8 @@ fn run_headless_bench(bench_theme: ThemeKind) {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    macos_appkit::install();
     #[cfg(target_os = "macos")]
     host::add_homebrew_to_path();
     // A tpui in a Flatpak starts the first two on the computer itself.

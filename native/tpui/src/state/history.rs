@@ -350,31 +350,4 @@ impl AppState {
             self.fetch_timeline(id);
         }
     }
-
-    /// Loads the conversation the pointer rests on, which is often opened next.
-    pub fn load_hovered(&mut self, ctx: &egui::Context, hovered: Option<String>) {
-        const REST: Duration = Duration::from_millis(40);
-        let Some(id) = hovered else {
-            self.hovered_agent = None;
-            return;
-        };
-        match &self.hovered_agent {
-            Some((shown, since)) if *shown == id => {
-                let rested = since.elapsed();
-                if rested < REST {
-                    ctx.request_repaint_after(REST - rested);
-                } else {
-                    self.load_preview(&id);
-                }
-            }
-            _ => {
-                // Start zero-delay local SQLite / disk cache load immediately on hover entry.
-                if !self.timelines.get(&id).is_some_and(|tl| tl.loaded) {
-                    self.request_cached_timeline(&id);
-                }
-                self.hovered_agent = Some((id, Instant::now()));
-                ctx.request_repaint_after(REST);
-            }
-        }
-    }
 }

@@ -666,6 +666,59 @@ These isolated Linux measurements use `rustc -O` and exclude UI painting and GPU
 
 Linux Sortie, two debug probes of `bc92987e` (isolated loops, not whole frames/speedups; both failed at texture cleanup post-timing): approval count (107 tasks) `3.8–7.9 µs/call`; progress chips (7 tasks) `32–33 µs/redraw`; Activity (103 events filtered + visible rows) `0.65–2.12 ms/redraw`. Fix: sidebar caches counts until root changes; Activity indexes last 400 events by run (rebuilt on log change); progress chips use fixed counters/targets.
 
+Spydr indexes calls by task for scheduler passes, web cards and manager snapshots. Queue positions preserve worker order. Dense IDs use two arrays (16 bytes/call for contiguous unique IDs on 64-bit Linux). Gaps spanning more than four slots per call use a hash map for queue heads.
+
+### Isolated operations
+
+From `native/tpui`, run `cargo test --locked --release --features bench --bin tpui spydr -- --ignored --nocapture --test-threads=1`. Local Linux, one call per task. A pass counts matches for every task. Cold includes building the index. Sparse IDs have stride 100.
+
+| Tasks | Scan | Cold | Warm |
+|---|---:|---:|---:|
+| 4 contiguous | 23 ns | 77 ns | 22 ns |
+| 40 contiguous | 333 ns | 138 ns | 65 ns |
+| 40 sparse | 355 ns | 362 ns | 93 ns |
+| 4,000 contiguous | 5.57 ms | 9.34 µs | 4.83 µs |
+| 4,000 sparse | 5.98 ms | 34.4 µs | 13.7 µs |
+| 40,000 contiguous | 898 ms | 104 µs | 36.5 µs |
+| 40,000 sparse | 844 ms | 403 µs | 175 µs |
+
+Set `TPUI_SPYDR_STRESS=1` for synthetic contiguous queues of 65,536, 131,072 and 262,144 calls. At 262,144, three release runs took 34.0/127.7/94.5 s scanning, 1.72/2.03/2.81 ms cold and 282/295/323 µs warm. Each scan took one pass, so shared-host load matters. Two standalone test processes peaked at 301,356 and 301,444 KiB including fixtures. This measures lookup throughput at extreme scale. The default run limit is 40 tasks.
+
+An extracted probe (`rustc -O`, 136-byte call records) took 185 µs growing the sparse map on demand vs 84.3 µs reserving it at 4,000. Peak RSS across sizes through 40,000 was 10,772 KiB.
+
+Sparse queue heads and web nodes share a map that mixes task IDs before hashing. In an extracted probe with 4,000 IDs spaced 4,096 apart, a warm pass took 34.6 µs with the standard map, 256 µs with raw Fx keys and 13.4 µs with mixed Fx keys. The in-tree probe includes this stride.
+
+Budget checks walk to the root in a four-way tree. Split and delete update ancestor counts, and load rebuilds them bottom up (outside the timed loop). Counts add one `usize` per task. Release timings for 29 checks at 40 tasks were 10.5 µs → 272 ns and for 374 checks at 500 tasks, 1.55 ms → 9.33 µs.
+
+Removal includes building the index and compacting the queue, with one queued call per task and an empty outbox. The extracted probe (`rustc -O`) took 5.71 → 1.40 µs at 40 calls, 19.1 ms → 139 µs at 4,000 and 2.06 s → 2.40 ms at 40,000. Peak RSS for batched removal was 18,892 KiB including fixtures. In-tree release times were 1.14 µs, 147 µs and 3.27 ms respectively.
+
+Radial layout uses breadth-first slices and checks an overlapping pair until it separates. An extracted Linux probe (`rustc -O`, four-way trees, stretch 1.4) took 9.09 → 1.91 µs at 40 tasks, 765 → 57.5 µs at 500 and 28.7 ms → 580 µs at 4,000. Sorting by x for every size cost 2.58 vs 1.54 µs at 40. Checking all pairs cost 40.7 vs 20.0 µs at 200, so the sweep starts above 128. Coordinates matched bitwise across 864 synthetic layouts. In-tree release times were 2.03 µs, 75.0 µs and 822 µs at 40, 500 and 4,000 tasks.
+
+Reply selection scans backward to the last prompt and moves the first error or nonblank assistant reply it encounters. The release probe `bench_history_reply` compares forward copying with backward selection on pages ending in an unpadded reply. Median times across three runs of 2,000 selections were 25 → 9 ns for one 128-byte message, 1,084 → 8 ns for 20 × 4 KiB and 42,371 → 8 ns for 200 × 16 KiB. The probe reuses the page and excludes fetching, decoding and dropping it. Trailing blank entries require more visits, and trimming padded replies can allocate.
+
+Parent summaries stop after two nonempty paragraphs or 400 characters. Large replies first use a UTF-8 prefix of up to 1,604 bytes to bound the newline search. If headings or trailing whitespace leave the summary undecided, extraction retries with the full input. In three Linux release runs of `bench_summary`, median times for full processing → early exit were 370 → 52 ns for three bytes, 2.10 ms → 151 ns for 480,000 bytes of short paragraphs, 1.49 ms → 2.86 µs for 100,000 short lines and 267 µs → 962 ns for one 600,000-byte Unicode line.
+
+Spydr writes fenced results directly into reviewer, synthesizer and aggregator prompts. In three Linux release runs of `bench_candidate_listing`, median times for eight candidates fell from 3.54 µs to 486 ns for 128 bytes each. At 64 KiB each, plain text took 655 → 24.8 µs, repeated fenced code took 716 → 446 µs and all backticks took 1,331 → 441 µs. An extracted prompt assembly probe with eight 1 MiB replies peaked at 45,280 → 18,676 KiB RSS across two runs per variant.
+
+### Loaded web frames
+
+For the loaded web, build with `cargo build --locked --release --features bench` in `native/tpui`. Run `TPUI_SCENES=Spydr.Loaded TPUI_FRAMES=360 target/release/tpui --bench-render`. The fixture has 341 tasks in four branching levels and 256 queued workers. `TPUI_SCENES=Spydr.Loaded target/release/tpui --bench-digest` adds 120 pointer frames to the usual digest. The original `Spydr` scene opens an empty page.
+
+Local Linux string probes (`rustc -O`, 341 tasks) took 17.6 µs for card labels and tooltips, 8.1 µs with a pointer check and 3.4 µs with the check and borrowed labels. Building call details for all 256 leaves took 6.38 µs vs 646 ns when limited to the 60 reported tasks. The manager still counts all calls.
+
+The web packs geometry in task ID order and computes each connecting curve at most once per frame. A synthetic geometry pass over 341 contiguous IDs took 25.8 µs with three ordered maps, 10.4 µs with one, 3.95 µs with an Fx map and 1.2 µs with direct vector offsets.
+
+Linux RX 7900 XTX, release, `b3e39b78` plus the same fixture in all three builds. Load the graph texture before frame one because its asynchronous arrival changed the digest between repeats. Medians of three alternating runs per build, 40 warmup frames then 360 measured frames each. CPU covers UI through queue submit. Vulkan timestamps cover the render pass separately.
+
+| Metric, p50 / p95 / p99 | Original | Before packing geometry | Packed |
+|---|---:|---:|---:|
+| CPU µs | 1,072 / 1,175 / 1,214 | 542 / 624 / 668 | 444 / 508 / 575 |
+| Instructions (millions) | 12.83 / 13.00 / 13.00 | 6.05 / 6.12 / 6.12 | 5.25 / 5.25 / 5.25 |
+| Cycles (millions) | 5.61 / 6.15 / 6.29 | 2.89 / 3.32 / 3.48 | 2.35 / 2.71 / 3.10 |
+| GPU pass µs | 25.2 / 25.8 / 26.0 | 24.9 / 25.4 / 25.7 | 24.9 / 25.4 / 25.6 |
+
+Packed CPU p95 ranged from 503 to 534 µs. Median allocations fell from 4,295 to 1,221 and mesh bytes from 1,347,760 to 366,256. Maximum process RSS across runs rose from 195,240 to 198,460 KiB. All 1,465 digest frames matched twice per build (SHA-256 `d94c1e7fe3bf2152c7c95d3fc4f12949f876fb13b8bec290f907a9cb4fc38133`). With motion off, retained and freshly painted `shot` PNGs matched byte-for-byte across builds on Xvfb with software Vulkan.
+
 ## Full frames by screen
 
 [Render benchmark](../../native/tpui/src/bench/render.rs) runs one offscreen redraw through queue submit (bypasses window damage tracking/VSync). CPU = layout, tessellation, texture/buffer updates, encoding, submit; separate Vulkan timestamps bracket the render pass only (exclude transfers, readback, polling, present; do not sum). All 10 tables / 244 rows (1,625 cells): [tpui-render-frames.json](benchmarks/tpui-render-frames.json).
@@ -718,6 +771,103 @@ Pane store sweeps every 64 passes; <=1 folded sequence/picture replayed only at 
 **Rejected:**
 - Folding CPU shapes globally broke 9 shape-reading tests (renderers opt into mesh replay only). Early 12-scene Radeon pilot (no hidden-panel fix): Settings `430/657/737 → 257/326/367 µs`, pass `48/48/49 → 49/50/50 µs`.
 - On `28f86da3`, treating nested rows as hidden altered scrollbar in `chat.Full.Detailed 2`; retaining clipped Settings preview added 236 triangles in `view.Settings 4` and scrolled window differed. Radeon Settings `422/584/637 → 314/426/732 µs`, mesh B `410,648 → 209,128` (not counted).
+
+## Theme transition baseline
+
+The curtain captures the old theme once, then replays its mesh batches through up to four expanding-aperture clips per refresh for 340 ms. `TPUI_SCENES=ThemeChange TPUI_FRAMES=132 target/release/tpui --bench-render` schedules six theme changes at 1,280×820 with 40 workspaces and 203 history entries. After 40 warmup frames, the scene alternates the configured theme between Midnight and Paseo Dark every 22 frames at 16 ms per frame with the pointer fixed. It checks that all six changes reach the renderer. The earlier preview-based measurements below included three reveals per 132 frames because the UI could restore the configured theme. The offscreen benchmark reports CPU through submit and a separate render-pass timestamp. It bypasses window damage tracking by default.
+
+Diagnostic on the existing local release binary, Xvfb with software Vulkan, 1,000×800, disconnected Home, four `key.ctrl+alt+T=0.45` script parts after skipping setup. Each part sampled 22–29 frames, including the input and settled frames. Across parts, UI-thread CPU p50/p95/p99 ranges were `1.58–1.88 / 2.07–2.42 / 2.27–2.67 ms`. Whole-frame wall ranges were `5.17–7.03 / 16.73–23.08 / 21.11–34.01 ms`. Median instructions were `1.27–1.38M` and median cycles were `6.75–7.99M`. A separate filmed run captured the aperture. This diagnostic did not collect GPU timestamps.
+
+A flat CPU profile (`perf record -e cpu-clock:u -F 997 --clockid monotonic`, `TPUI_SLOW_FRAMES=0`, 24 parts of 0.40 s) collected 631 main-thread samples across 174 timed theme script frames. The software Vulkan driver accounted for 155 samples, LLVM for 89, AccessKit for 28, and tessellation symbols for 13. This ranks sampled symbols on software Vulkan only.
+
+An isolated headless Weston session on the Radeon host captured the original aperture in a 1,000×800 Wayland window. An unfilmed rerun sampled only 7–8 frames per 1.6 s theme script part, including settled frames. Whole-frame p50 ranged from 1.47–2.05 ms, with p95 and p99 both taking the maximum of 1.95–2.26 ms. Use the fixed-time render scene for the transition cost comparison.
+
+`TPUI_BENCH_CURTAIN_SNAPSHOT=1` enables the snapshot experiment in a build with `--features bench`. It rasterizes the outgoing meshes once and uses a direct texel load for each visible strip. For `ThemeChange`, check `snapshot_frames` for captures and compare `cpu_sum_us` and `pass_sum_us` across complete transitions. The pass sum includes both capture and display render passes.
+
+Set `TPUI_BENCH_THEME_SHOTS` to an existing directory in a separate `ThemeChange` run to save one PNG per measured frame. Compare the same frame numbers from the two paths at the benchmark's fixed animation times.
+
+An isolated Radeon probe using the registry `egui-wgpu` renderer and the repository's aperture and mesh clipping code found 0–33 differing channels across nine opaque fixture frames at 1×, 1.25×, and 1.75× scale. All differences were one 8-bit level. A readback before compositing matched the original pixels, locating the difference in the textured egui draw. The direct texel load matched all nine frames and used at most 12 vertices per frame for the outgoing picture. A planted one-pixel sample offset failed on 8,910 channels at 1×. The opaque fixture also passed with the vendored renderer in the locked Linux release test.
+
+The first four alternating Radeon release runs captured zero snapshot frames. Both paths used mesh replay, so the measurements provide no speedup estimate. The benchmark rejects a snapshot run with zero captures. The next experiment accepts multiple managed textures and preserves their sampler options.
+
+Four alternating Radeon release runs of the managed-texture variant captured three snapshots per 132 measured frames. Median totals across runs were 24.30→23.42 ms CPU through submit and 2.83→2.71 ms GPU render passes, including capture. Whole-frame CPU p50/p95/p99 were 111/571/1,003→115/552/1,062 µs. GPU pass p50/p95/p99 were 19.28/32.20/34.14→19.26/23.34/42.64 µs. Ordinary mesh upload p95 fell from 1,235,232 to 55,344 bytes. Median submitting-thread instructions and cycles rose from 848,732 and 541,965 to 865,041 and 561,798. Median peak RSS was 106,620→106,906 KiB. These runs cut scene CPU and GPU totals by 3.6% and 4.3% respectively, with higher p99s.
+
+Separate 44-frame capture runs differed by 479–1,069 pixels per frame between mesh replay and snapshot. Two original-path runs differed by 1,967–7,706 pixels per frame. The independently rendered scenes vary across process starts, so these captures cannot establish pixel equality.
+
+Comparing each captured original frame with the frame three steps earlier found 4.81 million changed pixels over 41 comparisons. Eight comparisons exceeded the 30% full-redraw cutoff even with per-pixel precision, with a peak of 435,773 changed pixels. Wrapping the same changes in 40-pixel rows and 20 columns raised the redraw area to 8.69 million pixels and pushed 12 comparisons over the cutoff. These counts include the live view and glow. They explain why minimizing the old image's damage alone leaves substantial repaint work.
+
+For the outgoing snapshot alone, the damage algorithm covering a 25% to 28% opening at 1,280×820 reported 344,064 of 1,049,600 pixels with 64-pixel tiles grouped by row, down from 376,832 with tiles grouped by strip. The work-count test verifies coverage of the changed pixels, reuse at the outer corner, and invalidation when the snapshot changes. These counts exclude the live view and glow.
+
+A geometry-only sweep across five viewport sizes, three pointer positions, 60 and 120 Hz, and one to three retained buffers covered 2,430 reveal steps. With the full-render cutoff at 30%, 64×64 tiles marked 39.63% of aggregate pixels for redraw. Using 20 viewport-relative columns and 40-pixel rows marked 17.48%, with 2,101 partial steps. At the 1,280×820 sample above it marked 285,184 pixels, below the cutoff. The 32-pixel variant marked 16.84% in the sweep and required more row notes. These are damage-area counts for the outgoing image, not measured GPU time for the full frame.
+
+Changing the opaque fixture's background to alpha 126 produced 3,128 differing channels in the first comparison frame on the Radeon. `TPUI_BENCH_CURTAIN_MESH=1` exercises an alternative that reuses the pane renderer's GPU buffers and applies the original scissor strips and blend order. Check `retained_mesh_frames` to confirm activation. Pixel coverage includes a translucent fixture.
+
+The translucent fixture passed in the locked Linux release suite on the Radeon. The multi-scale fixture initially shared a retained texture cache across independent egui contexts. Giving each fixture its own pane GPU cache made all four focused tests pass against the vendored renderer in the standalone probe. The fixture also verifies that replacing a managed texture invalidates a retained draw.
+
+The locked Linux release suite passed all six curtain tests on the Radeon, including a paired conversation frame. The paired test paints the same incoming light-theme frame under two copies of the same outgoing picture and compares retained geometry against mesh replay pixel for pixel.
+
+The retained-mesh variant drew 60 retained frames in each of four alternating 132-frame Radeon release runs. Median CPU totals were 67.15→45.00 ms and GPU pass totals were 3.37→3.68 ms. CPU p50/p95/p99 were 336/1,466/2,618→238/1,042/1,945 µs. GPU pass percentiles were 22.16/38.06/87.58→22.42/38.70/92.84 µs. Submitting-thread instructions were 0.85/3.16/6.12→0.86/4.34/6.25 million, and cycles were 1.43/5.66/11.57→1.02/4.87/8.50 million. Mesh upload p95 was 1,235,232→55,344 bytes and peak RSS was 105,296→105,370 KiB. Original-path CPU totals ranged from 38.13 to 75.59 ms, and GPU pass p99 ranged from 34.32 to 149.28 µs. Treat elapsed-time differences as preliminary under this load.
+
+Set `TPUI_BENCH_NO_CURTAIN=1` to measure the same `ThemeChange` schedule with the curtain suppressed. Use `reveal_frames` to verify the original animation ran and the control had zero reveal frames.
+
+Four rotated runs of the original, retained mesh, curtain-free control, and snapshot used the same 132-frame schedule on the Radeon. Each animated run reported 60 reveal frames. Subtracting each matched control run and taking the median across runs gives 7.33 ms added CPU and 285.0 µs added GPU pass time for the original curtain. Retained meshes measured 1.62 ms added CPU and 242.2 µs added GPU time, reductions of 78% and 15%. Snapshot measured 4.22 ms added CPU and 162.0 µs added GPU time, reductions of 42% and 43%. One retained CPU difference was negative and the other three ranged from 0.89–2.36 ms. Whole-frame p95 CPU was 658/653/471/595 µs for original/retained/control/snapshot and p95 GPU pass was 32.34/31.20/20.26/23.46 µs. The CPU differences are sensitive to host load. Neither variant reached a 99% cut.
+
+Capture batching keeps the vertex and index buffers of a mesh already inside its clip. The focused work-count test confirmed both buffers were reused and failed when the clone was restored in the scratch build. All 1,345 render digests matched before and after the change.
+
+`TPUI_BENCH_DAMAGE=1` rotates three retained offscreen targets and applies the renderer's damage tracking. It records partial frames and drawn pixels. It falls back to a full render when damage covers more than 30% of the target or the renderer cannot describe the frame. This measures repaint cost with retained targets and excludes surface acquisition and presentation.
+
+Four rotated Radeon runs with 64×64 snapshot tiles drew partial frames on 92 of 132 frames for each animated path versus 124 for the curtain-free control. Median drawn pixels were 46.74 million original, 46.53 million retained mesh, 46.58 million snapshot, and 11.94 million control. Relative to matched control runs, median added GPU pass time was 1.34 ms original, 1.22 ms retained mesh, and 1.04 ms snapshot. The original CPU totals ranged from 68.18–111.66 ms and the retained totals from 47.70–89.74 ms. The paired retained CPU differences versus control crossed zero, so this run cannot establish its added CPU cost. The next damage run also counts why frames fell back to full rendering.
+
+The corrected six-switch fixture produced 120 reveal frames in each 132-frame run. With the 40-pixel, viewport-relative rows, all three animated paths used 54 partial redraws and 78 full redraws, compared with 108 partial and 24 full in the control. Every full redraw was due to damage exceeding the 30% cutoff. Texture invalidations and undescribed frames were both zero. Median original, retained, and snapshot added CPU times were 42.10, 6.92, and 8.16 ms. Added GPU pass times were 1.48, 1.42, and 1.22 ms. Retention cut added CPU time by 84% and added GPU time by 4%. Snapshot cut them by 81% and 17%, respectively. Ordinary mesh bytes p95 were 1,235,232 original and 55,344 in either experiment.
+
+Whole-frame p50/p95/p99 from the corrected runs, in microseconds for timings and millions for counters:
+
+| Path | CPU | GPU pass | Instructions | Cycles |
+| --- | --- | --- | --- | --- |
+| Original | 508/1,179/1,632 | 21.14/34.78/36.10 | 5.29/10.14/15.47 | 2.52/5.35/7.97 |
+| Retained | 167/1,082/1,290 | 21.22/33.14/34.38 | 1.38/7.97/9.22 | 0.83/5.61/6.10 |
+| Snapshot | 166/1,058/1,265 | 20.88/24.94/44.52 | 1.31/7.89/7.97 | 0.81/5.32/6.12 |
+| Control | 137/885/995 | 9.06/20.40/21.20 | 0.95/4.93/7.11 | 0.66/4.50/5.16 |
+
+`TPUI_BENCH_DAMAGE_LIMIT` overrides the offscreen benchmark's partial-redraw cutoff. `TPUI_BENCH_SHADER_STATS=1` counts vertex and fragment shader invocations for the display and snapshot passes on adapters with pipeline statistics support. Use separate runs for timing because statistics queries can change submission cost.
+
+In the six-switch Radeon release sweep, the 30% cutoff added 3.13 million vertex and 259.4 million fragment invocations over the curtain-free control. Retained geometry cut added vertex invocations by 67% and added fragment invocations by 0.4%. The snapshot cut them by 83% and 13%, respectively. Raising the cutoff to 75% let the original path draw 22 more partial frames and reduced its added fragment work to 225.8 million, while added vertex work rose to 4.38 million. At 75%, the snapshot had the fewest added fragment invocations in the sweep at 203.5 million, 22% below the original path at 30%.
+
+Four rotated release timing runs per cutoff, with shader queries off, found that the extra partial redraws did not improve GPU time. From 30% to 50% to 75%, median curtain-added GPU time rose from 1.48 to 1.49 to 1.63 ms for the original path, from 1.43 to 1.43 to 1.46 ms for retained geometry, and from 1.22 to 1.23 to 1.26 ms for the snapshot. Original whole-frame GPU p50/p95/p99 at 30% were 21.10/34.90/35.80 µs versus 21.06/38.12/39.82 µs at 75%. Original CPU p50/p95/p99 rose from 746/1,787/2,678 to 873/2,444/3,004 µs, with instructions at 5.29/10.14/15.47 to 5.61/10.14/15.47 million and cycles at 3.76/8.47/13.22 to 4.08/11.23/14.65 million. Timing varies with host load, and the GPU results favor keeping the 30% cutoff in this fixture.
+
+The four outer scissor strips cover 5.07 million pixel positions summed across the 20 reveal frames after each switch, or 24.2% of the viewport area across those frames. This bounds the screen area where the outgoing picture could hide incoming draws. In the paired Radeon release test, the outgoing conversation triangles rendered identically over black and white at all 1,049,600 pixels. Clipping the incoming shapes to the aperture in that test also preserved every pixel.
+
+For the `ThemeChange` fixture, combine `TPUI_BENCH_CURTAIN_OPAQUE_APERTURE=1` with `TPUI_BENCH_CURTAIN_MESH=1` to measure how much skipping covered incoming draws saves. Check `opaque_aperture_frames` for activation. The experiment assumes the outgoing picture covers the backdrop and only clips shapes preceding the outgoing draw.
+
+The aperture clip ran on all 120 reveal frames in the Radeon release sweep. It cut median curtain-added GPU time from 1.42 ms with retained geometry to 1.01 ms, versus 1.48 ms for the original curtain. Added fragment invocations fell from 258.4 to 206.8 million. The clip caused 90 full redraws versus 78 with retained geometry. Whole-frame CPU p50/p95/p99 were 278/1,636/2,071→186/1,198/1,646 µs. GPU was 21.08/33.20/34.60→19.58/21.68/21.88 µs. Instructions were 1.38/7.97/9.22→1.56/7.97/8.10 million and cycles were 1.30/8.05/9.54→0.87/5.98/7.27 million. Paired CPU totals for the clip ranged from 12.68 ms below the curtain-free control to 18.35 ms above it, so they do not establish an added CPU time reduction.
+
+The retained geometry and aperture clip still forced 90 full redraws at both 50% and 75% cutoffs. Added GPU time stayed at 1.01 ms. In a separate four-run rotation at 30%, combining the clip and snapshot reduced median added GPU time from 1.47 ms for the original curtain and 1.21 ms for the snapshot alone to 0.84 ms. Added fragment work fell from 259.2 to 174.6 million versus the original. Whole-frame GPU p50/p95/p99 fell from 20.94/34.58/35.80 to 16.80/21.52/29.22 µs. Whole-frame CPU p50/p95/p99 were 677/1,523/2,082→246/1,444/1,646 µs, with instructions of 5.29/10.14/15.48→1.53/7.89/7.96 million and cycles of 3.35/7.49/9.95→1.18/6.84/7.73 million. Snapshot timing includes all six captures and the combined version still depends on backdrop coverage.
+
+`TPUI_BENCH_APERTURE_DAMAGE=1` records damage before clipping incoming draw jobs. As the aperture moves, the outgoing snapshot's damage covers newly exposed pixels while stationary incoming notes remain reusable. With the snapshot and aperture flags on, this recovered the 12 partial redraws lost to the moving clip. Added fragment invocations fell from 174.5 to 145.0 million and added GPU time from 0.833 to 0.819 ms. Median paired added CPU time fell from 14.06 to 8.64 ms. Original curtain totals in the same rotation were 1.466 ms added GPU and 52.31 ms added CPU. Whole-frame CPU p50/p95/p99 for pre-tessellation clipping and clipping after damage notes were 203/1,410/1,746 and 171/1,182/1,592 µs. GPU was 16.78/21.30/28.98 and 16.34/21.34/29.50 µs. Instructions were 1.53/7.89/7.96 and 1.31/7.89/7.97 million, with cycles of 0.95/6.70/8.59 and 0.81/5.65/6.87 million.
+
+`TPUI_BENCH_VERIFY_DAMAGE=1` compares each output with a full redraw of the same draw jobs. Run it separately from timing. All 40 warmup frames and 132 measured frames matched on the Radeon with stable aperture damage for both snapshot and retained geometry, including all 54 measured partial redraws in each run. `TPUI_BENCH_APERTURE_PROJECT=1` further intersects incoming damage with the visible aperture while tracking the outgoing picture and overlays separately.
+
+The projected damage work-count test covers hidden and partly visible incoming changes, plus overlay changes outside the aperture. It passed in a standalone run with the vendored damage functions. Removing the incoming intersection caused the hidden rectangle to be redrawn and failed the test.
+
+The projected damage path also passed the same-frame Radeon comparison across 172 frames. At the 30% cutoff, both aperture paths drew 54 partial frames. Projection raised median curtain-added GPU time from 0.820 to 0.836 ms. At 100%, projection saved 19.6 million added fragment invocations and 0.048 ms of added GPU time compared with stable damage at the same cutoff. Even with 132 partial draws, its added GPU time was 1.125 ms, higher than either path at 30%.
+
+With damage tracking disabled and every frame redrawn, the original curtain added 0.576 ms of GPU time to the curtain-free control over six switches. Snapshot with stable aperture clipping used 0.056 ms less GPU time than that control, including captures, as the hidden incoming draws were skipped. This comparison uses a full-redraw control. Against the ordinary partial-redraw control, the same variant still adds GPU work. Paired CPU overhead with full redraws was 9.77→8.74 ms. Whole-frame CPU p50/p95/p99 were 254/1,161/1,504→132/1,302/1,777 µs, GPU was 20.24/34.02/35.14→19.28/21.32/29.42 µs, instructions were 1.26/6.04/6.22→0.87/6.05/6.21 million, and cycles were 1.30/6.02/7.31→0.62/6.30/8.40 million.
+
+`TPUI_BENCH_CURTAIN_PROFILE=1` reports CPU time spent in atlas acquisition, picture tessellation and batching, uploading retained geometry or baking the snapshot, and recording the overlay shapes. In four rotated Radeon release runs, median picture capture took 1.41 ms for the original path and 1.50 ms for the snapshot with stable aperture damage across six switches. Snapshot bake took a further 1.96 ms through submit, compared with 0.86 ms for retained mesh upload. Recording the overlay shapes across 120 reveal frames took 65 µs original, 45 µs retained mesh, and 50 µs snapshot. The overlay figures exclude tessellation and rendering of the resulting shapes.
+
+In the same-frame conversation comparison, the already rendered display target differed from the legacy outgoing picture at 9,060 of 1,049,600 pixels. Drawing the original tessellated meshes with their original scissor rectangles, before CPU batching, differed at 7,216 pixels. Both substitutions would change the transition in that fixture.
+
+The retained upload now borrows the outgoing meshes through the same uploader used by the panes. Across four alternating Radeon release runs of the copy and borrow paths, median CPU time for six uploads fell from 1.155 to 0.889 ms. All 1,345 render digests matched. Whole-frame CPU p50/p95/p99 were 176/1,309/1,634→178/1,196/1,420 µs. Instructions were 1.38/7.97/9.23→1.38/7.97/9.21 million and cycles were 0.85/6.54/8.05→0.84/6.00/6.95 million. GPU was 20.96–20.98 µs p50 and 33.92–34.68 µs p99. The run-to-run CPU spread limits conclusions about the whole-frame speedup.
+
+Snapshot baking moves singly owned source mesh buffers into the bake jobs and restores their original texture IDs afterward. All four focused curtain tests passed against the vendored renderer on Radeon, including opaque pixel comparisons at three scales. Restoring the temporary clone failed the buffer reuse assertion.
+
+When all source meshes share one texture, batching can combine them in order without looking for overlapping draws of other textures. An optimized isolated probe with 80 meshes of 256 quads each reduced median batching time from 606 to 299 µs for one texture and from 2,599 to 2,553 µs for mixed textures. The probe compared identical batch output in both cases. The focused work-count test also confirmed that a mixed input with an offscreen mesh gives the same output. Disabling the shortcut restored two detailed scans and failed the test.
+
+In four alternating Radeon release runs across six theme changes, the single-texture shortcut reduced median capture CPU time from 1.669 to 1.489 ms. Total GPU render-pass time was 2.611→2.613 ms. Whole-frame CPU p50/p95/p99 were 166/1,652/2,296→160/1,290/2,538 µs. GPU pass p50/p95/p99 were 20.52/44.20/44.54→21.02/44.28/44.58 µs. Instructions were 1.31/7.97/14.96 million in both variants. Cycles were 0.83/8.22/11.10→0.80/6.07/11.68 million. All 1,345 render digests matched byte for byte.
+
+A flat Radeon CPU profile of the original path sampled 1,320 frames per scene at 1,999 Hz. `ThemeChange` p50/p95/p99 were 199/762/1,633 µs CPU and 19.2/31.3/33.9 µs GPU pass. Tessellation reached 98.3 µs p95 and ordinary mesh upload reached 1,234,400 bytes p95. The `Conversation` control measured 205/440/688 µs CPU, 19.6/20.1/20.6 µs GPU pass, 23.0 µs p95 tessellation, and 70,488 mesh bytes. The sampler attributed 176 of 828 render-thread samples to unresolved libc symbols during theme changes versus 72 of 717 in the control. The Radeon driver accounted for 75 and 83 samples, respectively. The two scenes have different pointer input, so these figures locate costs without estimating a speedup.
+
+A standalone Radeon timing probe submitted 1,280 empty passes after 41 warmup passes at 1,280×820. The load-only pass measured 18.5/58.6/141.2 µs CPU through submit and 0.24/0.24/0.24 µs GPU at p50/p95/p99. Clear-only measured 17.5/43.8/68.0 µs CPU and 1.60/1.64/1.68 µs GPU. The CPU time includes timestamp resolve setup, and both cases exclude presentation. In the whole-frame benchmark, a 99% cut from the original ~111 µs CPU and ~19.28 µs GPU p50 would require ~1.11 µs CPU and ~0.193 µs GPU.
 
 ## Workspace picker
 
@@ -867,6 +1017,8 @@ Changes: palette-only paint on typing/non-theme arrows; `tracked.rs` dirty count
 ### Hover prefetch work counts
 
 In the Linux [hover tests](../../native/tpui/src/state/tab_prefetch/tests.rs), 40 pointer targets at 10 ms intervals send zero history and image requests. A 50 ms stay on an unloaded tab sends one request for up to 100 history entries. The image pass examines at most 24 recent rows and selects at most eight images per batch. The 82-row fixture requests three recent images and skips the old image. The 100-attachment fixture requests eight images, then makes zero duplicate requests after the pointer leaves and returns. A fixture with one inline raster and one attachment measures the same row heights on the first and subsequent frames after a completed prefetch.
+
+In the Linux [sidebar hover tests](../../native/tpui/src/state/sidebar_prefetch/tests.rs), 50 rows crossed at 10 ms intervals send zero requests. A settled agent, workspace, Inbox, or Working row asks for one page of up to 100 entries and warms the image dimensions through the tab preview cache. Re-hovering the same revision sends zero duplicate history or image requests. Fifty settled rows leave 32 history entries in the sidebar prefetch cache. The tests also check that a warm Files root and Schedules list avoid a second request on click and that a late prefetched root cannot replace a manual refresh.
 
 ## Spoken words in Vibe Mode
 

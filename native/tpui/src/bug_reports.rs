@@ -2341,11 +2341,17 @@ impl BugReports {
         });
     }
 
-    /// Asks for what the page shows if that is old. The page calls it once a minute.
-    pub fn on_page_shown(&mut self) {
-        if self.checks.is_empty() && !self.checking {
+    pub(crate) fn ensure_checks(&mut self) {
+        if self.checks.is_empty() && !self.checking
+            && !self.todo.iter().any(|action| matches!(action, Action::Check))
+        {
             self.act(Action::Check);
         }
+    }
+
+    /// Asks for what the page shows if that is old. The page calls it once a minute.
+    pub fn on_page_shown(&mut self) {
+        self.ensure_checks();
         let old = now() - STATUS_AGE;
         let is_old = |case: &&Case| case.checked < old && case.pull_link.as_ref().is_some_and(|link| link.state == LinkState::Open);
         let ids: Vec<String> = self.saved.cases.iter().filter(is_old).take(10).map(|case| case.id.clone()).collect();

@@ -71,6 +71,8 @@ pub(super) struct Requests {
     /// Plugin and subscription by the daemon's name for it.
     pub(super) plugin_streams: HashMap<String, (String, u64)>,
     pub(super) board: Option<BoardWatch>,
+    pub(super) prefetched_board: Option<BoardPrefetch>,
+    pub(super) files_root_prefetch: Option<(String, String)>,
     pub(super) cua: Option<BoardWatch>,
     pub(super) manager: Option<BoardWatch>,
     /// Agent by request.
@@ -179,6 +181,12 @@ pub(super) struct UnansweredMessage {
     pub(super) server_id: Option<String>,
 }
 
+pub(super) struct BoardPrefetch {
+    pub request_id: String,
+    pub workspace: String,
+    pub subscription_id: Option<String>,
+}
+
 pub(super) struct BoardWatch {
     pub(super) watch: u64,
     pub(super) request_id: String,
@@ -243,6 +251,18 @@ impl Requests {
         let stream = self.plugin_streams.iter().find(|(_, open)| is_it(open))?.0.clone();
         self.plugin_streams.remove(&stream);
         Some(build_release_subscription(&next_req_id("release"), &stream))
+    }
+
+    pub(super) fn prefetch_board(&mut self, workspace: String) -> Option<String> {
+        if self.prefetched_board.is_some() {
+            return None;
+        }
+        let request_id = next_req_id("board-warm");
+        let message = build_plugin_rpc_subscribe(
+            &request_id, crate::board::PLUGIN, "watch", json!({ "workspaceId": workspace }),
+        );
+        self.prefetched_board = Some(BoardPrefetch { request_id, workspace, subscription_id: None });
+        Some(message)
     }
 
     pub(super) fn watch_board(&mut self, next: Option<(u64, String)>) -> Vec<String> {
