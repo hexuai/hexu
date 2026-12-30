@@ -413,6 +413,7 @@ impl AppState {
                     self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
                     self.explorer.file_tree.clear_loading();
+                    self.explorer.drop_file_prefetch();
                     self.explorer.committed_diff_files.clear();
                     self.explorer.diff_resync_pending = false;
                     self.checkout_status_requested.clear();
@@ -1745,18 +1746,26 @@ impl AppState {
                     self.receive_prefetched_files(cwd, entries, error);
                 }
                 DaemonEvent::FileContentLoaded {
+                    request_id,
                     cwd,
                     path,
                     content,
                     error,
                 } => {
-                    if !self.explorer.takes_answer_for(&cwd) {
+                    if !self.explorer.takes_answer_for(&cwd)
+                        || request_id.is_none()
+                        || request_id != self.explorer.preview_request
+                    {
                         continue;
                     }
+                    self.explorer.preview_request = None;
                     self.explorer.preview_path = Some(path);
                     self.explorer.preview_error = error;
                     self.explorer.preview_content = content;
                     self.changes.pane(crate::pane::Pane::Explorer);
+                }
+                DaemonEvent::ExplorerPrefetched { id, result } => {
+                    self.explorer_prefetched(id, result);
                 }
                 DaemonEvent::UploadedImageLoaded { path, bytes, error } => {
                     let state = match (bytes, error) {

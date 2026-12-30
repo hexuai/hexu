@@ -26,6 +26,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const MAX_INLINE_IMAGE_HEIGHT: f32 = 420.0;
+pub(crate) const MAX_HOVER_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_HOVER_IMAGE_PIXELS: u64 = 4 * 1024 * 1024;
+const MAX_HOVER_DECODES: usize = 4;
+pub(crate) const BOARD_THUMBNAIL_BOUNDS: Vec2 = egui::vec2(240.0, 120.0);
 const MAX_CACHE_ENTRIES: usize = 256;
 const LIGHTBOX_MIN_ZOOM: f32 = 0.25;
 const LIGHTBOX_MAX_ZOOM: f32 = 16.0;
@@ -355,6 +359,7 @@ struct InlineRasterState {
     outcome_order: VecDeque<Arc<str>>,
     pending_probes: HashSet<String>,
     pending_decodes: HashSet<InlinePreviewKey>,
+    hover_decodes: usize,
     last_upload_pass: HashMap<u64, u64>,
     clock: u64,
     bytes: usize,
@@ -433,6 +438,7 @@ enum InlineRasterJob {
     Decode {
         key: InlinePreviewKey,
         bytes: Option<Arc<[u8]>>,
+        speculative: bool,
         bounds: Vec2,
         scale: f32,
         ctx: egui::Context,
@@ -489,7 +495,7 @@ fn is_inline_raster_candidate(uri: &str, bytes: Option<&Arc<[u8]>>) -> bool {
     if bytes.is_some() {
         return true;
     }
-    let Some(rest) = uri.strip_prefix("file://") else {
+    let Some(rest) = raster_source_uri(uri).strip_prefix("file://") else {
         return false;
     };
     match Path::new(rest)
@@ -505,6 +511,7 @@ fn is_inline_raster_candidate(uri: &str, bytes: Option<&Arc<[u8]>>) -> bool {
 
 /// Resolves `file://` URI to an existing path on a worker thread (handles raw and percent-encoded paths).
 fn worker_file_path(uri: &str) -> Result<PathBuf, String> {
+    let uri = raster_source_uri(uri);
     let raw = uri
         .strip_prefix("file://")
         .ok_or_else(|| format!("unsupported image URI: {uri}"))?;
@@ -628,6 +635,29 @@ pub(crate) fn wake_preview_panes(ctx: &egui::Context) {
     crate::pane::wake_panes(ctx, &[crate::pane::Pane::Conversation, crate::pane::Pane::Explorer]);
 }
 
+fn read_hover_raster(uri: &str) -> Option<(Arc<[u8]>, Vec2)> {
+    use std::io::Read;
+    let path = worker_file_path(uri).ok()?;
+    let metadata = std::fs::metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_HOVER_IMAGE_BYTES {
+        return None;
+    }
+    let mut raw = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_HOVER_IMAGE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > MAX_HOVER_IMAGE_BYTES {
+        return None;
+    }
+    let dimensions = probe_raster_dimensions(uri, Some(&raw)).ok()?;
+    if (dimensions.x as u64).saturating_mul(dimensions.y as u64) > MAX_HOVER_IMAGE_PIXELS {
+        return None;
+    }
+    Some((raw.into(), dimensions))
+}
+
 fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRasterJob) {
     match job {
         #[cfg(test)]
@@ -659,7 +689,29 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
             drop(guard);
             wake_preview_panes(&ctx);
         }
-        InlineRasterJob::Decode { key, bytes, bounds, scale, ctx } => {
+        InlineRasterJob::Decode {
+            key,
+            mut bytes,
+            bounds,
+            scale,
+            ctx,
+            speculative,
+        } => {
+            if speculative {
+                let Some((raw, size)) = read_hover_raster(&key.uri) else {
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.pending_decodes.remove(&key);
+                    guard.hover_decodes -= 1;
+                    drop(guard);
+                    wake_preview_panes(&ctx);
+                    return;
+                };
+                bytes = Some(raw);
+                state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert_natural(key.uri.clone(), size);
+            }
             // Fast header probe first so layout reserves exact height before full decode finishes.
             let already_sized = state
                 .lock()
@@ -677,6 +729,9 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
             let res = decode_and_scale_raster(&key.uri, bytes.as_deref(), bounds, scale);
             let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
             guard.pending_decodes.remove(&key);
+            if speculative {
+                guard.hover_decodes -= 1;
+            }
             match res {
                 DecodedInlineRaster::Ready { natural, image } => {
                     guard.clock += 1;
@@ -692,6 +747,7 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
                         InlinePreviewEntry::Decoded { natural, image, bytes: bytes_len, last_used: tick },
                     );
                 }
+                _ if speculative => {},
                 DecodedInlineRaster::Fallback => guard.remember_outcome(key.uri, PreviewOutcome::Fallback),
                 DecodedInlineRaster::Err(err) => guard.remember_outcome(key.uri, PreviewOutcome::Error(err)),
             }
@@ -749,6 +805,7 @@ fn prefetch_inline_raster(
                 .try_send(InlineRasterJob::Decode {
                     key: key.clone(),
                     bytes: bytes.cloned(),
+                    speculative: false,
                     bounds,
                     scale,
                     ctx: ctx.clone(),
@@ -772,6 +829,92 @@ fn prefetch_inline_raster(
         guard.pending_probes.insert(uri.to_owned());
     }
     natural
+}
+
+/// Queues a bounded local decode for the same texture key the visible preview uses.
+pub(crate) fn prefetch_local_thumbnail(
+    ctx: &egui::Context,
+    uri: String,
+    bounds: Vec2,
+    scale: f32,
+) -> bool {
+    if !is_inline_raster_candidate(&uri, None) {
+        return true;
+    }
+    let loader = InlineRasterLoader::global();
+    let (max_w, max_h) = preview_target_dims(bounds, scale);
+    let key = InlinePreviewKey {
+        ctx_id: preview_ctx_id(ctx),
+        uri,
+        max_w,
+        max_h,
+    };
+    let mut state = loader.state.lock().unwrap_or_else(|e| e.into_inner());
+    if state.entries.contains_key(&key)
+        || state.pending_decodes.contains(&key)
+        || state.outcomes.contains_key(key.uri.as_str())
+    {
+        return true;
+    }
+    if state.hover_decodes < MAX_HOVER_DECODES
+        && loader.worker().is_some_and(|worker| {
+            worker
+                .try_send(InlineRasterJob::Decode {
+                    key: key.clone(),
+                    bytes: None,
+                    speculative: true,
+                    bounds,
+                    scale,
+                    ctx: ctx.clone(),
+                })
+                .is_ok()
+        })
+    {
+        state.hover_decodes += 1;
+        state.pending_decodes.insert(key);
+        true
+    } else {
+        false
+    }
+}
+
+pub(crate) fn explorer_image_bounds(width: f32) -> Vec2 {
+    vec2(width.max(64.0), MAX_INLINE_IMAGE_HEIGHT)
+}
+
+pub(crate) fn explorer_image_uri(path: &str, cwd: &str, revision: u64) -> String {
+    format!(
+        "tpui-raster:{revision}:{}",
+        resolve_image_uri(path, Some(cwd))
+    )
+}
+
+fn raster_source_uri(uri: &str) -> &str {
+    uri.strip_prefix("tpui-raster:")
+        .and_then(|uri| uri.split_once(':'))
+        .map_or(uri, |(_, path)| path)
+}
+
+pub(crate) fn show_explorer_image(
+    ui: &mut Ui,
+    p: &Palette,
+    path: &str,
+    cwd: &str,
+    revision: u64,
+    width: f32,
+    preview_bounds: Vec2,
+) {
+    let uri = explorer_image_uri(path, cwd, revision);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    show_image(
+        ui,
+        p,
+        uri,
+        None,
+        name,
+        explorer_image_bounds(width),
+        preview_bounds,
+    );
 }
 
 /// Polls downscaled inline preview texture, pacing GPU uploads to at most 1 per frame.
@@ -836,6 +979,7 @@ fn poll_inline_raster(
                     .try_send(InlineRasterJob::Decode {
                         key: key.clone(),
                         bytes: bytes.cloned(),
+                        speculative: false,
                         bounds,
                         scale,
                         ctx: ctx.clone(),
@@ -1872,7 +2016,7 @@ enum PreviewGeometry {
 
 pub(crate) fn show_board_thumbnail(ui: &mut Ui, p: &Palette, path: &Path, name: &str, bounds: Vec2) {
     let uri = format!("file://{}", path.display());
-    show_image(ui, p, uri, None, name, bounds, bounds);
+    show_image(ui, p, uri, None, name, bounds, BOARD_THUMBNAIL_BOUNDS);
 }
 
 /// Paints the image in `bounds` using a texture sized for `preview_bounds`.
@@ -1945,7 +2089,7 @@ fn show_image(
             return;
         }
         InlineRasterPoll::Fallback => {
-            let image = image_source(uri.clone(), bytes)
+            let image = image_source(raster_source_uri(&uri).to_owned(), bytes)
                 .fit_to_exact_size(preview_bounds)
                 .maintain_aspect_ratio(true)
                 .corner_radius(radius);
@@ -1989,7 +2133,7 @@ fn show_image(
         Stroke::new(1.0, p.border),
         StrokeKind::Inside,
     );
-    image_menu(&resp, p, || copy_image(ui.ctx(), &uri, bytes));
+    image_menu(&resp, p, || copy_image(ui.ctx(), raster_source_uri(&uri), bytes));
 
     // Floating hover overlay: quick copy/expand controls and natural resolution badge.
     let copy_id = resp.id.with("inline_copy");
@@ -2074,7 +2218,7 @@ fn show_image(
         paint_icon(ui, copy_glyph, copy_rect.center(), 13.0, copy_color);
         if tooltip(copy_resp, p, copy_tip, None).clicked() {
             copy_clicked = true;
-            if copy_image(ui.ctx(), &uri, bytes) {
+            if copy_image(ui.ctx(), raster_source_uri(&uri), bytes) {
                 mark_copied(ui, copy_id);
             } else {
                 ui.data_mut(|d| d.insert_temp(notice_id(), "Could not copy the image"));
@@ -2123,9 +2267,13 @@ fn show_image(
 
     if !copy_clicked && (expand_clicked || resp.clicked()) {
         if bytes.is_none() {
-            remember(LIGHTBOX_KEY, (&uri, title));
+            remember(LIGHTBOX_KEY, (raster_source_uri(&uri), title));
         }
-        let lightbox = LightboxState::single(uri, title.to_owned(), bytes.cloned());
+        let lightbox = LightboxState::single(
+            raster_source_uri(&uri).to_owned(),
+            title.to_owned(),
+            bytes.cloned(),
+        );
         ui.data_mut(|d| d.insert_temp(lightbox_id(), lightbox));
     }
     if !over_overlay_button {

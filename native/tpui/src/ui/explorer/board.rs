@@ -746,6 +746,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 Some(PostAction::OpenThread(id)) => {
                     board.highlighted_post = None;
                     board.detail = Some(id);
+                    ui.ctx().request_discard("opening the board thread");
                 }
                 Some(PostAction::TogglePin(id)) => {
                     pending_cmd = board.toggle_pin(id, supports_server_pins);
@@ -1619,6 +1620,23 @@ fn post_list(
                         let is_pinned = board.is_pinned(post.id);
                         let expanded = board.expanded.contains(&post.id);
                         let reply_count = board.reply_count(post.id);
+                        if let Some(root) = attachment_root
+                            && (reply_count > 0 || (!expanded && post.rich_body.is_some()))
+                            && ui.rect_contains_pointer(rect)
+                        {
+                            let key = ui.scope_id().with((
+                                "board thumbnail",
+                                workspace,
+                                root,
+                                post.id,
+                                board.feed_revision,
+                                ui.pixels_per_point().to_bits(),
+                            ));
+                            crate::prefetch::on_hover(ui, key, rect, || {
+                                content::prefetch_thread(ui, root, &post, board.replies(post.id));
+                                true
+                            });
+                        }
                         let participants = if reply_count > 0 {
                             board.thread_participants(post.id, 4)
                         } else {

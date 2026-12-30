@@ -45,7 +45,8 @@ pub(crate) use composer::{ComposerDraft, StagedProviderSwitch};
 #[cfg(test)]
 pub(crate) use explorer::MAX_EXPLORER_CACHED_DIRS;
 pub(crate) use explorer::{
-    ExplorerState, ExplorerTab, FileTreeStore, MAX_EXPLORER_WORKSPACE_CACHES, WorkspacePanel, normalize_explorer_dir_path,
+    ExplorerState, ExplorerTab, FileTreeStore, MAX_EXPLORER_WORKSPACE_CACHES,
+    MAX_PREFETCH_DIRECTORY_ENTRIES, MAX_PREFETCH_FILE_BYTES, WorkspacePanel, normalize_explorer_dir_path,
     normalize_explorer_entry_path,
 };
 pub(crate) use index::{AgentEntry, WorkspaceIndex};

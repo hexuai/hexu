@@ -89,6 +89,20 @@ pub(super) fn expandable_with_menu(
     copy_payload: &str,
     body: impl FnOnce(&mut Ui),
 ) -> bool {
+    expandable_with_hover(ui, ctx, header, open, row_id, copy_payload, |_, _| {}, body)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn expandable_with_hover(
+    ui: &mut Ui,
+    ctx: &RowContext<'_>,
+    header: &RowHeader<'_>,
+    open: bool,
+    row_id: u64,
+    copy_payload: &str,
+    on_hover: impl FnOnce(&Ui, &Response),
+    body: impl FnOnce(&mut Ui),
+) -> bool {
     let p = ctx.p;
     if open {
         ui.add_space(OPEN_CARD_GAP);
@@ -96,6 +110,9 @@ pub(super) fn expandable_with_menu(
     let frame_shape = ui.painter().add(Shape::Noop);
     let has_button = ctx.opts.block_details_panel;
     let resp = row_header(ui, ctx, header, open, open, has_button);
+    if !open && resp.hovered() {
+        on_hover(ui, &resp);
+    }
     let open_details = || {
         TimelineAction::OpenDetails(BlockDetailsTarget::Row {
             agent_id: ctx.agent_id.to_owned(),
