@@ -1,7 +1,7 @@
 //! Agents, workspaces and projects without activity for a week, by the rules of `paseo-cleanup`.
 
+use crate::display::parse_iso_secs;
 use crate::protocol::{AgentSnapshot, ProjectDescriptor, WorkspaceDescriptor};
-use crate::state::parse_iso_secs;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 

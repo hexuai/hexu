@@ -297,7 +297,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
   },
   {
     id: "explorer-panels",
-    title: "Right Explorer Panels (Files, Changes, Disk, Processes, Subagents, Board, Sortie, CUA)",
+    title: "Right Explorer Panels (Files, Changes, Disk, Processes, Subagents, Board, Sortie, Computer Use)",
     category: "navigation",
     settingsSection: null,
     pingTarget: null,
@@ -306,7 +306,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: null,
     shortcut: "Toggle right Explorer panel in top bar",
     summary:
-      "Inspect workspace files, git diffs, disk usage, running processes, subagents, Workspace Board, Sortie sessions, and CUA computer-use targets.",
+      "Inspect workspace files, git diffs, disk usage, running processes, subagents, Workspace Board, Sortie sessions, and Computer Use targets.",
     tags: ["explorer", "files", "changes", "diff", "disk", "processes", "subagents", "board", "sortie", "cua"],
   },
   {

@@ -321,7 +321,7 @@ impl SubscriptionAccount {
             "ent26" => "Enterprise",
             id if id.starts_with("self_serve_business") => "Business",
             id if id.starts_with("enterprise_cbp") => "Enterprise",
-            _ => return Some(crate::state::capitalize(plan)),
+            _ => return Some(crate::display::capitalize(plan)),
         };
         Some(known.to_owned())
     }

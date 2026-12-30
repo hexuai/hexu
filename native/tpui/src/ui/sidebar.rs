@@ -5,6 +5,7 @@ use super::command_center::Page;
 use crate::ask::RenameTarget;
 use crate::config::{AlertMode, DensityPreset, SavedHost, SidebarSort, SidebarTrailing};
 use crate::diff_cache::format_file_size;
+use crate::display::{home_relative, relative_time};
 use crate::flow;
 use crate::frame_stats::{FrameStats, TRAFFIC_PREVIEW_SECONDS};
 use crate::fs_stats::format_compact_count;
@@ -15,7 +16,7 @@ use crate::icons::Icon;
 use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree, identity_initial};
 use crate::protocol::AgentStatus;
-use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, home_relative, relative_time};
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping};
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::composer::DraggedSession;
 use crate::ui::fit::{self, FitPanel};
@@ -1006,7 +1007,7 @@ fn attention_row(
         .map(|secs| {
             format!(
                 "Quiet {}",
-                crate::state::format_duration_secs((secs / 60) * 60)
+                crate::display::format_duration_secs((secs / 60) * 60)
             )
         });
     let (label, color, detail) = match status {
@@ -1092,7 +1093,7 @@ fn attention_row(
             .map(|secs| {
                 format!(
                     "\nNo activity for {} — click to inspect or Stop",
-                    crate::state::format_duration_secs((secs / 60) * 60)
+                    crate::display::format_duration_secs((secs / 60) * 60)
                 )
             })
             .unwrap_or_default();
@@ -1350,7 +1351,10 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
             })
             .filter_map(|(plugin_id, out)| {
                 let screen = out.screens.first()?;
-                let label = if screen.title.is_empty() {
+                let label = if plugin_id == crate::cua::PLUGIN {
+                    // The app draws this page, so the title in the compiled library may be an older one.
+                    "Computer Use".to_owned()
+                } else if screen.title.is_empty() {
                     state.plugin_name(plugin_id).to_owned()
                 } else {
                     screen.title.clone()
@@ -3444,7 +3448,7 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
             ui.painter(),
             Pos2::new(x, cy),
             Align2::LEFT_CENTER,
-            crate::state::format_latency(rtt),
+            crate::display::format_latency(rtt),
             font.clone(),
             p.foreground_muted,
         );
@@ -3565,7 +3569,7 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
             };
             let mut tip = format!("Connected to {host}");
             if let Some(rtt) = state.rtt {
-                tip.push_str(&format!(", {}", crate::state::format_latency(rtt)));
+                tip.push_str(&format!(", {}", crate::display::format_latency(rtt)));
             }
             (host.to_owned(), tip)
         }

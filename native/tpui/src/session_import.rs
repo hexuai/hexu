@@ -1,9 +1,9 @@
 //! Sessions that agent CLIs kept on the daemon's host and Paseo does not list, and bringing them in.
 
 use crate::ask::Ask;
+use crate::display::{home_relative, parse_iso_secs, plural, single_line_summary};
 use crate::protocol::{AgentSnapshot, ProviderSnapshotEntry};
-use crate::state::{ActiveView, AppState, ConnectionState, home_relative, parse_iso_secs, plural};
-use crate::ui::widgets::single_line_summary;
+use crate::state::{ActiveView, AppState, ConnectionState};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};

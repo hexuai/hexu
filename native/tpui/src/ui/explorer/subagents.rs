@@ -1,14 +1,15 @@
 use super::{MARGIN, sub_bar, sub_bar_height, tab_scroll};
+use crate::display::{plural, relative_time, single_line_summary};
 use crate::icons::Icon;
 use crate::protocol::{AgentStatus, ProviderSubagentDescriptor};
-use crate::state::{AppState, plural, relative_time};
+use crate::state::AppState;
 use crate::subagents::{order_provider_subagents_tree, swarm_title_of};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row};
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, empty_state, hairline, menu_separator, muted,
     paint_cached_text, paint_hover, paint_status_indicator, paint_truncated_text, pointer_in,
-    single_line_summary, tooltip,
+    tooltip,
 };
 use egui::{Align, Align2, CornerRadius, Layout, Pos2, ScrollArea, Sense, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
@@ -234,7 +235,7 @@ fn roster_member_row(
     } else if desc.provider.trim().is_empty() {
         std::borrow::Cow::Borrowed("Internal subagent")
     } else {
-        crate::state::provider_label_cow(desc.provider.trim())
+        crate::display::provider_label_cow(desc.provider.trim())
     };
     let preview = desc
         .description
