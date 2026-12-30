@@ -438,6 +438,11 @@ mod tests {
             TextureOptions::NEAREST,
         );
         render.renderer.write().update_texture(&render.device, &render.queue, icon.id(), &replacement);
-        assert!(retained.clipped(&ctx, strips).is_none(), "a replaced texture invalidates the retained draw");
+        let invalidated = retained.clipped(&ctx, strips).is_none();
+        drop(retained);
+        drop(snapshot);
+        BAKER.set(None);
+        crate::pane::use_gpu(None);
+        assert!(invalidated, "a replaced texture invalidates the retained draw");
     }
 }

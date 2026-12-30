@@ -890,6 +890,8 @@ mod tests {
             incoming.textures_delta.free = free;
             let replayed = offscreen::pixels(&app.ctx, &render, incoming, size, wgpu::Color::BLACK);
             let changed = original.iter().zip(replayed).filter(|(a, b)| **a != *b).count();
+            drop(retained);
+            crate::pane::use_gpu(None);
             assert_eq!(changed, 0, "retained conversation curtain changed color channels");
         });
     }
