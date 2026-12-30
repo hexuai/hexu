@@ -4,7 +4,9 @@ mod image;
 pub mod install;
 mod probe;
 pub use image::{DEFAULT_IMAGE, DEFAULT_IMAGE_VERSION, check_image_release};
-pub use probe::{CheckStatus, Setup};
+pub use probe::{Check, CheckStatus, Setup};
+#[cfg(test)]
+pub(crate) use probe::test_setup;
 mod run;
 pub mod smol;
 #[cfg(test)]

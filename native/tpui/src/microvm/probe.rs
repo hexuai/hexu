@@ -360,7 +360,7 @@ pub(super) fn local(rt: &tokio::runtime::Runtime) -> Result<Runtime, &'static st
 }
 
 #[cfg(test)]
-pub(super) fn test_setup() -> Setup {
+pub(crate) fn test_setup() -> Setup {
     let unavailable = (Unknown, "Host probes are disabled in tests.");
     Host { os: "", dirs: Vec::new(), managed: None, install: None }
         .probe(|_, _| unreachable!(), |_| (unavailable, unavailable))
