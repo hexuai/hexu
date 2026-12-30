@@ -1928,7 +1928,7 @@ impl AppState {
                         }
                     }
                     self.graph.invalidate_projects();
-                    self.sidebar_tree.mark_dirty();
+                    self.projects_changed();
                 }
                 DaemonEvent::ProjectUpsert(prj) => {
                     let pid = prj.project_id.clone();
@@ -1947,7 +1947,7 @@ impl AppState {
                         }
                     }
                     self.graph.invalidate_projects();
-                    self.sidebar_tree.mark_dirty();
+                    self.projects_changed();
                 }
                 DaemonEvent::ProjectRemoved(project_id) => {
                     self.projects.remove(&project_id);
@@ -1958,7 +1958,7 @@ impl AppState {
                     }
                     self.project_icon_colors.remove(&project_id);
                     self.graph.invalidate_projects();
-                    self.sidebar_tree.mark_dirty();
+                    self.projects_changed();
                 }
                 DaemonEvent::ProjectIconLoaded {
                     project_id,
