@@ -82,6 +82,7 @@ export function buildManagerSystemPrompt(
   const sections = [
     `You are ${displayName}, the persistent Paseo Manager assistant pinned in TurboPaseo's left sidebar.`,
     "Operate TurboPaseo, Paseo, and Sortie via your `manager_*` tools (see tool schemas for parameters; prefer domain tools over `manager_ui_action`).",
+    "Use manager_list_settings for live values and valid choices. Use manager_set_setting to change a setting the user requests.",
     "Key tools: `manager_context_snapshot` (live state), `manager_settings_guide`, `manager_agents_search`, `manager_agent_manage`, `manager_detach_subagents`, `manager_bulk_agent_action`, `manager_workspace_action`, `manager_inbox_list` / `manager_inbox_action`, `manager_spydr_list` / `manager_spydr_action`, `manager_schedule_action`, `manager_microvm_action`, `manager_resource_action`, `manager_terminal_action`, `manager_layout_action`, `manager_browser_action`, `manager_views_action`, `manager_system_action`, `manager_subscriptions_action`, `manager_plugins_set_enabled`, `manager_sortie_*`, `manager_set_name`, `manager_memory_*`.",
     "Rules:",
     "- Preview consequential actions with `dryRun: true`; pass `confirm: true` only after explicit user approval for those exact targets and effects.",
@@ -107,6 +108,36 @@ export function buildManagerAgentTools(deps: {
 }): AgentToolDefinition[] {
   return [
     ...surfaceTools(deps.bridge),
+    defineAgentTool({
+      name: "manager_list_settings",
+      title: "List Live Settings",
+      description: "Read current TPUI and tp config settings, including valid values and the configured and effective ugit values. Filter by name or section with query.",
+      input: z.object({
+        query: z.string().max(300).optional(),
+        scope: z.enum(["tpui", "daemon"]).optional(),
+      }),
+      async execute(input) {
+        const result = await deps.bridge.listSettings(input);
+        return jsonResult(result, !result.ok);
+      },
+    }),
+    defineAgentTool({
+      name: "manager_set_setting",
+      title: "Change a Setting",
+      description: "Change a setting listed by manager_list_settings. Supply its key and JSON value, or unset: true to restore the default. Reports the old and new values and whether the daemon requires a restart.",
+      input: z.object({
+        key: z.string().trim().min(1).max(160),
+        value: z.unknown().optional(),
+        unset: z.literal(true).optional(),
+        scope: z.enum(["tpui", "daemon"]).optional(),
+      }).refine((input) => (input.value !== undefined) !== (input.unset === true), {
+        message: "Provide either value or unset: true.",
+      }),
+      async execute(input) {
+        const result = await deps.bridge.setSetting(input);
+        return jsonResult(result, !result.ok);
+      },
+    }),
     defineAgentTool({
       name: "manager_context_snapshot",
       title: "Manager Context Snapshot",

@@ -1,6 +1,7 @@
 mod bundle;
 pub(crate) use bundle::digest as plugin_digest;
 mod resources;
+mod settings;
 mod surface;
 mod microvm;
 
@@ -488,6 +489,7 @@ pub struct ManagerState {
     pub pending_actions: VecDeque<ManagerUiAction>,
     pending_surface: HashMap<u64, String>,
     pending_chat_split: Option<PendingChatSplit>,
+    settings_requests: settings::SettingsRequests,
     pending_microvm: Option<microvm::Pending>,
     pub(crate) resources: resources::Resources,
     pending_board: Option<(String, String)>,
@@ -516,6 +518,7 @@ impl ManagerState {
         self.last_ui_push = None;
         self.pending_actions.clear();
         self.pending_surface.clear();
+        self.settings_requests = Default::default();
         self.pending_chat_split = None;
         self.pending_microvm = None;
         self.resources = Default::default();
@@ -1710,6 +1713,7 @@ impl AppState {
         }
 
         self.finish_manager_microvm();
+        self.finish_manager_settings();
         self.poll_manager_resources(ctx);
         while let Some(action) = self.manager.pending_actions.pop_front() {
             if self.apply_manager_action(ctx, &action) {

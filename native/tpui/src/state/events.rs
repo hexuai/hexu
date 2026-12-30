@@ -665,6 +665,7 @@ impl AppState {
                         self.daemon_drafts.profiles.finish(None);
                     }
                     self.receive_daemon_config(config);
+                    self.finish_manager_git_save(None);
                 }
                 DaemonEvent::DaemonConfigSaveFailed { profiles, error } => {
                     if profiles {
@@ -678,6 +679,7 @@ impl AppState {
                         self.daemon_config = Some(confirmed);
                         self.profile_revision += 1;
                     }
+                    self.finish_manager_git_save(Some(&error));
                     self.show_toast(format!("Settings not saved: {error}"));
                 }
                 DaemonEvent::PermissionRespondFailed {

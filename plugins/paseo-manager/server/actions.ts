@@ -32,6 +32,14 @@ export class UiBridge {
   request(domain: string, payload: Record<string, unknown>) {
     return this.requests.request(this.subscribers, domain, payload);
   }
+  listSettings(input: { query?: string; scope?: "tpui" | "daemon" }) {
+    return this.request("settings", { ...input, action: "list" });
+  }
+
+  setSetting(input: { key: string; value?: unknown; unset?: true; scope?: "tpui" | "daemon" }) {
+    return this.request("settings", { ...input, action: "set" });
+  }
+
   private uiState: UiStateSnapshot | null = null;
   private uiStateUpdatedAt: string | null = null;
   private readonly actions: UiAction[] = [];

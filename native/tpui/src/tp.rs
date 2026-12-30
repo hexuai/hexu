@@ -424,6 +424,10 @@ impl ConfigSetting {
         self.name.ends_with("-mount")
     }
 
+    pub fn requires_restart(&self) -> bool {
+        self.is_mount() || self.is_primary_limit() || self.name == "worktrees-root"
+    }
+
     pub fn apply_note(&self) -> &'static str {
         if self.is_mount() {
             "Stop and start the daemon to apply mounts. Stopping closes agents and terminals."
