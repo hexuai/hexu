@@ -1270,7 +1270,18 @@ fn main() -> eframe::Result {
         }
         Some("desktop-files") => {
             let folder = std::env::args_os().nth(2).unwrap_or_else(|| ".".into());
-            if let Err(error) = host::write_desktop_files(std::path::Path::new(&folder)) {
+            let mut args = std::env::args_os().skip(3);
+            let result = host::write_desktop_files(std::path::Path::new(&folder)).and_then(|()| {
+                if let (Some(executable), Some(share)) = (args.next(), args.next()) {
+                    self_install::register_linux_desktop(
+                        std::path::Path::new(&executable),
+                        std::path::Path::new(&share),
+                        true,
+                    )?;
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
                 eprintln!("tpui: {}: {error}", folder.display());
                 std::process::exit(1);
             }

@@ -220,79 +220,52 @@ impl Plan {
 
     #[cfg(target_os = "linux")]
     fn register(&self) -> io::Result<()> {
-        let icon = self.share.join("icons/hicolor/512x512/apps/tpui.png");
-        let entry = self.share.join("applications/turbopaseo.desktop");
-        let path = self
-            .destination
-            .to_str()
-            .filter(|path| !path.contains(['\n', '\r']))
-            .ok_or_else(|| io::Error::other("This path cannot be used in a desktop entry."))?;
-        let mut escaped = String::new();
-        for ch in path.chars() {
-            if matches!(ch, '"' | '\\' | '`' | '$') {
-                escaped.push('\\');
-            } else if ch == '%' {
-                escaped.push('%');
-            }
-            escaped.push(ch);
+        register_linux_desktop(&self.destination, &self.share, false)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn register_linux_desktop(executable: &Path, share: &Path, managed: bool) -> io::Result<()> {
+    const MARKER: &str = "X-Turbopaseo-Managed=true";
+    let icon = share.join("icons/hicolor/512x512/apps/tpui.png");
+    let entry = share.join("applications/turbopaseo.desktop");
+    if managed {
+        match fs::read_to_string(&entry) {
+            Ok(old) if !old.lines().any(|line| line == MARKER) => return Ok(()),
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
         }
-        let escaped = escaped.replace('\\', "\\\\");
-        let desktop =
-            include_str!("../assets/turbopaseo.desktop").replace("Exec=tpui %u", &format!("Exec=\"{escaped}\" %u"));
-        publish(
-            &icon,
-            |new| fs::write(new, include_bytes!("../assets/icons/512x512/tpui.png")),
-            || publish(&entry, |new| fs::write(new, desktop), || Ok(())),
-        )?;
-        if !cfg!(test) {
-            url_handlers::register(entry.parent().unwrap());
+    }
+    let path = executable
+        .to_str()
+        .filter(|path| !path.contains(['\n', '\r']))
+        .ok_or_else(|| io::Error::other("This path cannot be used in a desktop entry."))?;
+    let mut escaped = String::new();
+    for ch in path.chars() {
+        if matches!(ch, '"' | '\\' | '`' | '$') {
+            escaped.push('\\');
+        } else if ch == '%' {
+            escaped.push('%');
         }
-        Ok(())
+        escaped.push(ch);
     }
-}
-
-fn cli_assets() -> &'static [&'static str] {
-    match (env::consts::OS, env::consts::ARCH) {
-        ("linux", "x86_64") => &["tp-linux-x64"],
-        ("windows", "x86_64") => &["tp-windows-x64.exe"],
-        ("macos", "aarch64") => &["tp-macos-arm64", "tp-darwin-arm64"],
-        ("macos", "x86_64") => &["tp-macos-x64", "tp-darwin-x64"],
-        _ => &[],
+    let escaped = escaped.replace('\\', "\\\\");
+    let mut desktop =
+        include_str!("../assets/turbopaseo.desktop").replace("Exec=tpui %u", &format!("Exec=\"{escaped}\" %u"));
+    if managed {
+        desktop.push_str(MARKER);
+        desktop.push('\n');
     }
-}
-
-pub(crate) const CLI_DOWNLOAD_PROGRESS: &str = "Downloading the tp CLI";
-
-pub(crate) fn install_local_cli() -> Result<(), String> {
-    if cfg!(test) {
-        return Err("Installing tp on the host is disabled in tests.".into());
+    publish(
+        &icon,
+        |new| fs::write(new, include_bytes!("../assets/icons/512x512/tpui.png")),
+        || publish(&entry, |new| fs::write(new, desktop), || Ok(())),
+    )?;
+    if !cfg!(test) {
+        url_handlers::register(entry.parent().unwrap());
     }
-    let bin = bin_dir().ok_or("Could not determine the local bin directory for tp.")?;
-    install_cli(&bin, "https://github.com")
-}
-
-fn install_cli(bin: &Path, base: &str) -> Result<(), String> {
-    static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = INSTALLING.lock().unwrap_or_else(|poison| poison.into_inner());
-    let target = bin.join(if cfg!(windows) { "tp.exe" } else { "tp" });
-    if target.is_file() {
-        return Ok(());
-    }
-    let (tag, asset) = releases::latest_cli(base, cli_assets())?;
-    let failed = |error: io::Error| format!("{}: {error}", target.display());
-    let stage = Stage::new(bin).map_err(failed)?;
-    let file = stage.0.join(asset);
-    releases::download(base, &tag, asset, &file)?;
-    #[cfg(unix)]
-    executable(&file).map_err(failed)?;
-    #[cfg(windows)]
-    releases::win_attrs::show_normal(&file);
-    // Setup and the desktop installer may finish concurrently. Never overwrite an existing CLI.
-    match fs::hard_link(file, &target) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && target.is_file() => Ok(()),
-        Err(e) => Err(failed(e)),
-    }
+    Ok(())
 }
 
 #[cfg(windows)]

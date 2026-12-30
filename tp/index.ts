@@ -439,7 +439,7 @@ function linkUi(): boolean {
   const desktopFile = releaseDesktopFile(dir);
   const entry = desktopFile !== undefined
     ? readFileSync(desktopFile, "utf8")
-        .replace(/^Exec=.*$/m, () => `Exec="${UI_LINK.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%".replace(/\\/g, "\\\\"))}" %u`)
+        .replace(/^Exec=.*$/m, () => `Exec="${UI_LINK.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%").replace(/\\/g, "\\\\")}" %u`)
         .replace(/^Icon=.*$/m, () => `Icon=${join(dir, "tpui.png")}`)
         .replace(/\n*$/, `\n${UI_MARKER}\n`)
     : undefined;

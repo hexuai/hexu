@@ -1,6 +1,11 @@
+param(
+    [string]$UserClasses = 'Software\Classes\',
+    [string]$MachineClasses = 'Software\Classes\',
+    [string]$Choices = 'Software\Microsoft\Windows\Shell\Associations\UrlAssociations\'
+)
+
 $ErrorActionPreference = 'Stop'
 $command = '"' + $env:TPUI_APP + '" "%1"'
-$classes = 'Software\Classes\'
 $user = [Microsoft.Win32.Registry]::CurrentUser
 $machine = [Microsoft.Win32.Registry]::LocalMachine
 
@@ -19,15 +24,15 @@ function Test-ForeignProtocol($root, $name, $command) {
 }
 
 foreach ($scheme in 'turbopaseo', 'paseo', 'tp') {
-    $name = $classes + $scheme
+    $name = $UserClasses + $scheme
     if ($scheme -ne 'turbopaseo') {
-        $choice = $user.OpenSubKey("Software\Microsoft\Windows\Shell\Associations\UrlAssociations\$scheme\UserChoice")
+        $choice = $user.OpenSubKey("$Choices$scheme\UserChoice")
         if ($null -ne $choice) {
             try { if ($choice.GetValue('ProgId') -ne $scheme) { continue } }
             finally { $choice.Dispose() }
         }
         if ((Test-ForeignProtocol $user $name $command) -or
-            (Test-ForeignProtocol $machine $name $command)) { continue }
+            (Test-ForeignProtocol $machine ($MachineClasses + $scheme) $command)) { continue }
     }
 
     $key = $user.CreateSubKey($name)
