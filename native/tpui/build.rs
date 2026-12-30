@@ -152,20 +152,14 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TPUI_GHOSTTY_PREFIX");
     println!("cargo:rerun-if-changed=../ghostty/tpui.c");
     println!("cargo:rerun-if-changed=src/processes/macos_inspect.c");
-    println!("cargo:rerun-if-changed=src/alerts_macos.m");
     println!("cargo:rerun-if-changed=src/audio_mute_windows.c");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-env-changed=TP_DARWIN_STUBS_SHA256");
         cc::Build::new()
             .file("src/processes/macos_inspect.c")
             .compile("tpui_macos_inspect");
-        cc::Build::new()
-            .file("src/alerts_macos.m")
-            .flag("-fobjc-arc")
-            .compile("tpui_macos_alerts");
         println!("cargo:rustc-link-lib=framework=IOKit");
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
-        println!("cargo:rustc-link-lib=framework=Foundation");
-        println!("cargo:rustc-link-lib=framework=UserNotifications");
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         cc::Build::new()
@@ -195,6 +189,14 @@ fn main() {
         .file("../ghostty/tpui.c")
         .compile("tpui_ghostty_bridge");
     println!("cargo:rustc-link-search=native={}", lib.display());
-    println!("cargo:rustc-link-lib=static={}", terminal_library().0);
+    let (name, archive) = terminal_library();
+    if is_target("CARGO_CFG_TARGET_OS", "macos") {
+        // The macOS linker may select the adjacent dylib when it searches by name.
+        let archive = lib.join(archive);
+        println!("cargo:rerun-if-changed={}", archive.display());
+        println!("cargo:rustc-link-arg={}", archive.display());
+    } else {
+        println!("cargo:rustc-link-lib=static={name}");
+    }
     println!("cargo:rustc-cfg=tpui_ghostty");
 }

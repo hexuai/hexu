@@ -5,8 +5,7 @@ thread_local! {
 }
 
 // AppKit invokes menu actions on the same main thread as the winit event loop.
-#[unsafe(no_mangle)]
-pub extern "C" fn tpui_menu_key(letter: u8) {
+pub fn menu_key(letter: u8) {
     let Some(key) = egui::Key::from_name(&char::from(letter).to_ascii_uppercase().to_string())
     else {
         return;
