@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -13,7 +17,16 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "./cli.ts";
-import { BUNDLED_MARKER, SEEDED_STATE_FILE, detectSortieBinary, syncBundledPlugins } from "./plugins.ts";
+import {
+  BUNDLED_MARKER,
+  LEGACY_BUNDLED_STATE_FILE,
+  SEEDED_STATE_FILE,
+  detectSortieBinary,
+  hasBundledPlugins,
+  hasTurboPaseoPluginState,
+  isUnmigratedExistingPaseoHome,
+  syncBundledPlugins,
+} from "./plugins.ts";
 import { stageBundledPlugins } from "../scripts/stage-bundled-plugins.ts";
 
 const tempRoots: string[] = [];
@@ -546,5 +559,256 @@ describe("tp plugins sync CLI parsing", () => {
       chmodSync(binPath, 0o755);
       expect(detectSortieBinary({ PATH: emptyBin }, fakeHome, "linux", [])).toBe(true);
     }
+  });
+});
+
+describe("isUnmigratedExistingPaseoHome", () => {
+  test("returns false for missing, empty, or plugin-only homes", () => {
+    const root = makeRoot();
+    expect(isUnmigratedExistingPaseoHome(join(root, "does-not-exist"))).toBe(false);
+
+    const emptyHome = join(root, "empty-home");
+    mkdirSync(emptyHome, { recursive: true });
+    expect(isUnmigratedExistingPaseoHome(emptyHome)).toBe(false);
+
+    const userPluginOnly = join(root, "plugin-only");
+    mkdirSync(join(userPluginOnly, "plugins", "custom"), { recursive: true });
+    writeFileSync(join(userPluginOnly, "plugins", "custom", "index.server.ts"), "export default {};\n");
+    expect(isUnmigratedExistingPaseoHome(userPluginOnly)).toBe(false);
+  });
+
+  test("returns true when regular Paseo files exist without TurboPaseo plugin state", () => {
+    const root = makeRoot();
+    for (const marker of [
+      "config.json",
+      "paseo.db",
+      "daemon.sqlite",
+      "daemon.pid",
+      "paseo.pid",
+      "daemon.sock",
+      "paseo.sock",
+    ]) {
+      const home = join(root, `existing-${marker.replace(/\./g, "-")}`);
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, marker), "existing-data");
+      expect(isUnmigratedExistingPaseoHome(home)).toBe(true);
+      expect(hasTurboPaseoPluginState(home)).toBe(false);
+    }
+  });
+
+  test("returns false once TurboPaseo plugin state or bundled markers exist", () => {
+    const root = makeRoot();
+
+    const withSeededState = join(root, "seeded-state");
+    mkdirSync(join(withSeededState, "plugins"), { recursive: true });
+    writeFileSync(join(withSeededState, "config.json"), '{"version":1}\n');
+    writeFileSync(join(withSeededState, "plugins", SEEDED_STATE_FILE), '{"version":1,"seeded":["sortie"]}\n');
+    expect(hasTurboPaseoPluginState(withSeededState)).toBe(true);
+    expect(isUnmigratedExistingPaseoHome(withSeededState)).toBe(false);
+
+    const withLegacyState = join(root, "legacy-state");
+    mkdirSync(withLegacyState, { recursive: true });
+    writeFileSync(join(withLegacyState, "config.json"), '{"version":1}\n');
+    writeFileSync(join(withLegacyState, LEGACY_BUNDLED_STATE_FILE), '{"version":1}\n');
+    expect(hasTurboPaseoPluginState(withLegacyState)).toBe(true);
+    expect(isUnmigratedExistingPaseoHome(withLegacyState)).toBe(false);
+
+    const withPluginMarker = join(root, "plugin-marker");
+    mkdirSync(join(withPluginMarker, "plugins", "sortie"), { recursive: true });
+    writeFileSync(join(withPluginMarker, "paseo.db"), "sqlite-bytes");
+    writeFileSync(join(withPluginMarker, "plugins", "sortie", BUNDLED_MARKER), '{"version":1,"id":"sortie"}\n');
+    expect(hasTurboPaseoPluginState(withPluginMarker)).toBe(true);
+    expect(isUnmigratedExistingPaseoHome(withPluginMarker)).toBe(false);
+  });
+
+  test("hasBundledPlugins reflects whether a release contains valid bundled plugins", () => {
+    const root = makeRoot();
+    const emptyRelease = join(root, "release-empty");
+    mkdirSync(emptyRelease, { recursive: true });
+    expect(hasBundledPlugins(emptyRelease)).toBe(false);
+
+    const withPlugins = join(root, "release-bundled");
+    writePlugin(join(withPlugins, "plugins"), "sortie", { "index.server.ts": "export default 1;\n" });
+    expect(hasBundledPlugins(withPlugins)).toBe(true);
+  });
+});
+
+describe("tp install safe side-by-side preservation", () => {
+  const TP_ENTRY = resolve(import.meta.dir, "index.ts");
+
+  function writeMockRelease(dir: string, name: string, pluginVer: string, includeUi: boolean): string {
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, name);
+    const body = [
+      "#!/bin/sh",
+      'case "$1" in --unpack=*) ;; *) exit 1 ;; esac',
+      'mkdir "${1#--unpack=}" && cd "${1#--unpack=}" || exit 1',
+      `printf '#!/bin/sh\\necho paseo-tp-${pluginVer}\\n' > paseo-tp`,
+      "chmod 755 paseo-tp",
+      'printf \'{"version":"0.23.0"}\' > package.json',
+      "mkdir -p plugins/sortie plugins/paseo-alias",
+      'printf \'{"id":"sortie"}\' > plugins/sortie/paseo-plugin.json',
+      `printf 'sortie-${pluginVer}\\n' > plugins/sortie/index.server.ts`,
+      'printf \'{"id":"paseo-alias"}\' > plugins/paseo-alias/paseo-plugin.json',
+      `printf 'alias-${pluginVer}\\n' > plugins/paseo-alias/index.server.ts`,
+      "",
+    ].join("\n");
+    writeFileSync(file, body);
+    chmodSync(file, 0o755);
+    const digest = createHash("sha256").update(readFileSync(file)).digest("hex");
+    writeFileSync(`${file}.sha256`, `${digest}  ${name}\n`);
+
+    if (includeUi && process.platform === "linux" && process.arch === "x64") {
+      const uiName = "tpui-linux-x64";
+      const uiFile = join(dir, uiName);
+      const uiBody = [
+        "#!/bin/sh",
+        'case "$1" in',
+        '  --version) echo "tpui 0.23.0"; exit 0 ;;',
+        "  desktop-files)",
+        '    printf \'[Desktop Entry]\\nName=TurboPaseo\\nExec=tpui\\nIcon=tpui\\n\' > "$2/turbopaseo.desktop"',
+        '    : > "$2/tpui.png"',
+        "    exit 0 ;;",
+        "  *) exit 1 ;;",
+        "esac",
+        "",
+      ].join("\n");
+      writeFileSync(uiFile, uiBody);
+      chmodSync(uiFile, 0o755);
+      const uiDigest = createHash("sha256").update(readFileSync(uiFile)).digest("hex");
+      writeFileSync(`${uiFile}.sha256`, `${uiDigest}  ${uiName}\n`);
+    }
+    return file;
+  }
+
+  function runTp(home: string, prefix: string, paseoHome: string, args: string[]) {
+    return spawnSync(process.execPath, [TP_ENTRY, ...args], {
+      env: {
+        ...process.env,
+        HOME: home,
+        XDG_CONFIG_HOME: join(home, ".config"),
+        TP_PREFIX: prefix,
+        PASEO_HOME: paseoHome,
+      },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
+
+  test("preserves existing regular Paseo install byte-for-byte until tp plugins sync or tp migrate", () => {
+    if (process.platform === "win32") return;
+    const root = makeRoot();
+    const home = join(root, "home");
+    const prefix = join(home, ".local");
+    const binDir = join(prefix, "bin");
+    const paseoHome = join(home, ".paseo");
+    const systemdDir = join(home, ".config", "systemd", "user");
+    const appsDir = join(prefix, "share", "applications");
+
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(paseoHome, { recursive: true });
+    mkdirSync(systemdDir, { recursive: true });
+    mkdirSync(appsDir, { recursive: true });
+
+    const existingPaseoBin = join(binDir, "paseo");
+    const existingConfig = join(paseoHome, "config.json");
+    const existingDb = join(paseoHome, "paseo.db");
+    const existingService = join(systemdDir, "paseo.service");
+    const existingDesktop = join(appsDir, "paseo.desktop");
+
+    const origBinBytes = Buffer.from("#!/bin/sh\necho regular-paseo\n");
+    const origConfigBytes = Buffer.from('{\n  "version": 1,\n  "daemon": { "listen": "127.0.0.1:6767" }\n}\n');
+    const origDbBytes = Buffer.from("SQLite format 3\0regular-paseo-db-bytes");
+    const origServiceBytes = Buffer.from("[Unit]\nDescription=Regular Paseo\n[Service]\nExecStart=/usr/bin/paseo daemon run\n");
+    const origDesktopBytes = Buffer.from("[Desktop Entry]\nName=Paseo\nExec=paseo\n");
+
+    writeFileSync(existingPaseoBin, origBinBytes);
+    chmodSync(existingPaseoBin, 0o755);
+    writeFileSync(existingConfig, origConfigBytes);
+    writeFileSync(existingDb, origDbBytes);
+    writeFileSync(existingService, origServiceBytes);
+    writeFileSync(existingDesktop, origDesktopBytes);
+
+    const rel1 = writeMockRelease(join(root, "dist-v1"), "paseo-tp-v1", "v1", true);
+    const res1 = runTp(home, prefix, paseoHome, ["-o", "text", "install", rel1]);
+    expect(res1.status).toBe(0);
+
+    // Existing regular Paseo files stay byte-for-byte untouched.
+    expect(Buffer.compare(readFileSync(existingPaseoBin), origBinBytes)).toBe(0);
+    expect(lstatSync(existingPaseoBin).isSymbolicLink()).toBe(false);
+    expect(Buffer.compare(readFileSync(existingConfig), origConfigBytes)).toBe(0);
+    expect(Buffer.compare(readFileSync(existingDb), origDbBytes)).toBe(0);
+    expect(Buffer.compare(readFileSync(existingService), origServiceBytes)).toBe(0);
+    expect(Buffer.compare(readFileSync(existingDesktop), origDesktopBytes)).toBe(0);
+    expect(existsSync(join(paseoHome, "plugins"))).toBe(false);
+
+    // Migration guidance printed to stderr.
+    expect(res1.stderr).toContain("existing Paseo installation detected");
+    expect(res1.stderr).toContain("tp migrate");
+    expect(res1.stderr).toContain("tp plugins sync");
+
+    // TurboPaseo binaries installed cleanly side-by-side.
+    expect(existsSync(join(binDir, "paseo-tp"))).toBe(true);
+    expect(lstatSync(join(binDir, "paseo-tp")).isSymbolicLink()).toBe(true);
+    if (process.platform === "linux" && process.arch === "x64") {
+      expect(existsSync(join(binDir, "tpui"))).toBe(true);
+      expect(lstatSync(join(binDir, "tpui")).isSymbolicLink()).toBe(true);
+      expect(existsSync(join(appsDir, "turbopaseo.desktop"))).toBe(true);
+    }
+
+    // Explicit `tp plugins sync` seeds bundled plugins and preserves existing config fields.
+    const syncRes = runTp(home, prefix, paseoHome, ["plugins", "sync", "--home", paseoHome]);
+    expect(syncRes.status).toBe(0);
+    const syncData = JSON.parse(syncRes.stdout);
+    expect(syncData.seeded).toEqual(["paseo-alias", "sortie"]);
+    expect(readFileSync(join(paseoHome, "plugins", "sortie", "index.server.ts"), "utf8")).toBe("sortie-v1\n");
+    const seededCfg = JSON.parse(readFileSync(existingConfig, "utf8"));
+    expect(seededCfg.daemon.listen).toBe("127.0.0.1:6767");
+    expect(seededCfg.plugins["sortie"]).toBeDefined();
+
+    // Once seeded by TurboPaseo, subsequent `tp install` updates bundled plugins normally.
+    const rel2 = writeMockRelease(join(root, "dist-v2"), "paseo-tp-v2", "v2", false);
+    const res2 = runTp(home, prefix, paseoHome, ["-o", "text", "install", rel2]);
+    expect(res2.status).toBe(0);
+    expect(readFileSync(join(paseoHome, "plugins", "sortie", "index.server.ts"), "utf8")).toBe("sortie-v2\n");
+    expect(Buffer.compare(readFileSync(existingPaseoBin), origBinBytes)).toBe(0);
+  });
+
+  test("does not create ~/.local/bin/paseo alias on unmigrated home when bin/paseo is absent", () => {
+    if (process.platform === "win32") return;
+    const root = makeRoot();
+    const home = join(root, "home");
+    const prefix = join(home, ".local");
+    const binDir = join(prefix, "bin");
+    const paseoHome = join(home, ".paseo");
+    mkdirSync(paseoHome, { recursive: true });
+    const origConfig = Buffer.from('{"version":1}\n');
+    writeFileSync(join(paseoHome, "config.json"), origConfig);
+
+    const rel1 = writeMockRelease(join(root, "dist-v1"), "paseo-tp-v1", "v1", false);
+    const res = runTp(home, prefix, paseoHome, ["-o", "text", "install", rel1]);
+    expect(res.status).toBe(0);
+    expect(existsSync(join(binDir, "paseo-tp"))).toBe(true);
+    expect(existsSync(join(binDir, "paseo"))).toBe(false);
+    expect(Buffer.compare(readFileSync(join(paseoHome, "config.json")), origConfig)).toBe(0);
+    expect(existsSync(join(paseoHome, "plugins"))).toBe(false);
+  });
+
+  test("seeds bundled plugins normally on a fresh home", () => {
+    if (process.platform === "win32") return;
+    const root = makeRoot();
+    const home = join(root, "home");
+    const prefix = join(home, ".local");
+    const binDir = join(prefix, "bin");
+    const paseoHome = join(home, ".paseo");
+    mkdirSync(home, { recursive: true });
+
+    const rel1 = writeMockRelease(join(root, "dist-v1"), "paseo-tp-v1", "v1", false);
+    const res = runTp(home, prefix, paseoHome, ["-o", "text", "install", rel1]);
+    expect(res.status).toBe(0);
+    expect(readFileSync(join(paseoHome, "plugins", "sortie", "index.server.ts"), "utf8")).toBe("sortie-v1\n");
+    expect(existsSync(join(paseoHome, "plugins", SEEDED_STATE_FILE))).toBe(true);
+    expect(existsSync(join(paseoHome, "config.json"))).toBe(true);
+    expect(readlinkSync(join(binDir, "paseo"))).toBe(join(prefix, "opt", "turbopaseo", "current", "paseo-tp"));
   });
 });

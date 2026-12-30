@@ -1117,4 +1117,36 @@ describe("tp migrate", () => {
     expect(existsSync(legacyDesktop)).toBe(true);
     expect(readFileSync(legacyDesktop, "utf8")).toBe(custom);
   });
+
+  test("seeds bundled plugins during tp migrate --fix on an unmigrated existing Paseo home", async () => {
+    const f = makeFixture();
+    const bundledDir = join(f.releaseDir, "plugins", "paseo-alias");
+    mkdirSync(bundledDir, { recursive: true });
+    writeFileSync(join(bundledDir, "paseo-plugin.json"), JSON.stringify({ id: "paseo-alias", name: "paseo-alias" }) + "\n");
+    writeFileSync(join(bundledDir, "index.server.ts"), "export default { version: 1 };\n");
+    writeFileSync(join(f.paseoHome, "paseo.db"), "sqlite-bytes");
+    const origConfig = readFileSync(join(f.paseoHome, "config.json"));
+
+    const dry = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: true, includeDaemon: false });
+    expect(dry.findings.some((item) => item.id === "plugins.bundled_unseeded")).toBe(true);
+    expect(dry.actions.some((item) => item.id === "plugins.sync_bundled")).toBe(true);
+    expect(dry.applied).toEqual([]);
+    expect(Buffer.compare(readFileSync(join(f.paseoHome, "config.json")), origConfig)).toBe(0);
+    expect(existsSync(join(f.paseoHome, "plugins"))).toBe(false);
+
+    const applied = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
+    expect(applied.changed).toBe(true);
+    expect(applied.applied.some((item) => item.id === "plugins.sync_bundled")).toBe(true);
+    expect(existsSync(join(f.paseoHome, "plugins", "paseo-alias", ".turbopaseo-bundled"))).toBe(true);
+    expect(existsSync(join(f.paseoHome, "plugins", ".turbopaseo-seeded.json"))).toBe(true);
+    const updatedCfg = JSON.parse(readFileSync(join(f.paseoHome, "config.json"), "utf8"));
+    expect(updatedCfg.daemon.listen).toBe("127.0.0.1:6767");
+    expect(updatedCfg.plugins["paseo-alias"]).toBeDefined();
+
+    // Re-running is idempotent once seeded.
+    const repeat = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
+    expect(repeat.findings.some((item) => item.id === "plugins.bundled_unseeded")).toBe(false);
+    expect(repeat.applied).toEqual([]);
+    expect(repeat.changed).toBe(false);
+  });
 });

@@ -28,7 +28,7 @@ import { fail } from "./errors.ts";
 import { acquireLockFile, flushDir, flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
 import type { LockHandle } from "./files.ts";
 import { defaultMigrateContext, emitMigrateReport, runMigrate } from "./migrate.ts";
-import { syncBundledPlugins } from "./plugins.ts";
+import { isUnmigratedExistingPaseoHome, syncBundledPlugins } from "./plugins.ts";
 import type { SyncBundledPluginsResult } from "./plugins.ts";
 import { CONFIG, DAEMON_SETTINGS, MOUNTS, normalizeDaemonSetting, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import type { DaemonSettingName } from "./settings.ts";
@@ -285,7 +285,7 @@ function checkPaseoLink(): void {
   }
 }
 
-function linkPaseo(): boolean {
+function linkPaseo(opts?: { skipNewAlias?: boolean }): boolean {
   const binary = neededPaseo();
   let changed = false;
   for (const link of [PASEO_LINK, ALIAS_LINK]) {
@@ -293,6 +293,9 @@ function linkPaseo(): boolean {
     if (target === binary) continue;
     if (target === "") {
       warn(`left ${link}, not a turbopaseo link; the installed Paseo is ${PASEO_LINK}`);
+      continue;
+    }
+    if (link === ALIAS_LINK && target === undefined && opts?.skipNewAlias) {
       continue;
     }
     mkdirSync(BIN, { recursive: true });
@@ -374,7 +377,12 @@ function removeUi(): boolean {
 }
 
 /** Makes a release from the files that `put` writes into the folder it is given, and makes it current. */
-async function unpack(tag: string, uiSpec: UiAssetSpec | undefined, put: (folder: string) => Promise<void>): Promise<boolean> {
+async function unpack(
+  tag: string,
+  uiSpec: UiAssetSpec | undefined,
+  put: (folder: string) => Promise<void>,
+  opts?: { skipNewAlias?: boolean },
+): Promise<boolean> {
   checkPaseoLink();
   const stage = join(OPT, ".stage");
   rmSync(stage, { recursive: true, force: true });
@@ -403,7 +411,7 @@ async function unpack(tag: string, uiSpec: UiAssetSpec | undefined, put: (folder
   flushTree(files);
   renameSync(files, join(OPT, release));
   rmSync(stage, { recursive: true, force: true });
-  activateRelease(release);
+  activateRelease(release, opts);
   return uiInstalled;
 }
 
@@ -467,7 +475,7 @@ function unpackUi(file: string, files: string, spec: UiAssetSpec): boolean {
   return false;
 }
 
-function activateRelease(release: string): void {
+function activateRelease(release: string, opts?: { skipNewAlias?: boolean }): void {
   checkPaseoLink();
   const previous = currentRelease();
   const previousTag = installedTag();
@@ -483,7 +491,7 @@ function activateRelease(release: string): void {
   const record = join(OPT, "release");
   if (tag === undefined) rmSync(record, { force: true });
   else replaceFile(record, `${tag}\n`);
-  linkPaseo();
+  linkPaseo(opts);
   linkUi();
 }
 
@@ -707,7 +715,10 @@ async function updateUiOnly(tag: string, appImageFlag: boolean): Promise<boolean
 }
 
 /** Installs a release. Returns `{ paseoChanged, tpuiChanged }`. */
-async function install(tag: string, opts?: { appImage?: boolean; includeUi?: boolean }): Promise<{ paseoChanged: boolean; tpuiChanged: boolean }> {
+async function install(
+  tag: string,
+  opts?: { appImage?: boolean; includeUi?: boolean; skipNewAlias?: boolean },
+): Promise<{ paseoChanged: boolean; tpuiChanged: boolean }> {
   checkPaseoLink();
   const includeUi = opts?.includeUi ?? true;
   const useAppImage = includeUi && preferAppImage(opts?.appImage === true);
@@ -716,7 +727,7 @@ async function install(tag: string, opts?: { appImage?: boolean; includeUi?: boo
 
   if (installedTag() === tag && installedPaseo() !== undefined && current !== undefined) {
     await fetchTranscribe(join(OPT, current));
-    const linkedPaseo = linkPaseo();
+    const linkedPaseo = linkPaseo({ skipNewAlias: opts?.skipNewAlias });
     let tpuiChanged = false;
     if (includeUi && uiSpec !== undefined) {
       if (uiSpec.isMacDmg) {
@@ -735,23 +746,28 @@ async function install(tag: string, opts?: { appImage?: boolean; includeUi?: boo
   }
 
   let uiInstalled = false;
-  await unpack(tag, uiSpec, async (folder) => {
-    writeFileSync(join(folder, PASEO_FILE), await download(tag, PASEO_FILE));
-    if (uiSpec !== undefined && !uiSpec.isMacDmg) {
-      if (uiSpec.isWindowsExe) {
-        const sum = await tryFetchSha256(tag, uiSpec.asset);
-        if (sum === undefined) {
-          warn(`${uiSpec.asset} is not published for ${tag}; installed paseo-tp without tpui`);
+  await unpack(
+    tag,
+    uiSpec,
+    async (folder) => {
+      writeFileSync(join(folder, PASEO_FILE), await download(tag, PASEO_FILE));
+      if (uiSpec !== undefined && !uiSpec.isMacDmg) {
+        if (uiSpec.isWindowsExe) {
+          const sum = await tryFetchSha256(tag, uiSpec.asset);
+          if (sum === undefined) {
+            warn(`${uiSpec.asset} is not published for ${tag}; installed paseo-tp without tpui`);
+          } else {
+            writeFileSync(join(folder, uiSpec.asset), await download(tag, uiSpec.asset, sum));
+            uiInstalled = true;
+          }
         } else {
-          writeFileSync(join(folder, uiSpec.asset), await download(tag, uiSpec.asset, sum));
+          writeFileSync(join(folder, uiSpec.asset), await download(tag, uiSpec.asset));
           uiInstalled = true;
         }
-      } else {
-        writeFileSync(join(folder, uiSpec.asset), await download(tag, uiSpec.asset));
-        uiInstalled = true;
       }
-    }
-  });
+    },
+    { skipNewAlias: opts?.skipNewAlias },
+  );
   let macChanged = false;
   if (includeUi && uiSpec?.isMacDmg) {
     macChanged = await updateMacUi(tag, false);
@@ -760,7 +776,7 @@ async function install(tag: string, opts?: { appImage?: boolean; includeUi?: boo
 }
 
 /** Installs the files of `make dist`: a paseo-tp, and the tpui beside it if there is one. Returns their tag. */
-async function installLocal(file: string, appImageFlag: boolean): Promise<string> {
+async function installLocal(file: string, appImageFlag: boolean, opts?: { skipNewAlias?: boolean }): Promise<string> {
   const uiSpec = resolveUiSpec(appImageFlag);
   const ui = uiSpec === undefined || uiSpec.isMacDmg ? undefined : join(dirname(file), uiSpec.asset);
   const files = ui !== undefined && existsSync(ui) ? [file, ui] : [file];
@@ -770,10 +786,15 @@ async function installLocal(file: string, appImageFlag: boolean): Promise<string
     if (sha256(readFileSync(path)) !== sum) fail("checksum", `checksum mismatch for ${path}`, "build it again: make dist");
   }
   const tag = `local:${basename(file)}`;
-  await unpack(tag, uiSpec, async (folder) => {
-    copyFileSync(file, join(folder, PASEO_FILE));
-    if (files.length > 1 && uiSpec !== undefined) copyFileSync(files[1], join(folder, uiSpec.asset));
-  });
+  await unpack(
+    tag,
+    uiSpec,
+    async (folder) => {
+      copyFileSync(file, join(folder, PASEO_FILE));
+      if (files.length > 1 && uiSpec !== undefined) copyFileSync(files[1], join(folder, uiSpec.asset));
+    },
+    opts,
+  );
   return tag;
 }
 
@@ -1055,9 +1076,22 @@ function reportPluginSyncNotes(paseoHome: string, sync: SyncBundledPluginsResult
   if (parts.length > 0) note(`${parts.join(", ")} in ${join(paseoHome, "plugins")}`);
 }
 
+function reportUnmigratedHomeNotice(paseoHome: string): void {
+  note(
+    `existing Paseo installation detected in ${paseoHome}; left config.json and plugins untouched`,
+  );
+  note(
+    `run "tp migrate" when ready to migrate to the TurboPaseo daemon, or "tp plugins sync" to seed bundled plugins explicitly`,
+  );
+}
+
 function syncActiveReleasePlugins(paseoHome: string, tagOverride?: string): SyncBundledPluginsResult | undefined {
   const current = currentRelease();
   if (current === undefined) return undefined;
+  if (isUnmigratedExistingPaseoHome(paseoHome)) {
+    reportUnmigratedHomeNotice(paseoHome);
+    return undefined;
+  }
   const releaseDir = join(OPT, current);
   const tag = tagOverride ?? installedTag() ?? current;
   const sync = syncBundledPlugins({ releaseDir, paseoHome, tag });
@@ -1074,12 +1108,13 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const appImage = args.appimage === "true";
       if (appImage && HOST !== "linux-x64") fail("unsupported", "--appimage is supported on Linux x64 only");
       const tag = file === undefined ? await latestTag() : `local:${basename(file)}`;
+      const preserveExistingHome = isUnmigratedExistingPaseoHome(directory);
       const changed = await locked(async () => {
         let installedChanged: boolean;
         if (file !== undefined) {
-          installedChanged = (await installLocal(file, appImage)) === tag;
+          installedChanged = (await installLocal(file, appImage, { skipNewAlias: preserveExistingHome })) === tag;
         } else {
-          const { paseoChanged, tpuiChanged } = await install(tag, { appImage });
+          const { paseoChanged, tpuiChanged } = await install(tag, { appImage, skipNewAlias: preserveExistingHome });
           installedChanged = paseoChanged || tpuiChanged;
         }
         const pluginsSync = syncActiveReleasePlugins(directory, tag);
@@ -1088,7 +1123,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const path = join(OPT, currentRelease() ?? "current");
       result({ tag, path, changed }, changed ? `installed Paseo ${tag} in ${path}` : `Paseo ${tag} is installed already`);
       if (changed && managedUiBinary() !== undefined) note("open the desktop client: tpui");
-      if (changed) note("start the daemon with tp start, or switch a running daemon with tp restart");
+      if (changed && !preserveExistingHome) note("start the daemon with tp start, or switch a running daemon with tp restart");
       return;
     }
     case "update": {
@@ -1140,11 +1175,12 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       let paseoChanged = false;
       let tpuiChanged = false;
       let pluginsChanged = false;
+      const preserveExistingHome = isUnmigratedExistingPaseoHome(directory);
       if (only === "tpui") {
         tpuiChanged = await locked(() => updateUiOnly(tag, appImage));
       } else if (only === "paseo-tp") {
         const res = await locked(async () => {
-          const updated = await install(tag, { appImage: false, includeUi: false });
+          const updated = await install(tag, { appImage: false, includeUi: false, skipNewAlias: preserveExistingHome });
           const pluginsSync = syncActiveReleasePlugins(directory, tag);
           return { ...updated, pluginsChanged: pluginsSync?.changed === true };
         });
@@ -1152,7 +1188,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         pluginsChanged = res.pluginsChanged;
       } else if (only === undefined) {
         const res = await locked(async () => {
-          const updated = await install(tag, { appImage, includeUi: true });
+          const updated = await install(tag, { appImage, includeUi: true, skipNewAlias: preserveExistingHome });
           const pluginsSync = syncActiveReleasePlugins(directory, tag);
           return { ...updated, pluginsChanged: pluginsSync?.changed === true };
         });
@@ -1256,7 +1292,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
             items.find((release) => release.tag === args.tag);
         if (!item) fail("not_found", args.tag ? `no retained release matches ${args.tag}` : "no previous release", "see: tp releases");
         if (!item.active) {
-          activateRelease(item.directory);
+          activateRelease(item.directory, { skipNewAlias: isUnmigratedExistingPaseoHome(directory) });
           syncActiveReleasePlugins(directory, item.tag ?? item.directory);
           note("switch a running daemon with tp restart");
         }
