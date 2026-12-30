@@ -9,21 +9,24 @@ use super::{
     ButtonKind, LocalAgents, Palette, RichText, STACK_ROW_WIDTH, TextButton, Ui, card, muted, row_rule,
     section_gap, section_heading, setting_row, status_row,
 };
-use crate::display::plural;
+use crate::display::{home_relative, plural};
 use crate::icons::Icon;
 use crate::motion;
 use crate::theme::{ui_font, ui_mono, ui_row};
 use crate::tp::{
-    self, ConfigChange, ConfigList, ConfigSetting, DaemonLimits, DaemonStatus, LifecycleResult, LogsResult,
-    MigrateReport, ReleasesList, Report, RollbackResult, StatusReport, TpCli, Trouble,
+    self, ConfigChange, ConfigList, ConfigSetting, DaemonLimits, DaemonRuntime, DaemonStatus,
+    DetectedRuntimes, LifecycleResult, LogsResult, MigrateReport, ReleasesList, Report,
+    RollbackResult, RuntimeInfo, RuntimeProbePaths, StatusReport, SwitchRuntimeError,
+    SwitchRuntimeOutcome, TpCli, Trouble,
 };
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, FieldStyle, IconButton, Tone, badge, command_box, confirm_dialog, copy_button, field_fill, fold_row,
-    label_at, notice, paint_cached_text, paint_spinner, paint_waiting_ring, row_galley_top, segmented_control,
-    text_field, wrapped_galley,
+    CONTROL_HEIGHT, FieldStyle, IconButton, Tone, badge, badge_width, command_box, confirm_dialog,
+    copy_button, field_fill, fold_row, label_at, notice, paint_cached_text, paint_focus_ring,
+    paint_hover, paint_icon, paint_spinner, paint_truncated_text, paint_waiting_ring,
+    row_galley_top, segmented_control, text_field, wrapped_galley,
 };
 use crossbeam_channel::{Receiver, Sender};
-use egui::{Align2, Color32, Pos2, Sense, Stroke, Vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::{HashMap, HashSet};
 
@@ -42,6 +45,9 @@ pub enum ConfirmAction {
         fixable_count: usize,
         summaries: Vec<String>,
     },
+    SwitchRuntime {
+        target: DaemonRuntime,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +58,7 @@ enum BusyLifecycle {
     Restart,
     Rollback,
     MigrateFix,
+    SwitchRuntime(DaemonRuntime),
 }
 
 impl BusyLifecycle {
@@ -63,15 +70,30 @@ impl BusyLifecycle {
             Self::Restart => "Restarting daemon",
             Self::Rollback => "Rolling back release",
             Self::MigrateFix => "Applying migration fixes",
+            Self::SwitchRuntime(DaemonRuntime::TurboPaseo) => "Switching to TurboPaseo",
+            Self::SwitchRuntime(DaemonRuntime::StandardPaseo) => "Switching to Standard Paseo",
         }
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FailedRuntimeSwitch {
+    target: DaemonRuntime,
+    previous: Option<DaemonRuntime>,
+    stopped_previous: bool,
+}
+
 enum JobResult {
     Status(Result<StatusReport, Trouble>),
+    Runtimes(DetectedRuntimes),
     Lifecycle {
         action: BusyLifecycle,
         result: Result<LifecycleResult, Trouble>,
+    },
+    SwitchRuntime {
+        target: DaemonRuntime,
+        previous: Option<DaemonRuntime>,
+        result: Result<SwitchRuntimeOutcome, SwitchRuntimeError>,
     },
     ConfigList(Result<ConfigList, Trouble>),
     ConfigUpdate {
@@ -106,6 +128,13 @@ pub struct DaemonControlState {
     loading_status: bool,
     busy_lifecycle: Option<BusyLifecycle>,
     lifecycle_notice: Option<(Tone, String)>,
+
+    // Runtime detection & switching
+    probe_paths: Option<RuntimeProbePaths>,
+    connected_local_runtime: Option<DaemonRuntime>,
+    runtimes: Option<DetectedRuntimes>,
+    loading_runtimes: bool,
+    failed_switch: Option<FailedRuntimeSwitch>,
 
     // Config (`tp config`)
     config: Option<Result<ConfigList, Trouble>>,
@@ -150,6 +179,11 @@ impl Default for DaemonControlState {
             loading_status: false,
             busy_lifecycle: None,
             lifecycle_notice: None,
+            probe_paths: None,
+            connected_local_runtime: None,
+            runtimes: None,
+            loading_runtimes: false,
+            failed_switch: None,
             config: None,
             loading_config: false,
             config_drafts: HashMap::new(),
@@ -200,9 +234,30 @@ impl DaemonControlState {
         Some(tag)
     }
 
+    /// Records the runtime of the currently connected local daemon (from `ServerInfo::is_turbopaseo_daemon()`).
+    pub fn set_connected_local_runtime(&mut self, runtime: Option<DaemonRuntime>) {
+        self.connected_local_runtime = runtime;
+    }
+
+    /// Active local daemon runtime resolved from `tp status`, detected runtimes, and the
+    /// currently connected local daemon.
+    pub(crate) fn effective_active_runtime(&self) -> Option<DaemonRuntime> {
+        let status = self.status.as_ref().and_then(|res| res.as_ref().ok());
+        let connected = self
+            .connected_local_runtime
+            .map(|rt| rt == DaemonRuntime::TurboPaseo);
+        tp::resolve_active_runtime(status, connected)
+            .or_else(|| self.runtimes.as_ref().and_then(|r| r.active))
+    }
+
     /// True if tests have injected a fake `tp` binary or we are outside `cfg!(test)`.
     fn can_spawn(&self) -> bool {
         !cfg!(test) || self.cli.program.is_some()
+    }
+
+    /// True if runtime detection can run on a background worker thread.
+    fn can_spawn_runtimes(&self) -> bool {
+        !cfg!(test) || self.cli.program.is_some() || self.probe_paths.is_some()
     }
 
     #[cfg(test)]
@@ -210,15 +265,42 @@ impl DaemonControlState {
         self.cli = cli;
     }
 
-    /// Triggers a refresh of status, config, and releases on background threads.
+    #[cfg(test)]
+    pub(crate) fn set_probe_paths(&mut self, paths: RuntimeProbePaths) {
+        self.probe_paths = Some(paths);
+    }
+
+    /// Triggers a refresh of status, runtimes, config, and releases on background threads.
     pub fn refresh_all(&mut self, ctx: &egui::Context) {
         self.initialized = true;
         self.refresh_status(ctx);
+        self.refresh_runtimes(ctx);
         self.refresh_config(ctx);
         self.refresh_releases(ctx);
         if self.logs_open {
             self.refresh_logs(ctx);
         }
+    }
+
+    /// Detects installed local daemon runtimes on a background worker thread.
+    pub fn refresh_runtimes(&mut self, ctx: &egui::Context) {
+        if self.loading_runtimes || !self.can_spawn_runtimes() {
+            return;
+        }
+        self.loading_runtimes = true;
+        let cli = self.cli.clone();
+        let status = self.status.as_ref().and_then(|res| res.as_ref().ok()).cloned();
+        let connected = self
+            .connected_local_runtime
+            .map(|rt| rt == DaemonRuntime::TurboPaseo);
+        let probe_paths = self.probe_paths.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        spawn_worker("tp-detect-runtimes", move || {
+            let detected = cli.detect_runtimes(status.as_ref(), connected, probe_paths.as_ref());
+            let _ = tx.send(JobResult::Runtimes(detected));
+            ctx.request_repaint();
+        });
     }
 
     /// Triggers `tp start --json` on a background thread (safe/idempotent).
@@ -346,6 +428,7 @@ impl DaemonControlState {
             BusyLifecycle::Restart => "tp-restart",
             BusyLifecycle::Rollback => "tp-rollback",
             BusyLifecycle::MigrateFix => "tp-migrate-fix",
+            BusyLifecycle::SwitchRuntime(_) => "tp-switch-runtime",
         };
         spawn_worker(name, move || {
             let result = match action {
@@ -353,11 +436,39 @@ impl DaemonControlState {
                 BusyLifecycle::Stop => cli.stop(),
                 BusyLifecycle::Reload => cli.reload(),
                 BusyLifecycle::Restart => cli.restart(),
-                BusyLifecycle::Rollback | BusyLifecycle::MigrateFix => {
-                    unreachable!("rollback and migrate fix use dedicated spawners")
+                BusyLifecycle::Rollback
+                | BusyLifecycle::MigrateFix
+                | BusyLifecycle::SwitchRuntime(_) => {
+                    unreachable!("rollback, migrate fix, and runtime switch use dedicated spawners")
                 }
             };
             let _ = tx.send(JobResult::Lifecycle { action, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_switch_runtime(&mut self, ctx: &egui::Context, target: DaemonRuntime) {
+        if self.busy_lifecycle.is_some() || !self.can_spawn_runtimes() {
+            return;
+        }
+        let previous = self.effective_active_runtime();
+        let standard_bin = self
+            .runtimes
+            .as_ref()
+            .and_then(|r| r.standard_paseo.binary.clone());
+        self.busy_lifecycle = Some(BusyLifecycle::SwitchRuntime(target));
+        self.lifecycle_notice = None;
+        self.failed_switch = None;
+        let cli = self.cli.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        spawn_worker("tp-switch-runtime", move || {
+            let result = cli.switch_runtime(target, previous, standard_bin.as_deref());
+            let _ = tx.send(JobResult::SwitchRuntime {
+                target,
+                previous,
+                result,
+            });
             ctx.request_repaint();
         });
     }
@@ -477,7 +588,70 @@ impl DaemonControlState {
             match msg {
                 JobResult::Status(res) => {
                     self.loading_status = false;
+                    if let Ok(st) = &res
+                        && let Some(runtimes) = self.runtimes.as_mut()
+                    {
+                        if st.is_installed() {
+                            runtimes.turbopaseo.installed = true;
+                            if let Some(tag) = st.tag.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                                runtimes.turbopaseo.version = Some(tag.to_owned());
+                            }
+                            if runtimes.turbopaseo.binary.is_none() && !st.link.trim().is_empty() {
+                                runtimes.turbopaseo.binary = Some(std::path::PathBuf::from(st.link.trim()));
+                            }
+                        }
+                        let connected = self
+                            .connected_local_runtime
+                            .map(|rt| rt == DaemonRuntime::TurboPaseo);
+                        runtimes.active = tp::resolve_active_runtime(Some(st), connected);
+                    }
                     self.status = Some(res);
+                }
+                JobResult::Runtimes(detected) => {
+                    self.loading_runtimes = false;
+                    self.runtimes = Some(detected);
+                }
+                JobResult::SwitchRuntime {
+                    target,
+                    previous,
+                    result,
+                } => {
+                    self.busy_lifecycle = None;
+                    match result {
+                        Ok(outcome) => {
+                            self.failed_switch = None;
+                            if let Some(runtimes) = self.runtimes.as_mut() {
+                                runtimes.active = Some(target);
+                            }
+                            if let Some(lifecycle) = outcome.lifecycle
+                                && let Some(Ok(status)) = self.status.as_mut()
+                            {
+                                status.daemon = Some(DaemonStatus {
+                                    running: lifecycle.running,
+                                    pid: lifecycle.pid,
+                                    listen: lifecycle.listen.clone(),
+                                    limits: lifecycle.limits.clone(),
+                                    ..Default::default()
+                                });
+                            }
+                            self.lifecycle_notice = Some((
+                                Tone::Success,
+                                format!("Switched local daemon to {}.", target.label()),
+                            ));
+                            self.refresh_status(ctx);
+                            self.refresh_runtimes(ctx);
+                        }
+                        Err(err) => {
+                            self.lifecycle_notice = Some((Tone::Danger, err.message));
+                            self.failed_switch = Some(FailedRuntimeSwitch {
+                                target,
+                                previous: previous.filter(|&prev| prev != target),
+                                stopped_previous: err.stopped_previous,
+                            });
+                            self.refresh_status(ctx);
+                            self.refresh_runtimes(ctx);
+                        }
+                    }
                 }
                 JobResult::Lifecycle { action, result } => {
                     self.busy_lifecycle = None;
@@ -670,7 +844,10 @@ pub(super) fn show(
 
     show_status_card(ui, p, state);
 
-    // If `tp` is not installed, stop after showing the install hint card.
+    section_gap(ui);
+    show_runtime_card(ui, p, state);
+
+    // If `tp` is not installed, stop after showing the install hint and runtime cards.
     if matches!(state.status, Some(Err(Trouble::Missing))) {
         show_confirm_dialog(ui, p, state, local_agents);
         return;
@@ -784,15 +961,7 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             }
         });
 
-        if let Some((tone, message)) = &state.lifecycle_notice {
-            ui.add_space(10.0);
-            let icon = match tone {
-                Tone::Danger => Icon::CircleAlert,
-                Tone::Success => Icon::CircleCheck,
-                _ => Icon::Info,
-            };
-            notice(ui, p, icon, *tone, message);
-        }
+        show_lifecycle_notice(ui, p, state);
 
         if let Some(Ok(st)) = &state.status {
             row_rule(ui, p);
@@ -824,6 +993,352 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             }
         }
     });
+}
+
+fn show_lifecycle_notice(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
+    let Some((tone, message)) = state.lifecycle_notice.clone() else {
+        return;
+    };
+    ui.add_space(10.0);
+    let icon = match tone {
+        Tone::Danger => Icon::CircleAlert,
+        Tone::Success => Icon::CircleCheck,
+        _ => Icon::Info,
+    };
+    notice(ui, p, icon, tone, &message);
+
+    let Some(failed) = state.failed_switch.clone() else {
+        return;
+    };
+    let busy = state.busy_lifecycle.is_some();
+    let runtimes = state.runtimes.clone();
+    let can_restore = failed.previous.is_some_and(|prev| {
+        runtimes
+            .as_ref()
+            .is_some_and(|r| r.info(prev).installed)
+    });
+    let mut trigger_target: Option<(DaemonRuntime, bool)> = None;
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+        let retry_label = format!("Retry {}", failed.target.short_label());
+        if ui
+            .add_enabled_ui(!busy, |ui| {
+                TextButton::new(ButtonKind::Primary, &retry_label)
+                    .icon(Icon::RefreshCw)
+                    .show(ui, p)
+            })
+            .inner
+            .clicked()
+        {
+            trigger_target = Some((failed.target, failed.stopped_previous));
+        }
+        if can_restore && let Some(prev) = failed.previous {
+            let restore_label = format!("Restore {}", prev.short_label());
+            if ui
+                .add_enabled_ui(!busy, |ui| {
+                    TextButton::new(ButtonKind::Secondary, &restore_label)
+                        .icon(Icon::RotateCcw)
+                        .show(ui, p)
+                })
+                .inner
+                .clicked()
+            {
+                trigger_target = Some((prev, failed.stopped_previous));
+            }
+        }
+    });
+    if let Some((target, already_stopped)) = trigger_target {
+        if already_stopped {
+            state.spawn_switch_runtime(ui.ctx(), target);
+        } else {
+            state.ask_confirm(ConfirmAction::SwitchRuntime { target });
+        }
+    }
+}
+
+fn show_runtime_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
+    section_heading(
+        ui,
+        p,
+        "Daemon runtime",
+        "Switch between native TurboPaseo and Standard Paseo on port 6767.",
+    );
+    card(ui, p, |ui| {
+        if state.loading_runtimes && state.runtimes.is_none() {
+            loading_row(ui, p, "Checking installed daemon runtimes");
+            return;
+        }
+
+        let detected = state.runtimes.clone().unwrap_or_default();
+        let active = state.effective_active_runtime();
+        let busy = state.busy_lifecycle;
+        let width = ui.available_width();
+        let mut clicked_target: Option<DaemonRuntime> = None;
+
+        if width >= STACK_ROW_WIDTH {
+            let gap = 10.0;
+            let tile_w = ((width - gap) * 0.5).floor().max(160.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for runtime in [DaemonRuntime::TurboPaseo, DaemonRuntime::StandardPaseo] {
+                    let info = detected.info(runtime);
+                    let is_active = active == Some(runtime);
+                    let is_switching_to = busy == Some(BusyLifecycle::SwitchRuntime(runtime));
+                    if runtime_option_card(
+                        ui,
+                        p,
+                        runtime,
+                        info,
+                        is_active,
+                        is_switching_to,
+                        busy.is_some(),
+                        tile_w,
+                    ) && !is_active
+                    {
+                        clicked_target = Some(runtime);
+                    }
+                }
+            });
+        } else {
+            let tile_w = width.floor().max(160.0);
+            for (index, runtime) in [DaemonRuntime::TurboPaseo, DaemonRuntime::StandardPaseo]
+                .into_iter()
+                .enumerate()
+            {
+                if index > 0 {
+                    ui.add_space(10.0);
+                }
+                let info = detected.info(runtime);
+                let is_active = active == Some(runtime);
+                let is_switching_to = busy == Some(BusyLifecycle::SwitchRuntime(runtime));
+                if runtime_option_card(
+                    ui,
+                    p,
+                    runtime,
+                    info,
+                    is_active,
+                    is_switching_to,
+                    busy.is_some(),
+                    tile_w,
+                ) && !is_active
+                {
+                    clicked_target = Some(runtime);
+                }
+            }
+        }
+
+        if let Some(target) = clicked_target {
+            state.ask_confirm(ConfirmAction::SwitchRuntime { target });
+        }
+
+        // When `tp` is missing, `show_status_card` returns early before rendering `lifecycle_notice`.
+        if matches!(state.status, Some(Err(Trouble::Missing))) {
+            show_lifecycle_notice(ui, p, state);
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn runtime_option_card(
+    ui: &mut Ui,
+    p: &Palette,
+    runtime: DaemonRuntime,
+    info: &RuntimeInfo,
+    is_active: bool,
+    is_switching_to: bool,
+    busy: bool,
+    width: f32,
+) -> bool {
+    let enabled = info.installed && !busy;
+    let icon = match runtime {
+        DaemonRuntime::TurboPaseo => Icon::Zap,
+        DaemonRuntime::StandardPaseo => Icon::Server,
+    };
+    let (badge_tone, badge_text) = if is_switching_to {
+        (Tone::Warning, "Switching")
+    } else if is_active {
+        (Tone::Success, "Active")
+    } else if info.installed {
+        (Tone::Neutral, "Installed")
+    } else {
+        (Tone::Neutral, "Not installed")
+    };
+
+    let version_line = if info.installed {
+        info.version
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| "Installed".to_owned(), str::to_owned)
+    } else {
+        match runtime {
+            DaemonRuntime::TurboPaseo => "Install tp to use the native daemon.".to_owned(),
+            DaemonRuntime::StandardPaseo => "Not found on PATH or standard folders.".to_owned(),
+        }
+    };
+    let path_line = info
+        .installed
+        .then(|| info.binary.as_deref().map(home_relative))
+        .flatten();
+    let footer_text = if is_switching_to {
+        Some((format!("Switching to {}", runtime.short_label()), p.status_warning, None))
+    } else if is_active {
+        Some(("Currently active".to_owned(), p.status_success, Some(Icon::Check)))
+    } else if info.installed {
+        Some((
+            format!("Switch to {}", runtime.short_label()),
+            p.accent_text(),
+            Some(Icon::ArrowRight),
+        ))
+    } else {
+        None
+    };
+
+    let pad = 12.0;
+    let header_h = ui_row(22.0);
+    let version_h = ui_row(18.0);
+    let path_h = ui_row(16.0);
+    let footer_h = ui_row(18.0);
+    let total_h = (pad + header_h + 6.0 + version_h + 2.0 + path_h + 8.0 + footer_h + pad).ceil();
+    let size = Vec2::new(width.floor(), total_h);
+
+    let resp = ui
+        .add_enabled_ui(enabled, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+            let radius = CornerRadius::same(8);
+            let fill = if is_active { p.surface2 } else { p.surface1 };
+            ui.painter().rect_filled(rect, radius, fill);
+            if enabled && !is_active {
+                paint_hover(ui, p, resp.id, rect, radius, resp.hovered());
+            }
+            let stroke = if is_active {
+                Stroke::new(2.0, p.accent_bright)
+            } else if enabled && (resp.hovered() || resp.has_focus()) {
+                Stroke::new(1.5, p.border_focus)
+            } else {
+                Stroke::new(1.0, p.border)
+            };
+            ui.painter()
+                .rect_stroke(rect, radius, stroke, StrokeKind::Inside);
+            if enabled {
+                paint_focus_ring(ui, p, rect.expand(2.0), &resp);
+            }
+
+            let left = rect.left() + pad;
+            let right = rect.right() - pad;
+            let inner_w = (right - left).max(1.0);
+            let header_cy = rect.top() + pad + header_h * 0.5;
+
+            let icon_tint = if is_active {
+                p.accent_bright
+            } else if info.installed {
+                p.foreground
+            } else {
+                p.foreground_muted
+            };
+            paint_icon(ui, icon, Pos2::new(left + 8.0, header_cy), 16.0, icon_tint);
+
+            let b_w = badge_width(ui, badge_text);
+            let b_h = ui_row(18.0);
+            let badge_rect = Rect::from_min_size(
+                Pos2::new((right - b_w).round(), (header_cy - b_h * 0.5).round()),
+                Vec2::new(b_w, b_h),
+            );
+            paint_inline_badge(ui, p, badge_rect, badge_tone, badge_text);
+
+            let title_x = left + 22.0;
+            let title_max_w = (badge_rect.left() - title_x - 8.0).max(1.0);
+            let title_color = if info.installed {
+                p.foreground
+            } else {
+                p.foreground_muted
+            };
+            paint_truncated_text(
+                ui.painter(),
+                title_x,
+                header_cy,
+                title_max_w,
+                runtime.label(),
+                ui_font(Weight::Medium, 13.0),
+                title_color,
+            );
+
+            let version_cy = rect.top() + pad + header_h + 6.0 + version_h * 0.5;
+            paint_truncated_text(
+                ui.painter(),
+                left,
+                version_cy,
+                inner_w,
+                &version_line,
+                ui_font(Weight::Regular, 12.0),
+                if info.installed {
+                    p.foreground
+                } else {
+                    p.foreground_muted
+                },
+            );
+
+            if let Some(path) = &path_line {
+                let path_cy = rect.top() + pad + header_h + 6.0 + version_h + 2.0 + path_h * 0.5;
+                paint_truncated_text(
+                    ui.painter(),
+                    left,
+                    path_cy,
+                    inner_w,
+                    path,
+                    ui_mono(11.0),
+                    p.foreground_muted,
+                );
+            }
+
+            if let Some((footer, color, footer_icon)) = &footer_text {
+                let footer_cy = rect.bottom() - pad - footer_h * 0.5;
+                let text_x = if let Some(ic) = footer_icon {
+                    paint_icon(ui, *ic, Pos2::new(left + 6.0, footer_cy), 13.0, *color);
+                    left + 18.0
+                } else {
+                    left
+                };
+                paint_truncated_text(
+                    ui.painter(),
+                    text_x,
+                    footer_cy,
+                    (right - text_x).max(1.0),
+                    footer,
+                    ui_font(Weight::Medium, 12.0),
+                    *color,
+                );
+            }
+
+            let accessible_name = format!("{}, {badge_text}", runtime.label());
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::RadioButton,
+                    ui.is_enabled(),
+                    is_active,
+                    accessible_name.clone(),
+                )
+            });
+            resp
+        })
+        .inner;
+
+    enabled && resp.clicked()
+}
+
+fn paint_inline_badge(ui: &Ui, p: &Palette, rect: Rect, tone: Tone, text: &str) {
+    let fill = tone.badge_fill(p);
+    let color = p.status_text(tone.color(p), p.surface1.blend(fill));
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(5), fill);
+    paint_cached_text(
+        ui.painter(),
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        ui_font(Weight::Medium, 11.0),
+        color,
+    );
 }
 
 fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
@@ -1436,6 +1951,21 @@ fn show_confirm_dialog(
             "Apply safe fixes?".to_owned(),
             TextButton::new(ButtonKind::Primary, "Apply fixes"),
         ),
+        ConfirmAction::SwitchRuntime { target } => (
+            "tp_confirm_switch_runtime",
+            format!("Switch daemon to {}?", target.label()),
+            TextButton::new(
+                if local_agents.working > 0 {
+                    ButtonKind::Danger
+                } else {
+                    ButtonKind::Primary
+                },
+                match target {
+                    DaemonRuntime::TurboPaseo => "Switch to TurboPaseo",
+                    DaemonRuntime::StandardPaseo => "Switch to Standard Paseo",
+                },
+            ),
+        ),
     };
 
     let answer = confirm_dialog(
@@ -1505,6 +2035,22 @@ fn show_confirm_dialog(
                     );
                 }
             }
+            ConfirmAction::SwitchRuntime { target } => {
+                let text = match target {
+                    DaemonRuntime::TurboPaseo => {
+                        "Stops the running Standard Paseo daemon and starts TurboPaseo on port 6767. Your projects, conversations, and settings stay in ~/.paseo."
+                    }
+                    DaemonRuntime::StandardPaseo => {
+                        "Stops the running TurboPaseo daemon and starts Standard Paseo on port 6767. Your projects, conversations, and settings stay in ~/.paseo."
+                    }
+                };
+                ui.add(egui::Label::new(muted(p, text)).wrap());
+                LocalAgents {
+                    survive_restart: false,
+                    ..local_agents
+                }
+                .show_notice(ui, p);
+            }
         },
         confirm_btn,
     );
@@ -1521,6 +2067,9 @@ fn show_confirm_dialog(
                     target_arg,
                 } => state.spawn_rollback(ui.ctx(), target_label, target_arg),
                 ConfirmAction::MigrateFix { .. } => state.spawn_migrate_fix(ui.ctx()),
+                ConfirmAction::SwitchRuntime { target } => {
+                    state.spawn_switch_runtime(ui.ctx(), target)
+                }
             }
         }
     }
@@ -1829,6 +2378,244 @@ mod tests {
             ];
             assert_eq!(told, [survive_restart, survive_restart, !survive_restart, !survive_restart], "{action:?}: {texts:?}");
         }
+    }
+
+    fn radio_node(
+        output: &egui::FullOutput,
+        label_prefix: &str,
+    ) -> Option<(Pos2, bool, bool)> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        update.nodes.iter().find_map(|(_, node)| {
+            if node.role() == egui::accesskit::Role::RadioButton
+                && node
+                    .label()
+                    .is_some_and(|label| label.starts_with(label_prefix))
+            {
+                let bounds = node.bounds()?;
+                let center = Pos2::new(
+                    ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                    ((bounds.y0 + bounds.y1) * 0.5) as f32,
+                );
+                let checked = node.toggled() == Some(egui::accesskit::Toggled::True);
+                Some((center, checked, node.is_disabled()))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn seeded_runtimes(tp_installed: bool, std_installed: bool, active: Option<DaemonRuntime>) -> DetectedRuntimes {
+        DetectedRuntimes {
+            turbopaseo: RuntimeInfo {
+                installed: tp_installed,
+                binary: tp_installed.then(|| std::path::PathBuf::from("/home/me/.local/bin/paseo-tp")),
+                version: tp_installed.then(|| "v0.23.0-tp-12".into()),
+            },
+            standard_paseo: RuntimeInfo {
+                installed: std_installed,
+                binary: std_installed.then(|| std::path::PathBuf::from("/usr/local/bin/paseo")),
+                version: std_installed.then(|| "0.23.0".into()),
+            },
+            active,
+        }
+    }
+
+    #[test]
+    fn clicking_inactive_runtime_opens_confirm_dialog_and_never_switches_immediately() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = seeded_state(true);
+        state.runtimes = Some(seeded_runtimes(true, true, Some(DaemonRuntime::TurboPaseo)));
+        state.set_connected_local_runtime(Some(DaemonRuntime::TurboPaseo));
+
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
+        let (tp_pos, tp_checked, tp_disabled) =
+            radio_node(&out, "TurboPaseo (native)").expect("TurboPaseo option rendered");
+        let (std_pos, std_checked, std_disabled) =
+            radio_node(&out, "Standard Paseo").expect("Standard Paseo option rendered");
+        assert!(tp_checked && !tp_disabled);
+        assert!(!std_checked && !std_disabled);
+
+        // Clicking the already-active runtime does not open a confirmation modal.
+        let _ = run_frame(&ctx, 760.0, click_at(tp_pos), &mut state, AT_WORK);
+        assert_eq!(state.pending_confirm, None);
+        assert_eq!(state.busy_lifecycle, None);
+
+        // Clicking the inactive installed runtime opens ConfirmAction::SwitchRuntime without starting.
+        let _ = run_frame(&ctx, 760.0, click_at(std_pos), &mut state, AT_WORK);
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
+        assert_eq!(
+            state.pending_confirm,
+            Some(ConfirmAction::SwitchRuntime {
+                target: DaemonRuntime::StandardPaseo
+            })
+        );
+        assert_eq!(state.busy_lifecycle, None);
+        assert!(button_center(&out, "Switch to Standard Paseo").is_some());
+
+        // Confirmation dialog warns about port 6767 and active local agents.
+        let texts: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("port 6767")), "{texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains("1 agent is working and will be interrupted.")),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn missing_runtime_is_disabled_with_not_installed_status() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = seeded_state(true);
+        state.runtimes = Some(seeded_runtimes(true, false, Some(DaemonRuntime::TurboPaseo)));
+        state.set_connected_local_runtime(Some(DaemonRuntime::TurboPaseo));
+
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
+        let (std_pos, std_checked, std_disabled) =
+            radio_node(&out, "Standard Paseo, Not installed").expect("disabled Standard Paseo option");
+        assert!(!std_checked);
+        assert!(std_disabled, "missing runtime must be disabled");
+
+        // Clicking a missing runtime does nothing.
+        let _ = run_frame(&ctx, 760.0, click_at(std_pos), &mut state, AT_WORK);
+        assert_eq!(state.pending_confirm, None);
+        assert_eq!(state.busy_lifecycle, None);
+    }
+
+    #[test]
+    fn failed_runtime_switch_shows_error_notice_with_retry_and_restore_buttons() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = seeded_state(true);
+        state.runtimes = Some(seeded_runtimes(true, true, Some(DaemonRuntime::TurboPaseo)));
+        state
+            .tx
+            .send(JobResult::SwitchRuntime {
+                target: DaemonRuntime::StandardPaseo,
+                previous: Some(DaemonRuntime::TurboPaseo),
+                result: Err(SwitchRuntimeError {
+                    message: "Standard Paseo failed to start: port 6767 busy".into(),
+                    stopped_previous: true,
+                }),
+            })
+            .unwrap();
+        state.poll(&ctx);
+
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
+        assert!(button_center(&out, "Retry Standard Paseo").is_some());
+        assert!(button_center(&out, "Restore TurboPaseo").is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confirmed_runtime_switch_invokes_fake_binaries_off_thread() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!(
+            "tpui-runtime-switch-ui-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let fake_tp = dir.join("tp");
+        let fake_paseo = dir.join("paseo");
+        let marker = dir.join("started-standard");
+
+        let write_exec = |path: &std::path::Path, body: &str| {
+            fs::write(path, body).unwrap();
+            let mut perms = fs::metadata(path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(path, perms).unwrap();
+        };
+
+        write_exec(
+            &fake_tp,
+            r#"#!/bin/sh
+case "$1" in
+  stop)
+    printf '{"running":false,"pid":null,"listen":null,"home":"/tmp/h","endpoint":"127.0.0.1:6767","changed":true}\n'
+    ;;
+  status)
+    printf '{"tp_version":"0.2.0","tag":"v0.23.0-tp-12","path":"/opt/tp","link":"/bin/paseo-tp","daemon":{"running":true,"pid":505,"listen":"127.0.0.1:6767","executable":"/usr/bin/node"}}\n'
+    ;;
+  *)
+    printf '{}\n'
+    ;;
+esac
+"#,
+        );
+        write_exec(
+            &fake_paseo,
+            &format!(
+                r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "0.23.0"
+  exit 0
+fi
+if [ "$1" = "daemon" ] && [ "$2" = "start" ]; then
+  touch "{marker}"
+  exit 0
+fi
+exit 0
+"#,
+                marker = marker.display()
+            ),
+        );
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = seeded_state(true);
+        state.set_cli(TpCli::with_program(&fake_tp));
+        state.set_probe_paths(RuntimeProbePaths {
+            turbopaseo_candidates: Vec::new(),
+            standard_paseo_candidates: vec![fake_paseo.clone()],
+        });
+        state.set_connected_local_runtime(Some(DaemonRuntime::TurboPaseo));
+        state.refresh_runtimes(&ctx);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            state.poll(&ctx);
+            if state.runtimes.is_some() && !state.loading_runtimes {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(state.runtimes.as_ref().unwrap().standard_paseo.installed);
+
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
+        let (std_pos, _, _) = radio_node(&out, "Standard Paseo").unwrap();
+        let _ = run_frame(&ctx, 760.0, click_at(std_pos), &mut state, AT_WORK);
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
+        assert!(!marker.exists(), "must not switch before confirmation");
+
+        let confirm_pos = button_center(&out, "Switch to Standard Paseo").unwrap();
+        let _ = run_frame(&ctx, 760.0, click_at(confirm_pos), &mut state, AT_WORK);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            state.poll(&ctx);
+            if state.busy_lifecycle.is_none() && marker.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(marker.exists(), "confirmed switch must run standard paseo daemon start");
+        assert!(matches!(state.lifecycle_notice, Some((Tone::Success, _))));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
