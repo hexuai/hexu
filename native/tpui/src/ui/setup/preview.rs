@@ -123,7 +123,7 @@ impl Feature {
                 "Ctrl+Shift+M sends one message to the agents of all panes",
             ],
             Self::Orchestration => &[
-                "Spydr splits a task into a web of smaller ones and checks each result",
+                "Spydr splits work across agents and combines the reviewed results",
                 "In the arena two agents answer the same question and a third is the judge",
                 "The agent graph shows who works on what",
             ],

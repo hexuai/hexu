@@ -14,6 +14,7 @@ use crate::state::{AgentEntry, AppState, ConnectionState};
 use crossbeam_channel::{Receiver, TryRecvError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -31,8 +32,8 @@ const READ_PATIENCE: i64 = 60;
 const LOCK_INTERVAL: i64 = 5;
 
 // Character limits for agent tree output.
-const MAX_TITLE: usize = 200;
-const MAX_DESCRIPTION: usize = 8000;
+pub const MAX_TITLE: usize = 200;
+pub const MAX_DESCRIPTION: usize = 8000;
 const MAX_REASON: usize = 400;
 const MAX_NOTES: usize = 4000;
 const MAX_ERROR: usize = 500;
@@ -41,6 +42,7 @@ const MAX_MEMORY: usize = 20;
 // Agent-count setting bounds.
 pub const AGENTS: RangeInclusive<usize> = 1..=32;
 pub const WORKERS: RangeInclusive<usize> = 1..=8;
+pub const TIMEOUT_MINUTES: RangeInclusive<u32> = 1..=24 * 60;
 pub const TASKS: RangeInclusive<usize> = 5..=500;
 /// Entries of the activity that are kept.
 const MAX_LOG: usize = 400;
@@ -169,7 +171,7 @@ impl Settings {
         self.workers = self.workers.clamp(*WORKERS.start(), *WORKERS.end());
         self.concurrency = self.concurrency.clamp(*AGENTS.start(), *AGENTS.end());
         self.max_tasks = self.max_tasks.map(|most| most.clamp(*TASKS.start(), *TASKS.end()));
-        self.timeout_minutes = self.timeout_minutes.clamp(1, 24 * 60);
+        self.timeout_minutes = self.timeout_minutes.clamp(*TIMEOUT_MINUTES.start(), *TIMEOUT_MINUTES.end());
         self.review_retries = self.review_retries.min(20);
         self.agent_retries = self.agent_retries.min(20);
     }
@@ -201,7 +203,7 @@ pub struct Task {
     pub description: String,
     /// Remaining split depth (`None` = unlimited).
     levels: Option<u32>,
-    /// Force split even if decomposer declines.
+    /// Ask the decomposer to split even a small task.
     force_split: bool,
     pub status: Status,
     /// Holds back this task and all below it.
@@ -428,12 +430,23 @@ impl Drop for Write {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct RunBadge {
+    pub active: usize,
+    pub awaiting: usize,
+}
+
 #[derive(Default)]
 pub struct Spydr {
     /// Where runs are kept. Without it they end with the app.
     pub dir: Option<PathBuf>,
     pub view: crate::ui::spydr::View,
     saved: Saved,
+    roots: Vec<TaskId>,
+    badge: OnceCell<RunBadge>,
+    shown_badge: RunBadge,
+    /// Newest first, bounded by the activity log.
+    activity: OnceCell<HashMap<TaskId, Vec<usize>>>,
     /// The daemon that the tree belongs to.
     host: Option<String>,
     /// Before the lock, so that it ends first.
@@ -468,8 +481,8 @@ impl Spydr {
         &self.saved.tasks
     }
 
-    pub fn roots(&self) -> impl Iterator<Item = TaskId> {
-        self.saved.tasks.iter().filter(|(_, task)| task.parent.is_none()).map(|(id, _)| *id)
+    pub fn roots(&self) -> &[TaskId] {
+        &self.roots
     }
 
     /// The agents at work on a task.
@@ -482,7 +495,19 @@ impl Spydr {
         &self.saved.log
     }
 
+    pub fn activity(&self, run: TaskId) -> &[usize] {
+        let rows = self.activity.get_or_init(|| {
+            let mut rows = HashMap::<_, Vec<_>>::new();
+            for (index, event) in self.saved.log.iter().enumerate().rev() {
+                rows.entry(self.root_of(event.task)).or_default().push(index);
+            }
+            rows
+        });
+        rows.get(&run).map(Vec::as_slice).unwrap_or_default()
+    }
+
     fn note(&mut self, task: TaskId, what: What, text: &str) {
+        self.activity.take();
         if self.saved.log.len() == MAX_LOG {
             self.saved.log.pop_front();
         }
@@ -498,10 +523,24 @@ impl Spydr {
         self.dir.is_some() && self.host.is_some() && self.lock.is_none()
     }
 
-    /// Results that wait for the user.
-    pub fn awaiting(&self) -> usize {
-        let waits = |task: &&Task| task.status == Status::AwaitingApproval;
-        self.saved.tasks.values().filter(waits).count()
+    /// Count each run once, even when several agents are working on it.
+    pub fn badge(&self) -> RunBadge {
+        *self.badge.get_or_init(|| {
+            let mut counts = RunBadge::default();
+            for root in &self.roots {
+                let task = &self.saved.tasks[root];
+                if task.status == Status::AwaitingApproval {
+                    counts.awaiting += 1;
+                } else if !task.status.is_terminal() && !task.paused {
+                    counts.active += 1;
+                }
+            }
+            counts
+        })
+    }
+
+    pub fn retry_save(&mut self) {
+        self.unsaved = true;
     }
 
     /// Whether the task or one above it is paused.
@@ -541,12 +580,20 @@ impl Spydr {
     }
 
     fn task(&mut self, id: TaskId) -> Option<&mut Task> {
-        self.saved.tasks.get_mut(&id)
+        let task = self.saved.tasks.get_mut(&id)?;
+        if task.parent.is_none() {
+            self.badge.take();
+        }
+        Some(task)
     }
 
     fn insert(&mut self, task: Task) -> TaskId {
         let id = self.saved.next_id;
         self.saved.next_id += 1;
+        if task.parent.is_none() {
+            self.roots.push(id);
+            self.badge.take();
+        }
         self.saved.tasks.insert(id, task);
         id
     }
@@ -604,6 +651,10 @@ impl Spydr {
     /// Deletes task subtree and stops its agents.
     pub fn delete(&mut self, id: TaskId) {
         let gone = self.subtree(id);
+        if let Ok(index) = self.roots.binary_search(&id) {
+            self.roots.remove(index);
+            self.badge.take();
+        }
         if let Some(parent) = self.saved.tasks.get(&id).and_then(|task| task.parent)
             && let Some(parent) = self.task(parent)
         {
@@ -615,6 +666,7 @@ impl Spydr {
         }
         let Saved { log, tasks, .. } = &mut self.saved;
         log.retain(|event| tasks.contains_key(&event.task));
+        self.activity.take();
         self.touch();
     }
 
@@ -1235,6 +1287,9 @@ impl Spydr {
         let Some(lock) = take_lock(&dir, &file_name(url, "lock")) else { return };
         self.lock = Some(lock);
         self.saved = load(&dir, &file_name(url, "json"));
+        self.activity.take();
+        self.roots = self.saved.tasks.iter().filter_map(|(&id, task)| task.parent.is_none().then_some(id)).collect();
+        self.badge.take();
         self.stirred = true;
     }
 
@@ -1304,6 +1359,16 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
     if !state.config.builtin_plugin_uis.use_spydr() {
         return;
     }
+    let previous = state.spydr.shown_badge;
+    advance_runs(state, ctx);
+    let badge = state.spydr.badge();
+    state.spydr.shown_badge = badge;
+    if previous != badge {
+        state.changes.pane(crate::pane::Pane::Sidebar);
+    }
+}
+
+fn advance_runs(state: &mut AppState, ctx: &egui::Context) {
     let spydr = &mut state.spydr;
     let is_open = spydr.host.as_deref() == Some(state.daemon_url.as_str()) && !spydr.is_elsewhere();
     let is_idle = spydr.saved.calls.is_empty()
@@ -1576,6 +1641,58 @@ mod tests {
     }
 
     #[test]
+    fn run_badge_reuses_counts_until_a_root_changes() {
+        let mut spydr = Spydr::default();
+        let root = spydr.submit(&draft("root"), place());
+        let children = spydr.grow(root, &["one", "two"]);
+        assert_eq!(spydr.badge().active, 1);
+        spydr.set_paused(children[0], true);
+        assert!(spydr.badge.get().is_some());
+        assert_eq!(spydr.badge().active, 1);
+        spydr.fail(children[1], "failed");
+        assert_eq!(spydr.badge(), RunBadge::default());
+        spydr.retry(root);
+        assert_eq!(spydr.badge().active, 1);
+        spydr.offer(root, "Ready");
+        assert_eq!(spydr.badge(), RunBadge { active: 0, awaiting: 1 });
+        spydr.approve(root);
+        assert_eq!(spydr.badge(), RunBadge::default());
+    }
+
+    #[test]
+    fn activity_tracks_log_eviction_and_subtree_removal() {
+        let mut spydr = Spydr::default();
+        let root = spydr.submit(&draft("root"), place());
+        let other = spydr.submit(&draft("other"), place());
+        let child = spydr.grow(root, &["one", "two"])[0];
+        let rows = spydr.activity(root);
+        assert_eq!(rows.len(), 2);
+        assert!(std::ptr::eq(rows, spydr.activity(root)));
+        for _ in 0..MAX_LOG {
+            spydr.note(child, What::Answered, "");
+        }
+        assert!(spydr.activity(other).is_empty());
+        assert_eq!(spydr.activity(root)[0], MAX_LOG - 1);
+        spydr.delete(child);
+        assert!(spydr.activity(root).is_empty());
+    }
+
+    #[test]
+    fn partial_settings_keep_defaults_and_normalize_limits() {
+        let mut settings: Settings = serde_json::from_value(json!({
+            "min_subtasks": 9, "max_subtasks": 3, "max_tasks": null,
+            "concurrency": 0, "workers": 99, "timeout_minutes": 1
+        })).unwrap();
+        settings.clamp();
+        assert_eq!(settings, Settings {
+            min_subtasks: 3, max_subtasks: 3, max_tasks: None,
+            concurrency: 1, workers: 8, timeout_minutes: 1, ..Settings::default()
+        });
+        let saved = serde_json::to_vec(&settings).unwrap();
+        assert_eq!(serde_json::from_slice::<Settings>(&saved).unwrap(), settings);
+    }
+
+    #[test]
     fn a_parent_remembers_what_a_result_says_first() {
         assert_eq!(distill("## Layout\n\nTwo columns.\n\n### Why\n#42 asks for it.\n\nMore."), "Two columns.\n#42 asks for it.");
         assert_eq!(distill("# Only a heading"), "");
@@ -1602,7 +1719,7 @@ mod tests {
         assert_eq!(Role::ALL.map(count), [3, 2, 1, 2, 0]);
         assert_eq!(worked.last(), Some(&(Role::Synthesizer, "root".into())), "a parent waits for its children");
         assert_eq!(spydr.tasks()[&root].memory, ["[a] a is done", "[b] b is done"]);
-        assert_eq!(spydr.awaiting(), 1);
+        assert_eq!(spydr.badge().awaiting, 1);
         let log: Vec<_> = spydr.log().iter().filter(|event| event.task == root).map(|event| event.what).collect();
         assert_eq!(log, [What::Submitted, What::Split, What::Answered, What::Offered]);
 
@@ -1850,11 +1967,13 @@ mod tests {
         assert!(second.is_elsewhere());
         drop(copy);
         reopen(&mut second);
+        assert_eq!(second.badge().active, 1);
         assert_eq!(second.status(root), Status::Decomposing);
         assert_eq!((&second.saved.calls[0].key, &second.saved.calls[0].stage), (&key, &Stage::Queued { not_before: 0 }));
 
         second.open_host("ws://b", 0);
         assert!(second.tasks().is_empty(), "another daemon has its own runs");
+        assert_eq!(second.badge(), RunBadge::default());
         reopen(&mut second);
         assert_eq!(second.tasks().len(), 1);
         drop(second);
@@ -1984,7 +2103,7 @@ mod tests {
         let result = Ok(page(&[("assistant_message", "The result.")]));
         let commands = turn(&mut state, Some(DaemonEvent::ArenaRead { request_id: read.unwrap(), result }));
         assert_eq!(state.spydr.tasks()[&root].result.as_deref(), Some("The result."));
-        assert_eq!(state.spydr.awaiting(), 1);
+        assert_eq!(state.spydr.badge().awaiting, 1);
         let is_archive = |command: &UiCommand| {
             matches!(command, UiCommand::Archive(ArchiveTarget::Agent(archived)) if *archived == id)
         };

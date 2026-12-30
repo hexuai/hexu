@@ -1297,7 +1297,15 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
         let (group, figure, hint) = match page {
             Page::Tasks => (Work, count(state.non_idle_count()), "View the task board · Non-idle agents"),
             Page::Schedules => (Work, count(state.active_schedule_count()), "Schedule agent runs · Active schedules"),
-            Page::Spydr => (Work, count(state.spydr.awaiting()), "Split work across agents · Awaiting approval"),
+            Page::Spydr => {
+                let badge = state.spydr.badge();
+                let hint = match (badge.active, badge.awaiting) {
+                    (_, 0) => "Split work across agents · Active runs",
+                    (0, _) => "Split work across agents · Awaiting approval",
+                    _ => "Split work across agents · Active runs and runs awaiting approval",
+                };
+                (Work, count(badge.active + badge.awaiting), hint)
+            }
             Page::Arena => (Work, count(0), "Compare two agents’ answers with a third as judge"),
             Page::Skills => (Setup, count(state.skills.inventory.update_count()), "Manage installed skills · Updates available"),
             Page::Aliases => (Setup, count(state.aliases.aliases.len()), "Manage slash commands · Saved aliases"),
@@ -1490,6 +1498,12 @@ impl<'a> NavRow<'a> {
         let left = slot.left() + indent + TEXT_COLUMN_X;
         fit::paint_text(ui.painter(), left, cy, right - left, label, ui_font(Weight::Regular, 13.0), tint);
         resp.widget_info(|| {
+            if let NavFigure::Count(count) = figure
+                && count > 0
+                && let Some((_, meaning)) = hint.split_once(" · ")
+            {
+                return egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, format!("{label}, {meaning}: {count}"));
+            }
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
         });
         if let Some(shown) = tasks_card
