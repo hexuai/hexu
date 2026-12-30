@@ -116,6 +116,7 @@ mod update;
 mod win_resource;
 mod wayland_dnd;
 mod macos9;
+mod catppuccin;
 mod win2k;
 mod winxp;
 mod worktrees;

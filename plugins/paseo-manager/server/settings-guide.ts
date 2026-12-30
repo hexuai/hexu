@@ -54,7 +54,7 @@ export const SETTINGS_GUIDE_CATALOG: readonly SettingsGuideEntry[] = [
     cli: null,
     shortcut: "Ctrl+K -> Theme",
     summary:
-      "Switch built-in themes (Light, Paseo Dark, Auto, Zinc, Midnight, Claude, Ghostty, Nikus, Pure Black, Antigravity, Afterburner, Vista Aero, Liquid Glass, Windows 2000), plugin themes, Zen Mode, and Motion.",
+      "Switch built-in themes (Light, Paseo Dark, Auto, Zinc, Midnight, Claude, Ghostty, Nikus, Pure Black, Antigravity, Afterburner, Vista Aero, Liquid Glass, Windows 2000, Catppuccin Mocha, Catppuccin Latte), plugin themes, Zen Mode, and Motion.",
     tags: ["theme", "dark", "light", "appearance", "zen", "glass", "aero", "win2k"],
   },
   {

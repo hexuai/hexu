@@ -1,4 +1,5 @@
 use crate::config::{DEFAULT_UI_FONT_SIZE, TerminalTheme};
+use crate::catppuccin;
 use crate::macos9;
 use crate::win2k;
 use crate::winxp;
@@ -97,11 +98,15 @@ pub enum ThemeKind {
         alias = "os9"
     )]
     MacOs9,
+    #[serde(alias = "catppuccin-mocha")]
+    CatppuccinMocha,
+    #[serde(alias = "catppuccin-latte")]
+    CatppuccinLatte,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -119,6 +124,8 @@ impl ThemeKind {
         Self::Windows2000,
         Self::WinXp,
         Self::MacOs9,
+        Self::CatppuccinMocha,
+        Self::CatppuccinLatte,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -140,6 +147,8 @@ impl ThemeKind {
             Self::Windows2000 => "Windows 2000",
             Self::WinXp => "Windows XP",
             Self::MacOs9 => "Mac OS 9",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::CatppuccinLatte => "Catppuccin Latte",
         }
     }
 
@@ -161,7 +170,9 @@ impl ThemeKind {
             Self::LiquidGlass => Self::Windows2000,
             Self::Windows2000 => Self::WinXp,
             Self::WinXp => Self::MacOs9,
-            Self::MacOs9 => Self::Light,
+            Self::MacOs9 => Self::CatppuccinMocha,
+            Self::CatppuccinMocha => Self::CatppuccinLatte,
+            Self::CatppuccinLatte => Self::Light,
         }
     }
 
@@ -206,6 +217,9 @@ impl ThemeKind {
             | "winxp-luna"
             | "windows-xp-luna"
             | "windows xp luna" => Some(Self::WinXp),
+            // Not "mocha" and "latte", which are the ids of the themes in Catppuccin plugins.
+            "catppuccin mocha" | "catppuccin-mocha" | "catppuccinmocha" => Some(Self::CatppuccinMocha),
+            "catppuccin latte" | "catppuccin-latte" | "catppuccinlatte" => Some(Self::CatppuccinLatte),
             _ => None,
         }
     }
@@ -235,6 +249,8 @@ impl ThemeKind {
             Self::Windows2000 => win2k::DESKTOP,
             Self::WinXp => winxp::LUNA_BLUE,
             Self::MacOs9 => macos9::THUMB,
+            Self::CatppuccinMocha => catppuccin::MOCHA_MAUVE,
+            Self::CatppuccinLatte => catppuccin::LATTE_MAUVE,
         }
     }
 
@@ -261,6 +277,7 @@ impl ThemeKind {
                 | Self::Windows2000
                 | Self::WinXp
                 | Self::MacOs9
+                | Self::CatppuccinLatte
         )
     }
 }
@@ -269,7 +286,7 @@ const fn premul(c: u8, a: u8) -> u8 {
     ((c as u16 * a as u16 + 127) / 255) as u8
 }
 
-const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+pub const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(premul(r, a), premul(g, a), premul(b, a), a)
 }
 
@@ -366,6 +383,8 @@ pub struct Palette {
     /// Draws Windows XP Luna chrome, rounded glossy buttons, orange-topped tabs and blue titlebars.
     pub winxp: bool,
     pub macos9: bool,
+    /// Colors code, terminals and selected text as the Catppuccin style guide does, see [`catppuccin`].
+    pub catppuccin: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -468,6 +487,9 @@ impl Palette {
             let c = self.surface_selected;
             return Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 88);
         }
+        if self.catppuccin {
+            return catppuccin::selection(self.dark);
+        }
         // An accent as bright as the text needs a fainter tint behind it.
         let accent = self.accent_tint(1.0);
         let tint = match (self.dark, contrast(accent, self.foreground) < 2.0) {
@@ -563,6 +585,8 @@ impl Palette {
             ThemeKind::Windows2000 => Self::windows_2000(),
             ThemeKind::WinXp => Self::windows_xp(),
             ThemeKind::MacOs9 => Self::platinum(),
+            ThemeKind::CatppuccinMocha => catppuccin::mocha(Self::dark_base()),
+            ThemeKind::CatppuccinLatte => catppuccin::latte(Self::light()),
         }
     }
 
@@ -885,6 +909,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            catppuccin: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -1395,6 +1420,7 @@ impl Palette {
             win2k: false,
             winxp: false,
             macos9: false,
+            catppuccin: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -2053,7 +2079,7 @@ mod tests {
     fn macos9_aliases_and_contrast() {
         let kind = ThemeKind::MacOs9;
         assert_eq!(ThemeKind::WinXp.next(), kind);
-        assert_eq!(kind.next(), ThemeKind::Light);
+        assert_eq!(kind.next(), ThemeKind::CatppuccinMocha);
         assert_eq!(serde_json::to_value(kind).unwrap(), "macOs9");
         for name in ["macos9", "macos-9", "mac-os-9", "platinum", "classic-mac", "os9", "macOs9"] {
             assert_eq!(ThemeKind::from_name(name), Some(kind));
@@ -2304,11 +2330,16 @@ impl TerminalPalette {
             TerminalTheme::GruvboxDark => Self::gruvbox_dark(),
             TerminalTheme::SolarizedDark => Self::solarized_dark(),
             TerminalTheme::Nord => Self::nord(),
+            TerminalTheme::CatppuccinMocha => catppuccin::MOCHA_TERMINAL,
+            TerminalTheme::CatppuccinLatte => catppuccin::LATTE_TERMINAL,
         }
     }
 
     /// Derives a terminal palette directly from the active TPUI app palette.
     pub fn from_app(app: &Palette) -> Self {
+        if app.catppuccin {
+            return if app.dark { catppuccin::MOCHA_TERMINAL } else { catppuccin::LATTE_TERMINAL };
+        }
         Self {
             dark: app.has_dark_terminal(),
             background: app.terminal_bg(),

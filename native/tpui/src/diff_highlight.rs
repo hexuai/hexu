@@ -424,6 +424,7 @@ pub struct DiffGalleyKey {
     win2k: bool,
     winxp: bool,
     macos9: bool,
+    catppuccin: bool,
     surface: [u8; 4],
     foreground: [u8; 4],
     foreground_extra_muted: [u8; 4],
@@ -578,6 +579,7 @@ pub fn cached_diff_galley(
         win2k: p.win2k,
         winxp: p.winxp,
         macos9: p.macos9,
+        catppuccin: p.catppuccin,
         surface: surface.to_array(),
         foreground: p.foreground.to_array(),
         foreground_extra_muted: p.foreground_extra_muted.to_array(),
@@ -1548,6 +1550,9 @@ mod tests {
             let winxp = Palette::for_theme(ThemeKind::WinXp);
             check("winxp_theme", &winxp, winxp.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             let vista = Palette::for_theme(ThemeKind::VistaAero);
+            // A plugin can have the same surfaces and text without the colours of code.
+            let catppuccin = Palette { catppuccin: true, ..base_p };
+            check("catppuccin_code", &catppuccin, base_p.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             check("vista_theme", &vista, vista.surface1, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             check("surface", &base_p, base_p.surface0, DiffLineKind::Add, line, &spans_rs, word, &font, 240.0);
             check("font_size", &base_p, base_p.surface1, DiffLineKind::Add, line, &spans_rs, word, &FontId::monospace(14.0), 240.0);

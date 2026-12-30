@@ -58,6 +58,9 @@ impl Token {
         if p.win2k {
             return self.win2k_color(p);
         }
+        if p.catppuccin {
+            return crate::catppuccin::code(self, p);
+        }
         let (dark, light) = match self {
             Self::Plain => return p.foreground,
             // The palette's own colours, which are readable on every theme's surfaces.

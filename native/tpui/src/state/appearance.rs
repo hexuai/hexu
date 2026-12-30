@@ -236,6 +236,15 @@ impl AppState {
         true
     }
 
+    /// The built-in theme that `name` stands for. Plugins had Catppuccin themes first, so the exact
+    /// id of one still means the plugin's.
+    pub fn built_in_theme(&self, name: &str) -> Option<ThemeKind> {
+        let kind = ThemeKind::from_name(name)?;
+        let is_plugin_id = matches!(kind, ThemeKind::CatppuccinMocha | ThemeKind::CatppuccinLatte)
+            && self.aot_plugins.loaded_outputs().any(|(_, out)| out.themes.iter().any(|theme| theme.id == name));
+        (!is_plugin_id).then_some(kind)
+    }
+
     pub fn set_plugin_theme(&mut self, ctx: &egui::Context, id: String) {
         self.command_center.preview_theme = None;
         self.config.active_plugin_theme = Some(id);
