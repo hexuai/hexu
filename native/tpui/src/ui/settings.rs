@@ -2,6 +2,7 @@ pub mod daemon_control;
 mod doctor;
 mod preview;
 mod search;
+pub(super) use search::wants_escape as search_wants_escape;
 pub mod updates;
 
 use crate::motion::Pill;

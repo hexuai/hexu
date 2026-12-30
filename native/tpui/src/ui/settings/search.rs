@@ -231,6 +231,14 @@ pub(super) fn highlight(ui: &mut Ui, p: &Palette, title: &str, rect: Rect) {
     }
 }
 
+fn active_field() -> Id {
+    Id::unique("settings/search_active_field")
+}
+
+pub(in crate::ui) fn wants_escape(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.data.get_temp::<Id>(active_field()).is_some_and(|id| m.had_focus_last_frame(id)))
+}
+
 pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, level: &mut SettingsLevel) -> bool {
     let id = ui.make_persistent_id("search_settings");
     let mut state = ui.data_mut(|d| d.remove_temp::<Search>(id)).unwrap_or_default();
@@ -324,6 +332,13 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
             }
         }
     }
+    ui.data_mut(|d| {
+        if picked.is_none() && !state.query.is_empty() {
+            d.insert_temp(active_field(), id);
+        } else {
+            d.remove::<Id>(active_field());
+        }
+    });
     let before = *level;
     if let Some(item) = picked {
         *section = item.section;
