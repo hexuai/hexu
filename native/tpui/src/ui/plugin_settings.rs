@@ -543,7 +543,7 @@ pub(super) fn show(
     let mut refresh = |ui: &mut Ui| {
         ui.add_enabled_ui(!gallery.busy(), |ui| {
             let label = if gallery.checking || gallery.loading {
-                "Checking…"
+                "Checking"
             } else if check {
                 "Check for updates"
             } else {
@@ -631,7 +631,7 @@ pub(super) fn show(
         if browse.filter != Filter::Discover || gallery.listings.is_some() {
             let text = if browse.filter == Filter::Updates && browse.query.is_empty() {
                 if gallery.checking || gallery.loading {
-                    "Checking for updates…"
+                    "Checking for updates"
                 } else if !check {
                     "This daemon does not support plugin update checks."
                 } else {

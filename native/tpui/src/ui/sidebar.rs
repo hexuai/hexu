@@ -631,7 +631,7 @@ pub(super) fn show_pinned_manager_row(
 
     let mut right = pin_x - 12.0;
     let status_meta: Option<(&str, egui::Color32)> = if state.manager.ensuring {
-        Some(("Opening...", row_palette.foreground_muted))
+        Some(("Opening", row_palette.foreground_muted))
     } else if state.manager.error.is_some() {
         Some(("Error", row_palette.dot_danger))
     } else {
@@ -704,7 +704,7 @@ pub(super) fn show_pinned_manager_row(
         }
         let rename_row = MenuRow {
             icon: Some(Icon::Pencil),
-            label: "Rename...",
+            label: "Rename",
             ..Default::default()
         };
         if menu_row(ui, p, rename_row).clicked() {
@@ -1105,7 +1105,7 @@ fn attention_row(
             .filter(|&secs| secs >= crate::state::QUIET_WORKING_THRESHOLD_SECS)
             .map(|secs| {
                 format!(
-                    "\nNo activity for {} — click to inspect or Stop",
+                    "\nNo activity for {}. Click to inspect or stop.",
                     crate::display::format_duration_secs((secs / 60) * 60)
                 )
             })
