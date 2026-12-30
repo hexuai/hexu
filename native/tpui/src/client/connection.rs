@@ -1049,12 +1049,13 @@ pub(super) async fn run_client_loop(
                                         });
                                     }
                                 }
-                                UiCommand::CreateTerminal { cwd, workspace, rows, cols, colors, quick } => {
+                                UiCommand::CreateTerminal { cwd, workspace, rows, cols, colors, quick, install } => {
                                     let request_id = next_req_id("terminal_new");
+                                    let command = install.as_ref().map(|run| (run.program, run.args.as_slice()));
                                     let message = crate::protocol::build_create_terminal(
-                                        &request_id, &cwd, workspace.as_deref(), (rows, cols), colors, quick.as_ref(),
+                                        &request_id, &cwd, workspace.as_deref(), (rows, cols), colors, quick.as_ref(), command,
                                     );
-                                    requests.terminal_create.insert(request_id, (cwd, quick));
+                                    requests.terminal_create.insert(request_id, (cwd, quick, install.map(|run| run.token)));
                                     pending_ops.push(TpC2sOp::RawJson(message));
                                 }
                                 other => {

@@ -6185,6 +6185,11 @@ mod tests {
         assert_eq!(reply["data"]["settings"], patch);
         assert_eq!(reply["data"]["runtimes"].as_array().unwrap().len(), 1);
         assert_eq!(reply["data"]["runtimes"][0]["backend"], "smolVm");
+        let checks = reply["data"]["setup"]["checks"].as_array().unwrap();
+        assert_eq!(checks.iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["binary", "runtime", "virtualization", "permission"]);
+        assert_eq!(checks[3]["status"], "unknown");
+        assert!(reply["data"]["setup"]["install"].is_null());
         state.daemon_url = "wss://remote.test/ws".into();
         assert!(!state.apply_manager_action(&ctx, &configure(json!({"enabled":false}))));
         assert_eq!(response(&mut rx)["ok"], false);

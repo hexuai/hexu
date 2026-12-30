@@ -384,7 +384,7 @@ pub enum DaemonEvent {
     },
     /// The daemon cannot reach the terminals of `cwd`.
     TerminalsRefused { cwd: String, error: String },
-    TerminalCreated { cwd: String, quick: Option<crate::protocol::QuickTerminalTarget>, result: Result<TerminalInfo, String> },
+    TerminalCreated { cwd: String, quick: Option<crate::protocol::QuickTerminalTarget>, installer: Option<String>, result: Result<TerminalInfo, String> },
     TerminalClosed { terminal_id: String, success: bool },
     TerminalFrame { generation: u64, frame: crate::protocol::TerminalFrame },
     TerminalResumed {

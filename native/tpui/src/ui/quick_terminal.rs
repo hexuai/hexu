@@ -331,6 +331,7 @@ pub fn toggle(ctx: &egui::Context, state: &mut AppState) {
             cols,
             colors,
             quick: Some(target),
+            install: None,
         });
     }
 }
@@ -741,6 +742,7 @@ mod tests {
             .send(DaemonEvent::TerminalCreated {
                 cwd,
                 quick: Some(target.clone()),
+                installer: None,
                 result: Ok(TerminalInfo {
                     id: target.id.clone(),
                     ..Default::default()
@@ -823,6 +825,7 @@ mod tests {
             .send(DaemonEvent::TerminalCreated {
                 cwd,
                 quick: Some(target),
+                installer: None,
                 result: Ok(TerminalInfo {
                     id: "term_daemon_1".into(),
                     name: "Quick Terminal".into(),

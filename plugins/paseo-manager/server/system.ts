@@ -30,14 +30,13 @@ export async function microvm(
   } catch (error) {
     return { ok: false, message: String(error) };
   }
-  if (action !== "inspect" && !workspace)
-    return { ok: false, message: "Specify workspaceId or workspace." };
-  const guard = preview(
-    { confirm, dryRun },
-    action === "destroy",
-    action + " smolvm in " + (workspace?.id ?? "the selected workspace"),
-  );
-  return guard ?? bridge.request("microvm", { action, workspaceId: workspace?.id, confirm });
+  if (action === "inspect") {
+    const check = preview({ dryRun }, false, "inspect smolvm in " + (workspace?.id ?? "the selected workspace"));
+    return check ?? bridge.request("microvm", { action, workspaceId: workspace?.id, confirm });
+  }
+  if (!workspace) return { ok: false, message: "Specify workspaceId or workspace." };
+  const guard = preview({ confirm, dryRun }, action === "destroy", action + " smolvm in " + workspace.id);
+  return guard ?? bridge.request("microvm", { action, workspaceId: workspace.id, confirm });
 }
 
 export async function system(

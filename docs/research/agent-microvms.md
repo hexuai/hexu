@@ -10,10 +10,10 @@ For **one CLI and RAM resume across all three OSes**, evaluate [smolvm](https://
 
 TPUI uses smolvm directly on Linux, macOS, and Windows, running a non-interactive guest command per prompt in a local workspace: one-shot or [persistent smolvm](#keep-a-smolvm-machine).
 
-1. Install smolvm and verify `smolvm machine ls` succeeds. Use a disposable, secret-free repo for the first run.
-2. Open **Settings → Experimental** (Experimental level), enable **Run agents in microVMs**, and click **Check again** after installation.
+1. Select a disposable, secret-free workspace for the first run.
+2. Open **Settings → Experimental** at the Experimental level. Enable **Run agents in microVMs** and follow [the setup checks](#set-up-smolvm).
 3. Set **Workspace** to **Protect host** (read-only share) or **Read-write** (guest can edit host files). Both mount at `/workspace` and expose hidden files, Git metadata, and project config.
-4. Set **Network** to **Offline** or **Allow** (guest networking with private addresses blocked). Host image pulls and diagnostics can still use the network.
+4. Set **Network** to **Offline** or **Allow**. With **Allow**, private addresses are blocked, but agents can still read hidden workspace files such as `.env` and send their contents over the network. Host image pulls and diagnostics can still use the network.
 5. Choose a trusted OCI image with the harness installed. Enter the guest command as a JSON array of strings (non-interactive subcommand plus any end-of-options marker). TPUI appends the prompt as one argument; configure auth separately and keep credentials out of the workspace and arguments.
 6. Open **New agent** → **New microVM agent** and click **Run in microVM**. Ask it to list the repo root and inspect the host diff before trusting edited files.
 
@@ -22,6 +22,18 @@ Text-only panel with a separate draft (ordinary chat uses the daemon). Shows out
 The composer control shows the workspace machine's state when MicroVM agents are enabled or a persistent machine is running or suspended. Click, right-click, or press Shift+F10 while focused to manage the machine or open its page. Network, workspace access, and resource choices set defaults for new machines.
 
 The launcher inherits only OS profile, search path, runtime-dir, and temp-dir variables; review the runtime's own profile and integrations before running a guest.
+
+### Set up smolvm
+
+**System checks** reports the binary, runtime health, hardware virtualization, and hypervisor access separately. **Missing** means the check found an absent component. **Failed** means the check found a problem. **Unknown** means the available evidence did not establish the result. The runtime check requires smolvm 1.39.0 or later, a successful `smolvm machine ls`, and support for resource limits. A passing setup check verifies its prerequisite only.
+
+1. Review the displayed command. TPUI uses [Arch or CachyOS `extra`](https://archlinux.org/packages/extra/x86_64/smolvm/) with `sudo pacman -S smolvm` and [Homebrew](https://github.com/smol-machines/homebrew-tap) with `brew install smol-machines/tap/smolvm` on Apple silicon. On other supported Linux hosts and x64 Windows it uses a [pinned release](https://github.com/smol-machines/smolvm/releases/tag/v1.46.5) and verifies SHA-256 before extraction.
+2. Select **Install** and confirm to run the command in a local TPUI terminal, or select **Copy** to run it yourself. Enter any sudo password directly in the terminal.
+3. TPUI rechecks setup when the install command exits and returns to the checks after a successful install if you are still viewing its terminal. On failure, review **View install terminal** and select **Retry**. Use **Recheck** after changing firmware, hypervisor settings, or permissions yourself.
+
+On Linux, check KVM availability and read/write access to `/dev/kvm`. If group membership changed, start a new login session before rechecking. On macOS, the check reads the host’s Hypervisor.framework capability and the runtime binary’s hypervisor entitlement. On Windows, check that Windows Hypervisor Platform is enabled and that the Windows hypervisor is running.
+
+Manager’s `manager_microvm_action` inspect returns the displayed checks in `data.setup.checks`. It returns the same suggested shell and command in `data.setup.install` when guided installation is available.
 
 ### Set smolvm limits
 

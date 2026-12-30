@@ -25,6 +25,7 @@ mod tabs;
 mod sidebar_prefetch;
 mod tab_prefetch;
 pub(crate) use sidebar_prefetch::SidebarHoverTarget;
+mod microvm_install;
 mod terminal;
 mod timeline;
 mod voice;
@@ -474,6 +475,7 @@ pub struct AppState {
     /// Per-split-pane terminal docks keyed by `pane_id`.
     pub split_terminal_docks: HashMap<u64, TerminalDock>,
     /// Per-terminal OSC 133 / OSC 633 command lifecycle and exit-code tracking.
+    pub(crate) microvm_install: microvm_install::MicrovmInstall,
     pub terminal_commands: HashMap<String, crate::terminal_osc::TerminalCommandTracker>,
     /// Active remote and reverse TCP port forwards over Paseo's network tunnel.
     pub port_forwards: crate::port_forward::PortForwardState,
@@ -851,6 +853,7 @@ impl AppState {
             manager: Default::default(),
             terminal_dock: TerminalDock::default(),
             split_terminal_docks: HashMap::new(),
+            microvm_install: Default::default(),
             terminal_commands: HashMap::new(),
             port_forwards: crate::port_forward::PortForwardState::default(),
             pending_terminal_pane: None,

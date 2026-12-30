@@ -1897,13 +1897,13 @@ pub(super) fn handle_inbound_session_value(
         }
         "create_terminal_response" => {
             if let Some(request) = payload.get("requestId").and_then(Value::as_str)
-                && let Some((cwd, quick)) = requests.terminal_create.remove(request)
+                && let Some((cwd, quick, installer)) = requests.terminal_create.remove(request)
             {
                 let result = payload.get("terminal")
                     .and_then(|terminal| serde_json::from_value(terminal.clone()).ok())
                     .ok_or_else(|| payload.get("error").and_then(Value::as_str)
                         .unwrap_or("Could not create terminal").to_owned());
-                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, quick, result });
+                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, quick, installer, result });
             }
         }
         "schedule/list/response" => {
@@ -2110,8 +2110,8 @@ pub(super) fn handle_inbound_session_value(
                 requests.terminals.take_if(|watch| Some(watch.request_id.as_str()) == req_id)
             {
                 emit(tx, ctx, DaemonEvent::TerminalsRefused { cwd: watch.cwd, error: reason });
-            } else if let Some((cwd, quick)) = req_id.and_then(|id| requests.terminal_create.remove(id)) {
-                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, quick, result: Err(reason) });
+            } else if let Some((cwd, quick, installer)) = req_id.and_then(|id| requests.terminal_create.remove(id)) {
+                emit(tx, ctx, DaemonEvent::TerminalCreated { cwd, quick, installer, result: Err(reason) });
             } else if let Some((agent_id, _)) = req_id.and_then(|id| requests.detaches.remove(id)) {
                 emit(tx, ctx, DaemonEvent::DetachAnswered { agent_id, result: Err(reason) });
             } else if requests.archives.contains_key(req_id.unwrap_or_default()) {
