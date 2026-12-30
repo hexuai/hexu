@@ -22,6 +22,16 @@ async function dispatch(
 
 export function layout(paseo: PaseoApi, bridge: UiBridge, input: Layout) {
   const { action, agentId, agentIds, name, groupId } = input;
+  if (action === "order_pinned_workspaces") {
+    const { workspaceId, workspace, ...args } = input;
+    return bridge.request("layout", args);
+  }
+  if (["order_tabs", "order_groups", "set_group_color", "set_group_collapsed", "resize_split"].includes(action)) {
+    // TPUI plans these previews from the same live state used for execution.
+    return workspaceTarget(paseo, input).then((ws) =>
+      bridge.request("layout", { ...input, workspaceId: ws?.id }),
+    );
+  }
   if (["switch_tab", "rename_tab", "close_tab"].includes(action) && !agentId)
     throw new Error("Specify agentId.");
   if (["rename_tab", "rename_group"].includes(action) && !name) throw new Error("Specify name.");

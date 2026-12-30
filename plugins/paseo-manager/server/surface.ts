@@ -52,7 +52,7 @@ export function surfaceTools(bridge: UiBridge): AgentToolDefinition[] {
     tool(
       bridge,
       "manager_layout_action",
-      "List chat tabs, groups and panes. Split right or down with an optional agentId, maximize, focus, swap with targetPaneId, equalize or unsplit. Create a draft tab, switch, rename or close by agentId. Group agentIds using name or groupId. Toggle vertical tabs. Confirm close_tab.",
+      "List chat tabs, groups and panes. Split right or down with an optional agentId, maximize, focus, swap with targetPaneId, equalize or unsplit. Create a draft tab, switch, rename or close by agentId. Group agentIds using name or groupId. Toggle vertical tabs. Organize with order_pinned_workspaces (daemon-wide), order_tabs or order_groups (workspace). Use order, moveBefore or moveAfter with the source id, agentId or groupId, or sortBy for a one-time sort. Use dryRun to preview the resulting order. Set group color or collapsed state by groupId and resize_split with ratio and optional paneId. Confirm close_tab.",
       layoutAction.input,
       layout,
     ),
