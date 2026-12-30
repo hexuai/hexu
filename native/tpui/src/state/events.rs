@@ -1380,11 +1380,17 @@ impl AppState {
                             }
                             _ => false,
                         };
-                        if (matches!(live.item, TimelineItem::ToolCall { .. })
-                            && self.selected_agent_id.as_deref() == Some(agent_id.as_str()))
-                            || (affects_explorer_tasks
-                                && (self.selected_agent_id.as_deref() == Some(agent_id.as_str())
-                                    || in_selected_ws))
+                        let is_selected = self.selected_agent_id.as_deref() == Some(agent_id.as_str());
+                        if is_selected
+                            && matches!(
+                                live.item,
+                                TimelineItem::ToolCall { .. } | TimelineItem::UserMessage { .. }
+                            )
+                        {
+                            self.changes.pane(crate::pane::Pane::Composer);
+                        }
+                        if (matches!(live.item, TimelineItem::ToolCall { .. }) && is_selected)
+                            || (affects_explorer_tasks && (is_selected || in_selected_ws))
                         {
                             self.changes.pane(crate::pane::Pane::Explorer);
                         }
