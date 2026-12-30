@@ -1178,9 +1178,9 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
                 let available = state.schedule_compression_available();
                 let response = show_compress_button(ui, p, &draft, available);
                 let tip = if available {
-                    "Ask Manager to shorten the task while preserving its meaning"
+                    "Ask the Manager to shorten the task and keep its meaning"
                 } else {
-                    "Requires a connected host with Manager and plugin subscriptions"
+                    "Needs a connected host that runs the Manager plugin"
                 };
                 compress = tooltip(response, p, tip, None).clicked();
             });
@@ -1238,7 +1238,7 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
 
 fn show_compress_button(ui: &mut Ui, p: &Palette, draft: &ScheduleDraft, available: bool) -> egui::Response {
     let button = if draft.compression.is_some() {
-        TextButton::new(ButtonKind::Secondary, "Compressing…").busy()
+        TextButton::new(ButtonKind::Secondary, "Compressing").busy()
     } else {
         TextButton::new(ButtonKind::Secondary, "Compress").icon(Icon::Sparkles)
     };
@@ -2366,7 +2366,7 @@ mod tests {
             click_editor_button(&ctx, &mut state, "Compress");
             compression_sub(&mut commands, "Please check the reports");
 
-            click_editor_button(&ctx, &mut state, "Compressing…");
+            click_editor_button(&ctx, &mut state, "Compressing");
             assert!(
                 commands.try_recv().is_err(),
                 "an in-flight request must disable Compress"
@@ -2493,7 +2493,7 @@ mod tests {
         );
         let toast = state.toast_text().unwrap();
         assert!(
-            toast.contains("Could not compress task") && toast.contains("Provider unavailable"),
+            toast.contains("Could not compress the task") && toast.contains("Provider unavailable"),
             "{toast}"
         );
         assert!(matches!(

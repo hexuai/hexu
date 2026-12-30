@@ -116,7 +116,7 @@ impl AppState {
             sub,
         };
         if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(command).is_ok()) {
-            self.show_toast(Toast::failed("Could not compress task").detail("Connection is closed"));
+            self.show_toast(Toast::failed("Could not compress the task").detail(crate::client::NOT_CONNECTED));
             return;
         }
         editor.compression = Some(PromptCompression { sub, edited: false });
@@ -129,11 +129,11 @@ impl AppState {
             PluginNews::Event(event) => {
                 self.send_cmd(UiCommand::PluginRpcRelease { plugin_id: PLUGIN.into(), sub });
                 event.get("prompt").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| {
-                    event.get("error").and_then(Value::as_str).unwrap_or("Manager returned an invalid reply").to_owned()
+                    event.get("error").and_then(Value::as_str).unwrap_or("The Manager returned an invalid reply").to_owned()
                 })
             }
             PluginNews::Refused(reason) => Err(reason),
-            PluginNews::Ended | PluginNews::Lost => Err("Connection to Manager ended".into()),
+            PluginNews::Ended | PluginNews::Lost => Err("The connection to the Manager ended".into()),
         };
 
         let Some(editor) = &mut self.schedules.editor else { return };
@@ -144,16 +144,16 @@ impl AppState {
         }
 
         let toast = match output {
-            Ok(prompt) if prompt.trim().is_empty() => Toast::failed("Could not compress task")
-                .detail("Manager returned an empty task"),
+            Ok(prompt) if prompt.trim().is_empty() => Toast::failed("Could not compress the task")
+                .detail("The Manager returned an empty task"),
             Ok(prompt) if prompt.trim().chars().count() < editor.prompt.trim().chars().count() => {
                 let before = editor.prompt.split_whitespace().count();
                 let after = prompt.split_whitespace().count();
                 editor.prompt = prompt;
                 Toast::done("Task compressed").detail(format!("Words {before} → {after}"))
             }
-            Ok(_) => Toast::done("Task unchanged").detail("Manager did not return a shorter task"),
-            Err(reason) => Toast::failed("Could not compress task").detail(reason),
+            Ok(_) => Toast::done("Task unchanged").detail("The Manager found no shorter wording"),
+            Err(reason) => Toast::failed("Could not compress the task").detail(reason),
         };
         self.show_toast(toast);
     }
