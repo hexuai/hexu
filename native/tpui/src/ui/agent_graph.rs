@@ -48,6 +48,8 @@ const BAR_HEIGHT: f32 = 58.0;
 const REPLAY_SECS: f64 = 30.0;
 /// Bodies with a name at once.
 const MOST_NAMES: usize = 26;
+/// Text size of the names of agents.
+const NAME_SIZE: f32 = 12.0;
 /// Rows of connections in the card.
 const LISTED: usize = 6;
 /// How far above the middle of the view the camera looks in 3D, where the disc comes closer
@@ -644,6 +646,7 @@ impl Scene<'_> {
         if let Some(sun) = self.lens.see(Vec3::default()) {
             discs.push((usize::MAX, sun.at, (25.5 * sun.scale + 4.0).powi(2)));
         }
+        let discs = NameDiscs::new(self.view, discs);
         // Names alone in the dark would be all there is until the first picture is ready.
         let mut system = None;
         if texture.is_some() {
@@ -1180,7 +1183,7 @@ impl Scene<'_> {
     }
 
     /// Finds the names that fit and fades them in, and the others out. Returns whether some still change.
-    fn place_names(&mut self, painter: &Painter, shown: &mut [Shown], selected: Option<usize>, fade: f32, discs: &[NameDisc]) -> bool {
+    fn place_names(&mut self, painter: &Painter, shown: &mut [Shown], selected: Option<usize>, fade: f32, discs: &NameDiscs) -> bool {
         let view = self.view;
         let mut taken = vec![
             Rect::from_min_size(view.min, Vec2::new(300.0, 58.0)),
@@ -1191,11 +1194,12 @@ impl Scene<'_> {
             taken.push(rect.expand(3.0));
         }
         // New labels need extra room so nearby names do not take turns as the view moves.
-        let mut fits = |rect: Rect, named: f32, body: Option<usize>| {
-            let room = if named > 0.0 { rect } else { rect.expand(4.0) };
+        let room = |rect: Rect, named: f32| if named > 0.0 { rect } else { rect.expand(4.0) };
+        let fits = |taken: &mut Vec<Rect>, rect: Rect, named: f32, body: Option<usize>| {
+            let room = room(rect, named);
             let is_free = view.contains_rect(rect)
                 && !taken.iter().any(|t| t.intersects(room))
-                && misses_discs(room, discs, body);
+                && discs.miss(room, body);
             if is_free {
                 taken.push(rect.expand(3.0));
             }
@@ -1215,7 +1219,7 @@ impl Scene<'_> {
             if self.lens.see(system.at).is_some_and(|middle| system.radius * middle.scale >= least)
                 && let Some((rect, _)) = self.system_name(painter, system, discs)
             {
-                system_named[at] = fits(rect, system.named, None);
+                system_named[at] = fits(&mut taken, rect, system.named, None);
             }
         }
         // First those one looks for, then those that show, then the largest.
@@ -1231,6 +1235,7 @@ impl Scene<'_> {
             .collect();
         order.sort_by(|(a, x), (b, y)| b.cmp(a).then(y.radius.total_cmp(&x.radius)));
         let mut body_sides = vec![None; galaxy.bodies.len()];
+        let row = painter.fonts_mut(|fonts| fonts.row_height(&ui_font(Weight::Regular, NAME_SIZE)));
         let mut names = 0;
         for ((is_selected, is_near, _, is_named), shown) in order {
             if names == MOST_NAMES {
@@ -1239,11 +1244,20 @@ impl Scene<'_> {
             let body = &galaxy.bodies[shown.body];
             let is_large = shown.radius >= if is_named { 8.0 } else { 9.0 };
             if is_near || !is_dim && (is_large || self.calls(body)) {
+                // Most have no room for any name, and to lay one out takes longer than to see that.
+                let least = self.name_spots(shown, is_selected, Vec2::new(0.0, row - 1.0));
+                let has_room = least.into_iter().flatten().any(|rect| {
+                    let room = room(rect, body.named);
+                    !taken.iter().any(|t| t.shrink(0.01).intersects(room)) && discs.may_miss(room, shown.body)
+                });
+                if !has_room {
+                    continue;
+                }
                 let Some((spots, galley)) = self.body_name(painter, shown, is_selected) else {
                     continue;
                 };
                 let side = name_side(body.name_side, |side| {
-                    spots[side as usize].is_some_and(|rect| fits(rect, body.named, Some(shown.body)))
+                    spots[side as usize].is_some_and(|rect| fits(&mut taken, rect, body.named, Some(shown.body)))
                 });
                 if let Some(side) = side
                     && let Some(rect) = spots[side as usize]
@@ -1283,7 +1297,7 @@ impl Scene<'_> {
         Some((keep_name_in_view(Rect::from_min_size(at, galley.size()), self.view)?, galley))
     }
 
-    fn system_name(&self, painter: &Painter, system: &System, discs: &[NameDisc]) -> Option<(Rect, Arc<Galley>)> {
+    fn system_name(&self, painter: &Painter, system: &System, discs: &NameDiscs) -> Option<(Rect, Arc<Galley>)> {
         // The point of the circle nearest to the viewer.
         let edge = system.at + Vec3::new(-self.lens.yaw.0, 0.0, -self.lens.yaw.1) * system.radius;
         let edge = self.lens.see(edge).filter(|edge| self.view.contains(edge.at))?;
@@ -1323,22 +1337,17 @@ impl Scene<'_> {
             return None;
         }
         let body = &self.graph.galaxy.bodies[shown.body];
-        let galley = truncated_galley(painter, &body.title, ui_font(Weight::Regular, 12.0), INK, 170.0);
-        let wide = galley.size().x + if self.calls(body) { STATUS_ICON + 5.0 } else { 0.0 };
+        let galley = truncated_galley(painter, &body.title, ui_font(Weight::Regular, NAME_SIZE), INK, 170.0);
+        Some((self.name_spots(shown, is_selected, galley.size()), galley))
+    }
+
+    /// Where a name of `size` can be, by [`NameSide`]. A larger one covers all that a smaller one does.
+    fn name_spots(&self, shown: &Shown, is_selected: bool, size: Vec2) -> [Option<Rect>; 4] {
+        let calls = self.calls(&self.graph.galaxy.bodies[shown.body]);
+        let wide = size.x + if calls { STATUS_ICON + 5.0 } else { 0.0 };
+        let high = size.y.max(if calls { crate::theme::icon_px(STATUS_ICON) } else { 0.0 });
         let below = self.name_obstacle_radius(shown, is_selected) + 7.0;
-        let at = shown.seen.at;
-        let high = galley.size().y.max(if self.calls(body) { crate::theme::icon_px(STATUS_ICON) } else { 0.0 });
-        let spots = [
-            Vec2::new(-wide * 0.5, below),
-            Vec2::new(-wide * 0.5, -below - high),
-            Vec2::new(below, -high * 0.5),
-            Vec2::new(-below - wide, -high * 0.5),
-        ];
-        let size = Vec2::new(wide, high);
-        let spots = std::array::from_fn(|side| {
-            slide_body_name(Rect::from_min_size(at + spots[side], size), self.view, side < 2)
-        });
-        Some((spots, galley))
+        spots_around(shown.seen.at, below, Vec2::new(wide, high), self.view)
     }
 
     /// Writes the names that show. Returns the project whose name is under the pointer.
@@ -1349,7 +1358,7 @@ impl Scene<'_> {
         shown: &[Shown],
         selected: Option<usize>,
         pointer: Option<Pos2>,
-        discs: &[NameDisc],
+        discs: &NameDiscs,
     ) -> Option<usize> {
         let galaxy = &self.graph.galaxy;
         let dim = self.graph.view.dim;
@@ -2021,7 +2030,86 @@ fn name_side(previous: NameSide, mut fits: impl FnMut(NameSide) -> bool) -> Opti
 
 type NameDisc = (usize, Pos2, f32);
 
-fn clear_project_name(rect: Rect, discs: &[NameDisc]) -> Rect {
+/// The spots for a name of `size` that is `below` away from the middle of its disc.
+fn spots_around(at: Pos2, below: f32, size: Vec2, view: Rect) -> [Option<Rect>; 4] {
+    let (wide, high) = (size.x, size.y);
+    let spots = [
+        Vec2::new(-wide * 0.5, below),
+        Vec2::new(-wide * 0.5, -below - high),
+        Vec2::new(below, -high * 0.5),
+        Vec2::new(-below - wide, -high * 0.5),
+    ];
+    std::array::from_fn(|side| slide_body_name(Rect::from_min_size(at + spots[side], size), view, side < 2))
+}
+
+/// The discs that names stay clear of, by the cells of a grid over the view that they touch.
+struct NameDiscs {
+    discs: Vec<NameDisc>,
+    corner: Pos2,
+    size: [usize; 2],
+    /// The last link of each cell. Links count from 1, and 0 ends them.
+    cells: Vec<usize>,
+    /// A disc, and the link before in the same cell.
+    links: Vec<(usize, usize)>,
+}
+
+impl NameDiscs {
+    const CELL: f32 = 64.0;
+
+    fn new(view: Rect, discs: Vec<NameDisc>) -> Self {
+        let size = [view.width(), view.height()].map(|side| (side / Self::CELL) as usize + 1);
+        let (cells, links) = (vec![0; size[0] * size[1]], Vec::with_capacity(discs.len() * 4));
+        let mut grid = Self { discs, corner: view.min, size, cells, links };
+        for at in 0..grid.discs.len() {
+            let (_, center, radius_squared) = grid.discs[at];
+            // A point more, because the grid rounds.
+            let around = Rect::from_center_size(center, Vec2::splat(2.0 * radius_squared.sqrt() + 2.0));
+            for cell in grid.cells_of(around) {
+                grid.links.push((at, grid.cells[cell]));
+                grid.cells[cell] = grid.links.len();
+            }
+        }
+        grid
+    }
+
+    /// What is outside the view counts to the cells at its edge.
+    fn cells_of(&self, rect: Rect) -> impl Iterator<Item = usize> + use<> {
+        let [columns, rows] = self.size;
+        let cell = |at: f32, count: usize| ((at / Self::CELL) as usize).min(count - 1);
+        let (min, max) = (rect.min - self.corner, rect.max - self.corner);
+        let across = cell(min.x, columns)..=cell(max.x, columns);
+        (cell(min.y, rows)..=cell(max.y, rows)).flat_map(move |row| across.clone().map(move |at| row * columns + at))
+    }
+
+    /// Whether `rect` and each disc pass `clears`, with the square of the distance between them and
+    /// the square of its radius. It sees only discs near `rect`, and not `own`.
+    fn all_near(&self, rect: Rect, own: Option<usize>, clears: impl Fn(f32, f32) -> bool) -> bool {
+        self.cells_of(rect).all(|cell| {
+            let mut link = self.cells[cell];
+            while link > 0 {
+                let (at, before) = self.links[link - 1];
+                let (id, center, radius_squared) = self.discs[at];
+                if Some(id) != own && !clears(rect.clamp(center).distance_sq(center), radius_squared) {
+                    return false;
+                }
+                link = before;
+            }
+            true
+        })
+    }
+
+    /// Checks whether the label clears other padded discs.
+    fn miss(&self, rect: Rect, own: Option<usize>) -> bool {
+        self.all_near(rect, own, |far, radius| far >= radius)
+    }
+
+    /// False only if no rectangle around `rect` can `miss`, with some room for rounding.
+    fn may_miss(&self, rect: Rect, own: usize) -> bool {
+        self.all_near(rect, Some(own), |far, radius| far >= radius * 0.999)
+    }
+}
+
+fn clear_project_name(rect: Rect, discs: &NameDiscs) -> Rect {
     let (page, line) = (rect.width() + 10.0, rect.height());
     [
         Vec2::ZERO,
@@ -2032,15 +2120,8 @@ fn clear_project_name(rect: Rect, discs: &[NameDisc]) -> Rect {
     ]
     .into_iter()
     .map(|offset| rect.translate(offset))
-    .find(|rect| misses_discs(rect.expand(4.0), discs, None))
+    .find(|rect| discs.miss(rect.expand(4.0), None))
     .unwrap_or(rect)
-}
-
-/// Checks whether the label clears other padded discs.
-fn misses_discs(rect: Rect, discs: &[NameDisc], own: Option<usize>) -> bool {
-    discs.iter().all(|&(id, center, radius_squared)| {
-        Some(id) == own || rect.clamp(center).distance_sq(center) >= radius_squared
-    })
 }
 
 /// Text on a soft shadow, readable on any part of the sky.
@@ -2264,26 +2345,90 @@ mod tests {
     #[test]
     fn a_project_name_moves_its_dot_clear_of_a_nearby_ring() {
         let rect = Rect::from_min_size(Pos2::new(20.0, 23.0), Vec2::new(80.0, 14.0));
-        let discs = [(0, Pos2::new(20.0, 20.0), 18.0_f32.powi(2))];
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+        let discs = NameDiscs::new(view, vec![(0, Pos2::new(20.0, 20.0), 18.0_f32.powi(2))]);
         let moved = clear_project_name(rect, &discs);
         assert!(moved.top() > rect.top());
-        assert!(misses_discs(moved.expand(4.0), &discs, None));
+        assert!(discs.miss(moved.expand(4.0), None));
 
-        let tall_ring = [(0, Pos2::new(43.0, 30.0), 40.0_f32.powi(2))];
+        let tall_ring = NameDiscs::new(view, vec![(0, Pos2::new(43.0, 30.0), 40.0_f32.powi(2))]);
         let moved = clear_project_name(rect, &tall_ring);
         assert_ne!(moved.left(), rect.left());
-        assert!(misses_discs(moved.expand(4.0), &tall_ring, None));
+        assert!(tall_ring.miss(moved.expand(4.0), None));
+    }
+
+    #[test]
+    fn the_grid_finds_the_same_discs_as_a_look_at_all() {
+        let view = Rect::from_min_size(Pos2::new(300.0, 40.0), Vec2::new(1000.0, 700.0));
+        let part = |seed: u32| crate::agent_graph::chance(seed);
+        // Some lie outside the view, and some are larger than it.
+        let at = |seed: u32| view.min + Vec2::new(part(seed) * 1600.0 - 300.0, part(seed + 1) * 1100.0 - 200.0);
+        let list: Vec<NameDisc> =
+            (0..20).map(|i| (i as usize, at(i * 5), (part(i * 5 + 2).powi(8) * 600.0 + 1.0).powi(2))).collect();
+        let grid = NameDiscs::new(view, list.clone());
+        let mut free = 0;
+        for i in 0..4000 {
+            let (seed, own) = (1000 + i * 5, Some(i as usize % 20));
+            let rect = Rect::from_min_size(at(seed), Vec2::new(part(seed + 2), part(seed + 3) * 0.2) * 180.0);
+            let is_free = list.iter().all(|&(id, center, radius_squared)| {
+                Some(id) == own || rect.clamp(center).distance_sq(center) >= radius_squared
+            });
+            assert_eq!(grid.miss(rect, own), is_free, "{rect:?}");
+            free += u32::from(is_free);
+        }
+        assert!((400..3600).contains(&free), "{free}");
+    }
+
+    #[test]
+    fn a_name_covers_what_a_smaller_one_at_the_same_disc_covers() {
+        let view = Rect::from_min_size(Pos2::new(300.0, 40.0), Vec2::new(500.0, 300.0));
+        let part = |seed: u32| crate::agent_graph::chance(seed);
+        let mut both = 0;
+        for i in 0..4000 {
+            let [x, y, below, wide, high, less] = [0, 1, 2, 3, 4, 5].map(|salt| part(i * 6 + salt));
+            let at = view.min + Vec2::new(x, y) * view.size();
+            let size = Vec2::new(wide * 520.0, high * 40.0);
+            let [large, small] = [size, size * less].map(|size| spots_around(at, 8.0 + below * 60.0, size, view));
+            for (large, small) in large.into_iter().zip(small) {
+                if let Some(large) = large {
+                    let small = small.expect("a smaller one fits too");
+                    assert!(large.expand(0.01).contains_rect(small), "{large:?} {small:?}");
+                    both += 1;
+                }
+            }
+        }
+        assert!(both > 4000, "{both}");
+    }
+
+    #[test]
+    fn names_without_room_are_not_laid_out() {
+        // In one heap, where nearly all are between others.
+        let mut app = crowd_of(400, 1);
+        let texts = app.frame(Vec::new());
+        let named: std::collections::HashSet<&str> =
+            texts.iter().map(|(text, _)| text.as_str()).filter(|text| text.starts_with("Name of")).collect();
+        let laid_out = crate::ui::widgets::laid_out("Name of");
+        assert!(named.len() > 5 && laid_out < 100, "{} named, {laid_out} laid out", named.len());
+
+        // This much the early look takes for granted.
+        let font = ui_font(Weight::Regular, NAME_SIZE);
+        let row = app.ctx.fonts_mut(|fonts| fonts.row_height(&font));
+        for title in ["", "a", "Ж 漢 🦀", "x\ny"] {
+            let galley = truncated_galley(&app.ctx.debug_painter(), title, font.clone(), INK, 170.0);
+            assert!(galley.size().y > row - 1.0, "{title:?}");
+        }
     }
 
     #[test]
     fn a_disc_blocks_labels_within_four_points() {
         let center = Pos2::new(20.0, 20.0);
-        let discs = [(0, center, (10.0_f32 + 4.0).powi(2))];
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+        let discs = NameDiscs::new(view, vec![(0, center, (10.0_f32 + 4.0).powi(2))]);
         let label = |x, y| Rect::from_min_size(Pos2::new(x, y), Vec2::new(20.0, 10.0));
-        assert!(!misses_discs(label(15.0, 33.0), &discs, Some(1)));
-        assert!(misses_discs(label(15.0, 34.0), &discs, Some(1)));
-        assert!(misses_discs(label(31.0, 31.0), &discs, Some(1)));
-        assert!(misses_discs(label(15.0, 33.0), &discs, Some(0)));
+        assert!(!discs.miss(label(15.0, 33.0), Some(1)));
+        assert!(discs.miss(label(15.0, 34.0), Some(1)));
+        assert!(discs.miss(label(31.0, 31.0), Some(1)));
+        assert!(discs.miss(label(15.0, 33.0), Some(0)));
     }
 
     #[test]
@@ -2614,16 +2759,20 @@ mod tests {
 
     /// 60 agents in 6 projects at 60 FPS.
     fn crowd() -> App {
+        crowd_of(60, 6)
+    }
+
+    fn crowd_of(agents: u64, projects: u64) -> App {
         let mut app = App::new();
         app.state.agents.clear();
-        for i in 0..60 {
+        for i in 0..agents {
             let id = format!("agent-{i}");
             let snapshot = AgentSnapshot {
                 id: id.clone(),
                 title: Some(format!("Name of agent {i}")),
-                cwd: format!("/work/project-{}", i % 6),
+                cwd: format!("/work/project-{}", i % projects),
                 status: if i % 3 == 0 { "running" } else { "idle" }.into(),
-                created_at: Some(format!("2026-01-01T00:{i:02}:00Z")),
+                created_at: Some(format!("2026-01-01T{:02}:{:02}:00Z", i / 60, i % 60)),
                 updated_at: Some("2026-01-02T00:00:00Z".into()),
                 ..Default::default()
             };

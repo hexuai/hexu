@@ -317,8 +317,9 @@ fn stretched(from: Rect, to: Rect, t: f32) -> Rect {
 
 /// Turns Zen mode on or off. Returns whether that changed anything.
 pub fn set_calm(calm: bool) -> bool {
-    // Tests run at the same time, and the renderers have one switch for the whole program.
-    if !cfg!(test) {
+    // One switch for the whole process, while tests that compare colours run side by side.
+    #[cfg(not(test))]
+    {
         #[cfg(not(target_os = "ios"))]
         eframe::egui_glow::set_greyscale(calm);
         eframe::egui_wgpu::set_greyscale(calm);

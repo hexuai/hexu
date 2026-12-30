@@ -353,6 +353,8 @@ pub struct Script {
     refresh_ms: f32,
     /// From how many microseconds of CPU time a frame is listed, and when the last one began.
     slow_us: Option<f64>,
+    /// The lines about them.
+    slow: Vec<String>,
     /// What the panels of the frames of a part did.
     counts: std::collections::BTreeMap<String, u32>,
     frame_ns: u64,
@@ -473,6 +475,7 @@ impl Script {
             gaps: Vec::new(),
             refresh_ms: 1000.0 / 60.0,
             slow_us: std::env::var("TPUI_SLOW_FRAMES").ok().map(|ms| ms.parse::<f64>().expect("milliseconds") * 1e3),
+            slow: Vec::new(),
             frame_ns: 0,
             counts: std::collections::BTreeMap::new(),
             report: Vec::new(),
@@ -490,7 +493,8 @@ impl Script {
             && let Some((name, _)) = self.parts.get(self.part)
         {
             let what: Vec<String> = counts.iter().map(|(what, n)| format!("{what} {n}")).collect();
-            eprintln!("slow {} {} {name} {} {}", self.frame_ns, monotonic_ns(), events[0], what.join(", "));
+            // Written at the end, as the disk can hold up the frame that writes.
+            self.slow.push(format!("slow {} {} {name} {} {}", self.frame_ns, monotonic_ns(), events[0], what.join(", ")));
         }
         for (what, n) in counts {
             *self.counts.entry(what).or_default() += n;
@@ -522,6 +526,7 @@ impl Script {
             self.began = None;
             if self.part == self.parts.len() {
                 println!("{}", json!(self.report));
+                self.slow.drain(..).for_each(|line| eprintln!("{line}"));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint();
@@ -564,8 +569,16 @@ impl Script {
                     _ => {}
                 }
             }
+            // Into the message box, which takes a click first.
             "type" => {
-                if self.step % 6 == 0 {
+                let pos = egui::pos2(size.x * 0.45, size.y - 90.0);
+                let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                match self.step {
+                    1 => input.events.push(egui::Event::PointerMoved(pos)),
+                    2 | 3 => input.events.push(button(self.step == 2)),
+                    _ => {}
+                }
+                if self.step > 6 && self.step % 6 == 0 {
                     input.events.push(egui::Event::Text(["a", "word", " ", "is", " "][self.step as usize / 6 % 5].into()));
                 }
             }
@@ -708,6 +721,33 @@ impl App {
         for _ in 0..300 {
             app.frame(Vec::new());
         }
+        app
+    }
+
+    /// `n` agents as on a busy host: two in five are active, and one project of 48 has two in five.
+    fn with_archive(n: usize) -> Self {
+        use crate::agent_graph::HistoryRead;
+        let active = n * 2 / 5;
+        let mut app = Self::with_workspaces(active);
+        let project = |i: usize| format!("Project {}", if i % 5 < 2 { 0 } else { i * 31 % 48 });
+        for i in 0..n {
+            let mut value = agent(i, i);
+            let archived = i >= active;
+            if archived {
+                value["archivedAt"] = json!(STAMP);
+            }
+            let snap: AgentSnapshot = serde_json::from_value(value).expect("agent");
+            let mut entry = AgentEntry::from_snapshot(snap, None);
+            entry.project_label = project(i);
+            if archived {
+                app.state().graph.add_archived([entry]);
+            } else {
+                app.state().agents.insert(entry.snapshot.id.clone(), entry);
+            }
+            let read = HistoryRead { entries: 40 + (i * 7919 % 4000) as u64, ..Default::default() };
+            app.state().graph.learn(format!("ag-{i}"), Some(read));
+        }
+        app.settle();
         app
     }
 
@@ -991,6 +1031,23 @@ pub fn run(only: &str) {
             app.frame(vec![egui::Event::PointerMoved(egui::pos2(500.0, 200.0 + 24.0 * i as f32))]);
         }
     });
+    // The first frame of a page that this run did not show before, with `n` agents.
+    for (case, view) in [
+        ("first.graph", ActiveView::AgentGraph),
+        ("first.board", ActiveView::BetterPaseoTasks),
+        ("first.settings", ActiveView::Settings),
+        ("first.yolo", ActiveView::Yolo),
+    ] {
+        bench.sweep(case, "agents", &[750], |_| 1, |n| {
+            let mut app = App::with_archive(n);
+            app.state().select_agent("ag-0".into());
+            app.settle();
+            app
+        }, |app, _| {
+            app.state().open_view(view);
+            app.frame(Vec::new());
+        });
+    }
     // Live `n`-row turn viewed at bottom.
     bench.sweep("frame.long_turn", "rows", &[1, 10, 100, 1_000, 10_000], |_| 16, |n| {
         let mut app = App::with_workspaces(4);

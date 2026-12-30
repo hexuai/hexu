@@ -42,6 +42,7 @@ use crate::tabs_layout::{
     TabGroupsState,
 };
 use crate::theme::{Palette, ThemeKind};
+use crate::tracked::{Agents, ProviderSubagents};
 use crate::ui::explorer;
 use crate::ui::processes::{ProcessPage, ProcessView};
 use crate::ui::widgets::{SUMMARY_LENGTH, single_line_summary};
@@ -2811,7 +2812,7 @@ pub struct AppState {
     pub selected_workspace_id: Option<String>,
     /// Last active agent tab per workspace.
     pub active_agent_by_workspace: HashMap<String, String>,
-    pub agents: HashMap<String, AgentEntry>,
+    pub agents: Agents,
     /// Submitted names kept until the daemon accepts them, for retry on failure.
     pub rename_drafts: HashMap<RenameTarget, String>,
     budget_notices: crate::budgets::BudgetNotices,
@@ -2829,7 +2830,7 @@ pub struct AppState {
     attention_agents_len: usize,
     attention_listed_len: usize,
     pub subagents: Subagents,
-    pub provider_subagents: HashMap<String, Vec<ProviderSubagentDescriptor>>,
+    pub provider_subagents: ProviderSubagents,
     pub provider_subagents_version: u64,
     pub provider_subagent_timelines: HashMap<(String, String), AgentTimeline>,
     provider_subagent_listed: HashSet<String>,
@@ -3192,7 +3193,7 @@ impl AppState {
             non_idle_workspace_count: 0,
             selected_workspace_id: None,
             active_agent_by_workspace: HashMap::new(),
-            agents: HashMap::new(),
+            agents: Agents::default(),
             rename_drafts: HashMap::new(),
             budget_notices: Default::default(),
             sorted_agent_ids: Vec::new(),
@@ -3205,7 +3206,7 @@ impl AppState {
             attention_agents_len: 0,
             attention_listed_len: 0,
             subagents: Subagents::default(),
-            provider_subagents: HashMap::new(),
+            provider_subagents: ProviderSubagents::default(),
             provider_subagents_version: 0,
             provider_subagent_timelines: HashMap::new(),
             provider_subagent_listed: HashSet::new(),
@@ -4811,6 +4812,7 @@ impl AppState {
         } else {
             crate::theme::apply_palette(ctx, name, palette, &self.text_rendering);
             self.palette = palette;
+            self.changes.everything();
         }
         self.applied_theme = Some(source);
     }
@@ -6162,7 +6164,8 @@ impl AppState {
                     } else {
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
-                        self.agents.insert(id, self.agent_entry(snap, None));
+                        let entry = self.agent_entry(snap, None);
+                        self.agents.insert(id, entry);
                     }
                     agents_dirty = true;
                 }
@@ -6213,7 +6216,8 @@ impl AppState {
                         let proj = delta.project.take();
                         let snap = delta.into_snapshot();
                         let id = snap.id.clone();
-                        self.agents.insert(id, self.agent_entry(snap, proj));
+                        let entry = self.agent_entry(snap, proj);
+                        self.agents.insert(id, entry);
                     }
                     agents_dirty = true;
                 }
@@ -6341,7 +6345,8 @@ impl AppState {
                             crate::arena::prefer_create_snapshot(&entry.snapshot, &snapshot)
                         }) {
                             let project = previous.and_then(|entry| entry.project.clone());
-                            self.agents.insert(id, self.agent_entry(snapshot, project));
+                            let entry = self.agent_entry(snapshot, project);
+                            self.agents.insert(id, entry);
                             agents_dirty = true;
                         }
                     }
@@ -12304,7 +12309,8 @@ impl AppState {
     /// If only the first message failed, keep it in the new agent's chat for retry.
     fn accept_new_agent(&mut self, agent: AgentSnapshot, error: Option<String>) -> String {
         let id = agent.id.clone();
-        self.agents.insert(id.clone(), self.agent_entry(agent, None));
+        let entry = self.agent_entry(agent, None);
+        self.agents.insert(id.clone(), entry);
         self.closed_tabs.remove(&id);
         self.cancelling_closed_tabs.remove(&id);
         if !self.open_tabs.contains(&id) {

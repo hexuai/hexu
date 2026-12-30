@@ -3841,6 +3841,14 @@ fn cached_galley(
     galley
 }
 
+/// How many texts that begin with `start` this thread laid out and still keeps.
+#[cfg(test)]
+pub fn laid_out(start: &str) -> usize {
+    UI_GALLEY_CACHE.with_borrow(|cache| {
+        cache.newer.values().chain(cache.older.values()).filter(|(text, _)| text.starts_with(start)).count()
+    })
+}
+
 /// Returns a cached single-line unwrapped galley.
 pub fn cached_no_wrap_galley(
     painter: &egui::Painter,
