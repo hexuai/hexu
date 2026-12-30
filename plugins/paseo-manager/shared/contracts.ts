@@ -1,5 +1,6 @@
 import { scheduleInput } from "./surface";
 export * from "./surface";
+export * from "./plugin-summary";
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 

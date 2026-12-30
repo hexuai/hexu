@@ -195,6 +195,8 @@ Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of th
 
 Manager can inspect current settings, open **Execution Timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `tp`, it can read `tp config` and set [experimental `ugit`](daemon.md#git-executable).
 
+Manager can list and read sanitized read-only summaries across plugins (including YOLO, Cleanup, Alias, Daybreak, Computer Use, Sortie, and Subscriptions) via `manager_plugin_summaries`. See [plugin summary contract](../reference/plugin-summaries.md).
+
 **Memory** inspects, edits, compresses, or deletes saved preferences. See [action reference](../../plugins/paseo-manager/README.md#action-reference) and [live window access](../../plugins/paseo-manager/README.md#live-tpui-requests).
 
 ### Agent profiles
@@ -342,7 +344,9 @@ Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings
 
 **Statistics** (disable in **Settings → Plugins**) tracks local Claude Code, Codex, OpenCode, Antigravity, and microagent tokens, API list-price cost, edit-tool lines by model/thinking/provider/project/agent/subagent + 1-year calendar. **Your favorites**: top agent/model/project/weekday/hour (requests) and most-sent Paseo user prompt (excl. agent/schedule/restart; stored from 2nd send). Click days/rows/favorites to filter.
 
-First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.local/state/tpui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Model benchmark scores refresh weekly in the background from `models.dev/models.json` without opening **Statistics**, stored atomically in `~/.local/state/tpui/model-benchmarks.json` (`0600`) and shared with Manager's read-only `manager_model_benchmarks` tool.
+First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.local/state/tpui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Manager's `manager_statistics` tool reads this database strictly read-only (respecting `XDG_STATE_HOME`, no TPUI window required), querying only `usage`, `contexts`, `agents`, and `projects`.
+
+Model benchmark scores refresh weekly in the background from models.dev. TPUI shares the cached scores with Manager’s read-only model benchmark tool.
 
 ![Daily cost by provider and totals for the past 30 days](../images/screenshots/tpui-statistics.png)
 

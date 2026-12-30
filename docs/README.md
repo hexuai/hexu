@@ -44,7 +44,7 @@ Manage the native service with `tp` ([daemon guide](guides/daemon.md)) or from [
 Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [discovery/updates](guides/tpui.md#plugins-and-yolo-mode) and [Daybreak/YOLO](guides/tpui.md#plugin-controls) in TPUI.
 
 - [Computer Use](../plugins/cua-driver/README.md): local/container desktop
-- [Manager](../plugins/paseo-manager/README.md): pinned assistant, voice, preferences, [website feature coverage](reference/manager-website-parity.md)
+- [Manager](../plugins/paseo-manager/README.md): pinned assistant, voice, preferences, [plugin summaries](reference/plugin-summaries.md), [website feature coverage](reference/manager-website-parity.md)
 - [Sortie](../plugins/sortie/README.md): VM sessions, logs, live resources
 - [MCP proxy](../scripts/mcp-on-demand/README.md): on-demand Blender/SolidCraft (Linux)
 - [Skills](guides/tpui.md#skills) · [plugin UI guide](../native/tpui/skills/tpui-plugin/SKILL.md)
@@ -74,6 +74,7 @@ Findings/proposals for specific revisions; see guides above for current behavior
 - [Porffor roadmap](research/porffor-roadmap.md): priorities, acceptance criteria
 - [Port history](research/porffor-history.md): patches, rebases, past tests
 - [Porffor upstream](research/porffor-upstream.md): fixes, reproducers, submission rules
+- [Secrets Vault](research/secrets-vault.md): paused proposal for zero-exposure secret use and local proxy pickup scope
 - [SpacetimeDB research](research/spacetimedb.md): shared state and sync brief
 - [Vellum research](research/vellum/README.md): [evidence](research/vellum/evidence.md), [history](research/vellum/history.md), [naming](research/vellum/naming.md), [sync](research/vellum/sync.md), [ui](research/vellum/ui.md), [probe](research/vellum/probe/README.md), [native probe](research/vellum/probe/native/README.md) ([bounded](research/vellum/probe/native/bounded.md), [sqlite](research/vellum/probe/native/sqlite.md), [workload](research/vellum/probe/native/workload.md))
 - [Upstream projects](research/upstream.md): reported/verified issues, fixes

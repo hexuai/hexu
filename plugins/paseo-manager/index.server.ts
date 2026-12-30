@@ -4,6 +4,7 @@ import { terminals } from "./server/terminals";
 import { layout, browser, views } from "./server/views";
 import { microvm, system, subscriptions } from "./server/system";
 import { resources } from "./server/resources";
+import { queryStatistics } from "./server/statistics";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   terminalAction,
@@ -13,6 +14,7 @@ import {
   microvmAction,
   resourceAction,
   subscriptionsAction,
+  statisticsQuery,
   viewsAction,
   uiReply,
   agentManage,
@@ -28,6 +30,7 @@ import {
   memoryList,
   memoryRecall,
   memoryRemember,
+  pluginSummaries,
   pollUiActions,
   queueUiAction,
   scheduleAction,
@@ -66,6 +69,7 @@ import {
   isManagerAgent,
 } from "./server/agent-tools";
 import { buildContextSnapshot } from "./server/context";
+import { runPluginSummariesAction } from "./server/plugin-summaries";
 import { searchSettingsGuide } from "./server/settings-guide";
 import {
   listSortieProfiles,
@@ -86,6 +90,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(resourceAction, (input, { paseo }) => resources(paseo, bridge, input));
   server.handle(systemAction, (input, { paseo }) => system(paseo, bridge, input));
   server.handle(subscriptionsAction, (input, { paseo }) => subscriptions(paseo, bridge, input));
+  server.handle(statisticsQuery, (input) => queryStatistics(input));
   server.handle(viewsAction, (input, { paseo }) => views(paseo, bridge, input));
   server.handle(uiReply, ({ id, result }) => ({ accepted: bridge.requests.reply(id, result) }));
 
@@ -176,6 +181,14 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(setPluginEnabled, async (input, { paseo }) => {
     return setPluginEnabledAction(paseo, bridge, input);
+  });
+
+  server.handle(pluginSummaries, async (input, { paseo }) => {
+    return runPluginSummariesAction(input, {
+      paseo,
+      dataDir: server.dataDir,
+      signal: stopping.signal,
+    });
   });
 
   server.handle(agentsSearch, async (input, { paseo }) => {
@@ -287,6 +300,7 @@ export default function contribute(server: PluginServerContext) {
         host: server.host,
         store,
         bridge,
+        dataDir: server.dataDir,
       });
       const existingNames = new Set(request.tools.map((t) => t.name));
       nextTools = [

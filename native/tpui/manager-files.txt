@@ -8,11 +8,13 @@ server/benchmarks.ts
 server/context.ts
 server/guards.ts
 server/inbox.ts
+server/plugin-summaries.ts
 server/resources.ts
 server/schedules.ts
 server/settings-guide.ts
 server/sortie-bridge.ts
 server/spydr.ts
+server/statistics.ts
 server/store.ts
 server/surface.ts
 server/system.ts
@@ -21,4 +23,5 @@ server/terminals.ts
 server/ui-request.ts
 server/views.ts
 shared/contracts.ts
+shared/plugin-summary.ts
 shared/surface.ts
