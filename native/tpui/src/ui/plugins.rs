@@ -2075,6 +2075,7 @@ mod tests {
             AppConfig::default(),
         );
         state.connection = ConnectionState::Connected(crate::protocol::ServerInfo::default());
+        crate::motion::tick(0.0, true);
 
         let _ = take_animated();
         let out = ctx.run_ui(egui::RawInput::default(), |ui| {
