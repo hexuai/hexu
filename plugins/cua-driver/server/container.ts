@@ -21,6 +21,7 @@ done
 pgrep -f '${DRIVER_PATTERN}' >/dev/null && exit 0
 as=
 [ "$(id -u)" = 0 ] && id cua >/dev/null 2>&1 && as="setpriv --reuid=cua --regid=cua --init-groups"
+$as cua-driver telemetry disable >/dev/null 2>&1 || true
 setsid $as cua-driver serve >/dev/null 2>&1 </dev/null &
 n=0
 until cua-driver status >/dev/null 2>&1; do
