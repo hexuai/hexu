@@ -916,6 +916,16 @@ fn history(rows: usize) -> AgentTimeline {
     timeline
 }
 
+fn tool_history(bytes: usize) -> AgentTimeline {
+    let mut timeline = history(1);
+    let tool = item(json!({
+        "type": "tool_call", "callId": "worker", "name": "Task", "status": "running",
+        "detail": { "type": "sub_agent", "description": "Check the build", "output": "x".repeat(bytes) },
+    }));
+    timeline.push_item(tool, STAMP, Some(1));
+    timeline
+}
+
 fn document(block: &str, bytes: usize, open: &str) -> String {
     let mut text = open.to_owned();
     while text.len() < bytes {
@@ -954,6 +964,46 @@ pub fn run(only: &str) {
         tree.mark_dirty();
         tree.ensure_fresh(&app.state, true);
         app.state().sidebar_tree = tree;
+    });
+    bench.sweep("sort.empty", "workspaces and empty projects", &TO_10K, one, |n| {
+        let mut app = App::with_workspaces(n);
+        app.state().sidebar_grouping = crate::state::SidebarGrouping::ByProject;
+        app.state().empty_projects = (0..n).map(|i| crate::protocol::ProjectDescriptor {
+            project_id: format!("empty-{i}"),
+            project_root_path: format!("/projects/empty-{i}"),
+            project_display_name: format!("Empty {i}"),
+            ..Default::default()
+        }).collect();
+        app
+    }, |app, _| {
+        let mut tree = std::mem::take(&mut app.state().sidebar_tree);
+        tree.mark_dirty();
+        tree.ensure_fresh(&app.state, true);
+        app.state().sidebar_tree = tree;
+    });
+    bench.sweep("subagents.chain", "agents", &[10, 100, 1_000], one, |n| {
+        (0..n).map(|i| {
+            let snapshot = AgentSnapshot {
+                id: format!("agent-{i:08}"),
+                status: "running".into(),
+                labels: i.checked_sub(1).map(|p| [(crate::subagents::PARENT_LABEL.into(), format!("agent-{p:08}"))].into()),
+                ..Default::default()
+            };
+            (snapshot.id.clone(), AgentEntry::from_snapshot(snapshot, None))
+        }).collect()
+    }, |agents, _| {
+        std::hint::black_box(crate::subagents::Subagents::new(agents));
+    });
+    bench.sweep("tool.status", "retained bytes", &[1_024, 65_536, 4_194_304], |_| 32, |n| {
+        let updates: Vec<_> = (0..32).map(|_| item(json!({
+            "type": "tool_call", "callId": "worker", "name": "Task", "status": "running"
+        }))).collect();
+        (tool_history(n), updates)
+    }, |(timeline, updates), _| {
+        for update in updates.drain(..) {
+            timeline.push_item(update, STAMP, None);
+        }
+        std::hint::black_box(timeline);
     });
 
     bench.sweep("message.agent", "messages", &TO_100K, |n| n, |_| App::with_workspaces(1), |app, n| {

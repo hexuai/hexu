@@ -3,7 +3,7 @@ use crate::compaction;
 use crate::config::AppConfig;
 use crate::protocol::AgentSnapshot;
 use crate::state::test_support::{item, page, texts};
-use crate::state::{AppState, OnAgents};
+use crate::state::{AgentEntry, AgentTimeline, AppState, OnAgents};
 use crate::theme::ThemeKind;
 use serde_json::json;
 
@@ -18,6 +18,77 @@ fn requests(sent: &mut tokio::sync::mpsc::UnboundedReceiver<UiCommand>) -> (Vec<
         }
     }
     (fetched, subscribed)
+}
+
+#[test]
+fn timeline_ranking_keeps_only_the_prefix_for_both_queues() {
+    let next = super::first_candidates((0..10_000).rev());
+    assert!(next.capacity() <= 128);
+    assert!(next.into_iter().eq(0..128));
+}
+
+#[test]
+fn timeline_queues_match_a_full_sort_with_overlapping_tabs_and_workspaces() {
+    let mut state = AppState::new(
+        String::new(),
+        None,
+        ThemeKind::PaseoDark,
+        fastframe_text::detect(),
+        None,
+        AppConfig::default(),
+    );
+    assert_eq!(state.timeline_queues(), Default::default());
+    for i in 0..480 {
+        let id = format!("a{i:03}");
+        let snapshot = AgentSnapshot {
+            id: id.clone(),
+            status: ["running", "idle", "error"][i % 3].into(),
+            workspace_id: Some(if i < 75 { "small" } else { "large" }.into()),
+            ..Default::default()
+        };
+        let mut entry = AgentEntry::from_snapshot(snapshot, None);
+        entry.updated_secs = (i % 4 != 0).then_some((i % 5) as i64);
+        state.agents.insert(id.clone(), entry);
+        if i % 7 == 0 {
+            let mut timeline = AgentTimeline::new(&id);
+            timeline.loaded = true;
+            state.timelines.insert(id, timeline);
+        }
+    }
+    state.rebuild_sorted_agents();
+    state.listed_agent_ids.reverse();
+    for (tabs, workspace) in [(0, None), (12, Some("small")), (48, Some("large")), (128, None), (151, Some("large"))] {
+        state.open_tabs = (0..tabs).rev().map(|i| format!("a{i:03}")).collect();
+        if tabs == 12 {
+            state.open_tabs.extend(["a004".into(), "missing".into()]);
+        }
+        state.selected_workspace_id = workspace.map(str::to_owned);
+        let mut ranked: Vec<_> = state.agents.values()
+            .filter(|entry| !state.open_tabs.contains(&entry.snapshot.id))
+            .map(|entry| (entry.snapshot.agent_status(), std::cmp::Reverse(entry.updated_secs), &entry.snapshot.id))
+            .collect();
+        ranked.sort();
+        let (fetch, warm) = state.timeline_queues();
+        let rest = ranked.iter().map(|(.., id)| *id);
+        assert!(fetch.iter().eq(state.open_tabs.iter().chain(rest.clone().take(48))));
+        let mut expected = Vec::new();
+        for id in &state.open_tabs {
+            if !expected.contains(&id) {
+                expected.push(id);
+            }
+        }
+        let local = workspace.into_iter().flat_map(|ws| state.agents_in(ws));
+        for id in local.chain(rest) {
+            if expected.len() >= 128 {
+                break;
+            }
+            if !expected.contains(&id) {
+                expected.push(id);
+            }
+        }
+        expected.retain(|id| !state.timelines.get(*id).is_some_and(|tl| tl.loaded));
+        assert!(warm.iter().map(|(id, _)| id).eq(expected), "{tabs} tabs, {workspace:?}");
+    }
 }
 
 #[test]

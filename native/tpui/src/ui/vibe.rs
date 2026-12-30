@@ -1915,7 +1915,7 @@ fn activity(state: &AppState, agent_id: &str) -> String {
     for row in rows.iter().rev().take(6) {
         match &row.kind {
             TimelineRowKind::ToolCall { name, status, summary, detail, .. } if status == "running" => {
-                let label = tool_label(name, detail.as_ref());
+                let label = tool_label(name, detail.as_deref());
                 let summary = summary.lines().next().unwrap_or_default().trim();
                 return if summary.is_empty() { label } else { format!("{label} {}", head(summary, 70)) };
             }

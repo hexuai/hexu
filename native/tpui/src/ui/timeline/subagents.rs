@@ -31,11 +31,14 @@ pub(in crate::ui) fn linked_subagents<'a>(
     name: &str,
     detail: Option<&'a ToolCallDetail>,
 ) -> Vec<LinkedSubagent<'a>> {
-    let is_sub_agent = detail.is_some_and(|d| d.kind == "sub_agent")
-        || crate::subagents::classify_internal_subagent_call(name, detail).is_some();
     let child_session_id = detail
         .and_then(|d| d.child_session_id.as_deref())
         .filter(|id| !id.is_empty());
+    if provider_subagents.is_empty() {
+        return child_session_id.map(LinkedSubagent::SessionId).into_iter().collect();
+    }
+    let is_sub_agent = detail.is_some_and(|d| d.kind == "sub_agent")
+        || crate::subagents::classify_internal_subagent_call(name, detail).is_some();
     let referenced_ids = crate::subagents::referenced_subagent_ids(name, detail);
     let referenced_names = crate::subagents::referenced_swarm_names(name, detail);
     let mut found = Vec::new();
@@ -71,7 +74,7 @@ pub(in crate::ui) fn linked_subagents<'a>(
 
 /// Fallback prompt/subtitle taken from a single linked subagent when the tool call has none.
 pub(in crate::ui) fn linked_subagent_description<'a>(
-    linked: &'a [LinkedSubagent<'a>],
+    linked: &[LinkedSubagent<'a>],
     detail: Option<&ToolCallDetail>,
 ) -> Option<&'a str> {
     if detail
@@ -214,6 +217,8 @@ mod tests {
             .map(|item| item.id())
             .collect();
         assert_eq!(ids, ["ses-unlisted"]);
+        let links = linked_subagents(&[], "call-other", "Task", Some(&fallback_detail));
+        assert!(matches!(links.as_slice(), [LinkedSubagent::SessionId("ses-unlisted")]));
 
         // Follow-up message and control calls link to active descriptors by referenced ID.
         let agy_send = ToolCallDetail {

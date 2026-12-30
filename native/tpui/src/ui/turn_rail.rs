@@ -29,6 +29,7 @@ const TICK_IDLE_W: f32 = 8.0;
 const TICK_ACTIVE_W: f32 = 15.0;
 const TICK_MAX_W: f32 = 21.0;
 const TICK_H: f32 = 2.0;
+const TICK_SPACING: f32 = 4.0;
 const WAVE_RADIUS: f32 = 42.0;
 const MIN_RAIL_H: f32 = 96.0;
 const MAX_RAIL_H: f32 = 400.0;
@@ -45,11 +46,16 @@ pub enum RailSide {
     Left,
 }
 
-#[derive(Clone, Debug)]
-struct TurnMark<'a> {
-    number: usize,
-    y_start: f32,
+#[derive(Clone, Copy, Debug)]
+struct TurnMark {
+    row: usize,
     frac: f32,
+    has_error: bool,
+    running: bool,
+}
+
+struct TurnPreview<'a> {
+    number: usize,
     prompt: &'a str,
     answer: Option<&'a CachedMarkdown>,
     time: &'a str,
@@ -103,46 +109,23 @@ thread_local! {
     static RAIL_STATE: RefCell<RailState> = RefCell::default();
 }
 
-/// Extracts user turns with their proportional vertical positions and summary metadata.
-fn collect_turns<'a>(rows: &'a [TimelineRow], running: bool, content_h: f32) -> Vec<TurnMark<'a>> {
-    let mut turns: Vec<TurnMark<'a>> = Vec::new();
+/// Each tick needs only its position, status and a way to find its prompt on hover.
+fn collect_turns(rows: &[TimelineRow], running: bool, content_h: f32) -> Vec<TurnMark> {
+    let mut turns = Vec::new();
     let mut y = 20.0_f32;
-    for row in rows {
+    for (i, row) in rows.iter().enumerate() {
         let h = if row.last_height > 4.0 {
             row.last_height
         } else {
             estimated_height(&row.kind)
         };
         match &row.kind {
-            TimelineRowKind::User { text, .. } => {
-                turns.push(TurnMark {
-                    number: turns.len() + 1,
-                    y_start: y,
-                    frac: 0.0,
-                    prompt: text,
-                    answer: None,
-                    time: row.time.as_str(),
-                    tools: 0,
-                    has_error: false,
-                    running: false,
-                });
+            TimelineRowKind::User { .. } => {
+                // Keep the numerator until the total height is known.
+                turns.push(TurnMark { row: i, frac: y - 20.0, has_error: false, running: false });
             }
-            TimelineRowKind::Assistant { md, .. } => {
-                if let Some(last) = turns.last_mut()
-                    && !md.source.trim_start().is_empty()
-                {
-                    last.answer = Some(md);
-                }
-            }
-            TimelineRowKind::ToolCall { status, error, .. } => {
-                if let Some(last) = turns.last_mut() {
-                    last.tools += 1;
-                    if status == "failed" || error.is_some() {
-                        last.has_error = true;
-                    }
-                }
-            }
-            TimelineRowKind::Error { .. } => {
+            TimelineRowKind::ToolCall { status, error, .. } if status != "failed" && error.is_none() => {}
+            TimelineRowKind::ToolCall { .. } | TimelineRowKind::Error { .. } => {
                 if let Some(last) = turns.last_mut() {
                     last.has_error = true;
                 }
@@ -157,9 +140,36 @@ fn collect_turns<'a>(rows: &'a [TimelineRow], running: bool, content_h: f32) -> 
     let scale_h = y.max(content_h).max(1.0);
     let denom = (scale_h - 40.0).max(1.0);
     for t in &mut turns {
-        t.frac = ((t.y_start - 20.0) / denom).clamp(0.0, 1.0);
+        t.frac = (t.frac / denom).clamp(0.0, 1.0);
     }
     turns
+}
+
+fn turn_preview<'a>(rows: &'a [TimelineRow], turns: &[TurnMark], index: usize) -> TurnPreview<'a> {
+    let turn = turns[index];
+    let prompt = &rows[turn.row];
+    let TimelineRowKind::User { text, .. } = &prompt.kind else {
+        unreachable!("only user prompts start turns");
+    };
+    let end = turns.get(index + 1).map_or(rows.len(), |next| next.row);
+    let mut answer = None;
+    let mut tools = 0;
+    for row in &rows[turn.row + 1..end] {
+        match &row.kind {
+            TimelineRowKind::Assistant { md, .. } if !md.source.trim_start().is_empty() => answer = Some(md),
+            TimelineRowKind::ToolCall { .. } => tools += 1,
+            _ => {}
+        }
+    }
+    TurnPreview {
+        number: index + 1,
+        prompt: text,
+        answer,
+        time: &prompt.time,
+        tools,
+        has_error: turn.has_error,
+        running: turn.running,
+    }
 }
 
 fn estimated_height(kind: &TimelineRowKind) -> f32 {
@@ -196,7 +206,7 @@ fn answer_preview(md: &CachedMarkdown) -> String {
 }
 
 /// Index of turn anchored near viewport top.
-fn active_turn_index(turns: &[TurnMark<'_>], scroll_y: f32, view_h: f32, content_h: f32) -> usize {
+fn active_turn_index(turns: &[TurnMark], scroll_y: f32, view_h: f32, content_h: f32) -> usize {
     if turns.is_empty() {
         return 0;
     }
@@ -206,15 +216,20 @@ fn active_turn_index(turns: &[TurnMark<'_>], scroll_y: f32, view_h: f32, content
         return turns.len() - 1;
     }
     let anchor_frac = ((scroll_y + view_h * 0.18) / content_h.max(1.0)).clamp(0.0, 1.0);
-    let mut best = 0;
-    for (i, t) in turns.iter().enumerate() {
-        if t.frac <= anchor_frac + 0.015 {
-            best = i;
-        } else {
-            break;
-        }
+    turns.partition_point(|t| t.frac <= anchor_frac + 0.015).saturating_sub(1)
+}
+
+/// The first closest tick wins, including ties between turns rounded to the same pixel.
+fn closest_turn(turns: &[TurnMark], py: f32, tick_y: impl Fn(&TurnMark) -> f32) -> usize {
+    let after = turns.partition_point(|t| tick_y(t) < py);
+    if after == 0 {
+        return 0;
     }
-    best
+    let before_y = tick_y(&turns[after - 1]);
+    if after < turns.len() && tick_y(&turns[after]) - py < py - before_y {
+        return after;
+    }
+    turns[..after].partition_point(|t| tick_y(t) < before_y)
 }
 
 /// Smooth cosine magnification factor in `0..=1` based on vertical distance from pointer.
@@ -289,8 +304,9 @@ pub fn show_turn_rail(
         motion::keep_moving();
     }
 
-    // Compute tick Y coordinates with clean minimum spacing.
-    let tick_ys = layout_tick_ys(&turns, rail_top + 6.0, rail_bottom - 6.0);
+    let top = rail_top + 6.0;
+    let span = (rail_bottom - 6.0 - top).max(1.0);
+    let tick_y = |t: &TurnMark| (top + t.frac * span).round();
     let current_y = applied_offset.unwrap_or(scroll_y);
     let active_idx = active_turn_index(&turns, current_y, view.height(), content_h);
 
@@ -300,13 +316,7 @@ pub fn show_turn_rail(
         .map(|pos| pos.y.clamp(rail_top, rail_bottom));
 
     // Find closest turn to pointer when hovering or dragging.
-    let hovered_idx = pointer_y.map(|py| {
-        tick_ys
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| (**a - py).abs().total_cmp(&(**b - py).abs()))
-            .map_or(active_idx, |(i, _)| i)
-    });
+    let hovered_idx = pointer_y.map(|py| closest_turn(&turns, py, tick_y));
 
     // Click springs to the hovered turn; drag scrubs live 1:1.
     if resp.dragged()
@@ -335,14 +345,15 @@ pub fn show_turn_rail(
     };
 
     // Each turn tick, with smooth cosine-wave magnification around pointer_y.
-    let mut ticks = Vec::new();
+    // Reserve for spaced ticks, endpoints, active and hovered turns, and their two glows.
+    let mut ticks = Vec::with_capacity(turns.len().min((span / TICK_SPACING) as usize + 4) + 2);
     let mut last_drawn_y = f32::NEG_INFINITY;
     for (i, turn) in turns.iter().enumerate() {
-        let ty = tick_ys[i];
+        let ty = tick_y(turn);
         let is_active = i == active_idx;
         let is_hovered = hovered_idx == Some(i) && interacting;
         let must_draw = is_active || is_hovered || turn.has_error || i == 0 || i + 1 == turns.len();
-        if !must_draw && (ty - last_drawn_y).abs() < 4.0 {
+        if !must_draw && (ty - last_drawn_y).abs() < TICK_SPACING {
             continue;
         }
         last_drawn_y = ty;
@@ -399,14 +410,13 @@ pub fn show_turn_rail(
     // Floating turn preview popover on hover/drag.
     if interacting
         && let Some(idx) = hovered_idx
-        && let Some(turn) = turns.get(idx)
     {
         paint_turn_preview(
             ui.ctx(),
             p,
-            turn,
+            &turn_preview(rows, &turns, idx),
             turns.len(),
-            tick_ys[idx],
+            tick_y(&turns[idx]),
             rail_rect,
             view,
             side,
@@ -416,15 +426,7 @@ pub fn show_turn_rail(
     applied_offset
 }
 
-fn layout_tick_ys(turns: &[TurnMark<'_>], top: f32, bottom: f32) -> Vec<f32> {
-    let span = (bottom - top).max(1.0);
-    turns
-        .iter()
-        .map(|t| (top + t.frac * span).round())
-        .collect()
-}
-
-fn turn_target_scroll(turn: &TurnMark<'_>, content_h: f32, max_scroll: f32) -> f32 {
+fn turn_target_scroll(turn: &TurnMark, content_h: f32, max_scroll: f32) -> f32 {
     let raw = (turn.frac * content_h - 16.0).max(0.0);
     raw.clamp(0.0, max_scroll)
 }
@@ -433,7 +435,7 @@ fn turn_target_scroll(turn: &TurnMark<'_>, content_h: f32, max_scroll: f32) -> f
 fn paint_turn_preview(
     ctx: &egui::Context,
     p: &Palette,
-    turn: &TurnMark<'_>,
+    turn: &TurnPreview<'_>,
     total: usize,
     tick_y: f32,
     rail_rect: Rect,
@@ -698,16 +700,22 @@ mod tests {
         ];
         let turns = collect_turns(&rows, true, 300.0);
         assert_eq!(turns.len(), 2);
-        assert_eq!(turns[0].number, 1);
-        assert_eq!(first_preview_line(turns[0].prompt), "First prompt line");
-        assert_eq!(turns[0].tools, 1);
+        let first = turn_preview(&rows, &turns, 0);
+        let second = turn_preview(&rows, &turns, 1);
+        assert_eq!(first.number, 1);
+        assert_eq!(first_preview_line(first.prompt), "First prompt line");
+        assert_eq!(first.tools, 1);
+        assert_eq!(first.time, "12:00");
         assert!(!turns[0].has_error);
         assert!(!turns[0].running);
-        assert_eq!(turns[1].number, 2);
-        assert_eq!(first_preview_line(turns[1].prompt), "Second prompt");
+        assert_eq!(second.number, 2);
+        assert_eq!(first_preview_line(second.prompt), "Second prompt");
+        assert_eq!(second.tools, 0);
         assert!(turns[1].has_error);
         assert!(turns[1].running);
+        assert!(second.has_error && second.running);
         assert!(turns[0].frac < turns[1].frac);
+        assert_eq!(turns[1].frac, 110.0 / 260.0);
     }
 
     #[test]
@@ -743,10 +751,10 @@ mod tests {
         ];
         let turns = collect_turns(&rows, true, 600.0);
         assert_eq!(
-            turns[0].answer.map(answer_preview).as_deref(),
+            turn_preview(&rows, &turns, 0).answer.map(answer_preview).as_deref(),
             Some("Done. See the report.")
         );
-        assert!(turns[1].answer.is_none());
+        assert!(turn_preview(&rows, &turns, 1).answer.is_none());
     }
 
     #[test]
@@ -765,43 +773,34 @@ mod tests {
 
     #[test]
     fn active_turn_tracks_viewport_and_sticks_to_last_at_bottom() {
-        let turns = vec![
-            TurnMark {
-                number: 1,
-                y_start: 20.0,
-                frac: 0.0,
-                prompt: "a",
-                answer: None,
-                time: "",
-                tools: 0,
-                has_error: false,
-                running: false,
-            },
-            TurnMark {
-                number: 2,
-                y_start: 520.0,
-                frac: 0.5,
-                prompt: "b",
-                answer: None,
-                time: "",
-                tools: 0,
-                has_error: false,
-                running: false,
-            },
-            TurnMark {
-                number: 3,
-                y_start: 920.0,
-                frac: 0.9,
-                prompt: "c",
-                answer: None,
-                time: "",
-                tools: 0,
-                has_error: false,
-                running: false,
-            },
-        ];
+        let turns = [0.0, 0.5, 0.9].map(|frac| TurnMark { row: 0, frac, has_error: false, running: false });
         assert_eq!(active_turn_index(&turns, 0.0, 300.0, 1000.0), 0);
         assert_eq!(active_turn_index(&turns, 480.0, 300.0, 1000.0), 1);
         assert_eq!(active_turn_index(&turns, 700.0, 300.0, 1000.0), 2);
+    }
+
+    #[test]
+    fn dense_rail_finds_the_first_closest_tick_without_visiting_every_turn() {
+        use std::cell::Cell;
+
+        assert!(size_of::<TurnMark>() <= 16);
+        let turns: Vec<_> = (0..16_384)
+            .map(|row| TurnMark { row, frac: row as f32 / 16_384.0, has_error: false, running: false })
+            .collect();
+        let y = |t: &TurnMark| (20.0 + t.frac * 388.0).round();
+        for py in [19.0, 20.0, 20.5, 20.6, 120.25, 200.5, 408.0, 412.0] {
+            let expected = turns
+                .iter()
+                .min_by(|a, b| (y(a) - py).abs().total_cmp(&(y(b) - py).abs()))
+                .unwrap()
+                .row;
+            let probes = Cell::new(0);
+            let actual = closest_turn(&turns, py, |t| {
+                probes.set(probes.get() + 1);
+                y(t)
+            });
+            assert_eq!(actual, expected, "pointer at {py}");
+            assert!(probes.get() <= 34, "{} probes at {py}", probes.get());
+        }
     }
 }
