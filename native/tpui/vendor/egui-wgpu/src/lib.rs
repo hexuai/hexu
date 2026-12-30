@@ -20,6 +20,7 @@ pub use wgpu;
 
 /// Low-level painting of [`egui`](https://github.com/emilk/egui) on [`wgpu`].
 pub mod damage;
+pub mod occlude;
 mod renderer;
 
 mod setup;
@@ -291,7 +292,10 @@ impl RenderState {
         };
         let target_format = crate::preferred_framebuffer_format(&surface_formats)?;
 
-        let renderer = Renderer::new(&device, target_format, options);
+        let mut renderer = Renderer::new(&device, target_format, options);
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            renderer.set_software_rasterizer(true);
+        }
 
         // On wasm, depending on feature flags, wgpu objects may or may not implement sync.
         // It doesn't make sense to switch to Rc for that special usecase, so simply disable the lint.

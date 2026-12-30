@@ -446,6 +446,7 @@ struct ContextImpl {
     last_viewport: ViewportId,
 
     paint_stats: PaintStats,
+    collect_paint_stats: bool,
 
     request_repaint_callback: Option<Box<dyn Fn(RequestRepaintInfo) + Send + Sync>>,
     repaint_observer: Option<Box<dyn Fn(RequestRepaintInfo) + Send + Sync>>,
@@ -1550,23 +1551,24 @@ impl Context {
             let warn_on_id_clash = memory.options.warn_on_id_clash;
             let allows_interaction = memory.allows_interaction(layer_id);
             let focus = memory.focus_mut();
+            let track_all_used = warn_on_id_clash || focus.wants_all_used_ids();
+            let tracked_focus = focus.tracked_focus_id();
             let PassState { widgets: all, used_ids, .. } = &mut viewport.this_pass;
-            for w in widgets.by_ref() {
-                debug_assert!(!w.rect.any_nan(), "widget rect is NaN: {:?}", w.rect);
-                all.insert(layer_id, w, Default::default());
+            all.insert_batch(layer_id, widgets.by_ref(), |w| {
                 if w.enabled && w.sense.is_focusable() && allows_interaction {
                     focus.interested_in_focus(w.id);
                 } else {
                     focus.ignore_focus(w.id);
                 }
                 if (w.sense.interactive() || w.sense.is_focusable())
+                    && (track_all_used || tracked_focus == Some(w.id))
                     && let Some(before) = used_ids.insert(w.id, w.rect)
                     && warn_on_id_clash
                 {
                     used_ids.insert(w.id, before);
-                    clashes.push(w);
+                    clashes.push(*w);
                 }
-            }
+            });
         });
         for w in clashes {
             self.check_for_id_clash(w.id, w.rect, "widget");
@@ -1596,35 +1598,92 @@ impl Context {
     ) -> Response {
         debug_assert!(!w.rect.any_nan(), "widget rect is NaN: {:?}", w.rect);
 
-        let interested_in_focus = w.enabled
-            && w.sense.is_focusable()
-            && self.memory(|mem| mem.allows_interaction(w.layer_id));
+        let mut need_clash_warn = false;
+        let mut need_accesskit_node = false;
+        let res = self.write(|ctx| {
+            let viewport_id = ctx.viewport_id();
+            let interested_in_focus = w.enabled
+                && w.sense.is_focusable()
+                && ctx.memory.allows_interaction(w.layer_id);
 
-        // Remember this widget
-        self.write(|ctx| {
-            let viewport = ctx.viewport();
-
-            // We add all widgets here, even non-interactive ones,
-            // because we need this list not only for checking for blocking widgets,
-            // but also to know when we have reached the widget we are checking for cover.
-            viewport.this_pass.widgets.insert(w.layer_id, w, options);
-
-            if allow_focus && interested_in_focus {
-                ctx.memory.interested_in_focus(w.id, w.layer_id);
+            {
+                let viewport = ctx.viewports.entry(viewport_id).or_default();
+                viewport.this_pass.widgets.insert(w.layer_id, w, options);
+                if (w.sense.interactive() || w.sense.is_focusable())
+                    && let Some(before) = viewport.this_pass.used_ids.insert(w.id, w.rect)
+                {
+                    viewport.this_pass.used_ids.insert(w.id, before);
+                    need_clash_warn = ctx.memory.options.warn_on_id_clash;
+                }
             }
+
+            if allow_focus {
+                if interested_in_focus {
+                    ctx.memory.interested_in_focus(w.id, w.layer_id);
+                } else {
+                    ctx.memory.ignore_focus(w.id);
+                }
+            }
+
+            let res = Self::get_response_locked(self, ctx, viewport_id, w);
+
+            let viewport = ctx.viewports.entry(viewport_id).or_default();
+            if allow_focus
+                && w.sense.is_focusable()
+                && viewport.this_pass.accesskit_state.is_some()
+            {
+                need_accesskit_node = true;
+            }
+
+            // A `Ui` registers with `Rect::NOTHING` before its real rect is known; scrolling needs the real one.
+            if w.rect != Rect::NOTHING && !viewport.input.events.is_empty() {
+                use crate::{Align, pass_state::ScrollTarget, style::ScrollAnimation};
+                viewport
+                    .input
+                    .consume_accesskit_action_requests(res.id, |request| {
+                        use accesskit::Action;
+
+                        const DISTANCE: f32 = 100.0;
+
+                        match &request.action {
+                            Action::ScrollIntoView => {
+                                viewport.this_pass.scroll_target = [
+                                    Some(ScrollTarget::new(
+                                        res.rect.x_range(),
+                                        Some(Align::Center),
+                                        ScrollAnimation::none(),
+                                    )),
+                                    Some(ScrollTarget::new(
+                                        res.rect.y_range(),
+                                        Some(Align::Center),
+                                        ScrollAnimation::none(),
+                                    )),
+                                ];
+                            }
+                            Action::ScrollDown => {
+                                viewport.this_pass.scroll_delta.0 += DISTANCE * Vec2::UP;
+                            }
+                            Action::ScrollUp => {
+                                viewport.this_pass.scroll_delta.0 += DISTANCE * Vec2::DOWN;
+                            }
+                            Action::ScrollLeft => {
+                                viewport.this_pass.scroll_delta.0 += DISTANCE * Vec2::LEFT;
+                            }
+                            Action::ScrollRight => {
+                                viewport.this_pass.scroll_delta.0 += DISTANCE * Vec2::RIGHT;
+                            }
+                            _ => return false,
+                        }
+                        true
+                    });
+            }
+
+            res
         });
 
-        if allow_focus && !interested_in_focus {
-            // Not interested or allowed input:
-            self.memory_mut(|mem| mem.ignore_focus(w.id));
-        }
-
-        if w.sense.interactive() || w.sense.is_focusable() {
+        if need_clash_warn {
             self.check_for_id_clash(w.id, w.rect, "widget");
         }
-
-        #[allow(clippy::allow_attributes, clippy::let_and_return)]
-        let res = self.get_response(w);
 
         #[cfg(debug_assertions)]
         if res.has_pointer() {
@@ -1632,63 +1691,9 @@ impl Context {
             plugins.on_widget_under_pointer(self, &w);
         }
 
-        if allow_focus && w.sense.is_focusable() {
-            // Make sure anything that can receive focus has an AccessKit node.
-            // TODO(mwcampbell): For nodes that are filled from widget info,
-            // some information is written to the node twice.
+        if need_accesskit_node {
             self.accesskit_node_builder(w.id, |builder| res.fill_accesskit_node_common(builder));
         }
-
-        // A `Ui` registers with `Rect::NOTHING` before its real rect is known; scrolling needs the real one.
-        if w.rect == Rect::NOTHING {
-            return res;
-        }
-
-        self.write(|ctx| {
-            use crate::{Align, pass_state::ScrollTarget, style::ScrollAnimation};
-            let viewport = ctx.viewport_for(ctx.viewport_id());
-
-            viewport
-                .input
-                .consume_accesskit_action_requests(res.id, |request| {
-                    use accesskit::Action;
-
-                    // TODO(lucasmerlin): Correctly handle the scroll unit:
-                    // https://github.com/AccessKit/accesskit/blob/e639c0e0d8ccbfd9dff302d972fa06f9766d608e/common/src/lib.rs#L2621
-                    const DISTANCE: f32 = 100.0;
-
-                    match &request.action {
-                        Action::ScrollIntoView => {
-                            viewport.this_pass.scroll_target = [
-                                Some(ScrollTarget::new(
-                                    res.rect.x_range(),
-                                    Some(Align::Center),
-                                    ScrollAnimation::none(),
-                                )),
-                                Some(ScrollTarget::new(
-                                    res.rect.y_range(),
-                                    Some(Align::Center),
-                                    ScrollAnimation::none(),
-                                )),
-                            ];
-                        }
-                        Action::ScrollDown => {
-                            viewport.this_pass.scroll_delta.0 += DISTANCE * Vec2::UP;
-                        }
-                        Action::ScrollUp => {
-                            viewport.this_pass.scroll_delta.0 += DISTANCE * Vec2::DOWN;
-                        }
-                        Action::ScrollLeft => {
-                            viewport.this_pass.scroll_delta.0 += DISTANCE * Vec2::LEFT;
-                        }
-                        Action::ScrollRight => {
-                            viewport.this_pass.scroll_delta.0 += DISTANCE * Vec2::RIGHT;
-                        }
-                        _ => return false,
-                    }
-                    true
-                });
-        });
 
         res
     }
@@ -1786,6 +1791,18 @@ impl Context {
 
     /// Do all interaction for an existing widget, without (re-)registering it.
     pub(crate) fn get_response(&self, widget_rect: WidgetRect) -> Response {
+        self.write(|ctx| {
+            let viewport_id = ctx.viewport_id();
+            Self::get_response_locked(self, ctx, viewport_id, widget_rect)
+        })
+    }
+
+    fn get_response_locked(
+        this: &Self,
+        ctx: &mut ContextImpl,
+        viewport_id: ViewportId,
+        widget_rect: WidgetRect,
+    ) -> Response {
         use response::Flags;
 
         let WidgetRect {
@@ -1799,11 +1816,13 @@ impl Context {
             visible,
         } = widget_rect;
 
+        let viewport = ctx.viewports.entry(viewport_id).or_default();
+
         // previous pass + "highlight next pass" == "highlight this pass"
-        let highlighted = self.prev_pass_state(|fs| fs.highlight_next_pass.contains(&id));
+        let highlighted = viewport.prev_pass.highlight_next_pass.contains(&id);
 
         let mut res = Response {
-            ctx: self.clone(),
+            ctx: this.clone(),
             layer_id,
             id,
             rect,
@@ -1818,114 +1837,109 @@ impl Context {
         res.flags.set(Flags::VISIBLE, visible);
         res.flags.set(Flags::HIGHLIGHTED, highlighted);
 
-        self.write(|ctx| {
-            let viewport = ctx.viewports.entry(ctx.viewport_id()).or_default();
+        res.flags.set(
+            Flags::CONTAINS_POINTER,
+            viewport.interact_widgets.contains_pointer.contains(&id),
+        );
 
+        let input = &viewport.input;
+        let memory = &mut ctx.memory;
+
+        if enabled
+            && sense.senses_click()
+            && memory.has_focus(id)
+            && (input.key_pressed(Key::Space) || input.key_pressed(Key::Enter))
+        {
+            // Space/enter works like a primary click for e.g. selected buttons
+            res.flags.set(Flags::FAKE_PRIMARY_CLICKED, true);
+        }
+
+        if enabled
+            && sense.senses_click()
+            && input.has_accesskit_action_request(id, accesskit::Action::Click)
+        {
+            res.flags.set(Flags::FAKE_PRIMARY_CLICKED, true);
+        }
+
+        if enabled && sense.senses_click() && Some(id) == viewport.interact_widgets.long_touched {
+            res.flags.set(Flags::LONG_TOUCHED, true);
+        }
+
+        let interaction = memory.interaction();
+
+        res.flags.set(
+            Flags::IS_POINTER_BUTTON_DOWN_ON,
+            interaction.potential_click_id == Some(id)
+                || interaction.potential_drag_id == Some(id),
+        );
+
+        if res.enabled() {
             res.flags.set(
-                Flags::CONTAINS_POINTER,
-                viewport.interact_widgets.contains_pointer.contains(&id),
+                Flags::HOVERED,
+                viewport.interact_widgets.hovered.contains(&id),
             );
-
-            let input = &viewport.input;
-            let memory = &mut ctx.memory;
-
-            if enabled
-                && sense.senses_click()
-                && memory.has_focus(id)
-                && (input.key_pressed(Key::Space) || input.key_pressed(Key::Enter))
-            {
-                // Space/enter works like a primary click for e.g. selected buttons
-                res.flags.set(Flags::FAKE_PRIMARY_CLICKED, true);
-            }
-
-            if enabled
-                && sense.senses_click()
-                && input.has_accesskit_action_request(id, accesskit::Action::Click)
-            {
-                res.flags.set(Flags::FAKE_PRIMARY_CLICKED, true);
-            }
-
-            if enabled && sense.senses_click() && Some(id) == viewport.interact_widgets.long_touched
-            {
-                res.flags.set(Flags::LONG_TOUCHED, true);
-            }
-
-            let interaction = memory.interaction();
-
             res.flags.set(
-                Flags::IS_POINTER_BUTTON_DOWN_ON,
-                interaction.potential_click_id == Some(id)
-                    || interaction.potential_drag_id == Some(id),
+                Flags::DRAGGED,
+                Some(id) == viewport.interact_widgets.dragged,
             );
+            res.flags.set(
+                Flags::DRAG_STARTED,
+                Some(id) == viewport.interact_widgets.drag_started,
+            );
+            res.flags.set(
+                Flags::DRAG_STOPPED,
+                Some(id) == viewport.interact_widgets.drag_stopped,
+            );
+        }
 
-            if res.enabled() {
-                res.flags.set(
-                    Flags::HOVERED,
-                    viewport.interact_widgets.hovered.contains(&id),
-                );
-                res.flags.set(
-                    Flags::DRAGGED,
-                    Some(id) == viewport.interact_widgets.dragged,
-                );
-                res.flags.set(
-                    Flags::DRAG_STARTED,
-                    Some(id) == viewport.interact_widgets.drag_started,
-                );
-                res.flags.set(
-                    Flags::DRAG_STOPPED,
-                    Some(id) == viewport.interact_widgets.drag_stopped,
-                );
-            }
+        let clicked = Some(id) == viewport.interact_widgets.clicked;
+        let mut any_press = false;
 
-            let clicked = Some(id) == viewport.interact_widgets.clicked;
-            let mut any_press = false;
-
-            for pointer_event in &input.pointer.pointer_events {
-                match pointer_event {
-                    PointerEvent::Moved(_) => {}
-                    PointerEvent::Pressed { .. } => {
-                        any_press = true;
+        for pointer_event in &input.pointer.pointer_events {
+            match pointer_event {
+                PointerEvent::Moved(_) => {}
+                PointerEvent::Pressed { .. } => {
+                    any_press = true;
+                }
+                PointerEvent::Released { click, .. } => {
+                    if enabled && sense.senses_click() && clicked && click.is_some() {
+                        res.flags.set(Flags::CLICKED, true);
                     }
-                    PointerEvent::Released { click, .. } => {
-                        if enabled && sense.senses_click() && clicked && click.is_some() {
-                            res.flags.set(Flags::CLICKED, true);
-                        }
 
-                        res.flags.set(Flags::IS_POINTER_BUTTON_DOWN_ON, false);
-                        res.flags.set(Flags::DRAGGED, false);
-                    }
+                    res.flags.set(Flags::IS_POINTER_BUTTON_DOWN_ON, false);
+                    res.flags.set(Flags::DRAGGED, false);
                 }
             }
+        }
 
-            // is_pointer_button_down_on is false when released, but we want interact_pointer_pos
-            // to still work.
-            let is_interacted_with = res.is_pointer_button_down_on()
-                || res.long_touched()
-                || clicked
-                || res.drag_stopped();
-            if is_interacted_with && let Some(mut pos) = input.pointer.interact_pos() {
-                if let Some(to_global) = memory.to_global.get(&res.layer_id) {
-                    pos = to_global.inverse() * pos;
-                }
-                res.interact_pointer_pos_or_nan = pos;
+        // is_pointer_button_down_on is false when released, but we want interact_pointer_pos
+        // to still work.
+        let is_interacted_with = res.is_pointer_button_down_on()
+            || res.long_touched()
+            || clicked
+            || res.drag_stopped();
+        if is_interacted_with && let Some(mut pos) = input.pointer.interact_pos() {
+            if let Some(to_global) = memory.to_global.get(&res.layer_id) {
+                pos = to_global.inverse() * pos;
             }
+            res.interact_pointer_pos_or_nan = pos;
+        }
 
-            if input.pointer.any_down() && !is_interacted_with {
-                // We don't hover widgets while interacting with *other* widgets:
-                res.flags.set(Flags::HOVERED, false);
-            }
+        if input.pointer.any_down() && !is_interacted_with {
+            // We don't hover widgets while interacting with *other* widgets:
+            res.flags.set(Flags::HOVERED, false);
+        }
 
-            let should_surrender_focus = match memory.options.input_options.surrender_focus_on {
-                SurrenderFocusOn::Presses => any_press,
-                SurrenderFocusOn::Clicks => input.pointer.any_click(),
-                SurrenderFocusOn::Never => false,
-            };
+        let should_surrender_focus = match memory.options.input_options.surrender_focus_on {
+            SurrenderFocusOn::Presses => any_press,
+            SurrenderFocusOn::Clicks => input.pointer.any_click(),
+            SurrenderFocusOn::Never => false,
+        };
 
-            let pointer_clicked_elsewhere = should_surrender_focus && !res.is_hovered();
-            if pointer_clicked_elsewhere && memory.has_focus(id) {
-                memory.surrender_focus(id);
-            }
-        });
+        let pointer_clicked_elsewhere = should_surrender_focus && !res.is_hovered();
+        if pointer_clicked_elsewhere && memory.has_focus(id) {
+            memory.surrender_focus(id);
+        }
 
         res
     }
@@ -3517,7 +3531,7 @@ impl Context {
                     .texture_atlas()
             };
 
-            let paint_stats = PaintStats::from_shapes(&shapes);
+            let paint_stats = ctx.collect_paint_stats.then(|| PaintStats::from_shapes(&shapes));
             let clipped_primitives = {
                 profiling::scope!("tessellator::tessellate_shapes");
                 tessellator::Tessellator::new(
@@ -3528,7 +3542,9 @@ impl Context {
                 )
                 .tessellate_shapes(shapes)
             };
-            ctx.paint_stats = paint_stats.with_clipped_primitives(&clipped_primitives);
+            if let Some(paint_stats) = paint_stats {
+                ctx.paint_stats = paint_stats.with_clipped_primitives(&clipped_primitives);
+            }
             clipped_primitives
         })
     }
@@ -4062,7 +4078,10 @@ impl Context {
         CollapsingHeader::new("📊 Paint stats")
             .default_open(false)
             .show(ui, |ui| {
-                let paint_stats = self.read(|ctx| ctx.paint_stats);
+                let paint_stats = self.write(|ctx| {
+                    ctx.collect_paint_stats = true;
+                    ctx.paint_stats
+                });
                 paint_stats.ui(ui);
             });
 
