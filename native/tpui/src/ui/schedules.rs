@@ -9,19 +9,23 @@ use crate::display::{
 };
 use crate::flow;
 use crate::icons::{BrandIcon, Icon};
-use crate::protocol::{ScheduleCadence, ScheduleRun, ScheduleSummary, ScheduleTarget};
+use crate::protocol::{
+    ScheduleCadence, ScheduleRun, ScheduleSummary, ScheduleTarget, WorkspaceDescriptor,
+};
 use crate::session::{recall, remember};
+use crate::sidebar_tree::identity_initial;
 use crate::state::{AppState, ConnectionState, ScheduleDerivedState, ScheduleDraft};
-use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, growing_field, menu_row, select,
     text_field, TextButton, Tone, badge, cached_no_wrap_galley,
     confirm_removal, copy_icon, empty_state, hairline, mark_copied, muted, notice, page,
-    page_header, paint_cached_text, paint_hover, paint_icon, paint_provider, paint_spinner, paint_truncated_text,
+    page_header, paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_project_icon,
+    paint_provider, paint_spinner, paint_truncated_text,
     pointer_in, row_galley_top, search_field, segmented_control, show_with_end_fades,
-    tooltip, wrapped_galley,
+    tooltip, truncated_galley, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, Layout, Margin, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
@@ -50,6 +54,7 @@ enum RowAction {
     RunNow(String),
     Delete(String),
     OpenAgent(String),
+    OpenWorkspace(String),
     Edit(String),
 }
 
@@ -58,6 +63,7 @@ struct Row<'a> {
     schedule: &'a ScheduleSummary,
     derived: ScheduleDerivedState,
     target: TargetInfo,
+    workspace: Option<WorkspaceInfo>,
     cadence: String,
     expanded: bool,
     confirming: bool,
@@ -69,7 +75,221 @@ struct TargetInfo {
     agent_id: Option<String>,
 }
 
-fn resolve_target(state: &AppState, schedule: &ScheduleSummary) -> TargetInfo {
+struct WorkspaceInfo {
+    /// Clickable workspace ID when present in `state.workspaces`.
+    workspace_id: Option<String>,
+    /// Short display label (e.g. `turbopaseo` or `turbopaseo/feat-x`).
+    label: String,
+    /// Project name for search and fallback mark identity.
+    project_name: String,
+    /// Raw workspace display name for search when distinct from `label`.
+    workspace_name: String,
+    /// Full directory path when known.
+    directory: Option<String>,
+    /// Project ID when known, for resolving the cached project icon.
+    project_id: Option<String>,
+}
+
+fn workspace_info_from_descriptor(
+    state: &AppState,
+    ws: &WorkspaceDescriptor,
+    fallback_cwd: Option<&str>,
+) -> WorkspaceInfo {
+    let mut label = String::new();
+    super::write_workspace_short_label(state, ws, &mut label);
+    if label.is_empty() {
+        label = ws.display_name().to_owned();
+    }
+    let project_name = super::workspace_project_name(state, ws).to_owned();
+    let workspace_name = ws.display_name().to_owned();
+    let dir = ws.directory();
+    let directory = (!dir.is_empty())
+        .then(|| dir.to_owned())
+        .or_else(|| fallback_cwd.filter(|s| !s.is_empty()).map(str::to_owned));
+    WorkspaceInfo {
+        workspace_id: Some(ws.id.clone()),
+        label,
+        project_name,
+        workspace_name,
+        directory,
+        project_id: ws.project_id.clone(),
+    }
+}
+
+fn find_workspace_by_cwd<'a>(state: &'a AppState, cwd: &str) -> Option<&'a WorkspaceDescriptor> {
+    let norm = cwd.trim_end_matches(['/', '\\']);
+    if norm.is_empty() {
+        return None;
+    }
+    state
+        .sorted_workspace_ids
+        .iter()
+        .filter_map(|id| state.workspaces.get(id))
+        .find(|ws| ws.directory().trim_end_matches(['/', '\\']) == norm)
+        .or_else(|| {
+            state
+                .workspaces
+                .values()
+                .filter(|ws| ws.directory().trim_end_matches(['/', '\\']) == norm)
+                .min_by(|a, b| a.id.cmp(&b.id))
+        })
+}
+
+fn workspace_info_from_cwd(
+    state: &AppState,
+    cwd: &str,
+    fallback_id: Option<&str>,
+) -> Option<WorkspaceInfo> {
+    if let Some(ws) = find_workspace_by_cwd(state, cwd) {
+        return Some(workspace_info_from_descriptor(state, ws, Some(cwd)));
+    }
+    let norm = cwd.trim_end_matches(['/', '\\']);
+    if !norm.is_empty() {
+        if let Some((pid, project)) = state
+            .project_by_root
+            .get(norm)
+            .and_then(|pid| state.projects.get(pid).map(|p| (pid, p)))
+        {
+            let name = project.effective_name().to_owned();
+            return Some(WorkspaceInfo {
+                workspace_id: None,
+                label: name.clone(),
+                project_name: name,
+                workspace_name: String::new(),
+                directory: Some(cwd.to_owned()),
+                project_id: Some(pid.clone()),
+            });
+        }
+        return Some(WorkspaceInfo {
+            workspace_id: None,
+            label: home_relative(Path::new(cwd)),
+            project_name: String::new(),
+            workspace_name: String::new(),
+            directory: Some(cwd.to_owned()),
+            project_id: None,
+        });
+    }
+    fallback_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| WorkspaceInfo {
+            workspace_id: None,
+            label: id.to_owned(),
+            project_name: String::new(),
+            workspace_name: String::new(),
+            directory: None,
+            project_id: None,
+        })
+}
+
+fn resolve_workspace_from_runs(state: &AppState, schedule_id: &str) -> Option<WorkspaceInfo> {
+    let logs = state.schedules.logs.get(schedule_id)?;
+    let ws_id = logs
+        .runs
+        .iter()
+        .filter_map(|run| {
+            let id = run.workspace_id.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+            Some((iso_secs(&run.started_at), id))
+        })
+        .max_by_key(|(ts, _)| *ts)
+        .map(|(_, id)| id)?;
+    state
+        .workspaces
+        .get(ws_id)
+        .map(|ws| workspace_info_from_descriptor(state, ws, None))
+}
+
+fn resolve_workspace(state: &AppState, schedule: &ScheduleSummary) -> Option<WorkspaceInfo> {
+    let direct_id = schedule
+        .workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match &schedule.target {
+        ScheduleTarget::NewAgent { config } => {
+            let ws_id = direct_id.or_else(|| {
+                config
+                    .workspace_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+            if let Some(ws) = ws_id.and_then(|id| state.workspaces.get(id)) {
+                return Some(workspace_info_from_descriptor(state, ws, Some(&config.cwd)));
+            }
+            workspace_info_from_cwd(state, &config.cwd, ws_id)
+                .or_else(|| resolve_workspace_from_runs(state, &schedule.id))
+        }
+        ScheduleTarget::Agent { agent_id } => {
+            let agent_cwd = state
+                .agents
+                .get(agent_id)
+                .map(|entry| entry.snapshot.cwd.as_str());
+            if let Some(ws) = direct_id.and_then(|id| state.workspaces.get(id)) {
+                return Some(workspace_info_from_descriptor(state, ws, agent_cwd));
+            }
+            if let Some(entry) = state.agents.get(agent_id) {
+                let agent_ws_id = entry
+                    .snapshot
+                    .workspace_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(ws) = agent_ws_id.and_then(|id| state.workspaces.get(id)) {
+                    return Some(workspace_info_from_descriptor(
+                        state,
+                        ws,
+                        Some(&entry.snapshot.cwd),
+                    ));
+                }
+                if let Some(info) =
+                    workspace_info_from_cwd(state, &entry.snapshot.cwd, agent_ws_id.or(direct_id))
+                {
+                    return Some(info);
+                }
+                if !entry.project_label.is_empty() {
+                    return Some(WorkspaceInfo {
+                        workspace_id: None,
+                        label: entry.project_label.clone(),
+                        project_name: entry.project_label.clone(),
+                        workspace_name: String::new(),
+                        directory: None,
+                        project_id: None,
+                    });
+                }
+            }
+            resolve_workspace_from_runs(state, &schedule.id)
+                .or_else(|| workspace_info_from_cwd(state, "", direct_id))
+        }
+        ScheduleTarget::Other => {
+            if let Some(ws) = direct_id.and_then(|id| state.workspaces.get(id)) {
+                return Some(workspace_info_from_descriptor(state, ws, None));
+            }
+            resolve_workspace_from_runs(state, &schedule.id)
+                .or_else(|| workspace_info_from_cwd(state, "", direct_id))
+        }
+    }
+}
+
+fn workspace_tooltip(ws: &WorkspaceInfo) -> Option<String> {
+    if let Some(dir) = ws.directory.as_deref().filter(|d| !d.is_empty()) {
+        if ws.label.is_empty() || ws.label == dir {
+            Some(dir.to_owned())
+        } else {
+            Some(format!("{}\n{dir}", ws.label))
+        }
+    } else if !ws.label.is_empty() {
+        Some(ws.label.clone())
+    } else {
+        None
+    }
+}
+
+fn resolve_target(
+    state: &AppState,
+    schedule: &ScheduleSummary,
+    has_workspace: bool,
+) -> TargetInfo {
     match &schedule.target {
         ScheduleTarget::Agent { agent_id } => {
             if let Some(entry) = state.agents.get(agent_id) {
@@ -86,26 +306,15 @@ fn resolve_target(state: &AppState, schedule: &ScheduleSummary) -> TargetInfo {
                 }
             }
         }
-        ScheduleTarget::NewAgent { config } => {
-            let norm = config.cwd.trim_end_matches('/');
-            let label = state
-                .project_by_root
-                .get(norm)
-                .and_then(|pid| state.projects.get(pid))
-                .map(|p| p.effective_name().to_owned())
-                .unwrap_or_else(|| {
-                    if config.cwd.is_empty() {
-                        "New agent".to_owned()
-                    } else {
-                        home_relative(Path::new(&config.cwd))
-                    }
-                });
-            TargetInfo {
-                label,
-                provider: (!config.provider.is_empty()).then(|| config.provider.clone()),
-                agent_id: None,
-            }
-        }
+        ScheduleTarget::NewAgent { config } => TargetInfo {
+            label: if has_workspace {
+                String::new()
+            } else {
+                "New agent".to_owned()
+            },
+            provider: (!config.provider.is_empty()).then(|| config.provider.clone()),
+            agent_id: None,
+        },
         ScheduleTarget::Other => TargetInfo { label: String::new(), provider: None, agent_id: None },
     }
 }
@@ -291,6 +500,7 @@ fn iso_secs(iso: &str) -> i64 {
 fn matches_query(
     schedule: &ScheduleSummary,
     target: &TargetInfo,
+    workspace: Option<&WorkspaceInfo>,
     cadence_label: &str,
     query: &str,
 ) -> bool {
@@ -303,10 +513,18 @@ fn matches_query(
         "schedule"
     };
     let title = schedule.display_title();
+    let ws_label = workspace.map_or("", |ws| ws.label.as_str());
+    let ws_project = workspace.map_or("", |ws| ws.project_name.as_str());
+    let ws_name = workspace.map_or("", |ws| ws.workspace_name.as_str());
+    let ws_dir = workspace.and_then(|ws| ws.directory.as_deref()).unwrap_or("");
     let fields = [
         title.as_str(),
         schedule.prompt.as_str(),
         target.label.as_str(),
+        ws_label,
+        ws_project,
+        ws_name,
+        ws_dir,
         cadence_label,
         kind,
         schedule.id.as_str(),
@@ -439,8 +657,13 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
         let mut paused_count = 0usize;
         let mut heartbeat_count = 0usize;
         let mut ended_count = 0usize;
-        let mut resolved: Vec<(&ScheduleSummary, ScheduleDerivedState, TargetInfo, String)> =
-            Vec::with_capacity(state.schedules.items.len());
+        let mut resolved: Vec<(
+            &ScheduleSummary,
+            ScheduleDerivedState,
+            TargetInfo,
+            Option<WorkspaceInfo>,
+            String,
+        )> = Vec::with_capacity(state.schedules.items.len());
         for schedule in &state.schedules.items {
             let derived = state.schedule_derived_state(schedule);
             if derived == ScheduleDerivedState::Active {
@@ -453,9 +676,10 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
             } else {
                 ended_count += 1;
             }
-            let target = resolve_target(state, schedule);
+            let workspace = resolve_workspace(state, schedule);
+            let target = resolve_target(state, schedule, workspace.is_some());
             let cadence = format_cadence(&schedule.cadence);
-            resolved.push((schedule, derived, target, cadence));
+            resolved.push((schedule, derived, target, workspace, cadence));
         }
 
         if let Some(picked_id) = show_upcoming_timeline(
@@ -502,16 +726,16 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
         let query = filter.trim().to_ascii_lowercase();
         let mut visible: Vec<_> = resolved
             .into_iter()
-            .filter(|(schedule, derived, target, cadence)| {
+            .filter(|(schedule, derived, target, workspace, cadence)| {
                 let in_bucket = match bucket {
                     ScheduleBucket::Active => derived.is_runnable(),
                     ScheduleBucket::Ended => !derived.is_runnable(),
                 };
-                in_bucket && matches_query(schedule, target, cadence, &query)
+                in_bucket && matches_query(schedule, target, workspace.as_ref(), cadence, &query)
             })
             .collect();
 
-        visible.sort_by_cached_key(|(schedule, derived, _, _)| {
+        visible.sort_by_cached_key(|(schedule, derived, _, _, _)| {
             let schedule = *schedule;
             let rank = match derived {
                 ScheduleDerivedState::Active => 0u8,
@@ -534,7 +758,7 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
             let (title, detail) = if !query.is_empty() {
                 (
                     "No matching schedules",
-                    "Try a name, a prompt, a project or a time.",
+                    "Try a name, a prompt, a workspace or a time.",
                 )
             } else if bucket == ScheduleBucket::Active {
                 (
@@ -558,7 +782,7 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
 
         list_card(ui, &p, |ui| {
             let last = visible.len() - 1;
-            for (i, (schedule, derived, target, cadence)) in visible.into_iter().enumerate() {
+            for (i, (schedule, derived, target, workspace, cadence)) in visible.into_iter().enumerate() {
                 if i > 0 {
                     hairline(ui, &p);
                 }
@@ -567,7 +791,7 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
                 // Keep row fill inside rounded card corners.
                 let (top, bottom) = (u8::from(i == 0) * 7, u8::from(i == last && !expanded) * 7);
                 let corners = CornerRadius { nw: top, ne: top, sw: bottom, se: bottom };
-                let row = Row { schedule, derived, target, cadence, expanded, confirming };
+                let row = Row { schedule, derived, target, workspace, cadence, expanded, confirming };
                 let picked = show_schedule_row(ui, state, &p, &row, corners, &mut confirming_delete);
                 action = picked.or(action.take());
             }
@@ -624,6 +848,9 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
         }
         Some(RowAction::OpenAgent(agent_id)) => {
             state.select_agent(agent_id);
+        }
+        Some(RowAction::OpenWorkspace(workspace_id)) => {
+            state.select_workspace(workspace_id);
         }
         Some(RowAction::Edit(id)) => {
             confirming_delete = None;
@@ -1136,12 +1363,31 @@ fn show_schedule_row(
         about.push(format!("Next run {next}"));
     }
     about.push(row.cadence.clone());
-    about.extend((!row.target.label.is_empty()).then(|| row.target.label.clone()));
+    let ws_label = row
+        .workspace
+        .as_ref()
+        .map(|ws| ws.label.as_str())
+        .filter(|s| !s.is_empty());
+    if let Some(ws) = ws_label {
+        about.push(ws.to_owned());
+    }
+    if !row.target.label.is_empty() && ws_label != Some(row.target.label.as_str()) {
+        about.push(row.target.label.clone());
+    }
     let last = schedule.last_run_at.as_deref().and_then(|at| format_ago(at, now));
     about.push(last.map_or("Never run".to_owned(), |ago| format!("Last run {ago}")));
     let font = ui_font(Weight::Regular, 12.0);
     let about = about.join(" \u{b7} ");
-    paint_truncated_text(ui.painter(), left, cy + line, right - left, &about, font, p.foreground_muted);
+    let about_max_w = (right - left).max(0.0);
+    let about_w = paint_truncated_text(ui.painter(), left, cy + line, about_max_w, &about, font, p.foreground_muted);
+    if let Some(ws) = &row.workspace
+        && about_w > 0.0
+        && let Some(tip) = workspace_tooltip(ws)
+    {
+        let sub_rect = Rect::from_x_y_ranges(left..=left + about_w, cy + line - 8.0..=cy + line + 8.0);
+        let sub_resp = ui.interact(sub_rect, resp.id.with("ws_sub"), Sense::hover());
+        tooltip(sub_resp, p, &tip, None);
+    }
 
     if row.expanded {
         action = show_schedule_details(ui, state, p, row, prompt_shown).or(action);
@@ -1201,6 +1447,17 @@ fn show_row_buttons(
 fn facts(state: &AppState, row: &Row<'_>) -> Vec<(&'static str, String)> {
     let schedule = row.schedule;
     let mut facts = Vec::new();
+    if let Some(dir) = row
+        .workspace
+        .as_ref()
+        .and_then(|ws| ws.directory.as_deref())
+        .filter(|d| !d.is_empty())
+    {
+        let display = home_relative(Path::new(dir));
+        if row.workspace.as_ref().is_none_or(|ws| ws.label != display) {
+            facts.push(("Directory", display));
+        }
+    }
     if let ScheduleCadence::Cron { expression, timezone } = &schedule.cadence {
         let zone = timezone.as_deref().filter(|zone| !zone.is_empty()).unwrap_or("UTC");
         facts.push(("Cron", format!("{expression} ({zone})")));
@@ -1213,7 +1470,6 @@ fn facts(state: &AppState, row: &Row<'_>) -> Vec<(&'static str, String)> {
         let model = model.map(|model| model_name(&state.providers, &config.provider, model).into_owned());
         let agent: Vec<_> = provider.into_iter().chain(model).collect();
         facts.push(("Agent", agent.join(", ")));
-        facts.push(("Folder", home_relative(Path::new(&config.cwd))));
         let isolation = config.isolation.as_deref().filter(|kind| *kind != "none").unwrap_or_default();
         facts.push(("Isolation", capitalize(isolation)));
     }
@@ -1225,6 +1481,124 @@ fn facts(state: &AppState, row: &Row<'_>) -> Vec<(&'static str, String)> {
     facts.push(("ID", schedule.id.clone()));
     facts.retain(|(_, value)| !value.is_empty());
     facts
+}
+
+/// Renders the expanded `Workspace` metadata row with its project mark and clickable link.
+fn show_workspace_fact(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    schedule_id: &str,
+    ws: &WorkspaceInfo,
+    label_w: f32,
+    font: &egui::FontId,
+) -> Option<RowAction> {
+    let row_h = ui_row(22.0);
+    let size = Vec2::new(ui.available_width(), row_h);
+    let (line, line_resp) = ui.allocate_exact_size(size, Sense::hover());
+    let left = line.left();
+    let cy = line.center().y;
+    paint_cached_text(
+        ui.painter(),
+        Pos2::new(left, cy),
+        Align2::LEFT_CENTER,
+        "Workspace",
+        font.clone(),
+        p.foreground_muted,
+    );
+
+    let val_left = left + label_w;
+    let val_max_w = (line.right() - val_left).max(0.0);
+    if val_max_w <= 0.0 {
+        return None;
+    }
+
+    let image = ws
+        .workspace_id
+        .as_deref()
+        .and_then(|id| state.workspaces.get(id))
+        .and_then(|desc| super::workspace_project_icon(state, desc))
+        .or_else(|| {
+            ws.project_id
+                .as_deref()
+                .and_then(|pid| state.project_icon_for_project_id(pid))
+        })
+        .or_else(|| {
+            ws.directory
+                .as_deref()
+                .and_then(|dir| state.project_icon_for_cwd(dir))
+        });
+    let has_project_mark =
+        image.is_some() || ws.workspace_id.is_some() || !ws.project_name.is_empty();
+    let mark_name = if !ws.project_name.is_empty() {
+        ws.project_name.as_str()
+    } else {
+        ws.label.as_str()
+    };
+    let icon_size = 14.0;
+    let icon_gap = 6.0;
+
+    if let Some(ws_id) = ws.workspace_id.as_deref() {
+        let pad_x = 5.0;
+        let text_max_w = (val_max_w - pad_x * 2.0 - icon_size - icon_gap).max(16.0);
+        let link_font = ui_font(Weight::Medium, 12.0);
+        let link_color = p.accent_text();
+        let galley = truncated_galley(ui.painter(), &ws.label, link_font, link_color, text_max_w);
+        let btn_w = (pad_x * 2.0 + icon_size + icon_gap + galley.size().x)
+            .ceil()
+            .min(val_max_w);
+        let btn_rect = Rect::from_min_size(Pos2::new(val_left, line.top()), Vec2::new(btn_w, row_h));
+        let resp = ui.interact(
+            btn_rect,
+            line_resp.id.with(("open_workspace", schedule_id)),
+            Sense::click(),
+        );
+        let hot = resp.hovered() || resp.has_focus();
+        paint_hover(ui, p, resp.id, btn_rect, CornerRadius::same(5), hot);
+        paint_focus_ring(ui, p, btn_rect, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let icon_center = Pos2::new(val_left + pad_x + icon_size * 0.5, cy);
+        let fallback = (identity_color(mark_name), identity_initial(mark_name));
+        paint_project_icon(ui, icon_center, icon_size, image, fallback);
+        let text_pos = Pos2::new(
+            val_left + pad_x + icon_size + icon_gap,
+            row_galley_top(ui.painter(), cy, &galley),
+        );
+        ui.painter().galley(text_pos, galley, link_color);
+        let accessible = format!("Open workspace {}", ws.label);
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), accessible.as_str()));
+        let tip = match ws.directory.as_deref().filter(|d| !d.is_empty()) {
+            Some(dir) => format!("Open workspace {}\n{dir}", ws.label),
+            None => format!("Open workspace {}", ws.label),
+        };
+        let resp = tooltip(resp, p, &tip, None);
+        if resp.clicked() {
+            return Some(RowAction::OpenWorkspace(ws_id.to_owned()));
+        }
+        return None;
+    }
+
+    let icon_center = Pos2::new(val_left + icon_size * 0.5, cy);
+    if has_project_mark {
+        let fallback = (identity_color(mark_name), identity_initial(mark_name));
+        paint_project_icon(ui, icon_center, icon_size, image, fallback);
+    } else {
+        paint_icon(ui, Icon::Folder, icon_center, 13.0, p.foreground_muted);
+    }
+    let text_left = val_left + icon_size + icon_gap;
+    let text_max_w = (line.right() - text_left).max(16.0);
+    let galley = truncated_galley(ui.painter(), &ws.label, font.clone(), p.foreground, text_max_w);
+    let text_w = galley.size().x;
+    let text_pos = Pos2::new(text_left, row_galley_top(ui.painter(), cy, &galley));
+    ui.painter().galley(text_pos, galley, p.foreground);
+    if let Some(tip) = workspace_tooltip(ws) {
+        let hit = Rect::from_x_y_ranges(val_left..=(text_left + text_w).min(line.right()), line.y_range());
+        let resp = ui.interact(hit, line_resp.id.with(("ws_info", schedule_id)), Sense::hover());
+        tooltip(resp, p, &tip, None);
+    }
+    None
 }
 
 /// A part of the details that stands out from the card.
@@ -1291,7 +1665,11 @@ fn show_schedule_details(
             ui.add_space(12.0);
         }
         let font = ui_font(Weight::Regular, 12.0);
-        let label_w = ui_row(72.0);
+        let label_w = ui_row(78.0);
+        if let Some(ws) = &row.workspace {
+            action = show_workspace_fact(ui, state, p, &schedule.id, ws, label_w, &font)
+                .or(action.take());
+        }
         for (label, value) in facts(state, row) {
             let left = ui.cursor().left();
             let value_w = ui.available_width() - label_w;
@@ -1465,7 +1843,7 @@ fn show_run_row(
 fn show_upcoming_timeline(
     ui: &mut Ui,
     p: &Palette,
-    resolved: &[(&ScheduleSummary, ScheduleDerivedState, TargetInfo, String)],
+    resolved: &[(&ScheduleSummary, ScheduleDerivedState, TargetInfo, Option<WorkspaceInfo>, String)],
     now_secs: i64,
     expanded_id: Option<&str>,
     active_count: usize,
@@ -1474,6 +1852,7 @@ fn show_upcoming_timeline(
 ) -> Option<String> {
     struct Upcoming<'a> {
         schedule: &'a ScheduleSummary,
+        workspace: Option<&'a str>,
         cadence: &'a str,
         offset_secs: i64,
         next_iso: &'a str,
@@ -1481,12 +1860,13 @@ fn show_upcoming_timeline(
 
     let mut upcoming: Vec<Upcoming<'_>> = resolved
         .iter()
-        .filter(|(_, derived, _, _)| *derived == ScheduleDerivedState::Active)
-        .filter_map(|(schedule, _, _, cadence)| {
+        .filter(|(_, derived, _, _, _)| *derived == ScheduleDerivedState::Active)
+        .filter_map(|(schedule, _, _, workspace, cadence)| {
             let next_iso = schedule.next_run_at.as_deref()?;
             let ts = next_iso.parse::<jiff::Timestamp>().ok()?.as_second();
             Some(Upcoming {
                 schedule,
+                workspace: workspace.as_ref().map(|ws| ws.label.as_str()).filter(|s| !s.is_empty()),
                 cadence: cadence.as_str(),
                 offset_secs: (ts - now_secs).max(0),
                 next_iso,
@@ -1698,10 +2078,13 @@ fn show_upcoming_timeline(
                     let kind = if item.schedule.is_heartbeat() { "Heartbeat" } else { "Schedule" };
                     let left_str = format_live_countdown(item.next_iso, now_secs).unwrap_or_default();
                     let at_clock = clock_time(item.next_iso);
+                    let meta = match item.workspace {
+                        Some(ws) => format!("{kind} \u{b7} {} \u{b7} {ws}", item.cadence),
+                        None => format!("{kind} \u{b7} {}", item.cadence),
+                    };
                     let tip = format!(
-                        "{}\n{kind} \u{b7} {}\nFires in {left_str} ({at_clock})",
+                        "{}\n{meta}\nFires in {left_str} ({at_clock})",
                         item.schedule.display_title(),
-                        item.cadence
                     );
                     tooltip(resp, p, &tip, None);
                 }
@@ -2131,6 +2514,370 @@ mod tests {
         let draft = edit_draft(&old);
         let changed = save_fields(&draft, Some(&old)).expect("complete");
         assert!(changed.get("cadence").is_none() && changed.get("target").is_none(), "{changed}");
+    }
+
+    fn make_workspace(
+        id: &str,
+        project: &str,
+        name: &str,
+        dir: &str,
+        worktree: bool,
+    ) -> WorkspaceDescriptor {
+        WorkspaceDescriptor {
+            id: id.into(),
+            project_display_name: Some(project.into()),
+            project_root_path: Some(dir.into()),
+            workspace_directory: Some(dir.into()),
+            workspace_kind: if worktree { "worktree".into() } else { "local".into() },
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    fn make_agent_entry(
+        id: &str,
+        title: &str,
+        workspace_id: Option<&str>,
+        cwd: &str,
+    ) -> crate::state::AgentEntry {
+        let snap: crate::protocol::AgentSnapshot = serde_json::from_value(json!({
+            "id": id,
+            "provider": "claude",
+            "cwd": cwd,
+            "workspaceId": workspace_id,
+            "title": title,
+            "status": "idle",
+        }))
+        .unwrap();
+        crate::state::AgentEntry::from_snapshot(snap, None)
+    }
+
+    fn reset_schedule_view_memory() {
+        remember("schedules/bucket", ScheduleBucket::Active);
+        remember("schedules/filter", String::new());
+        remember("schedules/expanded", None::<String>);
+        remember("schedules/confirm_delete", None::<String>);
+    }
+
+    fn assert_no_text_overlap(items: &[(String, Rect)], width: f32) {
+        for (i, (text, rect)) in items.iter().enumerate() {
+            assert!(rect.right() <= width, "{text} clipped at {width}");
+            for (other, at) in &items[..i] {
+                let common = rect.intersect(*at);
+                assert!(
+                    common.width() < 1.0 || common.height() < 1.0,
+                    "{other} overlaps {text} at {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn direct_workspace_schedule_shows_workspace_in_header_and_expanded_details() {
+        reset_schedule_view_memory();
+        let (ctx, mut state) = test_ctx_and_state();
+        state.workspaces.insert(
+            "ws-turbo".into(),
+            make_workspace("ws-turbo", "turbopaseo", "main", "/work/turbopaseo", false),
+        );
+        state.workspaces.insert(
+            "ws-wt".into(),
+            make_workspace(
+                "ws-wt",
+                "turbopaseo",
+                "fix-auth",
+                "/work/turbopaseo/.worktrees/fix-auth",
+                true,
+            ),
+        );
+        state.sorted_workspace_ids = vec!["ws-turbo".into(), "ws-wt".into()];
+        let created = "2026-12-28T10:00:00Z";
+        state.schedules.items = vec![
+            serde_json::from_value(json!({
+                "id": "sched-direct",
+                "name": "Nightly audit",
+                "prompt": "Run nightly checks.",
+                "status": "active",
+                "workspaceId": "ws-turbo",
+                "cadence": { "type": "every", "everyMs": 900_000 },
+                "target": { "type": "new-agent", "config": { "provider": "claude", "cwd": "/work/turbopaseo" } },
+                "createdAt": created,
+                "updatedAt": created,
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "sched-cwd",
+                "name": "Auth smoke",
+                "prompt": "Verify auth.",
+                "status": "active",
+                "cadence": { "type": "every", "everyMs": 600_000 },
+                "target": { "type": "new-agent", "config": { "provider": "claude", "cwd": "/work/turbopaseo/.worktrees/fix-auth" } },
+                "createdAt": created,
+                "updatedAt": created,
+            }))
+            .unwrap(),
+        ];
+        state.schedules.loaded = true;
+        state.schedules.last_fetched = Some(std::time::Instant::now());
+
+        let collapsed = texts(&mut state, &ctx, 1000.0);
+        assert!(
+            collapsed
+                .iter()
+                .any(|(t, _)| t.contains("Every 15 minutes") && t.contains("turbopaseo")),
+            "expected workspace name in collapsed subtitle: {collapsed:?}"
+        );
+        assert!(
+            collapsed
+                .iter()
+                .any(|(t, _)| t.contains("Every 10 minutes") && t.contains("turbopaseo/fix-auth")),
+            "expected worktree workspace label in collapsed subtitle: {collapsed:?}"
+        );
+        assert_no_text_overlap(&collapsed, 1000.0);
+
+        for (id, label, dir) in [
+            ("sched-direct", "turbopaseo", "/work/turbopaseo"),
+            ("sched-cwd", "turbopaseo/fix-auth", "/work/turbopaseo/.worktrees/fix-auth"),
+        ] {
+            remember("schedules/expanded", Some(id.to_owned()));
+            for width in [1000.0, 420.0] {
+                let expanded = texts(&mut state, &ctx, width);
+                assert!(
+                    expanded.iter().any(|(t, _)| t == "Workspace"),
+                    "expected Workspace fact label for {id}"
+                );
+                assert!(
+                    expanded.iter().any(|(t, _)| t == label),
+                    "expected workspace value {label} in expanded details for {id}"
+                );
+                assert!(
+                    expanded.iter().any(|(t, _)| t == "Directory"),
+                    "expected Directory fact label for {id}"
+                );
+                assert!(
+                    expanded.iter().any(|(t, _)| t.contains(dir)),
+                    "expected directory {dir} in expanded details for {id}"
+                );
+                assert_no_text_overlap(&expanded, width);
+            }
+        }
+        reset_schedule_view_memory();
+    }
+
+    #[test]
+    fn heartbeat_schedule_resolves_and_displays_agent_workspace() {
+        reset_schedule_view_memory();
+        let (ctx, mut state) = test_ctx_and_state();
+        state.workspaces.insert(
+            "ws-boss".into(),
+            make_workspace("ws-boss", "turbopaseo", "main", "/work/turbopaseo", false),
+        );
+        state.sorted_workspace_ids = vec!["ws-boss".into()];
+        state.agents.insert(
+            "boss-1".into(),
+            make_agent_entry("boss-1", "BOSS", Some("ws-boss"), "/work/turbopaseo"),
+        );
+        state.agents.insert(
+            "orphan-1".into(),
+            make_agent_entry("orphan-1", "Worker", None, "/tmp/fallback-dir"),
+        );
+        let created = "2026-12-28T10:00:00Z";
+        state.schedules.items = vec![
+            serde_json::from_value(json!({
+                "id": "hb-boss",
+                "name": "BOSS check-in",
+                "prompt": "Review worker status.",
+                "status": "active",
+                "cadence": { "type": "every", "everyMs": 600_000 },
+                "target": { "type": "agent", "agentId": "boss-1" },
+                "createdAt": created,
+                "updatedAt": created,
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "hb-fallback",
+                "name": "Fallback ping",
+                "prompt": "Check logs.",
+                "status": "active",
+                "cadence": { "type": "every", "everyMs": 900_000 },
+                "target": { "type": "agent", "agentId": "orphan-1" },
+                "createdAt": created,
+                "updatedAt": created,
+            }))
+            .unwrap(),
+        ];
+        state.schedules.loaded = true;
+        state.schedules.last_fetched = Some(std::time::Instant::now());
+
+        let collapsed = texts(&mut state, &ctx, 1000.0);
+        assert!(
+            collapsed.iter().any(|(t, _)| {
+                t.contains("Every 10 minutes") && t.contains("turbopaseo") && t.contains("BOSS")
+            }),
+            "expected heartbeat subtitle to include workspace and agent: {collapsed:?}"
+        );
+        assert!(
+            collapsed.iter().any(|(t, _)| {
+                t.contains("Every 15 minutes")
+                    && t.contains("/tmp/fallback-dir")
+                    && t.contains("Worker")
+            }),
+            "expected fallback heartbeat subtitle to include agent cwd: {collapsed:?}"
+        );
+
+        remember("schedules/expanded", Some("hb-boss".to_owned()));
+        let expanded = texts(&mut state, &ctx, 1000.0);
+        assert!(expanded.iter().any(|(t, _)| t == "Workspace"));
+        assert!(expanded.iter().any(|(t, _)| t == "turbopaseo"));
+        assert!(expanded.iter().any(|(t, _)| t == "Directory"));
+        assert!(expanded.iter().any(|(t, _)| t == "/work/turbopaseo"));
+        assert_no_text_overlap(&expanded, 1000.0);
+
+        let fallback = resolve_workspace(&state, &state.schedules.items[1]).expect("cwd fallback");
+        assert_eq!(fallback.workspace_id, None);
+        assert_eq!(fallback.label, "/tmp/fallback-dir");
+        assert_eq!(fallback.directory.as_deref(), Some("/tmp/fallback-dir"));
+
+        reset_schedule_view_memory();
+    }
+
+    #[test]
+    fn clicking_workspace_link_selects_that_workspace() {
+        reset_schedule_view_memory();
+        let (ctx, mut state) = test_ctx_and_state();
+        state.workspaces.insert(
+            "ws-boss".into(),
+            make_workspace("ws-boss", "turbopaseo", "main", "/work/turbopaseo", false),
+        );
+        state.sorted_workspace_ids = vec!["ws-boss".into()];
+        state.agents.insert(
+            "boss-1".into(),
+            make_agent_entry("boss-1", "BOSS", Some("ws-boss"), "/work/turbopaseo"),
+        );
+        let created = "2026-12-28T10:00:00Z";
+        state.schedules.items = vec![
+            serde_json::from_value(json!({
+                "id": "hb-boss",
+                "name": "BOSS check-in",
+                "prompt": "Review worker status.",
+                "status": "active",
+                "cadence": { "type": "every", "everyMs": 600_000 },
+                "target": { "type": "agent", "agentId": "boss-1" },
+                "createdAt": created,
+                "updatedAt": created,
+            }))
+            .unwrap(),
+        ];
+        state.schedules.loaded = true;
+        state.schedules.last_fetched = Some(std::time::Instant::now());
+        state.active_view = crate::state::ActiveView::Schedules;
+        state.selected_workspace_id = None;
+        remember("schedules/expanded", Some("hb-boss".to_owned()));
+
+        let items = texts(&mut state, &ctx, 1000.0);
+        let ws_row_y = items
+            .iter()
+            .find_map(|(t, rect)| (t == "Workspace").then(|| rect.center().y))
+            .expect("Workspace row");
+        let link_rect = items
+            .iter()
+            .find_map(|(t, rect)| {
+                (t == "turbopaseo" && (rect.center().y - ws_row_y).abs() < 12.0).then_some(*rect)
+            })
+            .expect("clickable workspace link");
+
+        let click_at = link_rect.center();
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 1200.0)));
+        for events in [
+            vec![egui::Event::PointerMoved(click_at)],
+            vec![egui::Event::PointerButton {
+                pos: click_at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos: click_at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let input = egui::RawInput {
+                screen_rect,
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| show_schedules_screen(ui, &mut state));
+            out.textures_delta.clear();
+        }
+
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("ws-boss"));
+        assert_eq!(state.active_view, crate::state::ActiveView::Conversation);
+        reset_schedule_view_memory();
+    }
+
+    #[test]
+    fn filtering_schedules_by_workspace_name_works() {
+        reset_schedule_view_memory();
+        let (ctx, mut state) = test_ctx_and_state();
+        state.workspaces.insert(
+            "ws-turbo".into(),
+            make_workspace("ws-turbo", "turbopaseo", "main", "/work/turbopaseo", false),
+        );
+        state.workspaces.insert(
+            "ws-billing".into(),
+            make_workspace("ws-billing", "billing-api", "v2-migration", "/srv/billing-v2", true),
+        );
+        state.sorted_workspace_ids = vec!["ws-turbo".into(), "ws-billing".into()];
+        state.agents.insert(
+            "boss-1".into(),
+            make_agent_entry("boss-1", "BOSS", Some("ws-turbo"), "/work/turbopaseo"),
+        );
+        let created = "2026-12-28T10:00:00Z";
+        state.schedules.items = vec![
+            serde_json::from_value(json!({
+                "id": "hb-boss",
+                "name": "Supervisor pulse",
+                "prompt": "Check queue.",
+                "status": "active",
+                "cadence": { "type": "every", "everyMs": 600_000 },
+                "target": { "type": "agent", "agentId": "boss-1" },
+                "createdAt": created,
+                "updatedAt": created,
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "sched-billing",
+                "name": "Ledger sync",
+                "prompt": "Reconcile invoices.",
+                "status": "active",
+                "cadence": { "type": "every", "everyMs": 3_600_000 },
+                "target": { "type": "new-agent", "config": { "provider": "claude", "cwd": "/srv/billing-v2" } },
+                "createdAt": created,
+                "updatedAt": created,
+            }))
+            .unwrap(),
+        ];
+        state.schedules.loaded = true;
+        state.schedules.last_fetched = Some(std::time::Instant::now());
+
+        remember("schedules/filter", "turbopaseo".to_owned());
+        let turbo_texts = texts(&mut state, &ctx, 1000.0);
+        assert!(turbo_texts.iter().any(|(t, _)| t == "Supervisor pulse"));
+        assert!(!turbo_texts.iter().any(|(t, _)| t == "Ledger sync"));
+
+        remember("schedules/filter", "v2-migration".to_owned());
+        let billing_texts = texts(&mut state, &ctx, 1000.0);
+        assert!(billing_texts.iter().any(|(t, _)| t == "Ledger sync"));
+        assert!(!billing_texts.iter().any(|(t, _)| t == "Supervisor pulse"));
+
+        remember("schedules/filter", "/srv/billing-v2".to_owned());
+        let dir_texts = texts(&mut state, &ctx, 1000.0);
+        assert!(dir_texts.iter().any(|(t, _)| t == "Ledger sync"));
+        assert!(!dir_texts.iter().any(|(t, _)| t == "Supervisor pulse"));
+
+        reset_schedule_view_memory();
     }
 
 }

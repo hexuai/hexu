@@ -30,9 +30,10 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .and_then(|key| state.ensure_provider_controls_loaded(key, &Default::default()));
     let (tone, status) = match &state.connection {
         ConnectionState::Connected(info) => {
-            let proto = match crate::turbopaseo::negotiate_protocol_version(info.features.turbopaseo) {
+            let proto = match info.wire_protocol_version() {
                 3 => " · TP3",
                 1 => " · TP1",
+                _ if !info.is_turbopaseo_daemon() => " · Standard Paseo",
                 _ => "",
             };
             (
@@ -110,6 +111,8 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         daemon_settings::DaemonView {
             supports_profiles,
             profile_controls,
+            features,
+            saving: state.pending_daemon_config_saves > 0,
             connected: tone == ConnectionTone::Connected,
             config: state.daemon_config.as_mut().filter(|_| tone == ConnectionTone::Connected),
             providers: &mut state.providers,
@@ -130,6 +133,7 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         },
         settings::LanConnectionView {
             supported: features.lan_pairing,
+            standard_paseo: matches!(&state.connection, ConnectionState::Connected(info) if !info.is_turbopaseo_daemon()),
             current_daemon_url: &state.daemon_url,
             relay_status: state
                 .daemon_status

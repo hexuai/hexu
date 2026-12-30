@@ -7,7 +7,6 @@ import {
   type AgentTargetSummary,
   type BulkAgentActionKind,
   type BulkAgentOpResult,
-  type ScheduleActionKind,
   type WorkspaceActionKind,
   type WorkspaceCandidate,
 } from "../shared/contracts";
@@ -204,6 +203,12 @@ export async function listAllWorkspaces(paseo: PaseoApi): Promise<RawWorkspaceRe
   return out;
 }
 
+export function agentSnapshot(entry: Record<string, unknown>): Record<string, unknown> {
+  return entry.agent && typeof entry.agent === "object"
+    ? entry.agent as Record<string, unknown>
+    : entry;
+}
+
 export async function listRawAgents(paseo: PaseoApi): Promise<Array<Record<string, unknown>>> {
   const seen = new Set<string>();
   const out: Array<Record<string, unknown>> = [];
@@ -211,13 +216,13 @@ export async function listRawAgents(paseo: PaseoApi): Promise<Array<Record<strin
 
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
     const res = (await paseo.agents.list({
-      page: cursor ? { limit: 250, cursor } : { limit: 250 },
+      page: cursor ? { limit: 200, cursor } : { limit: 200 },
     } as never)) as {
       entries?: unknown[];
       pageInfo?: { hasMore?: boolean; endCursor?: string | null; nextCursor?: string | null };
     };
     for (const entry of res?.entries ?? []) {
-      const rec = (entry ?? {}) as Record<string, unknown>;
+      const rec = agentSnapshot((entry ?? {}) as Record<string, unknown>);
       const id = typeof rec.id === "string" ? rec.id.trim() : "";
       if (id && !seen.has(id)) {
         seen.add(id);
@@ -360,7 +365,7 @@ export function resolveWorkspaceFromList(
   };
 }
 
-function resolveAgentQuery(
+export function resolveAgentQuery(
   pool: readonly RawAgentRecord[],
   rawQuery: string,
 ): { status: "resolved"; agent: RawAgentRecord } | { status: "ambiguous"; agents: RawAgentRecord[] } | { status: "not_found" } {
@@ -427,6 +432,7 @@ export async function bulkAgentAction(
     agentIds?: readonly string[];
     query?: string;
     onlySubagents?: boolean;
+    confirm?: boolean;
     includeRunning?: boolean;
     dryRun?: boolean;
   },
@@ -648,11 +654,11 @@ export async function bulkAgentAction(
       ? `parent agent "${parentFilter}"`
       : "selected agents";
 
-  if (dryRun) {
+  if (dryRun || (targets.length > 0 && input.confirm !== true)) {
     return {
-      ok: true,
+      ok: dryRun,
       action,
-      dryRun: true,
+      dryRun,
       workspace: resolvedWorkspace,
       ambiguousWorkspaces: [],
       ambiguousAgents: [],
@@ -661,7 +667,7 @@ export async function bulkAgentAction(
       failed: [],
       skipped,
       dispatchedToUi: false,
-      message:
+      message: !dryRun ? `Use confirm: true to ${action} these agents.` :
         targets.length > 0
           ? `Dry run: would ${action} ${targets.length} ${onlySubagents ? "subagent" : "agent"}${targets.length === 1 ? "" : "s"} in ${scopeDesc}.`
           : `Dry run: no eligible ${onlySubagents ? "subagents" : "agents"} to ${action} in ${scopeDesc}.`,
@@ -737,6 +743,7 @@ export async function bulkAgentAction(
   if (fallbackIds.length > 0) {
     await bridge.enqueueAction(uiActionKind, {
       agentIds: fallbackIds,
+      confirm: true,
       workspaceId: resolvedWorkspace?.id ?? null,
       includeRunning,
       alreadyExecuted: false,
@@ -800,6 +807,7 @@ export async function detachSubagentsAction(
     query?: string;
     workspace?: string;
     workspaceId?: string;
+    confirm?: boolean;
     parentAgentId?: string;
     dryRun?: boolean;
   } = {},
@@ -853,16 +861,16 @@ export async function workspaceActionHandler(
     const projectId = input.projectId?.trim() || "";
     const name = input.name?.trim() || "";
     if (!dir && !projectId) {
-      await bridge.enqueueAction("open_new_workspace", {});
+      if (!dryRun) await bridge.enqueueAction("open_new_workspace", {});
       return {
         ok: true,
         action: "create",
-        dryRun: false,
+        dryRun,
         requiresConfirmation: false,
         workspace: null,
         ambiguousWorkspaces: [],
         createdAgentId: null,
-        message: "Opened the New Workspace page in TPUI.",
+        message: dryRun ? "Would open New Workspace." : "Opened the New Workspace page in TPUI.",
       };
     }
     if (dryRun) {
@@ -1003,16 +1011,16 @@ export async function workspaceActionHandler(
   const ws = wsRes.workspace;
 
   if (input.action === "select") {
-    await bridge.enqueueAction("select_workspace", { workspaceId: ws.id, ping: true });
+    if (!dryRun) await bridge.enqueueAction("select_workspace", { workspaceId: ws.id, ping: true });
     return {
       ok: true,
       action: "select",
-      dryRun: false,
+      dryRun,
       requiresConfirmation: false,
       workspace: ws,
       ambiguousWorkspaces: [],
       createdAgentId: null,
-      message: `Selected workspace "${ws.displayLabel}".`,
+      message: dryRun ? "Would select this workspace." : `Selected workspace "${ws.displayLabel}".`,
     };
   }
 
@@ -1110,7 +1118,7 @@ export async function workspaceActionHandler(
   if (input.action === "archive") {
     const [managerState, agents] = await Promise.all([
       store.loadState(),
-      listAllAgents(paseo).catch(() => []),
+      listAllAgents(paseo),
     ]);
     const hostsManager =
       managerState.workspaceId === ws.id ||
@@ -1144,7 +1152,7 @@ export async function workspaceActionHandler(
         message: `Dry run: would archive workspace "${ws.displayLabel}" (${ws.id}).`,
       };
     }
-    if (!input.confirm) {
+    if (input.confirm !== true) {
       return {
         ok: false,
         action: "archive",
@@ -1205,28 +1213,28 @@ export async function workspaceActionHandler(
   // action === "create_agent"
   const providerSpec = input.provider?.trim() || "";
   if (!providerSpec && !input.prompt?.trim()) {
-    await bridge.enqueueAction("open_new_workspace", { workspaceId: ws.id });
+    if (!dryRun) await bridge.enqueueAction("open_new_workspace", { workspaceId: ws.id });
     return {
       ok: true,
       action: "create_agent",
-      dryRun: false,
+      dryRun,
       requiresConfirmation: false,
       workspace: ws,
       ambiguousWorkspaces: [],
       createdAgentId: null,
-      message: `Opened new agent composer in workspace "${ws.displayLabel}".`,
+      message: dryRun ? "Would open the agent composer." : `Opened new agent composer in workspace "${ws.displayLabel}".`,
     };
   }
-  if (dryRun) {
+  if (dryRun || (input.prompt?.trim() && input.confirm !== true)) {
     return {
-      ok: true,
+      ok: dryRun,
       action: "create_agent",
-      dryRun: true,
-      requiresConfirmation: false,
+      dryRun,
+      requiresConfirmation: !!input.prompt?.trim() && input.confirm !== true,
       workspace: ws,
       ambiguousWorkspaces: [],
       createdAgentId: null,
-      message: `Dry run: would create a new agent in workspace "${ws.displayLabel}".`,
+      message: !dryRun ? "Use confirm: true to launch an agent with a prompt." : `Dry run: would create a new agent in workspace "${ws.displayLabel}".`,
     };
   }
   try {
@@ -1282,6 +1290,7 @@ export async function manageAgentAction(
     workspaceId?: string;
     title?: string;
     openBeside?: boolean;
+    confirm?: boolean;
     includeRunning?: boolean;
     dryRun?: boolean;
   },
@@ -1308,6 +1317,7 @@ export async function manageAgentAction(
         workspace: input.workspace,
         workspaceId: input.workspaceId,
         includeRunning: input.includeRunning,
+        confirm: input.confirm,
         dryRun,
       },
       options,
@@ -1482,138 +1492,5 @@ export async function manageAgentAction(
     ambiguousWorkspaces: [],
     ambiguousAgents: [],
     message: `Renamed agent "${target.id}" to "${nextTitle}".`,
-  };
-}
-
-export async function scheduleActionHandler(
-  paseo: PaseoApi,
-  bridge: UiBridge,
-  input: {
-    action: ScheduleActionKind;
-    scheduleId?: string;
-    query?: string;
-    confirm?: boolean;
-  },
-): Promise<{
-  ok: boolean;
-  action: ScheduleActionKind;
-  scheduleId: string | null;
-  scheduleName: string | null;
-  requiresConfirmation: boolean;
-  ambiguousSchedules: Array<{ id: string; name: string; status: string | null }>;
-  message: string;
-}> {
-  const rawList = await paseo.schedules.list().catch(() => []);
-  const schedules = (Array.isArray(rawList) ? rawList : []).map((raw) => {
-    const rec = (raw ?? {}) as Record<string, unknown>;
-    return {
-      id: typeof rec.id === "string" ? rec.id : "",
-      name: typeof rec.name === "string" ? rec.name : "",
-      status: typeof rec.status === "string" ? rec.status : null,
-    };
-  }).filter((s) => s.id.length > 0);
-
-  let target = schedules.find((s) => input.scheduleId && s.id === input.scheduleId.trim()) ?? null;
-  if (!target && input.query?.trim()) {
-    const q = input.query.trim().toLowerCase();
-    const exact = schedules.filter((s) => s.name.toLowerCase() === q || s.id === input.query!.trim());
-    if (exact.length === 1) {
-      target = exact[0];
-    } else if (exact.length > 1) {
-      return {
-        ok: false,
-        action: input.action,
-        scheduleId: null,
-        scheduleName: null,
-        requiresConfirmation: false,
-        ambiguousSchedules: exact,
-        message: `Query "${input.query}" matched multiple schedules. Specify scheduleId.`,
-      };
-    } else {
-      const sub = schedules.filter((s) => s.name.toLowerCase().includes(q));
-      if (sub.length === 1) {
-        target = sub[0];
-      } else if (sub.length > 1) {
-        return {
-          ok: false,
-          action: input.action,
-          scheduleId: null,
-          scheduleName: null,
-          requiresConfirmation: false,
-          ambiguousSchedules: sub,
-          message: `Query "${input.query}" matched multiple schedules. Specify scheduleId.`,
-        };
-      }
-    }
-  }
-
-  if (!target) {
-    return {
-      ok: false,
-      action: input.action,
-      scheduleId: input.scheduleId ?? null,
-      scheduleName: null,
-      requiresConfirmation: false,
-      ambiguousSchedules: [],
-      message: `No schedule matched "${input.scheduleId || input.query || ""}".`,
-    };
-  }
-
-  if (input.action === "delete" && !input.confirm) {
-    return {
-      ok: false,
-      action: "delete",
-      scheduleId: target.id,
-      scheduleName: target.name,
-      requiresConfirmation: true,
-      ambiguousSchedules: [],
-      message: `Deleting schedule "${target.name || target.id}" requires confirm: true.`,
-    };
-  }
-
-  const api = paseo.schedules as unknown as {
-    pause?: (id: string) => Promise<unknown>;
-    resume?: (id: string) => Promise<unknown>;
-    runOnce?: (id: string) => Promise<unknown>;
-    delete?: (id: string) => Promise<unknown>;
-  };
-
-  try {
-    if (input.action === "pause" && typeof api.pause === "function") {
-      await api.pause(target.id);
-    } else if (input.action === "resume" && typeof api.resume === "function") {
-      await api.resume(target.id);
-    } else if (input.action === "run_once" && typeof api.runOnce === "function") {
-      await api.runOnce(target.id);
-    } else if (input.action === "delete" && typeof api.delete === "function") {
-      await api.delete(target.id);
-    } else {
-      await bridge.enqueueAction("schedule_action", {
-        action: input.action,
-        scheduleId: target.id,
-        confirm: input.confirm === true,
-      });
-    }
-  } catch (err) {
-    return {
-      ok: false,
-      action: input.action,
-      scheduleId: target.id,
-      scheduleName: target.name,
-      requiresConfirmation: false,
-      ambiguousSchedules: [],
-      message: `Schedule action "${input.action}" failed: ${formatError(err)}`,
-    };
-  }
-
-  await bridge.enqueueAction("schedule_action", { action: "refresh" });
-  return {
-    ok: true,
-    action: input.action,
-    scheduleId: target.id,
-    scheduleName: target.name,
-    requiresConfirmation: false,
-    ambiguousSchedules: [],
-    message: `Executed "${input.action}" on schedule "${target.name || target.id}".`,
   };
 }

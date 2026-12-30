@@ -1763,6 +1763,11 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
     if !state.has_resources_view() {
         match state.no_resources_text() {
             Some(text) => {
+                if has_port_forwards(state)
+                    && let Some(port) = show_port_forwards_card(ui, state, &p, "explorer_port_forwards")
+                {
+                    apply_port_pill_action(ui, state, port);
+                }
                 empty_state(ui, &p, Icon::Cpu, "Processes not available", &text, None);
             }
             None => show_waiting(ui, &p, &state.connection, "Loading processes"),
@@ -3377,6 +3382,10 @@ mod tests {
         };
         let elsewhere = serde_json::from_value(serde_json::json!({ "hostname": "elsewhere" })).unwrap();
         assert!(shows(ConnectionState::Connected(elsewhere), "Processes not available"));
+        let standard = serde_json::from_value(serde_json::json!({
+            "hostname": "elsewhere", "features": { "networkTunnel": true }
+        })).unwrap();
+        assert!(shows(ConnectionState::Connected(standard), "Forward a port"));
         assert!(shows(ConnectionState::Disconnected("gone".into()), "Not connected"));
         assert!(shows(ConnectionState::Connecting(String::new()), "Loading processes"));
     }

@@ -377,6 +377,7 @@ impl LocalAgents {
 }
 
 pub struct LanConnectionView<'a> {
+    pub standard_paseo: bool,
     pub supported: bool,
     pub current_daemon_url: &'a str,
     pub relay_status: Option<&'a DaemonRelayStatus>,
@@ -2518,6 +2519,11 @@ fn show_notifications_section(
                     changed |= toggle_switch(ui, p, sound, "Sound");
                 });
                 row_rule(ui, p);
+                let title = "Hide notification previews";
+                setting_row(ui, p, title, "Replace desktop alert titles and messages with a generic notice.", |ui| {
+                    changed |= toggle_switch(ui, p, &mut config.alerts.hide_previews, title);
+                });
+                row_rule(ui, p);
                 setting_row(ui, p, "Preview", "Try your current notification settings.", |ui| {
                     let send = TextButton::new(ButtonKind::Secondary, "Send test notification").icon(Icon::Bell);
                     action.test_alert |= send.show(ui, p).clicked();
@@ -2916,6 +2922,11 @@ fn show_connection_section(
         });
         row_rule(ui, p);
 
+        if lan_view.standard_paseo {
+            notice(ui, p, Icon::TriangleAlert, Tone::Warning, crate::tp::standard_paseo_notice());
+            ui.add_space(10.0);
+        }
+
         let width = ui.available_width();
         field_label(ui, p, "WebSocket URL or pairing link");
         let mono = FieldStyle {
@@ -2977,12 +2988,12 @@ fn show_connection_section(
             "Sync clipboard across hosts",
             "When enabled, text copied on this machine syncs in memory to other opted-in clients on the same daemon. Origin and hash checks prevent copy loops.",
             |ui| {
-                toggle_switch(
-                    ui,
-                    p,
-                    &mut config.clipboard_sync.enabled,
-                    "Sync clipboard across hosts",
-                );
+                let available = tone != ConnectionTone::Connected || lan_view.clipboard_sync_supported;
+                ui.add_enabled_ui(available || config.clipboard_sync.enabled, |ui| {
+                    toggle_switch(ui, p, &mut config.clipboard_sync.enabled, "Sync clipboard across hosts");
+                })
+                .response
+                .on_disabled_hover_text("This daemon does not support clipboard sync.");
             },
         );
         if config.clipboard_sync.enabled != was_enabled {
@@ -2998,7 +3009,7 @@ fn show_connection_section(
                     p,
                     Icon::TriangleAlert,
                     Tone::Warning,
-                    "The connected daemon does not advertise clipboard sync yet. Upgrade the daemon to sync across hosts.",
+                    "Clipboard sync is unavailable on this daemon. Your saved preference still applies to supported hosts.",
                 );
             }
             row_rule(ui, p);
@@ -3025,6 +3036,9 @@ fn show_connection_section(
                     } else {
                         "Pause"
                     };
+                    if !lan_view.clipboard_sync_supported {
+                        return;
+                    }
                     if TextButton::new(ButtonKind::Secondary, pause_label)
                         .show(ui, p)
                         .clicked()
@@ -3032,7 +3046,6 @@ fn show_connection_section(
                         action.clipboard_sync_toggle_pause = true;
                     }
                     if !lan_view.clipboard_sync_paused
-                        && lan_view.clipboard_sync_supported
                         && TextButton::new(ButtonKind::Secondary, "Sync now")
                             .show(ui, p)
                             .clicked()
@@ -3106,7 +3119,7 @@ fn show_connection_section(
             return;
         }
         if !lan_view.supported {
-            ui.label(muted(p, "Pairing on the local network is turned off on this daemon, or the daemon is too old for it."));
+            ui.label(muted(p, "This daemon does not offer LAN pairing. Connect with a WebSocket URL or pairing link."));
             return;
         }
 
@@ -3474,7 +3487,7 @@ fn show_git_section(
     action: &mut SettingsAction,
 ) {
     group_heading(ui, p, Icon::GitBranch, "Git", "Choose how the daemon runs Git commands.");
-    let DaemonView { connected, config, .. } = daemon;
+    let DaemonView { connected, config, drafts, saving, .. } = daemon;
     let Some(daemon) = config else {
         daemon_settings::show_missing(ui, p, connected);
         return;
@@ -3495,6 +3508,11 @@ fn show_git_section(
                 }
             });
         });
+        if let Some(git) = &daemon.git
+            && let Some(patch) = daemon_settings::git_limits(ui, p, git, drafts, saving)
+        {
+            action.daemon_patch = Some(patch);
+        }
     });
     section_gap(ui);
     show_worktree_settings(ui, p, daemon_url, worktrees.as_ref(), action);
@@ -4069,6 +4087,39 @@ fn show_keybindings_section(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_privacy_is_available_at_simple_level() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut config = AppConfig::default();
+        config.settings_level = SettingsLevel::Simple;
+        let mut action = SettingsAction::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(680.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                show_notifications_section(ui, &mut config, &Palette::for_theme(ThemeKind::Light), &mut action);
+            });
+            let tree = output.platform_output.accesskit_update.take().unwrap();
+            output.drop_without_applying_deltas();
+            tree.nodes.into_iter().find_map(|(_, node)| {
+                (node.label() == Some("Hide notification previews")).then(|| node.bounds().unwrap())
+            })
+        };
+        let rect = frame(Vec::new()).unwrap();
+        let pos = Pos2::new((rect.x0 + rect.x1) as f32, (rect.y0 + rect.y1) as f32) * 0.5;
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        assert!(config.alerts.hide_previews && action.config_changed);
+    }
 
     #[test]
     fn settings_levels_are_cumulative() {

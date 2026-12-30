@@ -1,3 +1,5 @@
+import { agentSnapshot } from "./agent-ops";
+import { UiRequests } from "./ui-request";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import type { PaseoApi } from "@getpaseo/client";
@@ -19,11 +21,17 @@ export type UiBridgeEvent =
   | { type: "action"; action: UiAction };
 
 export interface UiSubscriber {
+  replies?: boolean;
   push: (event: UiBridgeEvent) => Promise<void>;
   signal: AbortSignal;
 }
 
 export class UiBridge {
+  readonly requests = new UiRequests();
+
+  request(domain: string, payload: Record<string, unknown>) {
+    return this.requests.request(this.subscribers, domain, payload);
+  }
   private uiState: UiStateSnapshot | null = null;
   private uiStateUpdatedAt: string | null = null;
   private readonly actions: UiAction[] = [];
@@ -62,6 +70,7 @@ export class UiBridge {
     this.subscribers.add(subscriber);
     return () => {
       this.subscribers.delete(subscriber);
+      this.requests.disconnect(subscriber);
     };
   }
 
@@ -137,6 +146,7 @@ export class UiBridge {
   }
 
   clear(): void {
+    this.requests.clear();
     this.subscribers.clear();
   }
 }
@@ -253,7 +263,7 @@ export async function ensureManagerAgent(
 
   if (state.agentId && !input.forceNew) {
     try {
-      const existing = await paseo.agents.ref(state.agentId).refresh();
+      const existing = (await paseo.agents.ref(state.agentId).refresh())?.agent;
       if (existing && existing.status !== "closed") {
         const updated = await store.updateState((draft) => {
           draft.agentId = existing.id;
@@ -302,7 +312,7 @@ export async function ensureManagerAgent(
       const first = list.entries?.[0];
       if (first) {
         workspaceId = workspaceId ?? first.id;
-        cwd = first.workspaceDirectory || first.cwd || "";
+        cwd = first.workspaceDirectory || "";
       }
     } catch {
       // Fall back to user home.
@@ -334,7 +344,7 @@ export async function ensureManagerAgent(
     ? await paseo.workspaces.ref(workspaceId).agents.create(createOptions)
     : await paseo.agents.create(createOptions);
 
-  const snapshot = await handle.refresh().catch(() => null);
+  const snapshot = (await handle.refresh().catch(() => null))?.agent;
   const resolvedWorkspaceId = snapshot?.workspaceId ?? workspaceId;
   const resolvedProvider = snapshot?.provider ?? provider;
   const resolvedModel = snapshot?.model ?? model;
@@ -363,7 +373,7 @@ export async function ensureManagerAgent(
 export async function setPluginEnabledAction(
   paseo: PaseoApi,
   bridge: UiBridge,
-  input: { pluginId: string; enabled: boolean; confirm?: boolean; navigateAndPing?: boolean },
+  input: { pluginId: string; enabled: boolean; confirm?: boolean; dryRun?: boolean; navigateAndPing?: boolean },
 ): Promise<{
   ok: boolean;
   pluginId: string;
@@ -403,11 +413,18 @@ export async function setPluginEnabledAction(
 
   const previousEnabled = existing.enabled !== false;
 
-  if (!input.enabled && (pluginId === MANAGER_PLUGIN_ID || existing.required === true) && !input.confirm) {
-    const reason =
-      pluginId === MANAGER_PLUGIN_ID
-        ? "Disabling paseo-manager will stop the Manager assistant."
-        : `Plugin "${pluginId}" is marked as required.`;
+  if (input.dryRun) {
+    return {
+      ok: true,
+      pluginId,
+      enabled: input.enabled,
+      previousEnabled,
+      requiresConfirmation: !input.enabled && input.confirm !== true,
+      message: "Would change plugin " + pluginId,
+    };
+  }
+  if (!input.enabled && input.confirm !== true) {
+    const reason = `Disabling ${pluginId} may stop active work.`;
     return {
       ok: false,
       pluginId,
@@ -429,7 +446,7 @@ export async function setPluginEnabledAction(
   }
 
   await paseo.config.patch(patch as never);
-  await bridge.enqueueAction("set_plugin_enabled", { pluginId, enabled: input.enabled });
+  await bridge.enqueueAction("set_plugin_enabled", { pluginId, enabled: input.enabled, confirm: input.confirm });
   if (input.navigateAndPing) {
     await bridge.enqueueAction("open_settings", {
       section: "plugins",
@@ -467,7 +484,7 @@ export async function searchAgentsAction(
   openedAgentId: string | null;
 }> {
   const [agentsRes, workspacesRes] = await Promise.all([
-    paseo.agents.list({ page: { limit: 250 } }),
+    paseo.agents.list({ page: { limit: 200 } }),
     paseo.workspaces.list({ page: { limit: 200 } }).catch(() => ({ entries: [] })),
   ]);
 
@@ -501,7 +518,8 @@ export async function searchAgentsAction(
   >;
   const scored: AgentSearchMatch[] = [];
 
-  for (const agent of entries) {
+  for (const entry of entries) {
+    const agent = agentSnapshot(entry);
     const id = typeof agent.id === "string" ? agent.id : "";
     if (!id) continue;
     const workspaceId = typeof agent.workspaceId === "string" ? agent.workspaceId : null;

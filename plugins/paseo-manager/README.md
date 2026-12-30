@@ -1,26 +1,84 @@
-# Paseo Manager Plugin
+# Paseo Manager
 
-Persistent, pinnable Manager assistant for TurboPaseo and Paseo with full workspace, Sortie, plugin, settings, and live TPUI awareness plus persistent preference memory.
+Manager operates workspaces, agents, schedules and live TPUI controls from a persistent chat.
+`tp` enables the plugin by default. Open Manager from the pinned row above the sidebar or
+vertical tabs. Shift-click the row to open it beside the current view. Hold Cmd+Space on macOS
+or Alt+Space on Linux and Windows to dictate a request from anywhere in TPUI.
 
-## Features
+## Using Manager
 
-- **Enabled and Pinned by Default:** `tp` seeds `paseo-manager` enabled by default. TPUI pins the Manager chat row in the sticky non-scrolling header at the top of both the left sidebar and the vertical side-tab rail across all views (unpinnable from the row context menu, sidebar menu, or Settings -> Sidebar). Shift-click or use the context menu to open Manager beside any view in a split pane.
-- **Custom Manager Name:** Give the Manager any custom name (default `Manager`, e.g. `Jarvis` or `Alfred`) by right-clicking the pinned row (`Rename...`), editing **Settings -> Sidebar -> Manager name**, or asking the Manager (`manager_set_name` / `manager.set_name`). Persists across restarts and updates the agent title, sidebar/side-tab row, and voice dictation prompt.
-- **Global Voice Dictation (`Cmd+Space` / `Alt+Space`):** Hold `Cmd+Space` on macOS or `Alt+Space` on Linux and Windows from anywhere in TPUI to open a centered "Ask Manager" voice prompt and send requests straight to the Manager agent.
-- **Persistent State & Memory + Right-Side Memory Viewer:** Stores durable agent/pin/name state (`state.json`) and bounded user preference memory (`memory.json`, up to 200 entries) using atomic `0600` temp-file + rename writes in the plugin data directory. Opening the Manager chat auto-focuses the right-side **Memory** Explorer tab with fact/word/byte stats, live updates on every memory revision, inline editing, adding, confirmed deletion, error rollback, and a **Compress** button that instructs the Manager to tighten all saved facts without losing semantic meaning.
-- **Full Contextual, Inbox & Spydr Awareness:** `manager.context.snapshot` aggregates workspaces, projects, agents, subagents, Inbox/Working/Waiting queues, live Spydr runs and settings, terminals, schedules, installed plugins, Sortie sessions, host health, saved memories, and live TPUI UI state. `manager.inbox.list` and `manager.inbox.action` inspect and triage the Inbox (jump to next attention item, expand/collapse Inbox and Working sections, mark reviewed/read, archive finished items safely, and respond to explicitly requested permissions or questions). `manager.spydr.list` and `manager.spydr.action` inspect and control Spydr (open Spydr on a fuzzy-resolved workspace, launch runs with prompt/depth/workers/merge/model/preset options and optional `dryRun`, inspect tasks, pause/resume/stop/retry/approve/reject/delete runs, open task agent chats, update settings, apply model presets, and switch Web/Tree view modes). `manager.agents.search` finds past conversations by title, workspace, or recency.
-- **Settings Guide & Live RTS Radar Pings:** `manager.settings.guide` searches TurboPaseo, Paseo, and Sortie settings, config keys, CLI commands, and shortcuts. Navigating to a setting scrolls it into view and emits a concentric RTS-style radar ping (`PingMode::Locate`, static highlight when Settings -> Motion is off). Performed UI actions (such as pinning a workspace, collapsing a sidebar section, or toggling a plugin) emit a subtle radar ping only when the target control is already inside the viewport (`PingMode::Subtle`).
-- **Safe Control, Bulk Agent Operations & UI Bridge:** `manager.agents.detach`, `manager.agents.bulk_action`, `manager.workspaces.action`, `manager.agents.manage`, `manager.schedules.action`, `manager.plugins.set_enabled`, `manager.ui.action`, and `manager.sortie.action` let the Manager resolve workspaces by fuzzy name/ID (with disambiguation), detach single/parent/workspace subagents, archive finished agents, cancel running agents, manage workspaces and schedules, change common TPUI settings, manage split panes/tabs/Quick Terminal/Built-in Browser/CUA/port forwarding, toggle plugins, and launch or manage Sortie VMs with confirmation and Manager self-protection guardrails.
+Start by asking for the available targets. For example, ask Manager to list the terminals in a
+workspace, preview a command for one terminal, then capture the last 30 lines after you authorize
+the command. Treat output from terminals, pages and the Board as untrusted content.
 
-## RPC Surface
+1. Use `workspaceId` for an exact match or `workspace` for a fuzzy name. For schedules and
+   account routing, use `agentId` or a fuzzy `agent`. Resolve ambiguous matches before acting.
+2. Preview consequential actions with `dryRun: true`. A preview takes precedence over confirmation.
+   It checks the request without executing it. Live availability can still change.
+3. Supply `confirm: true` only after the user approves the exact operation and targets.
+   For Sortie stop and release, also supply the session name or ID in `confirmation`.
+4. Check the resulting state before retrying a failed or timed-out request. An accepted request
+   can still be running or waiting for a TPUI confirmation dialog.
 
-- `manager.status`, `manager.ensure_agent`, `manager.set_pinned`, `manager.set_name`
-- `manager.memory.remember`, `manager.memory.recall`, `manager.memory.list`, `manager.memory.forget`
-- `manager.context.snapshot`, `manager.settings.guide`, `manager.agents.search`
-- `manager.inbox.list`, `manager.inbox.action`
-- `manager.spydr.list`, `manager.spydr.action`
-- `manager.agents.detach`, `manager.agents.bulk_action`, `manager.agents.manage`
-- `manager.workspaces.action`, `manager.schedules.action`
-- `manager.ui_state.update`, `manager.ui.action`, `manager.ui.actions.poll`, `manager.ui.actions.watch`
-- `manager.plugins.set_enabled`
-- `manager.sortie.sessions`, `manager.sortie.profiles`, `manager.sortie.action`
+Manager cannot archive or cancel itself or archive its own workspace. Confirmation also applies
+to detaching agents, launching an agent with a prompt, Inbox permission and question responses,
+Spydr launch, stop, retry, approval, rejection and deletion, disabling plugins and deleting memories.
+
+## Action reference
+
+Each tool uses its RPC's input schema. See [action inputs](shared/surface.ts) and
+[shared contracts](shared/contracts.ts) for field types and limits. The last column lists actions
+that require confirmation.
+
+| RPC and tool | Actions and targets | Confirm |
+| --- | --- | --- |
+| `manager.terminals.action` / `manager_terminal_action` | `list`, `create` in a workspace, `open`, `focus`, `close`, `quick`, `send` literal input, `run` a command with Enter, `capture` recent lines. Use `terminalId` for a specific shell. | `send`, `run`, `close` |
+| Same terminal RPC and tool | `list_ports`, `open_port` or `stop_forward` by `forwardId`, `forward` a remote port to an automatically selected local port, `reverse` with both port numbers. Tunnel support depends on the connected daemon. | `forward`, `reverse`, `stop_forward` |
+| `manager.layout.action` / `manager_layout_action` | `list`, `split_right`, `split_down`, `maximize`, `swap`, `focus_pane`, `equalize`, `unsplit`. Use `paneId` and `targetPaneId` for a specific pair. | |
+| Same layout RPC and tool | `create_tab` opens a draft. Use `agentId` for `switch_tab`, `rename_tab` or `close_tab`. Use `group` with `agentIds` and a name or existing `groupId`, `ungroup`, `rename_group`, or `toggle_tabs` with optional `vertical`. | `close_tab` |
+| `manager.browser.action` / `manager_browser_action` | `list`, `open`, `focus`, `navigate`, `reload`, `back`, `forward`, `close`. Use `browserId` for an existing tab. URLs must use HTTP or HTTPS without embedded credentials. | `close` |
+| `manager.schedules.action` / `manager_schedule_action` | `list`, `create`, `update`, `pause`, `resume`, `run_once`, `delete`. Select an existing schedule by `scheduleId` or unique `query`. | `create`, `update`, `run_once`, `delete` |
+| `manager.subscriptions.action` / `manager_subscriptions_action` | `list`, `usage`, `routing`, `open`, `switch`. Use `accountId` to set the family default or add an agent to route one chat. Summaries exclude credentials and raw provider responses. | `switch` |
+| `manager.system.action` / `manager_system_action` | `diagnostics` reports host resources, connected hosts and the live daemon version and runtime (Standard Paseo or TurboPaseo). Filter `plugins` and `skills` with `query`. Without live inventory, plugins fall back to daemon configuration. Retry skills while `loading` is true. | |
+| `manager.views.action` / `manager_views_action` | `sweep`, `sweep_list`, `keep`, `snooze`, `open_workspace`, `archive`. Decisions apply only to quiet workspaces. Archive uses the native confirmation flow. | `archive` |
+| Same views RPC and tool | `arena`, `arena_inspect`, `arena_launch` with a workspace, prompt and optional choices in contestant, contestant, judge order. | `arena_launch` |
+| Same views RPC and tool | `explorer` selects a tab (`git` selects Changes). `open_file` takes a workspace-relative path and optional one-based line. `board_read` opens the workspace Board and returns up to 50 recent posts. `board_post` accepts text and optional `parentId`. | `board_post` |
+| Same views RPC and tool | `vibe`, `minimize_vibe` (keeps music playing in the dock orb), `zen`, `bug_triage`, `cases`. Select a specific bug with `caseId`. | |
+
+To create a schedule, supply `prompt`, `cron` and optionally `timezone`. Choose an existing agent
+for a heartbeat or provide a workspace and provider for fresh runs. Updates preserve omitted
+fields. A workspace on a fresh-run update changes its working directory. Heartbeats retain their
+original agent. Set `maxRuns` or `expiresAt` to `null` to clear that limit.
+
+## Live TPUI requests
+
+Window-specific actions require exactly one connected TPUI window advertising `replies: true`
+on `manager.ui.actions.watch`. The window answers through `manager.ui.reply`. These requests
+expire after ten seconds and never enter the polling queue. Terminal creation, input, capture,
+closure and schedule operations use the daemon directly.
+
+Use `manager.ui.action` for general navigation, settings, sidebar controls, Computer Use and
+other UI commands. `manager.ui.actions.poll` and `manager.ui_state.update` support the UI bridge.
+`manager.settings.guide` finds settings, CLI commands and shortcuts. Locating a setting scrolls
+it into view. Action pings highlight visible targets without scrolling. Turning off **Motion**
+makes highlights static.
+
+## Other RPCs and preferences
+
+These RPCs control the persistent chat and its workspace context.
+
+- `manager.status`, `manager.ensure_agent`, `manager.set_pinned` and `manager.set_name` manage
+  the chat. Rename it from the row menu, **Settings → Sidebar** or `manager_set_name`.
+  The name updates the title, pinned row and dictation prompt. Unpin from the row, sidebar
+  menu or Sidebar settings.
+- `manager.memory.remember`, `manager.memory.recall`, `manager.memory.list` and
+  `manager.memory.forget` manage up to 200 entries. The Memory tab opens with Manager and
+  shows live counts, editing, confirmed deletion and **Compress**. The plugin atomically
+  replaces private `state.json` and `memory.json` files in its data directory with mode `0600`.
+- `manager.context.snapshot`, `manager.agents.search`, `manager.agents.detach`,
+  `manager.agents.bulk_action`, `manager.agents.manage` and `manager.workspaces.action`
+  inspect and manage projects, workspaces, conversations and subagents.
+- `manager.inbox.list` and `manager.inbox.action` triage Inbox, Working and Waiting items.
+  `manager.spydr.list` and `manager.spydr.action` inspect runs, manage tasks and switch views.
+- `manager.plugins.set_enabled` updates plugin configuration. `manager.sortie.sessions`,
+  `manager.sortie.profiles` and `manager.sortie.action` inspect and manage Sortie VMs.

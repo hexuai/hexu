@@ -787,6 +787,14 @@ impl AppState {
         });
     }
 
+    fn desktop_alert(&self, mut alert: Alert) {
+        if self.config.alerts.hide_previews {
+            alert.title = "TurboPaseo".into();
+            alert.body = "Open the app to see details.".into();
+        }
+        self.send_cmd(UiCommand::ShowAlert(alert));
+    }
+
     /// Tells the user on the desktop that an agent wants them.
     pub(crate) fn alert(&mut self, agent_id: String, reason: AttentionReason, body: String) {
         // Its agents finish by the dozen, and it says itself when a run needs the user.
@@ -817,13 +825,13 @@ impl AppState {
         };
         let body = if body.trim().is_empty() { fallback.to_owned() } else { body };
         self.alerted.insert(agent_id.clone());
-        self.send_cmd(UiCommand::ShowAlert(Alert {
+        self.desktop_alert(Alert {
             id: agent_id.clone(),
             target: AlertTarget::Agent(agent_id),
             title,
             body,
             sound: self.config.alerts.sound,
-        }));
+        });
     }
 
     /// Passes on what a plugin tells the user: on the desktop while they look at another window.
@@ -846,18 +854,18 @@ impl AppState {
             self.show_toast(format!("{title}: {body}"));
             return;
         }
-        self.send_cmd(UiCommand::ShowAlert(Alert { id, target, title, body, sound: self.config.alerts.sound }));
+        self.desktop_alert(Alert { id, target, title, body, sound: self.config.alerts.sound });
     }
 
     /// Shows a notification as the settings are now.
     pub fn test_alert(&self) {
-        self.send_cmd(UiCommand::ShowAlert(Alert {
+        self.desktop_alert(Alert {
             id: "test".to_owned(),
             target: AlertTarget::Window,
             title: "Notifications work".to_owned(),
             body: "Agents that need you show up like this.".to_owned(),
             sound: self.config.alerts.sound,
-        }));
+        });
     }
 
     /// Takes the notification of an agent away once the user has seen what it was about.
@@ -969,13 +977,13 @@ impl AppState {
         let alert_id = format!("terminal:{terminal_id}");
         if alerts::SUPPORTED {
             self.alerted.insert(alert_id.clone());
-            self.send_cmd(UiCommand::ShowAlert(Alert {
+            self.desktop_alert(Alert {
                 id: alert_id,
                 target: AlertTarget::Terminal(terminal_id.to_owned()),
                 title,
                 body,
                 sound: self.config.alerts.sound && !cfg!(test),
-            }));
+            });
         } else {
             self.show_toast(format!("{title}: {body}"));
         }
@@ -1180,6 +1188,24 @@ mod tests {
         assert_eq!(msg["message"]["draftConfig"]["cwd"], "~");
         assert_eq!(state.new_agent_folder(), "");
         assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn private_desktop_alerts_keep_targets_and_hide_titles_and_bodies() {
+        let (mut state, mut sent, _events) = state();
+        state.config.alerts.hide_previews = true;
+        state.config.alerts.sound = false;
+        state.alert("a1".into(), AttentionReason::Permission, "private prompt".into());
+        state.plugin_alert("event".into(), AlertTarget::Window, "private project".into(), "private path".into(), true);
+        state.test_alert();
+        let [agent, plugin, preview] = alerts(&mut sent).try_into().expect("three desktop alerts");
+        assert_eq!(agent.target, AlertTarget::Agent("a1".into()));
+        assert_eq!(plugin.id, "event");
+        for alert in [agent, plugin, preview] {
+            assert_eq!(alert.title, "TurboPaseo");
+            assert_eq!(alert.body, "Open the app to see details.");
+            assert!(!alert.sound);
+        }
     }
 
     #[test]

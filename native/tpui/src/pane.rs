@@ -632,7 +632,10 @@ impl Panes {
             pointer,
             moved: std::mem::replace(&mut self.pointer, pointer) != pointer,
             // Without a step in this frame it can go on along any axis.
-            scrolls: if wheel == Vec2::ZERO {
+            // Fullscreen preview modals consume wheel input for zoom, so background panes stay still.
+            scrolls: if crate::media::is_lightbox_open(ctx) || crate::mermaid::is_fullscreen_open(ctx) {
+                Vec2b::FALSE
+            } else if wheel == Vec2::ZERO {
                 state.scrolling.is_active().into()
             } else {
                 Vec2b::new(wheel.x != 0.0, wheel.y != 0.0)

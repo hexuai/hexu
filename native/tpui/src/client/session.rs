@@ -3,7 +3,7 @@ mod tests;
 
 use super::bootstrap::{
     AUX_DAEMON_CONFIG, AUX_DAEMON_STATUS, AUX_PLUGINS, AUX_PROVIDERS, AUX_SCHEDULES,
-    append_missing_aux_bootstrap, mark_aux_plugin_rpc_done, plan_project_icon_fetches,
+    append_missing_aux_bootstrap, plan_project_icon_fetches, plugin_bootstrap,
     project_icon_color,
 };
 use super::events::{emit, emit_timeline_result, emit_turn_metrics, emit_uploaded_image_result};
@@ -565,7 +565,9 @@ pub(super) fn handle_inbound_session_value(
                 && let Some(list) = readable::<PluginListItem>(list_val)
             {
                 requests.aux_bootstrap_done |= AUX_PLUGINS;
+                let follow_ups = plugin_bootstrap(requests, &list);
                 emit(tx, ctx, DaemonEvent::PluginsListed(list));
+                return (!follow_ups.is_empty()).then_some(follow_ups);
             }
         }
         "plugin.catalog.get.response" => {
@@ -625,7 +627,6 @@ pub(super) fn handle_inbound_session_value(
                     },
                 );
             } else if let Some(req) = requests.plugin_rpcs.remove(req_id) {
-                mark_aux_plugin_rpc_done(requests, &req.plugin_id, &req.method);
                 let output = payload.get("output").cloned().unwrap_or(Value::Null);
                 emit(
                     tx,
@@ -1940,7 +1941,6 @@ pub(super) fn handle_inbound_session_value(
                     },
                 );
             } else if let Some(req) = req_id.and_then(|id| requests.plugin_rpcs.remove(id)) {
-                mark_aux_plugin_rpc_done(requests, &req.plugin_id, &req.method);
                 emit(
                     tx,
                     ctx,

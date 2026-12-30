@@ -1,4 +1,5 @@
 // Inspects an existing Paseo, Paseo Bun, or older TurboPaseo setup for conflicts and offers safe fixes.
+import { STANDARD_PASEO_NOTICE } from "../native/tpui/standard-paseo.ts";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -4150,6 +4151,9 @@ export function formatMigrateText(report: MigrateReport): string {
       const fixTag = f.fixable ? " [fixable]" : "";
       lines.push(`  ${badge} [${f.category}] ${f.summary}${fixTag}`);
       lines.push(`          ${f.detail}`);
+      if (f.id === "daemon.foreign_running" && f.source === "Node.js Paseo") {
+        lines.push(`Warning: ${STANDARD_PASEO_NOTICE}`);
+      }
       if (f.path) lines.push(`          path: ${f.path}`);
       if (f.manual_command) lines.push(`          manual: ${f.manual_command}`);
     }

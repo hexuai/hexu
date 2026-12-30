@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 /// Percent of one core from which an agent counts as busy.
 const BUSY_CPU: f32 = 20.0;
 
+pub(super) const STANDARD_RESOURCES: &str = "Remote resource monitoring requires TurboPaseo.";
+
 #[derive(Clone, Debug, Default)]
 pub struct RemoteResourcesState {
     pub hostname: Option<String>,
@@ -468,6 +470,9 @@ impl AppState {
     /// What to say in place of the processes of a daemon that does not report them, while connected.
     pub fn no_resources_text(&self) -> Option<String> {
         let ConnectionState::Connected(info) = &self.connection else { return None };
+        if !info.is_turbopaseo_daemon() {
+            return Some(STANDARD_RESOURCES.into());
+        }
         Some(format!("The daemon on {} does not report them. It may need an update.", info.hostname))
     }
 

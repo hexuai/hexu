@@ -433,6 +433,7 @@ describe("paseo-manager Spydr awareness and control", () => {
 
     const live = await spydrActionHandler(paseo, bridge, {
       action: "start_run",
+      confirm: true,
       workspace: "turbopaseo",
       prompt: "Compare two caching approaches\nEvaluate memory and latency.",
       workers: 2,
@@ -465,18 +466,28 @@ describe("paseo-manager Spydr awareness and control", () => {
     const bridge = seedBridge(sampleSpydrSnapshot());
     const paseo = createFakePaseo();
 
-    // Missing title/prompt rejected.
-    const missingPrompt = await spydrActionHandler(paseo, bridge, { action: "start_run" });
+    const unconfirmed = await spydrActionHandler(paseo, bridge, { action: "start_run", prompt: "Review" });
+    expect(unconfirmed.ok).toBe(false);
+    const missingPrompt = await spydrActionHandler(paseo, bridge, { action: "start_run", confirm: true });
     expect(missingPrompt.ok).toBe(false);
 
+    const preview = await spydrActionHandler(paseo, bridge, {
+      action: "approve_run",
+      dryRun: true,
+      confirm: true,
+    });
+    expect(preview.dispatchedToUi).toBe(false);
+    expect(bridge.pendingCount()).toBe(0);
+
     // Approve auto-resolves the sole awaiting_approval run (#10).
-    const approved = await spydrActionHandler(paseo, bridge, { action: "approve_run" });
+    const approved = await spydrActionHandler(paseo, bridge, { action: "approve_run", confirm: true });
     expect(approved.ok).toBe(true);
     expect(approved.run?.id).toBe(10);
 
     // Approve on a non-awaiting run (#1) is refused.
     const badApprove = await spydrActionHandler(paseo, bridge, {
       action: "approve_run",
+      confirm: true,
       runId: 1,
     });
     expect(badApprove.ok).toBe(false);
@@ -484,6 +495,7 @@ describe("paseo-manager Spydr awareness and control", () => {
     // Reject includes feedback notes.
     const rejected = await spydrActionHandler(paseo, bridge, {
       action: "reject_run",
+      confirm: true,
       runId: 10,
       notes: "Add rollback instructions.",
     });

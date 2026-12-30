@@ -1,0 +1,87 @@
+import type { PaseoApi } from "@getpaseo/client";
+import type { z } from "zod";
+import type { browserAction, layoutAction, viewsAction, SurfaceResult } from "../shared/surface";
+import type { UiBridge } from "./actions";
+import { preview, workspaceTarget } from "./targets";
+
+type Layout = z.infer<typeof layoutAction.input>;
+type Browser = z.infer<typeof browserAction.input>;
+type View = z.infer<typeof viewsAction.input>;
+
+async function dispatch(
+  paseo: PaseoApi,
+  bridge: UiBridge,
+  domain: string,
+  input: Layout | Browser | View,
+  guarded: boolean,
+): Promise<SurfaceResult> {
+  const ws = await workspaceTarget(paseo, input);
+  const check = preview(input, guarded, input.action + (ws ? " in " + ws.displayLabel : ""));
+  return check ?? bridge.request(domain, { ...input, workspaceId: ws?.id });
+}
+
+export function layout(paseo: PaseoApi, bridge: UiBridge, input: Layout) {
+  const { action, agentId, agentIds, name, groupId } = input;
+  if (["switch_tab", "rename_tab", "close_tab"].includes(action) && !agentId)
+    throw new Error("Specify agentId.");
+  if (["rename_tab", "rename_group"].includes(action) && !name) throw new Error("Specify name.");
+  if (action === "rename_group" && !groupId) throw new Error("Specify groupId.");
+  if (
+    (action === "group" && !agentIds && !agentId) ||
+    (action === "ungroup" && !groupId && !agentId)
+  )
+    throw new Error("Specify the tabs or group.");
+  return dispatch(paseo, bridge, "layout", input, action === "close_tab");
+}
+
+export function browser(paseo: PaseoApi, bridge: UiBridge, input: Browser) {
+  if (input.action === "open" || input.action === "navigate") {
+    if (
+      !input.url ||
+      !/^https?:\/\/[^\s/]+/i.test(input.url) ||
+      /[\x00-\x20\x7f\\]/.test(input.url)
+    )
+      throw new Error("Specify an HTTP or HTTPS URL.");
+    const url = new URL(input.url);
+    if (url.username || url.password) throw new Error("Credentials in URLs are not supported.");
+  }
+  if (!["open", "list"].includes(input.action) && !input.browserId)
+    throw new Error("Specify browserId.");
+  return dispatch(paseo, bridge, "browser", input, input.action === "close");
+}
+
+export function views(paseo: PaseoApi, bridge: UiBridge, input: View) {
+  const { action, path } = input;
+  if (
+    [
+      "keep",
+      "snooze",
+      "open_workspace",
+      "archive",
+      "board_post",
+      "board_read",
+      "arena_launch",
+    ].includes(action) &&
+    !input.workspaceId &&
+    !input.workspace
+  )
+    throw new Error("Specify workspace or workspaceId.");
+  if (action === "arena_launch" && !input.prompt) throw new Error("Specify prompt.");
+  if (action === "board_post" && !input.text) throw new Error("Specify text.");
+  if (action === "explorer" && !input.tab) throw new Error("Specify tab.");
+  if (
+    action === "open_file" &&
+    (!path ||
+      path.includes("\0") ||
+      path.includes(":") ||
+      path.split(/[\\/]/).some((p) => !p || p === ".." || p === "."))
+  )
+    throw new Error("Specify a workspace-relative file path.");
+  return dispatch(
+    paseo,
+    bridge,
+    "views",
+    input,
+    ["archive", "arena_launch", "board_post"].includes(action),
+  );
+}

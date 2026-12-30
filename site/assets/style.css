@@ -406,6 +406,10 @@ figcaption {
   padding-block: 0 clamp(4rem, 9vw, 7.5rem);
 }
 
+.gallery { margin-top: 2.5rem }
+.gallery summary { cursor: pointer; font-weight: 650 }
+.gallery .group { margin-top: 1.5rem }
+
 .group {
   display: grid;
   gap: 1.5rem 3rem;

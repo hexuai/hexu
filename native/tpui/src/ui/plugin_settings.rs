@@ -196,8 +196,8 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: crate::spydr::PLUGIN_ID,
         name: "Spydr",
-        summary: "Split work into subtasks and assign them to agents.",
-        adds: &[(Place::Page, "Page with the tree of a task")],
+        summary: "Split work across agents and review the combined result.",
+        adds: &[(Place::Page, "Task web, activity and run settings")],
         page: Some(ActiveView::Spydr),
         standalone: true,
     },

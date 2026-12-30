@@ -1036,6 +1036,18 @@ impl ManagerState {
                 self.supports_tunnel = supports_tunnel;
                 self.supports_reverse = supports_reverse;
 
+                // Replaying a reverse listener on Standard Paseo would break the forward tunnel.
+                if connected && !supports_reverse {
+                    let previous = self.forwards.len();
+                    self.forwards.retain(|_, fwd| fwd.direction != PortForwardDirection::Reverse);
+                    if self.forwards.len() != previous {
+                        self.publish_summaries();
+                        self.emit(PortForwardEvent::Toast(
+                            "Reverse port forwarding stopped. This daemon does not support it.".into(),
+                        ));
+                    }
+                }
+
                 if !connected {
                     if self.session.is_some() || self.connecting || self.waiting_ticket {
                         self.connect_gen = self.connect_gen.wrapping_add(1);
@@ -1183,7 +1195,7 @@ impl ManagerState {
             } => {
                 if !self.supports_reverse {
                     self.emit(PortForwardEvent::Toast(
-                        "Update the remote daemon to use reverse port forwarding".into(),
+                        "Reverse forwarding requires TurboPaseo on the remote host".into(),
                     ));
                     return true;
                 }
@@ -2266,6 +2278,28 @@ mod tests {
         });
 
         (format!("ws://{ws_addr}/ws"), drop_tx, rev_port_rx)
+    }
+
+    #[tokio::test]
+    async fn switching_to_standard_does_not_replay_reverse_listeners() {
+        let (tx, commands) = tokio_mpsc::unbounded_channel();
+        let (events, rx) = unbounded();
+        let connection = |connected, supports_reverse| PortForwardCommand::DaemonConnectionChanged {
+            connected,
+            daemon_url: "ws://remote.test/ws".into(),
+            server_id: Some("same-host".into()),
+            supports_tunnel: true,
+            supports_reverse,
+        };
+        tx.send(connection(true, true)).unwrap();
+        tx.send(PortForwardCommand::StartReverse { local_port: 3000, remote_port: 0, label: None }).unwrap();
+        tx.send(connection(false, false)).unwrap();
+        tx.send(connection(true, false)).unwrap();
+        tx.send(PortForwardCommand::Shutdown).unwrap();
+        run_manager(commands, events, None).await;
+        let log: Vec<_> = rx.try_iter().collect();
+        assert_eq!(log.iter().filter(|e| **e == PortForwardEvent::RequestTicket).count(), 1);
+        assert!(log.iter().any(|e| matches!(e, PortForwardEvent::Toast(text) if text.contains("Reverse"))));
     }
 
     #[tokio::test]

@@ -1,0 +1,140 @@
+import { arch, freemem, loadavg, platform, totalmem, uptime } from "node:os";
+import type { PaseoApi } from "@getpaseo/client";
+import { z } from "zod";
+import type { subscriptionsAction, systemAction, SurfaceResult } from "../shared/surface";
+import type { UiBridge } from "./actions";
+import { agentTarget, preview } from "./targets";
+
+export async function system(
+  paseo: PaseoApi,
+  bridge: UiBridge,
+  input: z.infer<typeof systemAction.input>,
+): Promise<SurfaceResult> {
+  if (input.action === "skills") return bridge.request("system", input);
+  if (input.action === "plugins") {
+    const live = await bridge.request("system", input);
+    if (live.ok && Array.isArray(live.data?.plugins)) return live;
+    const { config } = await paseo.config.get();
+    const entries = Object.entries(config.plugins ?? {}).filter(([id]) =>
+      id.toLowerCase().includes(input.query?.toLowerCase() ?? ""),
+    );
+    return {
+      ok: true,
+      message: "Configured plugins",
+      data: {
+        enabled: config.pluginsEnabled,
+        plugins: entries.map(([id, entry]) => ({
+          id,
+          enabled: entry.enabled !== false,
+          source: entry.source,
+          path: entry.path,
+          required: entry.required === true,
+        })),
+      },
+    };
+  }
+  const directory = await paseo.hosts.list();
+  const ui = await bridge.request("system", input);
+  const hosts = directory.hosts.map(({ serverId, label, status, version, connectedAt }) => ({
+    serverId,
+    label,
+    status,
+    version,
+    connectedAt,
+  }));
+  return {
+    ok: true,
+    message: ui.ok ? "Host diagnostics" : ui.message,
+    data: {
+      local: {
+        serverId: directory.self.serverId,
+        label: directory.self.label,
+        platform: platform(),
+        arch: arch(),
+        uptime: uptime(),
+        load: loadavg(),
+        totalMemory: totalmem(),
+        freeMemory: freemem(),
+      },
+      hosts,
+      connection: ui.data ?? null,
+    },
+  };
+}
+
+// Keep the allowlist on the receiving side too, even if a newer window sends extra fields.
+const accountSummary = z.object({
+  id: z.string(),
+  family: z.string(),
+  label: z.string(),
+  status: z.string(),
+  plan: z.string().nullable(),
+  disabled: z.boolean(),
+  isDefault: z.boolean(),
+  limitedUntil: z.string().nullable(),
+  ceilingHit: z.boolean(),
+  agentCount: z.number(),
+  spent: z.number().nullable(),
+  priority: z.number().nullable(),
+  weight: z.number().nullable(),
+  windows: z.array(
+    z.object({ label: z.string(), usedPercent: z.number(), resetsAt: z.string().nullable() }),
+  ),
+});
+const summary = z.object({
+  accounts: z.array(accountSummary),
+  autoSwitch: z.boolean(),
+  strategy: z.string(),
+  agents: z.array(
+    z.object({
+      agentId: z.string(),
+      accountId: z.string(),
+      pendingAccountId: z.string().nullable(),
+      pinned: z.boolean(),
+    }),
+  ),
+});
+
+export async function subscriptions(
+  paseo: PaseoApi,
+  bridge: UiBridge,
+  input: z.infer<typeof subscriptionsAction.input>,
+): Promise<SurfaceResult> {
+  const { action, accountId } = input;
+  if (action === "switch" && !accountId) throw new Error("Specify accountId.");
+  const agentId = input.agentId || input.agent ? (await agentTarget(paseo, input)).id : undefined;
+  const check = preview(
+    input,
+    action === "switch",
+    action + " account " + (accountId ?? "") + (agentId ? " for " + agentId : ""),
+  );
+  if (check) return check;
+  const result = await bridge.request("subscriptions", {
+    action,
+    accountId,
+    agentId,
+    confirm: input.confirm,
+  });
+  if (!result.ok || action === "switch" || action === "open")
+    return {
+      ok: result.ok,
+      message: result.ok
+        ? "Subscriptions request accepted."
+        : "Subscriptions unavailable or request refused.",
+    };
+  const parsed = summary.safeParse(result.data);
+  if (!parsed.success) return { ok: false, message: "Invalid subscriptions summary." };
+  const { accounts, agents, autoSwitch, strategy } = parsed.data;
+  return {
+    ok: true,
+    message: "Subscription " + action,
+    data: {
+      accounts: accounts.filter((a) => !accountId || a.id === accountId),
+      autoSwitch,
+      strategy,
+      agents: agents.filter(
+        (a) => (!agentId || a.agentId === agentId) && (!accountId || a.accountId === accountId),
+      ),
+    },
+  };
+}

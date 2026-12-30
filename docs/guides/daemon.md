@@ -90,7 +90,7 @@ Use `tp help <command>` for options or `tp schema <command>` for a machine-reada
 
 Start with `tp status`. If the daemon is unhealthy, check the installation and follow its log.
 
-- `tp status [--json]` reports the release, binary path, home, user service (`paseo.service` or LaunchAgent), uptime, start time, RSS, swap, CPU, providers and relay. Linux also reports threads, file descriptors and cgroup v2 usage and limits. The read-only `/api/health` probe has a 250 ms timeout. Status is stopped or running (healthy, unresponsive or not ready).
+- `tp status [--json]` reports the release, binary path, home, user service (`paseo.service` or LaunchAgent), uptime, start time, RSS, swap, CPU, providers and relay. Linux also reports threads, file descriptors and cgroup v2 usage and limits. The read-only `/api/health` probe has a 250 ms timeout. Status is stopped or running (healthy, unresponsive or not ready). The text output lists [Standard Paseo limitations](tpui.md#local-daemon-control) when the running executable identifies it.
 - `tp doctor` checks the installation, launchers and daemon target. It also lists missing [Computer Use prerequisites](../../plugins/cua-driver/README.md#set-up-the-daemon-host) without failing the check.
 - `tp logs -n 50 -f` shows the last 50 lines and follows new output.
 
