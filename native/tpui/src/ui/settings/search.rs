@@ -55,7 +55,7 @@ const GROUPS: &[Destination] = &[
     group(
         Sidebar,
         "Workspaces",
-        "density spacing compact comfortable sort by status recent created alphabetical names title branch trailing indicator row detail timestamp changes provider",
+        "density spacing compact comfortable default sort by status recent created alphabetical order workspace names title branch trailing indicator row detail timestamp changes provider",
     ),
     advanced(
         group(Sidebar, "Workspace details", "agents subagents cpu use nest projects grouping nested workspaces"),
@@ -76,20 +76,28 @@ const GROUPS: &[Destination] = &[
         ),
         Standard,
     ),
-    group(BetterPaseo, "Better Paseo", "enable basic timeline tasks"),
+    group(BetterPaseo, "Better Paseo", "use enable basic timeline tasks"),
     group(
         BetterPaseo,
         "Timeline",
         "chat agent steps simple standard detailed program icons open failed calls details panel reply details model tokens cost quote buttons",
     ),
     group(BetterPaseo, "Tasks", "board kanban sidebar card fold empty lanes"),
-    group(Voice, "Shortcuts", "microphone mic input test dictate dictation hold space delay keyboard shortcut"),
+    group(
+        Voice,
+        "Shortcuts",
+        "microphone mic input test dictate dictation hold space delay keyboard shortcut toggle ctrl cmd d",
+    ),
     group(
         Voice,
         "Dictation",
-        "speech to text stt provider local language device auto cpu gpu openai api key base url model whisper transcribe vibe mode",
+        "enable speech to text stt transcription provider local language compute device auto cpu gpu openai api key base url model whisper transcribe vibe mode",
     ),
-    group(Voice, "Recommended setups", "dictation presets benchmark hardware"),
+    group(
+        Voice,
+        "Recommended setups",
+        "dictation presets benchmark hardware best overall gpu fastest lightweight english cpu",
+    ),
     group(
         Voice,
         "Local transcription model",
@@ -98,7 +106,7 @@ const GROUPS: &[Destination] = &[
     group(
         Voice,
         "Voice mode",
-        "hands free listening speaking voice text to speech tts stt device provider local language openai api key base url model",
+        "enable hands free listening speaking voice text to speech tts stt compute device provider local language openai api key base url model",
     ),
     group(Notifications, "Notifications", "desktop alerts sound quiet standard needs input mode preview send test"),
     advanced(
@@ -106,9 +114,13 @@ const GROUPS: &[Destination] = &[
         Standard,
     ),
     group(Agents, "Running agents", "resume after restart prompt release idle cleanup archive merged workspaces"),
-    advanced(group(Agents, "Running agents", "shell login custom bash zsh"), Expert),
+    advanced(group(Agents, "Running agents", "shell executable path login custom bash zsh"), Expert),
     advanced(
-        group(Agents, "Workspace limits", "sandbox memory ram cpu processes resource limits cgroup systemd job"),
+        group(
+            Agents,
+            "Workspace limits",
+            "sandbox keep together memory ram cpu processes resource limits cgroup systemd job",
+        ),
         Expert,
     ),
     advanced(group(Agents, "System prompt", "paseo instructions append default"), Expert),
@@ -124,7 +136,11 @@ const GROUPS: &[Destination] = &[
         ),
         Expert,
     ),
-    group(Budgets, "Budgets", "session tokens input output limit cost usd dollars spending stop active turn warn cap"),
+    group(
+        Budgets,
+        "Budgets",
+        "session tokens input output limit cost usd dollars spending stop the active turn warn cap apply reset default",
+    ),
     group(Skills, "Skills", "install tpui paseo daemon computer"),
     group(Git, "Git", "use ugit commands"),
     group(Git, "Worktrees", "worktree root directory folder path managed"),
@@ -142,7 +158,11 @@ const GROUPS: &[Destination] = &[
     ),
     advanced(group(Plugins, "Compiled plugins", "experimental aot porffor cache build"), Expert),
     group(Connection, "Daemon", "websocket url pairing link password save reconnect status fingerprint default"),
-    group(Connection, "On this network", "lan discovery pair pin encrypted relay"),
+    group(
+        Connection,
+        "On this network",
+        "lan discovery pairing pin encrypted connect through relay network scan refresh",
+    ),
     group(Connection, "Saved remotes", "hosts switch relay remove"),
     group(Connection, "Add a remote", "save name address pairing link password host"),
     group(LocalDaemon, "Local daemon", "tp status start stop restart reload install refresh"),
@@ -191,7 +211,7 @@ struct Search {
 #[derive(Clone, Copy)]
 struct Target {
     heading: &'static str,
-    jump: bool,
+    picked_on: Option<u64>,
 }
 
 fn target_id() -> Id {
@@ -202,9 +222,10 @@ pub(super) fn highlight(ui: &mut Ui, p: &Palette, title: &str, rect: Rect) {
     if let Some(target) = ui.data(|d| d.get_temp::<Target>(target_id()))
         && target.heading == title
     {
-        if target.jump {
+        // The results above the page disappear on the pass after selection.
+        if target.picked_on.is_some_and(|pass| ui.ctx().cumulative_pass_nr() > pass) {
             ui.scroll_to_rect_animation(rect.expand(12.0), Some(Align::Min), egui::style::ScrollAnimation::none());
-            ui.data_mut(|d| d.insert_temp(target_id(), Target { jump: false, ..target }));
+            ui.data_mut(|d| d.insert_temp(target_id(), Target { picked_on: None, ..target }));
         }
         ui.painter().rect_stroke(rect.expand(4.0), 4, Stroke::new(1.5, p.border_focus), StrokeKind::Outside);
     }
@@ -225,7 +246,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
             None
         }
     });
-    if key.is_some() || ui.input(|i| i.pointer.any_pressed() || !i.keys_down.is_empty()) {
+    if key.is_some() || ui.input(|i| i.pointer.any_pressed()) {
         ui.data_mut(|d| d.remove::<Target>(target_id()));
     }
     if key == Some(Key::Escape) {
@@ -308,7 +329,8 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, section: &mut SettingsSection, leve
         *level = (*level).max(item.level);
         crate::session::remember_flag(section.category().0, false);
         field.surrender_focus();
-        ui.data_mut(|d| d.insert_temp(target_id(), Target { heading: item.heading, jump: true }));
+        let picked_on = Some(ui.ctx().cumulative_pass_nr());
+        ui.data_mut(|d| d.insert_temp(target_id(), Target { heading: item.heading, picked_on }));
         ui.ctx().request_repaint();
     } else {
         ui.data_mut(|d| d.insert_temp(id, state));
@@ -366,6 +388,9 @@ mod tests {
             ("bubble WIDTH", "Reading width", Standard),
             ("Ctrl+Enter", "Composer", SettingsLevel::Simple),
             ("mic delay", "Shortcuts", Standard),
+            ("manager name", "Manager", Standard),
+            ("enable dictation", "Dictation", Standard),
+            ("network scan", "On this network", SettingsLevel::Simple),
             ("fps hud", "Diagnostics", Expert),
             ("agent shell", "Running agents", Expert),
             ("terminal colors", "Terminal style", SettingsLevel::Simple),
