@@ -107,9 +107,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '24.22.3'
       - name: Install the Linux tools and target
         shell: bash
         run: |
@@ -130,6 +127,15 @@ jobs:
         with:
           crate: ${{ inputs.sdk_free_product }}
           lock-hash: ${{ hashFiles('native/tpui/Cargo.lock', 'src/tp/Cargo.lock') }}
+      - name: Install Bun for app bundling
+        if: inputs.sdk_free_product == 'tpui'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o bun.zip
+          printf '%s  %s\n' a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e bun.zip | sha256sum -c -
+          unzip -q bun.zip
+          printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
       - name: Link and stage the candidate
         shell: bash
         run: |
@@ -137,7 +143,7 @@ jobs:
           mkdir -p candidate
           cp "$CARGO_TARGET_DIR/tools/$TARGET/apple_stubs.py" candidate/
           if [[ "$PRODUCT" == tpui ]]; then
-            node native/tpui/macos/bundle.ts candidate/TurboPaseo.app "$CARGO_TARGET_DIR/$TARGET/release/tpui" 13.0
+            bun native/tpui/macos/bundle.ts candidate/TurboPaseo.app "$CARGO_TARGET_DIR/$TARGET/release/tpui" 13.0
             rcodesign="$RUNNER_TEMP/rcodesign.tar.gz"
             curl -fsSL --retry 3 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o "$rcodesign"
             printf '%s  %s\n' dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002 "$rcodesign" | sha256sum -c -

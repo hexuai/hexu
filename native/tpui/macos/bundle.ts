@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 const [bundle, binary, deploymentTarget] = process.argv.slice(2);
 if (!bundle || !binary || !deploymentTarget) {
-  throw new Error("Usage: bundle.ts <TurboPaseo.app path> <universal binary> <deployment target>");
+  throw new Error("Usage: bundle.ts <TurboPaseo.app path> <Mach-O binary> <deployment target>");
 }
 
 const source = new URL("../", import.meta.url);

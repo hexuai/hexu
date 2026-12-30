@@ -14,7 +14,7 @@ cd "$(dirname "$0")/../../.."
 root=$PWD
 case "$product" in
     tp) manifest=src/tp/Cargo.toml; owners=() ;;
-    tpui) manifest=native/tpui/Cargo.toml; owners=(--owner UCKeyTranslate=CoreServices) ;;
+    tpui) manifest=native/tpui/Cargo.toml; owners=(--owner NSApp=AppKit --owner UCKeyTranslate=CoreServices) ;;
     *) echo "Unsupported product: $product" >&2; exit 2 ;;
 esac
 
