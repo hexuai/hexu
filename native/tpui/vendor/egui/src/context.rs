@@ -1416,6 +1416,25 @@ impl Context {
         })
     }
 
+    /// Takes the [`Fonts`] out of a context that has not run yet, with every font and glyph that it
+    /// has loaded, for [`Self::give_fonts`] of another one.
+    pub fn take_fonts(&self) -> Option<Fonts> {
+        self.write(|ctx| ctx.fonts.take())
+    }
+
+    /// Uses `fonts` until the next change of fonts. They have to be made from the definitions that
+    /// this context was given last. With other text options, their glyphs are drawn again.
+    pub fn give_fonts(&self, fonts: Fonts) {
+        self.write(|ctx| {
+            ctx.apply_font_changes();
+            let mut fonts = fonts
+                .with_font_providers(ctx.font_providers.clone())
+                .with_missing_glyph_policy(ctx.missing_glyph_policy);
+            fonts.set_glyph_rasterizers(ctx.glyph_rasterizers.clone());
+            ctx.fonts = Some(fonts);
+        });
+    }
+
     /// Read-only access to [`Options`].
     #[inline]
     pub fn options<R>(&self, reader: impl FnOnce(&Options) -> R) -> R {

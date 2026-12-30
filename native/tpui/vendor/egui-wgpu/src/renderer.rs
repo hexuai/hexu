@@ -383,7 +383,7 @@ pub struct Texture {
 }
 
 /// Ways to configure [`Renderer`] during creation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RendererOptions {
     /// Set the level of the multisampling anti-aliasing (MSAA).
     ///

@@ -51,6 +51,8 @@ sha2 = "0.11"
 jiff = "1.1.1"
 rusqlite = { version = "0.44", features = ["bundled", "trace"] }
 log = "0.4.35"
+# Maps the installed fonts, as fastframe-fonts does.
+memmap2 = "0.9.12"
 memchr = "2.8"
 env_logger = "0.11.13"
 percent-encoding = "2"
@@ -112,6 +114,7 @@ epaint = { path = "vendor/epaint" }
 egui-wgpu = { path = "vendor/egui-wgpu" }
 egui_glow = { path = "vendor/egui_glow" }
 wgpu-core = { path = "vendor/wgpu-core" }
+sctk-adwaita = { path = "vendor/sctk-adwaita" }
 
 [profile.release]
 opt-level = 3

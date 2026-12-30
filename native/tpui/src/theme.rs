@@ -1503,6 +1503,12 @@ pub fn fonts_of(is_classic: bool) -> egui::FontDefinitions {
     if is_classic { win2k::fonts() } else { fastframe_fonts::FontSetup::default().definitions() }
 }
 
+/// Draws text as the desktop does, after a change of that.
+pub fn apply_text_rendering(ctx: &egui::Context, desktop: &fastframe_text::TextRendering, is_classic: bool) {
+    let rendering = if is_classic { win2k::text_rendering(desktop) } else { *desktop };
+    ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
+}
+
 /// Applies an arbitrary resolved `Palette` (built-in or plugin-contributed) to the egui context.
 pub fn apply_palette(
     ctx: &egui::Context,

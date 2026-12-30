@@ -15,12 +15,13 @@ pub const INCLUDED: &str = "JetBrains Mono";
 
 /// The faces of the font: regular, bold, italic and both.
 const FACES: [&str; 4] = ["Mono", "Mono Bold", "Mono Italic", "Mono Bold Italic"];
+const CHECK_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 const BOLD: f32 = 700.0;
 const REGULAR: f32 = 400.0;
 
 /// The data of each face that the font has.
 type Faces = [Option<FontData>; 4];
-type Loaded = (Faces, Option<FontDefinitions>);
+type Loaded = (Faces, Option<FontDefinitions>, Option<TextRendering>);
 
 /// A face of [`FontFamily::Monospace`], with letters of the same width. Only terminals use them all.
 pub fn face(size: f32, bold: bool, italic: bool) -> FontId {
@@ -175,6 +176,8 @@ pub struct Switch {
     loading: Option<Receiver<Loaded>>,
     is_classic: bool,
     loaded_classic: bool,
+    /// How the desktop draws text, if that is new.
+    pub rendering: Option<TextRendering>,
     /// How many fonts there were before the one in use.
     pub changes: u64,
 }
@@ -182,7 +185,7 @@ pub struct Switch {
 impl Switch {
     /// For a window that started with the font called `name`.
     pub fn new(name: &str, is_classic: bool) -> Self {
-        Self { name: name.to_owned(), loading: None, changes: 0, is_classic, loaded_classic: is_classic }
+        Self { name: name.to_owned(), loading: None, changes: 0, rendering: None, is_classic, loaded_classic: is_classic }
     }
 
     /// Called in each frame. Reads the font called `name` once that is another one than before, and
@@ -195,6 +198,29 @@ impl Switch {
         self.loading.is_some() && self.poll(ctx, rendering)
     }
 
+    /// Looks, after the start, whether other fonts or another way to draw text are in use than the
+    /// `kept` ones that the window started with. The next [`Self::follow`] applies them then.
+    pub fn check(&mut self, ctx: &Context, kept: crate::font_cache::Kept) {
+        if self.is_classic || self.loading.is_some() {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (name, ctx) = (self.name.clone(), ctx.clone());
+        let check = move || {
+            // It reads many files, which the rest of the start also does.
+            std::thread::sleep(CHECK_AFTER);
+            crate::perf::lower_worker_thread_priority();
+            if let Some((fonts, rendering)) = kept.check() {
+                let _ = tx.send((faces(&name), Some(fonts), Some(rendering)));
+                ctx.request_repaint();
+            }
+        };
+        match std::thread::Builder::new().name("tpui-check-fonts".into()).spawn(check) {
+            Ok(_) => self.loading = Some(rx),
+            Err(err) => log::warn!("could not check the fonts: {err}"),
+        }
+    }
+
     fn read(&mut self, ctx: &Context, name: &str) {
         self.loading = None;
         name.clone_into(&mut self.name);
@@ -204,7 +230,7 @@ impl Switch {
         let reset = self.loaded_classic != is_classic;
         let read = move || {
             let fonts = reset.then(|| crate::theme::fonts_of(is_classic));
-            let _ = tx.send((faces(&name), fonts));
+            let _ = tx.send((faces(&name), fonts, None));
             ctx.request_repaint();
         };
         match std::thread::Builder::new().name("tpui-mono-font".into()).spawn(read) {
@@ -215,7 +241,7 @@ impl Switch {
 
     fn poll(&mut self, ctx: &Context, rendering: &TextRendering) -> bool {
         let Some(rx) = self.loading.as_ref() else { return false };
-        let (faces, fonts) = match rx.try_recv() {
+        let (faces, fonts, new_rendering) = match rx.try_recv() {
             Ok(loaded) => loaded,
             Err(crossbeam_channel::TryRecvError::Empty) => return false,
             Err(crossbeam_channel::TryRecvError::Disconnected) => {
@@ -227,6 +253,8 @@ impl Switch {
         let reset = fonts.is_some();
         let mut fonts = fonts.unwrap_or_else(|| ctx.fonts(|fonts| fonts.definitions().clone()));
         lead(&mut fonts, faces);
+        self.rendering = new_rendering;
+        let rendering = new_rendering.as_ref().unwrap_or(rendering);
         let rendering = if self.is_classic { crate::win2k::text_rendering(rendering) } else { *rendering };
         if reset {
             rendering.apply_to(&mut fonts);
@@ -290,7 +318,7 @@ mod tests {
             if pass == 2 {
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 let bold = FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMonoNL-Bold.ttf"));
-                tx.send(([Some(bold), None, None, None], None)).unwrap();
+                tx.send(([Some(bold), None, None, None], None, None)).unwrap();
                 switch.loading = Some(rx);
             }
             let mut out = ctx.run_ui(Default::default(), |ui| {
@@ -350,7 +378,7 @@ mod tests {
         switch.loading = Some(rx);
         assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default(), false), "it is still being read");
         let regular = FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf"));
-        tx.send(([Some(regular), None, None, None], None)).unwrap();
+        tx.send(([Some(regular), None, None, None], None, None)).unwrap();
         assert!(switch.follow(&ctx, INCLUDED, &TextRendering::default(), false));
         assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default(), false), "only once");
         pass(&ctx);

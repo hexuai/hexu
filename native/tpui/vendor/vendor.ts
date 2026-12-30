@@ -18,6 +18,7 @@ const CRATES = [
   ["egui-wgpu", "0.38.1", "e82e660b4546ed85f3130a3aed566861d59fa3b01ed2dc61c42b63224c64088e"],
   ["egui_glow", "0.38.1", "2a0b25f3049f3c6a8dd5b5ed60276e3e8d2f0b36835bdecd5d68c1ed0fa245e7"],
   ["wgpu-core", "30.0.2", "ad661da2ee99f208c30090b585284b2ab5b8bf2358ddf2d2215592808ec62f1a"],
+  ["sctk-adwaita", "0.10.1", "b6277f0217056f77f1d8f49f2950ac6c278c0d607c45f5ee99328d792ede24ec"],
 ] as const;
 /** What Cargo adds to an archive and a path dependency does not use. */
 const LEFT_OUT = ["Cargo.lock", "Cargo.toml.orig", ".cargo_vcs_info.json"];

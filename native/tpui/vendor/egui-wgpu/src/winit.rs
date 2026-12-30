@@ -221,6 +221,9 @@ pub struct Painter {
     readback_waiter: Option<ReadbackWaiter>,
 
     instance: wgpu::Instance,
+    /// What was made before the first window, for that window.
+    #[cfg(target_os = "linux")]
+    early: Option<crate::early::Gpu>,
     render_state: Option<RenderState>,
 
     // Per viewport/window:
@@ -261,9 +264,19 @@ impl Painter {
         support_transparent_backbuffer: bool,
         options: RendererOptions,
     ) -> Self {
+        #[cfg(target_os = "linux")]
+        crate::early::step("window_made");
+        #[cfg(target_os = "linux")]
+        let (instance, early) = match config.early.as_ref().and_then(|early| early.take()) {
+            Some((instance, gpu)) => (instance, Some(gpu)),
+            None => (config.wgpu_setup.new_instance().await, None),
+        };
+        #[cfg(not(target_os = "linux"))]
         let instance = config.wgpu_setup.new_instance().await;
 
         Self {
+            #[cfg(target_os = "linux")]
+            early,
             context,
             config,
             options,
@@ -635,7 +648,7 @@ impl Painter {
         &mut self,
         viewport_id: ViewportId,
         window: &winit::window::Window,
-        create_normal_surface: impl FnOnce(
+        create_normal_surface: impl Fn(
             &wgpu::Instance,
         ) -> Result<wgpu::Surface<'static>, crate::WgpuError>,
     ) -> Result<(), crate::WgpuError> {
@@ -654,8 +667,22 @@ impl Painter {
                 ),
             }
         }
-        let surface = create_normal_surface(&self.instance)?;
-        self.add_surface(surface, None, viewport_id, size).await
+        #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
+        let mut surface = create_normal_surface(&self.instance)?;
+        #[cfg(target_os = "linux")]
+        if let Some(gpu) = self.early.take() {
+            self.render_state = crate::render_state_of(&self.instance, gpu, &surface, self.options);
+            if self.render_state.is_none() {
+                // Another adapter may do, and this instance may not know all of them.
+                drop(surface);
+                self.instance = self.config.wgpu_setup.new_instance().await;
+                surface = create_normal_surface(&self.instance)?;
+            }
+        }
+        let added = self.add_surface(surface, None, viewport_id, size).await;
+        #[cfg(target_os = "linux")]
+        crate::early::step("surface_ready");
+        added
     }
 
     async fn add_surface(
@@ -1270,6 +1297,8 @@ impl Painter {
             let start = web_time::Instant::now();
             render_state.queue.present(output_frame);
             self.presented = true;
+            #[cfg(target_os = "linux")]
+            crate::early::first_present();
             if let Some(image) = image.filter(|_| is_noted) {
                 surface_state.shown.push((image, Shown { look, items }));
             }

@@ -60,6 +60,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     let is_classic = state.palette.has_classic_font();
     if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, is_classic) {
+        if let Some(rendering) = state.mono_font.rendering.take() {
+            state.text_rendering = rendering;
+            theme::apply_text_rendering(&ctx, &rendering, is_classic);
+        }
         state.changes.everything();
         ctx.request_repaint();
     }

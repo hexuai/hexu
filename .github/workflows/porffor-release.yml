@@ -39,6 +39,7 @@ on:
       - 'scripts/tp-check.py'
       - 'scripts/tp-wire-fixture.ts'
       - 'scripts/tpui-licenses.py'
+      - 'scripts/tpui-link.ts'
       - 'scripts/tpui-pgo.ts'
       - 'scripts/tpui-session*.ts'
       - 'scripts/tpui-update-check.ts'

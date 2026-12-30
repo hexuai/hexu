@@ -226,6 +226,23 @@ impl<'app> WgpuWinitApp<'app> {
         builder: ViewportBuilder,
     ) -> crate::Result<&mut WgpuWinitRunning<'app>> {
         profiling::function_scope!();
+        // Before the painter, which may wait for a thread that sets up the GPU.
+        let mut egui_winit = egui_winit::State::new(
+            egui_ctx.clone(),
+            ViewportId::ROOT,
+            event_loop,
+            Some(window.scale_factor() as f32),
+            event_loop.system_theme(),
+            None,
+        );
+        egui_winit.set_clipboard_shortcuts(self.native_options.clipboard_shortcuts);
+
+        #[cfg(feature = "accesskit")]
+        {
+            let event_loop_proxy = self.repaint_proxy.lock().clone();
+            egui_winit.init_accesskit(event_loop, &window, event_loop_proxy);
+        }
+
         // Inject the display handle into the wgpu setup so that wgpu can create
         // surfaces on platforms that require it (e.g. GLES on Wayland).
         let mut wgpu_options = self.native_options.wgpu_options.clone();
@@ -306,20 +323,8 @@ impl<'app> WgpuWinitApp<'app> {
             });
         }
 
-        let mut egui_winit = egui_winit::State::new(
-            egui_ctx.clone(),
-            ViewportId::ROOT,
-            event_loop,
-            Some(window.scale_factor() as f32),
-            event_loop.system_theme(),
-            painter.max_texture_side(),
-        );
-        egui_winit.set_clipboard_shortcuts(self.native_options.clipboard_shortcuts);
-
-        #[cfg(feature = "accesskit")]
-        {
-            let event_loop_proxy = self.repaint_proxy.lock().clone();
-            egui_winit.init_accesskit(event_loop, &window, event_loop_proxy);
+        if let Some(side) = painter.max_texture_side() {
+            egui_winit.set_max_texture_side(side);
         }
 
         let app_creator = core::mem::take(&mut self.app_creator)
