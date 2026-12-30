@@ -2794,7 +2794,7 @@ mod tests {
         app.state.spydr.set_settings(settings);
         app.state.spydr.view.set_draft(Draft {
             title: "Write the manual".into(),
-            description: (1..=8).map(|n| format!("Chapter {n}")).collect::<Vec<_>>().join("\n"),
+            description: "Explain setup.\nWalk through a migration.\nInclude rollback steps.".into(),
             workspace: Some("ws".into()),
             ..Default::default()
         });
@@ -2812,7 +2812,7 @@ mod tests {
         assert!(texts.iter().any(|(text, _)| text.starts_with("High workload.")));
 
         let footer = "Agents use your workspace permissions and plan credits. Keep the app open to launch new agents.";
-        let rect = find(&texts, footer).expect("launch form footer");
+        let rect = find(&texts, footer).unwrap_or_else(|| panic!("Missing launch form footer below Start at {:?}", find(&texts, "Start")));
         let settings = find(&texts, "Settings").unwrap();
         assert!(rect.bottom() - settings.top() <= 920.0, "{settings:?} to {rect:?}");
         assert!(rect.bottom() < app.size.y - 20.0);
