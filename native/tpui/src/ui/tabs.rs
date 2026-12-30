@@ -338,9 +338,9 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
         .show_dock(ui, fit::DockEdge::Left, 240.0, frame, visibility, |ui| {
             let panel_rect = ui.max_rect();
             let rail_drag = tab_drag::vertical_tab_bar_drag(ui.ctx(), state, panel_rect);
-            let raw_tabs = state.displayed_workspace_tab_ids();
-            let (entries, pins) = state.tab_groups.strip_with_pins(raw_tabs.iter().copied());
-            let raw_count = raw_tabs.len();
+            let editable = rail_drag.is_some() || state.has_spydr_tab() || state.manager_row_visible();
+            let (mut source, entries, pins, raw_count) = StripSource::prepare(state, editable);
+            let state = source.state();
             let count = entries.iter().map(|entry| entry.tabs().len()).sum::<usize>();
             let last = entries.last().and_then(|entry| entry.tabs().last());
             let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
@@ -348,23 +348,26 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             ui.spacing_mut().item_spacing.y = 0.0;
             show_left_header(ui, state, &p, raw_count + usize::from(state.has_spydr_tab()));
             ui.add_space(density.sidebar_section_gap());
-            let tools_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
-            super::spydr::show_left_tab(ui, state, &p, tools_width);
-            if state.manager_row_visible() {
-                let row_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
-                let mut mgr_action = None;
-                ui.allocate_ui(Vec2::new(row_width, 0.0), |ui| {
-                    mgr_action = super::sidebar::show_pinned_manager_row(ui, state, &p, None, 0.0);
-                });
-                match mgr_action {
-                    Some(super::sidebar::PinnedManagerAction::Unpin) => state.set_manager_pinned(false),
-                    Some(super::sidebar::PinnedManagerAction::Rename) => state.open_manager_rename(),
-                    Some(super::sidebar::PinnedManagerAction::OpenBeside) => state.open_manager_beside(),
-                    Some(super::sidebar::PinnedManagerAction::Open) => state.open_manager_chat(),
-                    None => {}
+            if let StripSource::Editable(state) = &mut source {
+                let tools_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
+                super::spydr::show_left_tab(ui, state, &p, tools_width);
+                if state.manager_row_visible() {
+                    let row_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
+                    let mut mgr_action = None;
+                    ui.allocate_ui(Vec2::new(row_width, 0.0), |ui| {
+                        mgr_action = super::sidebar::show_pinned_manager_row(ui, state, &p, None, 0.0);
+                    });
+                    match mgr_action {
+                        Some(super::sidebar::PinnedManagerAction::Unpin) => state.set_manager_pinned(false),
+                        Some(super::sidebar::PinnedManagerAction::Rename) => state.open_manager_rename(),
+                        Some(super::sidebar::PinnedManagerAction::OpenBeside) => state.open_manager_beside(),
+                        Some(super::sidebar::PinnedManagerAction::Open) => state.open_manager_chat(),
+                        None => {}
+                    }
+                    ui.add_space(density.sidebar_section_gap());
                 }
-                ui.add_space(density.sidebar_section_gap());
             }
+            let state = source.state();
             let selected = state.selected_agent_tab();
             if entries.is_empty() {
                 let label = if state.tab_filter_query().is_some() && !state.workspace_tab_ids().is_empty() {
@@ -401,7 +404,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                             collapsed,
                         });
                         if !collapsed {
-                            for id in members {
+                            for id in members.iter() {
                                 slots.push(StripSlot::Tab {
                                     id,
                                     group_id: Some(group_id),
@@ -627,7 +630,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             }
 
             drop(lookup);
-            if let Some(rd) = rail_drag {
+            if let (Some(rd), StripSource::Editable(state)) = (rail_drag, &mut source) {
                 tab_drag::set_hovered_collapsed_group(ui.ctx(), hovered_collapsed_group.clone());
                 let hidden_top = scroll_out.state.clamped_offset().y;
                 let hidden_bottom =
@@ -687,11 +690,44 @@ pub fn whole_width(ui: &Ui, state: &AppState, p: &Palette) -> f32 {
     width
 }
 
+// Header actions and drag reordering can mutate the workspace while the original strip
+// is still on screen. Take an owned snapshot only when one of these actions is possible.
+enum StripSource<'a> {
+    Borrowed(&'a AppState),
+    Editable(&'a mut AppState),
+}
+
+impl<'a> StripSource<'a> {
+    fn prepare(state: &'a mut AppState, editable: bool) -> (Self, Vec<StripEntry<'a>>, usize, usize) {
+        fn strip(state: &AppState) -> (Vec<StripEntry<'_>>, usize, usize) {
+            let raw = state.displayed_workspace_tab_ids();
+            let raw_count = raw.len();
+            let (entries, pins) = state.tab_groups.strip_with_pins(raw.iter().copied());
+            (entries, pins, raw_count)
+        }
+        if editable {
+            let (entries, pins, raw_count) = strip(state);
+            let owned = entries.into_iter().map(StripEntry::into_owned).collect();
+            (Self::Editable(state), owned, pins, raw_count)
+        } else {
+            let (entries, pins, raw_count) = strip(state);
+            (Self::Borrowed(state), entries, pins, raw_count)
+        }
+    }
+
+    fn state(&self) -> &AppState {
+        match self {
+            Self::Borrowed(state) => state,
+            Self::Editable(state) => state,
+        }
+    }
+}
+
 /// Draws the open tabs within `span` and returns the right edge of what it took. A wheel anywhere
 /// over `bar` scrolls them.
 pub fn show_tabs(
     ui: &mut Ui,
-    state: &mut AppState,
+    app: &mut AppState,
     p: &Palette,
     bar: Rect,
     span: RangeInclusive<f32>,
@@ -700,16 +736,17 @@ pub fn show_tabs(
     let (left, right) = (*span.start(), *span.end());
     // Scrolls the tabs also beside them.
     crate::pane::wheel(bar, true);
-    let bar_drag = tab_drag::tab_bar_drag(ui.ctx(), state, bar);
-    let raw_tabs = state.displayed_workspace_tab_ids();
-    if raw_tabs.is_empty() || right - left < 40.0 {
+    let bar_drag = tab_drag::tab_bar_drag(ui.ctx(), app, bar);
+    if right - left < 40.0 {
         return left;
     }
-    let raw_count = raw_tabs.len();
+    let (mut source, entries, pins, raw_count) = StripSource::prepare(app, bar_drag.is_some());
+    if raw_count == 0 {
+        return left;
+    }
+    let state = source.state();
     let selected = state.selected_agent_tab().map(str::to_owned);
     let split_visible: HashSet<String> = state.split_visible_agents().into_iter().collect();
-
-    let (entries, pins) = state.tab_groups.strip_with_pins(raw_tabs.iter().copied());
     let count = entries.iter().map(|entry| entry.tabs().len()).sum::<usize>();
     let last_tab = entries.last().and_then(|entry| entry.tabs().last());
 
@@ -745,7 +782,7 @@ pub fn show_tabs(
                     collapsed,
                 });
                 if !collapsed {
-                    for id in members {
+                    for id in members.iter() {
                         let tab_idx = tab_widths.len();
                         tab_widths.push(tab_width(ui, state, id, false));
                         slots.push(StripSlot::Tab {
@@ -1049,7 +1086,7 @@ pub fn show_tabs(
     let hidden_right = output.content_size.x - view.width() - hidden_left;
 
     drop(lookup);
-    if let Some(bd) = bar_drag {
+    if let (Some(bd), StripSource::Editable(state)) = (&bar_drag, &mut source) {
         tab_drag::set_hovered_collapsed_group(ui.ctx(), hovered_collapsed_group.clone());
         if scrolls {
             const EDGE_ZONE: f32 = 28.0;
@@ -1066,7 +1103,7 @@ pub fn show_tabs(
         if (state.tab_filter_query().is_none() || raw_count == state.workspace_tab_ids().len())
             && apply_bar_reorder(
                 state,
-                &bd,
+                bd,
                 &entries,
                 count,
                 &slots,
@@ -1079,6 +1116,7 @@ pub fn show_tabs(
             ui.ctx().request_repaint();
         }
     }
+    let state = source.state();
     let shell = p.surface_sidebar;
     let width_of = |slot: &StripSlot<'_>| match slot {
         StripSlot::GroupChip { width, .. } => *width,
@@ -1160,8 +1198,8 @@ pub fn show_tabs(
         }
     }
 
-    update_and_paint_tab_preview(ui.ctx(), state, p, hovered_tab, false);
-    apply_action(ui, state, action);
+    update_and_paint_tab_preview(ui.ctx(), app, p, hovered_tab, false);
+    apply_action(ui, app, action);
     if scrolls {
         right
     } else {
@@ -3300,7 +3338,7 @@ fn show_all_tabs(
                                     color,
                                 );
                             }
-                            for id in members {
+                            for id in members.iter() {
                                 let asked = menu_tab(
                                     ui,
                                     state,
@@ -3714,9 +3752,9 @@ mod tests {
     #[test]
     fn drag_order_keeps_collapsed_members_and_removes_all_copies_of_the_moved_tab() {
         let entries = [
-            StripEntry::Tab("a".into()),
-            StripEntry::Group { group_id: "g".into(), members: vec!["c".into(), "b".into()] },
-            StripEntry::Tab("a".into()),
+            StripEntry::Tab(Cow::Owned("a".into())),
+            StripEntry::Group { group_id: "g".into(), members: Cow::Owned(vec!["c".into(), "b".into()]) },
+            StripEntry::Tab(Cow::Owned("a".into())),
         ];
         assert_eq!(flatten_strip(&entries, 4, None), ["a", "c", "b", "a"]);
         assert_eq!(flatten_strip(&entries, 4, Some((0, 1))), ["c", "b", "a", "a"]);
