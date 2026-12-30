@@ -413,8 +413,8 @@ impl InlineRasterState {
 }
 
 enum InlineRasterJob {
-    #[cfg(any(test, feature = "bench"))]
-    Barrier(crossbeam_channel::Sender<()>),
+    #[cfg(test)]
+    TestBarrier(crossbeam_channel::Sender<()>),
     TabImages {
         inputs: Vec<TabImageInput>,
         result: crossbeam_channel::Sender<TabImages>,
@@ -437,6 +437,8 @@ enum InlineRasterJob {
         scale: f32,
         ctx: egui::Context,
     },
+    #[cfg(all(feature = "bench", not(test)))]
+    BenchBarrier(crossbeam_channel::Sender<()>),
 }
 
 struct InlineRasterLoader {
@@ -630,8 +632,8 @@ pub(crate) fn wake_preview_panes(ctx: &egui::Context) {
 
 fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRasterJob) {
     match job {
-        #[cfg(any(test, feature = "bench"))]
-        InlineRasterJob::Barrier(done) => { let _ = done.send(()); }
+        #[cfg(test)]
+        InlineRasterJob::TestBarrier(done) => { let _ = done.send(()); }
         InlineRasterJob::TabImages { inputs, result, ctx } => {
             if result.send(collect_tab_images(inputs)).is_ok() {
                 wake_tab_prefetch(&ctx);
@@ -698,6 +700,8 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
             drop(guard);
             wake_preview_panes(&ctx);
         }
+        #[cfg(all(feature = "bench", not(test)))]
+        InlineRasterJob::BenchBarrier(done) => { let _ = done.send(()); }
     }
 }
 
@@ -1735,7 +1739,11 @@ fn collect_tab_images(inputs: Vec<TabImageInput>) -> TabImages {
 #[cfg(any(test, feature = "bench"))]
 pub(crate) fn wait_for_tab_image_worker() {
     let (done, wait) = crossbeam_channel::bounded(0);
-    InlineRasterLoader::global().worker().unwrap().send(InlineRasterJob::Barrier(done)).unwrap();
+    #[cfg(test)]
+    let job = InlineRasterJob::TestBarrier(done);
+    #[cfg(not(test))]
+    let job = InlineRasterJob::BenchBarrier(done);
+    InlineRasterLoader::global().worker().unwrap().send(job).unwrap();
     wait.recv().unwrap();
 }
 

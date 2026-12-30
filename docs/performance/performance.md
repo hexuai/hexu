@@ -40,7 +40,7 @@ The human-readable table goes to stderr. Add `--bench-json` for the JSON summary
 
 ### Linux release baseline
 
-Three release runs on Linux with Rust 1.101.0, an AMD Ryzen 9 9950X and AMD Radeon RX 7900 XTX (RADV NAVI31) (Mesa 26.3.3-arch3.1). Each run uses 120 rounds pinned to logical CPUs 2,5,10,8. The time triples are p50/p95/p99. The benchmark branch starts from main at `0280e784`. Each cell is the median of the three runs except CPU max, which is the largest frame observed across the runs. GPU times measure the render pass. Windows and macOS are unchecked.
+Three release runs on Linux with Rust 1.101.0, an AMD Ryzen 9 9950X and AMD Radeon RX 7900 XTX (RADV NAVI31) (Mesa 26.3.3-arch3.1). Each run uses 120 rounds pinned to logical CPUs 2,5,10,8. The time triples are p50/p95/p99. The measured implementation is `776edd74`, based on main at `0280e784`. Each cell is the median of the three runs except CPU max, which is the largest frame observed across the runs. GPU times measure the render pass. Windows and macOS are unchecked.
 
 | Transition | Frames | CPU µs | CPU max µs | GPU µs | Instructions | Cycles | Allocations |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
