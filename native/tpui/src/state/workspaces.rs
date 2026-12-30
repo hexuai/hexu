@@ -286,6 +286,44 @@ impl AppState {
         }
     }
 
+    pub(super) fn workspace_pin_sort_key(&self, id: &str, ws: &WorkspaceDescriptor) -> (bool, usize) {
+        if !self.pinned_ids.contains(id) && !ws.is_pinned() {
+            return (true, 0);
+        }
+        let rank = self.pinned_workspace_order
+            .get(id)
+            .filter(|(_, pinned_at)| *pinned_at == ws.pinned_at)
+            .map_or(usize::MAX, |(rank, _)| *rank);
+        (false, rank)
+    }
+
+    pub fn reorder_pinned_workspace(&mut self, id: &str, anchor: &str, after: bool) -> bool {
+        if id == anchor || !self.workspace_is_pinned(id) || !self.workspace_is_pinned(anchor) {
+            return false;
+        }
+        let pin_count = self.sorted_workspace_ids.partition_point(|id| self.workspace_is_pinned(id));
+        let pins = &mut self.sorted_workspace_ids[..pin_count];
+        let Some(from) = pins.iter().position(|item| item.as_str() == id) else {
+            return false;
+        };
+        let Some(anchor) = pins.iter().position(|item| item.as_str() == anchor) else {
+            return false;
+        };
+        let to = anchor - usize::from(from < anchor) + usize::from(after);
+        match from.cmp(&to) {
+            std::cmp::Ordering::Less => pins[from..=to].rotate_left(1),
+            std::cmp::Ordering::Greater => pins[to..=from].rotate_right(1),
+            std::cmp::Ordering::Equal => return false,
+        }
+        self.pinned_workspace_order = pins.iter().enumerate()
+            .map(|(rank, id)| (id.clone(), (rank, self.workspaces[id].pinned_at.clone())))
+            .collect();
+        self.workspaces_version = self.workspaces_version.wrapping_add(1);
+        self.sidebar_tree.mark_dirty();
+        self.changes.pane(crate::pane::Pane::Sidebar);
+        true
+    }
+
     pub fn toggle_workspace_pin(&mut self, workspace_id: String) {
         let was_pinned = self.workspace_is_pinned(&workspace_id);
         let prev_pinned_at = self
