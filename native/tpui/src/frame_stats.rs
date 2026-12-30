@@ -87,9 +87,15 @@ impl FrameStats {
         }
     }
 
-    /// Starts a frame at `now` seconds. `cpu_time` is what the process has used so far, `previous`
-    /// the seconds that all of the frame before took, and `drawing` those of the render thread.
-    pub fn begin_frame(&mut self, now: f64, cpu_time: Option<f64>, previous: Option<f32>, drawing: Option<f32>) {
+    /// Samples process CPU time on the first frame of each second. `previous` and `drawing` are
+    /// the previous frame’s UI and render thread times in seconds.
+    pub fn begin_frame(
+        &mut self,
+        now: f64,
+        cpu_time: impl FnOnce() -> Option<f64>,
+        previous: Option<f32>,
+        drawing: Option<f32>,
+    ) {
         if let Some(total) = previous {
             let frame = Frame {
                 layout_us: self.layout_us as f32,
@@ -109,6 +115,14 @@ impl FrameStats {
             self.hud_frame = self.frames_drawn;
         }
 
+        let passed = self.current.map_or(0.0, |current| now.floor() - current.started.floor());
+        if let Some(current) = &mut self.current
+            && passed < 1.0
+        {
+            current.frames += 1;
+            return;
+        }
+        let cpu_time = cpu_time();
         let wire = crate::turbopaseo::wire_telemetry_snapshot();
         let wire_total = wire.rx_wire_bytes.saturating_add(wire.tx_wire_bytes);
         let started = Current {
@@ -121,11 +135,6 @@ impl FrameStats {
             self.current = Some(started);
             return;
         };
-        let passed = now.floor() - current.started.floor();
-        if passed < 1.0 {
-            current.frames += 1;
-            return;
-        }
         // Nothing is drawn while the app sleeps, so one frame can end many seconds. They share the
         // CPU time that was used since.
         let elapsed_s = (now - current.started).max(0.001);
@@ -186,27 +195,27 @@ mod tests {
     fn hud_counts_frames_once_and_holds_both_values_for_half_a_second() {
         let mut stats = FrameStats::new(true);
         for i in 0..=30 {
-            stats.begin_frame(10.0 + i as f64 / 60.0, None, None, None);
+            stats.begin_frame(10.0 + i as f64 / 60.0, || None, None, None);
             stats.record_pass(Duration::from_micros(100), true);
             stats.record_pass(Duration::from_micros(100), false);
         }
         assert_eq!(stats.hud, (100.0, 60.0));
         stats.record_pass(Duration::from_micros(200), false);
-        stats.begin_frame(10.95, None, None, None);
+        stats.begin_frame(10.95, || None, None, None);
         assert_eq!(stats.hud, (100.0, 60.0));
-        stats.begin_frame(11.0, None, None, None);
+        stats.begin_frame(11.0, || None, None, None);
         assert_eq!(stats.hud, (108.0, 4.0));
     }
 
     #[test]
     fn a_frame_is_kept_once_its_full_time_is_known() {
         let mut stats = FrameStats::new(true);
-        stats.begin_frame(0.0, None, None, None);
+        stats.begin_frame(0.0, || None, None, None);
         stats.record_pass(Duration::from_micros(100), true);
         stats.record_pass(Duration::from_micros(50), false);
         assert!(stats.frames.is_empty());
 
-        stats.begin_frame(0.1, None, Some(0.0004), None);
+        stats.begin_frame(0.1, || None, Some(0.0004), None);
         assert_eq!(stats.extra_passes, 1);
         assert_eq!(stats.frames.len(), 1);
         assert!((stats.frames[0].layout_us - 150.0).abs() < 0.01);
@@ -216,9 +225,9 @@ mod tests {
     #[test]
     fn seconds_asleep_count_no_frames_and_share_the_cpu_time() {
         let mut stats = FrameStats::new(true);
-        stats.begin_frame(10.0, Some(1.0), None, None);
-        stats.begin_frame(10.5, Some(1.1), None, None);
-        stats.begin_frame(14.0, Some(1.4), None, None);
+        stats.begin_frame(10.0, || Some(1.0), None, None);
+        stats.begin_frame(10.5, || Some(1.1), None, None);
+        stats.begin_frame(14.0, || Some(1.4), None, None);
         let frames: Vec<_> = stats.seconds.iter().map(|s| s.frames).collect();
         assert_eq!(frames, [2, 0, 0, 0]);
         for second in &stats.seconds {
@@ -230,12 +239,26 @@ mod tests {
     fn only_the_latest_frames_and_seconds_are_kept() {
         let mut stats = FrameStats::new(true);
         for i in 0..FRAMES + 10 {
-            stats.begin_frame(0.0, None, Some(i as f32), None);
+            stats.begin_frame(0.0, || None, Some(i as f32), None);
         }
-        stats.begin_frame(1e9, None, None, None);
+        stats.begin_frame(1e9, || None, None, None);
         assert_eq!(stats.frames.len(), FRAMES);
         assert_eq!(stats.frames[0].total_us, 10.0 * 1e6);
         assert_eq!(stats.seconds.len(), SECONDS);
+    }
+
+    #[test]
+    fn samples_cpu_only_when_starting_a_second() {
+        let mut stats = FrameStats::new(false);
+        let mut reads = 0;
+        for i in 0..240 {
+            stats.begin_frame(10.0 + i as f64 / 120.0, || {
+                reads += 1;
+                None
+            }, None, None);
+        }
+        assert_eq!(reads, 2);
+        assert_eq!(stats.seconds[0].frames, 120);
     }
 
     #[test]
@@ -250,10 +273,10 @@ mod tests {
     fn wire_rate_samples_bytes_per_second_across_ticks() {
         crate::turbopaseo::wire_telemetry_reset();
         let mut stats = FrameStats::new(true);
-        stats.begin_frame(10.0, None, None, None);
+        stats.begin_frame(10.0, || None, None, None);
         crate::turbopaseo::wire_telemetry_record_rx(2048);
         crate::turbopaseo::wire_telemetry_record_tx(1024);
-        stats.begin_frame(11.0, None, None, None);
+        stats.begin_frame(11.0, || None, None, None);
         assert_eq!(stats.seconds.len(), 1);
         assert!((stats.seconds[0].wire_bytes - 3072.0).abs() < 1.0);
         crate::turbopaseo::wire_telemetry_reset();
