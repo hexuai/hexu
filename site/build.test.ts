@@ -127,6 +127,23 @@ test("selects decoupled tpui-v* and v*-tp-* releases independently and links eac
   expect(legacy.ui.tag_name).toBe("v0.23.0-tp-12");
 });
 
+test("CLI links use the newest standalone release for each host without changing the daemon or UI", () => {
+  const { daemon, ui, tp, cliReleases } = selectLatestReleases([
+    releaseWithTag("tp-v1.0.0", ["tp-darwin-arm64", "tp-linux-x64"]),
+    releaseWithTag("tp-v1.0.1", ["tp-linux-x64", "tp-windows-x64.exe"]),
+    releaseWithTag("tp-v1.0.2", ["tp-linux-x64"], { draft: true }),
+    releaseWithTag("tpui-v1.0.0", ["tpui-linux-x64"]),
+  ], releaseWithTag("v0.23.2-tp-1", ["paseo-tp-linux-x64", "tp-linux-x64", "tp-darwin-x64"]));
+  expect(tp.tag_name).toBe("tp-v1.0.1");
+  const html = downloads(daemon, ui, cliReleases);
+  expect(html).toContain("tp-v1.0.1/tp-linux-x64");
+  expect(html).toContain("tp-v1.0.1/tp-windows-x64.exe");
+  expect(html).toContain("tp-v1.0.0/tp-darwin-arm64");
+  expect(html).toContain("v0.23.2-tp-1/tp-darwin-x64");
+  expect(html).toContain("tpui-v1.0.0/tpui-linux-x64");
+  expect(daemon.tag_name).toBe("v0.23.2-tp-1");
+});
+
 test("an address outside the repository is refused", () => {
   const bad = release("tp-linux-x64");
   bad.assets[0].browser_download_url = "https://example.com/tp-linux-x64";

@@ -545,6 +545,29 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
   const updateDone = await runRealInstallSh(freshHome);
   assert.equal(updateDone.status, 0, updateDone.output);
   assert.equal(readFileSync(join(freshHome, ".paseo", "plugins", "sortie", "index.server.ts"), "utf8"), "sortie-v2\n");
+
+  // Independent releases must also preserve an existing regular Paseo installation.
+  reset(true);
+  release("v0.23.2-tp-1", {
+    [`paseo-tp-${realHost}`]: makeMockPaseo("v3"),
+    [`tp-${realHost}`]: "#!/bin/sh\nexit 1\n",
+  });
+  release("tp-v1.0.0", { [`tp-${realHost}`]: tpWrapper }, { makeLatest: false });
+  release("tp-v1.0.1", { "tp-windows-x64.exe": "other host" }, { makeLatest: false });
+  release("tp-v2.0.0", { [`tp-${realHost}`]: "draft" }, { makeLatest: false, draft: true });
+  release("tpui-v1.0.0", IS_MAC ? { [DMG]: image("1.0.0") } : { "tpui-linux-x64": mockLinuxUi }, { makeLatest: false });
+  const split = await runRealInstallSh(existingHome);
+  assert.equal(split.status, 0, split.output);
+  assert.match(split.output, /Downloading tp-.* from tp-v1\.0\.0/);
+  const opt = join(split.prefix, "opt", "turbopaseo");
+  assert.equal(readFileSync(join(opt, "current", ".tp-tag"), "utf8").trim(), "v0.23.2-tp-1");
+  const uiTag = IS_MAC ? JSON.parse(readFileSync(join(opt, "tpui-macos.json"), "utf8")).tag
+    : readFileSync(join(opt, "current", ".tp-tpui-tag"), "utf8").trim();
+  assert.equal(uiTag, "tpui-v1.0.0");
+  assert.deepEqual(readFileSync(existingBin), origBin);
+  assert.deepEqual(readFileSync(existingConfig), origConfig);
+  assert.deepEqual(readFileSync(existingDb), origDb);
+  assert.equal(existsSync(join(existingHome, ".paseo", "plugins")), false);
   } finally {
     if (createdTpVersion) {
       rmSync(tpVersionFile, { force: true });

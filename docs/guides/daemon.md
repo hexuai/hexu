@@ -17,7 +17,7 @@ Install and manage the experimental Porffor-compiled Paseo daemon (`paseo-tp`) w
 Choose a [side-by-side trial](#side-by-side-trial) if you already use Paseo. For a fresh home, use the steps for your platform.
 
 - **Linux x64 and macOS.** Run the [quickstart installer](../../README.md#try-the-experimental-native-daemon). Add its bin directory to `PATH` if prompted. The script verifies the launcher against its `.sha256` file. The launcher verifies the release downloads.
-- **Windows x64.** Download `tp-windows-x64.exe` and its `.sha256` from the [daemon release](https://github.com/maci0/turbopaseo/releases/latest). Compare the checksum with `Get-FileHash .\tp-windows-x64.exe -Algorithm SHA256` in PowerShell. Rename the executable to `tp.exe`, place it on `PATH` and run `tp install`. Add the installation’s `bin` directory to `PATH` for the command wrappers.
+- **Windows x64.** Download `tp-windows-x64.exe` and its `.sha256` from the newest [CLI release](https://github.com/maci0/turbopaseo/releases) with that asset. Compare the checksum with `Get-FileHash .\tp-windows-x64.exe -Algorithm SHA256` in PowerShell. Rename the executable to `tp.exe`, place it on `PATH` and run `tp install`. Add the installation’s `bin` directory to `PATH` for the command wrappers.
 
 Run `tp start` on the fresh home. Check the listening address with [`tp status`](#diagnostics), then [connect TPUI](tpui.md#connect-to-a-daemon).
 
@@ -166,15 +166,15 @@ Combine categories, event names and glob patterns in a comma-separated `--type` 
 
 ### Updates and rollback
 
-Run `tp update --check` to preview the [independent UI and daemon releases](../releases/releases.md#release-tracks). Check `tp help update` for the options your installed launcher supports. Installed files can change while the daemon keeps using its old release.
+Run `tp update --check` to preview the [three release tracks](../releases/releases.md#release-tracks). The launcher (`tp-v*`), UI (`tpui-v*`) and daemon (`v*-tp-*`) update independently. Only the daemon sets GitHub’s `/releases/latest`. Check `tp help update` for the options your installed launcher supports. Installed files can change while the daemon keeps using its old release.
 
 | Command | Effect |
 | --- | --- |
 | `tp install [local-build]` | Install the latest release or a local build such as `dist/paseo-tp-linux-x64` with its adjacent `.sha256` file. |
-| `tp update` or `tp upgrade` | Update the launcher, daemon and UI. Add `--apply` to hand over a running local daemon from this installation when the daemon or bundled plugins change. |
-| `tp update --only ui` | Update just TPUI (alias `--only tpui`). On macOS this can install the app from `tpui-macos.dmg`. |
-| `tp update --only daemon` | Update the daemon and eligible bundled plugins (alias `--only paseo-tp`). |
-| `tp update --only tp` | Update just the launcher. |
+| `tp update` or `tp upgrade` | Update the launcher first, then the daemon and UI. Add `--apply` to hand over a running local daemon from this installation when the daemon or bundled plugins change. |
+| `tp update --only-ui` | Update just TPUI (aliases `--only ui` and `--only tpui`). On macOS this can install the app from `tpui-macos.dmg`. |
+| `tp update --only-daemon` | Update the daemon and eligible bundled plugins (aliases `--only daemon` and `--only paseo-tp`). |
+| `tp update --only-tp` | Update just the launcher (alias `--only tp`). It checks the SHA-256 checksum and runs the staged CLI with `--version` before replacing the installed file. |
 | `tp releases` | List retained releases, the active release and the rollback target. |
 | `tp rollback [tag]` | Select the previous or named release. Run `tp restart` to switch the daemon. |
 | `tp prune --dry-run` | Preview old releases eligible for deletion. On Linux, `tp prune` removes them. |
