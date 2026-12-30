@@ -31,11 +31,32 @@ impl Viewport {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Tab,
+    PaletteAgent,
+    PaletteWorkspace,
+}
+
 struct Hover {
-    agent_id: String,
+    origin: Origin,
+    target: String,
+    workspace_agent: Option<Option<String>>,
     ready_at: f64,
     asked_history: bool,
     remote_left: usize,
+}
+
+impl Hover {
+    fn agent_id(&self) -> Option<&str> {
+        match self.origin {
+            Origin::Tab | Origin::PaletteAgent => Some(&self.target),
+            Origin::PaletteWorkspace => self
+                .workspace_agent
+                .as_ref()
+                .and_then(|agent| agent.as_deref()),
+        }
+    }
 }
 
 struct Batch {
@@ -58,25 +79,37 @@ impl TabPrefetch {
     pub(super) fn is_hovering(&self, id: &str) -> bool {
         self.hover
             .as_ref()
-            .is_some_and(|hover| hover.agent_id == id)
+            .is_some_and(|hover| hover.agent_id() == Some(id))
     }
 
     pub(super) fn awaiting_images(&self) -> bool {
         self.hover.as_ref().is_some_and(|hover| {
-            self.batches
-                .iter()
-                .any(|batch| batch.agent_id == hover.agent_id && !batch.pending.is_empty())
+            self.batches.iter().any(|batch| {
+                Some(batch.agent_id.as_str()) == hover.agent_id() && !batch.pending.is_empty()
+            })
         })
     }
 
-    fn observe(&mut self, agent: Option<&str>, now: f64) -> Option<f64> {
-        let Some(agent_id) = agent else {
-            self.hover = None;
+    fn observe(&mut self, origin: Origin, target: Option<&str>, now: f64) -> Option<f64> {
+        let Some(target) = target else {
+            if self
+                .hover
+                .as_ref()
+                .is_some_and(|hover| (hover.origin == Origin::Tab) == (origin == Origin::Tab))
+            {
+                self.hover = None;
+            }
             return None;
         };
-        if !self.is_hovering(agent_id) {
+        if self
+            .hover
+            .as_ref()
+            .is_none_or(|hover| hover.origin != origin || hover.target != target)
+        {
             self.hover = Some(Hover {
-                agent_id: agent_id.to_owned(),
+                origin,
+                target: target.to_owned(),
+                workspace_agent: None,
                 ready_at: now + HOVER_DELAY,
                 asked_history: false,
                 remote_left: media::TAB_PREFETCH_IMAGES,
@@ -137,15 +170,40 @@ fn tail_inputs(rows: &[TimelineRow], limit: usize) -> Vec<TabImageInput> {
 
 impl AppState {
     pub(crate) fn prefetch_hovered_tab(&mut self, ctx: &egui::Context, agent: Option<&str>) {
-        if self.tab_prefetch.hover.is_none() && agent.is_none() {
+        if self.command_center.open || (self.tab_prefetch.hover.is_none() && agent.is_none()) {
             return;
         }
         let now = ctx.input(|input| input.time);
-        self.prefetch_hovered_tab_at(ctx, agent, now);
+        self.prefetch_at(ctx, Origin::Tab, agent, now);
     }
 
-    fn prefetch_hovered_tab_at(&mut self, ctx: &egui::Context, agent: Option<&str>, now: f64) {
-        let Some(wait) = self.tab_prefetch.observe(agent, now) else {
+    pub(crate) fn prefetch_palette_highlight(
+        &mut self,
+        ctx: &egui::Context,
+        agent: Option<&str>,
+        workspace: Option<&str>,
+    ) {
+        if agent.is_none() && workspace.is_none() {
+            if self.command_center.open
+                || self
+                    .tab_prefetch
+                    .hover
+                    .as_ref()
+                    .is_some_and(|hover| hover.origin != Origin::Tab)
+            {
+                self.tab_prefetch.hover = None;
+            }
+            return;
+        }
+        let (origin, target) = match workspace {
+            Some(id) => (Origin::PaletteWorkspace, Some(id)),
+            None => (Origin::PaletteAgent, agent),
+        };
+        self.prefetch_at(ctx, origin, target, ctx.input(|i| i.time));
+    }
+
+    fn prefetch_at(&mut self, ctx: &egui::Context, origin: Origin, target: Option<&str>, now: f64) {
+        let Some(wait) = self.tab_prefetch.observe(origin, target, now) else {
             return;
         };
         if wait > 0.0 {
@@ -154,7 +212,38 @@ impl AppState {
             ctx.request_repaint_after(wait);
             return;
         }
-        let id = agent.expect("observe returned a hover deadline");
+
+        let target = target.expect("observe returned a hover deadline");
+        let workspace_agent;
+        let id = if origin == Origin::PaletteWorkspace {
+            if self
+                .tab_prefetch
+                .hover
+                .as_ref()
+                .unwrap()
+                .workspace_agent
+                .is_none()
+            {
+                let agent = self.agent_for_workspace(target);
+                self.tab_prefetch.hover.as_mut().unwrap().workspace_agent = Some(agent);
+            }
+            workspace_agent = self
+                .tab_prefetch
+                .hover
+                .as_ref()
+                .unwrap()
+                .agent_id()
+                .map(str::to_owned);
+            let Some(agent) = workspace_agent
+                .as_deref()
+                .filter(|id| self.agents.contains_key(*id))
+            else {
+                return;
+            };
+            agent
+        } else {
+            target
+        };
         let Some(timeline) = self.timelines.get(id).filter(|tl| tl.loaded) else {
             let hover = self.tab_prefetch.hover.as_mut().unwrap();
             if !hover.asked_history

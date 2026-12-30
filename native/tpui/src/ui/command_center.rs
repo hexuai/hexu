@@ -2435,6 +2435,7 @@ const TYPING_RESTS: f64 = 0.14;
 /// The Ctrl+K command palette: fuzzy search over workspaces, agents, files, commands and themes.
 pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
     if !state.command_center.open {
+        state.prefetch_palette_highlight(ctx, None, None);
         return;
     }
     if !egui::Popup::is_any_open(ctx)
@@ -2579,6 +2580,14 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
     );
 
     let mut clicked_scope: Option<CommandScope> = None;
+    let mut hovered_index = None;
+    let pointer = ctx.input(|i| i.pointer.hover_pos());
+    let palette = &mut state.command_center;
+    if moved || pointer != palette.prefetch_pointer {
+        palette.prefetch_from_pointer = !moved;
+        palette.prefetch_pointer = pointer;
+    }
+    let typed_at = palette.typed_at;
 
     egui::Area::new(panel)
         .order(egui::Order::Foreground)
@@ -2620,6 +2629,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
                                 viewport,
                                 moved,
                                 &mut chosen,
+                                &mut hovered_index,
                             );
                         })
                     });
@@ -2632,11 +2642,20 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         });
 
     if let Some(next_scope) = clicked_scope {
+        state.prefetch_palette_highlight(ctx, None, None);
         apply_scope_switch(state, next_scope, from_prefix);
         return;
     }
 
     let Some(item) = chosen else {
+        let highlight = if switch_scope.is_some() || reset_scope_on_backspace || typed_at != state.command_center.typed_at {
+            None
+        } else if let Some(index) = hovered_index.filter(|_| state.command_center.prefetch_from_pointer) {
+            nth_item(&sections, index).and_then(|s| s.row.to_item(state))
+        } else {
+            selected_item
+        };
+        prefetch_highlight(ctx, state, highlight.as_ref());
         let palette = &mut state.command_center;
         palette.confirming &= !moved && asked == Some(palette.selected_index);
         return;
@@ -2658,6 +2677,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
             Item::Command(Command::AddProject | Command::Stroll | Command::Settings)
         );
         palette.open = false;
+        state.prefetch_palette_highlight(ctx, None, None);
         if !is_theme {
             state.restore_theme_preview(ctx);
         }
@@ -2665,6 +2685,14 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
             state.focus_composer = true;
         }
         run(ctx, state, item);
+    }
+}
+
+fn prefetch_highlight(ctx: &egui::Context, state: &mut AppState, item: Option<&Item>) {
+    match item {
+        Some(Item::Agent(id)) => state.prefetch_palette_highlight(ctx, Some(id), None),
+        Some(Item::Workspace(id)) => state.prefetch_palette_highlight(ctx, None, Some(id)),
+        _ => state.prefetch_palette_highlight(ctx, None, None),
     }
 }
 
@@ -3003,6 +3031,7 @@ fn show_sections(
     viewport: Rect,
     moved: bool,
     chosen: &mut Option<Item>,
+    hovered_index: &mut Option<usize>,
 ) {
     let origin = ui.max_rect().min;
     let left_x = origin.x + LIST_PAD;
@@ -3174,6 +3203,9 @@ fn show_sections(
                     .and_then(|m| m.score(scored.row.label(state)))
                     .map_or_else(Vec::new, |(_, idx)| idx);
                 let hot = resp.hovered();
+                if hot {
+                    *hovered_index = Some(index);
+                }
                 let fill = if selected { selected_fill(p) } else { hover_fill(p) };
                 let p = &p.in_row_on(selected || hot, p.surface1.blend(fill));
                 if let Item::Conversation { agent_id, .. } = &item {
@@ -4117,6 +4149,116 @@ mod tests {
         let text = fastframe_text::detect();
         let url = "ws://127.0.0.1:6767/ws".to_owned();
         AppState::new(url, None, ThemeKind::PaseoDark, text, None, config)
+    }
+
+    fn prefetch_fixture() -> (egui::Context, AppState, tokio::sync::mpsc::UnboundedReceiver<UiCommand>) {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.config.animate_interface = false;
+        let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx });
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
+        state.workspaces.insert("prefetch-ws".into(), WorkspaceDescriptor {
+            id: "prefetch-ws".into(),
+            name: "Prefetch workspace".into(),
+            ..Default::default()
+        });
+        for (id, title) in [("a", "Prefetch task alpha"), ("b", "Prefetch task beta")] {
+            let snapshot = AgentSnapshot {
+                id: id.into(),
+                cwd: "/prefetch".into(),
+                workspace_id: Some("prefetch-ws".into()),
+                title: Some(title.into()),
+                ..Default::default()
+            };
+            state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+        }
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        state.active_agent_by_workspace.insert("prefetch-ws".into(), "a".into());
+        state.command_center.open_with_scope(CommandScope::Workspaces);
+        (ctx, state, sent)
+    }
+
+    fn palette_frame(ctx: &egui::Context, state: &mut AppState, time: f64, events: Vec<egui::Event>) -> egui::FullOutput {
+        let mut out = ctx.run_ui(egui::RawInput {
+            time: Some(time),
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+            ..Default::default()
+        }, |ui| show_command_center(ui.ctx(), state));
+        out.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn palette_arrows_debounce_history_and_keep_focus_until_enter() {
+        let (ctx, mut state, mut sent) = prefetch_fixture();
+        state.command_center.query = "Prefetch task".into();
+        palette_frame(&ctx, &mut state, 1.0, vec![]);
+        for (time, key) in [(1.01, Key::ArrowDown), (1.02, Key::ArrowUp), (1.03, Key::ArrowDown)] {
+            palette_frame(&ctx, &mut state, time, crate::ui::tests::key_press(key));
+        }
+        palette_frame(&ctx, &mut state, 1.079, vec![]);
+        assert!(sent.try_recv().is_err());
+        let sections = cached_matching_sections(&state, CommandScope::Workspaces, "Prefetch task");
+        let Some(Item::Agent(expected)) = nth_item(&sections, state.command_center.selected_index)
+            .and_then(|item| item.row.to_item(&state)) else { panic!("expected highlighted agent") };
+        let focused = ctx.memory(|m| m.focused());
+
+        palette_frame(&ctx, &mut state, 1.081, vec![]);
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::FetchTimeline { agent_id, limit: 100, hover: true, .. }) if agent_id == expected));
+        palette_frame(&ctx, &mut state, 1.20, vec![]);
+        assert!(sent.try_recv().is_err());
+        assert_eq!(state.selected_agent_id.as_deref(), Some("agent-0"));
+        assert_eq!(ctx.memory(|m| m.focused()), focused);
+        palette_frame(&ctx, &mut state, 1.21, crate::ui::tests::key_press(Key::Enter));
+        assert_eq!(state.selected_agent_id.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn palette_mouse_highlight_prefetches_workspace_agent_and_tail_images() {
+        let (ctx, mut state, mut sent) = prefetch_fixture();
+        ctx.enable_accesskit();
+        state.command_center.query = "Prefetch".into();
+        palette_frame(&ctx, &mut state, 1.0, vec![]);
+        let sections = cached_matching_sections(&state, CommandScope::Workspaces, "Prefetch");
+        state.command_center.selected_index = position_of_item(&state, &sections, &Item::Agent("b".into())).unwrap();
+        let out = palette_frame(&ctx, &mut state, 1.01, vec![]);
+        let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+        let row_center = |label| {
+            let bounds = nodes.iter().find_map(|(_, node)| {
+                (node.label() == Some(label)).then(|| node.bounds()).flatten()
+            }).expect("visible palette result");
+            Pos2::new(((bounds.x0 + bounds.x1) * 0.5) as f32, ((bounds.y0 + bounds.y1) * 0.5) as f32)
+        };
+        let workspace = row_center("Prefetch workspace");
+        let other = row_center("Prefetch task beta");
+
+        let index = state.command_center.selected_index;
+        for (time, pos) in [(1.02, workspace), (1.04, other), (1.06, workspace)] {
+            palette_frame(&ctx, &mut state, time, vec![egui::Event::PointerMoved(pos)]);
+        }
+        palette_frame(&ctx, &mut state, 1.109, vec![]);
+        assert!(sent.try_recv().is_err());
+        palette_frame(&ctx, &mut state, 1.111, vec![]);
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::FetchTimeline { agent_id, limit: 100, hover: true, .. }) if agent_id == "a"));
+        let mut timeline = crate::state::AgentTimeline::new("a");
+        timeline.loaded = true;
+        timeline.push_item(crate::protocol::TimelineItem::AssistantMessage {
+            text: "![tail](tail.png)".into(),
+            message_id: None,
+        }, "", Some(1));
+        state.timelines.insert("a".into(), timeline);
+        palette_frame(&ctx, &mut state, 1.12, vec![]);
+        crate::media::wait_for_tab_image_worker();
+        palette_frame(&ctx, &mut state, 1.13, vec![]);
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::FetchUploadedImage { path }) if path == "/prefetch/tail.png"));
+        palette_frame(&ctx, &mut state, 1.20, vec![]);
+        assert!(sent.try_recv().is_err());
+        assert_eq!(state.command_center.selected_index, index);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("agent-0"));
+        assert_eq!(state.selected_workspace_id, None);
     }
 
     #[test]

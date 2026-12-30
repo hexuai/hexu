@@ -102,7 +102,7 @@ fn raw(time: f64, width: f32) -> egui::RawInput {
 
 fn tick(ctx: &egui::Context, state: &mut AppState, tab: Option<&str>, time: f64, width: f32) {
     ctx.run_ui(raw(time, width), |ui| {
-        state.prefetch_hovered_tab_at(ui.ctx(), tab, time);
+        state.prefetch_at(ui.ctx(), Origin::Tab, tab, time);
     })
     .textures_delta
     .clear();
