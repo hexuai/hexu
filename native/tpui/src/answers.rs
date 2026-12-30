@@ -133,10 +133,11 @@ impl AppState {
                 match result {
                     Ok(warning) => {
                         self.gallery.previews.remove(&id);
-                        self.show_toast(warning.unwrap_or_else(|| format!("Updated {id}")));
+                        let updated = format!("Updated {}", self.plugin_name(&id));
+                        self.show_toast(warning.unwrap_or(updated));
                         self.send_cmd(UiCommand::PluginList);
                     }
-                    Err(error) => self.gallery.update_failed(&id, &error),
+                    Err(error) => self.plugin_update_failed(&[id], &error),
                 }
                 self.gallery.revision = Default::default();
                 self.next_plugin_update();
@@ -1153,7 +1154,8 @@ mod tests {
         let target = json!({"kind":"npm","version":"2.0.0"});
         for id in ["one", "two", "two", "changed", "three", "stale"] {
             let version = if id == "stale" { "3.0.0" } else { "1.0.0" };
-            state.plugins.push(serde_json::from_value(json!({"id":id,"version":version})).unwrap());
+            let name = format!("Plugin {id}");
+            state.plugins.push(serde_json::from_value(json!({"id":id,"name":name,"version":version})).unwrap());
             state.gallery.previews.insert(id.into(), json!({
                 "id":id,"outcome":"update","target":target,
                 "proposal":{"id":id,"expected":{"revision":"1.0.0"},"target":target}
@@ -1192,7 +1194,9 @@ mod tests {
         assert!(!state.gallery.busy());
         assert_eq!(state.gallery.update_total, 0);
         let errors = state.gallery.error.as_deref().unwrap();
-        assert!(errors.contains("one. denied") && errors.contains("two. conflict") && errors.contains("changed"));
+        assert!(errors.contains("update Plugin one. denied") && errors.contains("update Plugin two. conflict"));
+        assert!(errors.contains("update changed. "), "a removed plugin has only its ID");
+        assert_eq!(state.toast.as_ref().unwrap().0, "Updated Plugin three");
         assert!(!errors.contains("late"));
         assert!(!state.gallery.previews.contains_key("three"));
 
@@ -1205,7 +1209,7 @@ mod tests {
         assert!(!state.gallery.busy());
         assert!(sent.try_recv().is_err());
         let errors = state.gallery.error.as_deref().unwrap();
-        assert!(errors.contains("one") && errors.contains("two"));
+        assert!(errors.contains("update Plugin one. offline") && errors.contains("update Plugin two. The daemon"));
     }
 
     #[test]
