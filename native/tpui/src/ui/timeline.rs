@@ -133,6 +133,23 @@ impl AssistantQuote {
         }
     }
 
+    fn set_markdown_selection(ui: &Ui, row: egui::Id, text: Arc<str>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let id = Self::id(ui.ctx());
+        ui.data_mut(|data| {
+            let selection = data.get_temp_mut_or_default::<Self>(id);
+            if selection.quote_held {
+                return;
+            }
+            selection.row = Some(row);
+            selection.text = Some(text);
+            selection.made_selection = true;
+            selection.row_rendered = true;
+        });
+    }
+
     fn show_button(
         ui: &mut Ui,
         p: &Palette,
@@ -222,7 +239,8 @@ impl egui::Plugin for AssistantQuoteSelection {
             .with_plugin(|state: &mut egui::text_selection::LabelSelectionState| {
                 state.has_selection()
             })
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || crate::markdown::has_active_selection(ctx);
         // The label selection plugin runs first and publishes the rendered selection here.
         let settled = if has_selection {
             ctx.output(|output| {
@@ -2273,7 +2291,11 @@ fn show_row(
             find::enter_row(None);
             if ctx.opts.quote_actions {
                 let body = Rect::from_min_max(top, Pos2::new(top.x + width, ui.cursor().top()));
-                AssistantQuote::observe_row(ui, AssistantQuote::row_id(ui, ctx.agent_id, row.id), body);
+                let row_quote = AssistantQuote::row_id(ui, ctx.agent_id, row.id);
+                AssistantQuote::observe_row(ui, row_quote, body);
+                if let Some(selected) = md.active_selection_text(ui) {
+                    AssistantQuote::set_markdown_selection(ui, row_quote, selected);
+                }
             }
             if with_footer {
                 ui.add_space(6.0);
@@ -5026,6 +5048,81 @@ mod tests {
             frame(vec![button(first_quote, false)]).4.as_deref(),
             Some("First **selected** tail")
         );
+    }
+
+    #[test]
+    fn assistant_quote_uses_cross_block_markdown_selection() {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(AssistantQuoteSelection);
+        let palette = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let style = MdStyle {
+            font_size: 14.0,
+            code_font_size: 13.0,
+            muted: false,
+        };
+        let mut md = CachedMarkdown::from_text("First block alpha.\n\nSecond block beta.\n".into());
+        let mut time = 0.0;
+        let find_edge = |out: &egui::FullOutput, needle: &str, at_end: bool| -> Option<Pos2> {
+            fn in_shape(shape: &Shape, needle: &str, at_end: bool) -> Option<Pos2> {
+                match shape {
+                    Shape::Text(text) => {
+                        let full = text.galley.text();
+                        let byte_idx = full.find(needle)?;
+                        let target = if at_end { byte_idx + needle.len() } else { byte_idx };
+                        let char_idx = full[..target].chars().count();
+                        let pos = text
+                            .galley
+                            .pos_from_cursor(egui::text::CCursor::new(char_idx));
+                        Some(text.pos + pos.center().to_vec2())
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|s| in_shape(s, needle, at_end)),
+                    _ => None,
+                }
+            }
+            out.shapes.iter().find_map(|c| in_shape(&c.shape, needle, at_end))
+        };
+        let mut frame = |events| {
+            time += 0.05;
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 300.0))),
+                events,
+                ..Default::default()
+            };
+            let mut quote_btn = Pos2::ZERO;
+            let mut quoted = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                let top = ui.cursor().left_top();
+                let width = ui.available_width();
+                md.render(ui, &palette, style, None);
+                let body = Rect::from_min_max(top, Pos2::new(top.x + width, ui.cursor().top()));
+                let row = AssistantQuote::row_id(ui, "md_quote_test", 1);
+                AssistantQuote::observe_row(ui, row, body);
+                if let Some(selected) = md.active_selection_text(ui) {
+                    AssistantQuote::set_markdown_selection(ui, row, selected);
+                }
+                let (button, text) = AssistantQuote::show_button(ui, &palette, row, &md.source);
+                quote_btn = button.rect.center();
+                quoted = text;
+            });
+            out.textures_delta.clear();
+            (out, quote_btn, quoted)
+        };
+        let btn = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (out, quote_btn, _) = frame(vec![]);
+        let start = find_edge(&out, "alpha.", false).expect("alpha");
+        let end = find_edge(&out, "Second", true).expect("Second");
+        frame(vec![egui::Event::PointerMoved(start), btn(start, true)]);
+        frame(vec![egui::Event::PointerMoved(end)]);
+        frame(vec![egui::Event::PointerMoved(end), btn(end, false)]);
+        frame(vec![egui::Event::PointerMoved(quote_btn), btn(quote_btn, true)]);
+        let (_, _, quoted) = frame(vec![egui::Event::PointerMoved(quote_btn), btn(quote_btn, false)]);
+        assert_eq!(quoted.as_deref(), Some("alpha.\nSecond"));
     }
 
     #[test]

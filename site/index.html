@@ -29,6 +29,7 @@
   <div class="wrap">
     <a class="brand" href="#main"><img src="images/logo.png" alt="" width="32" height="32">TurboPaseo</a>
     <nav aria-label="Main">
+      <a href="#manager">Manager</a>
       <a href="#features">Features</a>
       <a href="#themes">Themes</a>
       <a href="#benchmarks">Benchmarks</a>
@@ -43,7 +44,7 @@
 <section class="hero wrap">
   <h1>A native Rust desktop for your coding agents</h1>
   <div class="lead">
-    <div><p><strong>TPUI is a full, fresh native Rust rewrite of the <a href="https://github.com/getpaseo/paseo">Paseo</a> desktop app</strong>, drawn on the GPU with egui and wgpu. It does not wrap Electron or a WebView. Run Claude Code, Codex, OpenCode and other agents side by side, and review what they change.</p>
+    <div><p>Run Claude Code, Codex, OpenCode and other agents side by side. <strong>TPUI is a Rust rewrite of the <a href="https://github.com/getpaseo/paseo">Paseo</a> desktop.</strong> It uses egui and wgpu to draw directly on the GPU, without Electron or a WebView.</p>
       <a class="tour-link" href="#tour" hidden><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M9 6.8v10.4l8-5.2z"/></svg>Take the interactive tour</a>
     </div>
     <div class="get">
@@ -51,10 +52,20 @@
       <p>Installs TPUI and the native daemon on Linux x64 and macOS 13 or newer. <a href="#install">Windows and other downloads</a></p>
     </div>
   </div>
-  <figure>
-    {{hero TPUI with agents grouped by project on the left, a running conversation in the middle and its diff on the right}}
-    <figcaption>TPUI with demo data, as on all screenshots here</figcaption>
-  </figure>
+  <section id="manager" class="spotlight" aria-labelledby="manager-title">
+    <div class="say">
+      <h2 id="manager-title">Pinned Manager</h2>
+      <p>“Where can I change the terminal font size?”</p>
+      <p>Hold <kbd>Cmd+Space</kbd> on macOS or <kbd>Alt+Space</kbd> on Linux and Windows to dictate a request from anywhere in TPUI. Manager scrolls to the setting and marks it with an RTS-style radar ping.</p>
+      <p><a href="doc:plugins/paseo-manager/README.md#features">Manager guide</a></p>
+    </div>
+    {{demo manager}}
+    <div class="details">
+      <div><h3>Always in reach</h3><p>Manager is on by default. Give the chat a name of your own. It stays pinned at the top of the sidebar and the <a href="#vertical-tabs">vertical tab rail</a> in every view.</p></div>
+      <div><h3>Control the workspace</h3><p>Ask Manager to change the layout, pin a workspace, coordinate subagents, enable a plugin or launch a Sortie VM. A smaller ping marks actions on controls already in view.</p></div>
+      <div><h3>Edit what it remembers</h3><p>Open the chat to see the Memory Viewer on the right. Edit a fact in place or click <strong>Compress</strong> to shorten saved preferences while keeping their meaning.</p></div>
+    </div>
+  </section>
 </section>
 
 <section id="tour" class="wrap" aria-labelledby="tour-title" tabindex="0" hidden>
@@ -73,6 +84,7 @@
     <span class="clock"></span>
   </div>
   {{tour}}
+  <p class="demo-note">The demos use sample workspaces, scripted interactions and simulated desktop, browser and terminal activity.</p>
 </section>
 
 <section class="parts wrap" aria-labelledby="parts">
@@ -91,15 +103,83 @@
 
 <section class="features" id="features" aria-labelledby="features-title">
   <div class="wrap">
-    <h2 id="features-title">What you do with it</h2>
+    <h2 id="features-title">TurboPaseo in action</h2>
 
     <div class="group wide-first">
       <div class="say">
-        <h3>Review what agents changed</h3>
-        <p>Open a diff beside the conversation. Click a line to quote it in your next message, collect several comments and send them together. Ctrl+Shift+I opens the next agent that needs you.</p>
-        <p><a href="doc:tpui.md#agents-and-changes">Agents and changes</a></p>
+        <h3>Vibe Mode</h3>
+        <p>Each groove on the record follows one agent. Its actions become notes in one of nine styles. A repeating phrase means an agent has a question. Minimize the record to the glowing orb and keep listening while you work.</p>
+        <p><a href="doc:tpui.md#vibe-mode">About Vibe Mode</a></p>
       </div>
-      {{shot tpui-changes | A conversation with the diff of three changed files beside it | (min-width: 1000px) 800px, 94vw}}
+      {{demo vibe}}
+    </div>
+
+    <div class="group pair">
+      <figure>
+        {{demo cua}}
+        <figcaption><h3>Computer Use</h3><p>Watch live previews of your computer and an isolated Linux desktop in a 2×2 grid. Choose <strong>Take control</strong> to pause the agent and use its desktop, then <strong>Hand back</strong> to resume. <a href="doc:tpui.md#computer-use">About Computer Use</a></p></figcaption>
+      </figure>
+      <figure>
+        {{demo split}}
+        <figcaption><h3>Unified split panes</h3><p>Drag an agent, terminal, browser or Computer Use tab to any pane edge to split it. Drop a pane header in the center of another pane to swap them. <a href="doc:tpui.md#terminals-and-browser-tabs">About split panes</a></p></figcaption>
+      </figure>
+    </div>
+
+    <div class="group wide-first flip" id="timeline">
+      <div class="say">
+        <h3>Execution Timeline</h3>
+        <p>Which took longer, the tests or the subagent’s review? Expand the timeline under your prompt to see reasoning and parallel tool calls. Hover over a span to check its timing, then click to jump to that part of the chat.</p>
+        <p><a href="doc:tpui.md#agents-and-changes">Explore a conversation</a></p>
+      </div>
+      {{demo timeline}}
+    </div>
+
+    <div class="group pair">
+      <figure>
+        {{demo graph}}
+        <figcaption><h3>Agent Graph</h3><p>All agents as a galaxy, with a comet for every message between them. <a href="doc:tpui.md#agent-graph">About the graph</a></p></figcaption>
+      </figure>
+      <figure>
+        {{demo arena}}
+        <figcaption><h3>Agent Arena</h3><p>Two agents answer, a third judges, and the round plays out as a pixel art duel. <a href="doc:tpui.md#agent-arena">About Agent Arena</a></p></figcaption>
+      </figure>
+    </div>
+
+    <section id="remote" aria-labelledby="remote-title">
+      <div class="group wide-first flip">
+        <div class="say">
+          <h3 id="remote-title">Remote terminals</h3>
+          <p>Open a remote server in the built-in Browser with one click. Use a reverse forward to make a local service available on the remote host. Forwards reconnect automatically after a network drop.</p>
+          <p>With OSC 133 shell integration, the terminal tab shows a running command, a check on success or the exit code on failure.</p>
+          <p><a href="doc:tpui.md#terminals-and-browser-tabs">Terminals and browser tabs</a></p>
+        </div>
+        {{demo ports}}
+      </div>
+      <div class="group pair">
+        <figure>
+          {{demo upload}}
+          <figcaption><h3>Drop a file into a remote shell</h3><p>The <a href="https://github.com/maci0/turbopaseo/pull/157">Rex-inspired preview</a> streams a file to the host when you drop or paste it into the terminal. TPUI inserts the shell-escaped remote path at the cursor. Clipboard sync across hosts is opt-in.</p></figcaption>
+        </figure>
+        <figure>
+          {{demo roam}}
+          <figcaption><h3>Resume after a network change</h3><p>Use <a href="doc:daemon.md#connect-over-ssh-tp-ssh"><code>tp ssh &lt;host&gt;</code></a> with an alias from <code>~/.ssh/config</code>. Like Eternal Terminal, TPUI can resume after sleep or an IP change. It picks up at the last byte received if the daemon still has the output.</p></figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <div class="group pair">
+      <figure id="vertical-tabs">
+        {{shot tpui-tabs | The pinned Manager above colored Checkout, Storefront and Operations groups in the vertical tab rail | (min-width: 704px) 590px, 94vw}}
+        <figcaption><h3>Vertical tabs and tab groups</h3><p>Move tabs to the left, group them by task and give each group a color. Collapse a group to put it aside. Manager stays pinned at the top.</p></figcaption>
+      </figure>
+      <figure>
+        {{shot tpui-changes | A conversation with the diff of three changed files beside it | (min-width: 704px) 590px, 94vw}}
+        <figcaption>
+          <h3>Review what agents changed</h3>
+          <p>Open a diff beside the conversation. Click a line to quote it in your next message, collect several comments and send them together. Ctrl+Shift+I opens the next agent that needs you.</p>
+          <p><a href="doc:tpui.md#agents-and-changes">Agents and changes</a></p>
+        </figcaption>
+      </figure>
     </div>
 
     <div class="group wide-first flip">
@@ -113,23 +193,12 @@
 
     <div class="group pair">
       <figure>
-        {{shot tpui-cua | Computer Use panel with four places to work in a grid, two of them showing a live screen, beside an agent | (min-width: 1000px) 590px, 94vw}}
-        <figcaption><h3>Computer Use</h3><p>Let agents drive your computer or a Linux desktop of their own. Watch both live, and take the mouse and keyboard when you want. <a href="doc:tpui.md#computer-use">About Computer Use</a></p></figcaption>
-      </figure>
-      <figure>
-        {{shot tpui-split | Unified split panes showing an agent conversation with an inline diff beside an embedded browser and a terminal | (min-width: 1000px) 590px, 94vw}}
-        <figcaption><h3>Split panes for every tab</h3><p>Split agents, terminals, embedded browsers and Computer Use side by side or stacked in one workspace. <a href="doc:tpui.md#terminals-and-browser-tabs">About split panes</a></p></figcaption>
-      </figure>
-    </div>
-
-    <div class="group pair">
-      <figure>
         {{shot tpui-spydr | A task split into subtasks in a web, each with its status | (min-width: 1000px) 590px, 94vw}}
         <figcaption><h3>Spydr splits large tasks</h3><p>Workers take the parts, another agent reviews each result, and you approve the last one. <a href="doc:tpui.md#spydr">About Spydr</a></p></figcaption>
       </figure>
       <figure>
-        {{shot tpui-arena | A samurai duel that Claude has won, with the verdict below it | (min-width: 1000px) 590px, 94vw}}
-        <figcaption><h3>Agent arena settles a question</h3><p>Two agents answer, a third judges, and the round plays out as a pixel art duel. <a href="doc:tpui.md#agent-arena">About Agent arena</a></p></figcaption>
+        {{shot tpui-stroll | Pixel art agents walking and resting on a promenade by the sea at night | (min-width: 1000px) 590px, 94vw}}
+        <figcaption><h3>Stroll</h3><p>Running agents walk the promenade, idle ones doze, and one that finished waits with a balloon. <a href="doc:tpui.md#stroll">About Stroll</a></p></figcaption>
       </figure>
     </div>
 
@@ -143,37 +212,30 @@
         <figcaption><h3>Subscriptions and their limits</h3><p>See how much of each account is used and when it resets. Needs the paseo-subscriptions plugin. <a href="doc:tpui.md#plugins-and-yolo-mode">About plugins</a></p></figcaption>
       </figure>
     </div>
-
-    <div class="group wide-first">
-      <div class="say">
-        <h3>Listen to your agents work</h3>
-        <p>In Vibe mode each agent is a groove on a record, and what it does becomes notes in one of nine styles. A repeating phrase means an agent has a question. Silence means nobody is working.</p>
-        <p><a href="doc:tpui.md#vibe-mode">Vibe mode</a></p>
-      </div>
-      {{shot tpui-vibe | A glowing record with a groove for each agent and a mark for everything it did | (min-width: 1000px) 800px, 94vw}}
-    </div>
-
-    <div class="group pair">
-      <figure>
-        {{shot tpui-graph | Agents as planets and stars joined by lines for their messages | (min-width: 1000px) 590px, 94vw}}
-        <figcaption><h3>Agent graph</h3><p>All agents as a galaxy, with a comet for every message between them. <a href="doc:tpui.md#agent-graph">About the graph</a></p></figcaption>
-      </figure>
-      <figure>
-        {{shot tpui-stroll | Pixel art agents walking and resting on a promenade by the sea at night | (min-width: 1000px) 590px, 94vw}}
-        <figcaption><h3>Stroll</h3><p>Running agents walk the promenade, idle ones doze, and one that finished waits with a balloon. <a href="doc:tpui.md#stroll">About Stroll</a></p></figcaption>
-      </figure>
-    </div>
   </div>
 </section>
 
 <section class="themes" id="themes" aria-labelledby="themes-title">
-  <div class="wrap intro">
-    <h2 id="themes-title">Make it look like another desktop</h2>
-    <p>TPUI has light and dark themes and desktop styles including Windows XP Luna. Hover over a theme in the palette to preview it. <a href="doc:tpui.md#appearance-and-motion">Appearance and motion</a></p>
-    {{theme-note}}
+  <div class="wrap intro group wide-first">
+    <div>
+      <h2 id="themes-title">Signature themes</h2>
+      <p>Try Windows Vista Aero, macOS Liquid Glass and Windows XP Luna on the same checkout. Hover over a theme in the palette to preview it in your workspace.</p>
+      <p><a href="doc:tpui.md#appearance-and-motion">Appearance and motion</a></p>
+      {{theme-note}}
+    </div>
+    {{demo themes}}
   </div>
   {{glass vista-aero | Windows Vista Aero | Dark sapphire glass over teal and emerald aurora ribbons, with diagonal streaks and a hard line of gloss across the controls.}}
   {{glass liquid-glass | macOS Liquid Glass | Light frosted crystal over a soft, blurred glow, with iridescent rims and capsule-shaped controls.}}
+  <article class="look winxp">
+    <div class="wrap">
+      <div class="dialog">
+        <h3>Windows XP Luna</h3>
+        <div class="body"><p>Blue title bars, cream panels and a classic menu bar bring Luna to your workspace.</p><p>Start it with <code>tpui --theme winxp</code>.</p></div>
+      </div>
+      {{shot tpui-winxp | TPUI in Windows XP Luna with an agent reviewing checkout totals | (min-width: 1000px) 780px, 94vw}}
+    </div>
+  </article>
   <article class="look windows-2000"><div class="wrap"><div class="dialog"><h3>Windows 2000</h3><div class="body"><p>Beveled buttons, a menu bar, a status bar and square window controls, with icons from <a href="https://github.com/maci0/win2kcss">win2kcss</a>.</p><p>Start it with <code>tpui --theme win2k</code>.</p></div></div>{{shot tpui-windows-2000 | TPUI in the Windows 2000 theme with gray beveled controls and a blue title bar | (min-width: 1000px) 780px, 94vw}}</div></article>
 </section>
 
