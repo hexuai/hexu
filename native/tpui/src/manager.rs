@@ -9,7 +9,7 @@ mod microvm;
 
 use crate::arena::ModelChoice;
 use crate::ask::RenameTarget;
-use crate::client::UiCommand;
+use crate::client::{NOT_CONNECTED, UiCommand};
 use crate::config::{
     ContentWidthPreset, DensityPreset, LinkOpenTarget, SendBehavior, SendShortcut, SettingsLevel,
     SidebarSort, SidebarTrailing, TerminalTheme, TitlebarStyle, WorkspaceNames, clamp_max_fps,
@@ -24,6 +24,7 @@ use crate::spydr::{
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, ExplorerTab};
 use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::theme::ThemeKind;
+use crate::toast::Toast;
 use crate::ui::processes::ProcessView;
 use crate::ui::widgets::FxHasher;
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,9 @@ pub const MEMORY_CATEGORIES: [&str; 6] = [
     "note",
 ];
 const UI_STATE_DEBOUNCE: Duration = Duration::from_millis(250);
+/// Why nothing happened, in the toast of an action that the Manager has to confirm.
+const UNCONFIRMED: &str = "The Manager did not confirm it";
+const NO_RUN: &str = "No Spydr run started";
 const MAX_PENDING_ACTIONS: usize = 32;
 const MAX_REPORTED_TABS: usize = 32;
 const MAX_REPORTED_SPYDR_RUNS: usize = 24;
@@ -1535,7 +1539,7 @@ impl AppState {
     /// Opens the centered Manager Dictation overlay and starts voice dictation if connected.
     pub(crate) fn open_manager_dictation(&mut self, ctx: &egui::Context) {
         if !self.manager_available() {
-            self.show_toast("Manager plugin is not enabled or connected");
+            self.show_toast(Toast::warning("The Manager plugin does not run"));
             return;
         }
         let selection = crate::ui::manager_dictation::selected_chat_text(ctx, |agent| {
@@ -1645,7 +1649,7 @@ impl AppState {
     fn send_manager_prompt(&mut self, ctx: &egui::Context, prompt: ManagerPrompt) {
         if !self.manager_available() {
             self.manager.dictation.restore(prompt);
-            self.show_toast("Could not send to Manager: plugin is not connected");
+            self.show_toast(Toast::warning("Message not sent").detail("The Manager plugin does not run"));
             return;
         }
         if let Some(agent_id) = self.manager.agent_id.clone() {
@@ -1686,7 +1690,7 @@ impl AppState {
             images: Vec::new(),
         });
         let display_name = self.manager_display_name().to_owned();
-        self.show_toast(format!("Sent to {display_name}"));
+        self.show_toast(Toast::done(format!("Sent to {display_name}")));
         crate::ui::ping::trigger_subtle(ctx, "sidebar.manager", None);
         self.changes.pane(Pane::Sidebar);
     }
@@ -1709,9 +1713,9 @@ impl AppState {
             return;
         }
         if !self.manager_available() {
-            let msg = "Manager plugin is not connected";
+            let msg = "The Manager plugin does not run";
             self.manager.error = Some(msg.to_owned());
-            self.show_toast(msg);
+            self.show_toast(Toast::warning(msg));
             return;
         }
         if self.manager.ensuring {
@@ -1737,7 +1741,7 @@ impl AppState {
         self.active_view = ActiveView::Conversation;
         if beside && self.selected_agent_id.is_some() && !self.is_manager_chat_selected() {
             if let Err(error) = self.manager_request_chat_split(&agent_id, None, SplitAxis::Horizontal, None) {
-                self.show_toast(error);
+                self.show_toast(Toast::failed(error));
             }
         } else {
             self.select_agent(agent_id);
@@ -1871,34 +1875,34 @@ impl AppState {
                             }
                         }
                         Ok(_) => {
-                            let msg = "Manager plugin returned an empty agent ID";
+                            let msg = "The Manager plugin named no agent";
                             self.manager.error = Some(msg.to_owned());
                             if let Some(prompt) = pending_prompt {
                                 self.manager.dictation.restore(prompt);
                             }
                             if open || self.manager.dictation.open {
-                                self.show_toast(msg);
+                                self.show_toast(Toast::failed(msg));
                             }
                         }
                         Err(err) => {
-                            let msg = format!("Invalid Manager reply: {err}");
+                            let msg = format!("Could not read the answer of the Manager: {err}");
                             self.manager.error = Some(msg.clone());
                             if let Some(prompt) = pending_prompt {
                                 self.manager.dictation.restore(prompt);
                             }
                             if open || self.manager.dictation.open {
-                                self.show_toast(msg);
+                                self.show_toast(Toast::failed(msg));
                             }
                         }
                     },
                     Err(reason) => {
-                        let msg = format!("Could not open Manager chat: {reason}");
+                        let msg = format!("Could not open the chat of the Manager: {reason}");
                         self.manager.error = Some(msg.clone());
                         if let Some(prompt) = pending_prompt {
                             self.manager.dictation.restore(prompt);
                         }
                         if open || self.manager.dictation.open {
-                            self.show_toast(msg);
+                            self.show_toast(Toast::failed(msg));
                         }
                     }
                 }
@@ -1917,7 +1921,7 @@ impl AppState {
                 }
                 Err(reason) => {
                     self.manager.error = Some(reason.clone());
-                    self.show_toast(format!("Could not rename Manager: {reason}"));
+                    self.show_toast(Toast::failed("Could not rename the Manager").detail(reason));
                 }
             },
             "manager.memory.list" => {
@@ -1975,7 +1979,7 @@ impl AppState {
                         } else {
                             self.manager.memory.error = Some(msg.clone());
                         }
-                        self.show_toast(msg);
+                        self.show_toast(Toast::failed(msg));
                     }
                 }
                 self.changes.pane(Pane::Explorer);
@@ -2002,7 +2006,7 @@ impl AppState {
                         } else {
                             self.manager.memory.error = Some(msg.clone());
                         }
-                        self.show_toast(msg);
+                        self.show_toast(Toast::failed(msg));
                     }
                 }
                 self.changes.pane(Pane::Explorer);
@@ -2111,7 +2115,7 @@ impl AppState {
         if let Some(id) = pending.reply_id {
             self.surface_reply(&id, result.map(|()| json!({})));
         } else if let Err(error) = result {
-            self.show_toast(error);
+            self.show_toast(Toast::failed(error));
         }
     }
 
@@ -2173,7 +2177,7 @@ impl AppState {
             _ => false,
         };
         if guarded && payload["confirm"] != true {
-            self.show_toast("Manager action requires confirmation.");
+            self.show_toast(Toast::warning("The Manager did not confirm an action, so nothing changed"));
             return false;
         }
         match action.kind.as_str() {
@@ -2428,7 +2432,7 @@ impl AppState {
             }
             "archive_workspace" => {
                 if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
-                    self.show_toast("Archiving a workspace requires confirmation.");
+                    self.show_toast(Toast::warning("Workspace not archived").detail(UNCONFIRMED));
                     return false;
                 }
                 let Some(ws_id) = self.resolve_workspace_id_from_payload(payload) else {
@@ -2440,7 +2444,7 @@ impl AppState {
                             && self.is_manager_agent_id(id)
                     });
                 if hosts_manager {
-                    self.show_toast("Cannot archive the workspace hosting the Manager agent.");
+                    self.show_toast(Toast::warning("Workspace not archived").detail("The Manager works in it"));
                     return false;
                 }
                 let force = payload
@@ -2535,7 +2539,7 @@ impl AppState {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
-                        self.show_toast(summary.to_owned());
+                        self.show_toast(Toast::done(summary));
                     }
                     if let Some(ws) = ws_id {
                         crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
@@ -2546,7 +2550,7 @@ impl AppState {
                 }
 
                 if !self.features().agent_detach {
-                    self.show_toast("Could not detach subagents: daemon does not support agent detach.");
+                    self.show_toast(Toast::warning("This daemon cannot detach subagents"));
                     return false;
                 }
 
@@ -2562,7 +2566,7 @@ impl AppState {
                 }
                 if dispatched > 0 {
                     let noun = if dispatched == 1 { "subagent" } else { "subagents" };
-                    self.show_toast(format!("Detaching {dispatched} {noun}"));
+                    self.show_toast(Toast::working(format!("Detaching {dispatched} {noun}")));
                     if let Some(ws) = ws_id {
                         crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
                     } else if let Some(first) = ids.first() {
@@ -2602,7 +2606,7 @@ impl AppState {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
-                        self.show_toast(summary.to_owned());
+                        self.show_toast(Toast::done(summary));
                     }
                     if let Some(ws) = ws_id {
                         crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
@@ -2667,7 +2671,7 @@ impl AppState {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
-                        self.show_toast(summary.to_owned());
+                        self.show_toast(Toast::done(summary));
                     }
                     if let Some(ws) = ws_id {
                         crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
@@ -2687,7 +2691,7 @@ impl AppState {
                 }
                 if cancelled > 0 {
                     let noun = if cancelled == 1 { "agent" } else { "agents" };
-                    self.show_toast(format!("Stopping {cancelled} {noun}"));
+                    self.show_toast(Toast::working(format!("Stopping {cancelled} {noun}")));
                     if let Some(ws) = ws_id {
                         crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
                     } else if let Some(first) = ids.first() {
@@ -2937,7 +2941,7 @@ impl AppState {
                     Some(url) if external => match crate::browser::open_external_url(url) {
                         Ok(()) => true,
                         Err(err) => {
-                            self.show_toast(err);
+                            self.show_toast(Toast::failed("Could not open the link").detail(err));
                             false
                         }
                     },
@@ -2947,7 +2951,7 @@ impl AppState {
                             true
                         }
                         Err(err) => {
-                            self.show_toast(err);
+                            self.show_toast(Toast::failed("Could not open the link").detail(err));
                             false
                         }
                     },
@@ -2985,7 +2989,7 @@ impl AppState {
                     _ => {
                         if let Some(agent_id) = payload["agentId"].as_str() {
                             if let Err(error) = self.manager_request_chat_split(agent_id, None, axis, None) {
-                                self.show_toast(error);
+                                self.show_toast(Toast::failed(error));
                                 return false;
                             }
                         } else {
@@ -3185,7 +3189,7 @@ impl AppState {
                     }
                     "delete" => {
                         if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
-                            self.show_toast("Deleting a schedule requires confirmation.");
+                            self.show_toast(Toast::warning("Schedule not deleted").detail(UNCONFIRMED));
                             return false;
                         }
                         let Some(id) = payload.get("scheduleId").and_then(Value::as_str) else {
@@ -3293,7 +3297,7 @@ impl AppState {
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                             {
-                                self.show_toast(summary.to_owned());
+                                self.show_toast(Toast::done(summary));
                             }
                             let target = if ids.len() == 1 {
                                 format!("agent.{}", ids[0])
@@ -3323,7 +3327,7 @@ impl AppState {
                             self.sidebar_tree.mark_dirty();
                             self.changes.pane(Pane::Sidebar);
                             let noun = if cleared == 1 { "item" } else { "items" };
-                            self.show_toast(format!("Marked {cleared} inbox {noun} as read"));
+                            self.show_toast(Toast::done(format!("Marked {cleared} inbox {noun} as read")));
                             let target = if cleared == 1 && ids.len() == 1 {
                                 format!("agent.{}", ids[0])
                             } else {
@@ -3359,7 +3363,7 @@ impl AppState {
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                             {
-                                self.show_toast(summary.to_owned());
+                                self.show_toast(Toast::done(summary));
                             }
                             crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
                             return true;
@@ -3406,7 +3410,7 @@ impl AppState {
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                             {
-                                self.show_toast(summary.to_owned());
+                                self.show_toast(Toast::done(summary));
                             }
                             let target = agent_id.map_or_else(
                                 || "sidebar.fold.inbox".to_owned(),
@@ -3505,7 +3509,7 @@ impl AppState {
                     return false;
                 };
                 if !message.trim().is_empty() {
-                    self.show_toast(message.trim().to_owned());
+                    self.show_toast(message.trim());
                     return true;
                 }
                 false
@@ -3521,7 +3525,7 @@ impl AppState {
         let action = raw_action.trim().to_ascii_lowercase();
 
         if !self.config.builtin_plugin_uis.use_spydr() && action != "open_settings" {
-            self.show_toast("Spydr is disabled in Settings -> Plugins.");
+            self.show_toast(Toast::warning("Spydr is off").detail("Turn it on in Settings → Plugins"));
             return false;
         }
 
@@ -3549,7 +3553,7 @@ impl AppState {
                 | "apply_preset"
         );
         if requires_lock && self.spydr.is_elsewhere() {
-            self.show_toast("Another window is currently running Spydr for this daemon.");
+            self.show_toast(Toast::warning("Another window runs Spydr for this daemon"));
             return false;
         }
 
@@ -3580,7 +3584,7 @@ impl AppState {
             }
             "open_settings" => {
                 if !self.config.builtin_plugin_uis.use_spydr() {
-                    self.show_toast("Spydr is disabled in Settings -> Plugins.");
+                    self.show_toast(Toast::warning("Spydr is off").detail("Turn it on in Settings → Plugins"));
                     return false;
                 }
                 self.open_view(ActiveView::Spydr);
@@ -3623,7 +3627,7 @@ impl AppState {
             }
             "start_run" | "launch_run" => {
                 if !matches!(self.connection, ConnectionState::Connected(_)) {
-                    self.show_toast("Connect to a daemon before starting a Spydr run.");
+                    self.show_toast(Toast::warning(NO_RUN).detail(NOT_CONNECTED));
                     return false;
                 }
                 let prompt = payload
@@ -3646,7 +3650,7 @@ impl AppState {
                         .unwrap_or(prompt);
                     single_line_summary(first_line.trim_start_matches('#').trim(), 120)
                 } else {
-                    self.show_toast("Provide a title or prompt to start a Spydr run.");
+                    self.show_toast(Toast::warning(NO_RUN).detail("It needs a title or a prompt"));
                     return false;
                 };
                 let description = payload
@@ -3659,7 +3663,7 @@ impl AppState {
 
                 let ws_id = self.resolve_workspace_id_from_payload(payload);
                 let Some(ws_id) = ws_id else {
-                    self.show_toast("Choose a workspace before starting a Spydr run.");
+                    self.show_toast(Toast::warning(NO_RUN).detail("It needs a workspace"));
                     return false;
                 };
                 let cwd = self
@@ -3676,7 +3680,7 @@ impl AppState {
                             .map(ToOwned::to_owned)
                     });
                 let Some(cwd) = cwd else {
-                    self.show_toast("Selected workspace has no working directory for Spydr.");
+                    self.show_toast(Toast::warning(NO_RUN).detail("The workspace has no folder"));
                     return false;
                 };
 
@@ -3684,7 +3688,7 @@ impl AppState {
                 if let Some(preset) = payload.get("preset").and_then(Value::as_str)
                     && let Err(err) = crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset)
                 {
-                    self.show_toast(format!("Could not apply Spydr preset: {err}"));
+                    self.show_toast(Toast::failed("Could not apply the Spydr preset").detail(err));
                     return false;
                 }
                 if let Some(settings_obj) = payload.get("settings").and_then(Value::as_object) {
@@ -3696,9 +3700,7 @@ impl AppState {
                     .iter()
                     .all(|role| next_settings.model_for(*role).is_available(&self.providers))
                 {
-                    self.show_toast(
-                        "Could not start Spydr run: choose an available provider and model.",
-                    );
+                    self.show_toast(Toast::warning(NO_RUN).detail("Choose a provider and a model that are available"));
                     return false;
                 }
                 if next_settings != *self.spydr.settings() {
@@ -3721,7 +3723,7 @@ impl AppState {
                 self.selected_workspace_id = Some(ws_id);
                 self.open_view(ActiveView::Spydr);
                 self.spydr.view.open_run_view(Some(run_id));
-                self.show_toast(format!("Started Spydr run \"{}\"", single_line_summary(&title, 60)));
+                self.show_toast(Toast::done(format!("Started the Spydr run “{}”", single_line_summary(&title, 60))));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true
@@ -3754,7 +3756,7 @@ impl AppState {
                     return false;
                 };
                 self.spydr.set_paused(id, true);
-                self.show_toast(format!("Paused Spydr task #{id}"));
+                self.show_toast(Toast::done(format!("Paused Spydr task #{id}")));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true
@@ -3764,7 +3766,7 @@ impl AppState {
                     return false;
                 };
                 self.spydr.set_paused(id, false);
-                self.show_toast(format!("Resumed Spydr task #{id}"));
+                self.show_toast(Toast::done(format!("Resumed Spydr task #{id}")));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true
@@ -3780,7 +3782,7 @@ impl AppState {
                 } else {
                     format!("Paused Spydr task #{id}")
                 };
-                self.show_toast(msg);
+                self.show_toast(Toast::done(msg));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true
@@ -3790,7 +3792,7 @@ impl AppState {
                     return false;
                 };
                 self.spydr.retry(id);
-                self.show_toast(format!("Retrying failed tasks in Spydr run #{}", self.spydr.root_of(id)));
+                self.show_toast(Toast::working(format!("Trying the failed tasks of Spydr run #{} again", self.spydr.root_of(id))));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true
@@ -3803,7 +3805,7 @@ impl AppState {
                     return false;
                 }
                 self.spydr.approve(id);
-                self.show_toast(format!("Approved Spydr run #{id}"));
+                self.show_toast(Toast::done(format!("Approved Spydr run #{id}")));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true
@@ -3820,28 +3822,28 @@ impl AppState {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 self.spydr.reject(id, notes);
-                self.show_toast(format!("Sent Spydr run #{id} back for rework"));
+                self.show_toast(Toast::done(format!("Sent Spydr run #{id} back for rework")));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true
             }
             "delete_run" | "delete_task" => {
                 if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
-                    self.show_toast("Deleting a Spydr run requires confirmation.");
+                    self.show_toast(Toast::warning("Spydr run not deleted").detail(UNCONFIRMED));
                     return false;
                 }
                 let Some(id) = resolve_task_id(self, payload) else {
                     return false;
                 };
                 self.spydr.delete(id);
-                self.show_toast(format!("Deleted Spydr task #{id}"));
+                self.show_toast(Toast::done(format!("Deleted Spydr task #{id}")));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true
             }
             "clear_completed" => {
                 if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
-                    self.show_toast("Clearing completed Spydr runs requires confirmation.");
+                    self.show_toast(Toast::warning("Finished Spydr runs not deleted").detail(UNCONFIRMED));
                     return false;
                 }
                 let closed_roots: Vec<SpydrTaskId> = self
@@ -3862,7 +3864,7 @@ impl AppState {
                     self.spydr.delete(root_id);
                 }
                 let noun = if count == 1 { "run" } else { "runs" };
-                self.show_toast(format!("Cleared {count} completed Spydr {noun}"));
+                self.show_toast(Toast::done(format!("Deleted {count} finished Spydr {noun}")));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true
@@ -3910,7 +3912,7 @@ impl AppState {
                         None
                     });
                 let Some(agent_id) = agent_id.filter(|id| self.agents.contains_key(id)) else {
-                    self.show_toast("No active or saved Spydr agent chat was found.");
+                    self.show_toast(Toast::warning("Spydr has no chat to open here"));
                     return false;
                 };
                 self.active_view = ActiveView::Conversation;
@@ -3933,13 +3935,13 @@ impl AppState {
                 match crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset) {
                     Ok(label) => {
                         self.spydr.set_settings(next_settings);
-                        self.show_toast(format!("Applied Spydr preset: {label}"));
+                        self.show_toast(Toast::done(format!("Applied the Spydr preset {label}")));
                         crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                         self.changes.everything();
                         true
                     }
                     Err(err) => {
-                        self.show_toast(format!("Could not apply Spydr preset: {err}"));
+                        self.show_toast(Toast::failed("Could not apply the Spydr preset").detail(err));
                         false
                     }
                 }
@@ -3951,7 +3953,7 @@ impl AppState {
                     match crate::ui::spydr::apply_model_preset(self, &mut next_settings, preset) {
                         Ok(_) => touched = true,
                         Err(err) => {
-                            self.show_toast(format!("Could not apply Spydr preset: {err}"));
+                            self.show_toast(Toast::failed("Could not apply the Spydr preset").detail(err));
                             return false;
                         }
                     }
@@ -3965,7 +3967,7 @@ impl AppState {
                     return false;
                 }
                 self.spydr.set_settings(next_settings);
-                self.show_toast("Updated Spydr settings");
+                self.show_toast(Toast::done("Updated Spydr settings"));
                 crate::ui::ping::trigger_subtle(ctx, "sidebar.tool.spydr", None);
                 self.changes.everything();
                 true

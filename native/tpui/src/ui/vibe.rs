@@ -22,6 +22,7 @@ use crate::session::{recall, remember};
 use crate::sound::{NO_PLAYER, Player};
 use crate::state::{ActiveView, AppState, ConnectionState, TimelineRowKind, tool_label};
 use crate::theme::{Palette, identity_color, ui_font};
+use crate::toast::Toast;
 use crate::ui::tabs;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
@@ -739,7 +740,7 @@ fn send(state: &mut AppState, text: String, now: f64) {
             state.vibe.show_sent(text.clone(), now);
             state.send_prompt_to_agent(agent_id, text);
         }
-        None => state.show_toast(format!("Choose an agent first. You said: {text}")),
+        None => state.show_toast(Toast::warning("Choose an agent first").detail(format!("You said: {text}"))),
     }
 }
 
@@ -780,7 +781,7 @@ fn toggle_layout(state: &mut AppState) {
 
 fn toggle_potato(state: &mut AppState) {
     if motion::is_calm() {
-        return state.show_toast("Zen mode keeps Potato mode on");
+        return state.show_toast(Toast::note("Zen mode keeps Potato mode on"));
     }
     state.vibe.potato = !state.vibe.potato;
     state.vibe.held_dump = None;

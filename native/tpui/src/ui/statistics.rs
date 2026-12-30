@@ -10,6 +10,7 @@ use crate::statistics::report::{
     Bar, Favorite, Favorites, Filter, Line, Metric, PROVIDERS, Part, Range, Report, Step, Sum, WEEKS,
 };
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
@@ -420,7 +421,7 @@ impl StatisticsPage {
                     state.select_agent(agent);
                     state.active_view = ActiveView::Conversation;
                 } else {
-                    state.show_toast("This agent is no longer in the list");
+                    state.show_toast(Toast::warning("This agent is no longer in the list"));
                 }
             }
             Action::UpdatePrices => state.statistics.download_prices(ctx),

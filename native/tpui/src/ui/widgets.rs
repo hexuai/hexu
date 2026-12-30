@@ -4355,6 +4355,20 @@ pub fn wrapped_galley(
     })
 }
 
+/// A [`wrapped_galley`] that is cut after `lines` lines.
+pub fn lines_galley(
+    ui: &Ui,
+    text: &str,
+    font_id: FontId,
+    color: Color32,
+    width: f32,
+    lines: usize,
+) -> Arc<egui::Galley> {
+    let mut job = wrapped_job(text, font_id, color, width);
+    job.wrap.max_rows = lines;
+    elided_galley(ui.painter(), job)
+}
+
 /// A [`wrapped_galley`] with each line centred on the place where it is painted.
 pub fn centered_galley(ui: &Ui, text: &str, font_id: FontId, color: Color32, width: f32) -> Arc<egui::Galley> {
     let painter = ui.painter();

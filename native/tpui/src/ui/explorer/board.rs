@@ -13,6 +13,7 @@ use crate::jrpg_avatar;
 use crate::markdown::{MdStyle, preview_job};
 use crate::state::{self, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::composer::take_enter;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, context_menu, copy_button,
@@ -132,7 +133,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             board.highlighted_post = Some(id);
             scroll_to_reference = true;
         } else {
-            crate::browser::request_toast(ui.ctx(), "That board message is no longer available.");
+            crate::browser::request_toast(ui.ctx(), Toast::warning("This board message is no longer there"));
         }
     }
 
@@ -795,7 +796,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let reference = board::take_pending_reference(ui.ctx());
     if let Some(reference) = reference {
         if let Err(error) = state.open_board_reference(reference) {
-            state.show_toast(error);
+            state.show_toast(Toast::warning(error));
         }
         ui.ctx().request_repaint();
     }

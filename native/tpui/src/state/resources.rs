@@ -8,6 +8,7 @@ use crate::cpu_limit::CpuLimit;
 use crate::display::plural;
 use crate::fs_stats::SampleMode;
 use crate::processes::Owner;
+use crate::toast::Toast;
 use crate::ui::processes::ProcessView;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -695,7 +696,7 @@ impl AppState {
             if self.processes.controls_io()
                 && let Err(error) = self.processes.io_throttler.sample(None, &self.fs_stats.snapshot, ctx)
             {
-                self.show_toast(error.to_string());
+                self.show_toast(Toast::failed("Auto-optimize could not measure the disks").detail(error));
             }
             let mut fs_stats = std::mem::take(&mut self.fs_stats);
             fs_stats.set_mode(SampleMode::Idle, self, ctx);
@@ -751,27 +752,26 @@ impl AppState {
         if fs_changed && self.processes.controls_io() {
             let group = self.cpu_limit().and_then(|limit| limit.group.clone());
             if let Err(error) = self.processes.io_throttler.sample(group.as_ref(), &self.fs_stats.snapshot, ctx) {
-                self.show_toast(error.to_string());
+                self.show_toast(Toast::failed("Auto-optimize could not measure the disks").detail(error));
             }
         }
         if let Some(res) = prune_done {
-            let msg = if !res.errors.is_empty() {
-                format!("Pruned {}, {}", plural(res.pruned, "ghost worktree"), plural(res.errors.len(), "error"))
+            let removed = format!("Removed {}", plural(res.pruned, "ghost worktree"));
+            self.show_toast(if let Some(error) = res.errors.first() {
+                Toast::failed(format!("{removed}, {} failed", res.errors.len())).detail(error)
             } else if res.pruned > 0 {
-                format!("Pruned {}", plural(res.pruned, "ghost worktree"))
+                Toast::done(removed)
             } else {
-                "No ghost worktrees pruned".to_owned()
-            };
-            self.show_toast(msg);
+                Toast::note("No ghost worktrees to remove")
+            });
             let wt_ctx = crate::fs_stats::WorktreeContext::from_state(self);
             self.fs_stats.request_refresh(wt_ctx);
         }
         if let Some(res) = gc_done {
-            let msg = match res.error {
-                Some(err) => format!("git gc failed in {}: {err}", res.repo_name),
-                None => format!("Ran git gc --auto in {}", res.repo_name),
-            };
-            self.show_toast(msg);
+            self.show_toast(match res.error {
+                Some(err) => Toast::failed(format!("Could not clean up {}", res.repo_name)).detail(err),
+                None => Toast::done(format!("Ran git gc in {}", res.repo_name)),
+            });
             let wt_ctx = crate::fs_stats::WorktreeContext::from_state(self);
             self.fs_stats.request_refresh(wt_ctx);
         }

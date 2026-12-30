@@ -256,7 +256,7 @@ fn archiving_from_another_page_stays_on_it() {
     state.apply_aot_effects("p", vec![archive("w1"), archive("w2")], &egui::Context::default());
     assert_eq!(state.selected_workspace_id.as_deref(), Some("w3"));
     assert_eq!(state.active_view, ActiveView::AotPlugin);
-    assert_eq!(state.toast.as_ref().map(|toast| toast.0.as_str()), Some("2 workspaces archived"));
+    assert_eq!(state.toast_text().as_deref(), Some("2 workspaces archived"));
     assert_eq!(state.toast_undo, None);
 }
 
@@ -494,7 +494,7 @@ fn only_finished_subagents_are_archived_together() {
     assert_eq!(state.provider_subagents_of("main").len(), 4);
     assert!(state.agents.contains_key("idle"));
     assert_eq!(
-        state.toast.as_ref().map(|t| t.0.as_str()),
+        state.toast_text().as_deref(),
         Some("Archiving 6 subagents"),
     );
     assert!(!state.has_finished_subagents("main"));
@@ -555,7 +555,7 @@ fn only_finished_subagents_are_archived_together() {
     assert!(state.agents.contains_key("others-own"));
     assert_eq!(state.selected_agent_id.as_deref(), Some("main"));
     assert_eq!(
-        state.toast.as_ref().map(|t| t.0.as_str()),
+        state.toast_text().as_deref(),
         Some("5 subagents archived, 1 failed: Permission denied"),
     );
     assert!(state.has_finished_subagents("main"));
@@ -606,8 +606,8 @@ fn budget_updates_warn_and_cancel_only_with_opt_in() {
     events.send(DaemonEvent::AgentUpsert(snapshot.clone(), None)).unwrap();
     state.drain_daemon_events(&ctx);
     assert_eq!(
-        state.toast.as_ref().map(|t| t.0.as_str()),
-        Some("Token budget reached for Budget test")
+        state.toast_text().as_deref(),
+        Some("Token budget reached for “Budget test”")
     );
     assert_eq!(cancel_count(&mut sent), 0);
 
@@ -693,7 +693,7 @@ fn control_requests_revert_optimistic_state_on_error_and_timeout_without_clobber
     state.finish_control_request(&req_id, Some("session/load timed out".into()), None);
     assert_eq!(state.agents["a1"].snapshot.model.as_deref(), Some("model-a"));
     assert!(
-        state.toast.as_ref().is_some_and(|(msg, _)| msg.contains("Failed to change model")),
+        state.toast_text().is_some_and(|msg| msg.contains("Could not change model")),
         "expected failure toast, got {:?}",
         state.toast
     );
@@ -705,10 +705,7 @@ fn control_requests_revert_optimistic_state_on_error_and_timeout_without_clobber
     assert!(state.expire_timed_out_control_requests(Instant::now() + CONTROL_REQUEST_TIMEOUT).is_none());
     assert_eq!(state.agents["a1"].snapshot.current_mode_id.as_deref(), Some("default"));
     assert!(
-        state
-            .toast
-            .as_ref()
-            .is_some_and(|(msg, _)| msg.contains("daemon did not respond in time")),
+        state.toast_text().is_some_and(|msg| msg.contains("aemon did not respond in time")),
         "expected timeout toast, got {:?}",
         state.toast
     );
@@ -1159,7 +1156,7 @@ fn request_set_option_works_for_modern_and_legacy_daemons_across_harnesses() {
         state.agents["a-codex"].snapshot.options.as_ref().and_then(|o| o.get("service_tier")),
         Some(&json!("default"))
     );
-    assert!(state.toast.as_ref().is_some_and(|(msg, _)| msg.contains("tier unavailable")));
+    assert!(state.toast_text().is_some_and(|msg| msg.contains("Tier unavailable")));
 
     state.request_set_option("a-codex", "service_tier".into(), "Speed".into(), json!("ultrafast"));
     let req_id2 = match cmd_rx.try_recv().unwrap() {

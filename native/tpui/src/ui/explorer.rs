@@ -29,6 +29,7 @@ use crate::session::kept_scroll;
 use crate::state::{ActiveView, AppState, ConnectionState, ExplorerTab};
 use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::disk::show_disk_tab;
 use crate::ui::sidebar::{BAR_HEIGHT, bar_center};
 use crate::ui::tab_drag;
@@ -1699,12 +1700,12 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
         Some(ChangeTreeAction::OpenFile(path)) => open_changed_file(state, path),
         Some(ChangeTreeAction::CopyRelative(path)) => {
             write_clipboard_text(ui.ctx(), &path);
-            state.show_toast("Copied relative path");
+            state.show_toast(Toast::done("Copied relative path"));
         }
         Some(ChangeTreeAction::CopyFull(path)) => {
             let full = std::path::Path::new(&cwd).join(&path);
             write_clipboard_text(ui.ctx(), &full.to_string_lossy());
-            state.show_toast("Copied path");
+            state.show_toast(Toast::done("Copied path"));
         }
         _ => {}
     }
@@ -1717,7 +1718,7 @@ fn add_to_draft(state: &mut AppState, reference: &str) -> bool {
         || state.viewing_provider_subagent.is_some()
         || state.broadcast.active
     {
-        state.show_toast("Open a single conversation to add review comments");
+        state.show_toast(Toast::warning("Open a single conversation to add review comments"));
         return false;
     }
     if !state.composer_text.is_empty() {

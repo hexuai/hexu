@@ -11,6 +11,7 @@ use crate::protocol::{AgentStatus, ProviderSubagentDescriptor};
 use crate::session::{forget, remember};
 use crate::state::{AppState, ApprovalKey, ConnectionState, Reading, reading_key};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::better_paseo::{insert_quote_into_composer, thinking_name};
 use crate::ui::composer::conversation_column;
 use crate::ui::find;
@@ -108,7 +109,7 @@ pub fn show_timeline_for(
             seek_older = tl.older_than().is_some() && tl.error.is_none();
             if !seek_older {
                 state.pending_timeline_jump = None;
-                crate::browser::request_toast(ui.ctx(), "That conversation message is unavailable.");
+                crate::browser::request_toast(ui.ctx(), Toast::warning("This message is no longer there"));
             }
         }
     }
@@ -321,8 +322,7 @@ pub fn show_timeline_for(
     let offset = scroll.state.clamped_offset().y;
     let settling_at_end = resume_at_end || jump_to_end || had_estimated_rows || has_estimated_rows;
     let painted_offset = view.top() - anchor.content_top.get();
-    if pane_stick && settling_at_end && below <= 0.5 && (painted_offset - offset).abs() > 0.5 {
-        ui.ctx().request_discard("pinning the timeline end while measuring rows");
+    let end = scroll.content_size.y - view.height();
     // Rows that became shorter leave the view past the end of the list.
     let is_past_end = !toggled.get() && painted_offset - end.max(0.0) > 0.5;
     let is_unsettled = settling_at_end && below <= 0.5 && (painted_offset - offset).abs() > 0.5;
@@ -332,8 +332,6 @@ pub fn show_timeline_for(
     if is_past_end {
         ui.ctx().request_repaint();
     }
-    }
-    let end = scroll.content_size.y - view.height();
     flow::list(ui, list, from, &scroll);
     // Estimated row heights can change every pass until the history is measured.
     let animate_follow = pane_stick && !toggled.get() && !settling_at_end;
@@ -453,7 +451,7 @@ pub fn show_timeline_for(
             insert_quote_into_composer(state, &text);
         }
         Some(TimelineAction::Toast(msg)) => {
-            state.show_toast(msg);
+            state.show_toast(Toast::done(msg));
         }
         Some(TimelineAction::StopAgent) => {
             state.stop_agent(agent_id);
@@ -732,7 +730,7 @@ fn show_provider_subagent_timeline(
             insert_quote_into_composer(state, &text);
         }
         Some(TimelineAction::Toast(msg)) => {
-            state.show_toast(msg);
+            state.show_toast(Toast::done(msg));
         }
         Some(TimelineAction::StopAgent) => {}
         None => {}

@@ -1,7 +1,8 @@
 use crate::motion;
 use crate::pane::{self, Pane};
 use crate::state::{ActiveView, AppState};
-use crate::theme::{self, ui_row};
+use crate::theme;
+use crate::toast::Toast;
 use crate::ui::dialogs::{
     show_detach_confirm_modal, show_lan_pairing_incoming, show_loss_question,
     show_remove_host_confirm_modal, show_yolo_confirm_modal,
@@ -25,7 +26,7 @@ use crate::ui::{
 };
 use crate::win2k;
 use crate::{flow, media, mermaid, winxp};
-use egui::{Color32, Rect, Ui, Vec2};
+use egui::{Align2, Color32, Rect, Ui, Vec2};
 use std::time::{Duration, Instant};
 
 pub fn render_app(ui: &mut Ui, state: &mut AppState) {
@@ -156,10 +157,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             state.scrolling.stop();
         }
         // Below the controls and the YOLO badge.
-        let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, vibe::HUD_HEIGHT + ui_row(40.0));
+        let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, vibe::HUD_HEIGHT + 6.0);
         manager_dictation::show(&ctx, state);
         manager_dictation::show_rename_dialog(&ctx, state);
-        show_toast(&ctx, state, toast_anchor);
+        show_toast(&ctx, state, toast_anchor, Align2::CENTER_TOP);
         ping::paint_overlay(&ctx, &state.palette);
         if win2k || winxp || macos9 {
             win2k::dress(&ctx);
@@ -207,7 +208,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             state.setup = Some(wizard);
             accounts::show_account_dialog(&ctx, state);
         }
-        show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0));
+        show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0), Align2::CENTER_BOTTOM);
         if win2k || winxp || macos9 {
             win2k::dress(&ctx);
         }
@@ -569,11 +570,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if let Some(reference) = crate::board::take_pending_reference(&ctx)
         && let Err(error) = state.open_board_reference(reference)
     {
-        state.show_toast(error);
+        state.show_toast(Toast::warning(error));
     }
     tab_drag::finish_frame(&ctx, state);
     if let Some(notice) = media::take_notice(&ctx) {
-        state.show_toast(notice);
+        state.show_toast(Toast::done(notice));
     }
     if let Some(notice) = crate::browser::take_pending_toast(&ctx) {
         state.show_toast(notice);
@@ -588,7 +589,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     };
     manager_dictation::show(&ctx, state);
     manager_dictation::show_rename_dialog(&ctx, state);
-    show_toast(&ctx, state, toast_anchor);
+    show_toast(&ctx, state, toast_anchor, Align2::CENTER_BOTTOM);
     show_chord_indicator(&ctx, state, toast_anchor);
     ping::paint_overlay(&ctx, &state.palette);
     if chrome_moving {

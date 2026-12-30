@@ -1,5 +1,6 @@
 use super::{AppState, NewWorkspaceDraft, StagedProviderSwitch};
 use crate::protocol::{AgentProfile, ProviderSnapshotEntry};
+use crate::toast::Toast;
 use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
@@ -98,7 +99,7 @@ impl AppState {
 
     pub fn select_profile(&mut self, id: &str) -> bool {
         if self.creating {
-            self.show_toast("An agent is already starting");
+            self.show_toast(Toast::warning("An agent is starting already"));
             return false;
         }
         let mut draft = std::mem::take(&mut self.new_workspace);
@@ -109,7 +110,7 @@ impl AppState {
             .is_some();
         self.new_workspace = draft;
         if !selected {
-            self.show_toast("This profile or its provider is no longer available");
+            self.show_toast(Toast::warning("This profile or its provider is no longer available"));
         }
         selected
     }
@@ -250,7 +251,7 @@ mod tests {
         state.drain_daemon_events(&egui::Context::default());
         assert_eq!(state.staged_switches["a"].provider, "other");
         assert!(matches!(sent.try_recv(), Ok(UiCommand::FetchAgent { agent_id }) if agent_id == "a"));
-        assert!(state.toast.as_ref().unwrap().0.contains("refused"));
+        assert!(state.toast_text().unwrap().contains("Refused"));
     }
 
     #[test]
@@ -283,7 +284,7 @@ mod tests {
         state.drain_daemon_events(&ctx);
         assert!(!state.daemon_drafts.profiles.saving);
         assert_eq!(state.daemon_config, Some(original));
-        assert!(state.toast.as_ref().unwrap().0.contains("refused"));
+        assert!(state.toast_text().unwrap().contains("Refused"));
         state.submit_daemon_config_patch(patch);
         events
             .send(DaemonEvent::DaemonConfigSaved {

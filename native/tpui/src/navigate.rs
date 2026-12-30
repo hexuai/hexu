@@ -5,6 +5,7 @@ use crate::display::parse_iso_secs;
 use crate::markdown::InlineSpan;
 use crate::protocol::{AgentStatus, WorkspaceDescriptor};
 use crate::state::{AppState, SidebarGrouping, TimelineRowKind};
+use crate::toast::Toast;
 use crate::ui::tabs::{clean_snippet, message_snippet};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -310,7 +311,7 @@ impl AppState {
             Some(open) => sets.iter().position(|set| set.name == open.name).map_or(0, |at| at + 1),
         };
         let name = sets.get(next).map(|set| set.name.clone());
-        self.show_toast(name.as_deref().map_or_else(|| "All workspaces".to_owned(), |name| format!("Focus: {name}")));
+        self.show_toast(Toast::done(name.as_deref().map_or_else(|| "All workspaces".to_owned(), |name| format!("Focus: {name}"))));
         self.choose_focus_set(name);
     }
 
@@ -403,8 +404,8 @@ impl AppState {
         self.visits = visits;
         match next {
             Some(id) => self.select_workspace(id),
-            None if by < 0 => self.show_toast("No workspace was open before this one"),
-            None => self.show_toast("No workspace was open after this one"),
+            None if by < 0 => self.show_toast(Toast::note("No workspace was open before this one")),
+            None => self.show_toast(Toast::note("No workspace was open after this one")),
         }
     }
 
@@ -428,7 +429,7 @@ impl AppState {
             let ids: Vec<String> =
                 self.visits.latest().filter(exists).take(SWITCHER_CARDS).map(ToOwned::to_owned).collect();
             if ids.len() < 2 {
-                self.show_toast("No other workspace was open yet");
+                self.show_toast(Toast::note("No other workspace was open yet"));
                 return;
             }
             for id in &ids {

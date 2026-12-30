@@ -25,6 +25,7 @@ use crate::processes::{
 use crate::sidebar_tree::{identity_initial, project_location};
 use crate::state::{AgentEntry, AppState, ConnectionState};
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
+use crate::toast::Toast;
 use crate::ui::agent_data::{AgentDataPage, agent_progress_text, show_agent_data};
 use crate::ui::fs_stats::{
     FsPage, GraphSeries, GraphWindow, ScrubHit, format_scrub_age, paint_area_graph,
@@ -865,20 +866,22 @@ pub(crate) fn apply_port_pill_action(ui: &Ui, state: &mut AppState, action: Port
             };
             if let Some(url) = url {
                 if let Err(err) = crate::browser::open_external_url(&url) {
-                    state.show_toast(format!("Could not open browser: {err}"));
+                    state.show_toast(Toast::failed("Could not open the browser").detail(err));
                 }
             } else {
                 state.start_forward_port(ui.ctx(), port, false, None);
-                state.show_toast(format!("Forwarding remote :{port}. Open it again once that is active."));
+                state.show_toast(
+                    Toast::working(format!("Forwarding port {port} of the host")).detail("Open it again once that is active"),
+                );
             }
         }
         PortPillAction::CopyUrl(url) => {
             write_clipboard_text(ui.ctx(), &url);
-            state.show_toast(format!("Copied {url}"));
+            state.show_toast(Toast::done(format!("Copied {url}")));
         }
         PortPillAction::StopForward(id) => {
             state.stop_port_forward(id);
-            state.show_toast("Stopped port forward");
+            state.show_toast(Toast::done("Stopped forwarding the port"));
         }
         PortPillAction::StartReverse {
             local_port,
@@ -896,7 +899,7 @@ pub enum PriorityTarget {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn change_priority(state: &AppState, target: PriorityTarget, priority: ProcessPriority) -> String {
+fn change_priority(state: &AppState, target: PriorityTarget, priority: ProcessPriority) -> Toast {
     fn collect(nodes: &[Node], key: Option<&str>, targets: &mut Vec<(u32, u64)>) {
         for node in nodes {
             let key = key.filter(|key| *key != node.key);
@@ -916,7 +919,7 @@ fn change_priority(state: &AppState, target: PriorityTarget, priority: ProcessPr
     }
     let label = priority.label();
     if targets.is_empty() {
-        return format!("No running processes to set {label} for");
+        return Toast::warning("These processes have ended");
     }
     let total = targets.len();
     let mut updated = 0;
@@ -930,11 +933,10 @@ fn change_priority(state: &AppState, target: PriorityTarget, priority: ProcessPr
         }
     }
     match first_error {
-        None => format!("{label} set for {}", plural(updated, "process")),
-        Some(error) => format!(
-            "{label} fully set for {updated} of {total} processes. {}",
-            error_text(&error)
-        ),
+        None => Toast::done(format!("{label} set for {}", plural(updated, "process"))),
+        Some(error) => {
+            Toast::failed(format!("{label} set for {updated} of {total} processes")).detail(error_text(&error))
+        }
     }
 }
 
@@ -1758,7 +1760,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
     if let Some(mode) = new_io_mode {
         let group = state.cpu_limit().and_then(|limit| limit.group.clone());
         if let Err(error) = state.processes.io_throttler.set_mode(mode, group, &state.fs_stats.snapshot, ui.ctx()) {
-            state.show_toast(error.to_string());
+            state.show_toast(Toast::failed("Disk I/O limit not changed").detail(error));
         }
         view.ui_rev = view.ui_rev.wrapping_add(1);
     }
@@ -1816,11 +1818,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         Some(Action::Confirm(pid, started)) => view.confirming = Some((pid, started)),
         Some(Action::End(pid, name)) => {
             view.confirming = None;
-            let message = match state.processes.end_tree(pid) {
-                Ok(()) => format!("Ended {name}"),
-                Err(error) => format!("Could not end {name}: {}", error_text(&error)),
+            let toast = match state.processes.end_tree(pid) {
+                Ok(()) => Toast::done(format!("Ended {name}")),
+                Err(error) => Toast::failed(format!("Could not end {name}")).detail(error_text(&error)),
             };
-            state.show_toast(message);
+            state.show_toast(toast);
         }
         Some(Action::Port(port_action)) => {
             apply_port_pill_action(ui, state, port_action);

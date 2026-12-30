@@ -16,6 +16,7 @@ use crate::session::{kept_scroll, recall, remember};
 use crate::state::{AgentEntry, AppState, TimelineRowKind};
 use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
 use crate::theme::{Palette, ui_font, ui_px, ui_row};
+use crate::toast::Toast;
 use crate::ui::composer::{latest_todos, usage_tone};
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::paint_fade;
@@ -41,6 +42,8 @@ use std::time::Duration;
 
 pub(super) const HEIGHT: f32 = 28.0;
 /// Space around the tabs on the left. Their scroll bar lies in it, clear of the close buttons.
+/// What follows in the toast of a new tab group.
+pub(super) const RENAME_GROUP: &str = "Right-click the group to rename it";
 const LEFT_TABS_MARGIN: f32 = 8.0;
 pub(super) const GAP: f32 = 4.0;
 pub(super) const WIDEST: f32 = 300.0;
@@ -2301,7 +2304,7 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
         }
         Some(Action::CopyDirectory(dir)) => {
             crate::clipboard::write_clipboard_text(ui.ctx(), &dir);
-            state.show_toast("Copied directory");
+            state.show_toast(Toast::done("Copied path"));
         }
         Some(Action::SplitWith(id, axis)) => {
             state.split_content_tab(PaneContent::agent(id), axis);
@@ -2328,7 +2331,7 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
                 .get(&gid)
                 .map(|g| g.name.clone())
                 .unwrap_or_default();
-            state.show_toast(format!("Added to {name}. Right-click the group to rename it."));
+            state.show_toast(Toast::done(format!("Added to {name}")).detail(RENAME_GROUP));
         }
         Some(Action::AddToGroup(id, gid)) => {
             state.add_tab_to_group(&id, &gid);
@@ -3239,7 +3242,7 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     let cwd = &tab.entry.snapshot.cwd;
     if !cwd.is_empty() {
         menu_separator(ui, p);
-        if row(ui, Icon::Copy, "Copy directory", "", false) {
+        if row(ui, Icon::Copy, "Copy path", "", false) {
             action = Some(Action::CopyDirectory(cwd.clone()));
         }
     }

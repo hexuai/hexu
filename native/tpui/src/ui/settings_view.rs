@@ -1,6 +1,7 @@
 use crate::client::UiCommand;
 use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::Palette;
+use crate::toast::Toast;
 use crate::ui::settings::ConnectionTone;
 use crate::ui::{bug_reports, daemon_settings, settings, setup, voice_settings};
 use egui::Ui;
@@ -176,8 +177,10 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if action.install_tpui_skills {
         match crate::tabbar::install_local_skills() {
-            Ok(()) => state.show_toast("The TPUI skills are installed. Reload your agent’s skills."),
-            Err(error) => state.show_toast(format!("Could not install all TPUI skills. {error}")),
+            Ok(()) => state.show_toast(
+                Toast::done("The TPUI skills are installed").detail("Reload the skills of your running agents"),
+            ),
+            Err(error) => state.show_toast(Toast::failed("Could not install all TPUI skills").detail(error)),
         }
         if !state.skills.busy() {
             state.skills.refresh(ui.ctx(), false);
@@ -300,12 +303,12 @@ pub(super) fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
     if let Some((url, password)) = action.reconnect {
         state.connect_to(url, password);
-        state.show_toast("Reconnecting");
+        state.show_toast(Toast::working("Reconnecting"));
     }
     if let Some(host) = action.connect_host {
         let name = host.label.clone();
         state.connect_to_saved_host(&host);
-        state.show_toast(format!("Switching to {name}"));
+        state.show_toast(Toast::working(format!("Switching to {name}")));
     }
     if let Some(pairing) = action.pairing {
         state.apply_pairing_action(ui.ctx(), pairing);

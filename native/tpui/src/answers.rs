@@ -12,6 +12,7 @@ use crate::protocol::{
 use crate::plugin_aot::{AotPluginCommand, PluginUiEvent};
 use crate::queue::{MessageQueue, Sender};
 use crate::state::{ActiveView, AppState, ConnectionState, StagedProviderSwitch, TimelineRowKind};
+use crate::toast::Toast;
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;
@@ -134,7 +135,10 @@ impl AppState {
                     Ok(warning) => {
                         self.gallery.previews.remove(&id);
                         let updated = format!("Updated {}", self.plugin_name(&id));
-                        self.show_toast(warning.unwrap_or(updated));
+                        self.show_toast(match warning {
+                            Some(warning) => Toast::warning(updated).detail(warning),
+                            None => Toast::done(updated),
+                        });
                         self.send_cmd(UiCommand::PluginList);
                     }
                     Err(error) => self.plugin_update_failed(&[id], &error),
@@ -176,12 +180,11 @@ impl AppState {
                         self.plugins.push(plugin);
                         self.gallery.revision = Default::default();
                         self.send_cmd(UiCommand::PluginList);
-                        self.show_toast(format!("Installed {source}"));
+                        self.show_toast(Toast::done(format!("Installed {source}")));
                     }
                     Err(error) => {
-                        let message = format!("Could not install {source}. {error}");
-                        self.gallery.error = Some(message.clone());
-                        self.show_toast(message);
+                        self.gallery.error = Some(format!("Could not install {source}. {error}"));
+                        self.show_toast(Toast::failed(format!("Could not install {source}")).detail(error));
                     }
                 }
             }
@@ -193,12 +196,12 @@ impl AppState {
                     return;
                 }
                 match output {
-                    Ok(_) => self.show_toast("Daybreak updated"),
+                    Ok(_) => self.show_toast(Toast::done("Daybreak updated")),
                     Err(reason) => {
                         if let Some(text) = command {
                             self.restore_draft(&agent_id, crate::state::ComposerDraft { text, ..Default::default() });
                         }
-                        self.show_toast(reason);
+                        self.show_toast(Toast::failed("Daybreak not changed").detail(reason));
                     }
                 }
             }
@@ -222,7 +225,7 @@ impl AppState {
                             self.edit_withdrawn(&agent_id, &answer["item"]);
                         }
                     }
-                    Ok(_) => self.show_toast("The message is being sent already"),
+                    Ok(_) => self.show_toast(Toast::warning("The message is being sent already")),
                     Err(reason) => {
                         // On connection drop after daemon may have withdrawn, restore fallback text
                         // into the originating agent's draft so the user never loses it.
@@ -238,7 +241,7 @@ impl AppState {
                                 },
                             );
                         }
-                        self.show_toast(format!("The message stays: {reason}"));
+                        self.show_toast(Toast::failed("The message stays in the queue").detail(reason));
                     }
                 }
             }
@@ -251,10 +254,10 @@ impl AppState {
                             .or_else(|| answer.get("error"))
                             .and_then(Value::as_str)
                             .unwrap_or("the message could not be promoted");
-                        self.show_toast(format!("Message not sent: {reason}"));
+                        self.show_toast(Toast::failed("Message not sent").detail(reason));
                     }
                     Ok(_) => {}
-                    Err(reason) => self.show_toast(format!("Message not sent: {reason}")),
+                    Err(reason) => self.show_toast(Toast::failed("Message not sent").detail(reason)),
                 }
             }
             Ask::Commands(target) => match output {
@@ -301,12 +304,13 @@ impl AppState {
                         if let Some(path) = path {
                             let path = home_relative(Path::new(path));
                             match reason.filter(|r| !r.is_empty()) {
-                                Some(reason) => self.show_toast(format!(
-                                    "Workspace archived. Its folder is still there ({path}): {reason}"
-                                )),
-                                None => self.show_toast(format!(
-                                    "Workspace archived. Its folder is still there: {path}"
-                                )),
+                                Some(reason) => self.show_toast(
+                                    Toast::warning(format!("Workspace archived, but its folder is still there: {path}"))
+                                        .detail(reason),
+                                ),
+                                None => self.show_toast(Toast::warning(format!(
+                                    "Workspace archived, but its folder is still there: {path}"
+                                ))),
                             }
                         }
                     }
@@ -321,7 +325,7 @@ impl AppState {
                         self.send_cmd(UiCommand::RefreshAll);
                     }
                     if !reason.contains("archive was undone") {
-                        self.show_toast(format!("Workspace not archived: {reason}"));
+                        self.show_toast(Toast::failed("Workspace not archived").detail(reason));
                     }
                 }
             },
@@ -329,10 +333,10 @@ impl AppState {
                 let accepted = output.as_ref().is_ok_and(|a| a.get("accepted") == Some(&Value::Bool(true)));
                 if accepted {
                     self.open_when_back = Some(workspace_id);
-                    self.show_toast("Workspace restored");
+                    self.show_toast(Toast::done("Workspace restored"));
                 } else {
                     let reason = output.err().unwrap_or_else(|| "it is gone".to_owned());
-                    self.show_toast(format!("Workspace not restored: {reason}"));
+                    self.show_toast(Toast::failed("Workspace not restored").detail(reason));
                 }
             }
             Ask::RemoveProject { project_id, .. } => {
@@ -342,8 +346,8 @@ impl AppState {
                     self.send_cmd(UiCommand::RefreshAll);
                 }
                 match output {
-                    Ok(_) => self.show_toast("Project removed"),
-                    Err(reason) => self.show_toast(format!("Project not removed: {reason}")),
+                    Ok(_) => self.show_toast(Toast::done("Project removed")),
+                    Err(reason) => self.show_toast(Toast::failed("Project not removed").detail(reason)),
                 }
             }
             Ask::BackgroundWork { agent_id } => match output {
@@ -362,14 +366,14 @@ impl AppState {
                     Ok(reply) if reply["accepted"] == true => {
                         self.rename_drafts.remove(&target);
                     }
-                    Ok(_) => self.show_toast("The daemon declined the rename"),
-                    Err(reason) => self.show_toast(format!("Rename failed: {reason}")),
+                    Ok(_) => self.show_toast(Toast::failed("Not renamed").detail("The daemon refused the name")),
+                    Err(reason) => self.show_toast(Toast::failed("Not renamed").detail(reason)),
                 }
             }
             // The daemon sends the list with the new name.
             Ask::RenameTerminal { .. } => {
                 if let Err(reason) = output {
-                    self.show_toast(format!("Terminal not renamed: {reason}"));
+                    self.show_toast(Toast::failed("Terminal not renamed").detail(reason));
                 }
             }
             Ask::ImportableSessions { provider, generation, .. } => self.take_importable(&provider, generation, output),
@@ -531,7 +535,7 @@ impl AppState {
         self.rename_drafts.insert(target.clone(), name.clone());
         let cmd = UiCommand::Ask(Ask::Rename { target, name });
         if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(cmd).is_ok()) {
-            self.show_toast("Rename failed: the daemon is not connected");
+            self.show_toast(Toast::warning("Not renamed").detail(crate::client::NOT_CONNECTED));
         }
     }
 
@@ -547,10 +551,10 @@ impl AppState {
         self.pending_project_removals.clear();
         self.toast_undo = None;
         if self.loss_question.take().is_some_and(|q| q.checking.is_some()) {
-            self.show_toast("The connection dropped before the archive check finished");
+            self.show_toast(Toast::failed("Not archived").detail("The connection dropped before the check was done"));
         }
         if self.session_import.is_importing() {
-            self.show_toast("The import stopped: the connection dropped");
+            self.show_toast(Toast::failed("The import stopped").detail("The connection dropped"));
         }
         self.session_import.disconnected();
         if self.daemon_db_compact.in_flight {
@@ -869,7 +873,7 @@ impl AppState {
         if looks_here || !should_notify || !self.config.alerts.plugins
             || !alerts::SUPPORTED || self.config.alert_mode() != AlertMode::Standard
         {
-            self.show_toast(format!("{title}: {body}"));
+            self.show_toast(Toast::note(title).detail(body));
             return;
         }
         self.desktop_alert(Alert { id, target, title, body, sound: self.config.alerts.sound });
@@ -1003,7 +1007,7 @@ impl AppState {
                 sound: self.config.alerts.sound && !cfg!(test),
             });
         } else {
-            self.show_toast(format!("{title}: {body}"));
+            self.show_toast(Toast::note(title).detail(body));
         }
     }
 
@@ -1188,7 +1192,7 @@ mod tests {
         let errors = state.gallery.error.as_deref().unwrap();
         assert!(errors.contains("update Plugin one. denied") && errors.contains("update Plugin two. conflict"));
         assert!(errors.contains("update changed. "), "a removed plugin has only its ID");
-        assert_eq!(state.toast.as_ref().unwrap().0, "Updated Plugin three");
+        assert_eq!(state.toast_text().unwrap(), "Updated Plugin three");
         assert!(!errors.contains("late"));
         assert!(!state.gallery.previews.contains_key("three"));
 
@@ -1384,7 +1388,7 @@ mod tests {
         state.report_presence(true, false);
         state.plugin_notification(notification);
         assert!(alerts(&mut sent).is_empty());
-        assert_eq!(state.toast.as_ref().map(|toast| toast.0.as_str()), Some("CI: Red"));
+        assert_eq!(state.toast_text().as_deref(), Some("CI: Red"));
     }
 
     #[test]

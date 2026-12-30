@@ -1,12 +1,13 @@
 //! The questions before an action that stops work or deletes files.
 
 use crate::ask::Ask;
-use crate::client::UiCommand;
+use crate::client::{NOT_CONNECTED, UiCommand};
 use crate::display::{plural, single_line_summary};
 use crate::icons::Icon;
 use crate::processes::terminal_is_idle;
 use crate::protocol::BackgroundWorkItem;
 use crate::state::{AppState, ConnectionState};
+use crate::toast::Toast;
 use crossbeam_channel::{Receiver, TryRecvError};
 use serde_json::Value;
 use std::path::Path;
@@ -264,7 +265,7 @@ impl AppState {
             question.checking.is_some() && matches!(&question.removal, Removal::Tab(id) if id == agent_id)
         };
         if self.loss_question.take_if(waits).is_some() {
-            self.show_toast(format!("Tab not closed, its background tasks are unknown: {reason}"));
+            self.show_toast(Toast::failed("Tab not closed, its background tasks are unknown").detail(reason));
         }
     }
 
@@ -290,12 +291,12 @@ impl AppState {
         let stopped: Vec<_> = items.filter(|item| item.is_running() && item.is_stoppable()).cloned().collect();
         if stopped.is_empty() {
             if cancelled > 0 {
-                self.show_toast(format!("Stopping {}", plural(cancelled, "agent")));
+                self.show_toast(Toast::working(format!("Stopping {}", plural(cancelled, "agent"))));
             }
             self.close_tab(&agent_id);
             return;
         }
-        self.show_toast(format!("Stopping {}", plural(stopped.len(), "background task")));
+        self.show_toast(Toast::working(format!("Stopping {}", plural(stopped.len(), "background task"))));
         for item in &stopped {
             // The daemon refuses a second request to stop the same work.
             if !self.stopping_work.contains(&item.id) {
@@ -310,7 +311,7 @@ impl AppState {
     pub(crate) fn take_stop(&mut self, agent_id: &str, item_id: &str, refused: Option<String>) {
         let Some(waits) = self.closing_tabs.get_mut(agent_id) else {
             if let Some(reason) = refused {
-                self.show_toast(format!("Not stopped: {reason}"));
+                self.show_toast(Toast::failed("Background task not stopped").detail(reason));
             }
             return;
         };
@@ -318,7 +319,7 @@ impl AppState {
         let runs = self.background_work.get(agent_id).is_some_and(|items| items.iter().any(|item| item.id == item_id));
         if let Some(reason) = refused.filter(|_| runs) {
             self.closing_tabs.remove(agent_id);
-            self.show_toast(format!("Tab not closed, a background task still runs: {reason}"));
+            self.show_toast(Toast::failed("Tab not closed, a background task still runs").detail(reason));
             return;
         }
         waits.remove(item_id);
@@ -337,7 +338,7 @@ impl AppState {
     /// Archives a workspace, after a question if that stops work or deletes files.
     pub fn ask_to_archive_workspace(&mut self, workspace_id: String) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
-            self.show_toast("Workspace not archived: the daemon is not connected");
+            self.show_toast(Toast::warning("Workspace not archived").detail(NOT_CONNECTED));
             return;
         }
         let Some(workspace) = self.workspaces.get(&workspace_id) else {
@@ -363,7 +364,7 @@ impl AppState {
     /// Takes a project off the list after a question, as its workspaces go with it.
     pub fn ask_to_remove_project(&mut self, project_id: String, name: String) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
-            self.show_toast("Project not removed: the daemon is not connected");
+            self.show_toast(Toast::warning("Project not removed").detail(NOT_CONNECTED));
             return;
         }
         let of_project = self.workspaces.values().filter(|w| w.project_id.as_deref() == Some(&project_id));
@@ -481,7 +482,7 @@ impl AppState {
                 if !self.pending_project_removals.insert(project_id.clone()) {
                     return;
                 }
-                self.show_toast(format!("Removing {}", question.name));
+                self.show_toast(Toast::working(format!("Removing {}", question.name)));
                 self.ask(Ask::RemoveProject { project_id, force: true });
             }
             Removal::Terminal(terminal_id) => self.send_cmd(UiCommand::CloseTerminal { terminal_id }),
@@ -854,8 +855,8 @@ mod tests {
         state.answer_loss_question(true);
         state.take_answer(stop("a"), Err("timeout".into()));
         assert_eq!(
-            state.toast.as_ref().map(|toast| toast.0.as_str()),
-            Some("Tab not closed, a background task still runs: timeout")
+            state.toast_text().as_deref(),
+            Some("Tab not closed, a background task still runs: Timeout")
         );
         state.take_answer(stop("b"), Ok(json!({})));
         assert!(is_open(&state));
@@ -1097,7 +1098,6 @@ mod tests {
         let ask = Ask::ArchiveWorkspace { workspace_id: "ws".into(), force: false };
         state.take_answer(ask, Err("a plugin says no".into()));
         assert!(matches!(all(&mut sent)[..], [UiCommand::RefreshAll]));
-        let toast = state.toast.as_ref().map(|toast| toast.0.as_str());
-        assert_eq!(toast, Some("Workspace not archived: a plugin says no"));
+        assert_eq!(state.toast_text().as_deref(), Some("Workspace not archived: A plugin says no"));
     }
 }

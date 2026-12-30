@@ -4,6 +4,7 @@ use crate::ask::Ask;
 use crate::display::{home_relative, parse_iso_secs, plural, single_line_summary};
 use crate::protocol::{AgentSnapshot, ProviderSnapshotEntry};
 use crate::state::{ActiveView, AppState, ConnectionState};
+use crate::toast::Toast;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -825,7 +826,7 @@ impl AppState {
     /// Imports sessions one after the other, since the daemon starts the agent of each.
     pub fn import_sessions(&mut self, sessions: Vec<Arc<Session>>) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
-            return self.show_toast("Not imported: the daemon is not connected");
+            return self.show_toast(Toast::warning("Not imported").detail(crate::client::NOT_CONNECTED));
         }
         let import = &mut self.session_import;
         if !import.is_importing() {
@@ -908,7 +909,7 @@ impl AppState {
         match agent_id {
             // Whoever imports a single session wants to go on with it.
             Some(id) if batch.opens && on_page => self.select_agent(id),
-            _ if !on_page => self.show_toast(batch.summary()),
+            _ if !on_page => self.show_toast(if batch.failed == 0 { Toast::done(batch.summary()) } else { Toast::failed(batch.summary()) }),
             _ => {}
         }
     }
@@ -1348,7 +1349,7 @@ pub mod tests {
         state.open_view(ActiveView::Settings);
         state.take_import(&session.key, made("agent-a"));
         assert_eq!(state.active_view, ActiveView::Settings);
-        assert_eq!(state.toast.as_ref().unwrap().0, "1 session imported");
+        assert_eq!(state.toast_text().unwrap(), "1 session imported");
     }
 
     #[test]

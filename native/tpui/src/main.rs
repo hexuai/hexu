@@ -105,6 +105,7 @@ mod tabbar;
 mod tabs_layout;
 mod theme;
 mod timeline_cache;
+mod toast;
 mod tp;
 mod tracked;
 mod turbopaseo;
@@ -129,6 +130,7 @@ use crate::icons::{FileIcon, Icon};
 use crate::session::{Session, SessionKeeper};
 use crate::state::AppState;
 use crate::theme::ThemeKind;
+use crate::toast::Toast;
 use crate::update::Updater;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -326,7 +328,7 @@ impl PaseoApp {
         });
         startup_perf::mark("after_session_restore");
         if update::takeover() == Some(true) {
-            state.show_toast("Updated");
+            state.show_toast(Toast::done("Updated"));
         }
         let uses_wgpu = cc.wgpu_render_state.is_some();
         pane::use_gpu(cc.wgpu_render_state.clone());
@@ -474,7 +476,7 @@ impl PaseoApp {
         if let Some(updater) = &mut self.updater {
             let err = updater.restart(&state.daemon_url, password, &theme);
             log::warn!("could not restart: {err}");
-            state.show_toast("Could not restart. The old build keeps running.");
+            state.show_toast(Toast::failed("Could not restart").detail("The old build keeps running"));
         }
     }
 }

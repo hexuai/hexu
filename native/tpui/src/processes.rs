@@ -1678,7 +1678,7 @@ impl ProcessMonitor {
     }
 
     /// What to tell the user once a CPU limit was changed, or could not be.
-    pub fn poll_cpu_limit(&mut self) -> Option<String> {
+    pub fn poll_cpu_limit(&mut self) -> Option<crate::toast::Toast> {
         let outcome = self.limiter.poll()?;
         if let Some((group, cores)) = outcome.applied {
             for limit in &mut self.snapshot.cpu_limits {
@@ -1689,7 +1689,7 @@ impl ProcessMonitor {
         }
         self.revision += 1;
         self.request_refresh();
-        Some(outcome.message)
+        Some(outcome.toast)
     }
 
     /// Asks a process and everything it started to end, and drops them from the snapshot. One that

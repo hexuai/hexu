@@ -82,7 +82,7 @@ fn daybreak_commands_require_session_eligibility_only_to_turn_on() {
         state.composer_text = command.into();
         state.send_composer_message();
         assert_eq!(state.composer_text, command);
-        assert!(state.toast.as_ref().unwrap().0.contains("hardware-key"));
+        assert!(state.toast_text().unwrap().contains("hardware-key"));
         assert!(sent.try_recv().is_err());
     }
     state.agents.get_mut("a").unwrap().snapshot.metadata.insert(DAYBREAK_KEY.into(), json!(true));
@@ -109,7 +109,7 @@ fn daybreak_commands_require_session_eligibility_only_to_turn_on() {
     state.composer_text = "new text".into();
     state.take_answer(ask, Err("Session changed".into()));
     assert_eq!(state.composer_text, "/daybreak on\n\nnew text");
-    assert_eq!(state.toast.unwrap().0, "Session changed");
+    assert_eq!(state.toast_text().unwrap(), "Daybreak not changed: Session changed");
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn daybreak_rechecks_the_target_chat_for_native_and_compiled_controls() {
     agent.model = Some("codex/other".into());
     agent.metadata.insert(DAYBREAK_UNSUPPORTED_KEY.into(), json!(["other"]));
     state.set_daybreak("a", Some(true), false);
-    assert!(state.toast.as_ref().unwrap().0.contains("model"));
+    assert!(state.toast_text().unwrap().contains("model"));
     assert!(sent.try_recv().is_err());
 
     state.agents.get_mut("a").unwrap().snapshot.metadata.clear();
@@ -421,7 +421,7 @@ fn a_plugin_opens_only_web_pages_in_the_built_in_browser() {
     }
     state.apply_aot_effects("sortie", open("file:///etc/passwd#secret"), &ctx);
     assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx), None);
-    assert!(state.toast.as_ref().is_some_and(|toast| !toast.0.contains("secret")));
+    assert!(state.toast_text().is_some_and(|toast| !toast.contains("secret")));
 }
 
 #[test]
@@ -913,7 +913,7 @@ fn subscriptions_usage_refresh_tracks_in_flight_state_across_pings_errors_and_di
     assert!(!state.subscriptions_refreshing);
     assert!(!state.subscriptions.auto_switch);
     assert_eq!(
-        state.toast.as_ref().map(|(msg, _)| msg.as_str()),
+        state.toast_text().as_deref(),
         Some("Usage refreshed")
     );
 
@@ -931,8 +931,8 @@ fn subscriptions_usage_refresh_tracks_in_flight_state_across_pings_errors_and_di
     state.drain_daemon_events(&ctx);
     assert!(!state.subscriptions_refreshing);
     assert_eq!(
-        state.toast.as_ref().map(|(msg, _)| msg.as_str()),
-        Some("Could not refresh usage: rate limited")
+        state.toast_text().as_deref(),
+        Some("Could not refresh usage: Rate limited")
     );
 
     // Disconnect clears the indicator.
@@ -969,7 +969,7 @@ fn aliases_that_a_daemon_does_not_have_are_no_error() {
         };
         events.send(failed).unwrap();
         state.drain_daemon_events(&egui::Context::default());
-        state.toast.take().map(|(message, _)| message)
+        state.toast.take().map(|toast| toast.text())
     };
     assert_eq!(toast_after(ActiveView::Conversation, "settings.aliases.read"), None);
     assert!(toast_after(ActiveView::Aliases, "settings.aliases.read").is_some());
@@ -1004,7 +1004,7 @@ fn a_failed_background_read_of_the_accounts_keeps_them_and_stays_quiet() {
             })
             .unwrap();
         state.drain_daemon_events(&ctx);
-        state.toast.take().map(|(message, _)| message)
+        state.toast.take().map(|toast| toast.text())
     };
 
     // Nothing is loaded: only the page that would show the accounts reports it.
@@ -1013,7 +1013,7 @@ fn a_failed_background_read_of_the_accounts_keeps_them_and_stays_quiet() {
     state.active_view = ActiveView::Subscriptions;
     assert_eq!(
         toast_after_failure(&mut state, "subscriptions.state").as_deref(),
-        Some("Could not load accounts: timed out")
+        Some("Could not load the accounts: The daemon took too long")
     );
 
     state.handle_plugin_rpc_response(
@@ -1040,7 +1040,7 @@ fn a_failed_background_read_of_the_accounts_keeps_them_and_stays_quiet() {
     // A change the user made still reports its failure.
     assert_eq!(
         toast_after_failure(&mut state, "subscriptions.accounts.priority").as_deref(),
-        Some("timed out")
+        Some("Account not changed: Timed out")
     );
 }
 

@@ -2,6 +2,7 @@ use super::{AppState, ConnectionState};
 use crate::ask::Ask;
 use crate::client::{ArchiveTarget, UiCommand};
 use crate::plugins::{ScanAgent, StuckAgent};
+use crate::toast::Toast;
 use serde_json::json;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -74,7 +75,7 @@ impl AppState {
         let targets = stale.into_iter().filter(|item| requested(&item.id));
         let targets: Vec<_> = targets.map(|item| ArchiveTarget::Agent(item.id)).collect();
         if targets.is_empty() {
-            self.show_toast("Not archived: something happened there in the meantime");
+            self.show_toast(Toast::warning("Not archived").detail("These agents have worked in the meantime"));
             return;
         }
         self.request_archives(targets, "agent");
@@ -83,7 +84,7 @@ impl AppState {
     /// Archives workspaces that are still stale. The daemon refuses one that would lose work.
     pub fn archive_stale_workspaces(&mut self, ids: &[String]) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
-            self.show_toast("Not archived: the daemon is not connected");
+            self.show_toast(Toast::warning("Not archived").detail(crate::client::NOT_CONNECTED));
             return;
         }
         let stale = self.find_stale().workspaces;
@@ -97,7 +98,7 @@ impl AppState {
     /// workspaces, so the daemon has to refuse a removal that would lose their work.
     pub fn remove_stale_projects(&mut self, ids: &[String]) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
-            self.show_toast("Not removed: the daemon is not connected");
+            self.show_toast(Toast::warning("Not removed").detail(crate::client::NOT_CONNECTED));
             return;
         }
         let requested = requested_ids(ids);

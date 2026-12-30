@@ -8,6 +8,7 @@ use crate::display::plural;
 use crate::plugin_facts;
 use crate::plugins::{AliasChange, StuckAgent, SubscriptionsStateView};
 use crate::protocol::AgentStatus;
+use crate::toast::Toast;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
@@ -153,18 +154,18 @@ impl AppState {
 
     pub(crate) fn set_daybreak(&mut self, agent_id: &str, value: Option<bool>, from_command: bool) {
         if !from_command && self.daybreak_in_flight.contains_key(agent_id) {
-            return self.show_toast("Daybreak is already changing for this chat");
+            return self.show_toast(Toast::warning("Daybreak is already changing for this chat"));
         }
         let value = match self.daybreak_change(agent_id, value) {
             Ok(value) => value,
-            Err(reason) => return self.show_toast(reason),
+            Err(reason) => return self.show_toast(Toast::warning(reason)),
         };
         let command = from_command.then(|| std::mem::take(&mut self.composer_text));
         self.daybreak_seq = self.daybreak_seq.wrapping_add(1);
         let seq = self.daybreak_seq;
         self.daybreak_in_flight.insert(agent_id.to_owned(), seq);
         self.ask(Ask::Daybreak { agent_id: agent_id.to_owned(), value, command, seq });
-        self.show_toast(if value { "Turning Daybreak on" } else { "Turning Daybreak off" });
+        self.show_toast(Toast::working(if value { "Turning Daybreak on" } else { "Turning Daybreak off" }));
     }
 
     /// Whether the New workspace page has the Daybreak switch. It is there with the interface of
@@ -198,7 +199,7 @@ impl AppState {
             return true;
         }
         self.active_view = ActiveView::Conversation;
-        self.show_toast(format!("Enable {id} in Settings → Plugins to open this page."));
+        self.show_toast(Toast::warning(format!("This page needs the plugin {id}")).detail("Enable it in Settings → Plugins"));
         false
     }
 
@@ -307,7 +308,7 @@ impl AppState {
 
     pub fn compile_aot_plugin(&mut self, plugin_id: &str, ctx: &egui::Context) {
         let Some(plugin) = self.plugins.iter().find(|p| p.id == plugin_id) else {
-            self.show_toast(format!("Plugin {plugin_id} not found"));
+            self.show_toast(Toast::failed(format!("The plugin {plugin_id} is not installed")));
             return;
         };
         let path = std::path::PathBuf::from(&plugin.path);
@@ -316,7 +317,7 @@ impl AppState {
             .aot_plugins
             .start_compile(plugin_id.to_owned(), path, ctx.clone())
         {
-            Ok(()) => self.show_toast(format!("Compiling {}", self.plugin_name(plugin_id))),
+            Ok(()) => self.show_toast(Toast::working(format!("Compiling {}", self.plugin_name(plugin_id)))),
             Err(err) => self.show_compile_error(plugin_id, &err),
         }
     }
@@ -324,7 +325,7 @@ impl AppState {
     fn show_compile_error(&mut self, plugin_id: &str, err: &str) {
         let name = self.plugin_name(plugin_id);
         let reason = crate::display::single_line_summary(err, 120);
-        self.show_toast(format!("{name} failed: {reason}"));
+        self.show_toast(Toast::failed(format!("Could not compile {name}")).detail(reason));
     }
 
     pub fn compile_all_aot_plugins(&mut self, ctx: &egui::Context) {
@@ -341,7 +342,7 @@ impl AppState {
             })
             .collect();
         if targets.is_empty() {
-            self.show_toast("No enabled plugin has client code");
+            self.show_toast(Toast::warning("No enabled plugin has an interface to compile"));
             return;
         }
         let count = targets.len();
@@ -355,7 +356,7 @@ impl AppState {
         if let Some((id, error)) = failure {
             self.show_compile_error(&id, &error);
         } else {
-            self.show_toast(format!("Compiling {}", plural(count, "plugin")));
+            self.show_toast(Toast::working(format!("Compiling {}", plural(count, "plugin"))));
         }
     }
 
@@ -588,15 +589,20 @@ impl AppState {
                 if let Some(call) = call {
                     self.answer_plugin(plugin_id.to_owned(), *call, Err(reason.to_owned()));
                 }
-                self.show_toast(reason);
+                self.show_toast(Toast::warning(reason));
                 continue;
             }
             match effect {
                 crate::plugin_aot::PluginEffect::Copy { text } => {
                     crate::clipboard::write_clipboard_text(ctx, &text);
                 }
-                crate::plugin_aot::PluginEffect::Toast { message } => {
-                    self.show_toast(message);
+                crate::plugin_aot::PluginEffect::Toast { message, variant } => {
+                    self.show_toast(match variant.as_str() {
+                        "success" => Toast::done(message),
+                        "warning" => Toast::warning(message),
+                        "error" => Toast::failed(message),
+                        _ => Toast::note(message),
+                    });
                 }
                 crate::plugin_aot::PluginEffect::Rpc {
                     method,
@@ -629,15 +635,15 @@ impl AppState {
                     if !url.is_empty()
                         && let Err(err) = crate::browser::open_external_url(&url)
                     {
-                        self.show_toast(format!("Could not open the link: {err}"));
+                        self.show_toast(Toast::failed("Could not open the link").detail(err));
                     }
                 }
                 crate::plugin_aot::PluginEffect::OpenBrowser { url } => {
                     // The address can hold a sign-in token, so the message leaves it out.
                     if plugin_id == "sortie" && !sortie_manager_link(&url) {
-                        self.show_toast("Invalid Sortie Manager sign-in address");
+                        self.show_toast(Toast::failed("Sortie gave a sign-in address that is not valid"));
                     } else if crate::browser::open_link_in_built_in_browser(ctx, &url).is_err() {
-                        self.show_toast("The plugin gave an address that is not a web page");
+                        self.show_toast(Toast::failed("The plugin gave an address that is not a web page"));
                     }
                 }
                 crate::plugin_aot::PluginEffect::OpenScreen { screen_id } => {
@@ -694,7 +700,7 @@ impl AppState {
                         self.aot_plugins.unload(&plugin_id);
                     }
                     if built {
-                        self.show_toast(format!("Compiled {}", self.plugin_name(&plugin_id)));
+                        self.show_toast(Toast::done(format!("Compiled {}", self.plugin_name(&plugin_id))));
                     }
                 }
                 Err(err) => self.show_compile_error(&plugin_id, &err),
@@ -873,7 +879,7 @@ impl AppState {
                 }
             }
             if self.active_view != ActiveView::Aliases {
-                self.show_toast(error.clone());
+                self.show_toast(Toast::failed(error.clone()));
             }
             self.aliases.error = Some(error);
         }
@@ -1026,7 +1032,7 @@ impl AppState {
                 }
                 if refresh_usage && std::mem::take(&mut self.subscriptions_refreshing) {
                     self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
-                    self.show_toast("Usage refreshed");
+                    self.show_toast(Toast::done("Usage refreshed"));
                 }
             }
             ("paseo-subscriptions", "subscriptions.agents.account") => {
@@ -1038,18 +1044,22 @@ impl AppState {
                         .first()
                         .and_then(|item| item.get("error").and_then(serde_json::Value::as_str))
                         .unwrap_or("account reload failed");
-                    self.show_toast(format!("Account switch failed: {detail}"));
+                    self.show_toast(Toast::failed("Account not switched").detail(detail));
                 } else if let Some(continued_id) = output
                     .pointer("/continuedIn/agentId")
                     .and_then(serde_json::Value::as_str)
                 {
-                    self.show_toast(format!("Account switched (continued in chat {continued_id})"));
+                    let title = self.agents.get(continued_id).map(|agent| agent.snapshot.display_title());
+                    self.show_toast(Toast::done("Account switched").detail(title.map_or_else(
+                        || "The chat goes on in a new agent".to_owned(),
+                        |title| format!("The chat goes on in “{title}”"),
+                    )));
                 } else if output
                     .get("deferred")
                     .and_then(serde_json::Value::as_array)
                     .is_some_and(|arr| !arr.is_empty())
                 {
-                    self.show_toast("Account switch will apply after the running turn ends");
+                    self.show_toast(Toast::note("The account changes when the running turn ends"));
                 }
                 self.send_cmd(UiCommand::PluginRpc {
                     plugin_id: "paseo-subscriptions".into(),
@@ -1080,7 +1090,7 @@ impl AppState {
                     (true, _) => {
                         if let (Some(_), Some(change)) = (self.aliases.unsent.take(), &self.aliases.saving) {
                             let done = if change.text.is_some() { "Saved" } else { "Removed" };
-                            self.show_toast(format!("{done} /{}", change.name));
+                            self.show_toast(Toast::done(format!("{done} /{}", change.name)));
                         }
                         if let Some(AliasChange { name, text: Some(text) }) = self.aliases.saving.take()
                             && name == self.aliases.new_name.trim().trim_start_matches('/')
@@ -1167,7 +1177,7 @@ impl AppState {
                 self.yolo_plugin = serde_json::from_value(output).ok();
             }
             ("paseo-daybreak", "daybreak.toggle") => {
-                self.show_toast("Daybreak updated");
+                self.show_toast(Toast::done("Daybreak updated"));
             }
             _ => {}
         }

@@ -68,7 +68,7 @@ fn rename_agent_from_an_inactive_tab_menu() {
         }).collect();
         assert_eq!(asks, [Ask::Rename { target: RenameTarget::Agent(id), name: "Review".into() }]);
         state.take_answer(asks[0].clone(), Err("Denied".into()));
-        assert!(state.toast.as_ref().unwrap().0.contains("Denied"));
+        assert!(state.toast_text().unwrap().contains("Denied"));
         open(&mut state);
         position(&mut state, "Review");
     }

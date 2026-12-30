@@ -6,6 +6,7 @@ use crate::icons::Icon;
 use crate::skills::{Action, CLI_VERSION, Filter, Inventory, Skill, Status};
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::better_paseo::format_tokens;
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::settings::setting_row;
@@ -262,7 +263,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         }
     }
     if let Some(error) = error {
-        state.show_toast(error);
+        state.show_toast(Toast::failed(error));
     }
     if let Some(agent) = open_session {
         state.select_agent(agent);

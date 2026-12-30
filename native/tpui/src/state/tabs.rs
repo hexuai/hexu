@@ -6,6 +6,7 @@ use crate::display::plural;
 use crate::protocol::{AgentSnapshot, AgentStatus};
 use crate::session::forget;
 use crate::tabs_layout::{PaneContent, TabGroupColor};
+use crate::toast::Toast;
 use std::collections::HashSet;
 
 /// Above this, a start drops the marks of closed tabs whose agents are not listed.
@@ -249,7 +250,7 @@ impl AppState {
             self.select_agent(keep_id.to_owned());
         }
         if skipped > 0 {
-            self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
+            self.show_toast(Toast::note(format!("Kept {} open", plural(skipped, "running tab"))));
         }
         self.subscribe_timelines();
     }
@@ -271,7 +272,7 @@ impl AppState {
         });
         if to_close.is_empty() {
             if skipped > 0 {
-                self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
+                self.show_toast(Toast::note(format!("Kept {} open", plural(skipped, "running tab"))));
             }
             return;
         }
@@ -284,7 +285,7 @@ impl AppState {
             self.select_agent(anchor_id.to_owned());
         }
         if skipped > 0 {
-            self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
+            self.show_toast(Toast::note(format!("Kept {} open", plural(skipped, "running tab"))));
         }
         self.subscribe_timelines();
     }
@@ -427,7 +428,7 @@ impl AppState {
             }
         }
         if skipped > 0 {
-            self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
+            self.show_toast(Toast::note(format!("Kept {} open", plural(skipped, "running tab"))));
         }
     }
 
@@ -470,11 +471,11 @@ impl AppState {
         let count = self.broadcast.targets.len();
         if count < 2 {
             self.broadcast.clear();
-            self.show_toast("Multi-send needs at least two open tabs");
+            self.show_toast(Toast::warning("Multi-send needs at least two open tabs"));
             return;
         }
         self.focus_composer = true;
-        self.show_toast(format!("Messages now go to {}", plural(count, noun)));
+        self.show_toast(Toast::done(format!("Messages now go to {}", plural(count, noun))));
     }
 
     pub fn broadcast_to_split_panes(&mut self) {

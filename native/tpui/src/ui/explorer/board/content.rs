@@ -3,6 +3,7 @@ use crate::icons::Icon;
 use crate::protocol::WorkspaceDescriptor;
 use crate::state::{AgentEntry, AgentTimeline, TimelineRowKind};
 use crate::theme::{Palette, ui_row};
+use crate::toast::Toast;
 use crate::ui::widgets::{ButtonKind, TextButton, muted};
 use egui::{Id, Ui};
 use std::collections::{HashMap, VecDeque};
@@ -83,14 +84,12 @@ pub(super) fn attachment_chip(ui: &mut Ui, p: &Palette, file: &Attachment, root:
                     crate::browser::open_external_url(&crate::browser::path_to_file_url(&path))
                 });
                 if let Err(err) = result {
-                    crate::browser::request_toast(
-                        &worker_ctx,
-                        format!("Could not open {}: {err}", file.name),
-                    );
+                    let toast = Toast::failed(format!("Could not open {}", file.name)).detail(err);
+                    crate::browser::request_toast(&worker_ctx, toast);
                 }
             })
         {
-            crate::browser::request_toast(&ctx, format!("Could not open attachment: {err}"));
+            crate::browser::request_toast(&ctx, Toast::failed("Could not open the attachment").detail(err));
         }
     }
 }

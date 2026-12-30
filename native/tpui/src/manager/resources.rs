@@ -9,7 +9,7 @@ const PAGE: usize = 50;
 pub(crate) struct Resources {
     until: Option<Instant>,
     pending: Option<Removal>,
-    job: Option<crossbeam_channel::Receiver<Result<(), String>>>,
+    job: Option<crossbeam_channel::Receiver<Result<String, String>>>,
     outcome: Option<String>,
 }
 
@@ -29,12 +29,14 @@ enum Removal {
 }
 
 impl Removal {
-    fn run(self) -> Result<(), String> {
+    /// Returns what was done.
+    fn run(self) -> Result<String, String> {
         match self {
-            Self::Stop { targets, .. } => {
+            Self::Stop { name, targets } => {
                 for (pid, started) in targets.into_iter().rev() {
                     crate::processes::terminate(pid, started).map_err(|err| format!("PID {pid}: {err}"))?;
                 }
+                Ok(format!("Stopped {name}"))
             }
             Self::File(entry) => {
                 let path = std::path::Path::new(&entry.path);
@@ -49,9 +51,9 @@ impl Removal {
                     return Err("Scratch file changed. Refresh Resources.".into());
                 }
                 std::fs::remove_file(path).map_err(|err| err.to_string())?;
+                Ok(format!("Deleted {}", crate::display::home_relative(path)))
             }
         }
-        Ok(())
     }
 }
 
@@ -165,7 +167,7 @@ impl AppState {
             };
         if !valid {
             self.manager.resources.outcome = Some("Target changed".into());
-            self.show_toast("Target changed. Inspect Resources again.");
+            self.show_toast(Toast::warning("Nothing changed").detail("What the Manager chose is no longer the same"));
             return;
         }
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -180,7 +182,7 @@ impl AppState {
             Ok(_) => self.manager.resources.job = Some(rx),
             Err(error) => {
                 self.manager.resources.outcome = Some(error.to_string());
-                self.show_toast(error.to_string());
+                self.show_toast(Toast::failed("Nothing changed").detail(error));
             }
         }
     }
@@ -190,12 +192,14 @@ impl AppState {
             && let Ok(result) = job.try_recv()
         {
             self.manager.resources.job = None;
-            let message = result.map_or_else(
-                |err| format!("Resources: {err}"),
-                |()| "Resources request completed".into(),
-            );
-            self.manager.resources.outcome = Some(message.clone());
-            self.show_toast(message);
+            self.manager.resources.outcome = Some(match &result {
+                Ok(_) => "Resources request completed".into(),
+                Err(err) => format!("Resources: {err}"),
+            });
+            self.show_toast(match result {
+                Ok(done) => Toast::done(done),
+                Err(err) => Toast::failed("The Manager could not do this").detail(err),
+            });
             self.scratch.refresh();
             self.refresh_resources(ctx);
         }

@@ -7,6 +7,7 @@ use crate::flow;
 use crate::icons::{FileIcon, Icon};
 use crate::state::{AppState, normalize_explorer_dir_path};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::explorer::{
     FILE_ROW_HEIGHT, MARGIN, TREE_INDENT_STEP, TREE_LEFT_PAD, is_raster_image_path,
     show_error, show_file_preview, show_waiting, sub_bar, sub_bar_height, tab_scroll, view_id,
@@ -1320,17 +1321,17 @@ fn apply_files_action(
         }
         Some(FilesAction::CopyRelative(path)) => {
             write_clipboard_text(ui.ctx(), &path);
-            state.show_toast("Copied relative path");
+            state.show_toast(Toast::done("Copied relative path"));
         }
         Some(FilesAction::CopyFull(path)) => {
             let full = Path::new(cwd).join(&path);
             write_clipboard_text(ui.ctx(), &full.to_string_lossy());
-            state.show_toast("Copied path");
+            state.show_toast(Toast::done("Copied path"));
         }
         Some(FilesAction::OpenExternally(path)) => {
             let full = Path::new(cwd).join(&path);
             if let Err(err) = open_external_file(&full) {
-                state.show_toast(&err);
+                state.show_toast(Toast::failed("Could not open the file").detail(err));
             }
         }
         None => {}

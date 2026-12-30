@@ -10,6 +10,7 @@ use crate::keybindings::ShortcutAction;
 use crate::session::kept_scroll;
 use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
+use crate::toast::Toast;
 use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
@@ -3805,12 +3806,12 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Item::Theme(kind) => {
             state.set_theme(ctx, kind);
-            state.show_toast(format!("Theme: {}", kind.name()));
+            state.show_toast(Toast::done(format!("Theme: {}", kind.name())));
             return;
         }
         Item::PluginTheme { id, name, .. } => {
             state.set_plugin_theme(ctx, id);
-            state.show_toast(format!("Theme: {name}"));
+            state.show_toast(Toast::done(format!("Theme: {name}")));
             return;
         }
         Item::Command(command) => command,
@@ -3855,7 +3856,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             if let Some(id) = state.selected_agent_id.clone() {
                 let gid = state.create_tab_group(Some(id), None);
                 if let Some(g) = state.tab_groups.get(&gid) {
-                    state.show_toast(format!("Added to {}. Right-click the group to rename it.", g.name));
+                    state.show_toast(Toast::done(format!("Added to {}", g.name)).detail(tabs::RENAME_GROUP));
                 }
             }
         }
@@ -3920,7 +3921,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::ToggleBroadcastAll => {
             if state.broadcast.active {
                 state.clear_broadcast();
-                state.show_toast("Cleared multi-send");
+                state.show_toast(Toast::done("Multi-send is off"));
             } else {
                 state.broadcast_to_open_tabs();
             }
@@ -3930,15 +3931,15 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::ClearBroadcast => {
             state.clear_broadcast();
-            state.show_toast("Cleared multi-send");
+            state.show_toast(Toast::done("Multi-send is off"));
         }
         Command::CopyWorkspacePath => {
             if let Some(dir) = state.selected_directory().map(ToOwned::to_owned) {
                 write_clipboard_text(ctx, &dir);
-                state.show_toast(format!(
+                state.show_toast(Toast::done(format!(
                     "Copied {}",
                     crate::display::home_relative(std::path::Path::new(&dir))
-                ));
+                )));
             }
         }
         Command::ArchiveAgent => {
@@ -3990,7 +3991,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             state.config.better_paseo.sidebar_tasks_card ^= true;
             state.config.save();
             let shown = state.config.better_paseo.sidebar_tasks_card;
-            state.show_toast(if shown { "Tasks card shown" } else { "Tasks card hidden" });
+            state.show_toast(Toast::done(if shown { "The tasks card is shown" } else { "The tasks card is hidden" }));
         }
         Command::ToggleExplorer => {
             state.show_right_explorer = !state.show_right_explorer || state.focus_mode;
@@ -4015,39 +4016,39 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::CycleTheme => {
             let next = state.theme.next();
             state.set_theme(ctx, next);
-            state.show_toast(format!("Theme: {}", next.name()));
+            state.show_toast(Toast::done(format!("Theme: {}", next.name())));
         }
         Command::Density(density) => {
             state.config.density = density;
             state.sidebar_tree.mark_dirty();
             state.config.save();
-            state.show_toast(format!("Density: {}", density.label()));
+            state.show_toast(Toast::done(format!("Density: {}", density.label())));
         }
         Command::ContentWidth(width) => {
             state.config.content_width = width;
             state.config.save();
-            state.show_toast(format!("Content width: {}", width.label()));
+            state.show_toast(Toast::done(format!("Content width: {}", width.label())));
         }
         Command::SidebarSort(sort) => {
             state.config.sidebar_sort = sort;
             state.rebuild_sorted_workspaces();
             state.sidebar_tree.mark_dirty();
             state.config.save();
-            state.show_toast(format!("Sorted by {}", sort.label()));
+            state.show_toast(Toast::done(format!("Sorted by {}", sort.label())));
         }
         Command::ZoomIn => {
             let next = (ctx.zoom_factor() + 0.1).min(2.0);
             ctx.set_zoom_factor(next);
-            state.show_toast(format!("Zoom {}%", (next * 100.0).round() as i32));
+            state.show_toast(Toast::done(format!("Zoom {}%", (next * 100.0).round() as i32)));
         }
         Command::ZoomOut => {
             let next = (ctx.zoom_factor() - 0.1).max(0.6);
             ctx.set_zoom_factor(next);
-            state.show_toast(format!("Zoom {}%", (next * 100.0).round() as i32));
+            state.show_toast(Toast::done(format!("Zoom {}%", (next * 100.0).round() as i32)));
         }
         Command::ZoomReset => {
             ctx.set_zoom_factor(1.0);
-            state.show_toast("Zoom 100%");
+            state.show_toast(Toast::done("Zoom 100%"));
         }
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,

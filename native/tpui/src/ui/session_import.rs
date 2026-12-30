@@ -5,6 +5,7 @@ use crate::icons::Icon;
 use crate::session_import::{Job, Session, SessionImport};
 use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::toast::Toast;
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::settings::open_agents_section;
 use crate::ui::timeline::show_unconnected;
@@ -107,7 +108,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     match action {
         Some(Action::Import(sessions)) => state.import_sessions(sessions),
         Some(Action::Open(id)) if state.agents.contains_key(&id) => state.select_agent(id),
-        Some(Action::Open(_)) => state.show_toast("This agent is no longer available"),
+        Some(Action::Open(_)) => state.show_toast(Toast::warning("This agent is no longer available")),
         Some(Action::Refresh) => state.session_import.refresh(),
         Some(Action::Settings) => {
             open_agents_section();

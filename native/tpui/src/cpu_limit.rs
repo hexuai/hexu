@@ -2,6 +2,7 @@
 //! cgroup, which belongs to the scope that `tp start` makes or to a systemd service of the daemon.
 
 use crate::host;
+use crate::toast::Toast;
 use crossbeam_channel::Receiver;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -207,7 +208,7 @@ fn save(percent: Option<u32>) -> io::Result<()> {
 
 /// What came of a change.
 pub struct Outcome {
-    pub message: String,
+    pub toast: Toast,
     /// The group with its new limit.
     pub applied: Option<(Group, Option<f32>)>,
 }
@@ -215,20 +216,21 @@ pub struct Outcome {
 fn change(group: Group, percent: Option<u32>, all: usize) -> Outcome {
     use crate::display::error_text;
     if let Err(error) = apply(&group, percent, all) {
-        let message = format!("Could not change the CPU limit: {}", error_text(&error));
-        return Outcome { message, applied: None };
+        let toast = Toast::failed("Could not change the CPU limit").detail(error_text(&error));
+        return Outcome { toast, applied: None };
     }
     let limit = percent.map(|percent| cores(percent, all));
-    let mut message = match limit {
+    let done = match limit {
         Some(_) => format!("CPU limit set to {}", label(limit, all)),
         None => "CPU limit removed".to_owned(),
     };
+    let mut toast = Toast::done(done.as_str());
     if group.from_tp
         && let Err(error) = save(percent)
     {
-        message = format!("{message} until the daemon restarts. tp did not save it: {}", error_text(&error));
+        toast = Toast::warning(format!("{done}, but only until the daemon restarts")).detail(error_text(&error));
     }
-    Outcome { message, applied: Some((group, limit)) }
+    Outcome { toast, applied: Some((group, limit)) }
 }
 
 /// Changes limits on a thread, one after the other.
