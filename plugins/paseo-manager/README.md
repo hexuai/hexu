@@ -52,7 +52,7 @@ Schedules: `prompt`, `cron`, `timezone?`; existing agent = heartbeat, workspace 
 
 ### Resource history
 
-After a slowdown, use `manager_resource_action` with `{"action":"history","windowSec":300,"limit":20}`. TPUI samples its own host about every two seconds, including while Resources is closed. It keeps up to 450 samples in memory and exposes the last 15 minutes. A TPUI restart clears the history. When connected to a remote daemon, the history still describes the TPUI host.
+After a slowdown, use `manager_resource_action` with `{"action":"history","windowSec":300,"limit":20}`. TPUI samples its own host about every eight seconds in the background and about every two seconds while live Resources sampling runs. It keeps up to 450 samples in memory and exposes the last 15 minutes. A TPUI restart clears the history. When connected to a remote daemon, the history still describes the TPUI host.
 
 `windowSec` defaults to 900. Use `since` (inclusive Unix seconds) to narrow that window. The response reports the newest sample as `sampledAt` (Unix seconds) and `dataAt` (ISO 8601). `sampleCount` counts all samples in the requested interval. `series` includes up to `limit` evenly spaced samples (default 20, maximum 50). Peaks use every sample in the interval. Peak values use the same units as the series.
 

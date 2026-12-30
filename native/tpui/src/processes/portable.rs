@@ -1,6 +1,6 @@
 use super::{
-    DiskUse, INTERVAL, Ids, Known, NetConnection, NetUse, ProcessInfo, ProcessPriority,
-    ProcessSnapshot, Stat, find_owners, parse_command,
+    DiskUse, Ids, Known, NetConnection, NetUse, ProcessInfo, ProcessPriority,
+    ProcessSnapshot, Stat, find_owners, parse_command, sampling_interval,
 };
 use crate::gpu::GpuSampler;
 use std::collections::HashMap;
@@ -35,13 +35,13 @@ impl Sampler {
         }
     }
 
-    pub(super) fn is_warm(&self) -> bool {
-        self.sampled_at
-            .is_some_and(|at| at.elapsed() < INTERVAL * 2)
+    pub(super) fn is_warm(&self, detailed: bool) -> bool {
+        let interval = sampling_interval(detailed);
+        self.sampled_at.is_some_and(|at| at.elapsed() < interval * 2)
     }
 
     pub(super) fn sample(&mut self, detailed: bool) -> ProcessSnapshot {
-        let warm = self.is_warm();
+        let warm = self.is_warm(detailed);
         let now = Instant::now();
         let elapsed = self
             .sampled_at

@@ -102,6 +102,7 @@ impl Default for OwnerHistory {
 }
 
 const INTERVAL: Duration = Duration::from_secs(2);
+const DIAGNOSTIC_INTERVAL: Duration = Duration::from_secs(8);
 /// Delay between the two samples needed to compute CPU%.
 const WARM_UP: Duration = Duration::from_millis(500);
 /// The open files of an idle process are read again after this many samples. Reading them all takes
@@ -812,8 +813,9 @@ impl Sampler {
     }
 
     /// Whether the previous readings are recent enough to measure against.
-    fn is_warm(&self) -> bool {
-        self.sampled_at.is_some_and(|at| at.elapsed() < INTERVAL * 2)
+    fn is_warm(&self, detailed: bool) -> bool {
+        let interval = sampling_interval(detailed);
+        self.sampled_at.is_some_and(|at| at.elapsed() < interval * 2)
     }
 
     fn read(&self, pid: u32) -> Option<Known> {
@@ -1938,7 +1940,8 @@ pub fn serve_samples() {
     let mut out = io::stdout().lock();
     for line in io::stdin().lines() {
         let written = line.and_then(|line| {
-            let reading: Reading = (sampler.is_warm(), sampler.sample(line != "history"));
+            let detailed = line != "history";
+            let reading: Reading = (sampler.is_warm(detailed), sampler.sample(detailed));
             serde_json::to_writer(&mut out, &reading)?;
             writeln!(out)?;
             out.flush()
@@ -2006,8 +2009,12 @@ fn run_sampler(signal: &Signal, samples: &Sender<ProcessSnapshot>, ctx: &egui::C
     #[cfg(not(any(target_os = "macos", windows)))]
     let mut sampler = Sampler::new(PathBuf::from("/proc"));
     let _ = sample_while_active(signal, samples, ctx, |detailed| {
-        Ok((sampler.is_warm(), sampler.sample(detailed)))
+        Ok((sampler.is_warm(detailed), sampler.sample(detailed)))
     });
+}
+
+fn sampling_interval(detailed: bool) -> Duration {
+    if detailed { INTERVAL } else { DIAGNOSTIC_INTERVAL }
 }
 
 /// Sends samples until the window is gone or `read` fails.
@@ -2060,7 +2067,10 @@ fn sample_while_active(
             sent = ProcessSnapshot::default();
         }
         let (warm, snapshot) = read(detailed)?;
-        if let Some(history) = signal.history.get() {
+        let host_unavailable = signal.hidden.load(Ordering::Relaxed);
+        if (warm || last_diagnostic.is_none() || host_unavailable)
+            && let Some(history) = signal.history.get()
+        {
             history.sample(Instant::now(), &mut last_diagnostic, warm, &snapshot);
         }
         let policy = {
@@ -2082,7 +2092,7 @@ fn sample_while_active(
             ctx.request_repaint();
         }
         let state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let pause = if warm || signal.hidden.load(Ordering::Relaxed) { INTERVAL } else { WARM_UP };
+        let pause = if warm || host_unavailable { sampling_interval(detailed) } else { WARM_UP };
         drop(
             signal
                 .changed
