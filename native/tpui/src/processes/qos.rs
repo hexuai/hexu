@@ -68,11 +68,11 @@ pub fn policy_facts() -> [(&'static str, String); 5] {
         )
     };
     [
-        ("Starts at", format!("{} in 2 samples in a row", limits(ENTER, "or"))),
+        ("Starts at", format!("{}, twice in a row", limits(ENTER, "or"))),
         (
             "Ends below",
             format!(
-                "{} in 3 samples in a row, after at least {} seconds",
+                "{}, three times in a row and after {} seconds",
                 limits(RECOVER, "and above"),
                 COOLDOWN.as_secs()
             ),
@@ -82,7 +82,7 @@ pub fn policy_facts() -> [(&'static str, String); 5] {
         (
             "Slowed if busy",
             format!(
-                "Agents with Normal priority that use {AGENT_CPU:.0}% of a core, {} MB/s of disk I/O, or {} MB of memory and an eighth of it",
+                "Agents with Normal priority, from {AGENT_CPU:.0}% of a core, {} MB/s of disk I/O, or {} MB and an eighth of the memory",
                 AGENT_DISK / MIB,
                 AGENT_MEMORY / MIB,
             ),

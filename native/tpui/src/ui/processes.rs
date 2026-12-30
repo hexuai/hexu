@@ -1205,7 +1205,7 @@ fn show_qos_log(
         }
     });
     if let Some(error) = &report.error {
-        ui.add_space(12.0);
+        ui.add_space(6.0);
         notice(ui, p, Icon::TriangleAlert, Tone::Warning, error);
     }
     if !report.throttled.is_empty() {

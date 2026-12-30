@@ -1479,7 +1479,7 @@ impl ProcessMonitor {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .restore
-                .get_or_insert("Startup recovery");
+                .get_or_insert("TPUI started");
             self.signal.changed.notify_one();
         } else {
             self.start_sampler(ctx);
@@ -1950,7 +1950,7 @@ fn sample_while_active(
             ctx.request_repaint();
         }
     };
-    engine.reset("Left over from an earlier start");
+    engine.reset("TPUI started");
     publish(&engine.report);
     loop {
         let state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
