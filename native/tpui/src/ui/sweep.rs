@@ -10,7 +10,7 @@ use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::plugins::{list_card, opening_row};
 use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, TextButton, Tone, badge, card, empty_state, hairline, key_cap, muted,
+    ButtonKind, CONTROL_HEIGHT, TextButton, Tone, badge, card, clicked_alone, empty_state, hairline, key_cap, muted,
     page, page_header, paint_icon, paint_meter, paint_path, paint_project_icon, paint_truncated_text,
     tool_chip, tooltip, ui_text,
 };
@@ -247,7 +247,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             key_cap(ui, &p, "Z");
             let undo = TextButton::new(ButtonKind::Ghost, "Undo").icon(Icon::Undo2)
                 .enabled(!state.sweep.undo.is_empty()).show(ui, &p);
-            if undo.clicked() && !undo.double_clicked() {
+            if clicked_alone(&undo) {
                 action = Some(Action::Undo);
             }
             tooltip(undo, &p, "Undo the last Keep or Snooze", None);
@@ -278,7 +278,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 (Filter::Empty, "No agents", "Workspaces without agents"),
             ] {
                 let btn = tool_chip(ui, &p, None, label, sweep.filter == filter, tip);
-                if btn.clicked() && !btn.double_clicked() {
+                if clicked_alone(&btn) {
                     action = Some(Action::Filter(filter));
                 }
             }
@@ -507,7 +507,7 @@ fn actions(ui: &mut Ui, p: &Palette, can_skip: bool, action: &mut Option<Action>
             ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let btn = button.show(ui, p);
-                if btn.clicked() && !btn.double_clicked() {
+                if clicked_alone(&btn) {
                     *action = Some(choice);
                 }
                 tooltip(btn, p, tip, None);
@@ -567,7 +567,7 @@ fn up_next(ui: &mut Ui, state: &AppState, action: &mut Option<Action>, text: &mu
                 let resp = opening_row(ui, p, row, ui.scope_id().with(id), text, CornerRadius::same(5));
                 super::widgets::paint_focus_ring(ui, p, row, &resp);
                 let detail = &text[start..];
-                if resp.clicked() && !resp.double_clicked() {
+                if clicked_alone(&resp) {
                     *action = Some(Action::Jump(index));
                 }
                 project_icon(ui, state, ws, row.left_center() + Vec2::new(26.0, 0.0), 26.0);

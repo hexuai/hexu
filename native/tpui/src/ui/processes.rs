@@ -36,7 +36,7 @@ use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, s
 use crate::ui::timeline::show_unconnected;
 use crate::ui::units::show_units;
 use crate::ui::widgets::{
-    ButtonKind, IconButton, TextButton, Tone, empty_state, first_baseline, hairline, hover_fill,
+    ButtonKind, IconButton, TextButton, Tone, clicked_alone, empty_state, first_baseline, hairline, hover_fill,
     CONTROL_HEIGHT, muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_disclosure, paint_icon, paint_meter,
     paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     paint_vertical_rule, paint_waiting_ring, pointer_in, row_galley_top, search_field, segmented_control, selected_fill, text_tooltip,
@@ -4604,8 +4604,7 @@ pub fn end_button(
     let pos = button.center() - galley.size() * 0.5;
     ui.painter().galley(pos, galley, p.status_danger);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-    // The second half of a double click must not confirm.
-    resp.clicked() && !resp.double_clicked()
+    clicked_alone(&resp)
 }
 
 /// Paints title and muted detail clipped at `right`.

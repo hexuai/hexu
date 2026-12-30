@@ -15,7 +15,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::detail_render::{cached_markdown_doc, code_well_frame};
 use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, badge_width, card, checkbox, command_box, confirm_dialog,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, badge_width, card, checkbox, clicked_alone, command_box, confirm_dialog,
     confirm_removal, copy_button,
     dialog_backdrop, dialog_buttons, empty_state, growing_field, hairline, icon_line, lines_tooltip, menu_message, menu_row, muted,
     notice, page, page_header, paint_cached_text, paint_focus_ring, paint_hover, paint_icon, paint_path, paint_spinner,
@@ -900,7 +900,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
                 ui.add_enabled_ui(problem(step).is_none(), |ui| {
                     let resp = TextButton::new(ButtonKind::Primary, label).icon(step_icon(step)).show(ui, p);
                     // The button can appear under the pointer, so the second half of a double click is no answer.
-                    if resp.clicked() && !resp.double_clicked() {
+                    if clicked_alone(&resp) {
                         if let Some(key) = key {
                             ui.data_mut(|data| data.remove::<String>(key));
                         }
@@ -983,7 +983,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
                         let kind = if is_first { ButtonKind::Primary } else { ButtonKind::Secondary };
                         let resp = TextButton::new(kind, step.label()).icon(step_icon(step)).show(ui, p);
                         // The button can appear under the pointer, so the second half of a double click is no answer.
-                        if !resp.clicked() || resp.double_clicked() {
+                        if !clicked_alone(&resp) {
                             return;
                         }
                         // What is published is shown first, and so is what a fix is about.

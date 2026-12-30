@@ -897,13 +897,18 @@ pub fn tool_chip(ui: &mut Ui, p: &Palette, icon: Option<Icon>, label: &str, on: 
     tooltip(resp, p, tip, None)
 }
 
+/// Whether a click stands alone. A button that confirms can appear under the pointer, where the rest of
+/// a double or triple click is no answer.
+pub fn clicked_alone(resp: &Response) -> bool {
+    resp.clicked() && !resp.double_clicked() && !resp.triple_clicked()
+}
+
 /// Asks at the right end of a row before something is removed. Returns the answer once there is one.
 pub fn confirm_removal(ui: &mut Ui, p: &Palette, remove: &str) -> Option<bool> {
     ui.spacing_mut().item_spacing.x = 6.0;
     let remove = TextButton::new(ButtonKind::Danger, remove).show(ui, p);
     let keep = TextButton::new(ButtonKind::Secondary, "Keep").show(ui, p);
-    // The question opens under the pointer, so the second half of a double click is no answer.
-    let remove = remove.clicked() && !remove.double_clicked();
+    let remove = clicked_alone(&remove);
     (remove || keep.clicked()).then_some(remove)
 }
 
@@ -4399,7 +4404,7 @@ pub fn confirm_dialog(
     dialog_with_actions(ctx, p, id, width, title, content, |ui| {
         let response = confirm.show(ui, p);
         let cancel = TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked();
-        let accepted = response.clicked() && !response.double_clicked();
+        let accepted = clicked_alone(&response);
         (accepted || cancel).then_some(accepted)
     })
 }
@@ -5133,8 +5138,11 @@ mod tests {
             }
             time += 2.0;
         };
-        click(2, &mut asks, &mut removed);
-        assert!(asks && !removed, "asks {asks}, removed {removed}");
+        for clicks in [2, 3] {
+            asks = false;
+            click(clicks, &mut asks, &mut removed);
+            assert!(asks && !removed, "{clicks} clicks: asks {asks}, removed {removed}");
+        }
         click(1, &mut asks, &mut removed);
         assert!(!asks && removed, "asks {asks}, removed {removed}");
     }

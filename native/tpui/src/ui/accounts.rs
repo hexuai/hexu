@@ -10,7 +10,7 @@ use crate::state::AppState;
 use crate::theme::{Palette, ui_font};
 use crate::ui::plugins::time_until;
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, MenuRow, TextButton, checkbox, confirm_removal, copy_button,
+    ButtonKind, FieldStyle, IconButton, MenuRow, TextButton, checkbox, clicked_alone, confirm_removal, copy_button,
     dialog_scroll, dialog_with_actions, menu_row, menu_separator, muted, paint_spinner, text_field,
 };
 use egui::{Label, RichText, Ui};
@@ -452,7 +452,7 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
                 return TextButton::new(ButtonKind::Secondary, "Keep").show(ui, &p).clicked().then_some(false);
             }
             let response = ui.add_enabled_ui(is_ready || waits, |ui| confirm.show(ui, &p)).inner;
-            let accepted = response.clicked() && !response.double_clicked();
+            let accepted = clicked_alone(&response);
             let decline = if only_shows { "Close" } else { "Cancel" };
             let canceled = label != "Close" && TextButton::new(ButtonKind::Secondary, decline).show(ui, &p).clicked();
             (accepted || canceled).then_some(accepted)

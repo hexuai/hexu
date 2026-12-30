@@ -14,7 +14,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{Action, format_memory, format_rate};
 use crate::ui::widgets::{
-    IconButton, Tone, badge, copy_icon, empty_state, hairline, hover_fill, mark_copied,
+    IconButton, Tone, badge, clicked_alone, copy_icon, empty_state, hairline, hover_fill, mark_copied,
     neutral_fill, paint_cached_text, paint_icon, paint_meter, paint_spinner, paint_truncated_text,
     text_tooltip, tooltip,
 };
@@ -1829,9 +1829,7 @@ fn show_worktrees_card(
             );
             if resp.clicked() && !pruning {
                 if page.prune_armed {
-                    // The question opens under the pointer, so the second half of a double click is
-                    // no answer.
-                    *want_prune = !resp.double_clicked();
+                    *want_prune = clicked_alone(&resp);
                 } else {
                     page.prune_armed = true;
                     page.bump();
