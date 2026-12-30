@@ -961,6 +961,10 @@ Changes: palette-only paint on typing/non-theme arrows; `tracked.rs` dirty count
 
 `perf::keep_in_memory` calls `mlockall` post-1st-frame (4 ms @ 64 MB; requires unlimited `ulimit -l`; unlocks >1/16 RAM until restart). Mouse-down opens tabs (touch/Ctrl+Click/sidebar stay on release; drag-out restores prior chat). Remaining: 2 passes over history (~500 ins/row); GPU switch unmeasured.
 
+### Hover prefetch work counts
+
+In the Linux [hover tests](../../native/tpui/src/state/tab_prefetch/tests.rs), 40 pointer targets at 10 ms intervals send zero history and image requests. A 50 ms stay on an unloaded tab sends one request for up to 100 history entries. The image pass examines at most 24 recent rows and selects at most eight images per batch. The 82-row fixture requests three recent images and skips the old image. The 100-attachment fixture requests eight images, then makes zero duplicate requests after the pointer leaves and returns. A fixture with one inline raster and one attachment measures the same row heights on the first and subsequent frames after a completed prefetch.
+
 ## Spoken words in Vibe Mode
 
 2026-12-29, Xvfb 1440×900 software Vulkan, 6 mock agents, mock mic, `bench-fast`, 2 overlapping runs @ load ~65 (per-0.5 s p50 ins / layout): music `3.80-3.83M / 0.50-0.67 ms`, Space held `3.84-4.05M / 0.56-0.82`, fly+pulse `4.06-4.37M / 0.61-0.86`, >=2 s after `4.07-4.25M / 0.48-0.68` (rises with record notes). UI CPU 1.5-2.8 ms/f (>1 ms); baseline & GPU unmeasured.

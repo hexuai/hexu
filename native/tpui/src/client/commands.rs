@@ -107,6 +107,7 @@ pub enum UiCommand {
         agent_id: String,
         before: Option<TimelineCursor>,
         limit: u32,
+        hover: bool,
     },
     /// Asks for the last entries, or those behind `after`, for the agent graph.
     ReadHistory {
