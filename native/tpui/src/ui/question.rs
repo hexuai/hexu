@@ -189,9 +189,8 @@ pub fn show_question(
             ui.push_id(id, |ui| show_form(ui, p, &mut form, request.input.as_ref(), style)).inner
         })
         .inner;
-    if answer.is_some() {
-        ui.data_mut(|data| data.remove::<Arc<Mutex<Form>>>(id));
-    }
+    // Keep the form in temp data until the request is confirmed resolved so
+    // failed or disconnected permission submissions restore typed answers intact.
     Some(answer)
 }
 

@@ -18,9 +18,9 @@ const KEEP: i64 = 90 * DAY;
 
 #[derive(Default)]
 pub struct Sweep {
-    /// The versions of agents and workspaces, the minute and the count of put off workspaces that
+    /// The versions of agents and workspaces, the minute and the sweep mutation version that
     /// `queue` was made for.
-    key: Option<(u64, u64, i64, usize)>,
+    key: Option<(u64, u64, i64, u64)>,
     queue: Vec<(String, Option<i64>)>,
     /// The workspace whose conversation was asked for.
     loaded: Option<String>,
@@ -43,7 +43,7 @@ const VERDICTS: [(Verdict, Key, &str); 4] = [
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    let key = (state.agents_version, state.workspaces_version, state.frame_now_secs / 60, state.sweep_later.len());
+    let key = (state.agents_version, state.workspaces_version, state.frame_now_secs / 60, state.sweep_version);
     if state.sweep.key != Some(key) {
         state.sweep.queue = state.quiet_workspaces();
         state.sweep.key = Some(key);
@@ -75,7 +75,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             ui.spacing_mut().item_spacing.x = 6.0;
             for (choice, key, label) in VERDICTS {
                 let kind = if choice == Verdict::Keep { ButtonKind::Primary } else { ButtonKind::Secondary };
-                if TextButton::new(kind, label).show(ui, &p).clicked() {
+                let btn = TextButton::new(kind, label).show(ui, &p);
+                // Ignore the second half of a double click so it cannot judge the next workspace.
+                if btn.clicked() && !btn.double_clicked() {
                     verdict = Some(choice);
                 }
                 key_cap(ui, &p, key.name());

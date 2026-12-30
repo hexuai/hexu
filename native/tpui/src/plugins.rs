@@ -405,8 +405,8 @@ pub struct AliasesState {
     pub removing: Option<String>,
     /// What the plugin was asked to store, until it answers.
     pub saving: Option<AliasChange>,
-    /// The `/alias` message that started `saving`.
-    pub unsent: Option<String>,
+    /// The `(agent_id, command)` of the `/alias` message that started `saving`.
+    pub unsent: Option<(Option<String>, String)>,
     /// Why the stored aliases could not be read.
     pub load_error: Option<String>,
     /// Whether the text field takes the focus in the next frame.

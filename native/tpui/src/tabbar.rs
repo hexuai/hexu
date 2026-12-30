@@ -330,19 +330,46 @@ pub fn install_skills(root: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 fn install_skill_file(path: &Path, content: &[u8]) -> io::Result<()> {
+    let existed_before = fs::symlink_metadata(path).is_ok();
+    if let Ok(md) = fs::symlink_metadata(path)
+        && md.file_type().is_symlink()
+        && !path.exists()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} is a broken symlink", path.display()),
+        ));
+    }
+    let created_dir = path.parent().is_some_and(|dir| !dir.exists());
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    if fs::symlink_metadata(path).is_err() {
-        // The name appears with the whole content. A link, unlike a rename, replaces nothing.
-        let temporary = crate::session::write_beside(path, content, 0o644)?;
+    if !existed_before {
+        // The name appears with the whole content. A hard link, unlike a rename, replaces nothing.
+        let temporary = match crate::session::write_beside(path, content, 0o644) {
+            Ok(temp) => temp,
+            Err(err) => {
+                if created_dir && let Some(dir) = path.parent() {
+                    let _ = fs::remove_dir(dir);
+                }
+                return Err(err);
+            }
+        };
         let mut linked = fs::hard_link(&temporary, path);
-        if linked.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::AlreadyExists) {
-            linked = fs::rename(&temporary, path); // A file system without hard links.
+        if linked.as_ref().is_err_and(|error| {
+            error.kind() != io::ErrorKind::AlreadyExists && fs::symlink_metadata(path).is_err()
+        }) {
+            // Filesystem without hard links: only rename if target is still absent.
+            linked = fs::rename(&temporary, path);
         }
         let _ = fs::remove_file(&temporary);
         match linked {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                if created_dir && let Some(dir) = path.parent() {
+                    let _ = fs::remove_dir(dir);
+                }
+                return Err(error);
+            }
             _ => {}
         }
     }

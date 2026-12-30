@@ -47,11 +47,11 @@ pub enum Ask {
     UpdatePlugin { id: String, proposal: Value },
     InstallPlugin(String),
     /// Keep a typed command locally until the plugin answers.
-    Daybreak { agent_id: String, value: bool, command: Option<String> },
+    Daybreak { agent_id: String, value: bool, command: Option<String>, seq: u64 },
     /// The messages waiting for an agent, and every change of them from now on.
     Queue { agent_id: String },
     /// Takes a waiting message back, into the message box if it is to be edited.
-    WithdrawQueued { agent_id: String, message_id: String, edit: bool },
+    WithdrawQueued { agent_id: String, message_id: String, edit: bool, fallback_text: Option<String> },
     /// Sends a waiting message now.
     PromoteQueued { agent_id: String, message_id: String, interrupt: bool },
     Commands(CommandTarget),

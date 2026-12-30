@@ -142,8 +142,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(setConfig, async (input, { paseo }) => {
-    const before = await store.load();
-    const after = await store.setConfig(input.patch);
+    const { before, after } = await store.setConfigWithDiff(input.patch);
     const binaryOrSocketChanged =
       before.config.customBinaryPath !== after.config.customBinaryPath ||
       before.config.customSocketPath !== after.config.customSocketPath;
@@ -151,7 +150,12 @@ export default function contribute(server: PluginServerContext) {
       driver.invalidateCache();
     }
     if (before.config.localControlEnabled && !after.config.localControlEnabled) {
-      await driver.stopLocal(after.config).catch(() => {});
+      const stopRes = await driver.stopLocal(after.config);
+      if (!stopRes.ok) {
+        throw new Error(
+          stopRes.message ?? "Local control was disabled, but stopping the local driver failed.",
+        );
+      }
     }
     return buildStatus(
       {
@@ -189,14 +193,27 @@ export default function contribute(server: PluginServerContext) {
       case "reset_private":
         result = await privateDesktop.reset(state.config, scope);
         break;
-      case "take_control":
+      case "take_control": {
         await store.setTakeover(true, account.label || account.id);
-        await driver.revokeAllSessions(state.config);
-        result = {
-          ok: true,
-          message: "You have control. Agent screen actions are paused.",
-        };
+        const [localRevoke, privateRevoke] = await Promise.all([
+          driver.revokeAllSessions(state.config),
+          privateDesktop.revokeAllSessions(state.config, scope),
+        ]);
+        const failures: string[] = [];
+        if (!localRevoke.ok && localRevoke.error) failures.push(`local: ${localRevoke.error}`);
+        if (!privateRevoke.ok && privateRevoke.error) failures.push(`private desktop: ${privateRevoke.error}`);
+        result =
+          failures.length === 0
+            ? {
+                ok: true,
+                message: "You have control. Agent screen actions are paused.",
+              }
+            : {
+                ok: false,
+                message: `New sessions are paused, but active sessions could not be revoked (${failures.join("; ")}).`,
+              };
         break;
+      }
       case "release_control":
         await store.setTakeover(false, null);
         result = {
@@ -302,16 +319,25 @@ export default function contribute(server: PluginServerContext) {
       !local.running &&
       !local.usingCustomSocket
     ) {
-      const started = await driver.startLocal(state.config);
+      const started = await driver.startLocal(async () => (await store.load()).config);
       if (started.ok) {
-        local = await driver.inspect(state.config, true);
+        local = await driver.inspect((await store.load()).config, true);
       }
     }
 
+    const latestState = await store.load();
+    const latestResolution = resolveTarget({
+      state: latestState,
+      agentId: request.agentId,
+      workspaceId: request.workspaceId,
+      local,
+      privateDesktop: desktop,
+    });
+
     return applySessionOpenCua({
       request,
-      state,
-      resolution,
+      state: latestState,
+      resolution: latestResolution,
       local,
       manifest: driver.getManifest(),
       privateDesktop: desktop,
