@@ -26,6 +26,14 @@ With existing Paseo data, compares daemons and on confirmation stops one daemon 
 
 Installs nothing; shows commands for missing dependencies.
 
+## Find a setting
+
+In **Settings**, press **Ctrl+F** (**Cmd+F** on macOS) to search all levels. Use the up and down arrows to select a result. **Enter** opens the group and **Esc** clears the search.
+
+**Standard** is the default. **Simple** shows everyday controls and **Expert** shows all sections. Choosing a result marked **Switch to Standard** or **Switch to Expert** changes the saved level. Lowering the level keeps hidden values.
+
+Select a sample in **Text and layout** to focus its size slider. Adjust it with the arrow keys. **Appearance** and **Sidebar** share the same density setting. The **Chat** preview uses the reading width from **Text and layout** and the agent steps from **Better Paseo**.
+
 ## Connect to a daemon
 
 Start a daemon (`tp start`, `paseo daemon start`, or archived `paseo-bun daemon start` for [Paseo](https://github.com/getpaseo/paseo)/[Paseo Bun](https://github.com/maci0/paseo-bun)), then run `./builds/tpui/tpui --url ws://127.0.0.1:6767/ws` (or `tpui` on `PATH`, or another WebSocket URL). Tabs, groups, and splits restore per daemon.
@@ -35,7 +43,8 @@ Start a daemon (`tp start`, `paseo daemon start`, or archived `paseo-bun daemon 
 Open via **Settings → Local daemon**, sidebar host switcher, **Settings → Connection**, or **Ctrl+K → Local daemon** (wraps [`tp`](daemon.md#commands)):
 - **Lifecycle:** state, PID, listen address, release tag, active Linux cgroup limits; **Start**, **Restart**, **Stop** (last two confirm and warn on active agents).
 - **Config:** edit/reset `memory`, `cpu`, `swap`, `tasks`, `sandbox`, mounts (limits apply next start/restart; mounts require stop+start).
-- **Diagnostics:** copy `tp logs`, run `tp doctor` / `tp migrate --dry-run` (confirmed safe fixes without `--include-daemon`), inspect releases, confirm `tp rollback`.
+- **Diagnostics:** copy `tp logs`, run `tp doctor` / `tp migrate --dry-run` (confirmed safe fixes without `--include-daemon`).
+- **Installed releases** lists local versions. Rolling back requires confirmation.
 
 ## Terminals and browser tabs
 
@@ -120,7 +129,7 @@ Setup wizard **Choose sessions** opens importer after **Finish**; **Start fresh*
 
 **Tools → Agent arena** runs a prompt on agents A and B plus a judge (picking provider and model for each, plus a workspace if outside one); all share workspace permissions (asked for written answers only) and may incur charges. Round stays in current client; chats save in workspace titled by role+question. Verdict leads; **Show all** expands answers.
 
-Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake in **Settings → Motion → Animate the interface**; hide duel/audio via header image button or **Zen mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/battle SFX (result/crowd only without animation). Remembers last providers/models/mute across arenas/restarts; duel toggle shared. Clickable pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
+Duel themes (**Gladiators**, **Pirates**, **Samurai**, **Space**, **Wild West**): text strikes, thinking charges, tool calls trigger named moves (HP/MP decorative); judge's 1st line names winner (loser meets lions/sharks/dragons/aliens/crocodiles; ties spare both). Disable flash/shake in **Settings → Appearance → Motion → Animate the interface**; hide duel/audio via header image button or **Zen mode** (keeps pref). Starts muted; speaker enables fighters/announcer/crowd/battle SFX (result/crowd only without animation). Remembers last providers/models/mute across arenas/restarts; duel toggle shared. Clickable pre-round scene (poke fighter, pet beast, ask judge) hides 9 secrets.
 
 ![A samurai has won a round. The verdict and both answers follow below the duel](../images/screenshots/tpui-arena.png)
 
@@ -150,8 +159,9 @@ First scan reads all transcripts + Paseo history (minutes); open TPUI refreshes 
 
 ## Budgets and voice
 
-- **Settings → Budgets:** per-session token/USD caps (unlimited default); warns/requests stop while connected (providers may omit/round/delay totals, allowing overshoot).
-- **Settings → Voice:** empty-box hold-Space delay (default 2.0 s), local (`sherpa-onnx`, downloadable/removable `transcribe.cpp` GGUF) or OpenAI-compatible dictation/voice models, device (`Auto`/`GPU`/`CPU`), benchmark presets.
+**Settings → Budgets** sets token and US dollar limits per session. **Reset to default** clears the draft limits. Choose **Apply budgets** to save. While connected, TPUI warns or requests a stop at the limit. Providers can omit, round or delay totals, so usage can exceed the limit.
+
+In **Settings → Voice**, **Test input** checks the system microphone locally for three seconds. **Hold Space to dictate** sets the delay in an empty message box (2.0 seconds by default). Choose a benchmark preset or configure the device (Auto, GPU or CPU) and provider. Models can run locally (sherpa-onnx or downloadable transcribe.cpp GGUF) or on an OpenAI-compatible service.
 
 ## Plugins and YOLO mode
 
@@ -230,7 +240,7 @@ Sidebar palette icon previews themes on hover (click saves, Esc cancels); also *
 | --- | --- |
 | ![A conversation and its changes in the Windows Vista Aero theme](../images/screenshots/tpui-vista-aero.png) | ![A conversation and its changes in the macOS Liquid Glass theme](../images/screenshots/tpui-liquid-glass.png) |
 
-Double-click side-panel edge to fit visible text. Animations (slides, folds, rows/tabs/streams, curtain themes, composer light closing into rings: green done, amber question, red failure) are interactive from frame 1; disable in **Settings → Motion**.
+Double-click side-panel edge to fit visible text. Animations (slides, folds, rows/tabs/streams, curtain themes, composer light closing into rings: green done, amber question, red failure) are interactive from frame 1; disable in **Settings → Appearance → Motion**.
 
 Animated frames sync to refresh. Disabling **Settings → Appearance → VSync** redraws focused windows uncapped (more power, possible tearing; `--renderer glow` needs restart, ignored on Wayland). **Max FPS** (`Uncapped`, presets, 15-1000) caps animated repaints without waking idle frames or delaying input (min with VSync).
 

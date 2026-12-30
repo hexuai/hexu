@@ -1698,7 +1698,7 @@ pub fn show_settings(
     use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
     let before = (*is_on, settings.clone());
     let mut todo = Vec::new();
-    section_heading(ui, p, "Bug reports", "What TPUI does after a crash, and with the bugs that you report.");
+    crate::ui::settings::group_heading(ui, p, Icon::Bug, "Bug reports", "Choose how TPUI handles crashes and reports you file.");
     card(ui, p, |ui| {
         setting_row(ui, p, "Bug reports", "Keeps a log of each crash and can have an agent look for the cause.", |ui| {
             toggle_switch(ui, p, is_on, "Bug reports");
@@ -1713,14 +1713,18 @@ pub fn show_settings(
     if !*is_on {
         return (before != (*is_on, settings.clone()), None);
     }
+    if settings.publishes_alone() {
+        ui.add_space(10.0);
+        crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Warning, "TPUI can publish to GitHub without asking. Review automatic steps below.");
+    }
     section_gap(ui);
-    section_heading(ui, p, "Steps", "How far it goes, and what it does without you.");
+    section_heading(ui, p, "Steps", "Choose which steps need your approval.");
     card(ui, p, |ui| {
         show_steps(ui, p, settings);
         show_asks_anyway(ui, p, view.reports.asks_anyway(settings, providers, view.features));
     });
     section_gap(ui);
-    section_heading(ui, p, "Agent", "Who does the work.");
+    section_heading(ui, p, "Agent", "Choose the investigator, time limit and working folder.");
     card(ui, p, |ui| {
         if show_agent(ui, p, settings, providers, view) {
             todo.push(Do::Act(Action::Check));
@@ -1742,7 +1746,7 @@ pub fn show_settings(
         });
     });
     section_gap(ui);
-    section_heading(ui, p, "GitHub", "TPUI publishes with the account that the GitHub CLI is signed in with. The agent never does.");
+    section_heading(ui, p, "GitHub", "Only TPUI publishes, using your GitHub CLI account.");
     card(ui, p, |ui| {
         show_repository(ui, p, settings);
         row_rule(ui, p);
@@ -1759,7 +1763,7 @@ pub fn show_settings(
         });
     });
     section_gap(ui);
-    section_heading(ui, p, "Privacy", "What TPUI takes out of logs and texts. Tokens, passwords and keys always go.");
+    section_heading(ui, p, "Privacy", "TPUI always removes tokens, passwords and keys from logs and text.");
     card(ui, p, |ui| {
         setting_row(ui, p, "Remove personal data", "Names, paths, email and network addresses, and the name of this computer.", |ui| {
             toggle_switch(ui, p, &mut settings.remove_personal, "Remove personal data");
@@ -1782,7 +1786,7 @@ pub fn show_settings(
         show_checks(ui, p, &checks, view.reports.is_checking(), &mut todo);
     });
     section_gap(ui);
-    section_heading(ui, p, "Try it", "Makes a thread of TPUI crash. The app goes on, and nothing is published.");
+    section_heading(ui, p, "Try it", "Crash one thread to test reporting. The app stays open and publishes nothing.");
     card(ui, p, |ui| {
         if TextButton::new(ButtonKind::Secondary, "Make a test crash").icon(Icon::Bug).show(ui, p).clicked() {
             todo.push(Do::Act(Action::TestCrash));
