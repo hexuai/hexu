@@ -6,7 +6,7 @@ use super::settings::{
 use super::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, badge, busy_button, card,
     confirm_dialog, copy_button, fact_row, fold_row, growing_field_with_id, loading_mark, loading_row, muted, notice,
-    page, page_header, segmented_control, text_field,
+    page, page_header, segmented_control, text_field, tooltip,
 };
 use crate::display::home_relative;
 use crate::icons::Icon;
@@ -374,7 +374,7 @@ pub(super) fn entrance(ui: &mut Ui, state: &mut AppState) {
     if let Some(reason) = blocked {
         response = response.on_disabled_hover_text(reason);
     } else if let Some(folder) = old.filter(|_| state.microvm.result.is_some() || state.microvm.output.is_some()) {
-        response = response.on_hover_text(format!("Closes the finished job in {folder}"));
+        response = tooltip(response, &state.palette, &format!("Closes the finished job in {folder}"), None);
     }
     if response.clicked() {
         state.microvm = Panel {

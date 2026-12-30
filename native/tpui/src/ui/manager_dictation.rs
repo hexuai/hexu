@@ -6,11 +6,12 @@ use crate::icons::Icon;
 use crate::manager::{Attachment, DictationContext};
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::subagents::pill_frame;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, confirm_dialog, growing_field_with_id,
-    text_field,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, cached_no_wrap_galley, confirm_dialog,
+    growing_field_with_id, loading_row, paint_icon, row_galley_top, text_field, tooltip,
 };
-use egui::{Id, Key, Modifiers, Pos2, RichText, Role, Stroke, Ui, WidgetInfo};
+use egui::{Color32, Id, Key, Modifiers, Pos2, Rect, RichText, Role, Sense, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
 
 /// Minimum hold to finish recording on release.
@@ -68,7 +69,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         // Escape closes the whole prompt.
         show_dictation_strip(ui, state, &p, Some(&listening), false);
         if waiting {
-            ui.label("Opening Manager. Press Esc to cancel.");
+            loading_row(ui, &p, &format!("Opening {}. Press Esc to cancel.", state.manager_display_name()));
         }
         let draft = &mut state.manager.dictation;
         show_context(ui, &p, &mut draft.context, &mut draft.preview);
@@ -120,6 +121,43 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     ctx.request_repaint();
 }
 
+enum ContextAction {
+    Preview,
+    Remove,
+}
+
+/// One thing that goes with the message, with a button that leaves it out.
+fn context_pill(ui: &mut Ui, p: &Palette, item: Attachment, label: &str, open: bool) -> Option<ContextAction> {
+    const MARK: f32 = 19.0;
+    const CROSS: f32 = 18.0;
+    let icon = match item {
+        Attachment::Active => Icon::Eye,
+        Attachment::Selection => Icon::Quote,
+        Attachment::Tabs => Icon::MessageSquare,
+        Attachment::Splits => Icon::Columns2,
+        Attachment::BrowserTabs => Icon::Globe,
+        Attachment::Terminals => Icon::SquareTerminal,
+        Attachment::Panels => Icon::PanelRight,
+    };
+    let text = cached_no_wrap_galley(ui.painter(), label, ui_font(Weight::Regular, 12.0), Color32::PLACEHOLDER);
+    let (rect, pill, color) = pill_frame(ui, p, MARK + text.size().x + CROSS, open);
+    let middle = rect.center().y;
+    paint_icon(ui, icon, Pos2::new(rect.left() + 7.0, middle), 13.0, color);
+    let top = row_galley_top(ui.painter(), middle, &text);
+    ui.painter().galley(Pos2::new(rect.left() + MARK, top), text, color);
+    pill.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), open, label));
+    let at = Pos2::new(rect.right() - 5.0, middle);
+    let cross = ui.interact(Rect::from_center_size(at, Vec2::splat(18.0)), pill.id.with("remove"), Sense::click());
+    let name = format!("Remove {label}");
+    cross.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &name));
+    paint_icon(ui, Icon::X, at, 12.0, if cross.hovered() || cross.has_focus() { p.foreground } else { p.foreground_muted });
+    if tooltip(cross, p, &name, None).clicked() {
+        return Some(ContextAction::Remove);
+    }
+    let tip = if open { "Hide what is sent" } else { "Show what is sent" };
+    tooltip(pill, p, tip, None).clicked().then_some(ContextAction::Preview)
+}
+
 fn show_context(
     ui: &mut Ui,
     p: &Palette,
@@ -136,38 +174,17 @@ fn show_context(
     );
     let mut remove = None;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         for (item, label, _) in context.items() {
-            ui.push_id(item, |ui| {
-                let selected_text = item == Attachment::Selection;
-                egui::Frame::new()
-                    .fill(p.surface2)
-                    .stroke(if selected_text { Stroke::new(1.0, p.accent) } else { Stroke::NONE })
-                    .corner_radius(11)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            let mut details = TextButton::new(ButtonKind::Ghost, label);
-                            if selected_text {
-                                details = details.icon(Icon::Quote);
-                            }
-                            let details = details.show(ui, p)
-                                .on_hover_text("Preview attachment");
-                            if details.clicked() {
-                                *preview = (*preview != Some(item)).then_some(item);
-                            }
-                            let close = TextButton::new(ButtonKind::Ghost, "×").show(ui, p);
-                            let name = format!("Remove {label}");
-                            close.widget_info(|| {
-                                WidgetInfo::labeled(Role::Button, ui.is_enabled(), &name)
-                            });
-                            if close.on_hover_text(name).clicked() {
-                                remove = Some(item);
-                            }
-                        });
-                    });
-            });
+            // In a child `Ui` they would never wrap, and widen the dialog.
+            match context_pill(ui, p, item, label, *preview == Some(item)) {
+                Some(ContextAction::Preview) => *preview = (*preview != Some(item)).then_some(item),
+                Some(ContextAction::Remove) => remove = Some(item),
+                None => {}
+            }
         }
     });
+    ui.add_space(4.0);
     if let Some(item) = remove {
         context.remove(item);
         if *preview == Some(item) {
@@ -247,6 +264,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn context_that_is_too_wide_goes_on_in_the_next_row() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        let mut context = DictationContext::capture(&state, Some("highlighted text"));
+        let out = ctx.run_ui(Default::default(), |ui| {
+            ui.set_max_width(260.0);
+            show_context(ui, &state.palette, &mut context, &mut None);
+            assert!(ui.min_rect().width() <= 260.0, "{:?}", ui.min_rect());
+        });
+        let nodes = out.platform_output.accesskit_update.as_ref().unwrap().nodes.iter();
+        let removes = nodes.filter(|(_, node)| node.label().is_some_and(|label| label.starts_with("Remove ")));
+        let rows: std::collections::BTreeSet<_> = removes.filter_map(|(_, node)| Some(node.bounds()?.y0 as i32)).collect();
+        out.drop_without_applying_deltas();
+        assert!(rows.len() > 1, "{rows:?}");
+    }
+
+    #[test]
     fn manager_dictation_removes_an_individual_attachment_through_the_overlay() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -276,7 +310,7 @@ mod tests {
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
         let (node, _) = nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Remove Selected chat text (16 chars)"))
+            .find(|(_, node)| node.label() == Some("Remove Selected text · 16 characters"))
             .expect("selection has an accessible remove button");
         render(vec![egui::Event::AccessKitActionRequest(
             egui::accesskit::ActionRequest {

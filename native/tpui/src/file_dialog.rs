@@ -32,7 +32,7 @@ pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     let spawned = std::thread::Builder::new()
         .name("avatar dialog".into())
         .spawn(move || {
-            let result = match platform::pick("Choose owner avatar", false) {
+            let result = match platform::pick("Choose your avatar", false) {
                 Ok(paths) => match paths.into_iter().next() {
                     None => Ok(None),
                     Some(path) => std::fs::read(&path)

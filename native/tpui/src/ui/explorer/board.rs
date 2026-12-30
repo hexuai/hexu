@@ -17,8 +17,9 @@ use crate::toast::Toast;
 use crate::ui::composer::take_enter;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, context_menu, copy_button,
-    elided_galley, empty_state, growing_field_with_id, hairline, menu_row, menu_separator, muted,
+    elided_galley, empty_state, growing_field_with_id, hairline, hover_fill, menu_row, menu_separator, muted,
     notice, paint_hover, paint_icon, paint_truncated_text, search_field, segmented_control,
+    tooltip,
 };
 use content::{ReferencePicker, attachment_chip, render_extras};
 use egui::{
@@ -30,6 +31,8 @@ use fastframe_fonts::Weight;
 const AVATAR_SIZE: f32 = 26.0;
 const MEMBER_AVATAR_SIZE: f32 = 30.0;
 const MINI_AVATAR_SIZE: f32 = 16.0;
+/// Width of the two buttons on a post under the pointer.
+const POST_ACTIONS: f32 = 50.0;
 const TEXT_LEFT: f32 = MARGIN + AVATAR_SIZE + 10.0;
 /// Maximum height of a long post in the main feed before showing "Show more".
 const COLLAPSED_POST_MAX_H: f32 = 220.0;
@@ -434,11 +437,12 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 copy_post_link(ui, p, &workspace, &root_post);
                 let pin_icon = if is_pinned { Icon::PinOff } else { Icon::Pin };
                 let pin_label = if is_pinned { "Unpin topic" } else { "Pin topic" };
-                if IconButton::new(pin_icon, pin_label).show(ui, p).clicked() {
+                if IconButton::new(pin_icon, pin_label).small().show(ui, p).clicked() {
                     action = Some(PostAction::TogglePin(root_id));
                 }
                 if let Some(target) = open_target_for_post(&state.agents, &members_snapshot, &root_post)
                     && IconButton::new(Icon::MessageSquare, "Open conversation")
+                        .small()
                         .show(ui, p)
                         .clicked()
                 {
@@ -449,7 +453,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 
         if let Some(reason) = &board.pin_error {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(MARGIN as i8, 4)).show(ui, |ui| {
-                notice(ui, p, Icon::TriangleAlert, Tone::Danger, reason);
+                notice(ui, p, Icon::CircleAlert, Tone::Danger, reason);
             });
         }
 
@@ -461,7 +465,8 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 area.show(ui, |ui| {
                     let thread = egui::Frame::new().inner_margin(12).show(ui, |ui| {
                         // Root post header with JRPG avatar
-                        ui.horizontal(|ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
                             let (av_rect, av_resp) = ui.allocate_exact_size(
                                 Vec2::splat(28.0),
                                 if root_post.agent_id.is_none() { Sense::click() } else { Sense::hover() },
@@ -480,7 +485,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                     egui::WidgetInfo::labeled(
                                         egui::Role::Button,
                                         true,
-                                        "Customize owner avatar",
+                                        "Change your avatar",
                                     )
                                 });
                                 if av_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -509,16 +514,12 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                     format!("#{}", root_post.display_number()),
                                 ];
                                 ui.label(muted(p, time.join("  ·  ")));
+                                if !root_post.recipients.is_empty() {
+                                    let names = root_post.recipients.iter().map(|id| member_name_from(&members_snapshot, id));
+                                    ui.label(muted(p, format!("To {}", names.collect::<Vec<_>>().join(", "))));
+                                }
                             });
                         });
-                        if !root_post.recipients.is_empty() {
-                            let names: Vec<_> = root_post
-                                .recipients
-                                .iter()
-                                .map(|id| member_name_from(&members_snapshot, id))
-                                .collect();
-                            ui.label(muted(p, format!("To {}", names.join(", "))));
-                        }
                         ui.add_space(10.0);
                         render_post_markdown(
                             ui,
@@ -564,28 +565,32 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                                         egui::WidgetInfo::labeled(
                                             egui::Role::Button,
                                             true,
-                                            "Customize owner avatar",
+                                            "Change your avatar",
                                         )
                                     });
                                     if av_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                         action = Some(PostAction::OpenOwnerAvatarPicker);
                                     }
                                 }
+                                ui.add_space(8.0);
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 3.0;
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(&reply.author)
-                                                .font(ui_font(Weight::SemiBold, 14.0))
-                                                .color(p.foreground),
-                                        );
-                                        let day = reply.at.map(|(_, d)| day_label(d, today)).unwrap_or_default();
-                                        ui.label(muted(p, format!("{day} {}  ·  #{}", reply.clock, reply.display_number())));
+                                    ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
                                         copy_post_link(ui, p, &workspace, reply);
+                                        let day = reply.at.filter(|(_, day)| *day != today);
+                                        let day = day.map(|(_, day)| format!("{} ", day_label(day, today))).unwrap_or_default();
+                                        ui.label(muted(p, format!("{day}{}  ·  #{}", reply.clock, reply.display_number())));
                                         if board.highlighted_post == Some(reply.id) {
                                             ui.label(RichText::new("Linked message").color(p.accent_text()));
                                         }
-                                    });
+                                        let name = RichText::new(&reply.author)
+                                            .font(ui_font(Weight::SemiBold, 14.0))
+                                            .color(p.foreground);
+                                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                            ui.add(egui::Label::new(name).truncate());
+                                        });
+                                    }));
                                     render_post_markdown(
                                         ui,
                                         p,
@@ -643,7 +648,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             egui::Frame::new()
                 .inner_margin(egui::Margin::symmetric(MARGIN as i8, 4))
                 .show(ui, |ui| {
-                    notice(ui, p, Icon::TriangleAlert, Tone::Danger, reason);
+                    notice(ui, p, Icon::CircleAlert, Tone::Danger, reason);
                 });
         }
 
@@ -868,9 +873,9 @@ fn owner_avatar_button(
     }
     paint_member_avatar(ui, p, rect, None, owner_avatar, owner_rev, 5.0);
     resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, "Customize owner avatar")
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Change your avatar")
     });
-    resp.on_hover_text("Customize owner avatar")
+    tooltip(resp, p, "Change your avatar", None)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
@@ -904,7 +909,7 @@ fn owner_avatar_picker(
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Owner avatar")
+                            RichText::new("Your avatar")
                                 .font(ui_font(Weight::SemiBold, 12.5))
                                 .color(p.foreground),
                         );
@@ -934,7 +939,7 @@ fn owner_avatar_picker(
                         {
                             action = AvatarPickerAction::PasteImage;
                         }
-                        if TextButton::new(ButtonKind::Secondary, "Reroll JRPG")
+                        if TextButton::new(ButtonKind::Secondary, "New portrait")
                             .icon(Icon::Sparkles)
                             .show(ui, p)
                             .clicked()
@@ -954,7 +959,7 @@ fn owner_avatar_picker(
             });
             if let Some(reason) = error {
                 ui.add_space(6.0);
-                notice(ui, p, Icon::TriangleAlert, Tone::Danger, reason);
+                notice(ui, p, Icon::CircleAlert, Tone::Danger, reason);
             }
         });
     action
@@ -1072,7 +1077,6 @@ fn show_pinned_strip(
         .inner_margin(egui::Margin::symmetric(MARGIN as i8, 6))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            let header_label = format!("Pinned ({})", pinned_posts.len());
             let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width(), ui_row(24.0)),
                 Sense::click(),
@@ -1086,14 +1090,17 @@ fn show_pinned_strip(
                 12.0,
                 p.accent_text(),
             );
-            paint_truncated_text(
-                ui.painter(),
-                hdr_rect.left() + 24.0,
-                hdr_rect.center().y,
-                hdr_rect.width() - 48.0,
-                &header_label,
-                ui_font(Weight::SemiBold, 12.0),
-                p.foreground,
+            let left = hdr_rect.left() + 24.0;
+            let title = ui_font(Weight::SemiBold, 12.0);
+            let title = paint_truncated_text(
+                ui.painter(), left, hdr_rect.center().y, hdr_rect.width() - 64.0, "Pinned", title, p.foreground,
+            );
+            ui.painter().text(
+                Pos2::new(left + title + 6.0, hdr_rect.center().y),
+                Align2::LEFT_CENTER,
+                pinned_posts.len(),
+                ui_font(Weight::Regular, 12.0),
+                p.foreground_muted,
             );
             paint_icon(
                 ui,
@@ -1103,7 +1110,8 @@ fn show_pinned_strip(
                 p.foreground_muted,
             );
             hdr_resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, true, *open, &header_label)
+                let label = plural(pinned_posts.len(), "pinned post");
+                egui::WidgetInfo::selected(egui::Role::Button, true, *open, label)
             });
             if hdr_resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1285,6 +1293,7 @@ fn render_post_markdown(
         ui.scope(|ui| doc.render(ui, p, style, cwd));
     }
     if let Some((_, extras)) = post.rich_body.as_deref() {
+        ui.add_space(4.0);
         render_extras(ui, p, extras, attachment_root);
     }
 }
@@ -1341,11 +1350,14 @@ fn composer(
                     for (index, file) in draft.attachments.iter().enumerate() {
                         ui.push_id(index, |ui| {
                             ui.horizontal(|ui| {
+                                ui.scope(|ui| {
+                                    ui.set_max_width(ui.available_width() - ui_row(CONTROL_HEIGHT));
+                                    attachment_chip(ui, p, file, attachment_root);
+                                });
                                 let label = format!("Remove {}", file.name);
                                 if IconButton::new(Icon::X, &label).show(ui, p).clicked() {
                                     remove = Some(index);
                                 }
-                                attachment_chip(ui, p, file, attachment_root);
                             });
                         });
                     }
@@ -1364,7 +1376,7 @@ fn composer(
             } else {
                 "Attachments require a local workspace folder"
             };
-            if attach.on_disabled_hover_text(hint).on_hover_text(hint).clicked()
+            if tooltip(attach.on_disabled_hover_text(hint), p, hint, None).clicked()
                 && let Some(cwd) = attachment_root
             {
                 draft.stage(ui.ctx(), cwd.to_owned(), || match crate::file_dialog::pick_board_files() {
@@ -1506,7 +1518,8 @@ fn post_list(
         return None;
     }
     let is_searching = !board.query.trim().is_empty();
-    let full = ui.available_width();
+    let bar = if board.scrolls { crate::win2k::scroll_bar_room() } else { 0.0 };
+    let full = ui.available_width() - bar;
     let width = (full - TEXT_LEFT - MARGIN - 4.0).max(40.0);
     let key = [
         width.to_bits(),
@@ -1582,7 +1595,6 @@ fn post_list(
 
     let mut action: Option<PostAction> = None;
     let mut height_changed = false;
-    let list = ui.available_rect_before_wrap();
     let jumps = std::mem::take(&mut board.jump);
     board.follow |= jumps;
     let mut area = scroll().stick_to_bottom(board.follow && jump_target_y.is_none());
@@ -1676,7 +1688,8 @@ fn post_list(
         })
     });
 
-    if height_changed {
+    let scrolls = output.content_size.y > output.inner_rect.height();
+    if height_changed || std::mem::replace(&mut board.scrolls, scrolls) != scrolls {
         ui.ctx().request_repaint();
     }
 
@@ -1696,8 +1709,8 @@ fn post_list(
             count => format!("{count} new posts"),
         };
         let place = Rect::from_center_size(
-            Pos2::new(list.center().x, output.inner_rect.bottom() - ui_row(24.0)),
-            Vec2::new(ui_row(140.0).min(list.width()), ui_row(CONTROL_HEIGHT)),
+            output.inner_rect.center_bottom() - Vec2::new(0.0, ui_row(24.0)),
+            Vec2::new(ui_row(140.0).min(output.inner_rect.width()), ui_row(CONTROL_HEIGHT)),
         );
         let layout = Layout::top_down(Align::Center);
         let mut over = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(layout));
@@ -1810,7 +1823,7 @@ fn post_row(
                 Sense::click(),
             );
             av_resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, "Customize owner avatar")
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Change your avatar")
             });
             if av_resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1822,7 +1835,7 @@ fn post_row(
 
         let small = ui_font(Weight::Regular, 11.5);
         let stamp_right = if is_hot {
-            left + width - ui_row(50.0)
+            rect.right() - MARGIN - POST_ACTIONS - 6.0
         } else {
             left + width
         };
@@ -1877,31 +1890,6 @@ fn post_row(
         );
     }
 
-    // Hover quick actions (Pin/Unpin + Reply in thread) in top-right of post row.
-    if is_hot {
-        let actions_rect = Rect::from_min_size(
-            Pos2::new(rect.right() - MARGIN - ui_row(48.0), rect.top() + ui_row(4.0)),
-            Vec2::new(ui_row(48.0), ui_row(22.0)),
-        );
-        let mut act_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(actions_rect)
-                .layout(Layout::right_to_left(Align::Center)),
-        );
-        act_ui.spacing_mut().item_spacing.x = 2.0;
-        let pin_icon = if is_pinned { Icon::PinOff } else { Icon::Pin };
-        let pin_tip = if is_pinned { "Unpin topic" } else { "Pin topic" };
-        if IconButton::new(pin_icon, pin_tip).show(&mut act_ui, p).clicked() {
-            action = Some(PostAction::TogglePin(post.id));
-        }
-        if IconButton::new(Icon::MessageSquare, "Reply in thread")
-            .show(&mut act_ui, p)
-            .clicked()
-        {
-            action = Some(PostAction::OpenThread(post.id));
-        }
-    }
-
     // Render Markdown body with optional smooth collapse for very long posts.
     let max_body_h = ui_row(COLLAPSED_POST_MAX_H);
     let body_rect = Rect::from_min_size(
@@ -1953,6 +1941,37 @@ fn post_row(
             action = Some(PostAction::ToggleExpand(post.id));
         }
         measured_body_h += ui_row(22.0);
+    }
+
+    // Hover quick actions (Pin/Unpin + Reply in thread) in top-right of post row, over the text of a
+    // post without a header.
+    if is_hot {
+        let actions_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - MARGIN - POST_ACTIONS, rect.top() + ui_row(4.0) + 1.0),
+            Vec2::new(POST_ACTIONS, 24.0),
+        );
+        if !is_first {
+            let under = ui.stack().bg_color().blend(hover_fill(p));
+            ui.painter().rect_filled(actions_rect.expand2(Vec2::new(4.0, 0.0)), 5.0, under);
+        }
+        let mut act_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(actions_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        act_ui.spacing_mut().item_spacing.x = 2.0;
+        let pin_icon = if is_pinned { Icon::PinOff } else { Icon::Pin };
+        let pin_tip = if is_pinned { "Unpin topic" } else { "Pin topic" };
+        if IconButton::new(pin_icon, pin_tip).small().show(&mut act_ui, p).clicked() {
+            action = Some(PostAction::TogglePin(post.id));
+        }
+        if IconButton::new(Icon::MessageSquare, "Reply in thread")
+            .small()
+            .show(&mut act_ui, p)
+            .clicked()
+        {
+            action = Some(PostAction::OpenThread(post.id));
+        }
     }
 
     // Thread reply summary bar (participant JRPG mini-avatars + reply count).
@@ -2052,7 +2071,7 @@ fn post_row(
                 p,
                 MenuRow {
                     icon: Some(Icon::Sparkles),
-                    label: "Customize owner avatar",
+                    label: "Change your avatar",
                     ..Default::default()
                 },
             )
@@ -2266,6 +2285,18 @@ mod tests {
 
         /// What the accessible parts say, and where they are.
         fn draw(&mut self, events: Vec<egui::Event>) -> Vec<(String, Pos2)> {
+            let tree = self.draw_tree(events);
+            let nodes = tree.nodes.iter().filter_map(|(_, node)| {
+                let (label, at) = (node.label().or(node.value())?, node.bounds()?);
+                Some((
+                    label.to_owned(),
+                    Pos2::new((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0),
+                ))
+            });
+            nodes.collect()
+        }
+
+        fn draw_tree(&mut self, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
             let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0));
             let input = egui::RawInput {
                 screen_rect: Some(screen),
@@ -2281,16 +2312,8 @@ mod tests {
                 .accesskit_update
                 .take()
                 .expect("an accessibility tree");
-            let nodes = tree.nodes.iter().filter_map(|(_, node)| {
-                let (label, at) = (node.label().or(node.value())?, node.bounds()?);
-                Some((
-                    label.to_owned(),
-                    Pos2::new((at.x0 + at.x1) as f32 / 2.0, (at.y0 + at.y1) as f32 / 2.0),
-                ))
-            });
-            let nodes = nodes.collect();
             out.drop_without_applying_deltas();
-            nodes
+            tree
         }
 
         fn settle(&mut self) -> Vec<(String, Pos2)> {
@@ -2488,14 +2511,14 @@ mod tests {
         page.state.board.receive(watch, Ok(feed));
 
         // Swarm header, pinned strip, and thread reply pill all render cleanly.
-        assert!(page.has("Pinned (1)"));
+        assert!(page.has("1 pinned post"));
         assert!(page.has("Board UI"));
         assert!(page.has("Open thread for post 1 (1 reply)"));
 
         // Owner avatar picker opens, rerolls JRPG seed, and resets cleanly.
-        page.click("Customize owner avatar");
+        page.click("Change your avatar");
         assert!(page.state.board.avatar_picker_open);
-        page.click("Reroll JRPG");
+        page.click("New portrait");
         assert!(matches!(
             page.state.config.owner_avatar,
             OwnerAvatarConfig::Seed { .. }
@@ -2533,6 +2556,38 @@ mod tests {
     }
 
     #[test]
+    fn the_link_menu_has_rows_of_one_width_and_adds_what_is_picked() {
+        let mut page = Page::new(json!([post(1, 3, "The parser is done.")]));
+        for (id, name) in [("w", "Checkout"), ("sibling", "A sibling with quite a long name")] {
+            page.state.workspaces.insert(id.into(), crate::protocol::WorkspaceDescriptor {
+                id: id.into(),
+                name: name.into(),
+                project_id: Some("shop".into()),
+                ..Default::default()
+            });
+        }
+        page.click("Link");
+        page.settle();
+        let rows = |page: &mut Page| {
+            let out = page.draw_tree(Vec::new());
+            let row = |label: &str| {
+                let node = out.nodes.iter().find(|(_, node)| node.label() == Some(label));
+                node.unwrap_or_else(|| panic!("no row {label:?}")).1.bounds().unwrap()
+            };
+            ["Checkout", "A sibling with quite a long name", "#1 · The parser is done."].map(row)
+        };
+        let [short, long, message] = rows(&mut page);
+        assert_eq!((short.x0, short.x1), (long.x0, long.x1));
+        assert_eq!((short.x0, short.x1), (message.x0, message.x1));
+        page.click("A sibling with quite a long name");
+        let link = Reference::Board { workspace: "sibling".into(), post: None };
+        assert_eq!(
+            page.state.board.drafts["w"].text,
+            link.markdown("A sibling with quite a long name board"),
+        );
+    }
+
+    #[test]
     fn board_conversation_references_select_agent_and_queue_message_jump() {
         let mut page = Page::new(json!([]));
         let snapshot = crate::protocol::AgentSnapshot { id: "target".into(), ..Default::default() };
@@ -2543,6 +2598,42 @@ mod tests {
             assert_eq!(page.state.selected_agent_id.as_deref(), Some("target"));
             assert_eq!(page.state.pending_timeline_jump, row.map(|row| ("target".into(), row)));
         }
+    }
+
+    #[test]
+    fn long_files_and_links_of_a_post_end_inside_the_panel() {
+        let name = format!("{}.pdf", "notes of the second review ".repeat(6).trim_end());
+        let file = crate::board::Attachment::stage("/unused", &name, b"document").unwrap();
+        let link = Reference::Board { workspace: "w".into(), post: Some(9) };
+        let link = link.markdown(&"a post about the checkout ".repeat(6));
+        let mut page = Page::new(json!([post(1, 3, &format!("Read this.\n\n{}\n\n{link}", file.markdown()))]));
+        page.settle();
+        let tree = page.draw_tree(Vec::new());
+        for start in ["notes of", "a post about"] {
+            let chip = tree.nodes.iter().find(|(_, node)| node.label().is_some_and(|label| label.starts_with(start)));
+            let bounds = chip.unwrap_or_else(|| panic!("no chip {start:?}")).1.bounds().unwrap();
+            assert!(bounds.x1 <= f64::from(800.0 - MARGIN), "{start:?} ends at {}", bounds.x1);
+        }
+    }
+
+    #[test]
+    fn posts_and_the_scroll_bar_of_a_classic_theme_fit_beside_each_other() {
+        let text = "A post with several lines of text.\n\n".repeat(8);
+        let posts: Vec<_> = (1..=9).map(|id| post(id, 10 - id as i64, &text)).collect();
+        let mut page = Page::new(json!(posts));
+        let palette = crate::theme::Palette::for_theme(crate::theme::ThemeKind::WinXp);
+        page.state.palette = palette;
+        crate::theme::apply_palette(&page.ctx, "test", palette, &Default::default());
+        crate::winxp::set_active(true);
+        page.settle();
+        let tree = page.draw_tree(Vec::new());
+        crate::winxp::set_active(false);
+        let bounds = |(_, node): &(egui::accesskit::NodeId, egui::accesskit::Node)| node.bounds();
+        let is_post = |node: &egui::accesskit::Node| node.label().is_some_and(|label| label.contains("several lines"));
+        let posts: Vec<_> = tree.nodes.iter().filter(|(_, node)| is_post(node)).filter_map(bounds).collect();
+        assert!(!posts.is_empty());
+        let end = 800.0 - f64::from(crate::win2k::SCROLL_BAR);
+        assert!(posts.iter().all(|post| post.x1 <= end), "{posts:?} reach over {end}");
     }
 
     #[test]

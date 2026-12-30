@@ -4,7 +4,7 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::toast::Kind;
 use crate::ui::glass;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, cached_no_wrap_galley, key_cap, label_at, lines_galley, paint_focus_ring, paint_icon,
+    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, cached_no_wrap_galley, key_cap, label_at, lines_galley, paint_focus_ring, paint_hover, paint_icon,
     paint_meter, paint_spinner, paint_waiting_ring, row_galley_top,
 };
 use crate::{motion, win2k, winxp};
@@ -19,6 +19,10 @@ const TOAST_WIDTH: f32 = 400.0;
 const MARK: f32 = 31.0;
 /// The space between two groups of a toast.
 const TOAST_GAP: f32 = 12.0;
+/// The space above and below the content of a toast.
+const TOAST_PAD: i8 = 9;
+/// The space before the icon of a toast.
+const TOAST_LEFT: i8 = 10;
 
 fn toast_area() -> egui::Id {
     egui::Id::unique("paseo_toast")
@@ -120,16 +124,14 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
                 let height = if undoable { text.y.max(ui_row(CONTROL_HEIGHT) - 6.0) } else { text.y };
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(MARK + text.x + buttons, height), Sense::hover());
                 if actionable {
-                    let hit = Rect::from_min_max(rect.min, Pos2::new(rect.right() - buttons, rect.bottom())).expand(3.0);
+                    let hit = rect + egui::Margin { left: TOAST_LEFT, right, top: TOAST_PAD, bottom: TOAST_PAD };
                     let action = ui.interact(hit, ui.scope_id().with("open_manager"), Sense::click());
                     let action = action.on_hover_cursor(egui::CursorIcon::PointingHand);
                     action.widget_info(|| egui::WidgetInfo::labeled(
                         Role::Button, ui.is_enabled(), format!("Open Manager chat. {}", toast.text()),
                     ));
-                    if action.hovered() {
-                        ui.painter().rect_filled(hit, 5.0, tone.badge_fill(&p));
-                    }
-                    paint_focus_ring(ui, &p, hit, &action);
+                    paint_hover(ui, &p, action.id, hit, toast_radius(&p), action.contains_pointer());
+                    paint_focus_ring(ui, &p, hit.shrink(3.0), &action);
                     open = action.clicked();
                 }
                 let left = rect.left() + MARK;
@@ -196,6 +198,10 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
     }
 }
 
+fn toast_radius(p: &Palette) -> CornerRadius {
+    CornerRadius::same(if p.classic_controls() { 6 } else { 10 })
+}
+
 /// The card of a toast, its edge in the color of a problem.
 fn show_card(ui: &mut Ui, p: &Palette, problem: Option<Tone>, right: i8, content: impl FnOnce(&mut Ui)) -> Response {
     // White on the page of a light theme, and raised above that of a dark one.
@@ -210,17 +216,17 @@ fn show_card(ui: &mut Ui, p: &Palette, problem: Option<Tone>, right: i8, content
     } else {
         (surface, surface.blend(p.border_accent))
     };
-    let radius = if p.classic_controls() { 6 } else { 10 };
+    let radius = toast_radius(p);
     let card = egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, edge))
-        .corner_radius(CornerRadius::same(radius))
+        .corner_radius(radius)
         .shadow(ui.visuals().popup_shadow)
-        .inner_margin(egui::Margin { left: 10, right, top: 9, bottom: 9 })
+        .inner_margin(egui::Margin { left: TOAST_LEFT, right, top: TOAST_PAD, bottom: TOAST_PAD })
         .show(ui, content)
         .response;
     if let Some(g) = p.glass {
-        glass::paint_glass_overlay_chrome(ui.painter(), card.rect, f32::from(radius), g, 0.9);
+        glass::paint_glass_overlay_chrome(ui.painter(), card.rect, f32::from(radius.nw), g, 0.9);
     }
     card
 }
@@ -343,7 +349,9 @@ mod tests {
 
         frame(&ctx, &mut state, vec![]);
         let seen = frame(&ctx, &mut state, vec![]);
-        let pos = seen.at("Office replied").center();
+        seen.at("Office replied");
+        // All of the card reacts, up to its edge.
+        let pos = ctx.memory(|m| m.area_rect(toast_area())).unwrap().left_top() + Vec2::new(12.0, 4.0);
         assert!(seen.spoken.iter().any(|(role, _, label)| {
             *role == Role::Button && label == "Open Manager chat. Office replied: The report is ready"
         }));

@@ -209,7 +209,7 @@ See [Review before sending and recording limits](#budgets-and-voice).
 
 Ask e.g. “Which agents need my approval?” or “Show the last 30 lines of the build terminal beside this chat.” Triages Inbox, manages Spydr, arranges panes, navigates browser, runs commands, schedules work, switches accounts (confirm targets first).
 
-Manager can inspect current settings, open **Execution Timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `tp`, it can read `tp config` and set [experimental `ugit`](daemon.md#git-executable).
+Manager can inspect current settings, open **Execution timeline** or **Auto-optimize**, and change live settings. With a local daemon managed by `tp`, it can read `tp config` and set [experimental `ugit`](daemon.md#git-executable).
 
 Manager can list and read sanitized read-only summaries across plugins (including YOLO, Cleanup, Alias, Daybreak, Computer Use, Sortie, and Subscriptions) via `manager_plugin_summaries`. See [plugin summary contract](../reference/plugin-summaries.md).
 
@@ -330,7 +330,7 @@ Spydr opens alongside Chat and Arena in either tab layout. TPUI remembers the op
 2. Git repos create worktree from default branch (uncheck **Create a new worktree for this run** to stay in folder).
 3. [**Run options**](../images/screenshots/tpui-spydr-launch.webp): split depth (this run, default 3; **High workload** estimates tasks before retries). Concurrency, workers/task, task limits affect whole daemon.
 4. **Start** (`Ctrl+Enter` / `⌘ Enter` macOS). If worktree creation fails, the draft stays open and the run does not start. Sidebar counts active and awaiting-approval runs.
-5. Switch from **Activity** to **Execution Timeline** to compare nested tasks, worker attempts and reviews by start time and duration.
+5. Switch from **Activity** to **Execution timeline** to compare nested tasks, worker attempts and reviews by start time and duration.
 6. Select a task or use the arrows for results, reviews and chats. In **Web** view, press `Enter` with no selection to open the root task.
 7. Right-click a task to inspect it or open its associated agent chat when available. Approve a pending result or request changes with feedback. Press `N` to start a draft.
 

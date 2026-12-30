@@ -1,5 +1,6 @@
 use super::*;
 use crate::spydr::{ReplayFrame, ReplayHistory};
+use crate::ui::widgets::tooltip;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -35,6 +36,9 @@ impl Speed {
         }
     }
 }
+
+/// Between the frame of the controls and what is in it.
+pub(super) const PADDING: Vec2 = Vec2::new(10.0, 8.0);
 
 pub(super) struct Playback {
     history: ReplayHistory,
@@ -130,7 +134,7 @@ impl Playback {
         let moves = crate::motion::is_on();
         ui.interact(rect, ui.scope_id().with("replay_controls"), Sense::click_and_drag());
         plate(ui.painter(), p, rect, p.border_accent);
-        let inside = rect.shrink(6.0);
+        let inside = rect.shrink2(PADDING);
         let actions = inside.with_max_y(inside.top() + ui_row(CONTROL_HEIGHT));
         let exit = ui
             .scope_builder(
@@ -166,11 +170,11 @@ impl Playback {
                         ui,
                         p,
                         "spydr_replay_speed",
-                        self.speed.label(),
+                        &format!("{} speed", self.speed.label()),
                         SelectStyle {
                             tooltip: "Playback speed",
                             menu_width: 108.0,
-                            max_text_width: 45.0,
+                            max_text_width: 80.0,
                             ..Default::default()
                         },
                         |ui| {
@@ -193,7 +197,9 @@ impl Playback {
                     );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let exit = TextButton::new(ButtonKind::Secondary, "Live").show(ui, p).clicked();
+                        let live = TextButton::new(ButtonKind::Secondary, "Live").show(ui, p);
+                        let exit = tooltip(live, p, "End the replay and show the run as it is now", None).clicked();
+                        ui.add_space(4.0);
                         let elapsed = format_duration_secs(self.elapsed as i64);
                         let total = format_duration_secs(self.duration() as i64);
                         ui.label(

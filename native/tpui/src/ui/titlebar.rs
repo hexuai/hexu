@@ -950,6 +950,12 @@ fn show_caption_buttons(
     }
 }
 
+/// What Minimize and Maximize stand on while the pointer lights them up by `glow` or holds them.
+fn plate(p: &Palette, glow: f32, held: bool) -> Color32 {
+    let lit = if held { p.surface_sidebar_selected } else { p.surface_sidebar_hover };
+    p.surface_sidebar.lerp_to_gamma(lit, glow)
+}
+
 fn paint_standard_button(
     painter: &Painter,
     rect: Rect,
@@ -982,11 +988,9 @@ fn paint_standard_button(
             (Color32::TRANSPARENT, ink)
         }
     } else if held {
-        (p.surface_selected, p.foreground)
+        (plate(p, 1.0, true), p.foreground)
     } else if glow > 0.01 {
-        let fill = p.surface_sidebar.lerp_to_gamma(p.surface_hover, glow);
-        let ink = p.foreground_muted.lerp_to_gamma(p.foreground, glow);
-        (fill, ink)
+        (plate(p, glow, false), p.foreground_muted.lerp_to_gamma(p.foreground, glow))
     } else {
         let ink = if look.focused { p.foreground_muted } else { p.foreground_extra_muted };
         (Color32::TRANSPARENT, ink)
@@ -1319,6 +1323,16 @@ mod tests {
         assert!(!uses_native_decorations(ThemeKind::WinXp, TitlebarStyle::System));
         assert!(!uses_native_decorations(ThemeKind::MacOs9, TitlebarStyle::System));
         assert!(!uses_native_decorations(ThemeKind::WinXp, TitlebarStyle::Custom));
+    }
+
+    #[test]
+    fn a_window_button_under_the_pointer_stands_out_in_every_theme() {
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            let [hovered, held] = [false, true].map(|held| crate::theme::contrast(p.surface_sidebar, plate(&p, 1.0, held)));
+            assert!(hovered >= 1.07, "{kind:?}: {hovered}");
+            assert!(held > hovered || p.classic_controls(), "{kind:?}: {held} and {hovered}");
+        }
     }
 
     #[test]

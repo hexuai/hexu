@@ -665,7 +665,7 @@ impl Page<'_> {
         let bar = Rect::from_min_size(view.min + Vec2::splat(MARGIN), Vec2::new(view.width() - 2.0 * MARGIN, ui_row(32.0)));
         let controls = Rect::from_min_size(
             Pos2::new(bar.left(), bar.bottom() + 6.0),
-            Vec2::new(bar.width(), ui_row(CONTROL_HEIGHT + 18.0) + 12.0),
+            Vec2::new(bar.width(), ui_row(CONTROL_HEIGHT + 18.0) + 2.0 * replay::PADDING.y),
         );
         let mut header_bottom = bar.bottom();
         if let Some(play) = &mut self.view.replay {
@@ -2817,7 +2817,7 @@ mod tests {
         assert!(find(&app.click("Replay"), "Install").is_none());
         let timeline = app.button_bounds("Timeline", true);
         let texts = app.click_at(timeline.center());
-        assert!(find(&texts, "Execution Timeline").is_some());
+        assert!(find(&texts, "Execution timeline").is_some());
         assert!(find(&texts, "Install").is_none());
 
         let mut output = app.render(Vec::new());
@@ -2959,9 +2959,9 @@ mod tests {
 
             let toggle = app.reset_button("Timeline", true);
             let texts = app.click_at(toggle);
-            assert!(app.state.spydr.view.timeline && find(&texts, "Execution Timeline").is_some());
+            assert!(app.state.spydr.view.timeline && find(&texts, "Execution timeline").is_some());
             let texts = app.click_at(toggle);
-            assert!(!app.state.spydr.view.timeline && find(&texts, "Execution Timeline").is_none());
+            assert!(!app.state.spydr.view.timeline && find(&texts, "Execution timeline").is_none());
 
             app.click_at(toggle);
             let task = &app.state.spydr.tasks()[&child];
@@ -3428,7 +3428,7 @@ mod tests {
             app.state.sync_theme(&app.ctx);
             app.state.apply_next_look(&app.ctx);
             let texts = app.settle();
-            assert!(find(&texts, "Execution Timeline").is_some(), "{kind:?}");
+            assert!(find(&texts, "Execution timeline").is_some(), "{kind:?}");
             assert!(find(&texts, "Install").is_some(), "{kind:?}");
             assert!(find(&texts, "Completed").is_some(), "{kind:?}");
             for role in Role::ALL {

@@ -6,7 +6,7 @@ use crate::queue::{QueuedMessage, SendState};
 use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    IconButton, cached_no_wrap_galley, confirm_removal, elided_galley, paint_icon, paint_spinner,
+    IconButton, cached_no_wrap_galley, confirm_removal, elided_galley, hover_fill, paint_icon, paint_spinner,
     paint_truncated_text, row_galley_top, tooltip,
 };
 use egui::{Align, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2};
@@ -83,7 +83,7 @@ fn queue_header(ui: &mut Ui, state: &AppState, p: &Palette) -> bool {
         egui::Role::Button, ui.is_enabled(), format!("{action}. {explanation}"),
     ));
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(head.shrink(2.0), 9.0, p.surface_hover);
+        ui.painter().rect_filled(head.shrink(2.0), 9.0, hover_fill(p));
     }
     if response.has_focus() {
         ui.painter().rect_stroke(head.shrink(2.0), 9.0, Stroke::new(1.0, p.border_focus), egui::StrokeKind::Inside);
