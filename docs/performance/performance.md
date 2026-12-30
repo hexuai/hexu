@@ -22,6 +22,7 @@ Use the links in each row to compare changes to the same part of the system.
 
 | Area | Measurements |
 | --- | --- |
+| Desktop scaling | [History, tables, workspace switches and socket reads](#long-conversations-and-workspace-switches) · [Agent trees, Find, tool output, boards, terminal cells and diffs](#desktop-scaling-on-large-inputs) |
 | Frame costs | [Render pipeline & occlusion](#render-pipeline-and-occlusion) · [Full frames](#full-frames-by-screen) · [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
 | Navigation | [Spydr](#spydr-run-counts-and-activity) · [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
 | Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
@@ -197,6 +198,123 @@ Both stages run on CPU; Pass µs is the software Vulkan rasterizer interval.
 - **Rejected — lowering `scan_sw_solid_runs` threshold from `4,096` to `1,024 px²`:** Added +11% CPU instructions on `Home` `llvmpipe` from excess pipeline switches.
 - **Rejected — clearing `ScrollArea` `state.vel[d]` on `stick_to_end` / clamp:** Cut 15 conversation/explorer scenes by 35%–50% in `bench-fast` but shifted `chat.*` and `find` by 1 px after `settle()` in `--bench-digest`; reverted to preserve exact digest parity.
 - **Rejected — retaining `ActiveView::NewWorkspace` in `Pane::Page`:** Regressed `NewWorkspace` instructions +8.3% (`1,162k → 1,259k`) because its composer schedules `motion::next_frame` every frame (`Page: due: 60`); reverted.
+
+## Long conversations and workspace switches
+
+The baseline here includes the [first desktop scaling pass](#desktop-scaling-on-large-inputs). The host and comparison method are the same. The 100,000-row sweep precedes the final streamed-table height change. It contains no tables.
+
+### History storage and long chats
+
+On Linux x86-64 a timeline row occupies 312 bytes, down from 864. Only calls with details allocate a separate 568-byte payload. Updates reuse that allocation. At exact capacity a history made entirely of detailed calls needs 880 bytes per row plus allocator overhead. Reloads index the previous rows by position and reuse Markdown and timing data.
+
+The [turn rail](../../native/tpui/src/ui/turn_rail.rs) stores the prompt index, fractional position and status in 16 bytes per turn instead of 72. It reads preview metadata only for the hovered turn. The timeline still visits offscreen rows to preserve scroll offsets. At 100,000 rows the original hover profile spent 64% of sampled instructions in the layout loop and 16% in grouping.
+
+| 100,000-row scale case | Thread CPU µs | Instructions (M) | Cycles (M) | Allocated bytes |
+| --- | ---: | ---: | ---: | ---: |
+| `frame.hover` | 9,337 → 7,962 | 50.95 → 35.41 | 50.31 → 43.20 | 5,965,882 → 2,180,647 |
+| `frame.long_turn` | 8,006 → 8,105 | 47.50 → 31.60 | 43.51 → 43.73 | 895,756 → 890,620 |
+
+The single long turn showed no speedup. During `history.load=100000`, peak extra heap fell from 149,665,954 to 110,639,147 bytes. Allocation calls rose from 7.6 to 8.2 per row. Peak RSS across the three cases was 255,864 → 234,824 KiB.
+
+At 10,000 rows, `find.type` took 17.95 → 16.73 ms per frame in the scale sweep. Its peak extra heap fell from 74.62 to 65.62 MB. Running only that case gave peak RSS of 150,720 → 138,248 KiB. The original mixed sweep below used 186,784 → 144,228 KiB on the final comparison. This measurement varies with the process's previous allocations. An earlier pair of builds before table height reuse gave 187,196 → 200,052 KiB.
+
+### Rendering and search
+
+[Render cases](../../native/tpui/src/bench/render.rs) use 150 frames after 40 warmups. `LongChat` and `LongFind` use 10,000 rows. `LongFind` keeps the query `turn` open. `StreamTable` starts with 200 body rows and appends one per frame. CPU time includes submission. GPU time covers the render pass. Triples give p50/p95/p99.
+
+| Scene | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
+| --- | ---: | ---: | ---: | ---: |
+| StreamTable | 1,106/1,258/1,446 → 390/446/559 | 41/41/43 → 41/41/43 | 13.23/15.54/15.77 → 3.14/3.16/3.17 | 5.67/6.39/7.51 → 1.96/2.26/2.51 |
+| LongChat | 642/850/1,693 → 641/793/1,017 | 41/42/43 → 41/42/43 | 7.38/7.76/7.88 → 5.98/6.26/6.37 | 3.24/3.90/8.18 → 3.14/3.82/4.88 |
+| LongFind | 563/634/655 → 603/850/1,064 | 44/44/45 → 44/45/45 | 5.76/5.84/5.85 → 5.38/5.46/5.46 | 2.90/3.21/3.41 → 2.99/4.24/5.34 |
+| DenseFind | 867/963/1,315 → 769/884/1,094 | 52/53/53 → 52/53/54 | 9.70/9.76/9.76 → 8.68/8.76/8.77 | 4.44/4.84/6.64 → 3.96/4.47/4.68 |
+| Conversation | 177/232/300 → 173/215/249 | 41/42/43 → 41/42/43 | 0.95/1.18/1.27 → 0.94/1.17/1.26 | 0.84/1.08/1.27 → 0.81/1.00/1.17 |
+
+Peak RSS for these five scenes was 193,688 → 184,108 KiB. LongFind slowed in the short runs. Three more alternating pairs at 480 frames gave CPU 554/654/708 → 532/587/743 µs with cycles 2.86/3.34/3.60M → 2.76/2.99/3.62M. Its p99 remained higher. StreamTable at 480 frames took 1,460/2,059/2,472 → 376/400/467 µs, with 6,979 → 1,276 allocations per median frame.
+
+[Markdown](../../native/tpui/src/markdown.rs) shares layout jobs with their shaped text. For simple top-level pipe tables, appends parse the header, separator, unfinished line and new rows. A line-count check still scans the prefix. Interruptions, ambiguous input and carriage returns take the normal parser. Changed widths invalidate old heights. Selection, Find, accessibility and Win2k keep full layout on append.
+
+The parser test counted 61 bytes instead of 5,181 for one append. Disabling height reuse laid out all 130 rows instead of fewer than 20. Appends matched fresh layouts after text, column width, window width, font size and theme changes. Incremental parsing also matched full parsing on 20,000 generated documents.
+
+Back-to-back `--bench-digest` runs matched across all 1,345 frames. Three palette frames in an earlier baseline changed on rerunning that same binary. Xvfb/glow retained and fresh shots matched across builds at the same caret phase. A 3,500-agent chain with one child slot per parent used 974,782 bytes of peak extra heap and took 1.34 ms in a final spot check.
+
+### Isolated operations
+
+These Linux `rustc -O` models measure individual operations outside the frame loop. Workspace measurements exclude drawing and restoring the incoming workspace. Socket measurements exclude kernel I/O and decoding.
+
+| Operation | Time µs | Allocated bytes |
+| --- | ---: | ---: |
+| Save outgoing Explorer data, 100,000 diff lines and 10,000 files | 6,912 → 0.28 | 12,028,261 → 1,112 |
+| Same operation, 1,000 diff lines and 100 files | 26.02 → 0.16 | 119,977 → 1,112 |
+| Plan history loads, 10,000 agents in one workspace and 48 tabs | 1,791 → 344 | 1,777,644 → 21,334 |
+| Same agent count, 5,000 in the workspace and 500 tabs | 10,616 → 442 | 1,682,660 → 79,614 |
+
+- [Explorer](../../native/tpui/src/state/explorer.rs) moves discarded trees and diffs into the LRU. Switching scopes still copies a snapshot because two scopes can resolve to the same live comparison. Five alternating pairs of 21 fixtures used the extracted save methods. Large-case instructions dropped from 53.78M to 1,605 and cycles from 18.32M to 1,868.
+- [History planning](../../native/tpui/src/state/history.rs) keeps the best 128 ranked candidates and all open tabs. The daemon takes up to 48 additional agents. The local cache prefers the active workspace. Five alternating pairs used precomputed status, constant fetch limits and no I/O. The 48-tab case used 25 calls per run and the 500-tab case used two.
+- [Socket buffering](../../native/tpui/src/daemon_socket.rs) advances a cursor and compacts partial frames on refill. A burst of 128 × 64-byte frames moves zero unread bytes, down from 520,192. In three alternating pairs of 1,000 groups of 20 ready 8 KiB reads, p50/p95/p99 µs fell from 4.05/4.21/4.35 to 0.50/0.54/0.70. One 8 KiB frame was flat at 0.224 → 0.223 µs p50. Delaying the buffer reset until refill was rejected after a 359 → 381 ns single-frame pilot.
+
+## Desktop scaling on large inputs
+
+The largest change is in a stress case. Rebuilding a chain of 3,500 running agents takes 1.38 ms instead of 17.41 s. [Subagents](../../native/tpui/src/subagents.rs) assigns owners from the roots and propagates activity back once per edge. Walking every ancestor chain with a linear cycle check took cubic time. Child sorting is unchanged.
+
+Linux 7.3.10, Ryzen 9 7950X, Radeon RX 7900 XTX, Mesa 26.3.2, Rust 1.100.1. Tables show medians of three alternating pairs of locked release builds with the `bench` feature, starting from `163db30f` with the same benchmark cases. The first two rows precede the final multi-character Find change. A repeat on the final build took 1,380 and 2,889 µs respectively.
+
+### Work per operation
+
+[Scale cases](../../native/tpui/src/bench.rs) measure the calling thread before GPU submission. Allocated bytes include reallocations across the process during the operation. Peak heap and resident memory are separate measurements. Use the case and size in the first column with `--bench-scale`.
+
+| Case | Thread CPU µs | Instructions | Cycles | Allocated bytes |
+| --- | ---: | ---: | ---: | ---: |
+| `subagents.chain=3500` | 17,412,597 → 1,380 | 213.54B → 19.52M | 92.82B → 7.39M | 366,770,696 → 1,784,998 |
+| `sort.empty=3000` | 41,705 → 2,976 | 628.30M → 40.94M | 218.15M → 14.78M | 4,293,024 → 4,295,672 |
+| `subagents.chain=1000` | 411,253 → 399 | 5.35B → 6.14M | 2.19B → 2.06M | 29,168,036 → 735,070 |
+| `tool.status=4194304` | 67.36 → 0.408 | 200,465 → 2,738 | 359,601 → 846 | 4,194,361 → 29 |
+| `frame.board=10000` | 472 → 222 | 5.93M → 2.98M | 2.50M → 1.17M | 1,470,481 → 1,430,409 |
+| `palette.type=10000` | 5,927 → 5,304 | 38.13M → 28.72M | 32.01M → 28.85M | 2,795,899 → 2,153,305 |
+| `find.type=10000` | 17,790 → 17,521 | 179.88M → 179.44M | 90.44M → 85.93M | 42,475,417 → 42,344,349 |
+| `find.idle=10000` | 404 → 404 | 4.85M → 4.85M | 2.15M → 2.17M | 1,268,702 → 1,268,702 |
+| `frame.hover=10000` | 536 → 540 | 7.59M → 7.55M | 2.86M → 2.86M | 1,401,782 → 1,401,782 |
+
+The chain's peak extra heap rose from 1,182,704 to 1,226,710 bytes with the temporary edge list. Owners, orphans, child order and statuses matched the original traversal in 100,842 five-agent cases including cycles and missing parents. The sidebar now indexes project IDs and normalized roots once when checking empty projects. That case pairs 3,000 workspaces with 3,000 empty projects.
+
+- Status updates borrow existing tool output during task extraction. The case measures 32 updates on one call with a 4 MiB result.
+- Compact palette rows cut peak extra heap from 2,512,892 to 1,306,087 bytes. Boxing owned results raised allocations per key from 2,637 to 2,660. CPU ranges overlap (4.53–6.03 vs 3.81–6.09 ms).
+- Initial Find still measures unvisited rows to preserve jump targets and scroll geometry. Typing `turn` averages four frames per sample, with no clear speedup. In isolation, counting misses in a million ASCII `k` characters took 261 → 38 µs for `t` and 384 → 17 µs for `tu` (`rustc -O`, three alternating pairs of 20 calls). The single-character optimization alone took 932 µs on the two-character miss. The final version uses `memchr2` to skip a long unmatched prefix.
+
+Peak RSS rose from 178,940 to 187,152 KiB across the combined scale sweep (last seven rows plus `sort.empty=1000`). The process creates fresh threads for samples. Peak RSS across the four render scenes was 157,248 → 157,924 KiB.
+
+### Whole frames
+
+[Offscreen render cases](../../native/tpui/src/bench/render.rs) use 1,280×820 pixels and 40 warmup frames. CPU time includes layout, tessellation, upload and submit. GPU timestamps cover only the render pass. Each triple gives p50/p95/p99.
+
+| Scene | CPU µs | GPU µs | Instructions (M) | Cycles (M) |
+| --- | ---: | ---: | ---: | ---: |
+| DenseFind | 8,686/9,023/9,888 → 807/855/952 | 52/54/54 → 52/52/53 | 257.53/257.55/257.58 → 9.70/9.74/9.75 | 46.11/47.54/51.94 → 4.25/4.40/4.72 |
+| ToolOutput | 1,963/2,046/2,546 → 327/354/368 | 41/43/43 → 41/42/42 | 40.70/40.77/40.78 → 2.50/2.57/2.57 | 10.29/10.69/11.52 → 1.66/1.78/1.83 |
+| LargeBoard | 590/695/877 → 328/368/443 | 39/40/41 → 39/40/41 | 6.14/6.15/6.16 → 3.19/3.20/3.21 | 3.05/3.55/4.35 → 1.67/1.83/2.23 |
+| Conversation | 168/201/215 → 171/203/239 | 41/42/43 → 41/42/43 | 0.95/1.18/1.27 → 0.95/1.18/1.27 | 0.81/0.97/1.06 → 0.81/1.00/1.18 |
+
+The ordinary conversation control showed no gain and a higher p99. All 1,345 `--bench-digest` frames matched (SHA-256 `82413e301a886295284de9daa039c542c09021bfcf67e71c5e5f740564bb3fa2`). Disconnected Xvfb/glow `TPUI_SCRIPT` shots matched between retained and fresh draws. A 20-pixel difference between builds in the palette was confined to the blinking caret. Repeat captures matched at the same caret phase.
+
+From the repository root, build the instrumented binary and run the four scenes with Ghostty enabled.
+
+```sh
+make tpui-ghostty
+TPUI_GHOSTTY_PREFIX="$PWD/builds/ghostty-vt" cargo build --manifest-path native/tpui/Cargo.toml --locked --release --features bench
+TPUI_SCENES=Conversation,ToolOutput,DenseFind,LargeBoard TPUI_FRAMES=150 native/tpui/target/release/tpui --bench-render
+```
+
+- `ToolOutput` opens Find to force redraws of a collapsed task with 4 MiB of output. Menu actions borrow the payload. Without provider descriptors, only a direct child session can link to the call.
+- `DenseFind` highlights 4,000 occurrences of **t** in one 10,000-character reply. The match index stores one cumulative count per matching message. Highlighting advances through characters, sections and wrapped rows in order. Counts matched the original on 40,000 generated ASCII and Unicode cases.
+- `LargeBoard` has 10,000 live tasks. A lane rebuild or mutable access to the agent map invalidates the live cost subtotal. Archived costs still sum in display order on every frame. Ignoring the revision failed the cost test with 64 instead of 68. Keeping the extra height array reference failed the single-owner assertion.
+
+### Terminal and diff measurements
+
+These isolated Linux measurements use `rustc -O` and exclude UI painting and GPU work.
+
+- [Ghostty grid read and drop](../../native/tpui/src/terminal.rs), 200×50 cells, 100 warmups and 1,000 reads per run, three alternating pairs. Sharing ASCII text and reserving the grid cut Rust allocations from 10,013 to 1 on a full ASCII screen (1,320,560 → 400,000 bytes). Median p50/p95/p99 µs went from 331/356/454 to 149/155/199. Mixed Unicode went from 324/396/531 to 241/321/484 and 8,013 → 4,001 allocations. Blank went from 171/238/313 to 144/190/250. Cell text, positions, colors and flags matched.
+- [Line diff](../../native/tpui/src/line_diff.rs), five alternating pairs of 20 calls each. Skipping unreachable Myers overlaps cut a 10 → 10,000 line replacement with one shared line from 1,921 to 2.41 µs (54.04M → 40.6K instructions, 9.13M → 10.9K cycles). Replacing 1,000 lines with disjoint text went from 2,679 to 28.2 µs. Both take pre-split lines.
+- Counting a single middle edit in 10,000 lines took 182 → 6.92 µs and allocated 1,048,652 → 208 bytes (100 calls per run). Counts use matching byte blocks up to line boundaries and the edit distance without reconstructing the edit script. Rejected double-ended line iteration at 197 µs. Omitting the short direct search took 577 µs for first and last edits, versus 519 µs originally and 299 µs with it. Operations, indices and counts matched on 580,072 input pairs including Unicode, mixed line endings and the 2,048-edit boundary.
 
 ## Spydr run counts and activity
 

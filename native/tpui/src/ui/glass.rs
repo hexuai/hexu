@@ -366,10 +366,11 @@ impl GlassPipeline {
                 resource: wgpu::BindingResource::TextureView(&view),
             }],
         });
-        // Bake static gamma-space backdrop (no pointer caustic, no linear conversion).
+        // Bake static full-color gamma-space backdrop (no pointer caustic, linear conversion, or Zen grayscale).
         let static_u = GlassUniforms {
             state: [-1.0, -1.0, 0.0, 0.0],
             card: [0.0; 4],
+            metrics: [uniforms.metrics[0], uniforms.metrics[1], 0.0, 0.0],
             ..*uniforms
         };
         queue.write_buffer(&self.uniform, self.stride * 2, bytemuck::bytes_of(&static_u));

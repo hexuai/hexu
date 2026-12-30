@@ -655,6 +655,11 @@ fn build_tree(state: &AppState) -> Vec<Node> {
 
 impl ProcessPage {
     fn compare(&self, a: &Node, b: &Node) -> Ordering {
+        match (matches!(a.kind, RowKind::Paseo), matches!(b.kind, RowKind::Paseo)) {
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            _ => {}
+        }
         let pid = |node: &Node| match &node.kind {
             RowKind::Process { info, .. } => info.pid,
             _ => 0,
@@ -4214,9 +4219,26 @@ fn show_row(
         }
         RowKind::Paseo => {
             paint_icon(ui, Icon::Server, icon_at, 16.0, p.foreground_muted);
-            let text = ("Paseo", if list.can_end { "daemon, plugins and TPUI" } else { "daemon and plugins" });
-            paint_name(ui, p, name_at, cy, right, text, Weight::Medium);
-            text.0
+            let title = "Paseo";
+            let detail = if list.can_end { "daemon, plugins and TPUI" } else { "daemon and plugins" };
+            let width = paint_truncated_text(
+                ui.painter(),
+                name_at,
+                cy,
+                right - name_at,
+                title,
+                ui_font(Weight::Medium, 13.0),
+                p.foreground,
+            );
+            let star_x = name_at + width + 10.0;
+            let detail_x = if star_x + 12.0 <= right {
+                paint_icon(ui, Icon::Star, Pos2::new(star_x, cy), 12.0, p.status_warning);
+                star_x + 12.0
+            } else {
+                name_at + width + 8.0
+            };
+            paint_detail(ui, p, detail_x, cy, right, detail);
+            title
         }
     };
 
@@ -4730,7 +4752,10 @@ pub fn paint_name(
         font,
         p.foreground,
     );
-    let x = left + width + 8.0;
+    paint_detail(ui, p, left + width + 8.0, cy, right, detail);
+}
+
+fn paint_detail(ui: &Ui, p: &Palette, x: f32, cy: f32, right: f32, detail: &str) {
     let font = ui_font(Weight::Regular, 12.0);
     let color = p.foreground_extra_muted;
     // A few words that end in dots say nothing.
@@ -5468,6 +5493,33 @@ mod tests {
             RowKind::Process { info, .. } => info.name.clone(),
         };
         page.rows.iter().map(|r| (r.depth, name(r), r.cpu)).collect()
+    }
+
+    #[test]
+    fn paseo_row_is_always_pinned_to_top() {
+        let mut state = state();
+        let mut daemon = process(999, 1, "paseo", "paseo-daemon", 0.1);
+        daemon.owner = Owner::Paseo;
+        state.processes.snapshot.processes.push(daemon);
+        for column in [
+            SortColumn::Name,
+            SortColumn::Cpu,
+            SortColumn::Memory,
+            SortColumn::Gpu,
+            SortColumn::Vram,
+            SortColumn::Disk,
+            SortColumn::Network,
+            SortColumn::Pid,
+        ] {
+            for reversed in [false, true] {
+                let mut page = ProcessPage { column, reversed, ..ProcessPage::default() };
+                page.rebuild(&state);
+                assert!(
+                    matches!(page.rows.first().map(|r| &r.kind), Some(RowKind::Paseo)),
+                    "Paseo row should stay pinned first for {column:?} reversed={reversed}"
+                );
+            }
+        }
     }
 
     #[test]

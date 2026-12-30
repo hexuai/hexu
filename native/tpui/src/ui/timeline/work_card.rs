@@ -97,9 +97,9 @@ pub(super) fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowCo
         };
         if is_tool_running_status(status) {
             if ctx.live {
-                let (target, _) = tool_target(summary, detail.as_ref(), ctx.cwd);
+                let (target, _) = tool_target(summary, detail.as_deref(), ctx.cwd);
                 running = Some(format!("{name}  {target}"));
-                if is_shell_tool_call(name, detail.as_ref()) {
+                if is_shell_tool_call(name, detail.as_deref()) {
                     let started_secs = timing
                         .start_ms
                         .map(|ms| ms.div_euclid(1000))
@@ -421,7 +421,7 @@ fn show_work_card_file_diff(
                     if let TimelineRowKind::ToolCall { detail, error, .. } = &row.kind {
                         match (detail, error) {
                             (Some(detail), None) if has_diff(detail) => show_diff(ui, detail, style),
-                            _ => show_tool_detail(ui, detail.as_ref(), error.as_deref(), style),
+                            _ => show_tool_detail(ui, detail.as_deref(), error.as_deref(), style),
                         }
                     }
                 }
@@ -530,13 +530,13 @@ mod tests {
                 name: "Edit".into(),
                 status: "completed".into(),
                 summary: path.into(),
-                detail: Some(ToolCallDetail {
+                detail: Some(Box::new(ToolCallDetail {
                     kind: "edit".into(),
                     file_path: Some(path.into()),
                     old_string: Some(old.into()),
                     new_string: Some(new.into()),
                     ..Default::default()
-                }),
+                })),
                 error: None,
                 timing: Default::default(),
                 diff_stats: (1, 1),
@@ -558,11 +558,11 @@ mod tests {
                     name: "Bash".into(),
                     status: "completed".into(),
                     summary: "cargo test".into(),
-                    detail: Some(ToolCallDetail {
+                    detail: Some(Box::new(ToolCallDetail {
                         kind: "shell".into(),
                         command: Some("cargo test".into()),
                         ..Default::default()
-                    }),
+                    })),
                     error: None,
                     timing: Default::default(),
                     diff_stats: (0, 0),

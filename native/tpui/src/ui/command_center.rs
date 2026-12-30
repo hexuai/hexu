@@ -1197,10 +1197,14 @@ enum RowRef {
     Workspace(u32),
     Agent { idx: u32, from_listed: bool },
     ExplorerFile(u32),
-    Owned(Item),
+    Owned(Box<Item>),
 }
 
 impl RowRef {
+    fn owned(item: Item) -> Self {
+        Self::Owned(Box::new(item))
+    }
+
     fn to_item(&self, state: &AppState) -> Option<Item> {
         match self {
             Self::Workspace(idx) => state
@@ -1223,7 +1227,7 @@ impl RowRef {
                     is_dir: fe.kind == "directory",
                 }
             }),
-            Self::Owned(item) => Some(item.clone()),
+            Self::Owned(item) => Some(item.as_ref().clone()),
         }
     }
 
@@ -1287,7 +1291,7 @@ impl RowRef {
             (Self::ExplorerFile(idx), Item::ExplorerFile { path, .. }) => {
                 state.explorer.files.get(*idx as usize).is_some_and(|fe| fe.path == *path)
             }
-            (Self::Owned(a), b) => a == b,
+            (Self::Owned(a), b) => a.as_ref() == b,
             _ => false,
         }
     }
@@ -1481,6 +1485,7 @@ struct Matcher {
     query: Vec<char>,
     query_ascii: Vec<u8>,
     is_ascii: bool,
+    single_ascii_word: bool,
     text: Vec<char>,
     lower: Vec<char>,
     /// Where the letters of the query are in the text that was scored last.
@@ -1496,6 +1501,7 @@ impl Matcher {
             Vec::new()
         };
         Self {
+            single_ascii_word: !query.is_empty() && query.as_bytes().iter().all(u8::is_ascii_alphanumeric),
             query: query.chars().flat_map(char::to_lowercase).collect(),
             query_ascii,
             is_ascii,
@@ -1507,14 +1513,14 @@ impl Matcher {
 
     /// The score without the matched characters.
     fn score_only(&mut self, text: &str) -> Option<i32> {
-        let Self { query, query_ascii, is_ascii, text: chars, lower, marked } = self;
+        let Self { query, query_ascii, is_ascii, text: chars, lower, marked, .. } = self;
         if query.is_empty() {
             marked.clear();
             return Some(0);
         }
         if *is_ascii && text.is_ascii() {
             let bytes = text.as_bytes();
-            let together = find_contiguous_ascii(bytes, query_ascii);
+            let together = ascii_matches(bytes, query_ascii).next();
             let is_letter = |letter: usize, at: usize| bytes[at].eq_ignore_ascii_case(&query_ascii[letter]);
             let starts_word = |at| is_word_boundary_ascii(bytes, at);
             return score_letters(query_ascii.len(), bytes.len(), together, marked, is_letter, starts_word);
@@ -1560,6 +1566,15 @@ impl Matcher {
     /// Scores an item by its label, or else by texts its row does not show: every typed word has to
     /// start a word of the label or of `hidden`, since a looser match would look like a mistake.
     fn candidate_words(&mut self, label: &str, hidden: &[&str]) -> Option<i32> {
+        self.candidate(label, hidden, false)
+    }
+
+    /// Like [`Self::candidate_words`], or else by the query as it is within one of `parts`.
+    fn candidate_parts(&mut self, label: &str, parts: &[&str]) -> Option<i32> {
+        self.candidate(label, parts, true)
+    }
+
+    fn candidate(&mut self, label: &str, hidden: &[&str], allow_substring: bool) -> Option<i32> {
         const SCORE: i32 = 200;
         if self.query.is_empty() {
             return Some(0);
@@ -1567,24 +1582,41 @@ impl Matcher {
         if let Some(score) = self.score_only(label) {
             return Some(score + 120);
         }
+        // A single ASCII word starting a word in an ASCII label would have matched above.
+        // A prefix anywhere in the hidden text outranks even an earlier substring.
+        if self.single_ascii_word && label.is_ascii() && hidden.iter().all(|text| text.is_ascii()) {
+            let mut first = None;
+            for &text in hidden {
+                let bytes = text.as_bytes();
+                for at in ascii_matches(bytes, &self.query_ascii) {
+                    if at == 0 || !bytes[at - 1].is_ascii_alphanumeric() {
+                        return Some(SCORE);
+                    }
+                    first.get_or_insert(text);
+                }
+            }
+            return if allow_substring { self.score_only(first?) } else { None };
+        }
+        if self.words_match(label, hidden) {
+            return Some(SCORE);
+        }
+        if !allow_substring || self.query_ascii.is_empty() {
+            return None;
+        }
+        let part = hidden.iter().find(|text| ascii_matches(text.as_bytes(), &self.query_ascii).next().is_some())?;
+        self.score_only(part)
+    }
+
+    fn words_match(&self, label: &str, hidden: &[&str]) -> bool {
         let mut typed = self.query.split(|c| !c.is_alphanumeric()).filter(|word| !word.is_empty()).peekable();
-        typed.peek()?;
         let starts_word = |typed: &[char], text: &str| {
             text.split(|c: char| !c.is_alphanumeric()).any(|word| {
                 let mut letters = word.chars().flat_map(char::to_lowercase);
                 typed.iter().all(|c| letters.next() == Some(*c))
             })
         };
-        typed
-            .all(|typed| starts_word(typed, label) || hidden.iter().any(|text| starts_word(typed, text)))
-            .then_some(SCORE)
-    }
-
-    /// Like [`Self::candidate_words`], or else by the query as it is within one of `parts`.
-    fn candidate_parts(&mut self, label: &str, parts: &[&str]) -> Option<i32> {
-        let within = |part: &&&str| find_contiguous_ascii(part.as_bytes(), &self.query_ascii).is_some();
-        let part = parts.iter().find(within).copied();
-        self.candidate_words(label, parts).or_else(|| self.score_only(part?))
+        typed.peek().is_some()
+            && typed.all(|typed| starts_word(typed, label) || hidden.iter().any(|text| starts_word(typed, text)))
     }
 }
 
@@ -1610,6 +1642,9 @@ fn score_letters(
             _ => 0,
         };
         return Some(260 + place - start as i32 * 3 - len as i32);
+    }
+    if query == 1 || query >= len {
+        return None;
     }
     let mut tries = MAX_TRIES;
     // Most texts lack a letter, which one pass shows.
@@ -1680,28 +1715,14 @@ fn is_word_boundary_ascii(bytes: &[u8], idx: usize) -> bool {
         || (prev.is_ascii_lowercase() && cur.is_ascii_uppercase())
 }
 
+/// Overlapping starts of a nonempty, lowercase ASCII query.
 #[inline]
-fn find_contiguous_ascii(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> {
-    let first = *needle_lower.first()?;
-    let nlen = needle_lower.len();
-    if nlen > haystack.len() {
-        return None;
-    }
-    let first_upper = first.to_ascii_uppercase();
-    let end = haystack.len() - nlen + 1;
-    let rest = &needle_lower[1..];
-    for i in 0..end {
-        let b = haystack[i];
-        if (b == first || b == first_upper)
-            && haystack[i + 1..i + nlen]
-                .iter()
-                .zip(rest)
-                .all(|(&hb, &nb)| hb.to_ascii_lowercase() == nb)
-        {
-            return Some(i);
-        }
-    }
-    None
+fn ascii_matches<'a>(text: &'a [u8], query: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    let first = query[0];
+    let rest = &query[1..];
+    let end = text.len().saturating_sub(rest.len());
+    memchr::memchr2_iter(first, first.to_ascii_uppercase(), &text[..end])
+        .filter(move |&at| text[at + 1..at + query.len()].eq_ignore_ascii_case(rest))
 }
 
 fn find_contiguous(haystack: &[char], needle: &[char]) -> Option<usize> {
@@ -1813,6 +1834,9 @@ fn matching_sections_with_hint(
         // Workspaces already lead to every agent when browsing with no query.
         let browses = !has_query && scope == CommandScope::All && !state.workspaces.is_empty();
         let mut agent_hits: Vec<(i32, u32)> = Vec::new();
+        // Matching names have the same byte length. Collisions only trigger a full comparison.
+        let length_bit = |title: &str| 1u64 << (title.len() % 64);
+        let mut agent_lengths = 0u64;
         if !browses {
             let mut score_agent = |idx: usize, id: &String| {
                 let Some(entry) = state.agents.get(id) else {
@@ -1825,6 +1849,7 @@ fn matching_sections_with_hint(
                     entry.snapshot.model.as_deref().unwrap_or(""),
                 ];
                 if let Some(score) = matcher.candidate_parts(title, &parts) {
+                    agent_lengths |= length_bit(title);
                     agent_hits.push((score, idx as u32));
                     if let Some(ref mut out) = matched_agents_out {
                         out.push(idx as u32);
@@ -1858,7 +1883,6 @@ fn matching_sections_with_hint(
             // Merge workspace and sole agent into one row when titles match.
             let mut in_rows: HashSet<&str> = HashSet::new();
             let mut ws_hits: Vec<(i32, u32)> = Vec::new();
-            let has_agents = !agent_hits.is_empty();
             let mut score_ws = |idx: usize, id: &String| {
                 let Some(ws) = state.workspaces.get(id) else {
                     return;
@@ -1875,7 +1899,7 @@ fn matching_sections_with_hint(
                     if let Some(ref mut out) = matched_workspaces_out {
                         out.push(idx as u32);
                     }
-                    if has_agents {
+                    if agent_lengths != 0 && agent_lengths & length_bit(ws.display_name()) != 0 {
                         in_rows.extend(state.agent_in_row(ws, state.agents_in(id)));
                     }
                 }
@@ -1950,7 +1974,7 @@ fn matching_sections_with_hint(
                 df.status.as_deref().unwrap_or("M")
             };
             diff_files.push(ScoredItem {
-                row: RowRef::Owned(Item::DiffFile {
+                row: RowRef::owned(Item::DiffFile {
                     path: df.path.clone(),
                     status: status.to_owned(),
                     additions: df.additions,
@@ -2011,7 +2035,7 @@ fn matching_sections_with_hint(
             let label = cmd.label_for(state);
             if let Some(score) = matcher.candidate_words(label, &[cmd.keywords()]) {
                 commands.push(ScoredItem {
-                    row: RowRef::Owned(Item::Command(cmd)),
+                    row: RowRef::owned(Item::Command(cmd)),
                     score,
                 });
             }
@@ -2022,7 +2046,7 @@ fn matching_sections_with_hint(
             if let Some(score) = matcher.candidate_words(&title, &["profile", &summary]) {
                 commands.push(ScoredItem {
                     score,
-                    row: RowRef::Owned(Item::Profile { id: profile.id.clone(), title, summary, icon: profile.icon() }),
+                    row: RowRef::owned(Item::Profile { id: profile.id.clone(), title, summary, icon: profile.icon() }),
                 });
             }
         }
@@ -2037,7 +2061,7 @@ fn matching_sections_with_hint(
                     {
                         commands.push(ScoredItem {
                             score,
-                            row: RowRef::Owned(Item::Account { id: a.id.clone(), title, icon, action }),
+                            row: RowRef::owned(Item::Account { id: a.id.clone(), title, icon, action }),
                         });
                     }
                 };
@@ -2072,7 +2096,7 @@ fn matching_sections_with_hint(
                     };
                     if let Some(score) = matcher.candidate_words(&title, &[plugin_name]) {
                         aot_items.push(ScoredItem {
-                            row: RowRef::Owned(Item::AotScreen {
+                            row: RowRef::owned(Item::AotScreen {
                                 plugin_id: pid.to_owned(),
                                 screen_id: screen.id.clone(),
                                 title,
@@ -2090,7 +2114,7 @@ fn matching_sections_with_hint(
                     };
                     if let Some(score) = matcher.candidate_words(&title, &[plugin_name, &cmd.id]) {
                         aot_items.push(ScoredItem {
-                            row: RowRef::Owned(Item::AotCommand {
+                            row: RowRef::owned(Item::AotCommand {
                                 plugin_id: pid.to_owned(),
                                 command_id: cmd.id.clone(),
                                 title,
@@ -2122,7 +2146,7 @@ fn matching_sections_with_hint(
             };
             if let Some(score) = matcher.candidate_words(kind.name(), &[tone]) {
                 themes.push(ScoredItem {
-                    row: RowRef::Owned(Item::Theme(kind)),
+                    row: RowRef::owned(Item::Theme(kind)),
                     score,
                 });
             }
@@ -2141,7 +2165,7 @@ fn matching_sections_with_hint(
             };
             if let Some(score) = matcher.candidate_words(&theme.name, &[tone]) {
                 themes.push(ScoredItem {
-                    row: RowRef::Owned(Item::PluginTheme {
+                    row: RowRef::owned(Item::PluginTheme {
                         palette: [pal.surface_sidebar, pal.surface0, pal.accent_bright],
                         dark: pal.dark,
                         id: theme.id,
@@ -2211,7 +2235,7 @@ fn matching_sections_with_hint(
         let items: Vec<_> = search.matches.iter()
             .filter(|found| state.agents.contains_key(&found.agent_id))
             .map(|found| ScoredItem {
-                row: RowRef::Owned(Item::Conversation { agent_id: found.agent_id.clone(), seq: found.seq }),
+                row: RowRef::owned(Item::Conversation { agent_id: found.agent_id.clone(), seq: found.seq }),
                 score: 0,
             })
             .collect();
@@ -4046,6 +4070,25 @@ mod tests {
     }
 
     #[test]
+    fn title_length_collisions_keep_distinct_workspace_and_agent_results() {
+        let mut state = test_state();
+        let ws = WorkspaceDescriptor { id: "w".into(), name: "Test".into(), ..Default::default() };
+        state.workspaces.insert(ws.id.clone(), ws);
+        let snap = AgentSnapshot {
+            id: "a".into(),
+            title: Some(format!("Test{}", "x".repeat(64))),
+            workspace_id: Some("w".into()),
+            ..Default::default()
+        };
+        state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        let items: Vec<_> = matching_items(&state, "Test").into_iter().flat_map(|(_, items)| items).collect();
+        assert!(items.contains(&Item::Workspace("w".into())));
+        assert!(items.contains(&Item::Agent("a".into())));
+    }
+
+    #[test]
     fn conversation_matches_use_the_current_query_and_scope() {
         assert_eq!(CommandScope::All.next(), CommandScope::Conversations);
         assert_eq!(CommandScope::Conversations.prev(), CommandScope::All);
@@ -4096,6 +4139,58 @@ mod tests {
         let order: Vec<_> = search.matches.iter().map(|found| (found.agent_id.as_str(), found.hits)).collect();
         assert_eq!(order, [("b", 2), ("a", 1)]);
         assert_eq!(search.found_term("b"), Some("shoreline"));
+    }
+
+    #[test]
+    fn indexed_results_fit_in_24_bytes() {
+        assert!(size_of::<ScoredItem>() <= 24);
+    }
+
+    #[test]
+    fn impossible_gaps_skip_the_second_scan() {
+        let mut marked = vec![7];
+        for (query, len) in [(1, 128), (2, 2), (5, 3)] {
+            let score = score_letters(query, len, None, &mut marked, |_, _| panic!("rescanned"), |_| false);
+            assert_eq!(score, None);
+            assert!(marked.is_empty());
+        }
+    }
+
+    #[test]
+    fn ascii_candidates_match_character_scores_and_highlights() {
+        let cases: &[(&str, &[&str])] = &[
+            ("Task #3", &["task", "main"]),
+            ("Fix login", &["acme-web", "/srv/acme/web-shop"]),
+            ("Alpha", &["subTask", "plan_task"]),
+            ("Alpha", &["subTaskTask", "aTask"]),
+            ("Alpha", &["subTask-task", ""]),
+            ("openCommandCenter", &["aabaaba", "1.3/tasK"]),
+            ("Tâche", &["déjà vu", "İstanbul", "Kelvin"]),
+            ("", &[]),
+        ];
+        for query in ["", "T", "Ta", "tAsK", "ts", "cc", "aba", "3", "cme/web", "/", "shop login", "i", "é", "kelvin", "İ"] {
+            let mut fast = Matcher::new(query);
+            let mut reference = Matcher::new(query);
+            reference.is_ascii = false;
+            reference.single_ascii_word = false;
+            for &(label, hidden) in cases {
+                let direct = reference.score(label);
+                assert_eq!(fast.score(label), direct, "{query:?} in {label}");
+                let words = reference.candidate_words(label, hidden);
+                assert_eq!(fast.candidate_words(label, hidden), words, "{query:?} in {label} / {hidden:?}");
+                let expected = words.or_else(|| {
+                    if !query.is_ascii() || query.is_empty() {
+                        return None;
+                    }
+                    let part = hidden.iter().find(|text| {
+                        text.as_bytes().windows(query.len()).any(|w| w.eq_ignore_ascii_case(query.as_bytes()))
+                    })?;
+                    reference.score_only(part)
+                });
+                assert_eq!(fast.candidate_parts(label, hidden), expected, "{query:?} in {label} / {hidden:?}");
+                assert_eq!(fast.marked, reference.marked);
+            }
+        }
     }
 
     #[test]
