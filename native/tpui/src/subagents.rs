@@ -3,7 +3,7 @@
 
 use crate::protocol::{AgentSnapshot, AgentStatus, ProviderSubagentDescriptor, ToolCallDetail};
 use crate::state::AgentEntry;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub const PARENT_LABEL: &str = "paseo.parent-agent-id";
 
@@ -12,94 +12,136 @@ pub fn parent_id(agent: &AgentSnapshot) -> Option<&str> {
     (!id.is_empty()).then_some(id)
 }
 
+#[derive(Clone, Debug, Default)]
+struct Links {
+    children: std::ops::Range<usize>,
+    owner: Option<usize>,
+    below: Option<AgentStatus>,
+    orphan: bool,
+}
+
 /// How the agents known to the app are related.
 #[derive(Clone, Debug, Default)]
 pub struct Subagents {
-    /// The agents each agent started, oldest first.
-    children: HashMap<String, Vec<String>>,
-    /// The agent at the top of the chain that started a subagent.
-    owners: HashMap<String, String>,
-    /// What the subagents of an agent add to its status.
-    below: HashMap<String, AgentStatus>,
-    /// Subagents whose agent is gone or on another daemon.
-    orphans: HashSet<String>,
+    index: HashMap<String, usize>,
+    links: Vec<Links>,
+    /// The agents each agent started, oldest first, in adjacent slices.
+    children: Vec<String>,
+    /// One name per owner, shared by every descendant.
+    roots: Vec<String>,
+    has_orphans: bool,
+    has_activity: bool,
     #[cfg(test)]
     edges_visited: usize,
 }
 
 impl Subagents {
     pub fn new(agents: &HashMap<String, AgentEntry>) -> Self {
-        let mut links = Self::default();
-        for (id, entry) in agents {
-            let Some(first_parent) = parent_id(&entry.snapshot) else {
+        let mut indexed = Self::default();
+        let nodes: Vec<_> = agents.iter().filter_map(|(id, entry)| {
+            Some((id, &entry.snapshot, parent_id(&entry.snapshot)?))
+        }).collect();
+        if nodes.is_empty() {
+            return indexed;
+        }
+        indexed.index = nodes.iter().enumerate().map(|(i, (id, ..))| ((*id).clone(), i)).collect();
+        // Reuse the edge buffer for the walk once the child ranges are filled.
+        let mut edges = Vec::with_capacity(nodes.len());
+        let mut roots = Vec::new();
+        for (i, &(id, _, parent)) in nodes.iter().enumerate() {
+            let p = if let Some(&p) = indexed.index.get(parent) {
+                p
+            } else if agents.contains_key(parent) {
+                let p = indexed.index.len();
+                indexed.index.insert(parent.to_owned(), p);
+                roots.push((p, parent));
+                p
+            } else {
+                roots.push((i, id));
                 continue;
             };
-            if agents.contains_key(first_parent) {
-                links
-                    .children
-                    .entry(first_parent.to_owned())
-                    .or_insert_with(|| Vec::with_capacity(1))
-                    .push(id.clone());
-            } else {
-                links.orphans.insert(id.clone());
-            }
+            edges.push((p, i));
         }
-        for children in links.children.values_mut() {
-            children.sort_by(|a, b| {
-                let created = |id: &String| agents[id].snapshot.created_at.as_deref();
-                created(a).cmp(&created(b)).then_with(|| a.cmp(b))
+
+        // Size the links once, after discovering all roots. Counted slots give each parent one range.
+        indexed.links = vec![Links::default(); indexed.index.len()];
+        for &(parent, _) in &edges {
+            indexed.links[parent].children.end += 1;
+        }
+        let mut offset = 0;
+        for link in &mut indexed.links {
+            offset += link.children.end;
+            link.children = offset..offset;
+        }
+        let mut order = vec![0; edges.len()];
+        for (p, i) in edges.drain(..) {
+            let start = &mut indexed.links[p].children.start;
+            *start -= 1;
+            order[*start] = i;
+        }
+        for link in &indexed.links {
+            order[link.children.clone()].sort_unstable_by(|&a, &b| {
+                let key = |i: usize| (nodes[i].1.created_at.as_deref(), nodes[i].0);
+                key(a).cmp(&key(b))
             });
         }
+        indexed.children = order.iter().map(|&i| nodes[i].0.clone()).collect();
+
         // Each agent has at most one parent. Starting only at roots (including orphans)
         // leaves cycles and their descendants ownerless, while preserving their child lists.
-        let mut edges = Vec::new();
-        for (root, children) in &links.children {
-            if parent_id(&agents[root].snapshot).is_some() && !links.orphans.contains(root) {
+        for (root, name) in roots {
+            // Only an orphan is both a root and a node with a parent label.
+            if root < nodes.len() {
+                indexed.links[root].orphan = true;
+                indexed.has_orphans = true;
+            }
+            let children = &order[indexed.links[root].children.clone()];
+            if children.is_empty() {
                 continue;
             }
-            edges.extend(children.iter().map(|child| (root, child)));
+            let owner = indexed.roots.len();
+            indexed.roots.push(name.to_owned());
+            edges.extend(children.iter().map(|&child| (root, child)));
             let mut i = 0;
             while i < edges.len() {
-                let (_, id) = edges[i];
-                links.owners.insert(id.clone(), root.clone());
-                if let Some(children) = links.children.get(id) {
-                    edges.extend(children.iter().map(|child| (id, child)));
-                }
+                let (_, child) = edges[i];
+                let link = &mut indexed.links[child];
+                link.owner = Some(owner);
+                edges.extend(order[link.children.clone()].iter().map(|&next| (child, next)));
                 i += 1;
             }
             // Children contribute before their parents, even through an idle or failed agent.
-            for (parent, id) in edges.drain(..).rev() {
+            for (parent, child) in edges.drain(..).rev() {
                 #[cfg(test)]
-                { links.edges_visited += 1; }
-                let own = agents[id].snapshot.agent_status();
-                let status = links.below.get(id).copied().map_or(own, |below| own.min(below));
+                { indexed.edges_visited += 1; }
+                let own = nodes[child].1.agent_status();
+                let status = indexed.links[child].below.map_or(own, |below| own.min(below));
                 if matches!(status, AgentStatus::NeedsInput | AgentStatus::Running) {
-                    let below = links.below.entry(parent.clone()).or_insert(status);
+                    indexed.has_activity = true;
+                    let below = indexed.links[parent].below.get_or_insert(status);
                     *below = status.min(*below);
                 }
             }
         }
-        links
+        indexed
     }
 
     pub fn is_empty(&self) -> bool {
-        self.owners.is_empty() && self.orphans.is_empty() && self.below.is_empty()
+        self.roots.is_empty() && !self.has_orphans
+    }
+
+    fn get(&self, id: &str) -> Option<&Links> {
+        self.index.get(id).map(|&i| &self.links[i])
     }
 
     /// The agents that `id` started, oldest first.
     pub fn of(&self, id: &str) -> &[String] {
-        if self.children.is_empty() {
-            return &[];
-        }
-        self.children.get(id).map_or(&[], Vec::as_slice)
+        self.get(id).map_or(&[], |link| &self.children[link.children.clone()])
     }
 
     /// The agent a subagent is kept with. `None` for an agent that stands on its own.
     pub fn owner(&self, id: &str) -> Option<&str> {
-        if self.owners.is_empty() {
-            return None;
-        }
-        self.owners.get(id).map(String::as_str)
+        Some(&self.roots[self.get(id)?.owner?])
     }
 
     /// Owned descendants in depth-first order, oldest sibling first.
@@ -127,17 +169,17 @@ impl Subagents {
 
     /// Whether `id` is a subagent that no agent here leads to.
     pub fn is_orphan(&self, id: &str) -> bool {
-        !self.orphans.is_empty() && self.orphans.contains(id)
+        self.has_orphans && self.get(id).is_some_and(|link| link.orphan)
     }
 
     /// `own`, the status of agent `id`, with what its subagents do.
     pub fn status(&self, id: &str, own: AgentStatus) -> AgentStatus {
-        if self.below.is_empty() {
+        if !self.has_activity {
             return own;
         }
-        match (own, self.below.get(id)) {
+        match (own, self.get(id).and_then(|link| link.below)) {
             (_, Some(AgentStatus::NeedsInput)) => AgentStatus::NeedsInput,
-            (AgentStatus::Unread | AgentStatus::Idle, Some(below)) => *below,
+            (AgentStatus::Unread | AgentStatus::Idle, Some(below)) => below,
             _ => own,
         }
     }
@@ -667,6 +709,27 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_trees_sort_siblings_by_creation_then_id_and_keep_activity_local() {
+        let mut tree = agents(&[
+            ("a", None, "w", "idle"),
+            ("z", Some("a"), "w", "running"),
+            ("b", Some("a"), "w", "idle"),
+            ("c", Some("a"), "w", "idle"),
+            ("root", None, "w", "idle"),
+            ("child", Some("root"), "w", "idle"),
+        ]);
+        tree.get_mut("c").unwrap().snapshot.created_at = None;
+        tree.get_mut("b").unwrap().snapshot.created_at = tree["z"].snapshot.created_at.clone();
+        let links = Subagents::new(&tree);
+        assert_eq!(links.links.capacity(), links.index.len());
+        assert_eq!(links.of("a"), ["c", "b", "z"]);
+        assert_eq!(links.owner("b"), Some("a"));
+        assert_eq!(links.owner("child"), Some("root"));
+        assert_eq!(links.status("a", AgentStatus::Idle), AgentStatus::Running);
+        assert_eq!(links.status("root", AgentStatus::Idle), AgentStatus::Idle);
+    }
+
+    #[test]
     fn only_rooted_edges_propagate_activity_once() {
         let mut tree = agents(&[
             ("root", Some("gone"), "w", "idle"),
@@ -682,7 +745,11 @@ mod tests {
         }
         let links = Subagents::new(&tree);
         assert_eq!(links.edges_visited, 2049);
-        assert_eq!(links.children["failed"].capacity(), 1);
+        assert_eq!(links.of("failed"), ["child-0"]);
+        assert_eq!(links.children.len(), 2051);
+        assert_eq!(links.children.capacity(), links.children.len());
+        assert_eq!(links.roots, ["root"]);
+        assert!(std::ptr::eq(links.owner("failed").unwrap(), links.owner(&parent).unwrap()));
         assert!(links.is_orphan("root"));
         assert!(!links.is_orphan("failed"));
         assert_eq!(links.owner(&parent), Some("root"));
