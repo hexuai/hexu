@@ -239,7 +239,8 @@ impl ThemeKind {
         }
     }
 
-    /// Resolves `ThemeKind::Auto` into `PaseoDark` or `Light` based on system dark mode.
+    /// The default pair of Auto. The app resolves Auto with `AppConfig::auto_theme`, which knows the
+    /// chosen pair.
     pub const fn resolve(self, system_dark: bool) -> Self {
         match self {
             Self::Auto => {

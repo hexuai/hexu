@@ -92,6 +92,7 @@ use crate::sidebar_tree::SidebarTree;
 use crate::subagents::Subagents;
 use crate::tabs_layout::{BroadcastState, SplitLayout, TabGroupsState};
 use crate::theme::{Palette, ThemeKind};
+use crate::theme_list::ThemeChoice;
 use crate::tracked::{Agents, ProviderSubagents};
 use crate::ui::processes::ProcessPage;
 use crate::units::Units;
@@ -579,8 +580,8 @@ pub struct AppState {
     aot_subs: BTreeSet<(String, u64)>,
     /// Those of `aot_subs` that broke off. They start again once the daemon lists its plugins.
     aot_subs_lost: BTreeSet<(String, u64)>,
-    /// The plugin theme, the theme and the system appearance that the colours were made from.
-    applied_theme: Option<(Option<String>, ThemeKind, bool)>,
+    /// The theme that is drawn, and the system appearance.
+    applied_theme: Option<(ThemeChoice, bool)>,
     /// A theme that is applied once a whole frame is drawn in the one before.
     pub next_look: Option<(String, Palette)>,
     /// Raw daemon plugin RPC responses cached by method name for AOT plugins.
@@ -692,6 +693,7 @@ impl AppState {
         client: Option<DaemonClientHandle>,
         mut config: AppConfig,
     ) -> Self {
+        let drawn = config.startup_theme(theme);
         config.theme = theme;
         config.daemon_url = daemon_url.clone();
         let show_hud = config.show_fps_hud;
@@ -728,8 +730,8 @@ impl AppState {
             changed_while_hidden: false,
             changes: crate::pane::Changes::default(),
             theme,
-            palette: Palette::for_theme(theme),
-            mono_font: crate::mono_font::Switch::new(&config.mono_font, theme.has_classic_font()),
+            palette: Palette::for_theme(drawn),
+            mono_font: crate::mono_font::Switch::new(&config.mono_font, drawn.has_classic_font()),
             config,
             sidebar_tree: SidebarTree::default(),
             text_rendering,

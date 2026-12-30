@@ -160,9 +160,17 @@ impl AppState {
             .flat_map(|(_, output)| &output.themes)
     }
 
+    /// What the built-in theme `kind` is drawn as: Auto gives way to the theme it stands for.
+    pub fn drawn_theme(&self, kind: ThemeKind, system_dark: bool) -> ThemeRef<'_> {
+        if kind != ThemeKind::Auto {
+            return ThemeRef::Builtin(kind);
+        }
+        self.config.auto_theme(system_dark, |id| self.plugin_themes().find(|theme| theme.id == id))
+    }
+
     /// The colours of Auto on a light and on a dark system.
     pub fn auto_palettes(&self) -> [Palette; 2] {
-        [false, true].map(|dark| Palette::for_theme_resolved(ThemeKind::Auto, dark))
+        [false, true].map(|dark| self.drawn_theme(ThemeKind::Auto, dark).palette())
     }
 
     /// Whether the app's saved theme is `theme`.
@@ -214,22 +222,17 @@ impl AppState {
         };
         let plugin_theme = plugin_id.and_then(|id| self.plugin_themes().find(|theme| theme.id == id));
         let system_dark = ctx.system_theme() != Some(egui::Theme::Light);
-        let source = (plugin_theme.map(|theme| theme.id.clone()), effective_theme, system_dark);
+        let theme = plugin_theme.map_or_else(|| self.drawn_theme(effective_theme, system_dark), ThemeRef::Plugin);
+        let source = (theme.choice(), system_dark);
         if self.applied_theme.as_ref() == Some(&source) {
             return;
         }
-        let (name, palette) = match plugin_theme {
-            Some(theme) => (theme.name.as_str(), Palette::from_plugin_theme(theme)),
-            None => (
-                effective_theme.name(),
-                Palette::for_theme_resolved(effective_theme, system_dark),
-            ),
-        };
+        let (name, palette) = (theme.name().to_owned(), theme.palette());
         if crate::motion::is_on() && self.applied_theme.is_some() {
-            self.next_look = Some((name.to_owned(), palette));
+            self.next_look = Some((name, palette));
             ctx.request_repaint();
         } else {
-            crate::theme::apply_palette(ctx, name, palette, &self.text_rendering);
+            crate::theme::apply_palette(ctx, &name, palette, &self.text_rendering);
             self.palette = palette;
             self.changes.everything();
         }

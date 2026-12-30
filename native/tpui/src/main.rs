@@ -150,10 +150,10 @@ impl StartupPreload {
     /// Spawns font discovery, desktop text-rendering detection, TZ build-time lookup,
     /// external host discovery, and startup shell icon pre-rasterization in parallel with
     /// `eframe`'s window and GPU initialization.
-    fn spawn(daemon_url: String, config: &AppConfig, theme: ThemeKind) -> Self {
+    fn spawn(daemon_url: String, config: &AppConfig, drawn: ThemeKind) -> Self {
         let ui_font_size = config.ui_font_size;
         let mono_font = config.mono_font.clone();
-        let is_classic = theme.has_classic_font();
+        let is_classic = drawn.has_classic_font();
         let (fonts_tx, fonts_rx) = crossbeam_channel::bounded(1);
         let _ = std::thread::Builder::new()
             .name("tpui-init-fonts".into())
@@ -265,7 +265,8 @@ impl PaseoApp {
             fonts
         });
         startup_perf::mark("after_font_definitions");
-        if theme_kind.has_classic_font() {
+        let drawn = config.startup_theme(theme_kind);
+        if drawn.has_classic_font() {
             win2k::text_rendering(&text_rendering).apply_to(&mut fonts);
         } else {
             text_rendering.apply_to(&mut fonts);
@@ -307,7 +308,7 @@ impl PaseoApp {
         state.build_time = build_time;
         // 5. Apply exact Paseo theme palette + fastframe-ui look
         let initial_bare =
-            !ui::titlebar::uses_native_decorations(theme_kind, state.config.titlebar_style);
+            !ui::titlebar::uses_native_decorations(drawn, state.config.titlebar_style);
         ui::titlebar::init_decorations(&cc.egui_ctx, initial_bare);
         state.sync_theme(&cc.egui_ctx);
         ui::titlebar::sync(&cc.egui_ctx, &state);
@@ -1324,6 +1325,7 @@ fn main() -> eframe::Result {
     }
     let url = args.url.unwrap_or_else(|| config.daemon_url.clone());
     let theme = args.theme.unwrap_or(config.theme);
+    let drawn = config.startup_theme(theme);
 
     if args.bench {
         run_headless_bench(args.theme.unwrap_or(ThemeKind::PaseoDark));
@@ -1362,7 +1364,7 @@ fn main() -> eframe::Result {
         crash::install(&dir);
     }
     startup_perf::mark("after_crash_log");
-    let preload = StartupPreload::spawn(url.clone(), &config, theme);
+    let preload = StartupPreload::spawn(url.clone(), &config, drawn);
 
     let session = session::state_dir().map(|dir| {
         let session = Session::load(&dir);
@@ -1379,7 +1381,7 @@ fn main() -> eframe::Result {
         .with_maximized(args.size.is_none() && window.maximized)
         .with_fullscreen(args.size.is_none() && window.fullscreen)
         // Custom titlebars and classic Windows themes (2000, XP Luna) draw their own window chrome.
-        .with_decorations(ui::titlebar::uses_native_decorations(theme, config.titlebar_style))
+        .with_decorations(ui::titlebar::uses_native_decorations(drawn, config.titlebar_style))
         // A restart does not take the keyboard from another window.
         .with_active(update::takeover().is_none() || window.focused);
     // Wayland ignores client-supplied window icons (`winit` uses `.desktop` `app_id`).

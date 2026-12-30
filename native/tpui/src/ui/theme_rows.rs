@@ -1,22 +1,124 @@
-//! What the theme menus share: a row, and a small picture of the app in the colours of a theme.
-use super::widgets::{paint_hover, paint_icon, paint_truncated_text};
+//! The menu of themes, and a small picture of the app in the colours of a theme.
+use super::command_center::paint_inline_pill;
+use super::widgets::{
+    Tone, menu_caption, menu_filter, menu_message, menu_scroll, paint_hover, paint_icon, paint_truncated_text,
+};
 use crate::icons::Icon;
-use crate::theme::{Palette, ui_font, ui_row};
+use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
+use crate::theme_list::{ThemeChoice, ThemeGroups, ThemeRef};
 use egui::emath::GuiRounding as _;
-use egui::{CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align, CornerRadius, FocusDirection, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 
-/// A row of a theme menu. `paint` draws the picture, and only for a row that is in view.
-pub(super) fn theme_row(
+/// What the pointer and the keys do in a theme menu.
+#[derive(Default)]
+pub(super) struct Pointed {
+    pub picked: Option<ThemeChoice>,
+    pub hovered: Option<ThemeChoice>,
+    pub focused: Option<ThemeChoice>,
+}
+
+/// The filter and the rows under it. The arrow keys go from the filter through every group.
+/// `find` lists the themes for what is typed, and `auto` gives the colours of Auto.
+pub(super) fn theme_menu<'a>(
     ui: &mut Ui,
     p: &Palette,
-    name: &str,
+    find: impl FnOnce(&str) -> ThemeGroups<'a>,
+    is_selected: impl Fn(ThemeRef<'a>) -> bool,
+    auto: impl Fn() -> [Palette; 2],
+) -> Pointed {
+    let mut pointed = Pointed::default();
+    let filter = menu_filter(ui, p, "Filter themes");
+    let groups = find(&filter.query);
+    let Some(&(first, _)) = groups.first().and_then(|(_, themes)| themes.first()) else {
+        menu_message(ui, p, "No theme matches");
+        return pointed;
+    };
+    if filter.entered {
+        pointed.picked = Some(first.choice());
+        ui.close();
+        return pointed;
+    }
+    let had_focus = ui.memory(|m| m.focused());
+    let (down, up) = ui.input_mut(|i| {
+        let mut pressed = |key| had_focus.is_some() && i.consume_key(Modifiers::NONE, key);
+        (pressed(Key::ArrowDown), pressed(Key::ArrowUp))
+    });
+    // egui would look for the nearest widget, also in the panels behind the menu.
+    let focus = |row: &Response| {
+        row.ctx.memory_mut(|m| {
+            m.move_focus(FocusDirection::None);
+            m.request_focus(row.id);
+        });
+        row.scroll_to_me(None);
+    };
+    let room = ui.available_height();
+    menu_scroll(ui, p, room, |ui| {
+        if filter.changed {
+            ui.scroll_to_cursor(Some(Align::TOP));
+        }
+        let mut before: Option<Response> = None;
+        let mut is_next = down && had_focus == Some(filter.field);
+        for (group, themes) in &groups {
+            if let Some(group) = group {
+                menu_caption(ui, p, group.label());
+            }
+            for &(theme, _) in themes {
+                let selected = is_selected(theme);
+                let paint = |painter: &egui::Painter, rect| match theme {
+                    ThemeRef::Builtin(ThemeKind::Auto) => paint_sample(painter, rect, &auto(), p.border_accent),
+                    _ => paint_sample(painter, rect, &[theme.palette()], p.border_accent),
+                };
+                let resp = ui.push_id(theme.key(), |ui| theme_row(ui, p, theme, selected, paint)).inner;
+                if filter.opened && selected {
+                    resp.scroll_to_me(Some(Align::Center));
+                }
+                if std::mem::take(&mut is_next) {
+                    focus(&resp);
+                } else if had_focus == Some(resp.id) {
+                    is_next = down;
+                    if up {
+                        match &before {
+                            Some(row) => focus(row),
+                            None => ui.memory_mut(|m| {
+                                m.move_focus(FocusDirection::None);
+                                m.request_focus(filter.field);
+                            }),
+                        }
+                    }
+                }
+                if resp.clicked() {
+                    pointed.picked = Some(theme.choice());
+                    ui.close();
+                } else if resp.hovered() {
+                    pointed.hovered = Some(theme.choice());
+                } else if resp.has_focus() {
+                    pointed.focused = Some(theme.choice());
+                }
+                before = Some(resp);
+            }
+        }
+        // On the last row, there is nowhere further down to go.
+        if is_next {
+            ui.memory_mut(|m| m.move_focus(FocusDirection::None));
+        }
+    });
+    pointed
+}
+
+/// A row of a theme menu. `paint` draws the picture, and only for a row that is in view.
+fn theme_row(
+    ui: &mut Ui,
+    p: &Palette,
+    theme: ThemeRef,
     selected: bool,
     paint: impl FnOnce(&egui::Painter, Rect),
 ) -> Response {
     let size = Vec2::new(ui.available_width(), ui_row(34.0));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, name));
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, theme.full_name())
+    });
     if resp.gained_focus() {
         resp.scroll_to_me(None);
     }
@@ -31,8 +133,11 @@ pub(super) fn theme_row(
     paint(ui.painter(), sample);
     let left = sample.right() + 12.0;
     let weight = if selected { Weight::Medium } else { Weight::Regular };
-    let width = rect.right() - left - 29.0;
-    paint_truncated_text(ui.painter(), left, cy, width, name, ui_font(weight, 13.0), p.foreground);
+    let mut right = rect.right() - 29.0;
+    if let ThemeRef::Plugin(_) = theme {
+        right = paint_inline_pill(ui, p, right, cy, Tone::Neutral, "Plugin");
+    }
+    paint_truncated_text(ui.painter(), left, cy, right - left, theme.name(), ui_font(weight, 13.0), p.foreground);
     if selected {
         let at = Pos2::new(rect.right() - 15.0, cy);
         paint_icon(ui, Icon::Check, at, 14.0, p.accent_bright);

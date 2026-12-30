@@ -34,6 +34,8 @@ use crate::session::{recall, remember};
 use crate::state::{ActiveView, LanPairingState};
 use crate::theme::{Palette, TerminalPalette, ThemeKind, ui_font, ui_row};
 use crate::theme_list::ThemeRef;
+use crate::ui::command_center::matching_themes;
+use crate::ui::theme_rows::theme_menu;
 use crate::ui::daemon_settings::{self, DaemonView};
 use crate::ui::plugin_settings;
 use crate::ui::plugins::PAGE_WIDTH;
@@ -1118,7 +1120,8 @@ fn show_appearance_section(
     ping_row(ui, "settings.theme", |ui| {
         let theme_name = plugin_themes.iter()
             .find(|(_, theme)| config.active_plugin_theme.as_deref() == Some(theme.id.as_str()))
-            .map_or(config.theme.name(), |(_, theme)| theme.name.as_str());
+            .map_or(ThemeRef::Builtin(config.theme), |(_, theme)| ThemeRef::Plugin(theme))
+            .full_name();
         group_heading(ui, p, Icon::Palette, "Theme", &format!("Selected · {theme_name}. Auto follows the system appearance."));
     });
     let current = config.active_plugin_theme.is_none().then_some(config.theme);
@@ -1138,7 +1141,7 @@ fn show_appearance_section(
                     let (selected, colors) = match theme {
                         ThemeRef::Builtin(ThemeKind::Auto) => (
                             current == Some(ThemeKind::Auto),
-                            &[false, true].map(|dark| Palette::for_theme_resolved(ThemeKind::Auto, dark))[..],
+                            &[false, true].map(|dark| auto_theme(config, plugin_themes, dark).palette())[..],
                         ),
                         ThemeRef::Builtin(kind) => (current == Some(kind), &[theme.palette()][..]),
                         ThemeRef::Plugin(plugin) => (
@@ -1146,11 +1149,20 @@ fn show_appearance_section(
                             &[theme.palette()][..],
                         ),
                     };
-                    if theme_card(ui, theme.name(), colors, selected, width, p).clicked() && !selected {
+                    let card = ui.push_id(theme.key(), |ui| theme_card(ui, theme.name(), colors, selected, width, p)).inner;
+                    card.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, theme.full_name())
+                    });
+                    if card.clicked() && !selected {
                         picked = Some(theme);
                     }
                 }
             });
+        }
+        if group.is_none() && current == Some(ThemeKind::Auto) {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.add_space(THEME_GAP);
+            action.config_changed |= card(ui, p, |ui| auto_theme_rows(ui, p, config, plugin_themes));
         }
     }
     match picked {
@@ -1279,6 +1291,43 @@ fn show_appearance_section(
             notice(ui, p, Icon::Info, Tone::Neutral, &hint);
         }
     });
+}
+
+fn auto_theme<'a>(config: &AppConfig, plugins: &'a [(String, AotPluginTheme)], dark: bool) -> ThemeRef<'a> {
+    config.auto_theme(dark, |id| plugins.iter().map(|(_, theme)| theme).find(|theme| theme.id == id))
+}
+
+/// The two themes that Auto switches between. Returns whether one was changed.
+fn auto_theme_rows(ui: &mut Ui, p: &Palette, config: &mut AppConfig, plugins: &[(String, AotPluginTheme)]) -> bool {
+    let mut changed = false;
+    for (dark, title, detail) in [
+        (false, "Light theme", "Auto uses it while the system is light."),
+        (true, "Dark theme", "Auto uses it while the system is dark."),
+    ] {
+        if dark {
+            row_rule(ui, p);
+        }
+        let shown = auto_theme(config, plugins, dark);
+        setting_row(ui, p, title, detail, |ui| {
+            let mut picked = None;
+            let style = SelectStyle { width: Some(190.0), menu_width: 250.0, inner_scroll: true, ..Default::default() };
+            let resp = select(ui, p, ("auto theme", dark), &shown.full_name(), style, |ui| {
+                let find = |query: &str| {
+                    matching_themes(plugins.iter().map(|(_, theme)| theme), query, |theme| theme.suits(dark))
+                };
+                picked = theme_menu(ui, p, find, |theme| theme == shown, || [*p; 2]).picked;
+            });
+            resp.widget_info(|| {
+                let name = format!("{title}: {}", shown.full_name());
+                egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), name)
+            });
+            if let Some(choice) = picked {
+                *if dark { &mut config.auto_dark_theme } else { &mut config.auto_light_theme } = choice;
+                changed = true;
+            }
+        });
+    }
+    changed
 }
 
 fn vsync_cap_hint(vsync: bool, max_fps: Option<u32>, refresh_hz: Option<u32>) -> Option<String> {
@@ -1419,6 +1468,9 @@ fn theme_choice(
     let label_h = ui_row(34.0);
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(width, PREVIEW_H + label_h), Sense::click());
+    if resp.gained_focus() {
+        resp.scroll_to_me(None);
+    }
     let radius = CornerRadius::same(8);
     ui.painter().rect_filled(rect, radius, if selected { p.surface2 } else { p.surface1 });
     paint_hover(ui, p, resp.id, rect, radius, resp.hovered());

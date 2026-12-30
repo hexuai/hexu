@@ -1,4 +1,6 @@
 use super::*;
+use crate::plugin_aot::AotPluginTheme;
+use crate::theme_list::ThemeRef;
 use crate::config::{self, AlertMode, AppConfig, ChatDisplay, FilesViewMode, WorkspaceIsolation};
 use crate::tp::{ConfigSetting, TpCli};
 use serde::Serialize;
@@ -7,7 +9,7 @@ const SECTIONS: &[(&str, &str)] = &[
     ("General", "settingsLevel"),
     (
         "Appearance",
-        "theme activePluginTheme titlebarStyle zenMode animateInterface animateHome arenaVisualizations vsync maxFps showFpsHud splitPaneGap",
+        "theme activePluginTheme autoLightTheme autoDarkTheme titlebarStyle zenMode animateInterface animateHome arenaVisualizations vsync maxFps showFpsHud splitPaneGap",
     ),
     (
         "Fonts",
@@ -117,10 +119,16 @@ fn local_keys(doc: &Value) -> impl Iterator<Item = (&'static str, String)> + '_ 
     })
 }
 
-fn choices(key: &str, plugin_themes: &[String]) -> Value {
+fn choices(key: &str, plugin_themes: &[AotPluginTheme]) -> Value {
+    let for_auto = |dark| {
+        let themes = ThemeKind::ALL.map(ThemeRef::Builtin).into_iter().chain(plugin_themes.iter().map(ThemeRef::Plugin));
+        encode(themes.filter(|theme| theme.suits(dark)).map(ThemeRef::choice).collect::<Vec<_>>())
+    };
     match key {
         "theme" => encode(ThemeKind::ALL),
-        "activePluginTheme" => encode(plugin_themes),
+        "activePluginTheme" => encode(plugin_themes.iter().map(|theme| &theme.id).collect::<Vec<_>>()),
+        "autoLightTheme" => for_auto(false),
+        "autoDarkTheme" => for_auto(true),
         "titlebarStyle" => encode(TitlebarStyle::ALL),
         "terminalTheme" => encode(TerminalTheme::ALL),
         "settingsLevel" => encode(SettingsLevel::ALL),
@@ -211,7 +219,7 @@ fn displayed_value<'a>(key: &str, value: &'a Value) -> &'a Value {
     }
 }
 
-fn local_rows(doc: &Value, plugin_themes: &[String], query: &str) -> Vec<Value> {
+fn local_rows(doc: &Value, plugin_themes: &[AotPluginTheme], query: &str) -> Vec<Value> {
     local_keys(doc)
         .filter_map(|(section, key)| {
             let alias = match key.as_str() {
@@ -238,7 +246,7 @@ fn change_config(
     config: &AppConfig,
     key: &str,
     value: &Value,
-    plugin_themes: &[String],
+    plugin_themes: &[AotPluginTheme],
 ) -> Result<AppConfig, &'static str> {
     if key == "alertMode" {
         let mut updated = config.clone();
@@ -515,12 +523,7 @@ impl AppState {
         }
         let vibe = self.vibe.active || self.vibe.minimized;
         let doc = local_document(&self.config, vibe);
-        let themes = self
-            .aot_plugins
-            .loaded_outputs()
-            .filter(|(plugin, _)| self.lists_compiled(plugin))
-            .flat_map(|(_, output)| output.themes.iter().map(|theme| theme.id.clone()))
-            .collect::<Vec<_>>();
+        let themes = self.plugin_themes().cloned().collect::<Vec<_>>();
         let scope = input["scope"].as_str().unwrap_or("all");
         let work = match action {
             "list" => {
@@ -672,7 +675,7 @@ impl AppState {
         ctx: &egui::Context,
         key: &str,
         value: &Value,
-        themes: &[String],
+        themes: &[AotPluginTheme],
     ) -> Result<(), &'static str> {
         if key == "vibeMode" {
             if value.is_null() || value == false {
@@ -913,6 +916,21 @@ mod tests {
         assert!(choices("theme", &[]).as_array().unwrap().contains(&value));
         let config = change_config(&AppConfig::default(), "theme", &value, &[]).unwrap();
         assert_eq!(config.theme, ThemeKind::MacOs9);
+    }
+
+    #[test]
+    fn manager_offers_auto_only_the_themes_that_fit() {
+        let night = AotPluginTheme { id: "night".into(), appearance: "dark".into(), ..Default::default() };
+        let themes = [night];
+        let listed = |key: &str| choices(key, &themes).as_array().unwrap().clone();
+        assert!(listed("autoLightTheme").contains(&json!("light")) && !listed("autoLightTheme").contains(&json!("zinc")));
+        assert!(listed("autoDarkTheme").contains(&json!("plugin:night")) && !listed("autoDarkTheme").contains(&json!("auto")));
+        let config = change_config(&AppConfig::default(), "autoDarkTheme", &json!("plugin:night"), &themes).unwrap();
+        assert_eq!(config.auto_dark_theme, crate::theme_list::ThemeChoice::Plugin("night".into()));
+        let config = change_config(&config, "autoDarkTheme", &json!("midnight"), &themes).unwrap();
+        assert!(change_config(&config, "autoDarkTheme", &json!("light"), &themes).is_err());
+        let config = change_config(&config, "autoDarkTheme", &Value::Null, &themes).unwrap();
+        assert_eq!(config, AppConfig::default());
     }
 
     #[test]

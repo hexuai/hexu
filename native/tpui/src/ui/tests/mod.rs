@@ -8,6 +8,7 @@ mod palette;
 mod preferences;
 mod split_panes;
 mod tab_actions;
+mod themes;
 mod titles;
 mod window_controls;
 mod workspaces;

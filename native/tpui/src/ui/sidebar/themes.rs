@@ -1,19 +1,11 @@
 //! The theme menu of the sidebar. It shares the command palette's search and temporary theme.
 use crate::state::AppState;
-use crate::theme::{Palette, ThemeKind, ui_row};
-use crate::theme_list::{ThemeChoice, ThemeRef};
+use crate::theme::{Palette, ui_row};
+use crate::theme_list::ThemeChoice;
 use crate::ui::command_center::matching_themes;
-use crate::ui::theme_rows::{paint_sample, theme_row};
-use crate::ui::widgets::{menu_caption, menu_filter, menu_message, menu_scroll};
-use egui::{Align, FocusDirection, Key, Modifiers, Pos2, Response, Ui};
+use crate::ui::theme_rows::{Pointed, theme_menu};
+use egui::{Pos2, Response, Ui};
 use std::time::Duration;
-
-#[derive(Default)]
-struct Pointed {
-    picked: Option<ThemeChoice>,
-    hovered: Option<ThemeChoice>,
-    focused: Option<ThemeChoice>,
-}
 
 pub(super) fn show(button: &Response, right: f32, state: &mut AppState, p: &Palette) {
     let ctx = &button.ctx;
@@ -30,7 +22,7 @@ pub(super) fn show(button: &Response, right: f32, state: &mut AppState, p: &Pale
             ui.set_width(ui_row(244.0).min((screen.width() - 28.0).max(0.0)));
             ui.set_max_height((button.rect.top() - screen.top() - 24.0).max(80.0));
             ui.spacing_mut().item_spacing.y = 0.0;
-            pointed = rows(ui, state, p);
+            pointed = menu(ui, state, p);
         });
 
     let Pointed { picked, hovered, focused } = pointed;
@@ -57,91 +49,16 @@ pub(super) fn show(button: &Response, right: f32, state: &mut AppState, p: &Pale
     }
 }
 
-/// The filter and the rows under it. The arrow keys go from the filter through every group.
-fn rows(ui: &mut Ui, state: &AppState, p: &Palette) -> Pointed {
-    let mut pointed = Pointed::default();
-    let filter = menu_filter(ui, p, "Filter themes");
-    let groups = matching_themes(state.plugin_themes(), &filter.query);
-    let Some(&(first, _)) = groups.first().and_then(|(_, themes)| themes.first()) else {
-        menu_message(ui, p, "No theme matches");
-        return pointed;
-    };
-    if filter.entered {
-        pointed.picked = Some(first.choice());
-        ui.close();
-        return pointed;
-    }
-    let had_focus = ui.memory(|m| m.focused());
-    let (down, up) = ui.input_mut(|i| {
-        let mut pressed = |key| had_focus.is_some() && i.consume_key(Modifiers::NONE, key);
-        (pressed(Key::ArrowDown), pressed(Key::ArrowUp))
-    });
-    // egui would look for the nearest widget, also in the panels behind the menu.
-    let focus = |row: &Response| {
-        row.ctx.memory_mut(|m| {
-            m.move_focus(FocusDirection::None);
-            m.request_focus(row.id);
-        });
-        row.scroll_to_me(None);
-    };
-    let room = ui.available_height();
-    menu_scroll(ui, p, room, |ui| {
-        if filter.changed {
-            ui.scroll_to_cursor(Some(Align::TOP));
-        }
-        let mut before: Option<Response> = None;
-        let mut is_next = down && had_focus == Some(filter.field);
-        for (group, themes) in &groups {
-            if let Some(group) = group {
-                menu_caption(ui, p, group.label());
-            }
-            for &(theme, _) in themes {
-                let selected = state.uses_theme(theme);
-                let paint = |painter: &egui::Painter, rect| match theme {
-                    ThemeRef::Builtin(ThemeKind::Auto) => paint_sample(painter, rect, &state.auto_palettes(), p.border_accent),
-                    _ => paint_sample(painter, rect, &[theme.palette()], p.border_accent),
-                };
-                let resp = ui.push_id(theme.key(), |ui| theme_row(ui, p, theme.name(), selected, paint)).inner;
-                if filter.opened && selected {
-                    resp.scroll_to_me(Some(Align::Center));
-                }
-                if std::mem::take(&mut is_next) {
-                    focus(&resp);
-                } else if had_focus == Some(resp.id) {
-                    is_next = down;
-                    if up {
-                        match &before {
-                            Some(row) => focus(row),
-                            None => ui.memory_mut(|m| {
-                                m.move_focus(FocusDirection::None);
-                                m.request_focus(filter.field);
-                            }),
-                        }
-                    }
-                }
-                if resp.clicked() {
-                    pointed.picked = Some(theme.choice());
-                    ui.close();
-                } else if resp.hovered() {
-                    pointed.hovered = Some(theme.choice());
-                } else if resp.has_focus() {
-                    pointed.focused = Some(theme.choice());
-                }
-                before = Some(resp);
-            }
-        }
-        // On the last row, there is nowhere further down to go.
-        if is_next {
-            ui.memory_mut(|m| m.move_focus(FocusDirection::None));
-        }
-    });
-    pointed
+fn menu(ui: &mut Ui, state: &AppState, p: &Palette) -> Pointed {
+    let find = |query: &str| matching_themes(state.plugin_themes(), query, |_| true);
+    theme_menu(ui, p, find, |theme| state.uses_theme(theme), || state.auto_palettes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Rect, Sense, Vec2};
+    use crate::theme::ThemeKind;
+    use egui::{Key, Modifiers, Rect, Sense, Vec2};
 
     struct Menu {
         ctx: egui::Context,
@@ -335,6 +252,25 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_theme_named_like_a_built_in_one_is_marked_and_saves_itself() {
+        let twin = serde_json::json!({ "themes": [{ "id": "twin", "name": "Zinc", "appearance": "dark" }] });
+        for (downs, plugin) in [(1, false), (2, true)] {
+            let mut menu = Menu::open(ROOMY, 1);
+            menu.state.aot_plugins.show_output("extra-themes", twin.clone());
+            menu.frame(0.1, vec![egui::Event::Text("zinc".into())], None);
+            let texts = menu.frame(0.1, vec![], None);
+            let marks = |label: &str| texts.iter().filter(|(text, ..)| text == label).count();
+            assert_eq!((marks("Zinc"), marks("Plugin")), (2, 1), "{texts:?}");
+            for _ in 0..downs {
+                menu.press(Key::ArrowDown);
+            }
+            menu.press(Key::Enter);
+            assert_eq!(menu.state.shows_plugin_theme("twin"), plugin);
+            assert_eq!(menu.state.shows_theme(ThemeKind::Zinc), !plugin);
+        }
+    }
+
+    #[test]
     fn rows_and_their_state_are_spoken() {
         let mut menu = Menu::open(ROOMY, 0);
         menu.ctx.enable_accesskit();
@@ -346,7 +282,7 @@ mod tests {
         let state = &mut menu.state;
         let mut out = menu.ctx.run_ui(input, |ui| {
             let p = state.palette;
-            rows(ui, state, &p);
+            super::menu(ui, state, &p);
         });
         out.textures_delta.clear();
         let nodes = out.platform_output.accesskit_update.take().expect("accessible names").nodes;
