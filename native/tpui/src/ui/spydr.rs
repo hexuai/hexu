@@ -6,6 +6,7 @@ mod look;
 mod web;
 
 use crate::arena::{ModelChoice, available};
+use crate::display::{format_duration_secs, model_name, plural, provider_name};
 use crate::flow;
 use crate::icons::{BrandIcon, Icon};
 use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
@@ -13,7 +14,7 @@ use crate::session::{recall, remember};
 use crate::spydr::{
     AGENTS, Call, Depth, Draft, Event, Merge, Place, Role, Settings, Spydr, Status, TASKS, Task, TaskId, WORKERS, What,
 };
-use crate::state::{AppState, ConnectionState, format_duration_secs, model_name, plural, provider_name};
+use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
@@ -1693,7 +1694,7 @@ fn model_selects(
                 label(ui, "Provider");
                 select(ui, p, "provider", text, style, |ui| {
                     let usable = providers.iter().filter(|provider| available(provider));
-                    let is_cloud = |entry: &&ProviderSnapshotEntry| crate::state::is_cloud_provider(&entry.provider);
+                    let is_cloud = |entry: &&ProviderSnapshotEntry| crate::display::is_cloud_provider(&entry.provider);
                     let count = super::new_workspace::show_cloud_separated(ui, p, usable, is_cloud, |ui, provider| {
                         let label = provider_name(providers, &provider.provider);
                         let brand = BrandIcon::for_provider(&provider.provider);

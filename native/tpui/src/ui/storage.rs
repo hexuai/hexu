@@ -1,9 +1,10 @@
 use crate::ask::DatabaseCompactMode;
 use crate::clipboard::write_clipboard_text;
+use crate::display::{home_relative, plural, relative_time};
 use crate::fs_stats::format_duration_ms;
 use crate::icons::Icon;
 use crate::processes::PERF_HISTORY_LEN;
-use crate::state::{AppState, ConnectionState, home_relative, plural, relative_time};
+use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::timeline_cache::{MAX_CACHED_TIMELINES, ReadStats};
 use crate::ui::fs_stats::{

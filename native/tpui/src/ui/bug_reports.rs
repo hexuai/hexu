@@ -4,9 +4,13 @@ use crate::bug_reports::github::{Link, LinkState, PullStatus};
 use crate::bug_reports::needs::{AgentChoice, Check, Need};
 use crate::bug_reports::prompts::{Confidence, FollowUp, Verdict};
 use crate::bug_reports::{Action, BugReports, Case, Consent, Lack, Level, Progress, Run, Settings, Stage, Step, obstacle};
+use crate::display::{
+    format_duration_secs, home_relative, model_name, plural, provider_name, relative_time,
+    single_line_summary,
+};
 use crate::icons::{BrandIcon, Icon};
 use crate::protocol::ProviderSnapshotEntry;
-use crate::state::{AppState, format_duration_secs, home_relative, model_name, plural, provider_name, relative_time};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::widgets::{
@@ -14,7 +18,7 @@ use crate::ui::widgets::{
     dialog_backdrop, dialog_buttons, empty_state, growing_field, hairline, icon_line, lines_tooltip, menu_message, menu_row, muted,
     notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_path, paint_spinner,
     paint_truncated_text,
-    segmented_control, select, single_line_summary, text_field, toggle_switch, tooltip, wrapped_galley,
+    segmented_control, select, text_field, toggle_switch, tooltip, wrapped_galley,
 };
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, Pos2, Rect, RichText, Role, Sense, Stroke, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;

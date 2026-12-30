@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
+import { PassThrough } from "node:stream";
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -28,6 +29,9 @@ import {
   containerNameFor,
 } from "./private-desktop";
 import { applySessionOpenCua, resolveTarget } from "./resolve";
+import { DESKTOP_IMAGE, prerequisites, type SetupFacts } from "../shared/setup";
+import { DesktopInput, encodeInput, HELLO } from "./desktop-input";
+import { ImagePuller } from "./image-pull";
 import { CuaStore, defaultConfig, defaultPersistedState } from "./store";
 
 const tempDirs: string[] = [];
@@ -257,7 +261,7 @@ describe("binary discovery and CLI output parsing", () => {
     );
     expect(macPerms.accessibility).toBe("granted");
     expect(macPerms.screenRecording).toBe("denied");
-    expect(macPerms.actionHint).toContain("permissions grant");
+    expect(macPerms.actionHint).toContain("Screen Recording");
   });
 
   test("builds serve flags and local MCP invocation respecting manifest and overlay options", () => {
@@ -426,7 +430,7 @@ describe("target resolution and agent.open.before injection", () => {
       privateDesktop: makePrivateStatus({ state: "running" }),
     });
     expect(pausedRes.ready).toBe(false);
-    expect(pausedRes.reason).toContain("taken control");
+    expect(pausedRes.reason).toContain("You have control");
   });
 
   test("injects mcpServers.cua and guidance for active targets and leaves off/non-MCP agents untouched", () => {
@@ -714,7 +718,7 @@ describe("private desktop container builder and status mapping", () => {
     const rtStatus = await stoppedRuntime.inspect(cfg, { workspaceId: "ws-1" });
     expect(rtStatus.runtime).toBe("podman");
     expect(rtStatus.state).toBe("runtime-stopped");
-    expect(rtStatus.setupHint).toContain("podman machine start");
+    expect(rtStatus.setupHint).toContain("Podman machine");
 
     const missingImg = new PrivateDesktopManager({
       platform: "linux",
@@ -729,7 +733,7 @@ describe("private desktop container builder and status mapping", () => {
     const imgStatus = await missingImg.inspect(cfg, { workspaceId: "ws-1" });
     expect(imgStatus.runtime).toBe("docker");
     expect(imgStatus.state).toBe("image-missing");
-    expect(imgStatus.setupHint).toContain("docker pull");
+    expect(imgStatus.setupHint).toContain("Download the desktop image");
 
     let containerRunning = false;
     let containerExists = false;
@@ -778,7 +782,7 @@ describe("private desktop container builder and status mapping", () => {
     expect(executed.some((c) => c[1] === "rm" && c[2] === "-f")).toBe(true);
   });
 
-  test("atomicity: revokeAllSessions propagates failures and revokes private desktop sessions", async () => {
+  test("atomicity: revokeAllSessions propagates failures", async () => {
     const dir = makeTempDir();
     const fakeBin = path.join(dir, "cua-driver");
     writeFileSync(fakeBin, "#!/bin/sh\n", { mode: 0o755 });
@@ -800,31 +804,6 @@ describe("private desktop container builder and status mapping", () => {
     const localRevoke = await driver.revokeAllSessions(cfg);
     expect(localRevoke.ok).toBe(false);
     expect(localRevoke.error).toContain("socket refused");
-
-    const privateExecs: string[][] = [];
-    const desktop = new PrivateDesktopManager({
-      platform: "linux",
-      exec: async (cmd, args) => {
-        privateExecs.push([cmd, ...args]);
-        if (cmd !== "podman") return { exitCode: 127, stdout: "", stderr: "" };
-        if (args[0] === "--version" || args[0] === "info") {
-          return { exitCode: 0, stdout: "linux", stderr: "" };
-        }
-        if (args[0] === "image" && args[1] === "inspect") {
-          return { exitCode: 0, stdout: "[]", stderr: "" };
-        }
-        if (args[0] === "inspect") {
-          return { exitCode: 0, stdout: "running\n", stderr: "" };
-        }
-        if (args[0] === "exec" && args[2] === "cua-driver" && args[3] === "revoke") {
-          return { exitCode: 0, stdout: "", stderr: "" };
-        }
-        return { exitCode: 0, stdout: "", stderr: "" };
-      },
-    });
-    const privRevoke = await desktop.revokeAllSessions(cfg, { workspaceId: "ws-1" });
-    expect(privRevoke.ok).toBe(true);
-    expect(privateExecs.some((c) => c[1] === "exec" && c[3] === "cua-driver" && c[4] === "revoke")).toBe(true);
   });
 
   test("atomicity: startLocal serializes concurrent starts and honors disable before spawn", async () => {
@@ -923,5 +902,171 @@ describe("private desktop container builder and status mapping", () => {
     const loaded = await store.load();
     expect(loaded.version).toBe(1);
     expect(loaded.config.defaultTarget).toBe("off");
+  });
+});
+
+function fakeChild() {
+  const child = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  return child;
+}
+
+describe("control of the agent's desktop", () => {
+  test("encodes pointer and key events of the VNC protocol", () => {
+    const bytes = encodeInput([
+      { type: "pointer", x: 640, y: 450, buttons: 1 },
+      { type: "key", keysym: 0x010020ac, down: true },
+      { type: "key", keysym: 0xff0d, down: false },
+    ]);
+    expect([...bytes]).toEqual([
+      5, 1, 2, 128, 1, 194,
+      4, 1, 0, 0, 1, 0, 0x20, 0xac,
+      4, 0, 0, 0, 0, 0, 0xff, 0x0d,
+    ]);
+  });
+
+  test("keeps one connection for a desktop, and opens another after it failed", async () => {
+    const children: ReturnType<typeof fakeChild>[] = [];
+    const input = new DesktopInput({
+      settleMs: 1,
+      spawn: (() => {
+        const child = fakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+      terminate: (async () => {}) as never,
+    });
+    const move = [{ type: "pointer" as const, x: 1, y: 2, buttons: 0 }];
+    expect(input.send("desk", move)).toContain("no connection");
+    expect(await input.open("docker", "desk")).toBeNull();
+    expect(await input.open("docker", "desk")).toBeNull();
+    expect(children.length).toBe(1);
+    expect(input.send("desk", move)).toBeNull();
+    const parts: Buffer[] = [];
+    const stdin = children[0].stdin as PassThrough;
+    for (let part = stdin.read(); part !== null; part = stdin.read()) parts.push(part);
+    expect(Buffer.concat(parts).equals(Buffer.concat([HELLO, encodeInput(move)]))).toBe(true);
+
+    (children[0].stderr as PassThrough).emit("data", "connection refused");
+    children[0].emit("exit", 1);
+    expect(input.isOpen("desk")).toBe(false);
+    expect(await input.open("docker", "desk")).toBeNull();
+    expect(children.length).toBe(2);
+    input.close();
+    expect(input.isOpen("desk")).toBe(false);
+  });
+
+  test("a connection that fails at once says why", async () => {
+    const input = new DesktopInput({
+      settleMs: 5,
+      spawn: (() => {
+        const child = fakeChild();
+        setTimeout(() => {
+          (child.stderr as PassThrough).emit("data", "sh: nc: not found");
+          child.emit("exit", 127);
+        }, 1);
+        return child;
+      }) as never,
+    });
+    expect(await input.open("docker", "desk")).toBe("sh: nc: not found");
+  });
+
+  test("pauses the driver in each desktop of Paseo and reports what it could not reach", async () => {
+    const ran: string[][] = [];
+    const desktop = new PrivateDesktopManager({
+      platform: "linux",
+      exec: async (cmd, args) => {
+        ran.push([cmd, ...args]);
+        if (cmd === "podman") return { exitCode: 127, stdout: "", stderr: "" };
+        if (args[0] === "ps") return { exitCode: 0, stdout: "one\ntwo\nthree\n", stderr: "" };
+        const exitCode = { one: 0, two: 1, three: 126 }[args[1]] ?? 0;
+        return { exitCode, stdout: "", stderr: exitCode === 126 ? "no such process" : "" };
+      },
+    });
+    expect(await desktop.setPaused(true)).toEqual(["three: no such process"]);
+    expect(ran.find((c) => c[1] === "ps")).toContain("label=paseo.cua=1");
+    expect(ran.filter((c) => c.includes("-STOP")).length).toBe(3);
+    await desktop.setPaused(false);
+    expect(ran.filter((c) => c.includes("-CONT")).length).toBe(3);
+  });
+});
+
+describe("setup", () => {
+  const ready: SetupFacts = {
+    platform: "linux",
+    packageManager: "pacman",
+    driverVersion: "0.73.0",
+    driverInstalled: true,
+    displayServer: "X11",
+    permissions: null,
+    runtime: "docker",
+    runtimeReady: true,
+    runtimeError: null,
+    image: DESKTOP_IMAGE,
+    imageReady: true,
+  };
+
+  test("only what is missing has a fix, and no text has backticks", () => {
+    expect(prerequisites(ready).every((p) => p.state === "ok" && !p.command && !p.action)).toBe(true);
+    for (const platform of ["linux", "darwin", "win32"]) {
+      const list = prerequisites({
+        ...ready,
+        platform,
+        driverInstalled: false,
+        runtime: null,
+        runtimeReady: false,
+        imageReady: false,
+      });
+      expect(list.find((p) => p.id === "driver")?.command).toContain("cua.ai/driver/install");
+      expect(list.find((p) => p.id === "runtime")?.command).toContain("odman");
+      expect(list.some((p) => p.detail.includes("\`"))).toBe(false);
+    }
+    const image = prerequisites({ ...ready, imageReady: false }).find((p) => p.id === "image");
+    expect(image).toMatchObject({ state: "missing", action: "pull_image", command: `docker pull ${DESKTOP_IMAGE}` });
+  });
+
+  test("counts layers while an image downloads, and keeps the error of a failed one", () => {
+    const children: ReturnType<typeof fakeChild>[] = [];
+    let changes = 0;
+    const puller = new ImagePuller(
+      () => changes++,
+      (() => {
+        const child = fakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+    );
+    expect(puller.start("docker", "desk:1").ok).toBe(true);
+    expect(puller.start("docker", "desk:1").ok).toBe(true);
+    expect(puller.start("docker", "other:1").ok).toBe(false);
+    expect(children.length).toBe(1);
+    const out = children[0].stdout as PassThrough;
+    // A line may arrive in two parts.
+    out.emit("data", "aaaaaaaaaaaa: Pulling fs layer\nbbbbbbbbbbbb: Already ex");
+    out.emit("data", "ists\naaaaaaaaaaaa: Download complete\n");
+    expect(puller.status("desk:1")).toMatchObject({ active: true, done: 1, total: 2, error: null });
+    expect(puller.status("other:1")).toBeNull();
+    (children[0].stderr as PassThrough).emit("data", "denied\n");
+    children[0].emit("close", 1);
+    expect(puller.status("desk:1")).toMatchObject({ active: false, error: "denied" });
+    puller.start("docker", "desk:1");
+    children[1].emit("close", 0);
+    expect(puller.status("desk:1")).toBeNull();
+    expect(changes).toBeGreaterThanOrEqual(2);
+  });
+
+  test("a saved image that its registry refuses gives way to the default", async () => {
+    const load = async (image: string) => {
+      const dir = makeTempDir();
+      writeFileSync(
+        path.join(dir, "cua-state.json"),
+        JSON.stringify({ version: 1, config: { privateDesktopImage: image } }),
+      );
+      return (await new CuaStore(dir).load()).config.privateDesktopImage;
+    };
+    expect(await load("ghcr.io/trycua/cua-ubuntu:latest")).toBe(DESKTOP_IMAGE);
+    expect(await load("example.com/mine:2")).toBe("example.com/mine:2");
   });
 });

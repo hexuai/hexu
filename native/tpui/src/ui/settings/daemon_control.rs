@@ -9,9 +9,9 @@ use super::{
     ButtonKind, Palette, RichText, STACK_ROW_WIDTH, TextButton, Ui, card, muted, row_rule,
     section_gap, section_heading, setting_row, status_row,
 };
+use crate::display::plural;
 use crate::icons::Icon;
 use crate::motion;
-use crate::state::plural;
 use crate::theme::{ui_font, ui_mono, ui_row};
 use crate::tp::{
     self, ConfigChange, ConfigList, ConfigSetting, DaemonLimits, DaemonStatus, LifecycleResult, LogsResult,

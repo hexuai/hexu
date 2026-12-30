@@ -1,0 +1,2489 @@
+#[cfg(test)]
+mod tests;
+
+use super::agents::{
+    note_quota_stop, note_status, timeline_ended_with_quota_stop, timeline_item_clears_quota_stop,
+    timeline_item_quota_stop_at,
+};
+use super::index::waiting_background_work;
+use super::plugins::SUBSCRIPTIONS_INTERVAL;
+use super::resources::parse_remote_resources_payload;
+use super::tabs::MAX_CLOSED_TABS;
+use super::{
+    ActiveView, AgentEntry, AgentTimeline, AppState, ConnectionState, ExplorerTab, OnAgents,
+    PendingPermissionResponse, RTT_HISTORY, RemoteImageState, RemoteResourcesState,
+    TimelineRowKind, normalize_explorer_dir_path,
+};
+use crate::client::{ArchiveTarget, DaemonEvent, TerminalSlot, UiCommand, shown_address};
+use crate::compaction;
+use crate::diff_cache::with_explorer_state;
+use crate::display::plural;
+use crate::protocol::{ParsedDiffFile, TimelineItem};
+use crate::tabs_layout::PaneContent;
+use crate::ui::explorer;
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn observed_skill_read(item: &TimelineItem) -> Option<(&std::path::Path, &str, Option<usize>)> {
+    let TimelineItem::ToolCall {
+        status,
+        error: None,
+        detail: Some(detail),
+        call_id,
+        ..
+    } = item
+    else {
+        return None;
+    };
+    if status != "completed" {
+        return None;
+    }
+    let path = match detail.kind.as_str() {
+        "read" => detail.file_path.as_deref().or(detail.path.as_deref())?,
+        "shell" if detail.exit_code == Some(0) => {
+            let mut words = detail.command.as_deref()?.split_whitespace();
+            let path = match (words.next()?, words.next()?) {
+                ("cat" | "head", path) if path != "--" => path,
+                ("cat" | "head", "--") => words.next()?,
+                ("sed", "-n") => {
+                    let range = words.next()?.trim_matches(['\'', '"']).strip_suffix('p')?;
+                    if range.is_empty()
+                        || !range.bytes().all(|ch| ch.is_ascii_digit() || ch == b',')
+                    {
+                        return None;
+                    }
+                    words.next()?
+                }
+                _ => return None,
+            };
+            if words.next().is_some() {
+                return None;
+            }
+            path.trim_matches(['\'', '"'])
+        }
+        _ => return None,
+    };
+    let output_bytes = [&detail.output, &detail.content, &detail.result, &detail.text]
+        .into_iter()
+        .find_map(|output| output.as_ref().map(String::len));
+    Some((std::path::Path::new(path), call_id, output_bytes))
+}
+
+impl AppState {
+    /// Drains daemon events within a time budget, so that bursts of streaming tokens never delay
+    /// typing, clicks or scrolling.
+    pub fn drain_daemon_events(&mut self, ctx: &egui::Context) -> bool {
+        // A test on a busy machine must not depend on the time that passes.
+        const BUDGET: Duration = if cfg!(test) { Duration::MAX } else { Duration::from_micros(1500) };
+        self.drain_daemon_events_budgeted(ctx, BUDGET, 64)
+    }
+
+    /// Processes queued daemon events up to `max_budget` or `max_events`, checking the elapsed time
+    /// after each one.
+    pub fn drain_daemon_events_budgeted(
+        &mut self,
+        ctx: &egui::Context,
+        max_budget: Duration,
+        max_events: usize,
+    ) -> bool {
+        let mut had_local = self.poll_local_diff_events(ctx);
+        if self.gallery.poll(ctx) {
+            self.changes.pane(crate::pane::Pane::Conversation);
+        }
+        if had_local {
+            self.changes.everything();
+        }
+        had_local |= self.poll_port_forward_events(ctx);
+        had_local |= self.poll_timeline_cache(ctx, max_budget);
+        self.compacting.learn();
+        let Some(rx) = self.client.as_ref().map(|c| c.event_rx.clone()) else {
+            return had_local;
+        };
+        let Ok(first) = rx.try_recv() else {
+            return had_local;
+        };
+        had_local = true;
+        let _ = had_local;
+        self.expire_yolo_mode(jiff::Timestamp::now().as_second());
+        let budget_start = Instant::now();
+        let (mut agents_dirty, mut workspaces_dirty, mut listed, mut warm) =
+            (false, false, false, false);
+        let budgets_enabled = self.config.budgets.enabled();
+        let mut budget_updates = HashSet::new();
+        let mut budget_snapshot = false;
+        let mut restored = false;
+        let mut workspaces_listed = false;
+        let mut processed = 0usize;
+        let mut batch_iter: std::vec::IntoIter<DaemonEvent> = Vec::new().into_iter();
+        let mut next = Some(first);
+        while let Some(ev) = next.take() {
+            if let DaemonEvent::Batch(items) = ev {
+                batch_iter = items.into_iter();
+                next = batch_iter.next().or_else(|| rx.try_recv().ok());
+                continue;
+            }
+            if let Some(url) = &self.moving_to {
+                if !matches!(&ev, DaemonEvent::Connecting { url: now } if *now == shown_address(url)) {
+                    next = batch_iter.next().or_else(|| rx.try_recv().ok());
+                    continue;
+                }
+                self.moving_to = None;
+            }
+            processed += 1;
+            let updated = match &ev {
+                DaemonEvent::AgentDelta(delta) => Some(delta.id.clone()),
+                DaemonEvent::AgentFastDelta(delta) => Some(delta.id.to_string()),
+                DaemonEvent::AgentUpsert(snap, _) => Some(snap.id.clone()),
+                DaemonEvent::WorkspaceFastDelta(delta) if self.only_lists(&delta.id) => {
+                    self.changes.listed(&delta.id, None);
+                    None
+                }
+                // No panel shows the graph or a terminal.
+                DaemonEvent::TimelineStreamItem { .. }
+                | DaemonEvent::Rtt(_)
+                | DaemonEvent::HistoryRead { .. }
+                | DaemonEvent::ArchivedAgentsListed { .. }
+                | DaemonEvent::TerminalFrame { .. } => None,
+                DaemonEvent::TimelineLoaded { agent_id, .. } | DaemonEvent::TimelineFailed { agent_id, .. } => {
+                    self.note_history(agent_id);
+                    None
+                }
+                _ => {
+                    self.changes.everything();
+                    None
+                }
+            }
+            .map(|id| (self.agents.get(&id).cloned(), id));
+            match ev {
+                DaemonEvent::Batch(_) => {}
+                DaemonEvent::DiffChunk { path, hunks, done } => {
+                    let (parsed_hunks, is_binary) = match std::str::from_utf8(&hunks) {
+                        Ok(text) if !text.is_empty() => crate::local_diff::parse_unified_patch(text),
+                        _ => (Vec::new(), false),
+                    };
+                    let mut additions = 0u32;
+                    let mut deletions = 0u32;
+                    for hunk in &parsed_hunks {
+                        for line in &hunk.lines {
+                            match line.kind.as_ref() {
+                                "add" => additions = additions.saturating_add(1),
+                                "remove" => deletions = deletions.saturating_add(1),
+                                _ => {}
+                            }
+                        }
+                    }
+                    self.explorer.daemon_diff_answered = true;
+                    if let Some(&idx) = self.explorer.diff_index.get(&path)
+                        && let Some(file) = self.explorer.diff_files.get_mut(idx)
+                    {
+                        if !parsed_hunks.is_empty() {
+                            file.hunks.extend(parsed_hunks);
+                            file.additions = file.additions.saturating_add(additions);
+                            file.deletions = file.deletions.saturating_add(deletions);
+                        }
+                        if is_binary {
+                            file.is_binary = true;
+                        }
+                        if done && file.is_loading() {
+                            file.status = None;
+                        }
+                    } else {
+                        let idx = self.explorer.diff_files.len();
+                        self.explorer.diff_index.insert(path.clone(), idx);
+                        self.explorer.diff_files.push(ParsedDiffFile {
+                            path,
+                            old_path: None,
+                            status: (!done).then(|| ParsedDiffFile::LOADING.to_owned()),
+                            is_new: false,
+                            is_deleted: false,
+                            additions,
+                            deletions,
+                            is_binary,
+                            hunks: parsed_hunks,
+                        });
+                    }
+                    if done {
+                        self.explorer.diff_loaded = true;
+                    }
+                    self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
+                }
+                DaemonEvent::Connecting { url } => {
+                    // A retry keeps the reason of the last failure on screen.
+                    if !matches!(self.connection, ConnectionState::Disconnected(_)) {
+                        self.connection = ConnectionState::Connecting(url);
+                    }
+                }
+                DaemonEvent::Connected(info) => {
+                    self.command_center.conversation_search.reset_connection();
+                    let host_changed = self.last_connected_hostname.as_deref() != Some(info.hostname.as_str());
+                    if host_changed {
+                        self.remote_resources = RemoteResourcesState {
+                            hostname: Some(info.hostname.clone()),
+                            ..Default::default()
+                        };
+                        if !self.processes.runs_here(&info.hostname) {
+                            self.processes.clear();
+                            self.fs_stats.clear();
+                        }
+                    } else {
+                        self.remote_resources.in_flight = false;
+                    }
+                    self.pending_relay_fallback = None;
+                    self.last_connected_hostname = Some(info.hostname.clone());
+                    let connected_server_id = (!info.server_id.is_empty()).then(|| info.server_id.clone());
+                    self.connection = ConnectionState::Connected(info);
+                    self.sync_port_forward_connection();
+                    // The daemon ended them with the connection before.
+                    self.aot_subs.clear();
+                    self.aot_subs_lost.clear();
+                    self.sync_timeline_cache_daemon(connected_server_id);
+                    self.add_project.folders.reconnected();
+                    self.add_project.repos.reconnected();
+                    self.new_workspace.branches.reconnected();
+                    // Those on screen are asked for again.
+                    self.remote_images.retain(|_, image| matches!(image, RemoteImageState::Loaded(_)));
+                    // Nothing says what the open conversations missed.
+                    for tl in self.timelines.values_mut() {
+                        tl.disconnected();
+                    }
+                    for tl in self.provider_subagent_timelines.values_mut() {
+                        tl.disconnected();
+                    }
+                    self.provider_subagent_listed.clear();
+                    self.provider_subagent_rate_limit_checked.clear();
+                    self.subscribe_timelines();
+                    let mut fetched = Vec::new();
+                    if let Some(id) = self.selected_agent_id.clone() {
+                        self.fetch_timeline(&id);
+                        self.ensure_provider_subagents_listed(&id);
+                        fetched.push(id);
+                    }
+                    for id in self.split_visible_agents() {
+                        if !fetched.iter().any(|seen| seen == &id) {
+                            self.fetch_timeline(&id);
+                            fetched.push(id);
+                        }
+                    }
+                    if let Some((parent_id, sub_id)) = self.viewing_provider_subagent.clone() {
+                        self.fetch_provider_subagent_timeline(&parent_id, &sub_id);
+                    }
+                    self.queue.agent_id.clear();
+                    self.follow_queue();
+                    // In-flight requests are lost on disconnect.
+                    self.checkout_status_requested.clear();
+                    // What was on its way when the connection dropped is lost.
+                    if self.show_right_explorer {
+                        self.refresh_explorer_for_selected();
+                    }
+                }
+                DaemonEvent::Answered { ask, output } => self.take_answer(ask, output),
+                DaemonEvent::QueueUpdate(update) => self.update_queue(&update),
+                DaemonEvent::BackgroundWork { agent_id, items } => {
+                    self.take_background_work(agent_id, items);
+                }
+                DaemonEvent::AttentionRequired { agent_id, reason, body } => {
+                    self.alert(agent_id, reason, body);
+                }
+                DaemonEvent::FilesPicked(Ok(paths)) => self.handle_dropped_paths(&paths),
+                DaemonEvent::FilesPicked(Err(reason)) => {
+                    log::warn!("no file dialog: {reason}");
+                    self.show_toast("This desktop has no file dialog. Drop files here instead.");
+                }
+                DaemonEvent::BoardAvatarPicked(Ok(Some(png_base64))) => {
+                    self.config.owner_avatar = crate::config::OwnerAvatarConfig::Image { png_base64 };
+                    self.config.save();
+                    self.board.owner_avatar_rev = self.board.owner_avatar_rev.wrapping_add(1);
+                    self.board.avatar_error = None;
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
+                DaemonEvent::BoardAvatarPicked(Ok(None)) => {}
+                DaemonEvent::BoardAvatarPicked(Err(reason)) => {
+                    self.board.avatar_error = Some(reason);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
+                DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
+                DaemonEvent::Disconnected { reason } => {
+                    let was_connecting = matches!(self.connection, ConnectionState::Connecting(_));
+                    if was_connecting
+                        && let Some((relay_url, relay_pw)) = self.pending_relay_fallback.take()
+                    {
+                        self.show_toast("Direct connection unavailable, trying relay");
+                        self.connect_to_inner(relay_url, relay_pw);
+                        continue;
+                    }
+                    self.arena.disconnected();
+                    self.spydr.disconnected();
+                    self.bug_reports.disconnected();
+                    self.connection = ConnectionState::Disconnected(reason);
+                    self.sync_port_forward_connection();
+                    self.sortie_running = None;
+                    self.alias_not_saved("the connection dropped. Check the list once it is back.");
+                    self.terminal_dock.observing = None;
+                    self.terminal_dock.ready = false;
+                    for dock in self.split_terminal_docks.values_mut() {
+                        dock.observing = None;
+                        dock.ready = false;
+                    }
+                    self.pending_terminal_pane = None;
+                    if std::mem::take(&mut self.terminal_tabs.creating) {
+                        self.terminal_tabs.error =
+                            Some("The connection dropped before the terminal started".into());
+                    }
+                    self.terminal_tabs.listed = false;
+                    self.quick_terminal.disconnect();
+                    self.yolo_approved.clear();
+                    self.in_flight_switches.clear();
+
+                    self.cleanup.provider_failed += self.cleanup.provider_pending.len();
+                    self.cleanup.provider_pending.clear();
+                    self.cleanup.claude_scan_failed |= std::mem::take(&mut self.cleanup.scanning);
+                    self.restore_purged("the connection dropped. Rescan to see whether they ended.");
+                    self.remote_resources.in_flight = false;
+                    self.voice_models.loading = false;
+                    self.explorer.diff_subscribed = None;
+                    self.explorer.file_tree.clear_loading();
+                    self.explorer.committed_diff_files.clear();
+                    self.explorer.diff_resync_pending = false;
+                    self.checkout_status_requested.clear();
+                    self.board.disconnect();
+                    self.cua.disconnect();
+                    self.manager.disconnect();
+                    self.forget_requests();
+                    self.graph.disconnected();
+                    // The answer to these is lost.
+                    if std::mem::take(&mut self.creating) {
+                        self.new_workspace_sent_prompt = None;
+                        self.finish_creating();
+                        self.show_toast("The connection dropped before the daemon answered");
+                    }
+                    if std::mem::take(&mut self.subscriptions_refreshing) {
+                        self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
+                        self.show_toast("The connection dropped before usage finished refreshing");
+                    }
+                    self.accounts_disconnected();
+                    if self.add_project.busy.take().is_some() {
+                        let error = "The connection dropped before the daemon answered";
+                        self.add_project.error = Some(error.to_owned());
+                    }
+                    for (plugin_id, call) in std::mem::take(&mut self.aot_calls) {
+                        let error = "The connection dropped before the daemon answered";
+                        self.answer_plugin(plugin_id, call, Err(error.to_owned()));
+                    }
+                }
+                DaemonEvent::BoardFeed { watch, result } => {
+                    self.board.receive(watch, result);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
+                DaemonEvent::CuaStatus { watch, result } => {
+                    self.cua.receive(watch, result);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                    self.changes.pane(crate::pane::Pane::Composer);
+                    if self.is_split_showing_cua() {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                    }
+                }
+                DaemonEvent::CuaPicture { call, result } => self.receive_cua_picture(call, result),
+                DaemonEvent::ManagerEvent { watch, result } => {
+                    self.handle_manager_event(watch, result);
+                }
+                DaemonEvent::PluginCallAnswered {
+                    plugin_id,
+                    method,
+                    call,
+                    output,
+                } => {
+                    // First, because a plugin with a page of the app can have a compiled one as well.
+                    if self.aot_calls.remove(&(plugin_id.clone(), call)) {
+                        if let Ok(output) = &output {
+                            self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
+                        }
+                        self.answer_plugin(plugin_id, call, output);
+                    } else if plugin_id == crate::board::PLUGIN && method == "post" {
+                        self.board.answered(call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if plugin_id == crate::board::PLUGIN && method == "pin" {
+                        self.board.pin_answered(call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if plugin_id == crate::cua::PLUGIN && method == "capture_preview" {
+                        // Only failures come this way.
+                        self.receive_cua_picture(call, output.and_then(crate::cua::read_picture));
+                    } else if plugin_id == crate::cua::PLUGIN && method == "send_input" {
+                        let error = self.cua.control.error.clone();
+                        if let Some(command) = self.cua.input_answered(call, output) {
+                            self.send_cmd(command);
+                        }
+                        if self.cua.control.error != error {
+                            self.changes.pane(crate::pane::Pane::Explorer);
+                            self.changes.pane(crate::pane::Pane::Conversation);
+                        }
+                    } else if plugin_id == crate::cua::PLUGIN {
+                        self.cua.answered(&method, call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                        self.changes.pane(crate::pane::Pane::Composer);
+                        if self.is_split_showing_cua() {
+                            self.changes.pane(crate::pane::Pane::Conversation);
+                        }
+                    } else if plugin_id == crate::manager::PLUGIN {
+                        self.handle_manager_call_answered(ctx, &method, call, output);
+                    } else if plugin_id == "paseo-cleanup" && call == Self::CLEANUP_RELOAD {
+                        if let Err(reason) = output {
+                            self.cleanup.error =
+                                Some(format!("The subagents ended, but their agent did not reload: {reason}"));
+                        }
+                    }
+                }
+                DaemonEvent::PluginSubscription { plugin_id, sub, news } => {
+                    self.hear_for_plugin(plugin_id, sub, news);
+                }
+                DaemonEvent::Rtt(rtt) => {
+                    self.rtt = Some(rtt);
+                    self.changes.pane(crate::pane::Pane::Sidebar);
+                    if self.rtt_history.len() >= RTT_HISTORY {
+                        self.rtt_history.pop_front();
+                    }
+                    self.rtt_history.push_back(rtt);
+                    // The plugin announces no account changes, so ask now and then.
+                    if self.subscriptions_asked.is_none_or(|at| at.elapsed() >= SUBSCRIPTIONS_INTERVAL) {
+                        self.refresh_subscriptions();
+                    }
+                }
+                DaemonEvent::DaemonStatus(st) => {
+                    self.daemon_status = Some(st);
+                }
+                DaemonEvent::LanDiscoveryUpdated {
+                    peers,
+                    enabled,
+                    self_fingerprint,
+                } => {
+                    self.lan.discovery_enabled = enabled;
+                    if let Some(fp) = self_fingerprint {
+                        self.lan.self_fingerprint = Some(fp);
+                    }
+                    self.lan.peers = peers;
+                }
+                DaemonEvent::LanPairingPendingUpdated(requests) => {
+                    self.lan.incoming = requests;
+                }
+                DaemonEvent::LanPairingIncoming(request) => {
+                    self.lan
+                        .incoming
+                        .retain(|item| item.pairing_id != request.pairing_id);
+                    self.lan.incoming.push(request);
+                }
+                DaemonEvent::LanPairingResolved {
+                    pairing_id,
+                    outcome,
+                    peer_label,
+                } => {
+                    self.lan
+                        .incoming
+                        .retain(|item| item.pairing_id != pairing_id);
+                    if outcome == "paired" {
+                        let who = peer_label.as_deref().unwrap_or("remote daemon");
+                        self.show_toast(format!("Paired with {who}"));
+                    }
+                }
+                DaemonEvent::LanPairingStarted(started) => {
+                    self.lan.starting_discovery_id = None;
+                    self.lan.active_outbound = Some(started);
+                    self.lan.pin_draft.clear();
+                    self.lan.submitting_pin = false;
+                    self.lan.error = None;
+                }
+                DaemonEvent::LanPairingStartFailed { error } => {
+                    self.lan.starting_discovery_id = None;
+                    self.lan.error = Some(error);
+                }
+                DaemonEvent::LanPairingCompleted(paired) => {
+                    self.lan.active_outbound = None;
+                    self.lan.pin_draft.clear();
+                    self.lan.submitting_pin = false;
+                    self.lan.error = None;
+                    let relay_added = paired.relay_url.is_some();
+                    let label = paired.label.clone();
+                    let relay_err = paired.relay_error.clone();
+                    self.config.upsert_saved_host(crate::config::SavedHost {
+                        id: paired.server_id.clone(),
+                        label: paired.label,
+                        ws_url: paired.direct_url,
+                        relay_url: paired.relay_url,
+                        server_id: Some(paired.server_id),
+                        key_fingerprint: Some(paired.key_fingerprint),
+                        password: None,
+                        is_relay: false,
+                        status: "paired".into(),
+                    });
+                    self.config.save();
+                    if relay_added {
+                        self.show_toast(format!("Paired with {label}, also through the relay"));
+                    } else if let Some(err) = relay_err {
+                        self.show_toast(format!("Paired with {label}, but not through the relay. {err}"));
+                    } else {
+                        self.show_toast(format!("Paired with {label}"));
+                    }
+                    self.send_cmd(UiCommand::LanDiscoveryRefresh);
+                }
+                DaemonEvent::LanPairingSubmitFailed { pairing_id, error } => {
+                    self.lan.submitting_pin = false;
+                    if self
+                        .lan
+                        .active_outbound
+                        .as_ref()
+                        .is_some_and(|s| s.pairing_id == pairing_id)
+                    {
+                        self.lan.error = Some(error);
+                    }
+                }
+                DaemonEvent::RemoteRelayConfigured {
+                    host_id,
+                    relay_url,
+                    server_id,
+                    key_fingerprint,
+                } => {
+                    self.lan.adding_relay_hosts.remove(&host_id);
+                    self.lan.relay_errors.remove(&host_id);
+                    if self
+                        .config
+                        .set_host_relay_url(&host_id, relay_url, server_id, key_fingerprint)
+                    {
+                        self.config.save();
+                    }
+                    let label = self
+                        .config
+                        .hosts
+                        .iter()
+                        .find(|h| h.id == host_id)
+                        .map_or("remote", |h| h.label.as_str())
+                        .to_owned();
+                    self.show_toast(format!("Relay added for {label}"));
+                }
+                DaemonEvent::RemoteRelayFailed { host_id, error } => {
+                    self.lan.adding_relay_hosts.remove(&host_id);
+                    self.lan.relay_errors.insert(host_id, error);
+                }
+                DaemonEvent::HostResourcesUnsupported(reason) => {
+                    self.remote_resources.in_flight = false;
+                    self.remote_resources.unsupported = Some(reason);
+                }
+                DaemonEvent::HostResourcesSnapshot(payload) => {
+                    self.remote_resources.in_flight = false;
+                    self.remote_resources.unsupported = None;
+                    self.remote_resources.received_any = true;
+                    if let Some((proc_snap, fs_snap)) = parse_remote_resources_payload(&payload) {
+                        self.processes.apply_remote(proc_snap);
+                        self.fs_stats.apply_remote(fs_snap);
+                        self.refresh_busy_agents();
+                    }
+                }
+                DaemonEvent::AgentSkillsReconciled { installed: 0 } => {
+                    self.show_toast("No built-in skills are selected on this daemon");
+                }
+                DaemonEvent::AgentSkillsReconciled { installed } => {
+                    self.show_toast(format!("Installed {}", plural(installed, "built-in skill")));
+                    if !self.skills.busy() {
+                        self.skills.refresh(ctx, false);
+                    }
+                }
+                DaemonEvent::DaemonConfigLoaded(config) => {
+                    self.confirmed_daemon_config = Some(config.clone());
+                    self.pending_daemon_config_saves =
+                        self.pending_daemon_config_saves.saturating_sub(1);
+                    if self.pending_daemon_config_saves == 0 {
+                        self.daemon_config = Some(config);
+                    }
+                    if self.voice_models.loaded && !self.voice_models.loading {
+                        self.voice_models.loading = true;
+                        self.voice_models.last_poll = Some(Instant::now());
+                        self.send_cmd(UiCommand::ListLocalSpeechModels);
+                    }
+                }
+                DaemonEvent::DaemonConfigSaveFailed { error } => {
+                    self.pending_daemon_config_saves =
+                        self.pending_daemon_config_saves.saturating_sub(1);
+                    if self.pending_daemon_config_saves == 0
+                        && let Some(confirmed) = self.confirmed_daemon_config.clone()
+                    {
+                        self.daemon_config = Some(confirmed);
+                    }
+                    self.show_toast(format!("Settings not saved: {error}"));
+                }
+                DaemonEvent::PermissionRespondFailed {
+                    agent_id,
+                    request_id,
+                    error,
+                } => {
+                    self.yolo_approved.remove(&(agent_id.clone(), request_id.clone()));
+                    if let Some(saved) =
+                        self.pending_permission_responses.remove(&(agent_id.clone(), request_id))
+                    {
+                        let before_agent = self.agent_status(&agent_id);
+                        let ws_id = self
+                            .agents
+                            .get(&agent_id)
+                            .and_then(|e| e.snapshot.workspace_id.clone());
+                        let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
+                        if let Some(entry) = self.agents.get_mut(&agent_id) {
+                            let perms = entry
+                                .snapshot
+                                .pending_permissions
+                                .get_or_insert_with(Vec::new);
+                            if !perms.iter().any(|p| p.id == saved.request.id) {
+                                perms.push(saved.request);
+                            }
+                        }
+                        self.sidebar_tree.mark_dirty();
+                        self.note_agent_status_mutation(
+                            &agent_id,
+                            ws_id.as_deref(),
+                            before_agent,
+                            before_ws,
+                        );
+                    }
+                    self.show_toast(format!("Permission response failed: {error}"));
+                }
+                DaemonEvent::WorkspacePinFailed {
+                    workspace_id,
+                    pinned,
+                    error,
+                } => {
+                    if let Some((was_pinned, prev_pinned_at)) =
+                        self.pending_workspace_pins.remove(&workspace_id)
+                        && self.workspace_is_pinned(&workspace_id) == pinned
+                    {
+                        if was_pinned {
+                            self.pinned_ids.insert(workspace_id.clone());
+                        } else {
+                            self.pinned_ids.remove(&workspace_id);
+                        }
+                        if let Some(ws) = self.workspaces.get_mut(&workspace_id) {
+                            ws.pinned_at = prev_pinned_at;
+                        }
+                        self.rebuild_sorted_workspaces();
+                        self.sidebar_tree.mark_dirty();
+                    }
+                    self.show_toast(format!("Workspace pin failed: {error}"));
+                }
+                DaemonEvent::CancelAgentFailed { agent_id, error } => {
+                    if self.cancelling_closed_tabs.remove(&agent_id) {
+                        self.closed_tabs.remove(&agent_id);
+                        if self.agents.contains_key(&agent_id)
+                            && !self.open_tabs.contains(&agent_id)
+                        {
+                            self.open_tabs.push(agent_id);
+                        }
+                        self.changes.pane(crate::pane::Pane::Tabs);
+                        self.changes.pane(crate::pane::Pane::Sidebar);
+                    }
+                    self.show_toast(format!("Could not stop agent: {error}"));
+                }
+                DaemonEvent::SessionResumed => {
+                    self.spydr.on_listed();
+                    self.bug_reports.on_listed();
+                }
+                DaemonEvent::LocalSpeechModelsLoaded(result) => {
+                    self.voice_models.loading = false;
+                    self.voice_models.loaded = true;
+                    match result {
+                        Ok(models) => {
+                            self.voice_models.models = models;
+                            self.voice_models.error = None;
+                        }
+                        Err(err) => {
+                            self.voice_models.error = Some(err);
+                        }
+                    }
+                }
+                DaemonEvent::LocalSpeechModelActionFailed(err) => {
+                    self.show_toast(err);
+                }
+                DaemonEvent::ProvidersSnapshot(list) => {
+                    if let Some(first_enabled) = list
+                        .iter()
+                        .find(|p| p.enabled.unwrap_or(true) && p.error.is_none())
+                        && !list.iter().any(|p| {
+                            p.provider == self.new_workspace.provider && p.enabled != Some(false)
+                        })
+                    {
+                        self.new_workspace.provider = first_enabled.provider.clone();
+                        self.new_workspace.model = None;
+                        self.new_workspace.thinking_option_id = None;
+                        self.new_workspace.subscription_account_id = None;
+                    }
+                    self.providers = list;
+                    self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::WorkspacesSnapshot {
+                    workspaces,
+                    empty_projects,
+                } => {
+                    self.workspaces.clear();
+                    for ws in workspaces {
+                        if ws.archiving_at.is_some() {
+                            continue;
+                        }
+                        self.workspaces.insert(ws.id.clone(), ws);
+                    }
+                    self.empty_projects = empty_projects;
+                    workspaces_dirty = true;
+                    workspaces_listed = true;
+                }
+                DaemonEvent::EmptyProjects(empty_projects) => {
+                    self.empty_projects = empty_projects;
+                    workspaces_dirty = true;
+                }
+                DaemonEvent::WorkspaceUpsert(ws) => {
+                    if !workspaces_dirty && !agents_dirty {
+                        if let Err(ws) = self.try_upsert_workspace_fast(ws) {
+                            if ws.archiving_at.is_some() {
+                                self.workspaces.remove(&ws.id);
+                            } else {
+                                if let Some(ref pid) = ws.project_id {
+                                    self.empty_projects.retain(|p| &p.project_id != pid);
+                                }
+                                restored |= self.open_when_back.as_ref() == Some(&ws.id);
+                                self.workspaces.insert(ws.id.clone(), ws);
+                            }
+                            workspaces_dirty = true;
+                        }
+                    } else {
+                        if ws.archiving_at.is_some() {
+                            self.workspaces.remove(&ws.id);
+                        } else {
+                            if let Some(ref pid) = ws.project_id {
+                                self.empty_projects.retain(|p| &p.project_id != pid);
+                            }
+                            restored |= self.open_when_back.as_ref() == Some(&ws.id);
+                            self.workspaces.insert(ws.id.clone(), ws);
+                        }
+                        workspaces_dirty = true;
+                    }
+                }
+                DaemonEvent::WorkspaceFastDelta(delta) => {
+                    if let Some(ws) = self.workspaces.get_mut(delta.id.as_ref()) {
+                        delta.apply_to(ws);
+                    } else {
+                        let ws = delta.into_descriptor();
+                        restored |= self.open_when_back.as_ref() == Some(&ws.id);
+                        self.workspaces.insert(ws.id.clone(), ws);
+                    }
+                    workspaces_dirty = true;
+                }
+                DaemonEvent::WorkspaceDelta(delta) => {
+                    if delta.archiving_at.is_some() {
+                        self.workspaces.remove(&delta.id);
+                    } else if let Some(ws) = self.workspaces.get_mut(&delta.id) {
+                        if let Some(ref pid) = delta.project_id {
+                            self.empty_projects.retain(|p| &p.project_id != pid);
+                        }
+                        delta.apply_to(ws);
+                    } else {
+                        let ws = delta.into_descriptor();
+                        if let Some(ref pid) = ws.project_id {
+                            self.empty_projects.retain(|p| &p.project_id != pid);
+                        }
+                        restored |= self.open_when_back.as_ref() == Some(&ws.id);
+                        self.workspaces.insert(ws.id.clone(), ws);
+                    }
+                    workspaces_dirty = true;
+                }
+                DaemonEvent::WorkspaceRemove {
+                    id,
+                    empty_project,
+                    removed_project_id,
+                } => {
+                    self.workspaces.remove(&id);
+                    self.tab_order.remove(&id);
+                    self.active_agent_by_workspace.remove(&id);
+                    if let Some(prj) = empty_project {
+                        self.empty_projects.retain(|p| p.project_id != prj.project_id);
+                        self.empty_projects.push(prj);
+                    }
+                    if let Some(pid) = removed_project_id {
+                        self.empty_projects.retain(|p| p.project_id != pid);
+                        self.projects.remove(&pid);
+                    }
+                    if self.selected_workspace_id.as_deref() == Some(id.as_str()) {
+                        self.selected_workspace_id = None;
+                    }
+                    workspaces_dirty = true;
+                }
+                DaemonEvent::AgentsSnapshot(list) => {
+                    budget_snapshot = budgets_enabled;
+                    self.spydr.on_listed();
+                    self.bug_reports.on_listed();
+                    self.agents.clear();
+                    // What the contexts did while disconnected is unknown.
+                    self.compacting = compaction::Compacting::default();
+                    if let ConnectionState::Connected(info) = &self.connection {
+                        self.compacting.read(&info.server_id, ctx);
+                    }
+                    for (snap, proj) in list {
+                        if snap.archived_at.is_some() {
+                            continue;
+                        }
+                        self.compacting.observe(&snap);
+                        let entry = self.agent_entry(snap, proj);
+                        self.agents.insert(entry.snapshot.id.clone(), entry);
+                    }
+                    if self.yolo_mode {
+                        let live: HashSet<(String, String)> = self
+                            .agents
+                            .iter()
+                            .flat_map(|(aid, entry)| {
+                                entry
+                                    .snapshot
+                                    .pending_permissions
+                                    .iter()
+                                    .flatten()
+                                    .map(move |req| (aid.clone(), req.id.clone()))
+                            })
+                            .collect();
+                        self.yolo_approved.retain(|key| live.contains(key));
+                        self.auto_approve_all_pending_permissions();
+                    }
+                    (agents_dirty, listed) = (true, true);
+                    warm = true;
+                    self.graph.agents_listed();
+                    self.graph.sync_archived(&self.agents);
+                }
+                DaemonEvent::HistoryRead { agent_id, read } => {
+                    self.graph.learn(agent_id.clone(), read);
+                    self.graph.keep(&self.agents, &agent_id);
+                }
+                DaemonEvent::ArchivedAgentsListed { list, is_last } => {
+                    let list: Vec<_> = list.into_iter().map(|(snap, proj)| self.agent_entry(snap, proj)).collect();
+                    self.graph.add_archived(list);
+                    self.graph.sync_archived(&self.agents);
+                    self.changes.pane(crate::pane::Pane::Sidebar);
+                    if is_last {
+                        self.graph.archive_listed();
+                    }
+                }
+                DaemonEvent::AgentFastDelta(delta) => {
+                    if budgets_enabled {
+                        budget_updates.insert(delta.id.to_string());
+                    }
+                    let mut schedule_signal = None;
+                    if let Some(entry) = self.agents.get_mut(delta.id.as_ref()) {
+                        let was_running = entry.snapshot.is_running();
+                        let was_waiting = waiting_background_work(&entry.snapshot);
+                        let before = entry.snapshot.agent_status();
+                        delta.apply_to(&mut entry.snapshot);
+                        let now_running = entry.snapshot.is_running();
+                        let now_waiting = waiting_background_work(&entry.snapshot);
+                        if !was_running && now_running {
+                            entry.snapshot.rate_limit_notice_at = None;
+                        }
+                        note_status(&entry.snapshot, before);
+                        self.compacting.observe(&entry.snapshot);
+                        if was_waiting != now_waiting || was_running != now_running {
+                            schedule_signal = Some((
+                                entry.snapshot.id.clone(),
+                                was_waiting != now_waiting,
+                                was_running != now_running,
+                            ));
+                        }
+                    } else {
+                        let snap = delta.into_snapshot();
+                        let id = snap.id.clone();
+                        let entry = self.agent_entry(snap, None);
+                        self.agents.insert(id, entry);
+                    }
+                    if let Some((id, waiting_changed, running_changed)) = schedule_signal {
+                        self.maybe_refresh_schedules_for_agent(&id, waiting_changed, running_changed);
+                    }
+                    agents_dirty = true;
+                }
+                DaemonEvent::AgentDelta(mut delta) => {
+                    if budgets_enabled {
+                        budget_updates.insert(delta.id.clone());
+                    }
+                    let mut schedule_signal = None;
+                    if delta.archived_at.is_some() {
+                        if self.agents.contains_key(&delta.id)
+                            && self.pending_archives.contains(&ArchiveTarget::Agent(delta.id.clone()))
+                        {
+                            self.remove_archived_agent(&delta.id);
+                        } else {
+                            let id = delta.id.clone();
+                            if let Some(mut entry) = self.agents.remove(&id) {
+                                delta.apply_to(&mut entry.snapshot);
+                                self.graph.add_archived([entry]);
+                            }
+                            self.staged_switches.remove(&id);
+                            self.cancelling_closed_tabs.remove(&id);
+                            self.yolo_approved.retain(|(aid, _)| aid != &id);
+                        }
+                    } else if let Some(entry) = self.agents.get_mut(&delta.id) {
+                        let was_running = entry.snapshot.is_running();
+                        let was_waiting = waiting_background_work(&entry.snapshot);
+                        let before = entry.snapshot.agent_status();
+                        let prev_provider = delta.provider.is_some().then(|| entry.snapshot.provider.clone());
+                        if let Some(proj) = delta.project.take() {
+                            entry.project = Some(proj);
+                        }
+                        if let Some(ref prov) = delta.provider
+                            && self.staged_switches.get(&delta.id).is_some_and(|sw| &sw.provider == prov)
+                        {
+                            self.staged_switches.remove(&delta.id);
+                        }
+                        let renamed = delta.title.is_some();
+                        let had_title = entry.snapshot.title.is_some();
+                        delta.apply_to(&mut entry.snapshot);
+                        let now_running = entry.snapshot.is_running();
+                        let now_waiting = waiting_background_work(&entry.snapshot);
+                        let provider_changed = prev_provider.is_some_and(|p| p != entry.snapshot.provider);
+                        if provider_changed || (!was_running && now_running) {
+                            entry.snapshot.rate_limit_notice_at = None;
+                        }
+                        note_status(&entry.snapshot, before);
+                        if renamed || had_title != entry.snapshot.title.is_some() {
+                            entry.title_lower = AgentEntry::search_text(&entry.snapshot, &entry.project_label);
+                        }
+                        self.compacting.observe(&entry.snapshot);
+                        if was_waiting != now_waiting || was_running != now_running {
+                            schedule_signal = Some((
+                                entry.snapshot.id.clone(),
+                                was_waiting != now_waiting,
+                                was_running != now_running,
+                            ));
+                        }
+                    } else {
+                        let proj = delta.project.take();
+                        let snap = delta.into_snapshot();
+                        let id = snap.id.clone();
+                        let entry = self.agent_entry(snap, proj);
+                        self.agents.insert(id, entry);
+                    }
+                    if let Some((id, waiting_changed, running_changed)) = schedule_signal {
+                        self.maybe_refresh_schedules_for_agent(&id, waiting_changed, running_changed);
+                    }
+                    agents_dirty = true;
+                }
+                DaemonEvent::AgentUpsert(snap, proj) => {
+                    if budgets_enabled {
+                        budget_updates.insert(snap.id.clone());
+                    }
+                    self.compacting.observe(&snap);
+                    let fallback = if !agents_dirty && !workspaces_dirty && !self.yolo_mode {
+                        self.try_upsert_agent_fast(snap, proj)
+                    } else {
+                        Err((snap, proj))
+                    };
+                    if let Err((mut snap, proj)) = fallback {
+                        if snap.archived_at.is_some() {
+                            if self.agents.contains_key(&snap.id)
+                                && self.pending_archives.contains(&ArchiveTarget::Agent(snap.id.clone()))
+                            {
+                                self.remove_archived_agent(&snap.id);
+                            } else {
+                                let id = snap.id.clone();
+                                let existing_proj =
+                                    proj.or_else(|| self.agents.get(&id).and_then(|a| a.project.clone()));
+                                self.agents.remove(&id);
+                                let entry = self.agent_entry(snap, existing_proj);
+                                self.graph.add_archived([entry]);
+                                self.staged_switches.remove(&id);
+                                self.cancelling_closed_tabs.remove(&id);
+                                self.yolo_approved.retain(|(aid, _)| aid != &id);
+                            }
+                        } else {
+                            if self
+                                .staged_switches
+                                .get(&snap.id)
+                                .is_some_and(|sw| sw.provider == snap.provider)
+                            {
+                                self.staged_switches.remove(&snap.id);
+                            }
+                            let existing_proj =
+                                proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
+                            let mut schedule_signal = None;
+                            if let Some(before) = self.agents.get(&snap.id) {
+                                let previous = &before.snapshot;
+                                let was_running = previous.is_running();
+                                let was_waiting = waiting_background_work(previous);
+                                let now_running = snap.is_running();
+                                let now_waiting = waiting_background_work(&snap);
+                                if snap.provider == previous.provider
+                                    && (!now_running || was_running)
+                                {
+                                    snap.rate_limit_notice_at = previous.rate_limit_notice_at;
+                                }
+                                note_status(&snap, previous.agent_status());
+                                if was_waiting != now_waiting || was_running != now_running {
+                                    schedule_signal = Some((
+                                        snap.id.clone(),
+                                        was_waiting != now_waiting,
+                                        was_running != now_running,
+                                    ));
+                                }
+                            }
+                            let mut entry = self.agent_entry(snap, existing_proj);
+                            let id = entry.snapshot.id.clone();
+                            // Do not re-show permission cards whose response is currently in flight.
+                            if let Some(perms) = &mut entry.snapshot.pending_permissions {
+                                perms.retain(|p| {
+                                    !self
+                                        .pending_permission_responses
+                                        .contains_key(&(id.clone(), p.id.clone()))
+                                });
+                            }
+                            self.agents.insert(id.clone(), entry);
+                            if let Some((aid, waiting_changed, running_changed)) = schedule_signal {
+                                self.maybe_refresh_schedules_for_agent(
+                                    &aid,
+                                    waiting_changed,
+                                    running_changed,
+                                );
+                            }
+                            if self.yolo_mode {
+                                let live: HashSet<String> = self
+                                    .agents
+                                    .get(&id)
+                                    .into_iter()
+                                    .flat_map(|a| a.snapshot.pending_permissions.iter().flatten())
+                                    .map(|req| req.id.clone())
+                                    .collect();
+                                self.yolo_approved
+                                    .retain(|(aid, rid)| aid != &id || live.contains(rid));
+                                self.auto_approve_agent_permissions(&id);
+                            }
+                        }
+                        agents_dirty = true;
+                    }
+                }
+                DaemonEvent::DetachAnswered { agent_id, result } => {
+                    if self.pending_detaches.remove(&agent_id) {
+                        match result {
+                            Ok(()) if self.agents.contains_key(&agent_id) => self.select_agent(agent_id),
+                            Ok(()) => {}
+                            Err(error) => self.show_toast(format!("Could not detach the subagent: {error}")),
+                        }
+                    }
+                }
+                DaemonEvent::ArchiveAnswered { target, result } => {
+                    if let ArchiveTarget::Agent(id) = &target
+                        && self.spydr.on_archived(id)
+                        && result.is_ok()
+                    {
+                        if self.agents.contains_key(id) {
+                            self.remove_archived_agent(id);
+                        }
+                        self.closed_tabs.remove(id);
+                    }
+                    self.finish_archive(target, result);
+                }
+                DaemonEvent::AgentRemove(id) => {
+                    self.budget_notices.remove(&id);
+                    if self.agents.contains_key(&id)
+                        && self.pending_archives.contains(&ArchiveTarget::Agent(id.clone()))
+                    {
+                        self.remove_archived_agent(&id);
+                    } else {
+                        self.agents.remove(&id);
+                        self.staged_switches.remove(&id);
+                        self.cancelling_closed_tabs.remove(&id);
+                        self.yolo_approved.retain(|(aid, _)| aid != &id);
+                        self.forget_tab(&id);
+                        self.timelines.remove(&id);
+                        self.evict_cached_timeline(&id);
+                        agents_dirty = true;
+                    }
+                }
+                DaemonEvent::ArenaCreated { request_id, agent, error } => {
+                    let agent = agent.filter(|snapshot| !snapshot.id.is_empty());
+                    let agent_id = agent.as_ref().map(|snapshot| snapshot.id.as_str());
+                    self.spydr.on_created(&request_id, agent_id, error.clone());
+                    self.bug_reports.on_created(&request_id, agent_id, error.clone());
+                    if let Some(command) = self.arena.on_created(
+                        &request_id, agent.as_ref().map(|snapshot| snapshot.id.as_str()), error,
+                    ) {
+                        self.send_cmd(command);
+                    }
+                    self.subscribe_timelines();
+                    if let Some(snapshot) = agent {
+                        let id = snapshot.id.clone();
+                        if budgets_enabled {
+                            budget_updates.insert(id.clone());
+                        }
+                        let previous = self.agents.get(&id);
+                        if previous.is_none_or(|entry| {
+                            crate::arena::prefer_create_snapshot(&entry.snapshot, &snapshot)
+                        }) {
+                            let project = previous.and_then(|entry| entry.project.clone());
+                            let entry = self.agent_entry(snapshot, project);
+                            self.agents.insert(id, entry);
+                            agents_dirty = true;
+                        }
+                    }
+                }
+                DaemonEvent::ArenaRead { request_id, result } => {
+                    if request_id.starts_with(crate::spydr::READ) {
+                        self.spydr.on_history(&request_id, result);
+                    } else {
+                        self.arena.on_history(&request_id, result);
+                    }
+                }
+                DaemonEvent::AgentCreated { agent, error } => {
+                    let id = self.accept_new_agent(agent, error);
+                    if budgets_enabled {
+                        budget_updates.insert(id.clone());
+                    }
+                    agents_dirty = true;
+                    if self.finish_creating() {
+                        self.select_agent(id);
+                    }
+                }
+                DaemonEvent::WorkspaceCreated { workspace, agent, error } => {
+                    let ws_id = workspace.id.clone();
+                    self.workspaces.insert(ws_id.clone(), workspace);
+                    self.rebuild_sorted_workspaces();
+                    self.sidebar_tree.mark_dirty();
+                    let on_page = self.finish_creating();
+                    if let (Some(error), None) = (&error, &agent) {
+                        // Keep message on page and target the created workspace even if the user
+                        // briefly navigated away, so retrying never creates a duplicate workspace.
+                        self.new_workspace_sent_prompt = None;
+                        self.new_workspace.pending_idempotency_key = None;
+                        self.new_workspace.workspace_id = Some(ws_id.clone());
+                        self.show_toast(format!("The workspace is there without an agent: {error}"));
+                        if on_page {
+                            self.open_new_agent_in_workspace(Some(ws_id));
+                        }
+                        continue;
+                    }
+                    self.new_workspace.pending_idempotency_key = None;
+                    let agent_id = agent.map(|snap| {
+                        let id = self.accept_new_agent(snap, error);
+                        self.active_agent_by_workspace.insert(ws_id.clone(), id.clone());
+                        agents_dirty = true;
+                        id
+                    });
+                    if on_page {
+                        self.select_workspace(ws_id);
+                        if let Some(id) = agent_id {
+                            self.select_agent(id);
+                        }
+                    }
+                }
+                DaemonEvent::CreateFailed(error) => {
+                    self.new_workspace_sent_prompt = None;
+                    self.finish_creating();
+                    self.show_toast(format!("Could not start: {error}"));
+                }
+                DaemonEvent::ProjectAdded(project) => self.project_added(project),
+                DaemonEvent::ProjectAddFailed(error) => {
+                    self.add_project.busy = None;
+                    if !self.add_project.open {
+                        self.show_toast(format!("Project not added: {error}"));
+                    }
+                    self.add_project.error = Some(error);
+                    self.add_project.focus = true;
+                }
+                DaemonEvent::GithubReposLoaded { query, found } => {
+                    if self.add_project.repos.answer(&query, found) {
+                        self.add_project.picked = None;
+                    }
+                }
+                DaemonEvent::DirectorySuggestionsLoaded { query, found } => {
+                    if self.add_project.folders.answer(&query, found) {
+                        self.add_project.picked = None;
+                    }
+                }
+                DaemonEvent::BranchSuggestionsLoaded { cwd, query, found } => {
+                    if self.new_workspace.branches_cwd == cwd {
+                        self.new_workspace.branches.answer(&query, found);
+                    }
+                }
+                DaemonEvent::TimelineLoaded { agent_id, page } => {
+                    if self.sees_processes() {
+                        let mut changed = false;
+                        for row in &page.entries {
+                            changed |= self.record_skill_read(&agent_id, &row.item, &row.timestamp, &row.provider);
+                        }
+                        if changed {
+                            self.skills.save_usage();
+                            self.changes.everything();
+                        }
+                    }
+                    let is_open = self.open_tabs.contains(&agent_id);
+                    if !page.is_older
+                        && let Some(entry) = self.agents.get_mut(&agent_id)
+                    {
+                        for row in &page.entries {
+                            if note_quota_stop(&mut entry.snapshot, &row.item, &row.timestamp) {
+                                agents_dirty = true;
+                                self.changes.everything();
+                            }
+                            compaction::note_past(&entry.snapshot, &row.provider, &row.item, &row.timestamp);
+                        }
+                    }
+                    let unchanged = !page.is_older
+                        && self
+                            .timelines
+                            .get(&agent_id)
+                            .is_some_and(|tl| tl.matches_loaded(&page));
+                    if !page.is_older && !page.entries.is_empty() && !unchanged {
+                        self.persist_cached_timeline(&agent_id, &page);
+                    }
+                    if let Some(tl) = self.timelines.get_mut(&agent_id) {
+                        if unchanged {
+                            tl.mark_loaded_unchanged();
+                        } else {
+                            tl.load(&agent_id, page);
+                        }
+                        tl.current = is_open;
+                    }
+                    self.load_next_timeline();
+                }
+                DaemonEvent::TimelineFailed { agent_id, reason } => {
+                    if let Some(tl) = self.timelines.get_mut(&agent_id) {
+                        tl.failed(reason);
+                    }
+                    self.load_next_timeline();
+                }
+                DaemonEvent::TimelineStreamItem { agent_id, live } => {
+                    if self.sees_processes()
+                        && self.record_skill_read(&agent_id, &live.item, &live.timestamp, "")
+                    {
+                        self.skills.save_usage();
+                        self.changes.everything();
+                    }
+                    if let Some(entry) = self.agents.get_mut(&agent_id) {
+                        if note_quota_stop(&mut entry.snapshot, &live.item, &live.timestamp) {
+                            agents_dirty = true;
+                            self.changes.everything();
+                        }
+                        let asked = self.timelines.get(&agent_id).is_some_and(AgentTimeline::asked_to_compact);
+                        self.compacting.note(&entry.snapshot, &live.item, &live.timestamp, asked);
+                    }
+                    if matches!(&live.item, TimelineItem::Plugin { plugin_id, .. } if plugin_id == "paseo-subscriptions")
+                    {
+                        self.refresh_subscriptions();
+                    }
+                    self.arena.on_live(&agent_id, &live.item);
+                    let in_selected_ws = self.explorer_workspace_id().is_some_and(|ws| {
+                        self.agents
+                            .get(&agent_id)
+                            .and_then(|a| a.snapshot.workspace_id.as_deref())
+                            == Some(ws)
+                    });
+                    if let Some(tl) = self.timelines.get_mut(&agent_id) {
+                        match tl.first_changed_by(&live) {
+                            Some(first) => self.changes.rows(&agent_id, first),
+                            None => self.changes.everything(),
+                        }
+                        // The changes panel lists what the turn edited, and the tasks panel tracks
+                        // live todo snapshots and task-mutating tool calls in the workspace.
+                        let affects_explorer_tasks = match &live.item {
+                            TimelineItem::Todo { .. } => true,
+                            TimelineItem::ToolCall { name, .. } => {
+                                super::timeline::is_task_tool_name(name)
+                            }
+                            _ => false,
+                        };
+                        if (matches!(live.item, TimelineItem::ToolCall { .. })
+                            && self.selected_agent_id.as_deref() == Some(agent_id.as_str()))
+                            || (affects_explorer_tasks
+                                && (self.selected_agent_id.as_deref() == Some(agent_id.as_str())
+                                    || in_selected_ws))
+                        {
+                            self.changes.pane(crate::pane::Pane::Explorer);
+                        }
+                        tl.push_live(live);
+                    }
+                }
+                DaemonEvent::TimelineReplacement { agent_id } => {
+                    self.fetch_timeline(&agent_id);
+                }
+                DaemonEvent::ProviderSubagentsListed {
+                    parent_agent_id,
+                    subagents,
+                    error,
+                } => {
+                    if self.cleanup.provider_pending.remove(&parent_agent_id) {
+                        if error.is_some() {
+                            self.cleanup.provider_failed += 1;
+                        } else {
+                            self.cleanup.provider_checked.insert(parent_agent_id.clone());
+                        }
+                    }
+                    if let Some(error) = error {
+                        self.provider_subagent_listed.remove(&parent_agent_id);
+                        eprintln!("provider subagents list failed: {error}");
+                        continue;
+                    }
+                    self.provider_subagent_listed.insert(parent_agent_id.clone());
+                    let mut active: Vec<_> =
+                        subagents.into_iter().filter(|s| !s.is_archived()).collect();
+                    for desc in &mut active {
+                        let key = (parent_agent_id.clone(), desc.id.clone());
+                        if desc.status == "failed" {
+                            desc.rate_limited = self.provider_subagent_rate_limited.contains(&key);
+                        } else {
+                            desc.rate_limited = false;
+                            self.provider_subagent_rate_limited.remove(&key);
+                            self.provider_subagent_rate_limit_checked.remove(&key);
+                        }
+                    }
+                    active.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+                    self.provider_subagents.insert(parent_agent_id.clone(), active);
+                    self.provider_subagents_version = self.provider_subagents_version.wrapping_add(1);
+                    self.sidebar_tree.mark_dirty();
+                    if self.sync_closed_tab_activity(&parent_agent_id) {
+                        self.subscribe_timelines();
+                    }
+                    let ws = self.agents.get(&parent_agent_id).and_then(|a| a.snapshot.workspace_id.clone());
+                    self.changes.listed(&parent_agent_id, ws.as_deref());
+                    if self.is_agent_visible_or_open(&parent_agent_id) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                        self.probe_failed_provider_subagents(&parent_agent_id);
+                    }
+                }
+                DaemonEvent::ProviderSubagentUpsert(mut desc) => {
+                    let parent_id = desc.parent_agent_id.clone();
+                    let key = (parent_id.clone(), desc.id.clone());
+                    let list = self.provider_subagents.entry(parent_id.clone()).or_default();
+                    if desc.is_archived() {
+                        list.retain(|s| s.id != desc.id);
+                        self.provider_subagent_rate_limited.remove(&key);
+                        self.provider_subagent_rate_limit_checked.remove(&key);
+                    } else {
+                        if desc.status == "failed" {
+                            desc.rate_limited = self.provider_subagent_rate_limited.contains(&key);
+                        } else {
+                            desc.rate_limited = false;
+                            self.provider_subagent_rate_limited.remove(&key);
+                            self.provider_subagent_rate_limit_checked.remove(&key);
+                        }
+                        let is_failed = desc.status == "failed";
+                        if let Some(existing) = list.iter_mut().find(|s| s.id == desc.id) {
+                            *existing = desc;
+                        } else {
+                            list.push(desc);
+                            list.sort_by(|a, b| {
+                                a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id))
+                            });
+                        }
+                        if is_failed && self.is_agent_visible_or_open(&parent_id) {
+                            self.probe_failed_provider_subagents(&parent_id);
+                        }
+                    }
+                    self.provider_subagents_version = self.provider_subagents_version.wrapping_add(1);
+                    self.sidebar_tree.mark_dirty();
+                    if self.sync_closed_tab_activity(&parent_id) {
+                        self.subscribe_timelines();
+                    }
+                    let ws = self.agents.get(&parent_id).and_then(|a| a.snapshot.workspace_id.clone());
+                    self.changes.listed(&parent_id, ws.as_deref());
+                    if self.is_agent_visible_or_open(&parent_id) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    }
+                }
+                DaemonEvent::ProviderSubagentRemove {
+                    parent_agent_id,
+                    subagent_id,
+                } => {
+                    let key = (parent_agent_id.clone(), subagent_id.clone());
+                    if let Some(list) = self.provider_subagents.get_mut(&parent_agent_id) {
+                        list.retain(|s| s.id != subagent_id);
+                    }
+                    self.provider_subagent_rate_limited.remove(&key);
+                    self.provider_subagent_rate_limit_checked.remove(&key);
+                    self.provider_subagent_timelines.remove(&key);
+                    self.provider_subagents_version = self.provider_subagents_version.wrapping_add(1);
+                    self.sidebar_tree.mark_dirty();
+                    let ws = self.agents.get(&parent_agent_id).and_then(|a| a.snapshot.workspace_id.clone());
+                    self.changes.listed(&parent_agent_id, ws.as_deref());
+                    if self.is_agent_visible_or_open(&parent_agent_id) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    }
+                    if self.viewing_provider_subagent.as_ref()
+                        == Some(&(parent_agent_id, subagent_id))
+                    {
+                        self.viewing_provider_subagent = None;
+                    }
+                }
+                DaemonEvent::ProviderSubagentTimelineLoaded {
+                    parent_agent_id,
+                    subagent_id,
+                    page,
+                } => {
+                    let key = (parent_agent_id, subagent_id);
+                    if !page.is_older {
+                        let rate_limited = timeline_ended_with_quota_stop(&page.entries);
+                        self.set_provider_subagent_rate_limited(&key, rate_limited, true);
+                    }
+                    let tl_id = format!("{}:{}", key.0, key.1);
+                    let mut has_tasks = false;
+                    if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
+                        tl.load(&tl_id, page);
+                        tl.current = true;
+                        has_tasks = !tl.task_items().is_empty();
+                    }
+                    if self.viewing_provider_subagent.as_ref() == Some(&key) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    } else if has_tasks && self.selected_agent_id.as_deref() == Some(key.0.as_str()) {
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    }
+                }
+                DaemonEvent::ProviderSubagentTimelineFailed {
+                    parent_agent_id,
+                    subagent_id,
+                    reason,
+                } => {
+                    let key = (parent_agent_id, subagent_id);
+                    if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
+                        tl.failed(reason);
+                    }
+                    if self.viewing_provider_subagent.as_ref() == Some(&key) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                    }
+                }
+                DaemonEvent::ProviderSubagentTimelineItem {
+                    parent_agent_id,
+                    subagent_id,
+                    live,
+                } => {
+                    let key = (parent_agent_id, subagent_id);
+                    if timeline_item_quota_stop_at(&live.item, &live.timestamp).is_some() {
+                        self.set_provider_subagent_rate_limited(&key, true, false);
+                    } else if timeline_item_clears_quota_stop(&live.item) {
+                        self.set_provider_subagent_rate_limited(&key, false, false);
+                    }
+                    let affects_tasks = match &live.item {
+                        TimelineItem::Todo { .. } => true,
+                        TimelineItem::ToolCall { name, .. } => {
+                            super::timeline::is_task_tool_name(name)
+                        }
+                        _ => false,
+                    };
+                    if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
+                        tl.push_live(live);
+                    }
+                    if self.viewing_provider_subagent.as_ref() == Some(&key) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                        if affects_tasks {
+                            self.changes.pane(crate::pane::Pane::Explorer);
+                        }
+                    } else if affects_tasks
+                        && self.selected_agent_id.as_deref() == Some(key.0.as_str())
+                    {
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    }
+                }
+                DaemonEvent::PermissionRequested { agent_id, request } => {
+                    if self
+                        .pending_permission_responses
+                        .contains_key(&(agent_id.clone(), request.id.clone()))
+                    {
+                        // Already responding to this permission request.
+                    } else if self.yolo_mode
+                        && !matches!(self.connection, ConnectionState::Disconnected(_))
+                        && !self.bug_reports.is_kept_in(&agent_id)
+                        && let Some(answer) = request.auto_approve_answer()
+                    {
+                        if self.yolo_approved.insert((agent_id.clone(), request.id.clone())) {
+                            self.record_yolo_approval(&agent_id, &request, &answer);
+                            self.pending_permission_responses.insert(
+                                (agent_id.clone(), request.id.clone()),
+                                PendingPermissionResponse {
+                                    request: request.clone(),
+                                },
+                            );
+                            self.send_cmd(UiCommand::RespondPermission {
+                                agent_id,
+                                request_id: request.id,
+                                answer,
+                            });
+                        }
+                    } else if self.agents.contains_key(&agent_id) {
+                        let before_agent = self.agent_status(&agent_id);
+                        let ws_id = self.agents[&agent_id].snapshot.workspace_id.clone();
+                        let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
+                        if let Some(entry) = self.agents.get_mut(&agent_id) {
+                            let before = entry.snapshot.agent_status();
+                            let perms = entry
+                                .snapshot
+                                .pending_permissions
+                                .get_or_insert_with(Vec::new);
+                            if !perms.iter().any(|p| p.id == request.id) {
+                                perms.push(request);
+                            }
+                            note_status(&entry.snapshot, before);
+                        }
+                        self.note_agent_status_mutation(&agent_id, ws_id.as_deref(), before_agent, before_ws);
+                    }
+                }
+                DaemonEvent::PermissionResolved {
+                    agent_id,
+                    request_id,
+                } => {
+                    self.yolo_approved.remove(&(agent_id.clone(), request_id.clone()));
+                    self.pending_permission_responses
+                        .remove(&(agent_id.clone(), request_id.clone()));
+                    let before_agent = self.agent_status(&agent_id);
+                    let ws_id = self
+                        .agents
+                        .get(&agent_id)
+                        .and_then(|e| e.snapshot.workspace_id.clone());
+                    let before_ws = ws_id.as_deref().map(|id| self.workspace_status(id));
+                    let mut changed = false;
+                    if let Some(entry) = self.agents.get_mut(&agent_id)
+                        && let Some(perms) = &mut entry.snapshot.pending_permissions
+                    {
+                        let len = perms.len();
+                        perms.retain(|p| p.id != request_id);
+                        changed = perms.len() != len;
+                    }
+                    if changed {
+                        self.note_agent_status_mutation(&agent_id, ws_id.as_deref(), before_agent, before_ws);
+                    }
+                }
+                DaemonEvent::FileListLoaded {
+                    cwd,
+                    path,
+                    entries,
+                    error,
+                } => {
+                    if !self.explorer.takes_answer_for(&cwd) {
+                        continue;
+                    }
+                    self.explorer.current_cwd = cwd;
+                    let dir_key = normalize_explorer_dir_path(&path);
+                    self.explorer
+                        .file_tree
+                        .apply_loaded(&dir_key, entries.clone(), error.clone());
+                    let active_folder = normalize_explorer_dir_path(&self.explorer.current_path);
+                    let matches_active_folder = dir_key == active_folder;
+                    if matches_active_folder
+                        || (self.config.explorer_files_view == crate::config::FilesViewMode::Tree
+                            && dir_key.is_empty()
+                            && active_folder.is_empty())
+                    {
+                        self.explorer.current_path = dir_key.clone();
+                        self.explorer.files = self
+                            .explorer
+                            .file_tree
+                            .get_dir(&dir_key)
+                            .map(|d| d.entries.clone())
+                            .unwrap_or(entries);
+                        self.explorer.file_error = error;
+                        self.explorer.files_loaded = true;
+                    }
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
+                DaemonEvent::FileContentLoaded {
+                    cwd,
+                    path,
+                    content,
+                    error,
+                } => {
+                    if !self.explorer.takes_answer_for(&cwd) {
+                        continue;
+                    }
+                    self.explorer.preview_path = Some(path);
+                    self.explorer.preview_error = error;
+                    self.explorer.preview_content = content;
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                }
+                DaemonEvent::UploadedImageLoaded { path, bytes, error } => {
+                    let state = match (bytes, error) {
+                        (Some(bytes), None) => RemoteImageState::Loaded(Arc::from(bytes)),
+                        (_, Some(err)) => RemoteImageState::Failed(err),
+                        (None, None) => RemoteImageState::Failed("Could not load image".into()),
+                    };
+                    self.remote_images.insert(path, state);
+                }
+                DaemonEvent::CheckoutStatus(status) => {
+                    let cwd = status.cwd.clone();
+                    self.checkout_status_requested.remove(&cwd);
+                    self.checkout_statuses.insert(cwd.clone(), status);
+                    if self.explorer.active_tab == ExplorerTab::Changes
+                        && self.selected_directory() == Some(cwd.as_str())
+                    {
+                        self.sync_explorer_for_selected();
+                    }
+                }
+                DaemonEvent::DiffLoaded { cwd, compare, epoch, files, error, complete } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
+                        continue;
+                    }
+                    // What was read before has the lines that these files still lack.
+                    if !complete && !self.explorer.diff_files.is_empty() {
+                        continue;
+                    }
+                    self.explorer.diff_resync_pending = false;
+                    self.explorer.daemon_diff_answered = true;
+                    if error.is_some() {
+                        self.explorer.diff_subscribed = None;
+                        self.explorer.committed_diff_files.clear();
+                    } else if complete {
+                        self.explorer.committed_diff_files = files
+                            .iter()
+                            .map(|f| (f.path.clone(), f.clone()))
+                            .collect();
+                    }
+                    self.explorer.diff_loaded = complete;
+                    self.explorer.current_cwd = cwd;
+                    with_explorer_state(explorer::view_id(), |view| {
+                        view.replace_files(&self.explorer.diff_files, &files);
+                    });
+                    self.explorer.diff_files = files;
+                    self.explorer.diff_error = error;
+                    self.explorer.rebuild_diff_index();
+                }
+                DaemonEvent::DiffListed { cwd, compare, epoch, mut files, incremental } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
+                        continue;
+                    }
+                    if incremental && self.explorer.diff_resync_pending {
+                        continue;
+                    }
+                    if !incremental {
+                        self.explorer.diff_resync_pending = false;
+                    }
+                    self.explorer.daemon_diff_answered = true;
+                    self.explorer.current_cwd = cwd.clone();
+                    self.explorer.diff_error = None;
+                    with_explorer_state(explorer::view_id(), |view| {
+                        view.replace_files(&self.explorer.diff_files, &files);
+                    });
+                    let mut prev_by_path: HashMap<String, ParsedDiffFile> =
+                        std::mem::take(&mut self.explorer.diff_files)
+                            .into_iter()
+                            .map(|f| (f.path.clone(), f))
+                            .collect();
+                    let carry_hydrated = !self.explorer.diff_loaded;
+                    let mut needs_full_resync = false;
+                    for file in &mut files {
+                        if file.is_binary {
+                            continue;
+                        }
+                        if incremental && !file.is_loading() {
+                            let source = self
+                                .explorer
+                                .committed_diff_files
+                                .get(&file.path)
+                                .or_else(|| prev_by_path.get(&file.path));
+                            let expects_hunks = file.additions > 0 || file.deletions > 0;
+                            if let Some(prev) = source
+                                && !prev.is_loading()
+                                && prev.additions == file.additions
+                                && prev.deletions == file.deletions
+                                && (prev.status.as_deref() == Some("too_large")
+                                    || !prev.hunks.is_empty()
+                                    || !expects_hunks)
+                            {
+                                file.hunks = prev.hunks.clone();
+                                if prev.status.as_deref() == Some("too_large") {
+                                    file.status = prev.status.clone();
+                                }
+                            } else if expects_hunks {
+                                file.status = Some(ParsedDiffFile::LOADING.to_owned());
+                                needs_full_resync = true;
+                            }
+                        } else if carry_hydrated
+                            && file.is_loading()
+                            && let Some(prev) = prev_by_path.remove(&file.path)
+                            && !prev.is_loading()
+                            && prev.additions == file.additions
+                            && prev.deletions == file.deletions
+                            && (!prev.hunks.is_empty() || prev.status.as_deref() == Some("too_large"))
+                        {
+                            // Preserve speculative local file hunks until daemon bodies overwrite them.
+                            file.hunks = prev.hunks;
+                            file.status = prev.status;
+                        }
+                    }
+                    self.explorer.diff_files = files;
+                    self.explorer.diff_loaded = false;
+                    self.explorer.rebuild_diff_index();
+                    if needs_full_resync && !self.explorer.diff_resync_pending {
+                        let next_epoch = self.explorer.next_diff_epoch();
+                        self.explorer.diff_resync_pending = true;
+                        self.explorer.committed_diff_files.clear();
+                        self.local_diff_pending_file = None;
+                        self.send_cmd(UiCommand::FetchDiff {
+                            cwd,
+                            compare,
+                            ignore_whitespace: self.config.hide_whitespace,
+                            force: true,
+                            epoch: next_epoch,
+                        });
+                    }
+                }
+                DaemonEvent::DiffBodies { cwd, compare, epoch, updates } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
+                        continue;
+                    }
+                    self.explorer.daemon_diff_answered = true;
+                    for (path, hunks) in updates {
+                        if let Some(&idx) = self.explorer.diff_index.get(&path)
+                            && let Some(file) = self.explorer.diff_files.get_mut(idx)
+                        {
+                            file.hunks = hunks;
+                            if file.is_loading() || file.status.as_deref() == Some("too_large") {
+                                file.status = None;
+                            }
+                        }
+                    }
+                    self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
+                }
+                DaemonEvent::DiffFinished { cwd, compare, epoch, omitted, error } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare, epoch) {
+                        continue;
+                    }
+                    if error.is_none() && self.explorer.diff_resync_pending {
+                        continue;
+                    }
+                    self.explorer.diff_resync_pending = false;
+                    self.explorer.daemon_diff_answered = true;
+                    self.explorer.current_cwd = cwd;
+                    if error.is_some() {
+                        self.explorer.diff_subscribed = None;
+                        self.explorer.diff_files.clear();
+                        self.explorer.diff_index.clear();
+                        self.explorer.committed_diff_files.clear();
+                    } else {
+                        for file in &mut self.explorer.diff_files {
+                            if file.is_loading() {
+                                file.status = None;
+                            }
+                        }
+                        for path in omitted {
+                            if let Some(&idx) = self.explorer.diff_index.get(&path)
+                                && let Some(file) = self.explorer.diff_files.get_mut(idx)
+                            {
+                                file.status = Some("too_large".to_owned());
+                                file.hunks.clear();
+                            }
+                        }
+                        self.explorer.committed_diff_files = self
+                            .explorer
+                            .diff_files
+                            .iter()
+                            .map(|f| (f.path.clone(), f.clone()))
+                            .collect();
+                    }
+                    self.explorer.diff_loaded = true;
+                    self.explorer.diff_error = error;
+                    self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
+                }
+                DaemonEvent::TerminalsListed { cwd, mut terminals } => {
+                    if cwd.is_some() && cwd == self.terminal_tabs.cwd {
+                        if let Some(workspace) = self.terminal_tabs.workspace.as_deref() {
+                            let quick = crate::protocol::QuickTerminalTarget::new(workspace);
+                            terminals.retain(|terminal| quick.allows_tab(&terminal.id));
+                        }
+                        self.terminal_tabs.entries = terminals;
+                        let selected = self.terminal_tabs.selected.as_ref();
+                        if selected.is_none_or(|id| !self.tab_terminals().any(|terminal| &terminal.id == id)) {
+                            let first = self.tab_terminals().next().map(|t| t.id.clone());
+                            self.terminal_tabs.selected = first;
+                        }
+                    }
+                }
+                DaemonEvent::TerminalsRefused { cwd, error } => {
+                    if self.terminal_tabs.cwd.as_ref() == Some(&cwd) {
+                        self.terminal_tabs.error = Some(error);
+                    }
+                }
+                DaemonEvent::TerminalCreated { cwd, quick, result } => {
+                    if let Some(quick) = &quick {
+                        self.quick_terminal.created(quick, &result);
+                    }
+                    if self.terminal_tabs.cwd.as_deref() == Some(cwd.as_str())
+                        && quick.as_ref().is_none_or(|target| {
+                            self.terminal_tabs
+                                .workspace
+                                .as_deref()
+                                .unwrap_or(cwd.as_str())
+                                == target.workspace
+                        })
+                    {
+                        if quick.is_none() {
+                            self.terminal_tabs.creating = false;
+                        }
+                        match result {
+                            Ok(terminal) => {
+                                if quick.is_none() {
+                                    self.terminal_tabs.selected = Some(terminal.id.clone());
+                                    if let Some(pane_id) = self.pending_terminal_pane.take()
+                                        && let Some(layout) = &mut self.split_layout
+                                        && layout.pane_ids().contains(&pane_id)
+                                    {
+                                        layout.set_pane_content(
+                                            pane_id,
+                                            Some(PaneContent::terminal(
+                                                Some(terminal.id.clone()),
+                                                self.terminal_tabs.workspace.clone(),
+                                            )),
+                                        );
+                                        layout.active_pane = pane_id;
+                                        self.active_view = ActiveView::Conversation;
+                                    }
+                                }
+                                if !self.terminal_tabs.entries.iter().any(|t| t.id == terminal.id) {
+                                    self.terminal_tabs.entries.push(terminal);
+                                }
+                            }
+                            Err(error) if quick.is_none() => {
+                                self.pending_terminal_pane = None;
+                                self.terminal_tabs.error = Some(error);
+                            }
+                            Err(error) if error == "terminal_id_in_use" => {
+                                self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
+                DaemonEvent::TerminalClosed { terminal_id, success } => {
+                    if success {
+                        self.remove_terminal_tab(&terminal_id);
+                    } else if self.terminal_tabs.entries.iter().any(|t| t.id == terminal_id) {
+                        self.show_toast("Could not close the terminal");
+                    }
+                }
+                DaemonEvent::TerminalFrame { generation, frame } => self.apply_terminal_frame(generation, frame),
+                DaemonEvent::TerminalEnded { generation, error } => {
+                    let slot = self.slot_for_terminal_generation(generation);
+                    if let Some(slot) = slot {
+                        let quick = slot == TerminalSlot::Quick;
+                        let is_split = matches!(slot, TerminalSlot::SplitPane(_));
+                        let dock = self.dock_for_slot_mut(slot);
+                        #[cfg(tpui_ghostty)]
+                        if !dock.ready {
+                            // Nothing arrived, so the error takes the place of the empty screen.
+                            dock.grid = None;
+                        }
+                        dock.ready = false;
+                        let id = dock.observing.clone();
+                        match error {
+                            Some(error) if !quick || error != "Terminal not found" => {
+                                dock.error = Some(error);
+                            }
+                            _ => {
+                                if let Some(id) = id {
+                                    self.remove_terminal_tab(&id);
+                                }
+                            }
+                        }
+                        if is_split {
+                            self.changes.pane(crate::pane::Pane::Conversation);
+                        }
+                    }
+                }
+
+                DaemonEvent::PluginsListed(list) => {
+                    self.gallery.files.scan(ctx, &list, crate::local_diff::is_local_daemon(&self.daemon_url));
+                    self.gallery.revision = Default::default();
+                    self.changes.pane(crate::pane::Pane::Conversation);
+                    self.plugins = list;
+                    for sub in std::mem::take(&mut self.aot_subs_lost) {
+                        self.aot_subs.remove(&sub);
+                    }
+                }
+                DaemonEvent::PluginCatalogLoaded(list) => {
+                    self.plugin_catalog = list;
+                    self.gallery.revision = Default::default();
+                    self.changes.pane(crate::pane::Pane::Conversation);
+                }
+                DaemonEvent::PluginLogsLoaded { plugin_id, entries } => {
+                    self.plugin_logs.insert(plugin_id, entries);
+                }
+                DaemonEvent::ProjectsListed(list) => {
+                    self.projects.clear();
+                    self.project_by_root.clear();
+                    for prj in list {
+                        let root = prj.project_root_path.trim_end_matches('/').to_owned();
+                        if !root.is_empty() {
+                            self.project_by_root.insert(root, prj.project_id.clone());
+                        }
+                        self.projects.insert(prj.project_id.clone(), prj);
+                    }
+                    // Apply custom project names to already-loaded agents.
+                    for entry in self.agents.values_mut().chain(self.graph.archived.values_mut()) {
+                        let cwd = entry.snapshot.cwd.trim_end_matches('/');
+                        if let Some(pid) = self.project_by_root.get(cwd)
+                            && let Some(prj) = self.projects.get(pid)
+                        {
+                            entry.project_label = prj.effective_name().to_owned();
+                        }
+                    }
+                    self.graph.invalidate_projects();
+                    self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::ProjectUpsert(prj) => {
+                    let pid = prj.project_id.clone();
+                    self.project_by_root.retain(|_, existing| existing != &pid);
+                    let root = prj.project_root_path.trim_end_matches('/').to_owned();
+                    if !root.is_empty() {
+                        self.project_by_root.insert(root.clone(), pid.clone());
+                    }
+                    let label = prj.effective_name().to_owned();
+                    self.projects.insert(pid.clone(), prj);
+                    if !root.is_empty() {
+                        for entry in self.agents.values_mut().chain(self.graph.archived.values_mut()) {
+                            if entry.snapshot.cwd.trim_end_matches('/') == root {
+                                entry.project_label.clone_from(&label);
+                            }
+                        }
+                    }
+                    self.graph.invalidate_projects();
+                    self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::ProjectRemoved(project_id) => {
+                    self.projects.remove(&project_id);
+                    self.project_by_root.retain(|_, existing| existing != &project_id);
+                    if let Some((old_uri, _)) = self.project_icons.remove(&project_id) {
+                        ctx.forget_image(&old_uri);
+                        self.project_icons_version = self.project_icons_version.wrapping_add(1);
+                    }
+                    self.project_icon_colors.remove(&project_id);
+                    self.graph.invalidate_projects();
+                    self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::ProjectIconLoaded {
+                    project_id,
+                    mime_type,
+                    bytes,
+                    color,
+                } => {
+                    let ext = if mime_type.contains("svg") {
+                        "svg"
+                    } else if mime_type.contains("jpeg") || mime_type.contains("jpg") {
+                        "jpg"
+                    } else if mime_type.contains("webp") {
+                        "webp"
+                    } else {
+                        "png"
+                    };
+                    self.project_icons_version = self.project_icons_version.wrapping_add(1);
+                    let uri = format!(
+                        "bytes://paseo-prj-icon-{project_id}-{}.{ext}",
+                        self.project_icons_version
+                    );
+                    if let Some(color) = color {
+                        self.project_icon_colors.insert(project_id.clone(), color);
+                    } else {
+                        self.project_icon_colors.remove(&project_id);
+                    }
+                    if let Some((old_uri, _)) = self.project_icons.insert(project_id, (uri, bytes)) {
+                        ctx.forget_image(&old_uri);
+                    }
+                    self.graph.invalidate_projects();
+                    self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::ProjectIconCleared(project_id) => {
+                    if let Some((old_uri, _)) = self.project_icons.remove(&project_id) {
+                        ctx.forget_image(&old_uri);
+                        self.project_icons_version = self.project_icons_version.wrapping_add(1);
+                    }
+                    self.project_icon_colors.remove(&project_id);
+                    self.graph.invalidate_projects();
+                    self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::PluginRpcResponse {
+                    plugin_id,
+                    method,
+                    refresh_usage,
+                    output,
+                } => {
+                    self.handle_plugin_rpc_response(&plugin_id, &method, refresh_usage, output);
+                }
+                DaemonEvent::PluginRpcFailed {
+                    plugin_id,
+                    method,
+                    refresh_usage,
+                    reason,
+                } => {
+                    let reads_accounts =
+                        plugin_id == "paseo-subscriptions" && method == "subscriptions.state";
+                    if reads_accounts && refresh_usage {
+                        if std::mem::take(&mut self.subscriptions_refreshing) {
+                            self.subscriptions_revision =
+                                self.subscriptions_revision.wrapping_add(1);
+                        }
+                        self.show_toast(format!("Could not refresh usage: {reason}"));
+                    } else if reads_accounts {
+                        // The accounts last read stay, and the next ping asks again.
+                        log::warn!("could not read the subscription accounts: {reason}");
+                        // Without any, the open page would only say that there are none.
+                        if self.active_view == ActiveView::Subscriptions
+                            && self.subscriptions.accounts.is_empty()
+                        {
+                            self.show_toast(format!("Could not load accounts: {reason}"));
+                        }
+                    } else if method == "stuck.purge" {
+                        self.restore_purged(&reason);
+                    } else if method == "stuck.list" {
+                        self.cleanup.claude_scan_failed |= std::mem::take(&mut self.cleanup.scanning);
+                        if self.active_view == ActiveView::Cleanup {
+                            self.show_toast(format!("Could not scan the transcripts: {reason}"));
+                        } else {
+                            log::warn!("could not scan for stuck subagents: {reason}");
+                        }
+                    } else if method == "cleanup.missing_paths" {
+                        // Older plugins lack it. The lists only leave out that a folder is missing.
+                        log::info!("could not look for missing folders: {reason}");
+                    } else if method == "settings.aliases.write" {
+                        if self.aliases.saving.is_some() {
+                            self.alias_not_saved(&reason);
+                        } else {
+                            self.show_toast(reason);
+                        }
+                    } else if method == "yolo.status" {
+                        log::warn!("could not ask paseo-yolo for its state: {reason}");
+                    } else if method == "yolo.disable" {
+                        self.show_toast(format!("The paseo-yolo plugin is still on: {reason}"));
+                    } else if plugin_id == crate::accounts::PLUGIN && method == "subscriptions.agents.account" {
+                        self.account_changes.switching_agents.clear();
+                        self.show_toast(format!("Account switch failed: {reason}"));
+                        if matches!(self.connection, ConnectionState::Connected(_)) {
+                            self.send_cmd(UiCommand::PluginRpc {
+                                plugin_id: crate::accounts::PLUGIN.into(),
+                                method: "subscriptions.state".into(),
+                                input: json!({ "refreshUsage": false }),
+                            });
+                        }
+                    } else if plugin_id == crate::accounts::PLUGIN {
+                        self.account_answered(&method, Err(&reason));
+                    } else if method == "settings.aliases.read" {
+                        // Every connection asks for them, also where the plugin is not installed.
+                        log::info!("could not read the aliases: {reason}");
+                        if self.active_view == ActiveView::Aliases {
+                            self.show_toast(format!("Could not load the aliases: {reason}"));
+                        }
+                        self.aliases.load_error = Some(reason);
+                    } else {
+                        self.show_toast(reason);
+                    }
+                }
+                DaemonEvent::PluginSettingsChanged {
+                    plugin_id,
+                    settings_id,
+                } => {
+                    if plugin_id == "paseo-alias" && settings_id == "aliases" {
+                        self.read_aliases();
+                    }
+                }
+                DaemonEvent::PluginNotification(notification) => self.plugin_notification(notification),
+                DaemonEvent::SchedulesListed(list) => {
+                    self.schedules.items = list;
+                    self.schedules.loaded = true;
+                    self.schedules.loading = false;
+                    self.schedules.error = None;
+                    self.changes.pane(crate::pane::Pane::Composer);
+                }
+                DaemonEvent::SchedulesFailed(err) => {
+                    self.schedules.loading = false;
+                    self.schedules.error = Some(err);
+                }
+                DaemonEvent::ScheduleSaved(Ok(schedule)) => {
+                    let matches_open = self.schedules.saving_seq.is_none()
+                        || self
+                            .schedules
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| Some(e.save_seq) == self.schedules.saving_seq);
+                    self.schedules.saving_seq = None;
+                    if matches_open {
+                        self.schedules.editor = None;
+                    }
+                    let existing = self.schedules.items.iter_mut().find(|s| s.id == schedule.id);
+                    match existing {
+                        Some(existing) => *existing = schedule,
+                        None => self.schedules.items.push(schedule),
+                    }
+                    self.changes.pane(crate::pane::Pane::Composer);
+                    self.show_toast("Schedule saved");
+                }
+                DaemonEvent::ScheduleSaved(Err(reason)) => {
+                    let matches_open = self.schedules.saving_seq.is_none()
+                        || self
+                            .schedules
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| Some(e.save_seq) == self.schedules.saving_seq);
+                    self.schedules.saving_seq = None;
+                    if matches_open && let Some(editor) = &mut self.schedules.editor {
+                        editor.saving = false;
+                        editor.error = Some(reason);
+                    } else {
+                        self.show_toast(reason);
+                    }
+                }
+                DaemonEvent::ScheduleUpdated { schedule, runs } => {
+                    let id = schedule.id.clone();
+                    self.schedules.pending_actions.remove(&id);
+                    if let Some(existing) = self.schedules.items.iter_mut().find(|s| s.id == id) {
+                        *existing = schedule;
+                    } else {
+                        self.schedules.items.push(schedule);
+                    }
+                    if let Some(runs) = runs {
+                        let entry = self.schedules.logs.entry(id).or_default();
+                        entry.runs = runs;
+                        entry.loaded = true;
+                        entry.loading = false;
+                        entry.error = None;
+                    }
+                    self.schedules.loaded = true;
+                    self.schedules.error = None;
+                    self.changes.pane(crate::pane::Pane::Composer);
+                }
+                DaemonEvent::ScheduleDeleted(id) => {
+                    self.schedules.pending_actions.remove(&id);
+                    self.schedules.items.retain(|s| s.id != id);
+                    self.schedules.logs.remove(&id);
+                    self.changes.pane(crate::pane::Pane::Composer);
+                    self.show_toast("Schedule deleted");
+                }
+                DaemonEvent::ScheduleLogsLoaded { schedule_id, runs } => {
+                    let entry = self.schedules.logs.entry(schedule_id).or_default();
+                    entry.runs = runs;
+                    entry.loaded = true;
+                    entry.loading = false;
+                    entry.error = None;
+                }
+                DaemonEvent::ScheduleLogsFailed {
+                    schedule_id,
+                    reason,
+                } => {
+                    let entry = self.schedules.logs.entry(schedule_id).or_default();
+                    entry.loading = false;
+                    entry.error = Some(reason);
+                }
+                DaemonEvent::ScheduleActionFailed {
+                    schedule_id,
+                    reason,
+                } => {
+                    self.schedules.pending_actions.remove(&schedule_id);
+                    self.changes.pane(crate::pane::Pane::Composer);
+                    self.show_toast(reason);
+                }
+                DaemonEvent::DictationAck {
+                    dictation_id,
+                    ack_seq,
+                } => {
+                    let acts = self.dictation.on_ack(&dictation_id, ack_seq);
+                    self.apply_dictation_actions(ctx, acts);
+                }
+                DaemonEvent::DictationFinishAccepted {
+                    dictation_id,
+                    timeout_ms,
+                } => {
+                    self.dictation
+                        .on_finish_accepted(&dictation_id, timeout_ms);
+                }
+                DaemonEvent::DictationPartial { dictation_id, text } => {
+                    self.dictation.on_partial(&dictation_id, text);
+                }
+                DaemonEvent::DictationFinal { dictation_id, text } => {
+                    if let Some(act) = self.dictation.on_final(&dictation_id, text) {
+                        self.apply_dictation_actions(ctx, vec![act]);
+                    }
+                }
+                DaemonEvent::DictationError {
+                    dictation_id,
+                    error,
+                    retryable,
+                } => {
+                    self.dictation
+                        .on_error(&dictation_id, error.clone(), retryable);
+                    if !self.vibe.active {
+                        self.show_toast(format!("Dictation: {error}"));
+                    }
+                }
+                DaemonEvent::BrowserHostRegistered { label } => {
+                    self.browser.registered_host_label = Some(label);
+                }
+                DaemonEvent::ErrorBanner(err) => {
+                    self.show_toast(err);
+                }
+                DaemonEvent::MessageAnswered { client_message_id, queued, error } => {
+                    let sent = self.unanswered.remove(&client_message_id);
+                    match (sent, error) {
+                        (Some(entry), Some(error)) => {
+                            self.take_back(
+                                &client_message_id,
+                                &entry.agent_id,
+                                entry.draft,
+                                entry.previous_status,
+                            );
+                            self.show_toast(format!("Message not sent: {error}"));
+                        }
+                        (Some(entry), None) if queued => {
+                            self.unsend_row(&entry.agent_id, &client_message_id);
+                        }
+                        _ => {}
+                    }
+                }
+                DaemonEvent::AgentControlAnswered { request_id, error, notice } => {
+                    self.finish_control_request(&request_id, error, notice);
+                }
+                DaemonEvent::ProviderSwitchAnswered {
+                    client_message_id,
+                    queued,
+                    committed,
+                    error,
+                } => {
+                    let sent = self.unanswered.remove(&client_message_id);
+                    if let Some(entry) = sent {
+                        self.in_flight_switches.remove(&entry.agent_id);
+                        if let Some(error) = error {
+                            self.take_back(
+                                &client_message_id,
+                                &entry.agent_id,
+                                entry.draft,
+                                (!committed).then_some(entry.previous_status).flatten(),
+                            );
+                            if !committed
+                                && let Some(sw) = entry.provider_switch
+                            {
+                                self.staged_switches.entry(entry.agent_id).or_insert(sw);
+                            }
+                            self.show_toast(format!("Switch failed: {error}"));
+                        } else if queued {
+                            self.unsend_row(&entry.agent_id, &client_message_id);
+                        }
+                    }
+                }
+            }
+            if let Some((before, id)) = updated {
+                self.note_agent_update(&id, before);
+            }
+            if batch_iter.len() == 0
+                && (processed >= max_events || budget_start.elapsed() >= max_budget)
+            {
+                if !rx.is_empty() {
+                    ctx.request_repaint();
+                }
+                break;
+            }
+            next = batch_iter.next().or_else(|| rx.try_recv().ok());
+        }
+
+        if budget_snapshot {
+            self.check_agent_budgets(self.agents.keys().cloned().collect::<Vec<_>>());
+        } else if !budget_updates.is_empty() {
+            self.check_agent_budgets(budget_updates);
+        }
+        if agents_dirty {
+            self.rebuild_sorted_agents();
+            self.reopen_working_tabs();
+            workspaces_dirty = true;
+            if self.use_builtin_cleanup()
+                && !self.cleanup_initial_scanned
+                && !self.agents.is_empty()
+            {
+                self.cleanup_initial_scanned = true;
+                if self.active_view == ActiveView::Cleanup {
+                    self.trigger_cleanup_scan();
+                } else {
+                    self.trigger_claude_cleanup_scan();
+                }
+            }
+        }
+        if workspaces_dirty {
+            self.rebuild_sorted_workspaces();
+            if restored && let Some(workspace_id) = self.open_when_back.take() {
+                self.select_workspace(workspace_id);
+            }
+            // Sync selected_workspace_id from selected_agent_id if needed.
+            if self.selected_workspace_id.is_none()
+                && let Some(ref aid) = self.selected_agent_id
+                && let Some(ws_id) = self
+                    .agents
+                    .get(aid)
+                    .and_then(|a| a.snapshot.workspace_id.clone())
+            {
+                self.selected_workspace_id = Some(ws_id);
+            }
+        }
+        if listed {
+            match std::mem::replace(&mut self.on_agents, OnAgents::Nothing) {
+                OnAgents::OpenFirst => self.open_first_later = !self.open_first(),
+                OnAgents::RestoreView => self.load_restored_view(),
+                OnAgents::Nothing => {}
+            }
+        } else if workspaces_listed && std::mem::take(&mut self.open_first_later) {
+            self.open_first();
+        }
+        if warm {
+            self.queue_timelines();
+        }
+        true
+    }
+
+    /// Opens the first workspace or agent, unless something is open. False if there is none yet.
+    fn open_first(&mut self) -> bool {
+        if self.selected_agent_id.is_some()
+            || self.selected_workspace_id.is_some()
+            || self.active_view != ActiveView::Conversation
+        {
+            return true;
+        }
+        if let Some(first) = self.sorted_workspace_ids.first().cloned() {
+            self.select_workspace(first);
+        } else if let Some(first) = self.listed_agent_ids.first().cloned() {
+            self.select_agent(first);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Fetches data for the restored view once agents are known.
+    pub(super) fn load_restored_view(&mut self) {
+        let view = self.active_view;
+        for id in self.open_tabs.clone() {
+            if !self.agents.contains_key(&id) {
+                self.forget_tab(&id);
+            }
+        }
+        // The list ends after the 200 latest agents. An older one can return to it, still closed.
+        if self.closed_tabs.len() > MAX_CLOSED_TABS {
+            self.closed_tabs.retain(|id| self.agents.contains_key(id));
+        }
+        self.reopen_working_tabs();
+        // The agent snapshot can arrive before the workspace snapshot.
+        self.tab_order.retain(|_, ids| {
+            ids.retain(|id| self.agents.contains_key(id));
+            !ids.is_empty()
+        });
+        self.tab_groups.prune(|id| self.agents.contains_key(id));
+        self.broadcast.prune(|id| self.agents.contains_key(id));
+        if let Some(mut layout) = self.split_layout.take() {
+            if layout.prune(|id| self.agents.contains_key(id)) {
+                let visible = layout.visible_agents();
+                self.split_layout = Some(layout);
+                for id in visible {
+                    if !self
+                        .timelines
+                        .get(&id)
+                        .is_some_and(|tl| tl.fetching || (tl.loaded && tl.current))
+                    {
+                        self.fetch_timeline(&id);
+                    }
+                }
+            }
+        }
+        self.sync_explorer_after_agent_selection();
+        self.open_view(view);
+        self.subscribe_timelines();
+    }
+
+    fn record_skill_read(&mut self, agent: &str, item: &TimelineItem, timestamp: &str, provider: &str) -> bool {
+        let Some((path, call, output_bytes)) = observed_skill_read(item) else {
+            return false;
+        };
+        let entry = self.agents.get(agent);
+        let context = crate::skills::ReadContext {
+            project: entry.map(|entry| entry.project_label.as_str()),
+            provider: if provider.is_empty() {
+                entry.map(|entry| entry.snapshot.provider.as_str())
+            } else {
+                Some(provider)
+            },
+            output_bytes,
+        };
+        self.skills.observe_read(path, agent, call, timestamp, context)
+    }
+
+    /// Whether the panels show a workspace only in the list of the sidebar.
+    fn only_lists(&self, workspace: &str) -> bool {
+        let is_in_it = |id: &String| {
+            self.agents.get(id).is_some_and(|entry| entry.snapshot.workspace_id.as_deref() == Some(workspace))
+        };
+        self.workspaces.contains_key(workspace)
+            && self.selected_workspace_id.as_deref() != Some(workspace)
+            && !self.selected_agent_id.iter().chain(&self.split_visible_agents()).any(is_in_it)
+    }
+
+    /// Notes that another history of an agent changes what shows it.
+    pub(super) fn note_history(&mut self, agent: &str) {
+        use crate::pane::Pane;
+        self.changes.rows(agent, 0);
+        if self.shows_conversation(agent) {
+            [Pane::Composer, Pane::Explorer, Pane::Tabs].into_iter().for_each(|pane| self.changes.pane(pane));
+        } else if self.explorer_workspace_id().is_some_and(|ws| {
+            self.agents
+                .get(agent)
+                .and_then(|a| a.snapshot.workspace_id.as_deref())
+                == Some(ws)
+        }) && self
+            .timelines
+            .get(agent)
+            .is_some_and(|tl| !tl.task_items().is_empty())
+        {
+            self.changes.pane(Pane::Explorer);
+        }
+    }
+
+    /// Marks UI regions changed by an agent update relative to `before`.
+    fn note_agent_update(&mut self, id: &str, before: Option<AgentEntry>) {
+        let (Some(mut before), Some(entry)) = (before, self.agents.get(id)) else {
+            self.changes.everything();
+            return;
+        };
+        let now = &entry.snapshot;
+        let mut was = std::mem::take(&mut before.snapshot);
+        was.updated_at.clone_from(&now.updated_at);
+        was.last_usage.clone_from(&now.last_usage);
+        was.session_metrics.clone_from(&now.session_metrics);
+        let is_named_as_before = before.project_label == entry.project_label && before.project == entry.project;
+        let is_shown = self.shows_conversation(id)
+            || self.subagents.owner(id).is_some()
+            || !self.subagents.of(id).is_empty();
+        // Without an open conversation the agents are listed in its place.
+        if !is_named_as_before || self.selected_agent_id.is_none() || is_shown && was != *now {
+            self.changes.everything();
+            return;
+        }
+        if is_shown {
+            self.changes.pane(crate::pane::Pane::Composer);
+            // Last turn footer shows what it used (`timeline.rs` dirties `turn_start` separately).
+            if let Some(tl) = self.timelines.get(id) {
+                let start = tl.last_user_index(tl.rows.len()).unwrap_or(0);
+                let footer = tl.rows[start..]
+                    .iter()
+                    .rposition(|row| {
+                        matches!(row.kind, TimelineRowKind::Assistant { .. })
+                            || !row.turn_metrics.is_empty()
+                    })
+                    .map_or_else(|| tl.rows.len().saturating_sub(1), |offset| start + offset);
+                self.changes.rows(id, footer);
+            }
+        } else if was != *now {
+            was.status.clone_from(&now.status);
+            was.last_error.clone_from(&now.last_error);
+            was.last_user_message_at.clone_from(&now.last_user_message_at);
+            was.requires_attention = now.requires_attention;
+            was.attention_reason.clone_from(&now.attention_reason);
+            was.background_work = now.background_work;
+            was.waiting_on = now.waiting_on;
+            if was != *now {
+                self.changes.everything();
+                return;
+            }
+            self.changes.pane(crate::pane::Pane::Tabs);
+            if self.explorer.active_tab == ExplorerTab::Tasks
+                && self.explorer_workspace_id().is_some()
+                && entry.snapshot.workspace_id.as_deref() == self.explorer_workspace_id()
+            {
+                self.changes.pane(crate::pane::Pane::Explorer);
+            }
+        }
+        let entry = &self.agents[id];
+        self.changes.listed(id, entry.snapshot.workspace_id.as_deref());
+    }
+}

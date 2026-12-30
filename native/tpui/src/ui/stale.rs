@@ -1,9 +1,10 @@
 //! The lists of stale agents, workspaces and projects on the Cleanup page.
 
+use crate::display::{home_relative, plural};
 use crate::icons::Icon;
 use crate::session::{recall, remember_flag};
 use crate::stale::{Stale, StaleItem};
-use crate::state::{AppState, home_relative, plural};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::plugins::{OPENS_W, list_card, opening_row};
 use crate::ui::widgets::{
