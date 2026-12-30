@@ -161,20 +161,19 @@ fn is_assistant_stream_interruption(kind: &TimelineRowKind) -> bool {
 }
 
 /// Row index that an incoming `AssistantMessage` chunk continues, if any.
-/// Adjacent chunks merge per [`continues`]; crossing an out-of-band interruption row
-/// (notice, plugin marker, or daemon-delivered agent/system message) requires an
-/// explicit matching provider `message_id` so a separate reply never merges.
+/// Unconfirmed local sends do not interrupt a reply. Crossing an out-of-band
+/// interruption requires an explicit matching provider `message_id`.
 fn find_continuing_assistant_index(
     rows: &[TimelineRow],
     message_id: Option<&str>,
     turn_id: Option<&str>,
 ) -> Option<usize> {
-    let last_idx = rows.len().checked_sub(1)?;
-    let mut idx = last_idx;
-    while is_assistant_stream_interruption(&rows[idx].kind) {
+    let mut idx = rows.len().checked_sub(1)?;
+    let mut interrupted = false;
+    while rows[idx].is_sent() || is_assistant_stream_interruption(&rows[idx].kind) {
+        interrupted |= !rows[idx].is_sent();
         idx = idx.checked_sub(1)?;
     }
-    let skipped = idx < last_idx;
     let candidate = &rows[idx];
     if !candidate.turn_metrics.is_empty()
         || candidate.turn_id.as_deref().zip(turn_id).is_some_and(|(a, b)| a != b)
@@ -184,7 +183,7 @@ fn find_continuing_assistant_index(
     let TimelineRowKind::Assistant { message_id: shown, .. } = &candidate.kind else {
         return None;
     };
-    let matches_id = if skipped {
+    let matches_id = if interrupted {
         message_id.is_some() && shown.as_deref() == message_id
     } else {
         continues(shown.as_deref(), message_id)
@@ -816,6 +815,9 @@ impl AgentTimeline {
         let finished = timestamp.parse::<jiff::Timestamp>().ok().map(jiff::Timestamp::as_second);
         let mut fallback = None;
         for (index, row) in self.rows.iter().enumerate().rev() {
+            if row.is_sent() {
+                continue;
+            }
             if finished.zip(row.ts_secs).is_some_and(|(end, at)| at > end) {
                 return;
             }
@@ -863,29 +865,16 @@ impl AgentTimeline {
             merge_user_images(&mut next, images);
             *images = next;
         }
-        // The message had cut a text in two.
+        // Reasoning updates can land on both sides of the provisional user row.
         if at > 0
             && let Some([before, after]) = self.rows.get_mut(at - 1..=at)
+            && let (TimelineRowKind::Reasoning { md, .. }, TimelineRowKind::Reasoning { md: rest, .. }) =
+                (&mut before.kind, &after.kind)
         {
-            let joined = match (&mut before.kind, &after.kind) {
-                (
-                    TimelineRowKind::Assistant { md, message_id },
-                    TimelineRowKind::Assistant { md: rest, message_id: next },
-                ) if continues(message_id.as_deref(), next.as_deref()) => {
-                    md.append(&rest.source);
-                    true
-                }
-                (TimelineRowKind::Reasoning { md, .. }, TimelineRowKind::Reasoning { md: rest, .. }) => {
-                    md.append(&rest.source);
-                    true
-                }
-                _ => false,
-            };
-            if joined {
-                before.ts_secs = after.ts_secs;
-                before.time = std::mem::take(&mut after.time);
-                self.rows.remove(at);
-            }
+            md.append(&rest.source);
+            before.ts_secs = after.ts_secs;
+            before.time = std::mem::take(&mut after.time);
+            self.rows.remove(at);
         }
         self.rows.push(row);
         self.rebuild_indices();

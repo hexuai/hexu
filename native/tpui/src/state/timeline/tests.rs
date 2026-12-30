@@ -288,10 +288,23 @@ fn live_completion_marks_the_last_reply_in_its_turn() {
         turn_id: Some(id.into()),
         turn_metrics: vec![AgentMetric { label: "Elapsed".into(), value: "1s".into(), tone: None }],
     };
+    timeline.push_row(
+        "2026-12-01T10:00:01Z",
+        TimelineRowKind::User { text: "next".into(), images: Vec::new(), sent: Some("m1".into()) },
+        None,
+    );
     timeline.push_live(finish("old"));
     assert!(timeline.rows[0].turn_metrics.is_empty());
     timeline.push_live(finish("one"));
     assert_eq!(timeline.rows[0].turn_metrics[0].value, "1s");
+
+    timeline.push_live(said(2, "next reply"));
+    timeline.push_live(LiveItem::new(
+        item(json!({"type": "user_message", "text": "next"})),
+        String::new(),
+        Some(at(3)),
+    ));
+    assert_eq!(texts(&timeline), ["done", "next reply", "next"]);
 }
 
 #[test]
@@ -320,13 +333,17 @@ fn a_sent_message_is_shown_once_and_where_the_agent_got_it() {
     assert_eq!(texts(&tl), ["3", "4", "2"]);
 
     // Sent while the agent wrote, which had more to say before it got the message.
-    tl.push_live(says("Look", 6));
-    send(&mut tl, "stop", "m2");
-    tl.push_live(says("ing", 7));
-    assert_eq!(texts(&tl), ["3", "4", "2", "Look", "stop", "ing"]);
-    tl.push_live(echo("stop", "m2", 8));
+    tl.push_live(says("zero-`node_", 6));
+    send(&mut tl, "FIX THIS", "m2");
+    let rest = says("modules` bundle", 7);
+    assert_eq!(tl.first_changed_by(&rest), Some(3));
+    tl.push_live(rest);
+    assert_eq!(texts(&tl), ["3", "4", "2", "zero-`node_modules` bundle", "FIX THIS"]);
+    tl.push_live(live(json!({"type": "user_message", "text": "FIX THIS", "messageId": "m2"}), 8));
+    assert_eq!(tl.unconfirmed_sent, 0);
+    assert_eq!(texts(&tl), ["3", "4", "2", "zero-`node_modules` bundle", "FIX THIS"]);
     tl.push_live(says("Stopped.", 9));
-    assert_eq!(texts(&tl), ["3", "4", "2", "Looking", "stop", "Stopped."]);
+    assert_eq!(texts(&tl), ["3", "4", "2", "zero-`node_modules` bundle", "FIX THIS", "Stopped."]);
 
     // Another message starts on its own, wherever the one from here ends up.
     let part = |text: &str, id: &str, seq| {
@@ -345,7 +362,7 @@ fn a_sent_message_is_shown_once_and_where_the_agent_got_it() {
 
     // One from another app is not taken for the one from here.
     send(&mut tl, "go on", "m3");
-    tl.push_live(says("Hm.", 10));
+    tl.push_live(part("Hm.", "a5", 10));
     tl.push_live(echo("go on", "other", 11));
     assert_eq!(texts(&tl)[6..], ["go on", "Hm.", "go on"]);
 }
