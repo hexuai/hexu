@@ -1991,7 +1991,7 @@ mod tests {
         );
         state.selected_workspace_id = Some("w".into());
         state.show_right_explorer = true;
-        state.right_explorer_width = 340.0;
+        state.right_explorer_width = 440.0;
         state.explorer.active_tab = ExplorerTab::Board;
         let render = |state: &mut AppState| {
             let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 560.0));

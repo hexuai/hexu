@@ -423,7 +423,7 @@ impl Wizard {
         let column = place.map_or(COLUMN, |place| place.column);
         let mut top = area.top();
         page_shifted(ui, step.id(), column, shift, |ui| {
-            ui.add_space(12.0);
+            ui.add_space(if step == Step::Explore { 4.0 } else { 12.0 });
             if self.tour_only {
                 ui.label(muted(
                     p,
@@ -440,7 +440,7 @@ impl Wizard {
                 ui.add_space(8.0);
                 paint_progress(ui, p, index, steps.len());
             }
-            ui.add_space(24.0);
+            ui.add_space(if step == Step::Explore { 14.0 } else { 24.0 });
             if step == Step::Start && !crate::motion::is_calm() && ui.ctx().content_rect().height() >= 700.0 {
                 self.show_hero(ui, p);
             }
@@ -468,7 +468,7 @@ impl Wizard {
                 Step::Sessions => self.sessions(ui, p, state),
                 Step::Review => self.review(ui, p, state, &steps),
             });
-            ui.add_space(22.0);
+            ui.add_space(if step == Step::Explore { 12.0 } else { 22.0 });
             close |= self.buttons(ui, p, state, &steps, index);
         });
         if let (Some(scene), Some(place)) = (scene, place) {
@@ -538,6 +538,7 @@ impl Wizard {
         let cols: usize = if avail >= 440.0 { 2 } else { 1 };
         let gap = 8.0;
         let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32).floor();
+        let row_extra = (gap - ui.spacing().item_spacing.y).max(0.0);
 
         for row in Feature::ALL.chunks(cols) {
             ui.horizontal(|ui| {
@@ -550,10 +551,12 @@ impl Wizard {
                     }
                 }
             });
-            ui.add_space(gap);
+            if row_extra > 0.0 {
+                ui.add_space(row_extra);
+            }
         }
 
-        ui.add_space(6.0);
+        ui.add_space(2.0);
         let active = self.feature;
         card(ui, p, |ui| {
             ui.horizontal(|ui| {
@@ -667,7 +670,7 @@ impl Wizard {
                 }
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(6.0);
         ui.label(muted(
             p,
             "Tip: Use arrow keys or 1-6 to switch cards. Reopen anytime from Help, Settings, or Ctrl+K.",
@@ -924,7 +927,7 @@ fn feature_card(
     queued: bool,
     width: f32,
 ) -> egui::Response {
-    let height = ui_row(66.0);
+    let height = ui_row(58.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     crate::render_cache::record_widget(&resp);
     let hot = resp.hovered() || resp.has_focus();
