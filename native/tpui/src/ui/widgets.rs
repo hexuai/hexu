@@ -5046,7 +5046,7 @@ mod tests {
                 .definitions(),
         );
         let p = Palette::for_theme(crate::theme::ThemeKind::Light);
-        for (width, words) in [(40.0, "100%"), (72.0, "Automatic")] {
+        for (width, words) in [(44.0, "100%"), (72.0, "Automatic")] {
             let mut size = Vec2::ZERO;
             let output = ctx.run_ui(Default::default(), |ui| {
                 let show = |ui: &mut Ui| stepper_in_words(ui, &p, "Share", &mut 5, 0..=9, 1, width, |_| words.into());
