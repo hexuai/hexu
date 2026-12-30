@@ -41,8 +41,8 @@ use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, hairline, menu_note, menu_row,
     badge, muted, notice, page, page_header, paint_focus_ring, paint_hover, paint_icon, paint_truncated_text,
-    row_text_top, segmented_control, segmented_control_focus, select, selected_fill, text_field, toggle_switch, tooltip,
-    wrapped_galley,
+    row_galley_top, row_text_top, segmented_control, segmented_control_focus, select, selected_fill, text_field, toggle_switch,
+    tooltip, truncated_galley, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -1435,19 +1435,11 @@ fn theme_choice(
 
     let cy = preview.bottom() + label_h * 0.5;
     let label_max_w = (rect.width() - if selected { 38.0 } else { 22.0 }).max(1.0);
-    paint_truncated_text(
-        ui.painter(),
-        rect.left() + 11.0,
-        cy,
-        label_max_w,
-        name,
-        ui_font(Weight::Medium, 13.0),
-        if selected {
-            p.foreground
-        } else {
-            p.foreground_muted
-        },
-    );
+    let color = if selected { p.foreground } else { p.foreground_muted };
+    let label = truncated_galley(ui.painter(), name, ui_font(Weight::Medium, 13.0), color, label_max_w);
+    let is_cut = label.elided;
+    let label_top = row_galley_top(ui.painter(), cy, &label);
+    ui.painter().galley(Pos2::new(rect.left() + 11.0, label_top), label, color);
     if selected {
         paint_icon(
             ui,
@@ -1460,7 +1452,7 @@ fn theme_choice(
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, name)
     });
-    tooltip(resp, p, name, None)
+    if is_cut { tooltip(resp, p, name, None) } else { resp }
 }
 
 /// A miniature terminal canvas and ANSI color-swatch card for selecting a terminal color scheme.
