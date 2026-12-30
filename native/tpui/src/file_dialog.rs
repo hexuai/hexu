@@ -12,7 +12,7 @@ pub fn open(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     let (tx, ctx) = (tx.clone(), ctx.clone());
     // The user may take any time to answer.
     let spawned = std::thread::Builder::new().name("file dialog".into()).spawn(move || {
-        let picked = portal::pick().map_err(|err| err.to_string());
+        let picked = portal::pick("Attach files", true).map_err(|err| err.to_string());
         let _ = tx.send(DaemonEvent::FilesPicked(picked));
         ctx.request_repaint();
     });
@@ -23,6 +23,40 @@ pub fn open(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
 
 #[cfg(not(target_os = "linux"))]
 pub fn open(_: &Sender<DaemonEvent>, _: &egui::Context) {}
+
+/// Asks the user for a single avatar image, decodes and downscales it off the UI thread, and
+/// returns base64 PNG via [`DaemonEvent::BoardAvatarPicked`].
+#[cfg(target_os = "linux")]
+pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
+    let (tx, ctx) = (tx.clone(), ctx.clone());
+    let spawned = std::thread::Builder::new()
+        .name("avatar dialog".into())
+        .spawn(move || {
+            let result = match portal::pick("Choose owner avatar", false) {
+                Ok(paths) => match paths.into_iter().next() {
+                    None => Ok(None),
+                    Some(path) => std::fs::read(&path)
+                        .map_err(|err| format!("Could not read {}: {err}", path.display()))
+                        .and_then(|bytes| crate::jrpg_avatar::encode_custom_avatar_png(&bytes))
+                        .map(Some),
+                },
+                Err(err) => Err(err.to_string()),
+            };
+            let _ = tx.send(DaemonEvent::BoardAvatarPicked(result));
+            ctx.request_repaint();
+        });
+    if let Err(err) = spawned {
+        log::warn!("no thread for the avatar dialog: {err}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
+    let _ = tx.send(DaemonEvent::BoardAvatarPicked(Err(
+        "Use Paste from clipboard to set a custom avatar on this platform.".into(),
+    )));
+    ctx.request_repaint();
+}
 
 #[cfg(target_os = "linux")]
 mod portal {
@@ -39,7 +73,7 @@ mod portal {
     const REQUEST: &str = "org.freedesktop.portal.Request";
 
     /// Shows the dialog until the user answers. No files if they close it.
-    pub fn pick() -> zbus::Result<Vec<PathBuf>> {
+    pub fn pick(title: &str, multiple: bool) -> zbus::Result<Vec<PathBuf>> {
         static ASKED: AtomicU32 = AtomicU32::new(0);
         let conn = Connection::session()?;
         let token = format!("tpui{}", ASKED.fetch_add(1, Ordering::Relaxed));
@@ -52,8 +86,8 @@ mod portal {
             .build();
         // Listens before it asks, as the answer may come first.
         let mut answers = MessageIterator::for_match_rule(rule, &conn, None)?;
-        let options = HashMap::from([("handle_token", Value::from(token)), ("multiple", Value::from(true))]);
-        conn.call_method(Some(NAME), PATH, Some(CHOOSER), "OpenFile", &("", "Attach files", options))?;
+        let options = HashMap::from([("handle_token", Value::from(token)), ("multiple", Value::from(multiple))]);
+        conn.call_method(Some(NAME), PATH, Some(CHOOSER), "OpenFile", &("", title, options))?;
         let Some(answer) = answers.next() else {
             return Ok(Vec::new());
         };

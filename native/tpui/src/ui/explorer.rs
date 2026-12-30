@@ -223,6 +223,11 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
         let subagent_count = state.selected_subagent_count();
         let show_subagents = subagent_count > 0 || state.explorer.active_tab == ExplorerTab::Subagents;
         let board = state.features().workspace_board || state.explorer.active_tab == ExplorerTab::Board;
+        let board_unread = if state.explorer.active_tab == ExplorerTab::Board {
+            0
+        } else {
+            state.board.unread_count()
+        };
         let sortie = state.sortie_available() || state.explorer.active_tab == ExplorerTab::Sortie;
         let cua = state.cua_available() || state.explorer.active_tab == ExplorerTab::Cua;
         let extra = usize::from(show_subagents)
@@ -260,17 +265,28 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                 continue;
             }
             let active = state.explorer.active_tab == tab;
+            let unread = if tab == ExplorerTab::Board { board_unread } else { 0 };
+            let tip_owned: String;
             let tip = match tab {
                 ExplorerTab::Subagents => "Subagents & swarm workers",
+                ExplorerTab::Board if unread > 0 => {
+                    let noun = if unread == 1 { "message" } else { "messages" };
+                    tip_owned = format!("Messaging board ({unread} new {noun})");
+                    tip_owned.as_str()
+                }
                 ExplorerTab::Board => "Messaging board",
                 ExplorerTab::Cua => "CUA computer use",
                 _ => label,
             };
             let response = if icons {
-                IconButton::new(icon, tip).active(active).show(ui, p)
+                let button = IconButton::new(icon, tip).active(active).show(ui, p);
+                if unread > 0 {
+                    paint_unread_corner_badge(ui, p, button.rect, unread);
+                }
+                button
             } else {
                 let count = if extra > 0 && compact { 0 } else { count };
-                let button = tab_button(ui, p, &pill, label, count, active, compact);
+                let button = tab_button(ui, p, &pill, label, count, unread, active, compact);
                 if matches!(tab, ExplorerTab::Subagents | ExplorerTab::Board | ExplorerTab::Cua) {
                     tooltip(button, p, tip, None)
                 } else {
@@ -350,6 +366,9 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             }
             if response.clicked() && !active && !tab_drag::is_active(ui.ctx()) {
                 state.explorer.active_tab = tab;
+                if tab == ExplorerTab::Board && state.board.follow {
+                    state.board.mark_read();
+                }
                 action = TabAction::Switch;
             }
         }
@@ -393,12 +412,37 @@ pub(crate) fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnc
     hairline(ui, p);
 }
 
+fn format_unread_badge(count: usize) -> String {
+    if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    }
+}
+
+fn paint_unread_corner_badge(ui: &Ui, p: &Palette, icon_rect: Rect, unread: usize) {
+    let text = format_unread_badge(unread);
+    let fill = p.accent;
+    let ink = p.on_accent(fill);
+    let galley = ui.painter().layout_no_wrap(text, ui_font(Weight::SemiBold, 9.5), ink);
+    let h = 13.0_f32;
+    let w = (galley.size().x + 6.0).max(h);
+    let center = Pos2::new(icon_rect.right() - 3.0, icon_rect.top() + 5.0);
+    let badge_rect = Rect::from_center_size(center, Vec2::new(w, h));
+    ui.painter()
+        .rect_filled(badge_rect, CornerRadius::same((h * 0.5).ceil() as u8), fill);
+    ui.painter()
+        .galley(badge_rect.center() - galley.size() * 0.5, galley, ink);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn tab_button(
     ui: &mut Ui,
     p: &Palette,
     pill: &Pill,
     label: &str,
     count: usize,
+    unread: usize,
     active: bool,
     compact: bool,
 ) -> Response {
@@ -406,7 +450,16 @@ fn tab_button(
     let label_galley =
         ui.painter()
             .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-    let count_galley = (count > 0).then(|| {
+    let unread_fill = p.accent;
+    let unread_ink = p.on_accent(unread_fill);
+    let unread_galley = (unread > 0).then(|| {
+        ui.painter().layout_no_wrap(
+            format_unread_badge(unread),
+            ui_font(Weight::SemiBold, 10.5),
+            unread_ink,
+        )
+    });
+    let count_galley = (unread == 0 && count > 0).then(|| {
         ui.painter().layout_no_wrap(
             count.to_string(),
             ui_font(Weight::Regular, 12.0),
@@ -416,8 +469,12 @@ fn tab_button(
     let pad = if compact { 6.0 } else { 10.0 };
     let gap = if compact { 4.0 } else { 6.0 };
     let label_w = label_galley.size().x;
+    let badge_h = 16.0_f32;
+    let unread_w = unread_galley
+        .as_ref()
+        .map_or(0.0, |g| (g.size().x + 8.0).max(badge_h) + gap);
     let count_w = count_galley.as_ref().map_or(0.0, |g| g.size().x + gap);
-    let size = Vec2::new((label_w + count_w + pad * 2.0).ceil(), CONTROL_HEIGHT);
+    let size = Vec2::new((label_w + unread_w + count_w + pad * 2.0).ceil(), CONTROL_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered() || resp.has_focus();
     if p.win2k {
@@ -439,12 +496,28 @@ fn tab_button(
     let at = Pos2::new(left, row_galley_top(ui.painter(), cy, &label_galley));
     ui.painter()
         .galley_with_override_text_color(at, label_galley, color);
-    if let Some(galley) = count_galley {
+    if let Some(galley) = unread_galley {
+        let bw = (galley.size().x + 8.0).max(badge_h);
+        let badge_rect = Rect::from_min_size(
+            Pos2::new(left + label_w + gap, (cy - badge_h * 0.5).round()),
+            Vec2::new(bw, badge_h),
+        );
+        ui.painter()
+            .rect_filled(badge_rect, CornerRadius::same((badge_h * 0.5).ceil() as u8), unread_fill);
+        ui.painter()
+            .galley(badge_rect.center() - galley.size() * 0.5, galley, unread_ink);
+    } else if let Some(galley) = count_galley {
         let at = Pos2::new(left + label_w + gap, row_galley_top(ui.painter(), cy, &galley));
         ui.painter().galley(at, galley, p.foreground_extra_muted);
     }
     resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), active, label)
+        let spoken = if unread > 0 {
+            let noun = if unread == 1 { "message" } else { "messages" };
+            format!("{label}, {unread} new {noun}")
+        } else {
+            label.to_owned()
+        };
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), active, spoken)
     });
     resp
 }

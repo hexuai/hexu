@@ -140,6 +140,8 @@ pub enum UiCommand {
     ShowAlert(Alert),
     /// Opens the file dialog of the desktop.
     PickFiles,
+    /// Opens the file dialog to pick a custom Owner avatar image for the Workspace Board.
+    PickBoardAvatar,
     DismissAlert {
         agent_id: String,
     },
@@ -1196,6 +1198,8 @@ pub enum DaemonEvent {
     },
     /// The files the user chose in the file dialog, or why there is none.
     FilesPicked(Result<Vec<std::path::PathBuf>, String>),
+    /// The downscaled base64 PNG chosen for the Owner board avatar, or `Ok(None)` if canceled.
+    BoardAvatarPicked(Result<Option<String>, String>),
     /// A notification was clicked. `token` lets the window come to the front.
     AlertOpened {
         target: AlertTarget,
@@ -2189,6 +2193,7 @@ async fn run_client_loop(
                                 UiCommand::PlayFor(band) => requests.band = band,
                                 UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
                                 UiCommand::PickFiles => crate::file_dialog::open(&event_tx, &egui_ctx),
+                                UiCommand::PickBoardAvatar => crate::file_dialog::open_avatar(&event_tx, &egui_ctx),
                                 UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
                                 UiCommand::Presence(presence) => {
                                     requests.presence = presence;
@@ -2933,6 +2938,7 @@ async fn run_client_loop(
                     UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
                     UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
                     UiCommand::PickFiles => crate::file_dialog::open(&event_tx, &egui_ctx),
+                                UiCommand::PickBoardAvatar => crate::file_dialog::open_avatar(&event_tx, &egui_ctx),
                     other => {
                         if let Some(answer) = refuse(other) {
                             emit(&event_tx, &egui_ctx, answer);
@@ -3087,6 +3093,7 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
         | UiCommand::ShowAlert(_)
         | UiCommand::DismissAlert { .. }
         | UiCommand::PickFiles
+        | UiCommand::PickBoardAvatar
         | UiCommand::Presence(_)
         | UiCommand::SetActiveWorkspace(_) => return None,
     })
@@ -3156,6 +3163,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::PlayFor(_)
         | UiCommand::ShowAlert(_)
         | UiCommand::PickFiles
+        | UiCommand::PickBoardAvatar
         | UiCommand::DismissAlert { .. }
         | UiCommand::Presence(_) => None,
         UiCommand::SetModel { request_id, agent_id, model_id } => Some(build_set_model(
