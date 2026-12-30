@@ -335,7 +335,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     let mut new_mode: Option<String> = None;
     let mut new_thinking: Option<Option<String>> = None;
     let mut new_option: Option<(String, String, serde_json::Value)> = None;
-    let mut new_sub_account: Option<Option<String>> = None;
+    let mut new_sub_account: Option<AccountPick> = None;
     let mut toggle_daybreak: Option<bool> = None;
     let mut refresh_usage = false;
 
@@ -356,7 +356,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 .cloned()
         })
         .flatten();
-    let route_family = if state.use_builtin_subscriptions() {
+    let route_family = if state.use_builtin_subscriptions() && (is_staged || state.subscriptions.show_composer_pill) {
         if !is_staged {
             agent_route
                 .as_ref()
@@ -526,7 +526,13 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                                 .subscriptions
                                 .accounts
                                 .iter()
-                                .filter(|a| a.family == *family && (!a.disabled || account_id == Some(a.id.as_str())))
+                                .filter(|a| {
+                                    a.family == *family
+                                        && (!state.subscriptions.hide_cli_logins
+                                            || a.kind != "main"
+                                            || !a.paused()
+                                            || account_id == Some(a.id.as_str()))
+                                })
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -561,6 +567,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             option_values: &option_values,
                             accounts: &accounts,
                             account: account_id,
+                            subscriptions: &state.subscriptions,
+                            route: agent_route.as_ref(),
                             refreshing_usage: state.subscriptions_refreshing,
                             session_metrics: state.agents.get(&agent_id).map_or(&[], |agent| {
                                 agent.snapshot.session_metrics.as_slice()
@@ -767,7 +775,25 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             state.request_set_option(&agent_id, key, label, value);
         }
     }
-    if let Some(account_id) = new_sub_account {
+    match &new_sub_account {
+        Some(AccountPick::Manage) => state.open_view(crate::state::ActiveView::Subscriptions),
+        Some(AccountPick::Redeem(id)) => {
+            if let Some(a) = state.subscriptions.accounts.iter().find(|a| &a.id == id).cloned() {
+                state.open_account_dialog(crate::accounts::AccountTask::Redeem, a.family.clone(), Some(&a));
+                if let Some(dialog) = &mut state.account_dialog {
+                    dialog.form.agent = Some(agent_id.clone());
+                }
+            }
+        }
+        Some(AccountPick::Fork(destination)) => state.open_account_form(
+            crate::accounts::AccountTask::Edit(crate::accounts::Editor::Fork),
+            provider.clone(),
+            None,
+            json!({"agentId":agent_id,"destination":destination}),
+        ),
+        _ => {}
+    }
+    if let Some(AccountPick::Switch(account_id, allow_limited)) = new_sub_account {
         if let Some(sw) = state
             .staged_switches
             .get_mut(&agent_id)
@@ -781,20 +807,8 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     sw.provider_options.remove("account");
                 }
             }
-        } else if !matches!(state.connection, crate::state::ConnectionState::Connected(_)) {
-            state.show_toast("The daemon is not connected");
-        } else if !state.account_changes.switching_agents.insert(agent_id.clone()) {
-            state.show_toast("Account switch already in progress for this chat");
         } else {
-            state.send_cmd(UiCommand::PluginRpc {
-                plugin_id: "paseo-subscriptions".into(),
-                method: "subscriptions.agents.account".into(),
-                input: json!({
-                    "agentId": agent_id,
-                    "accountId": account_id
-                }),
-            });
-            state.show_toast("Switching account");
+            state.switch_account(&agent_id, account_id, allow_limited, false);
         }
     }
     if refresh_usage {
@@ -2327,6 +2341,13 @@ fn show_heartbeat_row(
     action
 }
 
+enum AccountPick {
+    Switch(Option<String>, bool),
+    Manage,
+    Redeem(String),
+    Fork(&'static str),
+}
+
 /// Selected agent metadata needed by the toolbar.
 struct AgentSettings<'a> {
     provider: &'a str,
@@ -2343,6 +2364,8 @@ struct AgentSettings<'a> {
     option_values: &'a serde_json::Map<String, serde_json::Value>,
     accounts: &'a [&'a SubscriptionAccount],
     account: Option<&'a str>,
+    subscriptions: &'a crate::plugins::SubscriptionsStateView,
+    route: Option<&'a crate::plugins::AgentRoute>,
     refreshing_usage: bool,
     session_metrics: &'a [crate::protocol::AgentMetric],
     follows_default: bool,
@@ -2456,7 +2479,7 @@ fn show_agent_settings(
     new_thinking: &mut Option<Option<String>>,
     new_mode: &mut Option<String>,
     new_option: &mut Option<(String, String, serde_json::Value)>,
-    new_account: &mut Option<Option<String>>,
+    new_account: &mut Option<AccountPick>,
     toggle_daybreak: &mut Option<bool>,
     refresh_usage: &mut bool,
     aot_event: &mut Option<(String, crate::plugin_aot::PluginUiEvent)>,
@@ -2582,10 +2605,15 @@ fn show_agent_settings(
     };
     let active_api = account.filter(|a| a.is_api() && agent.account == Some(a.id.as_str()));
     let active_sub = account.copied().filter(|a| !a.is_api());
-    let used = active_sub.filter(|account| account.status != "signed_out").and_then(|account| account.max_used_percent());
+    let used = active_sub.and_then(current_usage);
     let account_at = (!agent.accounts.is_empty()).then(|| {
         let base = account.map_or("Account", |a| a.label.as_str());
+        let running = agent
+            .route
+            .and_then(|r| r.pending_account_id.as_deref())
+            .and_then(|id| agent.accounts.iter().find(|a| a.id == id));
         let text = match used {
+            _ if running.is_some() => std::borrow::Cow::Owned(format!("{} → {base}", running.unwrap().label)),
             Some(pct) => std::borrow::Cow::Owned(format!("{base} · {pct:.0}%")),
             None => std::borrow::Cow::Borrowed(base),
         };
@@ -2733,11 +2761,8 @@ fn show_agent_settings(
         let mut account_style = style(i);
         let account_popup_id = ui.make_persistent_id("composer_account");
         let need_details = egui::Popup::is_id_open(ui.ctx(), account_popup_id) || may_open_menu;
-        let details: Vec<_> = if need_details {
-            agent.accounts.iter().map(|a| account_detail(a)).collect()
-        } else {
-            Vec::new()
-        };
+        let details: Vec<_> =
+            if need_details { agent.accounts.iter().map(|a| account_detail(a)).collect() } else { Vec::new() };
         if need_details {
             let rows = agent.accounts.iter().zip(&details);
             account_style.menu_width = menu_width(ui, rows.map(|(a, d)| (&*a.label, &**d))) + 22.0;
@@ -2749,41 +2774,142 @@ fn show_agent_settings(
             if let Some(active) = active_api {
                 show_api_session_summary(ui, p, active, agent.session_metrics);
             } else if let Some(active) = active_sub {
-                *refresh_usage |=
-                    show_subscription_usage_card(ui, p, active, agent.refreshing_usage);
+                *refresh_usage |= show_subscription_usage_card(ui, p, active, agent.refreshing_usage);
                 menu_separator(ui, p);
             }
-            let row = MenuRow {
-                icon: Some(Icon::Undo2),
-                label: if is_cloud_provider(agent.provider) {
-                    "Auto"
-                } else {
-                    "Follow the default"
-                },
-                selected: agent.follows_default,
-                ..Default::default()
-            };
-            if menu_row(ui, p, row).clicked() {
-                *new_account = Some(None);
+            let movable = agent.route.is_none_or(|r| r.movable);
+            let stays = !movable && account.is_some_and(|a| matches!(a.family.as_str(), "grok" | "muse"));
+            if let Some(route) = agent.route {
+                if let Some(waiting) = route.waiting.as_deref() {
+                    menu_message(ui, p, &format!("Switch pending · {waiting}"));
+                }
+                if let Some(reason) = route.selection_reason.as_deref() {
+                    menu_message(ui, p, &format!("Started here · {}", reason.replace('_', " ")));
+                }
+                if route.pinned {
+                    menu_caption(
+                        ui,
+                        p,
+                        if route.allow_limited { "Pinned past limit" } else { "Pinned to this account" },
+                    );
+                }
             }
-            menu_separator(ui, p);
-            for (account, detail) in agent.accounts.iter().zip(&details) {
-                let gauge = (!account.is_api()).then(|| account_gauge(p, account)).flatten();
+            if stays {
+                menu_message(ui, p, "This conversation stays on its account.");
+            }
+            if movable {
                 let row = MenuRow {
-                    icon: gauge.is_none().then_some(if account.is_api() {
-                        Icon::KeyRound
-                    } else {
-                        Icon::CircleUserRound
-                    }),
-                    gauge,
-                    label: &account.label,
-                    detail,
-                    selected: !agent.follows_default && agent.account == Some(account.id.as_str()),
+                    icon: Some(Icon::Undo2),
+                    label: if is_cloud_provider(agent.provider) { "Auto" } else { "Follow the default" },
+                    selected: agent.follows_default,
                     ..Default::default()
                 };
                 if menu_row(ui, p, row).clicked() {
-                    *new_account = Some(Some(account.id.clone()));
+                    *new_account = Some(AccountPick::Switch(None, false));
                 }
+            }
+            menu_separator(ui, p);
+            for (a, detail) in agent.accounts.iter().zip(&details) {
+                let current = account.is_some_and(|current| current.id == a.id);
+                let label = if !movable && !stays && !current {
+                    format!("Continue on {}", a.label)
+                } else if a.is_default {
+                    format!("{} · Default", a.label)
+                } else {
+                    a.label.clone()
+                };
+                let gauge = (!a.is_api()).then(|| account_gauge(p, a)).flatten();
+                let row = MenuRow {
+                    icon: gauge.is_none().then_some(if a.is_api() { Icon::KeyRound } else { Icon::CircleUserRound }),
+                    gauge,
+                    label: &label,
+                    detail,
+                    selected: !agent.follows_default && current,
+                    ..Default::default()
+                };
+                let enabled =
+                    !stays && a.selectable(agent.subscriptions.auto_switch) && (!current || agent.follows_default);
+                if ui.add_enabled_ui(enabled, |ui| menu_row(ui, p, row)).inner.clicked() {
+                    *new_account = Some(AccountPick::Switch(Some(a.id.clone()), false));
+                }
+            }
+            if !agent.staged
+                && let Some(&a) = account
+            {
+                menu_separator(ui, p);
+                if movable && a.selectable(false) && !a.is_api() {
+                    let pinned = agent.route.is_some_and(|r| r.allow_limited);
+                    let row = MenuRow {
+                        icon: Some(Icon::Pin),
+                        label: "Stay on this account past its limit",
+                        selected: pinned,
+                        ..Default::default()
+                    };
+                    if menu_row(ui, p, row).clicked() {
+                        *new_account = Some(AccountPick::Switch(Some(a.id.clone()), !pinned));
+                    }
+                }
+                if a.usable_reset().is_some()
+                    && menu_row(
+                        ui,
+                        p,
+                        MenuRow { icon: Some(Icon::TimerReset), label: "Use a banked reset", ..Default::default() },
+                    )
+                    .clicked()
+                {
+                    *new_account = Some(AccountPick::Redeem(a.id.clone()));
+                }
+                let other = match a.family.as_str() {
+                    "claude" => "codex",
+                    "codex" => "claude",
+                    _ => "",
+                };
+                let stand_in = |candidate: &SubscriptionAccount| {
+                    candidate.status == "ready"
+                        && candidate.selectable(true)
+                        && (!candidate.is_api()
+                            || agent.subscriptions.paid_api_fallback
+                                && (candidate.fallback_eligible
+                                    || candidate.azure.is_some()
+                                    || candidate.bedrock.is_some()))
+                };
+                if a.status == "limited"
+                    && !other.is_empty()
+                    && !agent.accounts.iter().any(|c| stand_in(c))
+                    && agent.subscriptions.accounts.iter().any(|c| c.family == other && stand_in(c))
+                    && menu_row(
+                        ui,
+                        p,
+                        MenuRow {
+                            icon: Some(Icon::GitFork),
+                            label: &format!("Continue on {} in a new agent", crate::display::provider_label(other)),
+                            ..Default::default()
+                        },
+                    )
+                    .clicked()
+                {
+                    *new_account = Some(AccountPick::Fork("other"));
+                }
+                if a.family == "claude"
+                    && agent.subscriptions.open_code_available
+                    && menu_row(
+                        ui,
+                        p,
+                        MenuRow {
+                            icon: Some(Icon::GitFork),
+                            label: "Continue on OpenCode in a new agent",
+                            ..Default::default()
+                        },
+                    )
+                    .clicked()
+                {
+                    *new_account = Some(AccountPick::Fork("opencode"));
+                }
+            }
+            if menu_row(ui, p, MenuRow { icon: Some(Icon::Settings), label: "Manage accounts", ..Default::default() })
+                .clicked()
+            {
+                *new_account = Some(AccountPick::Manage);
             }
         });
     }
@@ -3644,19 +3770,35 @@ fn show_usage_panel(
         p.foreground_muted,
     );
     if refreshing {
-        paint_spinner(ui.painter(), btn_at, 5.5, p.foreground_muted, ui.input(|i| i.time));
-        ui.ctx().request_repaint();
+        let time = if crate::motion::is_on() {
+            ui.ctx().request_repaint();
+            ui.input(|i| i.time)
+        } else {
+            0.0
+        };
+        paint_spinner(ui.painter(), btn_at, 5.5, p.foreground_muted, time);
     } else {
         let refresh_id = ui.scope_id().with(("usage_panel_refresh", &account.id));
-        if IconButton::new(Icon::RefreshCw, "Refresh usage")
-            .small()
-            .show_at(ui, p, btn_at, refresh_id)
-            .clicked()
-        {
+        if IconButton::new(Icon::RefreshCw, "Refresh usage").small().show_at(ui, p, btn_at, refresh_id).clicked() {
             refresh = true;
         }
     }
 
+    if let Some(u) = account.usage.as_ref().filter(|_| account.status != "signed_out") {
+        if let Some(c) = &u.credits {
+            if c.unlimited {
+                ui.label(muted(p, "Unlimited credits"));
+            } else if let Some(n) = c.balance {
+                ui.label(muted(p, format!("{n} credits left")));
+            }
+        }
+        if let Some(n) = u.agy_credits {
+            ui.label(muted(p, format!("{n} AI credits left")));
+        }
+        if u.cached || u.error.is_some() {
+            ui.label(muted(p, "Stale usage"));
+        }
+    }
     let groups = group_usage_windows(account);
     // Old figures of a signed-out account would look current.
     if groups.is_empty() || account.status == "signed_out" {
@@ -3701,7 +3843,7 @@ fn show_usage_panel(
             if wi > 0 {
                 ui.add_space(4.0);
             }
-            let used = window.used_percent.clamp(0.0, 100.0);
+            let used = current_percent(window).clamp(0.0, 100.0);
             let reset = window
                 .resets_at
                 .as_deref()
@@ -3712,7 +3854,7 @@ fn show_usage_panel(
             let (frac, ring_color) = quota_gauge(p, used);
             let pct_color = usage_tone(used).map_or(p.foreground_muted, |tone| tone.color(p));
             let pct_color = p.status_text(pct_color, p.surface1);
-            let pct_text = format!("{used:.0}% used");
+            let pct_text = format!("{used:.0}% used · {:.0}% left", (account.ceiling(window) - used).max(0.0));
             let ring_r = 6.5;
             let ring_center = Pos2::new(row.right() - ring_r - 1.5, top_y);
             paint_quota_ring(ui, p, ring_center, ring_r, 2.0, frac, ring_color);
@@ -3876,9 +4018,27 @@ pub(crate) fn show_model_usage_submenu(
     refresh
 }
 
+fn current_percent(window: &UsageWindow) -> f64 {
+    if let Some(at) = window.resets_at.as_deref().and_then(|s| s.parse::<jiff::Timestamp>().ok()) {
+        let left = at.as_second() - jiff::Timestamp::now().as_second();
+        if left <= 0 {
+            return 0.0;
+        }
+        crate::pane::changes_in(left);
+    }
+    window.used_percent
+}
+
+pub(crate) fn current_usage(account: &SubscriptionAccount) -> Option<f64> {
+    if account.status == "signed_out" {
+        return None;
+    }
+    account.summary_windows().map(current_percent).max_by(f64::total_cmp)
+}
+
 /// Account details shared by the chat and new-workspace pickers.
 pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
-    let problem = account.problem();
+    let problem = if account.paused() { Some("Disabled".to_owned()) } else { account.problem() };
     if account.is_api() {
         let mut detail = String::from("API account");
         if let Some(problem) = problem {
@@ -3893,22 +4053,39 @@ pub(crate) fn account_detail(account: &SubscriptionAccount) -> String {
     if let Some(problem) = problem {
         return problem;
     }
-    let mut windows: Vec<_> = account
-        .summary_windows()
-        .filter(|window| (account.family == "antigravity" || window.rank() <= 1) && !window.label.is_empty())
-        .collect();
-    windows.sort_by_key(|window| window.rank());
-    if !windows.is_empty() {
-        return windows
-            .into_iter()
-            .map(|window| format!("{} {:.0}%", window.label, window.used_percent))
-            .collect::<Vec<_>>()
-            .join(" · ")
-            + " used";
+    let mut parts = Vec::new();
+    if account.ceiling_hit {
+        parts.push("Quota maximum reached".to_owned());
+    } else if account.status == "limited" {
+        parts.push("Limit reached".to_owned());
     }
-    match account.max_used_percent() {
-        Some(used) => format!("{used:.0}% used"),
-        None => account.plan_name().unwrap_or_else(|| "No usage data".to_owned()),
+    let mut windows: Vec<_> = account.summary_windows().collect();
+    windows.sort_by_key(|w| w.rank());
+    for window in windows {
+        let reset = window.resets_at.as_deref().and_then(crate::ui::plugins::time_until);
+        let left = (account.ceiling(window) - current_percent(window)).max(0.0);
+        parts.push(format!(
+            "{} {left:.0}% left{}",
+            window.label,
+            reset.map_or_else(String::new, |time| format!(" (resets in {time})"))
+        ));
+    }
+    if let Some(usage) = &account.usage {
+        if let Some(c) = &usage.credits {
+            if c.unlimited {
+                parts.push("Unlimited credits".into());
+            } else if let Some(n) = c.balance {
+                parts.push(format!("{n} credits"));
+            }
+        }
+        if usage.cached || usage.error.is_some() {
+            parts.push("Stale usage".into());
+        }
+    }
+    if parts.is_empty() {
+        account.plan_name().unwrap_or_else(|| "No usage data".to_owned())
+    } else {
+        parts.join(" · ")
     }
 }
 
@@ -3955,7 +4132,7 @@ fn account_gauge(p: &Palette, account: &SubscriptionAccount) -> Option<(f32, Col
     if account.status == "signed_out" {
         return Some((0.0, p.meter()));
     }
-    account.max_used_percent().map(|used| quota_gauge(p, used))
+    current_usage(account).map(|used| quota_gauge(p, used))
 }
 
 /// Amber from 75% of a limit, red from 90%.
@@ -4728,6 +4905,8 @@ mod tests {
                 option_values: &empty_options,
                 accounts: &[],
                 account: None,
+                subscriptions: &Default::default(),
+                route: None,
                 refreshing_usage: false,
                 session_metrics: &[],
                 follows_default: true,
@@ -4784,6 +4963,8 @@ mod tests {
                 option_values: &empty_options,
                 accounts: &[],
                 account: None,
+                subscriptions: &Default::default(),
+                route: None,
                 refreshing_usage: false,
                 session_metrics: &[],
                 follows_default: true,
@@ -4904,6 +5085,8 @@ mod tests {
                 option_values: &empty_options,
                 accounts: &[],
                 account: None,
+                subscriptions: &Default::default(),
+                route: None,
                 refreshing_usage: false,
                 session_metrics: &[],
                 follows_default: true,
@@ -5263,6 +5446,8 @@ mod tests {
             option_values: &serde_json::Map::new(),
             accounts: &[],
             account: None,
+            subscriptions: &Default::default(),
+            route: None,
             refreshing_usage: false,
             session_metrics: &[],
             follows_default: false,

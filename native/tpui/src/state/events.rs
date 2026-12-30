@@ -2155,7 +2155,7 @@ impl AppState {
                     } else if method == "yolo.disable" {
                         self.show_toast(format!("The paseo-yolo plugin is still on: {reason}"));
                     } else if plugin_id == crate::accounts::PLUGIN && method == "subscriptions.agents.account" {
-                        self.account_changes.switching_agents.clear();
+                        self.finish_account_switch(true);
                         self.show_toast(format!("Account switch failed: {reason}"));
                         if matches!(self.connection, ConnectionState::Connected(_)) {
                             self.send_cmd(UiCommand::PluginRpc {

@@ -1,6 +1,9 @@
 //! Changes of subscription accounts: what the page asks `paseo-subscriptions` for, and the dialog
 //! that is open for it.
 
+mod forms;
+pub use forms::{Editor, Form};
+
 use crate::client::UiCommand;
 use crate::display::provider_label;
 use crate::plugins::{LoginView, SubscriptionAccount};
@@ -17,6 +20,7 @@ const POLL: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountTask {
+    Edit(Editor),
     Rename,
     Remove,
     Redeem,
@@ -27,6 +31,7 @@ pub enum AccountTask {
 impl AccountTask {
     const fn method(self) -> &'static str {
         match self {
+            Self::Edit(_) => "",
             Self::Rename => "subscriptions.accounts.rename",
             Self::Remove => "subscriptions.accounts.remove",
             Self::Redeem => "subscriptions.accounts.redeem",
@@ -35,8 +40,8 @@ impl AccountTask {
     }
 }
 
-#[derive(Clone, Debug)]
 pub struct AccountDialog {
+    pub form: Form,
     pub task: AccountTask,
     pub family: String,
     /// Not there while a new account signs in.
@@ -54,6 +59,9 @@ pub struct AccountDialog {
 /// Changes that the page showed before the plugin made them.
 #[derive(Default)]
 pub struct AccountChanges {
+    pub dashboard: crate::ui::plugins::Dashboard,
+    pub order: Value,
+    command: Option<(String, String)>,
     before: Option<Vec<SubscriptionAccount>>,
     /// Sign-ins whose dialog was closed before the plugin named them.
     abandoned: u32,
@@ -67,8 +75,92 @@ pub struct AccountChanges {
 }
 
 impl AppState {
-    fn ask_accounts(&self, method: &str, input: Value) {
+    pub(crate) fn ask_accounts(&self, method: &str, input: Value) {
         self.send_cmd(UiCommand::PluginRpc { plugin_id: PLUGIN.into(), method: method.into(), input });
+    }
+
+    pub fn switch_account(&mut self, agent_id: &str, account: Option<String>, allow_limited: bool, command: bool) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.show_toast("The daemon is not connected");
+            return;
+        }
+        // Replies identify the method but omit the requesting chat.
+        if !self.account_changes.switching_agents.is_empty() {
+            self.show_toast("Account switch already in progress");
+            return;
+        }
+        self.account_changes.switching_agents.insert(agent_id.to_owned());
+        if command {
+            self.account_changes.command = Some((agent_id.to_owned(), std::mem::take(&mut self.composer_text)));
+        }
+        let mut input = json!({"agentId":agent_id,"accountId":account});
+        if allow_limited {
+            input["allowLimited"] = json!(true);
+        }
+        self.ask_accounts("subscriptions.agents.account", input);
+        self.show_toast("Switching account");
+    }
+
+    pub fn finish_account_switch(&mut self, failed: bool) {
+        self.account_changes.switching_agents.clear();
+        if let Some((agent_id, text)) = self.account_changes.command.take()
+            && failed
+        {
+            self.restore_draft(&agent_id, crate::state::ComposerDraft { text, ..Default::default() });
+        }
+    }
+
+    pub fn account_command(&mut self, query: &str) {
+        if query.is_empty() {
+            self.composer_text.clear();
+            self.open_view(crate::state::ActiveView::Subscriptions);
+            return;
+        }
+        let Some(agent) = self.selected_agent_id.clone() else { return };
+        let Some(family) = self
+            .subscriptions
+            .agents
+            .iter()
+            .find(|r| r.agent_id == agent)
+            .map(|r| &r.family)
+            .or_else(|| self.subscriptions.providers.get(&self.agents.get(&agent)?.snapshot.provider))
+        else {
+            return self.show_toast("This agent has no subscription provider.");
+        };
+        if query.eq_ignore_ascii_case("default") {
+            return self.switch_account(&agent, None, false, true);
+        }
+        let query = query.to_lowercase();
+        let mut best = 4;
+        let mut picked = None;
+        for a in self.subscriptions.accounts.iter().filter(|a| &a.family == family) {
+            let name = a.label.to_lowercase();
+            let email = a.email.as_deref().unwrap_or_default().to_lowercase();
+            let rank = if name == query {
+                0
+            } else if email == query {
+                1
+            } else if name.starts_with(&query) || email.starts_with(&query) {
+                2
+            } else if name.contains(&query) || email.contains(&query) {
+                3
+            } else {
+                continue;
+            };
+            if rank < best {
+                best = rank;
+                picked = Some(a);
+            } else if rank == best {
+                picked = None;
+            }
+        }
+        match picked {
+            None => self.show_toast("Enter a unique account name or email."),
+            Some(a) if !a.selectable(self.subscriptions.auto_switch) => {
+                self.show_toast(format!("{} is unavailable. Check Subscriptions.", a.label))
+            }
+            Some(a) => self.switch_account(&agent, Some(a.id.clone()), false, true),
+        }
     }
 
     /// Keeps the accounts as they are now, until the plugin made or refused a change.
@@ -98,22 +190,53 @@ impl AppState {
     }
 
     pub fn open_account_dialog(&mut self, task: AccountTask, family: String, account: Option<&SubscriptionAccount>) {
+        self.open_account_form(task, family, account, Value::Null);
+    }
+
+    pub fn open_account_form(
+        &mut self,
+        task: AccountTask,
+        family: String,
+        account: Option<&SubscriptionAccount>,
+        options: Value,
+    ) {
         if task == AccountTask::SignIn && self.account_changes.abandoned > 0 {
             self.show_toast("The last sign-in is still being canceled. Try again in a moment.");
             return;
         }
         let label = account.map(|account| account.label.clone()).unwrap_or_default();
+        let mut form = Form::default();
+        if let AccountTask::Edit(editor) = task {
+            form.values = editor.initial(account, &family);
+            if editor == Editor::Homes {
+                let key = if family == "pi" { "piHomes" } else { "claudeHomes" };
+                form.values["dir"] =
+                    json!(self.subscriptions.setup.get(key).and_then(|v| v["dir"].as_str()).unwrap_or_default());
+            }
+        }
+        if !options.is_null() {
+            form.values = options;
+        }
+        let text = match task {
+            AccountTask::Rename => label.clone(),
+            AccountTask::Edit(Editor::Priority) => account.map(|a| a.excluded_models.join(", ")).unwrap_or_default(),
+            _ => String::new(),
+        };
         self.account_dialog = Some(AccountDialog {
+            form,
             task,
             family,
             account_id: account.map(|account| account.id.clone()),
-            text: if task == AccountTask::Rename { label.clone() } else { String::new() },
+            text,
             label,
             busy: false,
             error: None,
             login: None,
             polled: None,
         });
+        if let Some((method, input)) = self.account_dialog.as_ref().and_then(AccountDialog::preload) {
+            self.submit_account_request(method, input);
+        }
         if task == AccountTask::SignIn {
             // The sign-in page can answer to this computer only if the daemon runs here.
             let has_browser = self.subscriptions.browser_sign_in && self.sees_processes();
@@ -129,6 +252,29 @@ impl AppState {
         is_connected
     }
 
+    pub fn submit_account_request(&mut self, method: &'static str, input: Value) {
+        if self.account_changes.abandoned_methods.contains_key(method) {
+            if let Some(dialog) = &mut self.account_dialog {
+                dialog.error = Some("The previous request is still in progress. Try again shortly.".into());
+            }
+            return;
+        }
+        let mut input = input;
+        if let Err(error) = forms::parse_rates(&mut input) {
+            if let Some(dialog) = &mut self.account_dialog {
+                dialog.error = Some(error.into());
+            }
+            return;
+        }
+        if !self.is_dialog_ready() {
+            return;
+        }
+        if let Some(dialog) = &mut self.account_dialog {
+            dialog.form.pending = Some(method);
+        }
+        self.ask_accounts(method, input);
+    }
+
     pub fn start_sign_in(&mut self, method: &str) {
         if !self.is_dialog_ready() {
             return;
@@ -137,6 +283,11 @@ impl AppState {
         let mut input = json!({ "family": dialog.family, "method": method });
         if let Some(id) = &dialog.account_id {
             input["accountId"] = json!(id);
+        }
+        for key in ["proxy", "shareSessions", "scope"] {
+            if let Some(value) = dialog.form.values.get(key).filter(|value| value.as_str() != Some("")) {
+                input[key] = value.clone();
+            }
         }
         dialog.text.clear();
         if let Some(login) = dialog.login.take().filter(LoginView::is_open) {
@@ -150,25 +301,39 @@ impl AppState {
         let Some((method, input)) = self.account_dialog.as_ref().and_then(|dialog| {
             let text = dialog.text.trim();
             match (dialog.task, &dialog.login, &dialog.account_id) {
-                (AccountTask::SignIn, Some(login), _) => Some((
-                    "subscriptions.login.code",
-                    json!({ "loginId": login.id, "code": text }),
-                )),
+                (AccountTask::SignIn, Some(login), _) => {
+                    Some(("subscriptions.login.code", json!({ "loginId": login.id, "code": text })))
+                }
                 (AccountTask::Rename, _, Some(id)) => {
                     Some((dialog.task.method(), json!({ "accountId": id, "label": text })))
                 }
+                (AccountTask::Edit(editor), _, _) => dialog.editor_request(editor),
                 (AccountTask::Remove | AccountTask::Redeem, _, Some(id)) => {
-                    Some((dialog.task.method(), json!({ "accountId": id })))
+                    let mut input = json!({ "accountId": id });
+                    if dialog.task == AccountTask::Remove {
+                        if dialog.preload().is_some() && !dialog.form.loaded {
+                            return None;
+                        }
+                        if dialog.form.sign_out {
+                            input["signOut"] = json!(true);
+                        }
+                        if let Some(held) = dialog.form.result["conversations"].as_array().filter(|v| !v.is_empty()) {
+                            if !dialog.form.archive {
+                                return None;
+                            }
+                            input["archive"] = held.iter().map(|a| a["agentId"].clone()).collect();
+                        }
+                    } else if let Some(agent) = &dialog.form.agent {
+                        input["agentId"] = json!(agent);
+                    }
+                    Some((dialog.task.method(), input))
                 }
                 _ => None,
             }
         }) else {
             return;
         };
-        if !self.is_dialog_ready() {
-            return;
-        }
-        self.ask_accounts(method, input);
+        self.submit_account_request(method, input);
     }
 
     pub fn close_account_dialog(&mut self) {
@@ -192,7 +357,7 @@ impl AppState {
             *self
                 .account_changes
                 .abandoned_methods
-                .entry(dialog.task.method().to_owned())
+                .entry(dialog.form.pending.unwrap_or(dialog.task.method()).to_owned())
                 .or_insert(0) += 1;
         }
     }
@@ -210,6 +375,17 @@ impl AppState {
 
     /// Takes the answer to a request about accounts. The state of the accounts is read after it.
     pub fn account_answered(&mut self, method: &str, result: Result<&Value, &str>) {
+        if matches!(method, "settings.tile-order.read" | "settings.tile-order.write")
+            && let Ok(output) = result
+            && output["values"].is_object()
+            && output["status"] != "invalid"
+        {
+            if output["values"].as_object().is_some_and(|v| !v.is_empty()) && output["status"] != "conflict" {
+                self.account_changes.dashboard.use_card_order();
+            }
+            self.account_changes.order = output["values"].clone();
+            self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
+        }
         let is_start = method == "subscriptions.login.start";
         if is_start && self.account_changes.abandoned > 0 {
             self.account_changes.abandoned -= 1;
@@ -227,49 +403,100 @@ impl AppState {
             }
             return;
         }
-        if method.starts_with("subscriptions.accounts.") {
-            self.account_changes.in_flight_mutations =
-                self.account_changes.in_flight_mutations.saturating_sub(1);
+        let optimistic = matches!(
+            method,
+            "subscriptions.accounts.enabled"
+                | "subscriptions.accounts.default"
+                | "subscriptions.accounts.next_agent"
+                | "subscriptions.accounts.available"
+        );
+        if optimistic {
+            self.account_changes.in_flight_mutations = self.account_changes.in_flight_mutations.saturating_sub(1);
         }
         let is_code = method == "subscriptions.login.code";
         let dialog = self.account_dialog.as_mut();
-        let dialog = dialog.filter(|dialog| dialog.busy && (dialog.task.method() == method || is_code && dialog.login.is_some()));
+        let dialog =
+            dialog.filter(|dialog| dialog.busy && (dialog.form.pending.unwrap_or(dialog.task.method()) == method));
         let Some(dialog) = dialog else {
             if let Err(reason) = result {
                 if method == "subscriptions.login.cancel" {
                     log::warn!("could not cancel a sign-in: {reason}");
                     return;
                 }
-                if let Some(before) = self.account_changes.before.take() {
+                if optimistic && let Some(before) = self.account_changes.before.take() {
                     self.subscriptions.accounts = before;
                     self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
                 }
                 self.show_toast(reason);
                 self.ask_accounts("subscriptions.state", json!({ "refreshUsage": false }));
+            } else if optimistic && let Ok(output) = result {
+                self.account_changes.before = None;
+                if let Some(error) = output.pointer("/failed/0/error").and_then(Value::as_str) {
+                    self.show_toast(format!("Account updated. Move failed: {error}"));
+                } else if output["deferred"].as_array().is_some_and(|items| !items.is_empty()) {
+                    self.show_toast("Account updated. Busy agents move after their turns.");
+                } else {
+                    self.show_toast("Account updated");
+                }
             }
             return;
         };
         dialog.busy = false;
+        dialog.form.pending = None;
         let output = match result {
             Ok(output) => output,
             Err(reason) => {
+                if method == "subscriptions.accounts.bedrock.region" {
+                    dialog.form.loaded = true;
+                }
                 dialog.error = Some(reason.to_owned());
                 return;
             }
         };
+        if dialog.receive(method, output) {
+            return;
+        }
         if is_start || is_code {
             match serde_json::from_value::<LoginView>(output.clone()) {
+                Ok(login) if login.step == "done" => {
+                    let message = if dialog.account_id.is_none() {
+                        format!("{} account added", provider_label(&dialog.family))
+                    } else {
+                        "Signed in".to_owned()
+                    };
+                    self.account_dialog = None;
+                    self.show_toast(message);
+                }
                 Ok(login) => {
                     dialog.login = Some(login);
                     dialog.text.clear();
                     dialog.polled = None;
                 }
-                Err(error) => dialog.error = Some(format!("The plugin sent an answer that this app does not know: {error}")),
+                Err(error) => {
+                    dialog.error = Some(format!("The plugin sent an answer that this app does not know: {error}"))
+                }
             }
             return;
         }
         let message = match dialog.task {
             AccountTask::Rename => format!("Renamed to {}", dialog.text.trim()),
+            AccountTask::Edit(editor) => {
+                if let Some(warning) = output["warning"].as_str() {
+                    warning.to_owned()
+                } else if let Some(error) = output.pointer("/moves/failed/0/error").and_then(Value::as_str) {
+                    format!("Account updated. Move failed: {error}")
+                } else if editor == Editor::Backups {
+                    format!("Restored {} accounts", output["accounts"])
+                } else if editor == Editor::Fork {
+                    format!(
+                        "Continued in {} ({})",
+                        output["title"].as_str().unwrap_or("new agent"),
+                        output["delivery"].as_str().unwrap_or("sent")
+                    )
+                } else {
+                    format!("{} updated", editor.title())
+                }
+            }
             AccountTask::Remove => format!("Removed {}", dialog.label),
             _ => match output.get("message").and_then(Value::as_str) {
                 Some(message) => message.to_owned(),
@@ -285,16 +512,19 @@ impl AppState {
         self.account_changes.abandoned = 0;
         self.account_changes.abandoned_methods.clear();
         self.account_changes.in_flight_mutations = 0;
-        self.account_changes.switching_agents.clear();
+        self.finish_account_switch(true);
         if let Some(before) = self.account_changes.before.take() {
             self.subscriptions.accounts = before;
             self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
         }
         let Some(dialog) = self.account_dialog.as_mut().filter(|dialog| dialog.busy) else { return };
         dialog.busy = false;
+        dialog.form.pending = None;
         dialog.error = Some(match dialog.task {
             // A second try could use up another one.
-            AccountTask::Redeem => "The connection dropped. The reset may be used already, so check the limits first.".into(),
+            AccountTask::Redeem => {
+                "The connection dropped. The reset may be used already, so check the limits first.".into()
+            }
             _ => "The connection dropped. Check the account before you try again.".into(),
         });
     }
@@ -347,7 +577,8 @@ mod tests {
         }
 
         fn open(&mut self, task: AccountTask, id: Option<&str>) {
-            let account = self.state.subscriptions.accounts.iter().find(|account| Some(account.id.as_str()) == id).cloned();
+            let account =
+                self.state.subscriptions.accounts.iter().find(|account| Some(account.id.as_str()) == id).cloned();
             self.state.open_account_dialog(task, "claude".into(), account.as_ref());
         }
 
@@ -371,10 +602,39 @@ mod tests {
     }
 
     #[test]
+    fn immediate_sign_in_closes_without_waiting_for_a_state_event() {
+        let mut page = Page::new();
+        page.open(AccountTask::SignIn, Some("work"));
+        page.answer("subscriptions.login.start", Ok(login("done")));
+        assert!(page.state.account_dialog.is_none());
+        assert_eq!(page.toast(), "Signed in");
+    }
+
+    #[test]
+    fn a_refused_switch_restores_the_command_before_newer_input() {
+        let mut page = Page::new();
+        page.state.selected_agent_id = Some("agent".into());
+        page.state.composer_text = "/account Work".into();
+        page.state.switch_account("agent", Some("work".into()), false, true);
+        assert_eq!(
+            page.sent(),
+            [("subscriptions.agents.account".into(), json!({"agentId":"agent","accountId":"work"}))]
+        );
+        assert!(page.state.composer_text.is_empty());
+        page.state.composer_text = "new text".into();
+        page.answer("subscriptions.agents.account", Err("Unavailable"));
+        assert_eq!(page.state.composer_text, "/account Work\n\nnew text");
+        assert!(page.state.account_changes.switching_agents.is_empty());
+    }
+
+    #[test]
     fn a_new_account_signs_in_with_a_code() {
         let mut page = Page::new();
         page.open(AccountTask::SignIn, None);
-        assert_eq!(page.sent(), [("subscriptions.login.start".into(), json!({ "family": "claude", "method": "code" }))]);
+        assert_eq!(
+            page.sent(),
+            [("subscriptions.login.start".into(), json!({ "family": "claude", "method": "code" }))]
+        );
         page.answer("subscriptions.login.start", Ok(login("waiting")));
         let now = Instant::now();
         assert_eq!(page.state.poll_sign_in(now), Some(POLL));
@@ -422,7 +682,10 @@ mod tests {
         page.state.account_dialog.as_mut().unwrap().text = "Office".into();
         page.state.confirm_account_dialog();
         page.state.confirm_account_dialog();
-        assert_eq!(page.sent(), [("subscriptions.accounts.rename".into(), json!({ "accountId": "work", "label": "Office" }))]);
+        assert_eq!(
+            page.sent(),
+            [("subscriptions.accounts.rename".into(), json!({ "accountId": "work", "label": "Office" }))]
+        );
         page.answer("subscriptions.accounts.rename", Err("Another account has this name"));
         let dialog = page.state.account_dialog.as_ref().unwrap();
         assert_eq!((dialog.text.as_str(), dialog.error.as_deref()), ("Office", Some("Another account has this name")));
@@ -442,8 +705,79 @@ mod tests {
         page.state.accounts_disconnected();
         assert!(page.state.account_dialog.as_ref().unwrap().error.as_ref().unwrap().contains("may be used already"));
         page.state.confirm_account_dialog();
-        page.answer("subscriptions.accounts.redeem", Ok(json!({ "outcome": "not_limited", "message": "Kept: Work is not at a limit." })));
+        page.answer(
+            "subscriptions.accounts.redeem",
+            Ok(json!({ "outcome": "not_limited", "message": "Kept: Work is not at a limit." })),
+        );
         assert_eq!(page.toast(), "Kept: Work is not at a limit.");
+    }
+
+    #[test]
+    fn preferences_preserve_other_keys_and_keep_edits_on_conflict() {
+        let mut page = Page::new();
+        page.open(AccountTask::Edit(Editor::Preferences), None);
+        assert_eq!(page.sent(), [("settings.preferences.read".into(), json!({}))]);
+        page.answer("settings.preferences.read", Ok(json!({"revision":"r1","values":{"autoSwitch":true,"future":42}})));
+        page.state.account_dialog.as_mut().unwrap().form.values["autoSwitch"] = json!(false);
+        page.state.confirm_account_dialog();
+        assert_eq!(
+            page.sent(),
+            [("settings.preferences.write".into(), json!({"revision":"r1","values":{"autoSwitch":false,"future":42}}))]
+        );
+        page.answer("settings.preferences.write", Ok(json!({"status":"conflict"})));
+        let d = page.state.account_dialog.as_ref().unwrap();
+        assert!(!d.busy && d.error.is_some());
+        assert_eq!(d.form.values["autoSwitch"], false);
+    }
+
+    #[test]
+    fn held_chats_require_explicit_archive_before_removal() {
+        let mut page = Page::new();
+        let a = page.state.subscriptions.accounts[1].clone();
+        page.state.open_account_dialog(AccountTask::Remove, "codex".into(), Some(&a));
+        assert_eq!(page.sent(), [("subscriptions.accounts.held_conversations".into(), json!({"accountId":"work"}))]);
+        page.answer(
+            "subscriptions.accounts.held_conversations",
+            Ok(json!({"conversations":[{"agentId":"busy","title":"Work"}]})),
+        );
+        page.state.confirm_account_dialog();
+        assert!(page.sent().is_empty());
+        page.state.account_dialog.as_mut().unwrap().form.archive = true;
+        page.state.confirm_account_dialog();
+        assert_eq!(
+            page.sent(),
+            [("subscriptions.accounts.remove".into(), json!({"accountId":"work","archive":["busy"]}))]
+        );
+    }
+
+    #[test]
+    fn proxy_failure_keeps_input_and_does_not_change_the_account() {
+        let mut page = Page::new();
+        page.open(AccountTask::Edit(Editor::Proxy), Some("work"));
+        page.state.account_dialog.as_mut().unwrap().form.values["proxy"] = json!("https://example.org");
+        page.state.confirm_account_dialog();
+        page.state.confirm_account_dialog();
+        assert_eq!(
+            page.sent(),
+            [("subscriptions.accounts.proxy".into(), json!({"accountId":"work","proxy":"https://example.org"}))]
+        );
+        page.answer("subscriptions.accounts.proxy", Err("Refused"));
+        let d = page.state.account_dialog.as_ref().unwrap();
+        assert_eq!(d.error.as_deref(), Some("Refused"));
+        assert_eq!(d.form.values["proxy"], "https://example.org");
+        assert!(page.state.subscriptions.accounts[1].proxy.is_none());
+    }
+
+    #[test]
+    fn backup_selection_requires_a_separate_restore_request() {
+        let mut page = Page::new();
+        page.open(AccountTask::Edit(Editor::Backups), None);
+        assert_eq!(page.sent(), [("subscriptions.backups.list".into(), json!({}))]);
+        page.answer("subscriptions.backups.list", Ok(json!({"backups":[{"name":"a.json"}]})));
+        assert!(page.sent().is_empty());
+        page.state.account_dialog.as_mut().unwrap().form.choice = "a.json".into();
+        page.state.confirm_account_dialog();
+        assert_eq!(page.sent(), [("subscriptions.backups.restore".into(), json!({"name":"a.json"}))]);
     }
 
     #[test]

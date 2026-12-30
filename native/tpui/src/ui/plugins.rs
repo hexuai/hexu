@@ -2,7 +2,7 @@
 
 use crate::accounts::AccountTask;
 use crate::display::{
-    clock_time, error_text, home_relative, plural, provider_label, provider_name, relative_time,
+    error_text, home_relative, plural, provider_label, provider_name, relative_time,
 };
 use crate::flow;
 use crate::motion;
@@ -28,7 +28,6 @@ use crate::ui::widgets::{
     pointer_in, row_galley_top, search_field, text_field, text_tooltip, toggle_switch, tooltip,
     wrapped_galley,
 };
-use egui::emath::GuiRounding as _;
 use crate::win2k;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
@@ -91,6 +90,9 @@ fn format_minutes(minutes: i64) -> String {
 pub(crate) fn time_until(iso: &str) -> Option<String> {
     let at = iso.parse::<jiff::Timestamp>().ok()?.as_second();
     let seconds = at - jiff::Timestamp::now().as_second();
+    if seconds > 0 {
+        crate::pane::changes_in((seconds - 1) % 60 + 1);
+    }
     (seconds > 0).then(|| format_minutes((seconds + 59) / 60))
 }
 
@@ -603,8 +605,9 @@ fn board_agent_row(
 // Subscriptions
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, PartialEq, Eq)]
-enum AccountAction {
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(super) enum AccountAction {
+    Refresh,
     SetDefault,
     SetEnabled(bool),
     SetNext(bool),
@@ -612,182 +615,8 @@ enum AccountAction {
     Ask(AccountTask),
 }
 
-/// Accounts per provider with their usage, and which one new agents use.
-pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
-    let p = state.palette;
-    let connected = matches!(state.connection, crate::state::ConnectionState::Connected(_));
-    let refreshing = state.subscriptions_refreshing;
-    let mut refresh = false;
-    let mut added = None;
-    let mut action: Option<(String, AccountAction)> = None;
-    let mut to_connection = false;
-    let subs = &state.subscriptions;
-
-    page(ui, "paseo_subscriptions_screen", PAGE_WIDTH, |ui| {
-        let subtitle = if subs.auto_switch {
-            "Agents move to another account when one reaches its limit."
-        } else {
-            "Automatic account switching is off."
-        };
-        page_header(ui, &p, "Subscriptions", subtitle, |ui| {
-            let last_refresh = subs
-                .accounts
-                .iter()
-                .filter_map(|account| account.usage.as_ref())
-                .filter(|usage| usage.error.is_none())
-                .filter_map(|usage| {
-                    let timestamp = usage.fetched_at.parse::<jiff::Timestamp>().ok()?;
-                    Some((timestamp, usage.fetched_at.as_str()))
-                })
-                .max_by_key(|(timestamp, _)| *timestamp)
-                .map_or_else(
-                    || "No usage refresh recorded".to_owned(),
-                    |(_, fetched_at)| format!("Last refreshed {}", clock_time(fetched_at)),
-                );
-            let label = if refreshing {
-                "Refreshing"
-            } else {
-                "Refresh usage"
-            };
-            let button = TextButton::new(ButtonKind::Secondary, label);
-            let button = if refreshing {
-                button.busy()
-            } else {
-                button.icon(Icon::RefreshCw)
-            };
-            ui.add_enabled_ui(connected, |ui| added = add_button(ui, &p));
-            ui.add_enabled_ui(connected && !refreshing, |ui| {
-                refresh |= button.show(ui, &p).clicked();
-            });
-            if ui.available_width() >= ui_row(160.0) {
-                ui.label(muted(&p, last_refresh));
-            }
-        });
-        for warning in &subs.warnings {
-            notice(ui, &p, Icon::TriangleAlert, Tone::Warning, warning);
-            ui.add_space(8.0);
-        }
-        if !subs.warnings.is_empty() {
-            ui.add_space(8.0);
-        }
-        if subs.accounts.is_empty() {
-            if let Some(clicked) = unconnected_note(ui, &p, &state.connection) {
-                to_connection = clicked;
-                return;
-            }
-            let detail = "Choose Add account to sign in to a provider.";
-            empty_state(ui, &p, Icon::Gauge, "No accounts", detail, None);
-            return;
-        }
-
-        subscription_availability(ui, &p, &subs.accounts);
-        ui.add_space(16.0);
-
-        let mut families: Vec<&str> = Vec::new();
-        for account in &subs.accounts {
-            if !families.contains(&account.family.as_str()) {
-                families.push(&account.family);
-            }
-        }
-        let labels = subs.accounts.iter().filter_map(|account| account.usage.as_ref());
-        let labels = labels.flat_map(|usage| &usage.windows).map(|window| window.label.as_str());
-        let font = ui_font(Weight::Regular, 12.0);
-        let label_w = column_width(ui, labels, &font, ui_row(100.0), ui.available_width() * 0.35);
-        for family in families {
-            let accounts = subs
-                .accounts
-                .iter()
-                .filter(|account| account.family == family);
-            section_title(
-                ui,
-                &p,
-                &provider_label(family),
-                Some(accounts.clone().count()),
-            );
-            for account in accounts {
-                if let Some(picked) = account_card(ui, &p, account, label_w) {
-                    action = Some((account.id.clone(), picked));
-                }
-                ui.add_space(8.0);
-            }
-            ui.add_space(12.0);
-        }
-    });
-
-    if to_connection {
-        open_connection_settings(state);
-    }
-    if refresh {
-        state.refresh_subscriptions_usage();
-        ui.ctx().request_repaint();
-    }
-    if let Some(family) = added {
-        state.open_account_dialog(AccountTask::SignIn, family.to_owned(), None);
-        ui.ctx().request_repaint();
-    }
-    if let Some((account_id, action)) = action {
-        apply_account_action(state, account_id, &action);
-    }
-}
-
-fn subscription_availability(ui: &mut Ui, p: &Palette, accounts: &[SubscriptionAccount]) {
-    let mut available = 0;
-    let mut limited = 0;
-    let mut attention = 0;
-    let mut disabled = 0;
-    for account in accounts {
-        if account.disabled {
-            disabled += 1;
-        } else if account.problem().is_some() {
-            attention += 1;
-        } else if account.limited_until.is_some() || account.status == "limited" {
-            limited += 1;
-        } else {
-            available += 1;
-        }
-    }
-    let attention_label = if attention == 1 { "needs attention" } else { "need attention" };
-    let statuses = [
-        (available, "available", Tone::Success),
-        (limited, "limited", Tone::Warning),
-        (attention, attention_label, Tone::Danger),
-        (disabled, "disabled", Tone::Neutral),
-    ];
-    egui::Frame::new()
-        .fill(p.surface1)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            let (track, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(6.0)), Sense::hover());
-            let track_r = CornerRadius::same((track.height() * 0.5) as u8);
-            ui.painter()
-                .rect_filled(track, track_r, crate::ui::widgets::neutral_fill(p));
-            let active_groups = statuses.iter().filter(|&&(c, _, _)| c > 0).count();
-            let gap = if active_groups > 1 { 2.0 } else { 0.0 };
-            let usable_w = (track.width() - gap * active_groups.saturating_sub(1) as f32).max(0.0);
-            let mut x = track.left();
-            for (count, _, tone) in statuses {
-                if count == 0 {
-                    continue;
-                }
-                let seg_w = (usable_w * count as f32 / accounts.len() as f32).max(4.0);
-                let segment = Rect::from_min_size(Pos2::new(x, track.top()), Vec2::new(seg_w, track.height()));
-                let color = if tone == Tone::Neutral { p.dot_idle } else { tone.fill(p) };
-                ui.painter().rect_filled(segment, track_r, color);
-                x += seg_w + gap;
-            }
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for (count, label, tone) in statuses {
-                    if count > 0 {
-                        badge(ui, p, tone, &format!("{count} {label}"));
-                    }
-                }
-            });
-        });
-}
+mod dashboard;
+pub use dashboard::{Dashboard, show_subscriptions_screen};
 
 /// The width of a column for `texts`, at least `min` and at most `max`.
 fn column_width<'a>(
@@ -802,207 +631,6 @@ fn column_width<'a>(
         galley.size().x.ceil()
     };
     texts.map(width).fold(min, f32::max).min(max.max(min))
-}
-
-fn account_card(
-    ui: &mut Ui,
-    p: &Palette,
-    account: &SubscriptionAccount,
-    label_w: f32,
-) -> Option<AccountAction> {
-    let mut action = None;
-    egui::Frame::new()
-        .fill(p.surface1)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.horizontal(|ui| {
-                // The height of the menu button, or the row grows after the switch is placed.
-                ui.set_min_height(ui_row(CONTROL_HEIGHT));
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mut enabled = !account.disabled;
-                    if toggle_switch(ui, p, &mut enabled, &account.label) {
-                        action = Some(AccountAction::SetEnabled(enabled));
-                    }
-                    if let Some(task) = account_menu(ui, p, account) {
-                        action = Some(AccountAction::Ask(task));
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                        account_title(ui, p, account);
-                    });
-                });
-            });
-            let mut facts: Vec<String> = [account.email.clone(), account.plan_name()]
-                .into_iter()
-                .flatten()
-                .filter(|fact| !fact.is_empty() && *fact != account.label)
-                .collect();
-            if account.agent_count > 0 {
-                facts.push(plural(account.agent_count as usize, "agent"));
-            }
-            if !facts.is_empty() {
-                ui.label(muted(p, facts.join(" · ")));
-            }
-            if let Some(usage) = &account.usage {
-                ui.add_space(8.0);
-                let mut windows: Vec<_> = usage.windows.iter().collect();
-                windows.sort_by_key(|window| window.rank());
-                for window in windows {
-                    usage_row(ui, p, window, account.disabled, label_w);
-                }
-            }
-            if let Some(note) = usage_note(account) {
-                ui.add_space(6.0);
-                ui.add(egui::Label::new(muted(p, note)).wrap());
-            }
-            if let Some(resets) = account.usage.as_ref().and_then(|usage| usage.resets.as_ref()).filter(|resets| resets.available > 0) {
-                ui.add_space(6.0);
-                ui.add(egui::Label::new(muted(p, resets_line(resets))).wrap());
-            }
-            if !account.disabled
-                && let Some(picked) = account_buttons(ui, p, account)
-            {
-                action = Some(picked);
-            }
-        });
-    action
-}
-
-fn account_title(ui: &mut Ui, p: &Palette, account: &SubscriptionAccount) {
-    let color = if account.disabled {
-        p.foreground_muted
-    } else {
-        p.foreground
-    };
-    ui.add(
-        egui::Label::new(
-            RichText::new(&account.label)
-                .font(ui_font(Weight::SemiBold, 14.0))
-                .color(color),
-        )
-        .extend(),
-    );
-    if account.is_default {
-        badge(ui, p, Tone::Accent, "Default");
-    }
-    if account.next_agent_until.is_some() {
-        badge(ui, p, Tone::Info, "Next agent");
-    }
-    if let Some(problem) = account.problem() {
-        badge(ui, p, Tone::Danger, &problem);
-    }
-    if let Some(until) = &account.limited_until {
-        let text = match time_until(until) {
-            Some(left) => format!("Limited for {left}"),
-            None => "Limited".to_owned(),
-        };
-        badge(ui, p, Tone::Danger, &text);
-    }
-}
-
-/// A usage window: its name, a bar, the percentage, and when it resets.
-fn usage_row(ui: &mut Ui, p: &Palette, window: &UsageWindow, disabled: bool, label_w: f32) {
-    let width = ui.available_width();
-    let wide = width > ui_row(440.0);
-    let reset = window.resets_at.as_deref().and_then(time_until);
-    let row_height = ui_row(22.0);
-    let height = if !wide && reset.is_some() {
-        row_height + ui_row(16.0)
-    } else {
-        row_height
-    };
-    let label_w = label_w.min(width * 0.40);
-    let bar_x = label_w + 16.0;
-    let percent_w = ui_row(44.0);
-    let (row, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let cy = row.top() + row_height / 2.0;
-    let font = ui_font(Weight::Regular, 12.0);
-    paint_truncated_text(
-        ui.painter(),
-        row.left(),
-        cy,
-        label_w,
-        &window.label,
-        font.clone(),
-        p.foreground_muted,
-    );
-    let reset_w = if wide { ui_row(116.0) } else { 0.0 };
-    let bar_w = (width - bar_x - percent_w - reset_w).max(0.0);
-    let tone = usage_tone(window.used_percent);
-    let (color, text_color) = if disabled {
-        (p.foreground_extra_muted, p.foreground_muted)
-    } else {
-        tone.map_or((p.meter(), p.foreground), |tone| {
-            (tone.fill(p), tone.color(p))
-        })
-    };
-    let bar = egui::Rect::from_min_size(
-        Pos2::new(row.left() + bar_x, (cy - 2.0).round_to_pixels(ui.pixels_per_point())),
-        Vec2::new(bar_w, 4.0),
-    );
-    paint_meter(ui, p, bar, (window.used_percent / 100.0) as f32, color);
-    let elapsed = window_elapsed_fraction(window, jiff::Timestamp::now().as_second());
-    if let Some(frac) = elapsed
-        && bar_w > 12.0
-    {
-        let tick_x = (bar.left() + bar.width() * frac).round_to_pixels(ui.pixels_per_point());
-        let tick = egui::Rect::from_min_max(
-            Pos2::new(tick_x - 1.0, bar.top() - 2.0),
-            Pos2::new(tick_x + 1.0, bar.bottom() + 2.0),
-        );
-        ui.painter()
-            .rect_filled(tick.expand(0.5), CornerRadius::same(1), p.surface1);
-        ui.painter().rect_filled(
-            tick,
-            CornerRadius::same(1),
-            p.foreground.gamma_multiply(if disabled { 0.35 } else { 0.65 }),
-        );
-    }
-    paint_cached_text(
-        ui.painter(),
-        Pos2::new(row.right() - reset_w, cy),
-        Align2::RIGHT_CENTER,
-        format!("{:.0}%", window.used_percent),
-        ui_font(Weight::Medium, 12.0),
-        p.status_text(text_color, p.surface1),
-    );
-    if let Some(left) = &reset {
-        let reset_y = if wide { cy } else { row.bottom() - ui_row(8.0) };
-        paint_cached_text(
-            ui.painter(),
-            Pos2::new(row.right(), reset_y),
-            Align2::RIGHT_CENTER,
-            format!("Resets in {left}"),
-            font,
-            p.foreground_extra_muted,
-        );
-    }
-    if let Some(frac) = elapsed {
-        let elapsed_pct = (frac * 100.0).round();
-        let verdict = if window.used_percent > elapsed_pct as f64 + 5.0 {
-            "ahead of pace"
-        } else if window.used_percent + 5.0 < elapsed_pct as f64 {
-            "room to spare"
-        } else {
-            "on pace"
-        };
-        let tip = match reset {
-            Some(left) => format!(
-                "{}: {:.0}% used · {elapsed_pct:.0}% elapsed ({verdict}) · resets in {left}",
-                window.label, window.used_percent
-            ),
-            None => format!(
-                "{}: {:.0}% used · {elapsed_pct:.0}% elapsed ({verdict})",
-                window.label, window.used_percent
-            ),
-        };
-        tooltip(resp, p, &tip, None);
-    }
 }
 
 /// Nominal span in seconds of a named usage window (`"5-hour"`, `"Weekly"`, `"3-day"`, etc.).
@@ -1032,7 +660,7 @@ fn window_span_secs(label: &str) -> Option<i64> {
 
 /// Fraction `0.0..=1.0` of `window`'s billing period that has elapsed at `now_secs`.
 fn window_elapsed_fraction(window: &UsageWindow, now_secs: i64) -> Option<f32> {
-    let span = window_span_secs(&window.label)?;
+    let span = window.minutes.map(|m| (m * 60.0) as i64).or_else(|| window_span_secs(&window.label))?;
     let resets = window.resets_at.as_deref()?.parse::<jiff::Timestamp>().ok()?.as_second();
     let remaining = resets - now_secs;
     if remaining <= 0 || remaining >= span {
@@ -1041,7 +669,7 @@ fn window_elapsed_fraction(window: &UsageWindow, now_secs: i64) -> Option<f32> {
     Some(((span - remaining) as f64 / span as f64).clamp(0.0, 1.0) as f32)
 }
 
-fn account_actions(account: &SubscriptionAccount) -> Vec<(&'static str, AccountAction)> {
+pub(super) fn account_actions(account: &SubscriptionAccount) -> Vec<(&'static str, AccountAction)> {
     let is_next = account.next_agent_until.is_some();
     let signed_out = account.status == "signed_out";
     let limited = account.status == "limited" || account.limited_until.is_some();
@@ -1052,15 +680,15 @@ fn account_actions(account: &SubscriptionAccount) -> Vec<(&'static str, AccountA
     if limited && account.usable_reset().is_some() {
         buttons.push(("Use a banked reset", AccountAction::Ask(AccountTask::Redeem)));
     }
-    if account.limited_until.is_some() {
+    if limited && !account.ceiling_hit {
         buttons.push(("Clear limit", AccountAction::ClearLimit));
     }
-    if !signed_out && !account.is_default {
+    if account.selectable(false) && !account.is_default {
         buttons.push(("Make default", AccountAction::SetDefault));
     }
     if is_next {
         buttons.push(("Clear next agent", AccountAction::SetNext(false)));
-    } else if !signed_out && !limited {
+    } else if account.selectable(false) && !limited {
         buttons.push(("Use for next agent", AccountAction::SetNext(true)));
     }
     buttons
@@ -1095,29 +723,12 @@ fn signed_out_accounts_can_clear_but_cannot_be_selected() {
     assert!(account_actions(&account).contains(&("Use for next agent", AccountAction::SetNext(true))));
 }
 
-fn account_buttons(ui: &mut Ui, p: &Palette, account: &SubscriptionAccount) -> Option<AccountAction> {
-    let buttons = account_actions(account);
-    if buttons.is_empty() {
-        return None;
-    }
-    ui.add_space(10.0);
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-        for (label, action) in buttons {
-            if TextButton::new(ButtonKind::Secondary, label)
-                .show(ui, p)
-                .clicked()
-            {
-                picked = Some(action);
-            }
-        }
-    });
-    picked
-}
-
 /// Shows the change at once and asks the plugin to make it.
-fn apply_account_action(state: &mut AppState, account_id: String, action: &AccountAction) {
+pub(super) fn apply_account_action(state: &mut AppState, account_id: String, action: &AccountAction) {
+    if *action == AccountAction::Refresh {
+        state.refresh_usage_for(json!({"accountId":account_id}));
+        return;
+    }
     if let AccountAction::Ask(task) = action {
         let account = state.subscriptions.accounts.iter().find(|account| account.id == account_id).cloned();
         if let Some(account) = account {
@@ -1143,7 +754,7 @@ fn apply_account_action(state: &mut AppState, account_id: String, action: &Accou
         return;
     };
     let (method, input) = match action {
-        AccountAction::Ask(_) => return,
+        AccountAction::Refresh | AccountAction::Ask(_) => return,
         AccountAction::SetDefault => {
             let family = accounts[index].family.clone();
             for account in accounts.iter_mut().filter(|a| a.family == family) {
@@ -1153,10 +764,10 @@ fn apply_account_action(state: &mut AppState, account_id: String, action: &Accou
         }
         AccountAction::SetEnabled(enabled) => {
             accounts[index].disabled = !enabled;
-            (
-                "enabled",
-                json!({ "accountId": account_id, "enabled": enabled }),
-            )
+            if *enabled && accounts[index].status == "disabled" {
+                accounts[index].status = "ready".into();
+            }
+            ("enabled", json!({ "accountId": account_id, "enabled": enabled }))
         }
         AccountAction::SetNext(enabled) => {
             let family = accounts[index].family.clone();
@@ -1175,7 +786,7 @@ fn apply_account_action(state: &mut AppState, account_id: String, action: &Accou
         AccountAction::ClearLimit => {
             accounts[index].limited_until = None;
             if accounts[index].status == "limited" {
-                accounts[index].status = "ok".to_owned();
+                accounts[index].status = "ready".to_owned();
             }
             ("available", json!({ "accountId": account_id }))
         }
@@ -2405,6 +2016,7 @@ mod tests {
             label: "5-hour".into(),
             used_percent: 40.0,
             resets_at: Some("2026-12-28T14:30:00Z".into()),
+            ..Default::default()
         };
         let frac = window_elapsed_fraction(&half_5h, now).expect("half elapsed");
         assert!((frac - 0.5).abs() < 0.01, "expected ~0.5, got {frac}");

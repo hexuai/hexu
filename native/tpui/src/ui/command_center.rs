@@ -1069,6 +1069,7 @@ fn search_conversations(ctx: &egui::Context, state: &mut AppState, scope: Comman
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Item {
+    Account { id: String, title: String, icon: Icon, action: super::plugins::AccountAction },
     Workspace(String),
     Agent(String),
     Conversation { agent_id: String, seq: u64 },
@@ -1119,7 +1120,7 @@ impl Item {
             Self::DiffFile { path, .. } => path.rsplit('/').next().unwrap_or(path),
             Self::ExplorerFile { name, .. } => name,
             Self::Command(command) => command.label_for(state),
-            Self::AotScreen { title, .. } | Self::AotCommand { title, .. } => title,
+            Self::Account { title, .. } | Self::AotScreen { title, .. } | Self::AotCommand { title, .. } => title,
             Self::Theme(kind) => kind.name(),
             Self::PluginTheme { name, .. } => name,
         }
@@ -1167,6 +1168,7 @@ impl Item {
             Self::Theme(_) | Self::PluginTheme { .. } => {
                 Some("Live preview, Esc reverts".to_owned())
             }
+            Self::Account { .. } => Some("Subscriptions".into()),
             Self::AotScreen { plugin_id, .. } | Self::AotCommand { plugin_id, .. } => {
                 Some(format!("Plugin: {}", state.plugin_name(plugin_id)))
             }
@@ -1293,6 +1295,7 @@ struct ScoredItem {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PaletteStateKey {
+    subscriptions_revision: u64,
     conversation_revision: u64,
     agents_version: u64,
     workspaces_version: u64,
@@ -1357,6 +1360,7 @@ impl PaletteStateKey {
             .as_deref()
             .is_some_and(|id| state.tab_groups.group_of(id).is_some());
         Self {
+            subscriptions_revision: state.subscriptions_revision,
             conversation_revision: state.command_center.conversation_search.revision,
             agents_version: state.agents_version,
             workspaces_version: state.workspaces_version,
@@ -1992,6 +1996,34 @@ fn matching_sections_with_hint(
                 });
             }
         }
+        if state.use_builtin_subscriptions() && state.has_plugin(crate::accounts::PLUGIN) {
+            use super::plugins::AccountAction;
+            for a in &state.subscriptions.accounts {
+                let pending = a.next_agent_until.is_some();
+                let provider = crate::display::provider_label(&a.family);
+                let mut add = |title: String, icon, action| {
+                    if let Some(score) =
+                        matcher.candidate_words(&title, &["account", a.email.as_deref().unwrap_or_default()])
+                    {
+                        commands.push(ScoredItem {
+                            score,
+                            row: RowRef::Owned(Item::Account { id: a.id.clone(), title, icon, action }),
+                        });
+                    }
+                };
+                if pending || a.selectable(false) {
+                    let verb = if pending { "Cancel next agent on" } else { "Use for next agent on" };
+                    add(format!("{verb} {provider} · {}", a.label), Icon::SquarePlus, AccountAction::SetNext(!pending));
+                }
+                if !a.is_default && a.selectable(false) {
+                    add(
+                        format!("Make {} the default {provider} account", a.label),
+                        Icon::Star,
+                        AccountAction::SetDefault,
+                    );
+                }
+            }
+        }
         sort_scored(&mut commands, has_query);
 
         if state.config.experimental_aot_plugins {
@@ -2375,7 +2407,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
 
     let enter_hint = match selected_item.as_ref() {
         Some(Item::Command(c)) if state.command_center.confirming && c.asks_first() => "confirm",
-        Some(Item::Command(_)) | Some(Item::AotCommand { .. }) => "run",
+        Some(Item::Command(_)) | Some(Item::Account { .. } | Item::AotCommand { .. }) => "run",
         Some(Item::Theme(_) | Item::PluginTheme { .. }) => "apply",
         Some(Item::DiffFile { .. }) => "view diff",
         Some(Item::Conversation { .. }) => "open match",
@@ -3438,9 +3470,7 @@ fn paint_item(
             right = paint_inline_pill(ui, p, right, cy, Tone::Neutral, "Screen");
             paint_highlighted_text(ui.painter(), left, cy, right - left, label, matches, p);
         }
-        Item::AotCommand {
-            title: label, icon, ..
-        } => {
+        Item::Account { title: label, icon, .. } | Item::AotCommand { title: label, icon, .. } => {
             paint_icon(ui, *icon, icon_at, 16.0, p.foreground_muted);
             right = paint_inline_pill(ui, p, right, cy, Tone::Neutral, "Plugin");
             paint_highlighted_text(ui.painter(), left, cy, right - left, label, matches, p);
@@ -3593,20 +3623,10 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             }
             return;
         }
-        Item::AotScreen {
-            plugin_id,
-            screen_id,
-            ..
-        } => return state.open_aot_screen(plugin_id, screen_id),
-        Item::AotCommand {
-            plugin_id,
-            command_id,
-            ..
-        } => {
-            let command = crate::plugin_aot::PluginUiEvent::Command {
-                id: command_id,
-                args: String::new(),
-            };
+        Item::AotScreen { plugin_id, screen_id, .. } => return state.open_aot_screen(plugin_id, screen_id),
+        Item::Account { id, action, .. } => return super::plugins::apply_account_action(state, id, &action),
+        Item::AotCommand { plugin_id, command_id, .. } => {
+            let command = crate::plugin_aot::PluginUiEvent::Command { id: command_id, args: String::new() };
             state.dispatch_aot_event(&plugin_id, &command, ctx);
             return;
         }

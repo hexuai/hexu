@@ -1428,6 +1428,8 @@ impl AppState {
         self.yolo_approved.clear();
         self.yolo_audit_log.clear();
         self.yolo_total_approved = 0;
+        self.account_changes = Default::default();
+        self.account_dialog = None;
         self.subscriptions = SubscriptionsStateView::default();
         self.subscriptions_refreshing = false;
         self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);

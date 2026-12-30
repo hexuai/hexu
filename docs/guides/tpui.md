@@ -153,9 +153,9 @@ Open a conversation to review a turn, inspect the files it changed or check what
 - **Processes** (beside **Disk**): workspace agent-spawned processes (**By agent** collapsing identical siblings, or **Tree**); filter command/PID/`:port`, toggle **All**/**Active**/**Ports**, sort **CPU**/**RAM**/**Name**/**Ports**, expand/collapse all; inspect cmdline/PID/PPID/folder/uptime/ports; confirmed kill per process/tree/group/agent.
 - **Execution timeline** jumps to messages/tools/failures (1 timestamp = milestone); **Reply details** shows provider metrics; gauge opens **Turn statistics** + session totals; context meter marks compaction thresholds; **?** footer shows latency, layout time, protocol.
 
-| Changes beside the conversation | Subscriptions and their limits |
+| Changes beside the conversation | [Subscriptions and their limits](#subscriptions) |
 | --- | --- |
-| ![Changed files in a side panel](../images/screenshots/tpui-changes.png) | ![Usage of each account](../images/screenshots/tpui-subscriptions.png) |
+| ![Changed files in a side panel](../images/screenshots/tpui-changes.png) | ![Claude and Codex accounts with five-hour, weekly and model limits](../images/screenshots/tpui-subscriptions.png) |
 
 | Task board | Schedules and heartbeats |
 | --- | --- |
@@ -215,8 +215,17 @@ See [bundled plugins](daemon.md#bundled-plugins) for installation and [Manager](
 - **YOLO mode** (sidebar; hide in **Settings → Plugins**): auto-approve 15 min, 30 min, 1 h, or **Until turned off** (timer, **Add 15 min**, **Keep on**); `/yolo`, `/yolo off`, `/yolo log`. Shows if the daemon's `paseo-yolo` is on and can turn it off; for its UI open row → **Plugin UI** → **Turn on** (compile if prompted).
 - **Aliases** (`paseo-alias`): lists slash commands (search at >=6); appears after save, keeping form text+error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
 - **Daybreak / nested:** `paseo-daybreak` adds Codex **Daybreak** on New workspace (even with **Plugin UI**; other compiled-plugin composer items show in chats only). `nested-workspaces` is web-only (TPUI nests natively).
-- **Subscriptions** (`paseo-subscriptions`): accounts/limits, **Add account** (Claude, Codex, Grok Build, Antigravity, Muse Code), re-auth/rename/remove/confirmed banked reset; API keys, Azure/Bedrock/Vertex, proxies, shared session folders, and order stay on plugin page.
 - **Settings → Experimental** (unlocked by the 4th **Settings level**, **Experimental**, after `Simple`/`Standard`/`Expert`; also discoverable via Settings search or `Ctrl+K` **Open Experimental settings**, which switches the level to **Experimental**) surfaces opt-in preview toggles (**Porffor AOT compiled plugins**, **Official daemon plugin catalog**) with immediate persistence and **Reset all experimental features** when any flag is enabled.
+
+### Subscriptions
+
+With `paseo-subscriptions` enabled on the daemon, open **Subscriptions** to compare accounts and choose which one an agent uses.
+
+1. Select **Add account** and a provider. Sign in or choose a supported API or cloud credential. API accounts bill by usage.
+2. Check the account card for sign-in errors, usage and reset times. The bars show the percentage used. **Max** marks an account’s configured quota ceiling.
+3. Use the star to set the provider default or choose an account for the next agent. In an existing chat, use the composer’s account picker or send `/account` followed by the account label.
+
+Open the card menu to rename an account, configure its proxy or change its routing priority. **Subscription settings** controls when agents move and whether interrupted turns resume. **Registry backups** lets you select a saved registry to restore.
 
 ## Bug reports
 

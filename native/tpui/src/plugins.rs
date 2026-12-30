@@ -186,6 +186,12 @@ pub struct UsageWindow {
     pub used_percent: f64,
     #[serde(default)]
     pub resets_at: Option<String>,
+    #[serde(default)]
+    pub minutes: Option<f64>,
+    #[serde(default)]
+    pub burn_per_hour: Option<f64>,
+    #[serde(default)]
+    pub runs_out_at: Option<String>,
 }
 
 /// Google writes "Gemini Models" beside "Claude and GPT models".
@@ -218,6 +224,36 @@ pub struct AccountUsage {
     pub error: Option<String>,
     #[serde(default)]
     pub resets: Option<UsageResets>,
+    #[serde(default)]
+    pub cached: bool,
+    #[serde(default)]
+    pub credits: Option<Credits>,
+    #[serde(default)]
+    pub extra_usage: Option<ExtraUsage>,
+    #[serde(default)]
+    pub agy_credits: Option<f64>,
+    #[serde(default)]
+    pub agy_credits_cached: bool,
+    #[serde(default)]
+    pub fable_resets: Option<u32>,
+    #[serde(default)]
+    pub check_resets_in_claude: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Credits {
+    pub balance: Option<f64>,
+    pub unlimited: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ExtraUsage {
+    pub enabled: bool,
+    pub spend: Option<f64>,
+    pub limit: Option<f64>,
+    pub currency: Option<String>,
 }
 
 /// Resets of the limits that the provider gave the account to use when it likes.
@@ -289,14 +325,71 @@ pub struct SubscriptionAccount {
     pub auth: String,
     #[serde(default)]
     pub spent: Option<f64>,
-    /// Settings of an account that pays through Amazon or Google.
     #[serde(default)]
-    pub bedrock: Option<serde::de::IgnoredAny>,
+    pub bedrock: Option<serde_json::Value>,
     #[serde(default)]
-    pub vertex: Option<serde::de::IgnoredAny>,
+    pub vertex: Option<serde_json::Value>,
+    #[serde(default)]
+    pub azure: Option<serde_json::Value>,
+    #[serde(default)]
+    pub api: Option<serde_json::Value>,
+    #[serde(default)]
+    pub api_editable: bool,
+    #[serde(default)]
+    pub api_error: Option<String>,
+    #[serde(default)]
+    pub organization: Option<String>,
+    #[serde(default)]
+    pub priority: Option<u8>,
+    #[serde(default)]
+    pub weight: Option<u8>,
+    #[serde(default)]
+    pub excluded_models: Vec<String>,
+    #[serde(default)]
+    pub quota_ceilings: BTreeMap<String, u8>,
+    #[serde(default)]
+    pub ceiling_hit: bool,
+    #[serde(default)]
+    pub proxy_editable: bool,
+    #[serde(default)]
+    pub proxy: Option<String>,
+    #[serde(default)]
+    pub sessions_shared: Option<bool>,
+    #[serde(default)]
+    pub external_home: bool,
+    #[serde(default)]
+    pub fallback_eligible: bool,
+    #[serde(default)]
+    pub plan_settings: Option<serde_json::Value>,
+    #[serde(default)]
+    pub billing: Option<serde_json::Value>,
+    #[serde(default)]
+    pub codex_fast_until: Option<String>,
+    #[serde(default)]
+    pub codex_fast_zone: Option<String>,
+    #[serde(default)]
+    pub pace: Option<serde_json::Value>,
+    #[serde(flatten)]
+    pub details: BTreeMap<String, serde_json::Value>,
+}
+
+fn show_pill() -> bool {
+    true
 }
 
 impl SubscriptionAccount {
+    pub fn paused(&self) -> bool {
+        self.disabled || self.status == "disabled"
+    }
+
+    pub fn selectable(&self, auto_switch: bool) -> bool {
+        !self.paused() && !self.ceiling_hit && self.status != "signed_out" && !(auto_switch && self.status == "limited")
+    }
+
+    pub fn ceiling(&self, window: &UsageWindow) -> f64 {
+        f64::from(*self.quota_ceilings.get(&window.id).unwrap_or(&100))
+    }
+
     pub fn can_sign_in(&self) -> bool {
         crate::accounts::SIGN_IN_FAMILIES.contains(&self.family.as_str())
             && !self.is_api() && self.bedrock.is_none() && self.vertex.is_none()
@@ -304,11 +397,18 @@ impl SubscriptionAccount {
 
     /// The banked resets, if one can be used now.
     pub fn usable_reset(&self) -> Option<&UsageResets> {
+        if self.status == "signed_out" || self.ceiling_hit {
+            return None;
+        }
         self.usage.as_ref()?.resets.as_ref().filter(|resets| resets.usable_now && resets.available > 0)
     }
 
     pub fn is_api(&self) -> bool {
-        self.auth == "api" || self.plan.as_deref() == Some("API key")
+        self.auth == "api"
+            || self.vertex.is_some()
+            || self.azure.is_some()
+            || self.bedrock.is_some()
+            || self.plan.as_deref() == Some("API key")
     }
 
     /// The plan by the name its provider sells it under. The provider reports some by an id.
@@ -339,7 +439,13 @@ impl SubscriptionAccount {
 
     pub fn summary_windows(&self) -> impl Iterator<Item = &UsageWindow> {
         self.usage.iter().flat_map(|usage| &usage.windows).filter(|window| {
-            self.family != "antigravity" || window.id.starts_with("agy-gemini-")
+            if self.family == "antigravity" {
+                window.id.starts_with("agy-gemini-")
+            } else {
+                matches!(window.id.as_str(), "five_hour" | "seven_day" | "primary" | "secondary")
+                    || window.rank() <= 1
+                    || window.id.is_empty()
+            }
         })
     }
 
@@ -365,6 +471,12 @@ pub struct AgentRoute {
     pub pending_account_id: Option<String>,
     #[serde(default)]
     pub movable: bool,
+    #[serde(default)]
+    pub allow_limited: bool,
+    #[serde(default)]
+    pub waiting: Option<String>,
+    #[serde(default)]
+    pub selection_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -376,7 +488,7 @@ pub struct SubscriptionsStateView {
     pub agents: Vec<AgentRoute>,
     #[serde(default)]
     pub providers: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default = "show_pill")]
     pub show_composer_pill: bool,
     #[serde(default)]
     pub auto_switch: bool,
@@ -387,6 +499,24 @@ pub struct SubscriptionsStateView {
     /// The daemon's computer can open a browser.
     #[serde(default)]
     pub browser_sign_in: bool,
+    #[serde(default)]
+    pub auto_continue: bool,
+    #[serde(default)]
+    pub hide_cli_logins: bool,
+    #[serde(default)]
+    pub open_code_available: bool,
+    #[serde(default)]
+    pub paid_api_fallback: bool,
+    #[serde(default)]
+    pub balance_new_agents: bool,
+    #[serde(default)]
+    pub routing_strategy: String,
+    #[serde(default)]
+    pub next_account: BTreeMap<String, String>,
+    #[serde(default)]
+    pub paced_next: BTreeMap<String, String>,
+    #[serde(flatten)]
+    pub setup: BTreeMap<String, serde_json::Value>,
 }
 
 // ---------------------------------------------------------------------------

@@ -862,9 +862,12 @@ impl AppState {
     }
 
     pub fn refresh_subscriptions_usage(&mut self) {
-        if self.subscriptions_refreshing
-            || !matches!(self.connection, ConnectionState::Connected(_))
-        {
+        self.refresh_usage_for(json!({}));
+    }
+
+    pub fn refresh_usage_for(&mut self, mut input: serde_json::Value) {
+        input["refreshUsage"] = json!(true);
+        if self.subscriptions_refreshing || !matches!(self.connection, ConnectionState::Connected(_)) {
             return;
         }
         self.subscriptions_refreshing = true;
@@ -872,7 +875,7 @@ impl AppState {
         self.send_cmd(UiCommand::PluginRpc {
             plugin_id: "paseo-subscriptions".into(),
             method: "subscriptions.state".into(),
-            input: json!({ "refreshUsage": true }),
+            input,
         });
     }
 
@@ -933,11 +936,9 @@ impl AppState {
                 }
             }
             ("paseo-subscriptions", "subscriptions.agents.account") => {
-                self.account_changes.switching_agents.clear();
-                if let Some(failed) = output
-                    .get("failed")
-                    .and_then(serde_json::Value::as_array)
-                    .filter(|arr| !arr.is_empty())
+                self.finish_account_switch(output["failed"].as_array().is_some_and(|v| !v.is_empty()));
+                if let Some(failed) =
+                    output.get("failed").and_then(serde_json::Value::as_array).filter(|arr| !arr.is_empty())
                 {
                     let detail = failed
                         .first()
