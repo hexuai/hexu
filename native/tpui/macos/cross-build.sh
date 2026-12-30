@@ -19,23 +19,10 @@ case "$product" in
         owners=(
             --owner NSApp=AppKit
             --owner UCKeyTranslate=CoreServices
+            --owner CFStringGetCStringPtr=CoreFoundation
             --owner CGDisplayCreateUUIDFromDisplayID=ColorSync
             --owner CGDisplayGetDisplayIDFromUUID=ColorSync
         )
-        # Some objc2 bindings appear under Foundation but belong to libobjc.
-        for symbol in \
-            class_addIvar class_addMethod class_addProtocol class_getClassMethod \
-            class_getInstanceMethod class_getInstanceVariable class_getName \
-            class_getSuperclass class_isMetaClass class_respondsToSelector ivar_getOffset \
-            method_getImplementation method_getName method_getTypeEncoding method_setImplementation \
-            objc_alloc objc_allocateClassPair objc_autoreleaseReturnValue objc_copyWeak \
-            objc_destroyWeak objc_disposeClassPair objc_getAssociatedObject objc_getProtocol \
-            objc_initWeak objc_loadWeakRetained objc_msgSendSuper objc_registerClassPair \
-            objc_release objc_retain objc_retainAutoreleasedReturnValue objc_setAssociatedObject \
-            object_getClass object_setClass protocol_copyMethodDescriptionList protocol_getName \
-            sel_getName; do
-            owners+=(--owner "$symbol=objc")
-        done
         ;;
     *) echo "Unsupported product: $product" >&2; exit 2 ;;
 esac
@@ -57,16 +44,17 @@ tools="$(cd "$CARGO_TARGET_DIR" && pwd)/tools/$target"
 mkdir -p "$tools/include"
 
 # Reuse the PeaceCraft parser and stub generator with its matching fixture headers.
-stub_source=https://raw.githubusercontent.com/maci0/peacecraft3/197c8d8365c0fb75dadfe0cc5971b19406fe77ff/tools/apple-stubs
+stub_source=https://raw.githubusercontent.com/maci0/peacecraft3/0a6c6ab1fc42ed6971f6ff763e125c01295a0bc4/tools/apple-stubs
 download() {
     local file=$1 checksum=$2
-    if [[ ! -f "$tools/$file" ]]; then
-        curl -fsSL --retry 3 "$stub_source/$file" -o "$tools/$file.tmp"
-        mv "$tools/$file.tmp" "$tools/$file"
+    if [[ -f "$tools/$file" ]] && printf '%s  %s\n' "$checksum" "$tools/$file" | sha256sum --check --status; then
+        return
     fi
-    printf '%s  %s\n' "$checksum" "$tools/$file" | sha256sum --check
+    curl -fsSL --retry 3 "$stub_source/$file" -o "$tools/$file.tmp"
+    printf '%s  %s\n' "$checksum" "$tools/$file.tmp" | sha256sum --check
+    mv "$tools/$file.tmp" "$tools/$file"
 }
-download apple_stubs.py 849f45beeac2f0dd91e064b55e4d9cd952646c1389ef080adb06b0a0871e77d2
+download apple_stubs.py 94b668bc4099ca90b2be365b273643d971f72ec9d9d3489c280946c5dfea6ef1
 download include/assert.h a9756802e5eb04f7873e26ad031a834206035a3e7637932741b4b67f646d6b52
 download include/string.h f435df8bae793efd6cfd6b85d55ffca7d0fb0b24bdff06f13fe8bebaf5261051
 
@@ -97,6 +85,10 @@ fi
 sdk="$tools/stubs"
 python3 "$tools/apple_stubs.py" generate --arch "$arch" --out "$sdk" --libsystem "$libsystem" \
     --cargo-manifest "$manifest" "${owners[@]}"
+if [[ "$product" == tpui ]]; then
+    # ld64.lld resolves Foundation's re-export by libobjc's versioned install name.
+    ln -sfn libobjc.tbd "$sdk/usr/lib/libobjc.A.tbd"
+fi
 TP_DARWIN_STUBS_SHA256=$(find "$sdk" -type f -name '*.tbd' -print0 | sort -z | xargs -0 sha256sum | sha256sum)
 export TP_DARWIN_STUBS_SHA256
 
