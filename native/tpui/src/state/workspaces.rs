@@ -159,6 +159,7 @@ impl AppState {
     /// The agents with a tab in the active workspace. A subagent has one while it is selected, and
     /// for as long as it is grouped, pinned or shown in a pane.
     pub fn workspace_tabs(&self) -> Vec<String> {
+        let manager = self.pinned_manager_agent();
         if let Some(ws_id) = self.selected_workspace_id.as_deref() {
             let mut default_tabs: Vec<String> = self
                 .workspace_agents(ws_id)
@@ -172,7 +173,7 @@ impl AppState {
                 agent.is_some_and(|agent| agent.snapshot.workspace_id.as_deref() == Some(ws_id))
             });
             for id in placed.chain(self.selected_agent_id.iter().filter(|id| self.agents.contains_key(*id))) {
-                if !self.closed_tabs.contains(id) && !default_tabs.contains(id) {
+                if manager != Some(id.as_str()) && !self.closed_tabs.contains(id) && !default_tabs.contains(id) {
                     default_tabs.push(id.clone());
                 }
             }
@@ -196,7 +197,7 @@ impl AppState {
         }
         self.open_tabs
             .iter()
-            .filter(|id| !self.closed_tabs.contains(*id))
+            .filter(|id| manager != Some(id.as_str()) && !self.closed_tabs.contains(*id))
             .cloned()
             .collect()
     }
@@ -213,14 +214,15 @@ impl AppState {
     pub fn agent_for_workspace(&self, workspace_id: &str) -> Option<String> {
         self.active_agent_by_workspace
             .get(workspace_id)
-            .filter(|id| self.agents.contains_key(*id) && !self.closed_tabs.contains(*id))
+            .filter(|id| self.pinned_manager_agent() != Some(id.as_str()) && self.agents.contains_key(*id) && !self.closed_tabs.contains(*id))
             .cloned()
             .or_else(|| self.latest_agent_in(workspace_id))
             .or_else(|| {
                 self.agents
                     .iter()
                     .find(|(id, a)| {
-                        !self.closed_tabs.contains(*id)
+                        self.pinned_manager_agent() != Some(id.as_str())
+                            && !self.closed_tabs.contains(*id)
                             && a.snapshot.workspace_id.as_deref() == Some(workspace_id)
                     })
                     .map(|(id, _)| id.clone())

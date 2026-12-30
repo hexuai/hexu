@@ -583,6 +583,31 @@ fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits
             "Escape cancel must not send a message: {cmd:?}"
         );
     }
+
+    run_frame(
+        4.0,
+        vec![egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed: true,
+            repeat: false,
+            modifiers: shortcut_mod,
+        }],
+        &mut state,
+    );
+    run_frame(
+        4.05,
+        vec![egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed: false,
+            repeat: false,
+            modifiers: shortcut_mod,
+        }],
+        &mut state,
+    );
+    assert!(!state.manager.dictation.open);
+    assert!(state.manager.ensuring);
 }
 
 #[test]

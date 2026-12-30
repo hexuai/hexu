@@ -224,6 +224,10 @@ export class ManagerStore {
     return this.memoryRevision;
   }
 
+  get agentDirectory(): string {
+    return path.join(this.dataDir, "manager");
+  }
+
   constructor(
     private readonly dataDir: string,
     options: { maxMemories?: number } = {},

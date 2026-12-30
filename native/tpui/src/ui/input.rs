@@ -67,7 +67,15 @@ pub(super) fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: 
         if !still_held {
             state.space_hold = None;
             let held_to_talk = (now - started_at) >= manager_dictation::HOLD_TO_SEND_THRESHOLD_SECS;
-            state.release_manager_dictation_hold(ctx, held_to_talk);
+            let tapped = !held_to_talk && ctx.input(|i| {
+                i.focused && i.key_released(Key::Space) && !i.key_pressed(Key::Escape)
+            });
+            if tapped && state.manager.dictation.open {
+                state.cancel_manager_dictation(ctx);
+                state.open_manager_chat();
+            } else {
+                state.release_manager_dictation_hold(ctx, held_to_talk);
+            }
             return;
         }
         ctx.input_mut(|i| {
