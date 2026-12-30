@@ -43,6 +43,8 @@ impl DatabaseCompactMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     PluginRegistry,
+    CheckPluginUpdates,
+    UpdatePlugin { id: String, proposal: Value },
     InstallPlugin(String),
     /// Keep a typed command locally until the plugin answers.
     Daybreak { agent_id: String, value: bool, command: Option<String>, seq: u64 },
@@ -91,6 +93,8 @@ pub enum Ask {
 impl Ask {
     pub fn message(&self, request_id: &str) -> String {
         let mut message = match self {
+            Self::CheckPluginUpdates => json!({"type":"plugin.source.update.preview.request"}),
+            Self::UpdatePlugin { proposal, .. } => json!({"type":"plugin.source.update.apply.request", "proposals":[proposal]}),
             Self::PluginRegistry => json!({"type": "plugin.registry.list.request"}),
             Self::InstallPlugin(source) => json!({"type": "plugin.source.install.request", "source": source}),
             Self::Daybreak { agent_id, value, .. } => {
@@ -252,6 +256,15 @@ mod tests {
     fn sent(ask: &Ask) -> Value {
         let text = ask.message("r1");
         serde_json::from_str::<Value>(&text).unwrap()["message"].clone()
+    }
+
+    #[test]
+    fn plugin_updates_round_trip_the_reviewed_target() {
+        let proposal = json!({"id":"tool","expected":{"revision":"1.0.0"},"target":{"version":"1.1.0"}});
+        assert_eq!(sent(&Ask::CheckPluginUpdates),
+            json!({"type":"plugin.source.update.preview.request","requestId":"r1"}));
+        assert_eq!(sent(&Ask::UpdatePlugin {id:"tool".into(), proposal:proposal.clone()}),
+            json!({"type":"plugin.source.update.apply.request","requestId":"r1","proposals":[proposal]}));
     }
 
     #[test]

@@ -82,15 +82,65 @@ impl AppState {
 
     pub(crate) fn take_answer(&mut self, ask: Ask, output: Result<Value, String>) {
         match ask {
+            Ask::CheckPluginUpdates => {
+                if !std::mem::take(&mut self.gallery.checking) {
+                    return;
+                }
+                self.gallery.previews.clear();
+                match output.and_then(|mut reply| match reply.get_mut("plugins").map(Value::take) {
+                    Some(Value::Array(items)) => Ok(items),
+                    _ => Err("Invalid plugin update preview".to_owned()),
+                }) {
+                    Ok(items) => {
+                        for item in items {
+                            if let Some(id) = item["id"].as_str() {
+                                self.gallery.previews.insert(id.to_owned(), item);
+                            }
+                        }
+                    }
+                    Err(error) => self.gallery.error = Some(error),
+                }
+                self.gallery.revision = Default::default();
+                self.changes.pane(crate::pane::Pane::Conversation);
+            }
+            Ask::UpdatePlugin { id, .. } => {
+                if self.gallery.updating.as_ref() != Some(&id) {
+                    return;
+                }
+                self.gallery.updating = None;
+                let result = output.and_then(|reply| {
+                    let item = &reply["plugins"][0];
+                    if item["id"] == id && item["outcome"] == "updated" {
+                        Ok(item["warning"].as_str().map(str::to_owned))
+                    } else {
+                        Err(item["error"].as_str().unwrap_or("Invalid update response").to_owned())
+                    }
+                });
+                match result {
+                    Ok(warning) => {
+                        self.gallery.previews.remove(&id);
+                        self.show_toast(warning.unwrap_or_else(|| format!("Updated {id}")));
+                        self.send_cmd(UiCommand::PluginList);
+                    }
+                    Err(error) => self.gallery.error = Some(format!("Could not update {id}. {error}")),
+                }
+                self.gallery.revision = Default::default();
+                self.changes.pane(crate::pane::Pane::Conversation);
+            }
             Ask::PluginRegistry => {
                 if !std::mem::take(&mut self.gallery.loading) {
                     return;
                 }
-                match output.and_then(|reply| {
-                    serde_json::from_value(reply["index"]["plugins"].clone())
+                match output.and_then(|mut reply| {
+                    let items = reply.pointer_mut("/index/plugins").map(Value::take).unwrap_or_default();
+                    serde_json::from_value(items)
                         .map_err(|error| format!("Invalid plugin directory. {error}"))
                 }) {
-                    Ok(listings) => self.gallery.listings = Some(listings),
+                    Ok(listings) => {
+                        self.gallery.listings = Some(listings);
+                        self.gallery.revision = Default::default();
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                    }
                     Err(error) => self.gallery.error = Some(error),
                 }
             }
@@ -106,6 +156,7 @@ impl AppState {
                     Ok(plugin) => {
                         self.plugins.retain(|item| item.id != plugin.id);
                         self.plugins.push(plugin);
+                        self.gallery.revision = Default::default();
                         self.send_cmd(UiCommand::PluginList);
                         self.show_toast(format!("Installed {source}"));
                     }
@@ -918,6 +969,31 @@ mod tests {
         events.send(DaemonEvent::AgentDelta(Box::new(delta))).unwrap();
         state.drain_daemon_events(&egui::Context::default());
         assert!(state.agents["a1"].matches("review"));
+    }
+
+    #[test]
+    fn plugin_updates_check_identity_and_recover_after_disconnect() {
+        use serde_json::json;
+        let (mut state, mut sent, _events) = state();
+        let target = json!({"kind":"npm","version":"2.0.0"});
+        let proposal = json!({"id":"demo","expected":{"revision":"1.0.0"},"target":target});
+        let reply = json!({"plugins":[{"id":"demo","outcome":"update","target":target,"proposal":proposal}]});
+        state.take_answer(Ask::CheckPluginUpdates, Ok(reply.clone()));
+        assert!(state.gallery.previews.is_empty());
+        state.gallery.checking = true;
+        state.take_answer(Ask::CheckPluginUpdates, Ok(reply));
+        assert_eq!(state.gallery.proposal("demo"), Some(&proposal));
+        assert!(state.gallery.proposal("other").is_none());
+        let update = Ask::UpdatePlugin { id:"demo".into(), proposal };
+        state.gallery.updating = Some("demo".into());
+        state.take_answer(update.clone(), Err("offline".into()));
+        assert!(!state.gallery.busy());
+        assert!(state.gallery.error.as_deref().unwrap().contains("offline"));
+        assert!(state.gallery.proposal("demo").is_some());
+        state.gallery.updating = Some("demo".into());
+        state.take_answer(update, Ok(json!({"plugins":[{"id":"demo","outcome":"updated"}]})));
+        assert!(state.gallery.proposal("demo").is_none());
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginList)));
     }
 
     #[test]

@@ -31,6 +31,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub plugin_source_installation: bool,
     #[serde(default)]
+    pub plugin_source_updates: bool,
+    #[serde(default)]
     pub plugin_subscriptions: bool,
     #[serde(default)]
     pub provider_switching: bool,

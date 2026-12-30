@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod inspection;
+
 use crate::processes::LongRunning;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -20,6 +22,16 @@ pub struct PluginListItem {
     #[serde(default)]
     pub path: String,
     #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub remote: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub npm: serde_json::Value,
+    #[serde(flatten, default)]
+    pub metadata: Metadata,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub required: Option<bool>,
@@ -35,12 +47,22 @@ pub struct PluginListItem {
 pub struct Installation {
     #[serde(default)]
     pub identity: SourceIdentity,
+    #[serde(default, rename = "currentRevision")]
+    pub current_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct SourceIdentity {
     #[serde(default)]
     pub registry: Option<RegistryIdentity>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub remote: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default, rename = "packageName")]
+    pub package_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -50,6 +72,10 @@ pub struct RegistryIdentity {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Listing {
+    #[serde(flatten, default)]
+    pub metadata: Metadata,
+    #[serde(default)]
+    pub artifact: serde_json::Value,
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -84,8 +110,33 @@ impl Listing {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Metadata {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub available_version: Option<String>,
+    #[serde(default)]
+    pub media: Vec<String>,
+    #[serde(default)]
+    pub screenshots: serde_json::Value,
+    #[serde(default)]
+    pub tools: serde_json::Value,
+    #[serde(default)]
+    pub providers: serde_json::Value,
+    #[serde(default)]
+    pub screens: serde_json::Value,
+}
+
 #[derive(Default)]
 pub struct Gallery {
+    pub files: inspection::Files,
+    pub pictures: inspection::Pictures,
+    pub checking: bool,
+    pub updating: Option<String>,
+    pub previews: std::collections::HashMap<String, serde_json::Value>,
+    pub revision: inspection::Revision,
     pub listings: Option<Vec<Listing>>,
     pub loading: bool,
     pub installing: Option<String>,
@@ -102,6 +153,8 @@ pub struct PluginCatalogEntry {
     pub client_bundle: Option<String>,
     #[serde(default)]
     pub client_bundle_hash: Option<String>,
+    #[serde(flatten, default)]
+    pub metadata: Metadata,
 }
 
 /// Log line returned by `plugin.logs.get.response`.
