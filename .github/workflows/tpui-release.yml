@@ -71,14 +71,23 @@ jobs:
           printf '%s  %s\n' "$ZIG_SHA256" "$archive" | $sum -c -
           "$tar" -xf "$archive"
           printf '%s\n' "$RUNNER_TEMP/$ZIG_BUILD" >> "$GITHUB_PATH"
+      - name: Read ghostty revision
+        id: ghostty_key
+        shell: bash
+        run: printf 'ghostty=%s\n' "$(sed -n 's/^TPUI_GHOSTTY_REVISION := //p' Makefile)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: builds/ghostty-vt*
+          key: ghostty-${{ matrix.host }}-0.17.1-${{ steps.ghostty_key.outputs.ghostty }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             builds/tpui-target
-            builds/ghostty-vt*
           key: tpui-${{ matrix.host }}-${{ hashFiles('native/tpui/Cargo.lock', 'Makefile') }}
+          restore-keys: |
+            tpui-${{ matrix.host }}-
       - name: Install packaging tools (Linux)
         if: runner.os == 'Linux'
         run: |
