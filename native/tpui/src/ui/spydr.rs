@@ -1,7 +1,7 @@
 //! The page of spydr: a run as a web of tasks with what happens in it, the details of one task, the
 //! form for a new run, and the settings.
 
-mod benchmarks;
+use crate::benchmarks;
 mod look;
 mod replay;
 mod role_style;
@@ -337,6 +337,7 @@ pub(crate) fn apply_model_preset(
     match key.as_str() {
         "quality" | "highest_quality" | "value" | "best_value" => {
             let is_value = matches!(key.as_str(), "value" | "best_value");
+            let store = benchmarks::current();
             let mut terminal = Vec::new();
             let mut work = Vec::new();
             for provider in eligible {
@@ -345,7 +346,7 @@ pub(crate) fn apply_model_preset(
                         continue;
                     }
                     let [worker, other] =
-                        benchmarks::candidates(&provider.provider, &model.id, &model.label);
+                        store.candidates(&provider.provider, &model.id, &model.label, is_value);
                     terminal.extend(worker);
                     work.extend(other);
                 }
@@ -2392,24 +2393,35 @@ fn ranked_presets(
     is_first: &mut bool,
     set: &mut Settings,
 ) -> bool {
+    let store = benchmarks::current();
     let mut terminal = Vec::new();
     let mut work = Vec::new();
+    let mut terminal_valued = Vec::new();
+    let mut work_valued = Vec::new();
     for provider in eligible {
         for model in provider.models.iter().flatten() {
             if model.is_selectable == Some(false) || model.id.is_empty() {
                 continue;
             }
-            let [worker, other] = benchmarks::candidates(&provider.provider, &model.id, &model.label);
+            let [worker, other] = store.candidates(&provider.provider, &model.id, &model.label, false);
             terminal.extend(worker);
             work.extend(other);
+            let [vw, vo] = store.candidates(&provider.provider, &model.id, &model.label, true);
+            terminal_valued.extend(vw);
+            work_valued.extend(vo);
         }
     }
     if terminal.is_empty() && work.is_empty() {
         return false;
     }
     for (title, button, value) in [("Highest quality", "Apply quality", false), ("Best value", "Apply value", true)] {
-        let worker = benchmarks::pick(&terminal, value.then_some(10.0));
-        let other = benchmarks::pick(&work, value.then_some(100.0));
+        let (t_pool, w_pool) = if value {
+            (&terminal_valued[..], &work_valued[..])
+        } else {
+            (&terminal[..], &work[..])
+        };
+        let worker = benchmarks::pick(t_pool, value.then_some(10.0));
+        let other = benchmarks::pick(w_pool, value.then_some(100.0));
         if (worker.is_none() && !terminal.is_empty()) || (other.is_none() && !work.is_empty()) {
             if !std::mem::take(is_first) {
                 row_rule(ui, p);
@@ -2443,11 +2455,21 @@ fn ranked_presets(
 
 /// Where the scores of [`ranked_presets`] come from.
 fn benchmark_note(ui: &mut Ui, p: &Palette) {
-    ui.label(muted(p, "Scores and costs come from Artificial Analysis, Dec 29, 2026. Best value picks the lowest cost within 10 percentage points of the best worker score, or 100 Elo for other roles. Benchmark costs may differ from your bill."));
+    let store = benchmarks::current();
+    let note = format!(
+        "Scores refresh weekly from models.dev when cached (latest: {}, {}). Built-in fallback and task costs: Source: {}. Best value picks the lowest cost within 10 percentage points of the best worker score, or 100 Elo for other roles. Versions are never mixed. Benchmark costs may differ from your bill.",
+        store.source,
+        store.date,
+        benchmarks::BUILTIN_SOURCE_LABEL,
+    );
+    ui.label(muted(p, &note));
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
-        for (label, url) in [("Terminal-Bench 4.1", benchmarks::TERMINAL), ("GDPval-AA 2.1", benchmarks::GDPVAL)] {
+        for (label, url) in [
+            ("Terminal-Bench 4.1", benchmarks::TERMINAL_URL),
+            ("GDPval-AA 2.1", benchmarks::GDPVAL_URL),
+        ] {
             let resp = ui.link(label);
             if resp.clicked() && !cfg!(test) {
                 let external = ui.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);

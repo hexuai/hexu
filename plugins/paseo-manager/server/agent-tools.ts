@@ -43,6 +43,7 @@ import {
   workspaceActionHandler,
 } from "./agent-ops";
 import { inboxActionHandler, listInboxAction } from "./inbox";
+import { queryModelBenchmarks, type BenchmarkLoadOptions } from "./benchmarks";
 import { listSpydrAction, spydrActionHandler } from "./spydr";
 import { buildContextSnapshot, redactSnapshot } from "./context";
 import { searchSettingsGuide } from "./settings-guide";
@@ -99,7 +100,7 @@ export function buildManagerSystemPrompt(
     "",
     "Other controls",
     "manager_workspace_action, manager_inbox_list, manager_inbox_action, manager_detach_subagents, manager_bulk_agent_action, manager_schedule_action.",
-    "manager_system_action, manager_resource_action, manager_subscriptions_action, manager_terminal_action, manager_browser_action. Verify the terminal, workspace and command before execution. Browse HTTP(S) only.",
+    "manager_system_action, manager_resource_action, manager_subscriptions_action, manager_model_benchmarks, manager_terminal_action, manager_browser_action. Verify the terminal, workspace and command before execution. Browse HTTP(S) only.",
   ];
 
   if (memoryLines.length > 0) {
@@ -114,6 +115,7 @@ export function buildManagerAgentTools(deps: {
   store: ManagerStore;
   bridge: UiBridge;
   sortieRunner?: CommandRunner;
+  benchmarkOptions?: BenchmarkLoadOptions;
 }): AgentToolDefinition[] {
   return [
     ...surfaceTools(deps.bridge),
@@ -162,6 +164,30 @@ export function buildManagerAgentTools(deps: {
         return { text: JSON.stringify(data), structuredContent: data, ...(!result.ok ? { isError: true } : {}) };
       },
     }),
+    defineAgentTool({
+      name: "manager_model_benchmarks",
+      title: "List Model Benchmarks & Quota",
+      description:
+        "Read-only lookup of models available in the user's providers with cached models.dev benchmark scores, cost per task where known, remaining subscription quota (when TPUI is open), source, harness, effort/variant, and data date. Missing scores are null/unknown (never 0 or guessed). Never compares across benchmark versions; sorting by score requires both benchmark and version.",
+      input: z.object({
+        provider: z.string().max(120).optional(),
+        query: z.string().max(300).optional(),
+        benchmark: z.string().max(160).optional(),
+        version: z.string().max(40).optional(),
+        sortBy: z.enum(["name", "score", "cost", "quota"]).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      }),
+      async execute(input, context) {
+        const result = await queryModelBenchmarks(
+          context.paseo,
+          deps.bridge,
+          input,
+          { ...deps.benchmarkOptions, signal: context.signal },
+        );
+        return jsonResult(result, result.ok === false);
+      },
+    }),
+
     defineAgentTool({
       name: "manager_context_snapshot",
       title: "Manager Context Snapshot",

@@ -1,64 +1,19 @@
-//! Artificial Analysis, 2026-12-29. Each release uses its highest-scoring tested
-//! configuration per benchmark. Costs are USD per task for that configuration.
+//! Built-in fallback benchmark table (Artificial Analysis, 2026-12-29).
 //! Source: /api/evaluations/{slug}/models on artificialanalysis.ai. Divide
 //! evalCost.total by 66 terminal tasks or 220 GDPval tasks. Missing or zero
-//! prices are excluded from value comparisons.
+//! prices are stored as `None` (never 0) and excluded from value comparisons.
 
-pub(super) const TERMINAL: &str = "https://artificialanalysis.ai/evaluations/terminalbench-4-1";
-pub(super) const GDPVAL: &str = "https://artificialanalysis.ai/evaluations/gdpval-aa";
+pub const BUILTIN_DATE: &str = "2026-12-29";
+pub const BUILTIN_SOURCE_LABEL: &str = "Artificial Analysis (artificialanalysis.ai)";
+pub const TERMINAL_URL: &str = "https://artificialanalysis.ai/evaluations/terminalbench-4-1";
+pub const GDPVAL_URL: &str = "https://artificialanalysis.ai/evaluations/gdpval-aa";
 
 type ResultRow = (f64, f64);
 
-#[derive(Clone, Copy)]
-pub(super) struct Candidate<'a> {
-    pub provider: &'a str,
-    pub id: &'a str,
-    pub score: f64,
-    pub cost: f64,
-}
-
-pub(super) fn candidates<'a>(
-    provider: &'a str,
-    id: &'a str,
-    label: &str,
-) -> [Option<Candidate<'a>>; 2] {
-    let lookup = |name: &str| {
-        let key = name.to_ascii_lowercase().replace(['.', ' ', '_'], "-");
-        DATA.binary_search_by_key(&key.as_str(), |row| row.0)
-            .ok()
-            .map(|i| DATA[i])
-    };
-    let bare = id.rsplit('/').next().unwrap_or(id);
-    let Some((_, terminal, work)) = lookup(bare).or_else(|| lookup(label)) else {
-        return [None; 2];
-    };
-    [terminal, work].map(|row| {
-        row.map(|(score, cost)| Candidate {
-            provider,
-            id,
-            score,
-            cost,
-        })
-    })
-}
-
-pub(super) fn pick<'a>(pool: &[Candidate<'a>], tolerance: Option<f64>) -> Option<Candidate<'a>> {
-    let best = pool.iter().map(|m| m.score).reduce(f64::max)?;
-    pool.iter()
-        .filter(|m| match tolerance {
-            Some(delta) => m.score >= best - delta && m.cost.is_finite(),
-            None => m.score == best,
-        })
-        .min_by(|a, b| {
-            a.cost
-                .total_cmp(&b.cost)
-                .then_with(|| b.score.total_cmp(&a.score))
-        })
-        .copied()
-}
-
+/// `(normalized_key, terminal_bench_4_1, gdpval_aa_2_1)`.
+/// Finite cost values are USD per task; `f64::INFINITY` means unpriced/unknown.
 #[rustfmt::skip]
-const DATA: &[(&str, Option<ResultRow>, Option<ResultRow>)] = &[
+pub(super) const DATA: &[(&str, Option<ResultRow>, Option<ResultRow>)] = &[
     ("a-x-k2", Some((0.000, f64::INFINITY)), Some((972.430, f64::INFINITY))),
     ("agnes-2-5-pro-beta", Some((2.020, f64::INFINITY)), Some((1339.210, f64::INFINITY))),
     ("agnes-2-5-pro-theta", Some((10.606, 0.3691)), Some((1507.000, 0.1848))),
@@ -314,23 +269,3 @@ const DATA: &[(&str, Option<ResultRow>, Option<ResultRow>)] = &[
     ("tencent-hy4-flash", Some((17.172, 0.1135)), None),
     ("trinity-large-thinking", Some((0.505, f64::INFINITY)), Some((348.700, f64::INFINITY))),
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn value_keeps_a_quality_floor_and_matches_exact_releases() {
-        assert!(DATA.windows(2).all(|pair| pair[0].0 < pair[1].0));
-        let pool = ["claude-opus-5-6", "openai/gpt-6.3-astra", "gpt-6.2-sol"]
-            .map(|id| candidates("test", id, "")[0].unwrap());
-        assert_eq!(pick(&pool, None).unwrap().id, "claude-opus-5-6");
-        assert_eq!(pick(&pool, Some(10.0)).unwrap().id, "openai/gpt-6.3-astra");
-        assert!(candidates("test", "gpt-6.3-astra-mini", "")[0].is_none());
-        let missing = Candidate {
-            cost: f64::INFINITY,
-            ..pool[0]
-        };
-        assert!(pick(&[missing], Some(10.0)).is_none());
-    }
-}

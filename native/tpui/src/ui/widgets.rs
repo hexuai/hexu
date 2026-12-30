@@ -3143,7 +3143,11 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     if !resp.contains_pointer() || (!cut_off && row.usage_note.is_empty()) {
         return resp;
     }
-    let mut whole = format!("{} · {}", row.label, row.detail);
+    let mut whole = if row.detail.is_empty() {
+        row.label.to_owned()
+    } else {
+        format!("{} · {}", row.label, row.detail)
+    };
     if !row.usage_note.is_empty() {
         whole.push('\n');
         whole.push_str(row.usage_note);
@@ -3429,6 +3433,7 @@ pub fn model_menu(
     if filter.as_ref().map_or_else(|| menu_opened(ui), |filter| filter.opened || filter.changed) {
         area = area.vertical_scroll_offset(0.0);
     }
+    let bench_store = crate::benchmarks::current();
     ui.scope(|ui| {
         menu_scroll_bar(ui, p);
         area.show_rows(ui, row_h, found.len(), |ui, shown| {
@@ -3438,6 +3443,16 @@ pub fn model_menu(
                     let brand = BrandIcon::for_model(&model.id, model.name(), &model.provider);
                     let (label, source) = rows[i];
                     let usage = mode_rates::lookup(provider, &model.id);
+                    let bench_note = bench_store.picker_note(provider, &model.id, model.name());
+                    let combined_note;
+                    let usage_note = match (usage.note, bench_note.as_deref()) {
+                        ("", Some(b)) => b,
+                        (u, None) => u,
+                        (u, Some(b)) => {
+                            combined_note = format!("{u}\n{b}");
+                            &combined_note
+                        }
+                    };
                     let combined;
                     let detail = match (source, usage.label) {
                         ("", rate) => rate,
@@ -3453,7 +3468,7 @@ pub fn model_menu(
                         icon_size: Some(tiers[i].icon_size()),
                         label,
                         detail,
-                        usage_note: usage.note,
+                        usage_note,
                         selected: selected == Some(model.id.as_str()),
                         ..Default::default()
                     };

@@ -1032,6 +1032,7 @@ impl AppState {
         crate::spydr::tick(self, ctx);
         crate::bug_reports::tick(self, ctx);
         self.watch_import(ctx);
+        self.poll_benchmarks(ctx);
         self.poll_statistics(ctx, false);
         self.report_presence(false, false);
     }

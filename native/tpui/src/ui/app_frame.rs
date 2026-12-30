@@ -307,6 +307,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     state.poll_worktrees(&ctx);
     if !defer_bg {
+        state.poll_benchmarks(&ctx);
         state.poll_statistics(&ctx, true);
     }
     if poll_plugins && (!defer_bg || state.active_view == ActiveView::AotPlugin) {

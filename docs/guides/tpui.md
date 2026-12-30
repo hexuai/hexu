@@ -316,7 +316,7 @@ Spydr opens alongside Chat and Arena in either tab layout. TPUI remembers the op
 
 Defaults: 4 agents total, 1 worker/task, 40 tasks/run. Multiple workers receive instructions to return answers without editing files. Finished chats archive unless **Keep chats** is on.
 
-Spydr settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Disable Spydr in **Settings → Plugins**.
+Spydr settings save automatically for this daemon. **Models** lets you override the default for each role. **Presets** replace role assignments immediately and may change the default model. Spydr and the model picker share benchmark scores that refresh weekly in the background from `models.dev/models.json` (MIT licensed, no usage sent) and fall back to the built-in table (`Source: Artificial Analysis (artificialanalysis.ai)`). Scores are compared strictly within the same benchmark name and version and show effort/variant, harness, source, and date. Disable Spydr in **Settings → Plugins**.
 
 **Reset this run** clears only the draft’s depth and split request. Reset icons restore individual defaults. In **Limits**, **Reset splitting and work** restores those two sections across runs and preserves review and model settings.
 
@@ -342,7 +342,7 @@ Disabling Auto-optimize, disconnecting, or quitting restores scheduling settings
 
 **Statistics** (disable in **Settings → Plugins**) tracks local Claude Code, Codex, OpenCode, Antigravity, and microagent tokens, API list-price cost, edit-tool lines by model/thinking/provider/project/agent/subagent + 1-year calendar. **Your favorites**: top agent/model/project/weekday/hour (requests) and most-sent Paseo user prompt (excl. agent/schedule/restart; stored from 2nd send). Click days/rows/favorites to filter.
 
-First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.local/state/tpui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price.
+First scan reads all transcripts + Paseo history (minutes); refreshes every 5 min while open. Stored in `~/.local/state/tpui/statistics.db` (survives `~/.claude`/`~/.codex`/account deletion; open page first for recent minutes). Prices auto-refresh weekly from models.dev (**Update prices** manual), no usage sent; delisted models keep last price. Model benchmark scores refresh weekly in the background from `models.dev/models.json` without opening **Statistics**, stored atomically in `~/.local/state/tpui/model-benchmarks.json` (`0600`) and shared with Manager's read-only `manager_model_benchmarks` tool.
 
 ![Daily cost by provider and totals for the past 30 days](../images/screenshots/tpui-statistics.png)
 
