@@ -14,8 +14,9 @@ TPUI uses smolvm directly on Linux, macOS, and Windows, running a non-interactiv
 2. Open **Settings → Experimental** at the Experimental level. Enable **Run agents in microVMs** and follow [the setup checks](#set-up-smolvm).
 3. Set **Workspace** to **Protect host** (read-only share) or **Read-write** (guest can edit host files). Both mount at `/workspace` and expose hidden files, Git metadata, and project config.
 4. Set **Network** to **Offline** or **Allow**. With **Allow**, private addresses are blocked, but agents can still read hidden workspace files such as `.env` and send their contents over the network. Host image pulls and diagnostics can still use the network.
-5. Choose a trusted OCI image with the harness installed. Enter the guest command as a JSON array of strings (non-interactive subcommand plus any end-of-options marker). TPUI appends the prompt as one argument; configure auth separately and keep credentials out of the workspace and arguments.
-6. Open **New agent** → **New microVM agent** and click **Run in microVM**. Ask it to list the repo root and inspect the host diff before trusting edited files.
+5. Use the [default OpenCode image](#choose-an-image) or set a trusted custom image and its guest command. TPUI accepts a JSON array containing the executable, its arguments, and any end-of-options marker. TPUI appends the prompt as one argument.
+6. Select **Test run** in Settings to check the default image in an empty temporary project. TPUI runs `opencode --version` with **Protect host** and guest networking off.
+7. [Log in inside a persistent machine](#log-in-inside-the-machine) to use a provider. In **New agent → New microVM agent**, select **Run in microVM** to send a task.
 
 Text-only panel with a separate draft (ordinary chat uses the daemon). Shows output tail on exit and keeps the draft on failure; closing clears the in-memory result. 30-min job limit. Keep TPUI open and check for leftover VMs after an interruption or timeout.
 
@@ -35,6 +36,42 @@ On Linux, check KVM availability and read/write access to `/dev/kvm`. If group m
 
 Manager’s `manager_microvm_action` inspect returns the displayed checks in `data.setup.checks`. It returns the same suggested shell and command in `data.setup.install` when guided installation is available.
 
+### Choose an image
+
+**Default image** is the official OpenCode 2.7.0 image (OpenCode is [MIT licensed](https://github.com/anomalyco/opencode/blob/v2.7.0/LICENSE)). Settings and the agent panel show its full source before launch.
+
+```text
+ghcr.io/anomalyco/opencode:2.7.0@sha256:eec89022e4457f0d8039f279ac30a12724c705a78f5d24ed57cbca2db0d7739c
+```
+
+The OCI index has Linux amd64 and arm64 images. Their compressed layers total 141,498,962 bytes and 140,180,886 bytes, respectively. Use **Check for newer OpenCode** to find the current stable release. To switch, verify the matching tag and digest in the [OpenCode registry package](https://github.com/anomalyco/opencode/pkgs/container/opencode) and enter the pinned reference in **Image**. **Reset to default** restores the bundled reference.
+
+smolvm uses the full explicit command for both one-shot runs and persistent exec. TPUI passes `opencode run -- <prompt>` as separate arguments. The OCI entrypoint is used when no explicit workload is supplied. A new persistent machine using the default image runs an idle process so it can accept exec and interactive login commands.
+
+The default image is Alpine 3.25.1 with musl. **glibc-only programs won't run on Alpine.** Use a trusted glibc-based guest image if your project needs them. The stock image lacks Git, curl, and system ripgrep. Shell commands and hooks that call these tools fail. Without Git, the agent cannot use Git commands to inspect diffs, clone, or commit, and OpenCode's Git worktree mode requires Git.
+
+### Build an image with tools
+
+The [optional Dockerfile](../../native/tpui/microvm/Dockerfile) adds Git, curl, ripgrep, CA certificates, and Bash to the pinned image. Build on a machine that can reach GHCR and Alpine's package repository. If smolvm cannot download the registry image, transfer the resulting archive from that machine.
+
+Run these commands from the repository root.
+
+```sh
+docker build -t tpui-opencode:2.7.0-tools - < native/tpui/microvm/Dockerfile
+docker save -o tpui-opencode-tools.tar tpui-opencode:2.7.0-tools
+```
+
+Use an archive built for the smolvm host architecture. Enter its absolute path in **Image** and keep the OpenCode guest command. The build installs packages and keeps credentials out of the image. If a persistent machine already exists, follow [the machine controls](#keep-a-smolvm-machine) before adopting the new image.
+
+### Log in inside the machine
+
+Use a persistent machine with **Allow** network access so the guest can reach your provider.
+
+1. Select **New microVM agent → Persistent → Create and start**. After **Running** appears, copy the machine name from its status.
+2. In a local terminal, replace `MACHINE` with that name and run `smolvm machine exec --name MACHINE -it -- opencode auth login`.
+3. Follow the provider prompts in the guest. Enter credentials only in the provider flow. Keep host logins and API keys out of the image, shared workspace, and guest command arguments.
+4. Run tasks in that persistent machine. One-shot machines have fresh guest storage and cannot use its login. Destroying the persistent machine deletes its guest credentials.
+
 ### Set smolvm limits
 
 In **Settings → Experimental**, set **Default session** to **One-shot** or **Persistent**. Sliders and reset buttons also appear under **Size of new machines** on the page. TPUI shows binary units (1 GB = 1024 MiB).
@@ -51,7 +88,7 @@ Passed to `machine run` and `machine create`. **Disk** covers image layers and g
 
 Open **New microVM agent** → **Persistent** (requires `machine create --label` and `machine ls --json`). One machine per canonical folder; survives panel/TPUI close.
 
-1. Select **Create and start** with a trusted image whose default workload is safe to start. Existing folder records are verified via `smolvm machine ls --json` and attached.
+1. Select **Create and start**. For a custom image, verify that its default workload is safe to start. TPUI verifies existing folder records via `smolvm machine ls --json` and attaches them.
 2. When **Running**, click **Run in microVM** to run `machine exec` in `/workspace`. Guest files and processes persist; the harness owns its history.
 3. Click **Suspend** and wait for **Suspended**. **Resume** restores RAM; **Stopped** offers **Start** (disk boot, no RAM).
 4. Click **Destroy** → **Destroy machine** to delete guest disks and RAM while keeping host edits.

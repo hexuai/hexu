@@ -2393,6 +2393,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn microvm_default_image_is_pinned_and_saved_images_only_change_on_reset() {
+        use crate::microvm::DEFAULT_IMAGE;
+
+        let digest = DEFAULT_IMAGE.split_once("@sha256:").unwrap().1;
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        for json in [r#"{}"#, r#"{"microvm":{"image":""}}"#, r#"{"microvm":{"image":" "}}"#] {
+            let config: AppConfig = serde_json::from_str(json).unwrap();
+            assert_eq!(config.microvm.image, DEFAULT_IMAGE);
+            assert_eq!(serde_json::to_value(config).unwrap()["microvm"]["image"], DEFAULT_IMAGE);
+        }
+        for image in ["/tmp/my-opencode.tar", "registry.example/guest:1", "ghcr.io/anomalyco/opencode:2.6.0@sha256:old"] {
+            let saved = json!({"microvm": {"image": image, "harness": "[\"custom\"]"}});
+            let mut config: AppConfig = serde_json::from_value(saved).unwrap();
+            config.clamp();
+            assert_eq!(serde_json::to_value(&config).unwrap()["microvm"]["image"], image);
+            config.microvm.reset_image();
+            assert_eq!(config.microvm.image, DEFAULT_IMAGE);
+            assert_eq!(config.microvm.harness, r#"["custom"]"#);
+        }
+    }
+
+    #[test]
     fn split_pane_gap_defaults_for_older_config_json() {
         let config: AppConfig = serde_json::from_str(r#"{ "uiFontSize": 16.0 }"#).unwrap();
         assert_eq!(config.ui_font_size, 16.0);

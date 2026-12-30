@@ -1,7 +1,9 @@
 //! Local agent jobs. No daemon request can express a required VM boundary.
 
+mod image;
 pub mod install;
 mod probe;
+pub use image::{DEFAULT_IMAGE, DEFAULT_IMAGE_VERSION, check_image_release};
 pub use probe::{CheckStatus, Setup};
 mod run;
 pub mod smol;
@@ -21,6 +23,7 @@ pub struct Settings {
     pub writable: bool,
     pub offline: bool,
     pub harness: String,
+    #[serde(deserialize_with = "image::deserialize")]
     pub image: String,
 }
 
@@ -33,8 +36,14 @@ impl Default for Settings {
             writable: false,
             offline: false,
             harness: r#"["opencode","run","--"]"#.into(),
-            image: String::new(),
+            image: DEFAULT_IMAGE.into(),
         }
+    }
+}
+
+impl Settings {
+    pub fn reset_image(&mut self) {
+        self.image = DEFAULT_IMAGE.into();
     }
 }
 
@@ -105,6 +114,13 @@ pub fn launch(ctx: egui::Context, runtime: Runtime, settings: Settings, folder: 
         return Arc::new(OnceLock::from(Err("VM launch is disabled.".into())));
     }
     worker(ctx, move |rt| rt.block_on(run::launch(runtime, settings, folder, prompt)))
+}
+
+pub fn test_run(ctx: egui::Context, runtime: Runtime, settings: Settings) -> Job<String> {
+    if cfg!(test) || !settings.enabled || settings.image != DEFAULT_IMAGE {
+        return Arc::new(OnceLock::from(Err("The default image test run is disabled.".into())));
+    }
+    worker(ctx, move |rt| rt.block_on(run::test_run(runtime, settings)))
 }
 
 #[derive(Default)]

@@ -112,3 +112,48 @@ fn smolvm_limits_round_trip_and_reach_the_cli() {
     config.clamp();
     assert_eq!(config.microvm.limits, smol::Limits { cpus: 1, memory_mib: 512, disk_gib: 128 });
 }
+
+#[test]
+fn default_image_uses_a_full_explicit_command_and_custom_images_keep_theirs() {
+    let cfg = Settings::default();
+    let argv = run::harness(&cfg, "Inspect this project".into()).unwrap();
+    assert_eq!(argv, ["opencode", "run", "--", "Inspect this project"]);
+    let params = args(&run::direct(&runtime(), &cfg, "/repo", &argv).unwrap());
+    assert!(params.windows(2).any(|pair| pair == ["--image", DEFAULT_IMAGE]));
+    assert!(params.ends_with(&["--", "opencode", "run", "--", "Inspect this project"].map(String::from)));
+    assert_eq!(smol::persistent_workload(&cfg), ["--", "/bin/sleep", "infinity"]);
+
+    let custom = Settings {
+        image: "custom:1".into(),
+        harness: r#"["custom","--format","json","--"]"#.into(),
+        ..cfg
+    };
+    let argv = run::harness(&custom, "Inspect this project".into()).unwrap();
+    assert_eq!(argv, ["custom", "--format", "json", "--", "Inspect this project"]);
+    assert!(smol::persistent_workload(&custom).is_empty());
+}
+
+#[test]
+fn default_image_test_run_is_read_only_and_offline() {
+    let cfg = Settings { writable: true, offline: false, ..Settings::default() };
+    let params = args(&run::test_command(&runtime(), cfg, "/tmp/empty").unwrap());
+    assert!(params.windows(2).any(|pair| pair == ["--image", DEFAULT_IMAGE]));
+    assert!(params.windows(2).any(|pair| pair == ["--volume", "/tmp/empty:/workspace:ro"]));
+    assert!(params.ends_with(&["--", "opencode", "--version"].map(String::from)));
+    assert!(!params.iter().any(|arg| arg == "--net" || arg == "--env"));
+}
+
+#[test]
+fn optional_dockerfile_uses_the_bundled_digest_and_adds_only_guest_tools() {
+    let dockerfile = include_str!("../../microvm/Dockerfile");
+    let (source, digest) = DEFAULT_IMAGE.split_once('@').unwrap();
+    let (repository, tag) = source.rsplit_once(':').unwrap();
+    assert_eq!(tag, DEFAULT_IMAGE_VERSION);
+    assert_eq!(dockerfile.lines().next().unwrap(), format!("FROM {repository}@{digest}"));
+    let instructions: Vec<_> = dockerfile.lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#')).skip(1).collect();
+    assert_eq!(instructions, [
+        "RUN apk add --no-cache git curl ripgrep ca-certificates bash",
+        r#"ENTRYPOINT ["/bin/sleep", "infinity"]"#,
+    ]);
+}
