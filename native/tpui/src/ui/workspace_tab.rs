@@ -295,7 +295,7 @@ pub(crate) fn paint_failed_exit_badge(
 }
 
 impl Tab<'_> {
-    fn show(&self, ui: &mut Ui, state: &AppState, palette: &Palette, width: f32) -> Option<Action> {
+    pub(super) fn show(&self, ui: &mut Ui, state: &AppState, palette: &Palette, width: f32) -> Option<Action> {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(HEIGHT)), Sense::hover());
         let id = ui.scope_id().with(self.id);
         let sense = if self.split_content.is_some() {

@@ -14,7 +14,7 @@ use crate::session::{recall, remember};
 use crate::spydr::{
     AGENTS, MAX_DESCRIPTION, MAX_TITLE, TIMEOUT_MINUTES, Call, Depth, Draft, Event, Merge, Place, Role, Settings, Spydr, Status, TASKS, Task, TaskId, WORKERS, What,
 };
-use crate::state::{AppState, ConnectionState};
+use crate::state::{ActiveView, AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
@@ -375,6 +375,62 @@ enum Action {
     Approve(TaskId),
     Reject(TaskId, String),
     Delete(TaskId),
+}
+
+const TAB_TITLE: &str = "Spydr";
+const TAB_ID: &str = "workspace_spydr_tab";
+
+fn workspace_tab(state: &AppState) -> super::workspace_tab::Tab<'static> {
+    super::workspace_tab::Tab {
+        id: TAB_ID,
+        title: TAB_TITLE,
+        tooltip: TAB_TITLE,
+        icon: Icon::GitFork,
+        selected: state.active_view == ActiveView::Spydr,
+        loading: false,
+        command_status: Default::default(),
+        pinned: true,
+        close_label: "Close Spydr",
+        name: None,
+        split_content: None,
+        split_pane_id: None,
+    }
+}
+
+fn apply_tab_action(state: &mut AppState, action: Option<super::workspace_tab::Action>) {
+    use super::workspace_tab::Action;
+    match action {
+        Some(Action::Select) => state.open_view(ActiveView::Spydr),
+        Some(Action::Close) => state.close_spydr_tab(),
+        _ => {}
+    }
+}
+
+pub(super) fn rail(ui: &Ui, state: &AppState, available: f32) -> super::workspace_tab::Rail {
+    let titles = state.has_spydr_tab().then_some(TAB_TITLE).into_iter();
+    super::workspace_tab::Rail::new(ui, titles, true, available, || available)
+}
+
+pub(super) fn show_rail(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    left: f32,
+    rail: &super::workspace_tab::Rail,
+    cy: f32,
+) {
+    if rail.width > 0.0 {
+        let tab = workspace_tab(state);
+        let action = rail.show(ui, state, p, TAB_ID, (left, cy), std::iter::once(tab));
+        apply_tab_action(state, action.map(|(_, action)| action));
+    }
+}
+
+pub(super) fn show_left_tab(ui: &mut Ui, state: &mut AppState, p: &Palette, width: f32) {
+    if state.has_spydr_tab() {
+        let action = workspace_tab(state).show(ui, state, p, width);
+        apply_tab_action(state, action);
+    }
 }
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
@@ -2320,7 +2376,6 @@ mod tests {
     use super::*;
     use crate::ask::Ask;
     use crate::client::{DaemonClientHandle, UiCommand};
-    use crate::state::ActiveView;
     use egui::{Event, PointerButton, Shape, pos2, vec2};
 
     type Texts = Vec<(String, Rect)>;
@@ -2454,6 +2509,69 @@ mod tests {
 
     fn find(texts: &Texts, text: &str) -> Option<Rect> {
         texts.iter().rev().find(|(shown, _)| shown == text).map(|(_, rect)| *rect)
+    }
+
+    #[test]
+    fn spydr_workspace_tab_appears_in_both_tab_placements() {
+        for tabs_on_left in [false, true] {
+            let mut app = App::new(vec2(1280.0, 820.0));
+            app.state.show_left_sidebar = false;
+            app.state.config.tabs_on_left = tabs_on_left;
+            app.state.select_workspace("ws".into());
+            app.state.open_view(ActiveView::Spydr);
+            app.state.open_view(ActiveView::Conversation);
+
+            let tab = find(&app.settle(), TAB_TITLE).expect("Spydr tab");
+            assert_eq!(tab.center().y > super::super::sidebar::BAR_HEIGHT, tabs_on_left);
+            app.click_at(tab.center());
+            assert_eq!(app.state.active_view, ActiveView::Spydr);
+            app.state.select_workspace("other".into());
+            assert!(find(&app.settle(), TAB_TITLE).is_none());
+        }
+    }
+
+    #[test]
+    fn spydr_workspace_tab_switches_with_chat_and_arena() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let state = &mut app.state;
+        state.agents.get_mut("agent-0").unwrap().snapshot.workspace_id = Some("ws".into());
+        state.select_workspace("ws".into());
+        state.open_view(ActiveView::Spydr);
+        state.spydr.view.open_run(Some(root));
+        state.open_view(ActiveView::Arena);
+        assert!(state.arena.is_pinned_to("ws"));
+        state.select_agent("agent-0".into());
+        assert_eq!(state.active_view, ActiveView::Conversation);
+        app.state.show_left_sidebar = false;
+        app.click(TAB_TITLE);
+        assert_eq!(app.state.active_view, ActiveView::Spydr);
+        assert_eq!(app.state.spydr.view.run_id(), Some(root));
+        app.click("Agent arena");
+        assert_eq!(app.state.active_view, ActiveView::Arena);
+        assert!(app.state.has_spydr_tab());
+        assert!(app.state.open_tabs.iter().any(|id| id == "agent-0"));
+    }
+
+    #[test]
+    fn spydr_workspace_tab_closes_and_reopens_without_closing_other_tabs() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let state = &mut app.state;
+        state.select_workspace("ws".into());
+        state.open_view(ActiveView::Arena);
+        state.open_view(ActiveView::Spydr);
+        state.spydr.view.open_run(Some(root));
+        state.show_left_sidebar = false;
+        app.settle();
+        let close = app.reset_button("Close Spydr", true);
+        app.click_at(close);
+
+        let state = &mut app.state;
+        assert_eq!(state.active_view, ActiveView::Conversation);
+        assert!(!state.has_spydr_tab());
+        assert!(state.arena.is_pinned_to("ws"));
+        state.open_view(ActiveView::Spydr);
+        assert!(state.has_spydr_tab());
+        assert_eq!(state.spydr.view.run_id(), Some(root));
     }
 
     #[test]

@@ -436,7 +436,8 @@ impl Command {
                 .as_ref()
                 .and_then(|id| state.agents.get(id))
                 .is_some_and(|a| a.snapshot.is_running()),
-            Self::CloseTab | Self::ArchiveAgent | Self::NewTabGroup => {
+            Self::CloseTab => state.active_view == ActiveView::Spydr || state.selected_agent_id.is_some(),
+            Self::ArchiveAgent | Self::NewTabGroup => {
                 state.selected_agent_id.is_some()
             }
             Self::RemoveTabFromGroup => state
@@ -3730,7 +3731,9 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             }
         }
         Command::CloseTab => {
-            if let Some(id) = state.selected_agent_id.clone() {
+            if state.active_view == ActiveView::Spydr {
+                state.close_spydr_tab();
+            } else if let Some(id) = state.selected_agent_id.clone() {
                 state.ask_to_close_tab(&id);
             }
         }

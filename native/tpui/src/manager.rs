@@ -3489,11 +3489,11 @@ impl AppState {
         match action.as_str() {
             "open_spydr" => {
                 let ws_id = self.resolve_workspace_id_from_payload(payload);
-                self.open_view(ActiveView::Spydr);
                 if let Some(ws) = ws_id.as_ref() {
-                    self.selected_workspace_id = Some(ws.clone());
-                    self.spydr.view.pending_workspace = Some(ws.clone());
+                    self.select_workspace(ws.clone());
                 }
+                self.open_view(ActiveView::Spydr);
+                self.spydr.view.pending_workspace.clone_from(&ws_id);
                 if let Some(ws) = ws_id {
                     crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
                 } else {

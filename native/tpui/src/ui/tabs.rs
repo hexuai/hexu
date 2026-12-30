@@ -326,8 +326,10 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
             let density = state.config.density;
             ui.spacing_mut().item_spacing.y = 0.0;
-            show_left_header(ui, state, &p, raw_tabs.len());
+            show_left_header(ui, state, &p, raw_tabs.len() + usize::from(state.has_spydr_tab()));
             ui.add_space(density.sidebar_section_gap());
+            let tools_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
+            super::spydr::show_left_tab(ui, state, &p, tools_width);
             if state.manager_row_visible() {
                 let row_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
                 let mut mgr_action = None;
