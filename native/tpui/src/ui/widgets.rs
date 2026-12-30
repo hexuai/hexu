@@ -1612,9 +1612,8 @@ pub fn growing_field_with_id(ui: &mut Ui, p: &Palette, id: Id, text: &mut String
     let pad_y = ui_row(CONTROL_HEIGHT) - line;
     let first = wrapped_galley(ui, "x", font.clone(), p.foreground, width);
     let pad_top = row_galley_top(ui.painter(), top + ui_row(CONTROL_HEIGHT) * 0.5, &first) - top;
+    let under = ui.painter().add(egui::Shape::Noop);
     let shown = egui::Frame::new()
-        .fill(field_fill(p))
-        .corner_radius(CONTROL_RADIUS)
         .inner_margin(egui::Margin::symmetric(PAD_X as i8, 0))
         .show(ui, |ui| {
             ui.set_width(width - 2.0 * PAD_X);
@@ -1631,14 +1630,25 @@ pub fn growing_field_with_id(ui: &mut Ui, p: &Palette, id: Id, text: &mut String
             ui.add_space(pad_y - pad_top);
             field
         });
-    let rect = shown.response.rect;
-    if p.win2k {
-        win2k::paint_bevel(ui.painter(), rect, Color32::TRANSPARENT, Edge::Sunken);
-    } else {
-        let stroke = field_stroke(ui, p, rect, id);
-        ui.painter().rect_stroke(rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
-    }
+    paint_under(ui, under, || paint_field_frame(ui, p, shown.response.rect, id));
     shown.inner
+}
+
+/// Moves what `paint` draws to `place`, a shape added before the contents that it belongs under.
+fn paint_under(ui: &Ui, place: egui::layers::ShapeIdx, paint: impl FnOnce()) {
+    let layer = ui.layer_id();
+    let first = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx().0);
+    paint();
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        let mut shapes = Vec::new();
+        for idx in first..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(idx), |s| {
+                shapes.push(std::mem::replace(&mut s.shape, egui::Shape::Noop));
+            });
+        }
+        list.set(place, ui.clip_rect(), egui::Shape::Vec(shapes));
+    });
 }
 
 /// A text field with a search icon, and a clear button once it holds text.
@@ -1722,7 +1732,6 @@ fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
         );
         CornerRadius::same(r.round() as u8)
     } else {
-    // One after the other, or the translucent border would mix with what is behind the field.
         ui.painter().rect_filled(rect, CONTROL_RADIUS, field_fill(p));
         CONTROL_RADIUS
     };
@@ -4961,6 +4970,42 @@ mod tests {
                 assert!(hidden_lines > 20.0 && cut < 0.02, "{hidden_lines} at {ppp} and {size}");
             }
         }
+    }
+
+    #[test]
+    fn a_growing_field_has_the_frame_of_a_text_field_under_its_text() {
+        fn flat(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flat(shape, out)),
+                egui::Shape::Noop => {}
+                egui::Shape::Rect(rect) if rect.fill == Color32::TRANSPARENT && rect.stroke.width == 0.0 => {}
+                shape => out.push(shape),
+            }
+        }
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            win2k::set_active(p.win2k);
+            let [line, growing] = [false, true].map(|grows| {
+                let ctx = egui::Context::default();
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let mut text = "one".to_owned();
+                    if grows {
+                        growing_field(ui, &p, "f", &mut text, "", 200.0);
+                    } else {
+                        text_field(ui, &p, "f", &mut text, "", 200.0, FieldStyle::default());
+                    }
+                });
+                let mut shapes = Vec::new();
+                output.shapes.iter().for_each(|s| flat(s.shape.clone(), &mut shapes));
+                output.drop_without_applying_deltas();
+                let text = shapes.iter().position(|s| matches!(s, egui::Shape::Text(_))).expect("the text");
+                shapes.truncate(text);
+                shapes
+            });
+            assert!(!line.is_empty(), "{kind:?}");
+            assert_eq!(line, growing, "{kind:?}");
+        }
+        win2k::set_active(false);
     }
 
     #[test]
