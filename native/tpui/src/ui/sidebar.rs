@@ -1266,6 +1266,7 @@ fn paint_row_fill(
     let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
     if p.win2k && selected {
         // The beveled list background covers the pill drawn beneath the rows.
+        pill.select_unpainted(rect);
         ui.painter().rect_filled(rect, 0.0, p.surface_sidebar_selected);
         if hovered {
             crate::win2k::paint_focus(ui.painter(), rect.shrink(2.0), p.foreground);
@@ -3480,12 +3481,16 @@ mod tests {
             let texts = (0..60).map(|_| frame(state, height, Vec::new())).last().expect("frames");
             texts.iter().any(|(text, rect, clip)| text == name && clip.contains_rect(*rect))
         };
-        assert!(!is_shown(&mut state, 600.0, "YOLO mode"), "the list is long enough to hide its last row");
-        state.open_view(ActiveView::Yolo);
-        assert!(is_shown(&mut state, 600.0, "YOLO mode"));
+        for theme in [crate::theme::ThemeKind::Windows2000, crate::theme::ThemeKind::PaseoDark] {
+            state.palette = Palette::for_theme(theme);
+            ctx.data_mut(|data| data.clear());
+            assert!(!is_shown(&mut state, 600.0, "YOLO mode"), "the list is long enough to hide its last row");
+            state.open_view(ActiveView::Yolo);
+            assert!(is_shown(&mut state, 600.0, "YOLO mode"), "{theme:?}");
+            state.open_view(ActiveView::Conversation);
+        }
 
         // A click on a row that the edge of the list cuts.
-        state.open_view(ActiveView::Conversation);
         let cut = |(text, rect, clip): &(String, Rect, Rect)| {
             let is_page = ["Statistics", "Map", "Sweep", "Resources", "Bug reports"].contains(&text.as_str());
             (is_page && rect.top() + 3.0 < clip.bottom() && clip.bottom() < rect.bottom() - 1.0)
