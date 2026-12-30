@@ -762,6 +762,25 @@ fn render_pane_header(
     }
 
     // Left side: clickable content selector trigger (also draggable to move/swap/re-split pane)
+    let term_status = match content {
+        Some(PaneContent::Terminal { id, .. }) => id
+            .as_deref()
+            .or(state.terminal_tabs.selected.as_deref())
+            .map(|tid| state.terminal_command_status(tid))
+            .unwrap_or_default(),
+        _ => crate::terminal_osc::TerminalCommandStatus::Idle,
+    };
+    if term_status.failed_badge_text().is_some() && right - rect.left() >= 180.0 {
+        let used = super::workspace_tab::paint_failed_exit_badge(
+            ui,
+            p,
+            term_status,
+            right + 4.0,
+            cy,
+            fill,
+        );
+        right -= used;
+    }
     let left_pad = if group_color.is_some() { 8.0 } else { 6.0 };
     let (title_text, has_content) = pane_header_title(state, content);
     let weight = if is_active && has_content { Weight::Medium } else { Weight::Regular };
@@ -775,7 +794,11 @@ fn render_pane_header(
     );
     let picker_resp = ui.interact(picker_rect, id.with("picker"), Sense::click_and_drag());
     picker_resp.widget_info(|| {
-        WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), &title_text)
+        let spoken = match term_status.spoken_label() {
+            Some(st) => format!("{title_text}, {st}"),
+            None => title_text.clone(),
+        };
+        WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), spoken)
     });
     let popup_id = id.with("picker_popup");
     if (picker_resp.is_pointer_button_down_on() || grip.is_pointer_button_down_on())
@@ -836,7 +859,14 @@ fn render_pane_header(
             }
         }
         Some(PaneContent::Terminal { .. }) => {
-            paint_icon(ui, Icon::SquareTerminal, Pos2::new(x, cy), 14.0, icon_color);
+            super::workspace_tab::paint_terminal_status_mark(
+                ui,
+                p,
+                Pos2::new(x, cy),
+                term_status,
+                Icon::SquareTerminal,
+                icon_color,
+            );
         }
         Some(PaneContent::Browser { id }) => {
             let (_, loading) = crate::ui::browser::browser_title(state, id.as_deref());

@@ -69,6 +69,12 @@ pub struct PresenceReport {
     no_alerts: bool,
 }
 
+impl PresenceReport {
+    pub(crate) fn window_focused(&self) -> bool {
+        self.sent.as_ref().is_none_or(|(sent, _)| sent.focused)
+    }
+}
+
 /// A list in an answer. An entry that cannot be read is left out.
 pub(crate) fn list<T: serde::de::DeserializeOwned>(answer: &Value, key: &str) -> Vec<T> {
     let items = answer.get(key).and_then(Value::as_array);
@@ -345,6 +351,20 @@ impl AppState {
                 Ok(_) => log::warn!("bug triage workspace rename declined for {workspace_id}"),
                 Err(reason) => log::warn!("bug triage workspace rename failed for {workspace_id}: {reason}"),
             },
+            Ask::NetworkTunnelTicket => {
+                self.port_forwards.ticket_in_flight = false;
+                let ticket = output.and_then(|reply| {
+                    reply
+                        .get("ticket")
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_owned)
+                        .ok_or_else(|| "Daemon did not return a tunnel ticket".to_owned())
+                });
+                if let Some(handle) = &self.port_forwards.handle {
+                    handle.send(crate::port_forward::PortForwardCommand::TicketResponse(ticket));
+                }
+            }
         }
     }
 
@@ -719,7 +739,94 @@ impl AppState {
                 self.open_view(ActiveView::BugReports);
                 self.bug_reports.open_case = Some(id);
             }
+            AlertTarget::Terminal(id) => {
+                self.command_center.open = false;
+                self.alerted.remove(&format!("terminal:{id}"));
+                if let Some(pane_id) = self
+                    .split_layout
+                    .as_ref()
+                    .and_then(|layout| layout.pane_for_terminal(&id))
+                {
+                    self.active_view = ActiveView::Conversation;
+                    self.focus_split_pane(pane_id);
+                } else {
+                    self.quick_terminal.hide();
+                    self.terminal_tabs.selected = Some(id.clone());
+                    self.active_view = ActiveView::Terminal;
+                }
+                self.focus_terminal_tab(&id);
+            }
             AlertTarget::Workspace(_) | AlertTarget::Window => {}
+        }
+    }
+
+    /// Notifies the user when a long-running command (>10s) completes in an unfocused terminal tab.
+    pub(crate) fn notify_terminal_command_finished(
+        &mut self,
+        terminal_id: &str,
+        exit_code: Option<i32>,
+        duration: Duration,
+    ) {
+        if duration < crate::terminal_osc::LONG_COMMAND_THRESHOLD
+            || self.is_terminal_focused(terminal_id)
+        {
+            return;
+        }
+        let failed = exit_code.is_some_and(|c| c != 0);
+        let wanted = match self.config.alert_mode() {
+            AlertMode::Quiet | AlertMode::NeedsInput => false,
+            AlertMode::Standard => {
+                if failed {
+                    self.config.alerts.error
+                } else {
+                    self.config.alerts.finished
+                }
+            }
+        };
+        if !wanted {
+            return;
+        }
+        let term_name = self
+            .terminal_tabs
+            .entries
+            .iter()
+            .find(|t| t.id == terminal_id)
+            .map(|t| {
+                t.title
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&t.name)
+                    .to_owned()
+            })
+            .unwrap_or_else(|| "Terminal".to_owned());
+        let secs = duration.as_secs();
+        let dur_text = if secs >= 60 {
+            format!("{}m {}s", secs / 60, secs % 60)
+        } else {
+            format!("{secs}s")
+        };
+        let (title, body) = match exit_code {
+            Some(0) | None => (
+                format!("{term_name} finished"),
+                format!("Command completed in {dur_text} (exit 0)."),
+            ),
+            Some(code) => (
+                format!("{term_name} failed"),
+                format!("Command failed with exit {code} after {dur_text}."),
+            ),
+        };
+        let alert_id = format!("terminal:{terminal_id}");
+        if alerts::SUPPORTED {
+            self.alerted.insert(alert_id.clone());
+            self.send_cmd(UiCommand::ShowAlert(Alert {
+                id: alert_id,
+                target: AlertTarget::Terminal(terminal_id.to_owned()),
+                title,
+                body,
+                sound: self.config.alerts.sound && !cfg!(test),
+            }));
+        } else {
+            self.show_toast(format!("{title}: {body}"));
         }
     }
 
@@ -1164,6 +1271,57 @@ mod tests {
         assert_eq!(
             state.workspaces.get("wks_bug1").and_then(|w| w.title.as_deref()),
             Some("#42 Tab strip jumps")
+        );
+    }
+
+    #[test]
+    fn long_running_unfocused_terminal_notifies_and_suppresses_sound_in_tests() {
+        let (mut state, mut sent, _events) = state();
+        state.terminal_tabs.entries.push(crate::protocol::TerminalInfo {
+            id: "term-build".into(),
+            name: "build".into(),
+            cwd: "/tmp/proj".into(),
+            title: Some("cargo test".into()),
+            is_script: None,
+        });
+        state.active_view = ActiveView::Conversation;
+        state.report_presence(true, false);
+
+        // Short command (<10s) does not notify.
+        state.notify_terminal_command_finished("term-build", Some(0), Duration::from_secs(5));
+        assert!(alerts(&mut sent).is_empty());
+
+        // Long-running command (>10s) in unfocused terminal tab notifies (sound suppressed in tests).
+        state.notify_terminal_command_finished("term-build", Some(2), Duration::from_secs(14));
+        if alerts::SUPPORTED {
+            let [alert] = alerts(&mut sent).try_into().expect("one terminal alert");
+            assert_eq!(alert.id, "terminal:term-build");
+            assert_eq!(alert.target, AlertTarget::Terminal("term-build".into()));
+            assert!(alert.title.contains("cargo test"));
+            assert!(alert.body.contains("exit 2"));
+            assert!(!alert.sound, "sound must be suppressed under cfg!(test)");
+        }
+
+        // Focused terminal tab does not notify.
+        state.active_view = ActiveView::Terminal;
+        state.terminal_tabs.selected = Some("term-build".into());
+        state.notify_terminal_command_finished("term-build", Some(0), Duration::from_secs(20));
+        assert!(alerts(&mut sent).is_empty());
+
+        // Clicking a terminal alert switches to the terminal and clears Done status.
+        state.active_view = ActiveView::Conversation;
+        state.terminal_tabs.selected = None;
+        state
+            .terminal_commands
+            .entry("term-build".into())
+            .or_default()
+            .status = crate::terminal_osc::TerminalCommandStatus::Done;
+        state.open_alert(AlertTarget::Terminal("term-build".into()), None, &egui::Context::default());
+        assert_eq!(state.active_view, ActiveView::Terminal);
+        assert_eq!(state.terminal_tabs.selected.as_deref(), Some("term-build"));
+        assert_eq!(
+            state.terminal_command_status("term-build"),
+            crate::terminal_osc::TerminalCommandStatus::Idle
         );
     }
 }
