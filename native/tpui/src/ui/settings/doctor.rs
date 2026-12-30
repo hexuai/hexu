@@ -48,10 +48,20 @@ fn start(ctx: egui::Context) -> Check {
     check
 }
 
+pub(super) fn warning(ui: &Ui) -> bool {
+    ui.data(|d| d.get_temp::<Check>(egui::Id::unique("settings/doctor")))
+        .is_some_and(|check| match check.get() {
+            Some(Err(_)) => true,
+            Some(Ok(snapshot)) => !snapshot.report.issues.is_empty(),
+            None => false,
+        })
+}
+
 pub(super) fn show(ui: &mut Ui, p: &Palette) {
-    section_heading(
+    super::group_heading(
         ui,
         p,
+        super::Icon::Activity,
         "Doctor",
         "Check the local installation and daemon with tp doctor.",
     );
@@ -86,7 +96,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
     };
     card(ui, p, |ui| {
         status_row(ui, p, (&title, &detail, color), |ui| {
-            if TextButton::new(ButtonKind::Secondary, "Run again")
+            if TextButton::new(ButtonKind::Secondary, "Run again").icon(super::Icon::RefreshCw)
                 .show(ui, p)
                 .clicked()
             {
@@ -98,7 +108,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
         if let Ok(Snapshot { report, .. }) = result {
             for issue in &report.issues {
                 row_rule(ui, p);
-                ui.label(RichText::new(issue).color(p.foreground));
+                super::notice(ui, p, super::Icon::TriangleAlert, super::Tone::Warning, issue);
             }
         }
     });
@@ -111,7 +121,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
         return;
     };
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(muted(p, checked.as_str()));
         crate::ui::widgets::copy_button(ui, p, "Copy the report as JSON", json);
     });
@@ -144,6 +154,12 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
 
 /// A name with its value, which shows whole on hover where it is cut.
 fn fact(ui: &mut Ui, p: &Palette, name: &str, value: &str) {
+    if ui.available_width() < ui_row(380.0) {
+        ui.label(muted(p, name));
+        ui.label(RichText::new(value).color(p.foreground));
+        ui.add_space(8.0);
+        return;
+    }
     let size = Vec2::new(ui.available_width(), ui_row(24.0));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let font = ui_font(Weight::Regular, 13.0);

@@ -302,8 +302,8 @@ fn show_workspace_sandbox_section(
     draft: &mut Option<WorkspaceSandboxLimitsDraft>,
 ) -> Option<Value> {
     section_gap(ui);
-    let about = "Everything a workspace starts is kept together, so that archiving ends all of it.";
-    section_heading(ui, p, "Workspace limits", about);
+    let about = "Archiving a workspace stops its grouped agents, terminals and scripts.";
+    crate::ui::settings::group_heading(ui, p, Icon::Gauge, "Workspace limits", about);
     rows(ui, p, |rows| {
         rows.separate();
         let has_limits = ws.enforces_resource_limits != Some(false);
@@ -455,15 +455,20 @@ fn show_workspace_sandbox_section(
 pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::config::SettingsLevel) -> Option<Value> {
     let DaemonView { connected, config, providers, drafts } = daemon;
     let Some(config) = config else {
+        crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Manage agent startup, cleanup and providers.");
         show_missing(ui, p, connected);
         return None;
     };
 
-    let has_agents = config.agent_shell.is_some()
+    let has_agents = (level == crate::config::SettingsLevel::Expert && config.agent_shell.is_some())
         || config.resume_on_startup.is_some()
         || config.idle_runtime_cleanup.is_some()
         || config.auto_archive_after_merge.is_some();
     let has_prompt = config.default_system_prompt.is_some() || config.append_system_prompt.is_some();
+    if !has_agents && level < crate::config::SettingsLevel::Expert {
+        notice(ui, p, Icon::Info, Tone::Neutral, "No standard agent settings are available on this daemon.");
+        return None;
+    }
     if !has_agents && !has_prompt && config.tools.is_none() {
         let why = "This daemon has no settings for running agents. Update the daemon to set them up here.";
         notice(ui, p, Icon::Info, Tone::Warning, why);
@@ -479,7 +484,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
     let mut patch = None;
     if has_agents {
         gap(ui);
-        section_heading(ui, p, "Running agents", "These settings affect everyone using this daemon.");
+        crate::ui::settings::group_heading(ui, p, Icon::Bot, "Running agents", "Changes affect everyone using this daemon.");
         patch = rows(ui, p, |rows| {
             if level == crate::config::SettingsLevel::Expert
                 && let Some(saved) = &mut config.agent_shell
@@ -607,7 +612,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
 
     if !providers.is_empty() {
         gap(ui);
-        section_heading(ui, p, "Providers", "Choose which providers can start new agents.");
+        crate::ui::settings::group_heading(ui, p, Icon::Blocks, "Providers", "Choose which providers can start new agents.");
         let changed = rows(ui, p, |rows| {
             for entry in providers {
                 rows.separate();
