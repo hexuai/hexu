@@ -27,7 +27,23 @@ Get TPUI at [Downloads](https://maci0.github.io/turbopaseo/#install); verify `.s
 
 Keeps existing `tp` in `~/.local/bin` (`$TP_PREFIX/bin`); SHA-256 checks downloads. Failed download keeps app; retry via **Retry tp CLI** when online. No `PATH` change needed. **Not now** hides for session; **Don't ask again** saves.
 
-Standalone builds check GitHub 10 s after launch and every 6 h, verify SHA-256, restart when idle (source builds never self-update). **Settings → Updates**: **Check for updates**, auto-update, [`tp` updates](daemon.md#updates-and-rollback), **Reload daemon** (confirms if running).
+### Updates
+
+TPUI looks for releases of itself, `tp` and `paseo-tp` shortly after launch and every 6 h. A notice at the bottom left names what is available or ready:
+
+- Click it to update and restart. Reloading a daemon asks first, because it can stop agents.
+- Its **Dismiss** button hides it until there is another version. **Settings → Updates** shows the same state.
+- Zen mode, Settings and open dialogs hide it.
+
+**Settings → Updates → Update and restart automatically** (on by default) installs new TPUI releases after a SHA-256 check and restarts after 3 s without input. `tp` and `paseo-tp` are never updated without a click. Source builds do not update themselves; their switch only covers the restart into a new build.
+
+#### When a new version does not start
+
+If a new TPUI ends before its window has been up for a second, the version before it is put back and started. A notice and **Settings → Updates** name the failed version. Automatic updates leave it out; **Try again** installs it once more.
+
+TPUI keeps its current version and the 3 before it: in [`versions/tpui`](daemon.md#earlier-versions-and-automatic-rollback) when `tp` installed it, otherwise under `$XDG_STATE_HOME/tpui/versions/` (`%LOCALAPPDATA%\tpui\versions\` on Windows).
+
+A version that hangs without a window is not ended. End it and start TPUI again to go back. Flatpaks and source builds have no automatic rollback; use `flatpak update --commit` for a Flatpak.
 
 [Source build](../../native/tpui) (Rust 1.98+, Zig 0.17+):
 1. `make tpui` (or `make tpui TPUI_PGO=1` for [two-pass PGO](../performance/performance.md#profile-guided-build)).

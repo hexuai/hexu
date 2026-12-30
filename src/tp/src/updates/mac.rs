@@ -79,6 +79,17 @@ pub(super) fn update(
     if !ui_helper(&staged.join("Contents/MacOS/TPUI"), None, false) {
         return Err(error("io", "downloaded TurboPaseo.app did not start"));
     }
+    if let Some(ui) = installed_ui(p).filter(|u| u.path.is_dir()) {
+        keep_ui(p, &ui, tag)?
+    }
+    place(p, stage, &app, tag, sum)?;
+    versions::prune(p, versions::UI, tag);
+    Ok(true)
+}
+/// Puts the app in `stage`, a folder next to `app`, in place of `app`.
+fn place(p: &Paths, stage: tempfile::TempDir, app: &Path, tag: &str, sum: &str) -> Result {
+    let root = app.parent().unwrap();
+    let staged = stage.path().join("TurboPaseo.app");
     if app.exists() {
         use std::os::unix::ffi::OsStrExt;
         let from =
@@ -88,9 +99,9 @@ pub(super) fn update(
             return Err(io::Error::last_os_error().into());
         }
     } else {
-        fs::rename(&staged, &app)?;
+        fs::rename(&staged, app)?;
     }
-    if let Err(error) = fs::File::open(&root)
+    if let Err(error) = fs::File::open(root)
         .and_then(|dir| dir.sync_all())
         .and_then(|()| fs::File::open(stage.path())?.sync_all())
     {
@@ -103,7 +114,7 @@ pub(super) fn update(
             ),
         ));
     }
-    for f in [staged, legacy] {
+    for f in [staged, root.join("TPUI.app")] {
         if f.is_dir() {
             fs::remove_dir_all(f)?
         }
@@ -111,8 +122,23 @@ pub(super) fn update(
     private(
         &p.opt.join("tpui-macos.json"),
         format!("{}\n", json!({"tag":tag,"sha256":sum,"path":app})),
-    )?;
-    Ok(true)
+    )
+}
+/// Puts a copy of the kept app `from` in place of `app`.
+pub(super) fn restore(p: &Paths, from: &Path, app: &Path, tag: &str) -> Result {
+    let root = app.parent().unwrap();
+    let stage = tempfile::tempdir_in(root)?;
+    let staged = stage.path().join("TurboPaseo.app");
+    if !Command::new("ditto")
+        .arg(from)
+        .arg(&staged)
+        .status()?
+        .success()
+    {
+        return Err(error("io", "ditto could not copy TurboPaseo.app"));
+    }
+    // The sum is that of a disk image, which this app no longer has.
+    place(p, stage, &root.join("TurboPaseo.app"), tag, "")
 }
 
 pub(super) fn recover(p: &Paths) -> Result {

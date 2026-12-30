@@ -165,7 +165,8 @@ def check_install(tp: str) -> None:
         assert run("rollback").returncode == 0
         assert os.readlink(opt / "current") == kept[1] and installed() == ("two", False)
         assert sorted(os.listdir(links)) == ["paseo", "paseo-tp"], "a draft stays"
-        assert sorted(os.listdir(opt)) == ["current", *kept, "previous", "release"]
+        store = ["versions"] if has_ui else []
+        assert sorted(os.listdir(opt)) == ["current", *kept, "previous", "release", *store]
         assert run("remove").returncode == 0
         assert os.readlink(other) == "/another/installation/paseo"
         assert not (links / "paseo-tp").is_symlink()
@@ -346,6 +347,7 @@ def check_status(folder: Path, tp: str, base_env: dict[str, str]) -> None:
         'mkdir "${1#--unpack=}" && cd "${1#--unpack=}" || exit 1\n'
         f"cat <<'EOF' > paseo-tp\n"
         "#!/bin/sh\n"
+        '[ "$1" = --version ] && echo 0.23.0 && exit\n'
         f'cat "{state_file}"\n'
         "EOF\n"
         "chmod 755 paseo-tp\n"
@@ -976,7 +978,7 @@ def main() -> None:
         } <= cfg_names
         (Path(root) / "turbopaseo" / "config.json").write_text("{")
         fails("parse", "config")
-        assert os.listdir(Path(root) / "turbopaseo") == ["config.json"], "a draft stays"
+        assert sorted(os.listdir(Path(root) / "turbopaseo")) == ["config.json", "config.json.lock"], "a draft stays"
         (Path(root) / "turbopaseo" / "config.json").write_text("{")
         fails("parse", "config")
 

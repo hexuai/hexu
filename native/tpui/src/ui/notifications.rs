@@ -24,6 +24,11 @@ fn toast_area() -> egui::Id {
     egui::Id::unique("paseo_toast")
 }
 
+/// Where `show_toast` put the toast in this frame.
+pub(super) fn toast_rect(ctx: &egui::Context, state: &AppState) -> Option<Rect> {
+    state.toast.as_ref().and_then(|_| ctx.memory(|m| m.area_rect(toast_area())))
+}
+
 /// Shows the latest toast with its `pivot` at `anchor`. It stays while the pointer rests on it.
 pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2, pivot: Align2) {
     const FADE: f32 = 0.15;

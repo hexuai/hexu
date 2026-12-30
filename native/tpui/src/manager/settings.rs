@@ -881,7 +881,7 @@ mod tests {
         for key in doc.as_object().unwrap().keys() {
             if matches!(
                 key.as_str(),
-                "hosts" | "daemonUrl" | "setupPending" | "dismissSelfInstall" | "managerSeenOn"
+                "hosts" | "daemonUrl" | "setupPending" | "dismissSelfInstall" | "dismissedUpdates" | "managerSeenOn"
             ) {
                 continue;
             }

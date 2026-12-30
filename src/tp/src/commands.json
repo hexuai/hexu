@@ -220,6 +220,11 @@
           "description": "any requested update available with --check"
         },
         {
+          "name": "skipped",
+          "type": "object",
+          "description": "releases left out for tp, paseo-tp and tpui with --check, each with tag, restored, reason and at, or null"
+        },
+        {
           "name": "tp_changed",
           "type": "boolean"
         },
@@ -1359,14 +1364,26 @@
     },
     {
       "name": "rollback",
-      "description": "Switch to a retained Paseo release. Defaults to the previous release. Run tp restart to switch the daemon.",
+      "description": "Go back to a retained Paseo release, or with --only to an earlier tp or tpui. Defaults to the previous one. tp update then leaves the newer one out unless --only names it. Run tp restart to switch the daemon.",
       "effects": "non_idempotent",
       "mutating": true,
       "args": [
         {
           "name": "tag",
           "type": "string",
-          "description": "release tag or directory from tp releases"
+          "description": "release tag or directory from tp releases, or a kept version of tp or tpui"
+        },
+        {
+          "name": "--only",
+          "type": "string",
+          "enum": [
+            "tp",
+            "paseo-tp",
+            "tpui",
+            "daemon",
+            "ui"
+          ],
+          "description": "what to go back with (default: paseo-tp; daemon aliases paseo-tp; ui aliases tpui)"
         }
       ],
       "errors": [
@@ -1381,7 +1398,14 @@
       "output_fields": [
         {
           "name": "directory",
-          "type": "string"
+          "type": "string",
+          "nullable": true,
+          "description": "release folder of paseo-tp"
+        },
+        {
+          "name": "tool",
+          "type": "string",
+          "description": "tp or tpui with --only"
         },
         {
           "name": "tag",
@@ -1404,12 +1428,14 @@
       ],
       "examples": [
         "tp rollback",
-        "tp rollback v0.23.0-tp-1"
+        "tp rollback v0.23.0-tp-1",
+        "tp rollback --only tp",
+        "tp rollback --only tpui"
       ]
     },
     {
       "name": "prune",
-      "description": "Clean up eligible retained releases. Keeps the active and rollback releases and releases in use. Requires Linux process inspection when there are cleanup candidates.",
+      "description": "Delete old Paseo releases, as an update does. Keeps the active release, the last 3 before it and releases in use.",
       "effects": "idempotent",
       "mutating": true,
       "args": [
@@ -1417,6 +1443,11 @@
           "name": "--dry-run",
           "type": "boolean",
           "description": "preview eligible releases"
+        },
+        {
+          "name": "--keep",
+          "type": "integer",
+          "description": "how many releases before the active one stay (default: 3, at least 1)"
         }
       ],
       "errors": [
@@ -1466,7 +1497,8 @@
       ],
       "examples": [
         "tp prune --dry-run",
-        "tp prune"
+        "tp prune",
+        "tp prune --keep 1"
       ]
     },
     {
