@@ -16,13 +16,13 @@ use std::time::{Duration, Instant};
 /// The widest text of a toast.
 const TOAST_WIDTH: f32 = 400.0;
 /// The disc of the icon with the space after it.
-const MARK: f32 = 31.0;
+pub(super) const MARK: f32 = 31.0;
 /// The space between two groups of a toast.
 const TOAST_GAP: f32 = 12.0;
 /// The space above and below the content of a toast.
-const TOAST_PAD: i8 = 9;
+pub(super) const TOAST_PAD: i8 = 9;
 /// The space before the icon of a toast.
-const TOAST_LEFT: i8 = 10;
+pub(super) const TOAST_LEFT: i8 = 10;
 
 fn toast_area() -> egui::Id {
     egui::Id::unique("paseo_toast")
@@ -72,13 +72,7 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
         return;
     };
     let is_problem = matches!(toast.kind, Kind::Warning | Kind::Failed);
-    let (icon, tone) = match toast.kind {
-        Kind::Note => (Icon::Info, Tone::Info),
-        Kind::Done => (Icon::Check, Tone::Success),
-        Kind::Working => (Icon::Hourglass, Tone::Info),
-        Kind::Warning => (Icon::TriangleAlert, Tone::Warning),
-        Kind::Failed => (Icon::CircleAlert, Tone::Danger),
-    };
+    let (icon, tone) = look(toast.kind);
     let actionable = toast.open_manager.is_some();
     let (mut undo, mut dismiss, mut open) = (false, false, false);
     egui::Area::new(toast_area())
@@ -138,15 +132,7 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
                 let mut top = (rect.center().y - text.y * 0.5).round();
                 let first = top + row * 0.5;
 
-                let mark = Pos2::new(rect.left() + 11.0, first);
-                paint_disc(ui, &p, mark, tone);
-                match toast.kind {
-                    Kind::Working if motion::is_on() => {
-                        paint_spinner(ui.painter(), mark, 5.5, tone.color(&p), anim_time);
-                    }
-                    Kind::Working => paint_waiting_ring(ui.painter(), mark, 5.5, tone.color(&p)),
-                    _ => paint_icon(ui, icon, mark, if is_classic { 16.0 } else { 14.0 }, tone.color(&p)),
-                }
+                paint_mark(ui, &p, Pos2::new(rect.left() + 11.0, first), toast.kind, icon, anim_time);
                 let mut show_text = |pos, galley| {
                     if actionable {
                         ui.painter().galley(pos, galley, p.foreground);
@@ -198,12 +184,38 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
     }
 }
 
-fn toast_radius(p: &Palette) -> CornerRadius {
+pub(super) fn toast_radius(p: &Palette) -> CornerRadius {
     CornerRadius::same(if p.classic_controls() { 6 } else { 10 })
 }
 
-/// The card of a toast, its edge in the color of a problem.
-fn show_card(ui: &mut Ui, p: &Palette, problem: Option<Tone>, right: i8, content: impl FnOnce(&mut Ui)) -> Response {
+fn look(kind: Kind) -> (Icon, Tone) {
+    match kind {
+        Kind::Note => (Icon::Info, Tone::Info),
+        Kind::Done => (Icon::Check, Tone::Success),
+        Kind::Working => (Icon::Hourglass, Tone::Info),
+        Kind::Warning => (Icon::TriangleAlert, Tone::Warning),
+        Kind::Failed => (Icon::CircleAlert, Tone::Danger),
+    }
+}
+
+/// The edge of a card that tells of a problem.
+pub(super) fn problem_tone(kind: Kind) -> Option<Tone> {
+    matches!(kind, Kind::Warning | Kind::Failed).then(|| look(kind).1)
+}
+
+/// The icon of a toast on its disc, or a spinner while something runs.
+pub(super) fn paint_mark(ui: &Ui, p: &Palette, center: Pos2, kind: Kind, icon: Icon, anim_time: f64) {
+    let tone = look(kind).1;
+    paint_disc(ui, p, center, tone);
+    match kind {
+        Kind::Working if motion::is_on() => paint_spinner(ui.painter(), center, 5.5, tone.color(p), anim_time),
+        Kind::Working => paint_waiting_ring(ui.painter(), center, 5.5, tone.color(p)),
+        _ => paint_icon(ui, icon, center, if p.classic_controls() { 16.0 } else { 14.0 }, tone.color(p)),
+    }
+}
+
+/// The empty card of a toast, its edge in the color of a problem.
+pub(super) fn card_frame(ui: &Ui, p: &Palette, problem: Option<Tone>) -> egui::Frame {
     // White on the page of a light theme, and raised above that of a dark one.
     let surface = if p.dark || p.glass.is_some() { p.surface2 } else { p.surface0 };
     let (fill, edge) = if p.win2k {
@@ -216,18 +228,27 @@ fn show_card(ui: &mut Ui, p: &Palette, problem: Option<Tone>, right: i8, content
     } else {
         (surface, surface.blend(p.border_accent))
     };
-    let radius = toast_radius(p);
-    let card = egui::Frame::new()
+    egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, edge))
-        .corner_radius(radius)
+        .corner_radius(toast_radius(p))
         .shadow(ui.visuals().popup_shadow)
+}
+
+/// The shine of the glass themes on the card of a toast.
+pub(super) fn paint_card_glass(ui: &Ui, p: &Palette, rect: Rect) {
+    if let Some(g) = p.glass {
+        glass::paint_glass_overlay_chrome(ui.painter(), rect, f32::from(toast_radius(p).nw), g, 0.9);
+    }
+}
+
+/// The card of a toast around `content`.
+fn show_card(ui: &mut Ui, p: &Palette, problem: Option<Tone>, right: i8, content: impl FnOnce(&mut Ui)) -> Response {
+    let card = card_frame(ui, p, problem)
         .inner_margin(egui::Margin { left: TOAST_LEFT, right, top: TOAST_PAD, bottom: TOAST_PAD })
         .show(ui, content)
         .response;
-    if let Some(g) = p.glass {
-        glass::paint_glass_overlay_chrome(ui.painter(), card.rect, f32::from(radius.nw), g, 0.9);
-    }
+    paint_card_glass(ui, p, card.rect);
     card
 }
 

@@ -5,7 +5,9 @@ pub mod install;
 mod probe;
 pub use image::{DEFAULT_IMAGE, DEFAULT_IMAGE_VERSION, check_image_release};
 pub(crate) use image::{prepare as prepare_image, registry_reference};
-pub use probe::{CheckStatus, Setup};
+pub use probe::{Check, CheckStatus, Setup};
+#[cfg(test)]
+pub(crate) use probe::test_setup;
 mod run;
 pub(crate) use run::{guest_command, validate_prompt};
 pub mod smol;

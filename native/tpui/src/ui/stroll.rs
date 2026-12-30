@@ -1020,7 +1020,7 @@ fn doing(state: &AppState, id: &str) -> String {
         AgentStatus::Idle => match state.agents[id].updated_secs {
             Some(secs) => match relative_time(secs, jiff::Timestamp::now().as_second()).as_str() {
                 "now" => "Just sat down".to_owned(),
-                ago => format!("Dozing since {ago} ago"),
+                ago => format!("Dozing for {ago}"),
             },
             None => "Dozing".to_owned(),
         },
@@ -1201,7 +1201,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         let painter = ui.painter().clone();
         let Some(art) = scene.art.get() else {
             gradient(&painter, screen, top, low);
-            super::widgets::paint_spinner(&painter, screen.center(), 13.0, state.palette.dot_running, now);
+            super::widgets::paint_spinner(&painter, screen.center(), 13.0, Color32::WHITE, now);
             return;
         };
         let (orb_rect, sea_rect) = paint_sky(art, &painter, &stage, (top, low), (hour, moon), t, &scene);

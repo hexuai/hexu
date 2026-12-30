@@ -1,26 +1,27 @@
 use super::detail_render::code_well_frame;
 use super::plugins::PAGE_WIDTH;
 use super::settings::{
-    SettingsAction, field_label, row_rule, section_gap, section_heading, setting_row, slider_row, status_row_with,
+    SettingsAction, field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with, slider_row, status_row_with,
 };
 use super::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, badge, busy_button, card,
-    confirm_dialog, copy_button, fact_row, fold_row, growing_field_with_id, loading_mark, loading_row, muted, notice,
-    page, page_header, segmented_control, text_field, tooltip,
+    command_box, confirm_dialog, copy_button, fact_row, fold_row, growing_field_with_id, label_at, loading_mark, loading_row,
+    muted, notice, page, page_header, paint_icon, segmented_control, text_field, tooltip,
 };
 use crate::display::home_relative;
 use crate::icons::Icon;
 use crate::microvm::smol::{self, Action, Status};
-use crate::microvm::{self, CheckStatus, DEFAULT_IMAGE, DEFAULT_IMAGE_VERSION, Job, Panel, Runtime, Settings, Setup};
+use crate::microvm::{self, Check, CheckStatus, DEFAULT_IMAGE, DEFAULT_IMAGE_VERSION, Job, Panel, Runtime, Settings, Setup};
 use crate::state::{ActiveView, AppState, ConnectionState};
-use crate::theme::{Palette, ui_mono, ui_row};
-use egui::{Align, Id, Layout, RichText, Role, Ui, WidgetInfo};
+use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use egui::{Align, Id, Layout, RichText, Ui};
+use fastframe_fonts::Weight;
 use std::path::Path;
 
 const GUIDE: &str = "https://github.com/maci0/turbopaseo/blob/main/docs/research/agent-microvms.md";
 const LOGIN_GUIDE: &str = "https://github.com/maci0/turbopaseo/blob/main/docs/research/agent-microvms.md#log-in-inside-the-machine";
 const LOCAL_BUILD: &str = "https://github.com/maci0/turbopaseo/blob/main/docs/research/agent-microvms.md#build-an-image-with-tools";
-const ALPINE_NOTICE: &str = "The default image uses Alpine Linux. glibc-only programs won't run on Alpine. Git, curl and ripgrep are absent.";
+const ALPINE_NOTICE: &str = "The default image is Alpine Linux. Programs that need glibc do not run there, and Git, curl and ripgrep are missing.";
 
 fn guide_button(ui: &mut Ui, p: &Palette, label: &str, url: &str) {
     if TextButton::new(ButtonKind::Secondary, label).icon(Icon::ExternalLink).show(ui, p).clicked()
@@ -31,10 +32,9 @@ fn guide_button(ui: &mut Ui, p: &Palette, label: &str, url: &str) {
 }
 
 fn default_image_details(ui: &mut Ui, p: &Palette) {
-    ui.label(muted(p, format!(
-        "OpenCode {DEFAULT_IMAGE_VERSION} · MIT · 141.5 MB compressed (linux/amd64), 140.2 MB compressed (linux/arm64)"
-    )));
-    ui.add(egui::Label::new(RichText::new(DEFAULT_IMAGE).font(ui_mono(12.0)).color(p.foreground))
+    ui.label(muted(p, format!("OpenCode {DEFAULT_IMAGE_VERSION} under the MIT license, a download of about 141 MB:")));
+    ui.add_space(4.0);
+    ui.add(egui::Label::new(RichText::new(DEFAULT_IMAGE).font(ui_mono(12.0)).color(p.foreground_muted))
         .wrap().selectable(true));
 }
 
@@ -43,15 +43,17 @@ fn image_field(ui: &mut Ui, p: &Palette, cfg: &mut Settings) -> bool {
     field_label(ui, p, "Image");
     let mut custom = String::new();
     let value = if is_default { &mut custom } else { &mut cfg.image };
-    let changed = text_field(
-        ui, p, "Image", value, "Default image", ui.available_width(),
-        FieldStyle { mono: true, ..Default::default() },
-    ).changed();
+    let (changed, reset) = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let reset = TextButton::new(ButtonKind::Secondary, "Reset to default").enabled(!is_default);
+        let width = ui.available_width() - reset.width(ui) - 8.0;
+        let style = FieldStyle { mono: true, ..Default::default() };
+        let changed = text_field(ui, p, "Image", value, "Default image", width, style).changed();
+        (changed, reset.show(ui, p).clicked())
+    }).inner;
     if changed && is_default && !custom.trim().is_empty() {
         cfg.image = custom;
     }
-    let reset = TextButton::new(ButtonKind::Secondary, "Reset to default")
-        .enabled(cfg.image != DEFAULT_IMAGE).show(ui, p).clicked();
     if reset || (changed && cfg.image.trim().is_empty()) {
         cfg.reset_image();
     }
@@ -62,26 +64,32 @@ fn image_release(ui: &mut Ui, p: &Palette) {
     let id = ui.make_persistent_id("opencode-release");
     let job: Option<Job<Option<semver::Version>>> = ui.data(|d| d.get_temp(id));
     let busy = job.as_ref().is_some_and(|job| job.get().is_none());
-    let button = TextButton::new(ButtonKind::Secondary, "Check for newer OpenCode").enabled(!busy);
-    if busy_button(button, busy).show(ui, p).clicked() {
+    let found = job.as_ref().and_then(|job| job.get());
+    let detail = match found {
+        Some(Ok(Some(version))) => format!("OpenCode {version} is out. To use it, verify its OCI digest and enter the pinned reference as the image."),
+        Some(Ok(None)) => format!("OpenCode {DEFAULT_IMAGE_VERSION} in the default image is the newest release."),
+        Some(Err(reason)) => format!("Could not check for a newer release: {reason}"),
+        None => format!("The default image contains OpenCode {DEFAULT_IMAGE_VERSION}."),
+    };
+    let color = if matches!(found, Some(Err(_))) { p.status_danger } else { p.foreground_muted };
+    let mut check = false;
+    setting_row_with(ui, p, ("OpenCode release", &detail, color), |ui| {
+        let button = TextButton::new(ButtonKind::Secondary, if busy { "Checking" } else { "Check for updates" });
+        check = busy_button(button.enabled(!busy), busy).show(ui, p).clicked();
+    });
+    if check {
         let job = microvm::check_image_release(ui.ctx().clone());
         ui.data_mut(|d| d.insert_temp(id, job));
     }
-    match job.as_ref().and_then(|job| job.get()) {
-        Some(Ok(Some(version))) => {
-            ui.label(muted(p, "To use a newer release, verify its OCI digest and enter the pinned reference in Image."));
-            guide_button(ui, p, &format!("OpenCode {version} release"),
-                &format!("https://github.com/anomalyco/opencode/releases/tag/v{version}"));
-        }
-        Some(Ok(None)) => { ui.label(muted(p, "The bundled OpenCode version is current.")); }
-        Some(Err(reason)) => status_line(ui, p, Icon::TriangleAlert, Tone::Warning,
-            &format!("Could not check OpenCode releases: {reason}")),
-        None => {}
+    if let Some(Ok(Some(version))) = found {
+        ui.add_space(8.0);
+        guide_button(ui, p, &format!("OpenCode {version} release"),
+            &format!("https://github.com/anomalyco/opencode/releases/tag/v{version}"));
     }
 }
 
 fn alpine_notice(ui: &mut Ui, p: &Palette) {
-    status_line(ui, p, Icon::TriangleAlert, Tone::Warning, ALPINE_NOTICE);
+    notice(ui, p, Icon::TriangleAlert, Tone::Warning, ALPINE_NOTICE);
 }
 
 fn image_test(ui: &mut Ui, p: &Palette, cfg: &Settings) {
@@ -91,13 +99,19 @@ fn image_test(ui: &mut Ui, p: &Palette, cfg: &Settings) {
     let setup: Option<Job<Setup>> = ui.data(|d| d.get_temp(setup_id()));
     let runtime = setup.as_ref().and_then(|job| job.get())
         .and_then(|result| result.as_ref().ok()).and_then(|setup| setup.runtime().ok());
-    ui.label(muted(p, "Print the OpenCode version in an empty temporary project with Protect host enabled. No login required."));
-    let button = TextButton::new(ButtonKind::Secondary, "Test run").enabled(runtime.is_some() && !busy);
-    if busy_button(button, busy).show(ui, p).clicked() && let Some(runtime) = runtime {
+    let mut run = false;
+    let detail = "Prints the OpenCode version in an empty project with Protect host. Needs no sign-in.";
+    setting_row(ui, p, "Test run", detail, |ui| {
+        let button = TextButton::new(ButtonKind::Secondary, if busy { "Running" } else { "Run test" });
+        let button = busy_button(button.enabled(runtime.is_some() && !busy), busy).show(ui, p);
+        run = button.on_disabled_hover_text(if busy { "The test runs" } else { "smolvm has to pass the system checks first" }).clicked();
+    });
+    if run && let Some(runtime) = runtime {
         let job = microvm::test_run(ui.ctx().clone(), runtime.clone(), cfg.clone());
         ui.data_mut(|d| d.insert_temp(id, job));
     }
     if let Some(result) = job.as_ref().and_then(|job| job.get()) {
+        ui.add_space(12.0);
         output_card(ui, p, result);
     }
 }
@@ -164,13 +178,31 @@ pub(crate) fn refresh_setup(ctx: &egui::Context) {
     });
 }
 
-fn status_line(ui: &mut Ui, p: &Palette, icon: Icon, tone: Tone, text: &str) {
-    ui.horizontal_top(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui_row(20.0), ui_row(20.0)), egui::Sense::hover());
-        super::widgets::paint_icon(ui, icon, rect.center(), ui_row(16.0), tone.color(p));
-        let label = ui.add(egui::Label::new(text).wrap());
-        label.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), text));
-    });
+/// The name of a check and what it found. `is_next` marks the one to fix first.
+fn check_line(ui: &mut Ui, p: &Palette, check: &Check, is_next: bool) {
+    const TEXT_LEFT: f32 = 24.0;
+    let (icon, tone) = match check.status {
+        CheckStatus::Done => (Icon::CircleCheck, Tone::Success),
+        CheckStatus::Missing => (Icon::TriangleAlert, Tone::Warning),
+        CheckStatus::Failed => (Icon::CircleX, Tone::Danger),
+        CheckStatus::Unknown => (Icon::Info, Tone::Info),
+    };
+    let width = ui.available_width();
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = width - TEXT_LEFT - if is_next { ui_row(80.0) } else { 0.0 };
+    for (text, weight, color) in [(check.label, Weight::Medium, p.foreground), ("  ", Weight::Regular, p.foreground), (check.detail, Weight::Regular, p.foreground_muted)] {
+        job.append(text, 0.0, egui::TextFormat::simple(ui_font(weight, 13.0), color));
+    }
+    let galley = ui.painter().layout_job(job);
+    let middle = galley.rows.first().map_or(18.0, |row| row.size.y) * 0.5;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, galley.size().y), egui::Sense::hover());
+    paint_icon(ui, icon, rect.min + egui::vec2(8.0, middle), 16.0, tone.color(p));
+    label_at(ui, rect.min + egui::vec2(TEXT_LEFT, 0.0), galley);
+    if is_next {
+        let line = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + middle), egui::vec2(width, ui_row(20.0)));
+        let layout = Layout::right_to_left(Align::Center);
+        badge(&mut ui.new_child(egui::UiBuilder::new().max_rect(line).layout(layout)), p, tone, "Next step");
+    }
 }
 
 fn setup_checks(ui: &mut Ui, p: &Palette, cfg: &Settings, view: &InstallView, action: &mut SettingsAction) {
@@ -181,79 +213,83 @@ fn setup_checks(ui: &mut Ui, p: &Palette, cfg: &Settings, view: &InstallView, ac
         job = ctx.data(|d| d.get_temp(setup_id()));
     }
     let answer = job.as_ref().and_then(|job| job.get());
-    setting_row(ui, p, "System checks", "Checks run on this computer.", |ui| {
+    setting_row(ui, p, "System checks", "What microVMs need on this computer.", |ui| {
         if TextButton::new(ButtonKind::Secondary, "Recheck").icon(Icon::RefreshCw)
             .enabled(answer.is_some()).show(ui, p).clicked()
         {
             refresh_setup(&ctx);
         }
     });
-    if let Some(status) = &view.status {
-        match status {
-            Ok(()) => status_line(ui, p, Icon::CircleCheck, Tone::Success, "Install command finished. Review the system checks."),
-            Err(error) => status_line(ui, p, Icon::CircleX, Tone::Danger, error),
-        }
-    }
-    if view.running {
-        status_line(ui, p, Icon::Info, Tone::Info, "Install running in the terminal.");
-    }
-    if view.terminal && TextButton::new(ButtonKind::Ghost, "View install terminal").show(ui, p).clicked() {
-        action.view_microvm_terminal = true;
-    }
-    let Some(answer) = answer else {
-        loading_row(ui, p, "Checking MicroVM setup");
-        return;
-    };
+    ui.add_space(12.0);
     let setup = match answer {
-        Ok(setup) => setup,
-        Err(error) => {
-            status_line(ui, p, Icon::CircleX, Tone::Danger, error);
-            return;
+        Some(Ok(setup)) => Some(setup),
+        Some(Err(error)) => {
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
+            None
+        }
+        None => {
+            loading_row(ui, p, "Checking this computer");
+            None
         }
     };
+    if let Some(setup) = setup {
+        show_checks(ui, p, cfg, setup);
+    }
+    show_install(ui, p, setup, view, action);
+}
+
+fn show_checks(ui: &mut Ui, p: &Palette, cfg: &Settings, setup: &Setup) {
     let next = setup.checks.iter().find(|check| matches!(check.status, CheckStatus::Missing | CheckStatus::Failed));
-    for check in &setup.checks {
-        let (icon, tone, label) = match check.status {
-            CheckStatus::Done => (Icon::CircleCheck, Tone::Success, "Done"),
-            CheckStatus::Missing => (Icon::TriangleAlert, Tone::Warning, "Missing"),
-            CheckStatus::Failed => (Icon::CircleX, Tone::Danger, "Failed"),
-            CheckStatus::Unknown => (Icon::Info, Tone::Info, "Unknown"),
-        };
-        let prefix = if next.is_some_and(|next| next.id == check.id) { "Next step · " } else { "" };
-        status_line(ui, p, icon, tone, &format!("{prefix}{} · {label}. {}", check.label, check.detail));
-        ui.add_space(4.0);
+    for (at, check) in setup.checks.iter().enumerate() {
+        ui.add_space(if at > 0 { 8.0 } else { 0.0 });
+        check_line(ui, p, check, next.is_some_and(|next| next.id == check.id));
     }
     if let Ok(runtime) = setup.runtime()
         && let Err(reason) = runtime.policy(cfg)
     {
-        status_line(ui, p, Icon::TriangleAlert, Tone::Warning, reason);
+        ui.add_space(12.0);
+        notice(ui, p, Icon::TriangleAlert, Tone::Warning, reason);
     }
-    let Some(install) = &setup.install else {
-        if setup.checks[0].status == CheckStatus::Missing {
-            status_line(ui, p, Icon::Info, Tone::Info, "There is no guided install for this OS and CPU architecture.");
-        }
+}
+
+fn show_install(ui: &mut Ui, p: &Palette, setup: Option<&Setup>, view: &InstallView, action: &mut SettingsAction) {
+    let install = setup.and_then(|setup| setup.install.as_ref());
+    let is_missing = setup.is_some_and(|setup| setup.checks[0].status == CheckStatus::Missing);
+    if install.is_none() && !is_missing && !view.running && !view.terminal && view.status.is_none() {
         return;
-    };
-    ui.add_space(8.0);
-    ui.label(muted(p, format!("Install command for {}", install.shell)));
-    code_well_frame(&p.on_card()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let code = RichText::new(&install.command).font(ui_mono(12.0)).color(p.foreground);
-        ui.add(egui::Label::new(code).wrap().selectable(true));
-    });
+    }
+    row_rule(ui, p);
     let confirmation = ui.make_persistent_id("confirm-smolvm-install");
     let available = view.unavailable.is_none() && !view.running;
-    ui.horizontal(|ui| {
-        if TextButton::new(ButtonKind::Secondary, "Copy").show(ui, p).clicked() {
-            ui.ctx().copy_text(install.command.clone());
+    let (detail, color) = match (&view.status, view.unavailable) {
+        _ if view.running => ("The command runs in the terminal.", p.foreground_muted),
+        (Some(Err(error)), _) => (error.as_str(), p.status_danger),
+        (Some(Ok(())), _) => ("The command finished.", p.foreground_muted),
+        _ if install.is_none() => ("There is no guided install for this system and processor.", p.foreground_muted),
+        (None, Some(reason)) => (reason, p.foreground_muted),
+        (None, None) => ("Runs the command below in a local terminal.", p.foreground_muted),
+    };
+    setting_row_with(ui, p, ("Install smolvm", detail, color), |ui| {
+        if install.is_some() {
+            let label = if view.running { "Installing" } else if view.status.is_some() { "Try again" } else { "Install" };
+            let button = busy_button(TextButton::new(ButtonKind::Primary, label).enabled(available), view.running).show(ui, p);
+            if button.on_disabled_hover_text(view.unavailable.unwrap_or("The command runs in the terminal")).clicked() {
+                ui.data_mut(|d| d.insert_temp(confirmation, true));
+            }
         }
-        let label = if view.status.is_some() { "Retry" } else { "Install" };
-        if TextButton::new(ButtonKind::Primary, label).enabled(available).show(ui, p).clicked() {
-            ui.data_mut(|d| d.insert_temp(confirmation, true));
+        if view.terminal && TextButton::new(ButtonKind::Secondary, "Show terminal").show(ui, p).clicked() {
+            action.view_microvm_terminal = true;
         }
     });
-    if let Some(reason) = view.unavailable {
-        ui.label(muted(p, reason));
+    let Some(install) = install else { return };
+    ui.add_space(8.0);
+    let id = ui.make_persistent_id("smolvm-install-command");
+    let mut open = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    fold_row(ui, p, &format!("Command for {}", install.shell), &mut open, |_| {});
+    ui.data_mut(|d| d.insert_temp(id, open));
+    if open {
+        ui.add_space(6.0);
+        command_box(ui, p, &install.command);
     }
     if ui.data(|d| d.get_temp(confirmation)).unwrap_or(false) {
         if !available {
@@ -261,8 +297,8 @@ fn setup_checks(ui: &mut Ui, p: &Palette, cfg: &Settings, view: &InstallView, ac
             return;
         }
         let answer = confirm_dialog(
-            &ctx, p, "microvm/confirm-install", ui_row(440.0), "Run the smolvm install command?",
-            |ui| { ui.label("TPUI will open a local terminal and run the displayed command. Enter any sudo password directly in that terminal."); },
+            ui.ctx(), p, "microvm/confirm-install", ui_row(440.0), "Install smolvm?",
+            |ui| { ui.label("TPUI opens a local terminal and runs the command shown on this page. If it asks for your password, enter it in that terminal."); },
             TextButton::new(ButtonKind::Primary, "Run in terminal"),
         );
         if answer.is_some() {
@@ -301,10 +337,11 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, view: &Inst
             action.config_changed = true;
         }
     });
-    status_line(
-        ui, p, Icon::TriangleAlert, Tone::Warning,
-        "With Allow, agents can read hidden workspace files such as .env and send their contents over the network.",
-    );
+    if !cfg.offline {
+        ui.add_space(12.0);
+        let text = "Agents can read hidden workspace files such as .env and send their contents over the network.";
+        notice(ui, p, Icon::TriangleAlert, Tone::Warning, text);
+    }
     action.config_changed |= limits(ui, p, &mut cfg.limits);
     row_rule(ui, p);
     let mut field = |label: &str, value: &mut String, hint: &str| {
@@ -330,14 +367,19 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, cfg: &mut Settings, view: &Inst
         "Non-interactive command",
     );
     action.config_changed |= image_field(ui, p, cfg);
-    ui.add_space(8.0);
-    alpine_notice(ui, p);
     if cfg.image == DEFAULT_IMAGE {
+        ui.add_space(8.0);
         default_image_details(ui, p);
+        ui.add_space(12.0);
+        alpine_notice(ui, p);
+        row_rule(ui, p);
         image_test(ui, p, cfg);
+        row_rule(ui, p);
         image_release(ui, p);
     }
+    row_rule(ui, p);
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(8.0);
         guide_button(ui, p, "Login guide", LOGIN_GUIDE);
         guide_button(ui, p, "Optional local build", LOCAL_BUILD);
         guide_button(ui, p, "Setup and isolation limits", GUIDE);
@@ -789,6 +831,49 @@ mod tests {
     }
 
     #[test]
+    fn the_install_command_unfolds_and_is_asked_about_before_it_runs() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let mut setup = microvm::test_setup();
+        setup.install = Some(microvm::install::Install { shell: "sh", command: "fetch smolvm".into() });
+        let mut action = SettingsAction::default();
+        let mut time = 0.0;
+        let mut frame = |events, action: &mut SettingsAction| {
+            time += 0.5;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| show_install(ui, &state.palette, Some(&setup), &InstallView::default(), action));
+            out.textures_delta.clear();
+            let texts = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect().center())),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        let mut click = |label: &str, action: &mut SettingsAction| {
+            let shown = frame(vec![], action);
+            let pos = shown.iter().find(|(text, _)| text == label).unwrap_or_else(|| panic!("no {label:?} in {shown:?}")).1;
+            let button = |pressed| egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true)], action);
+            frame(vec![button(false)], action);
+            frame(vec![], action)
+        };
+        let shown = click("Command for sh", &mut action);
+        assert!(shown.iter().any(|(text, _)| text == "fetch smolvm"), "{shown:?}");
+        let shown = click("Command for sh", &mut action);
+        assert!(!shown.iter().any(|(text, _)| text == "fetch smolvm"), "{shown:?}");
+        click("Install", &mut action);
+        assert!(action.install_microvm.is_none(), "it ran without the question");
+        click("Run in terminal", &mut action);
+        assert_eq!(action.install_microvm.map(|install| install.command).as_deref(), Some("fetch smolvm"));
+    }
+
+    #[test]
     fn settings_warn_about_alpine_and_show_download_recovery() {
         let (ctx, state) = crate::ui::tests::test_ctx_and_state();
         let input = egui::RawInput {
@@ -804,7 +889,7 @@ mod tests {
         let visible = |label| out.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.text().contains(label)
         ));
-        assert!(visible("glibc-only programs won't run on Alpine"));
+        assert!(visible("Programs that need glibc do not run there"));
         assert!(visible("Image download failed"));
         assert!(visible("Optional local build"));
         assert!(visible(error));
