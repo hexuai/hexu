@@ -2,6 +2,8 @@
 
 [Charts & full tables, 1 → 100B](../performance/benchmarks/turso-vs-sqlite.html) · [JSON](../performance/benchmarks/turso-vs-sqlite.json).
 
+[All documentation](../README.md) · [Verdict](#verdict) · [Compatibility](#blocking-bugs-crashes--compatibility-gaps) · [Queries](#exhaustive-52-query-paseo--tpui-production-sql-audit) · [Server tests](#real-paseo-server-test-suite-matrix-14-suites-48-runs) · [Scaling](#12-decade-scaling-study-1--100b-objects-across-all-13-object-types) · [Recommendations](#recommendations) · [Reproduction](#reproduction)
+
 ## Verdict
 
 **Keep upstream SQLite 3.55.0 (`node:sqlite` in daemon, `rusqlite` in TPUI). Do not migrate to `turso 0.8.4` (`tursodatabase/turso`) or `libsql` (`tursodatabase/libsql`).**
@@ -107,4 +109,4 @@ Compiled Paseo TS stores (8 stores: `WorkspaceRegistryTable`, `AgentStorageTable
 
 ## Reproduction
 
-`bun scripts/turso-vs-sqlite-report.ts` (gitignored scratch harnesses in `.scratch/turso-bench/`: `rs/`, `rs-libsql/`, `js/{turso,libsql}-node-sqlite-shim.mjs`, `js/run-paseo-suite{,-libsql}.ts`, `js/paseo-actual-queries-audit.ts`, `js/paseo-js-scale.ts`, `js/paseo-real-stores-scale.ts`).
+The [report script](../../scripts/turso-vs-sqlite-report.ts) needs local measurements that the repository does not include. Use the linked JSON for the recorded results. To regenerate the report, run `bun scripts/turso-vs-sqlite-report.ts` only after collecting data with the scratch harnesses in `.scratch/turso-bench/`: `rs/`, `rs-libsql/`, `js/{turso,libsql}-node-sqlite-shim.mjs`, `js/run-paseo-suite{,-libsql}.ts`, `js/paseo-actual-queries-audit.ts`, `js/paseo-js-scale.ts`, `js/paseo-real-stores-scale.ts`.

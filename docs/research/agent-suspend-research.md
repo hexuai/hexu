@@ -2,6 +2,8 @@
 
 Checked 2026-12-29. Goal: save running agents + child processes, reboot into a new host kernel, resume same processes (untested with TurboPaseo). Sources: **Host** = read-only checks on the dev host (CachyOS, kernel 7.4.0, `v0.23.0-tp-6`); **Code** = pinned Paseo `6634e555f`; **Published** = linked docs (unverified).
 
+[All documentation](../README.md) · [Recommendation](#recommendation) · [Restart recovery](#restart-recovery-today) · [Options](#options) · [VM limits](#limits-of-any-virtual-machine) · [Test plan](#test-plan)
+
 ## Recommendation
 
 Run daemon, agents, and repos in 1 KVM VM (connected from TPUI as a remote host) and suspend before reboot:

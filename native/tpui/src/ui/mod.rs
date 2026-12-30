@@ -2574,6 +2574,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || egui::Popup::is_any_open(ctx);
     let on_board = on_board(state);
     let slash_searches = !on_board && !editing;
+    let search_escape = state.active_view == ActiveView::Settings
+        && !state.dictation.is_recording()
+        && !state.dictation.is_transcribing()
+        && settings::search_wants_escape(ctx);
     // Its form goes from one question to the next with the keys for Back and Forward.
     let asks_questions = state.pending_permissions_for_selected().iter().any(|request| request.questions().is_some());
 
@@ -2745,6 +2749,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         // nothing open.
         if !state.command_center.open
             && !overlay_open
+            && !search_escape
             && i.consume_key(Modifiers::NONE, Key::Escape)
         {
             if state.dictation.is_recording() || state.dictation.is_transcribing() {
@@ -3316,6 +3321,22 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         }]
+    }
+
+    #[test]
+    fn escape_clears_settings_search_and_keeps_it_ready_for_typing() {
+        use crate::config::SettingsLevel;
+        let (ctx, mut state) = test_ctx_and_state();
+        state.active_view = ActiveView::Settings;
+        state.config.settings_level = SettingsLevel::Simple;
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, press_with(Key::F, Modifiers::COMMAND));
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("sidebar".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Settings);
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("bubble".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::Enter));
+        assert_eq!(state.config.settings_level, SettingsLevel::Standard);
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 Fixes found in external projects during this work, with verification status.
 
+[All documentation](../README.md) · [Paseo findings](#findings-in-paseo) · [Verification](#verification-pass-of-2026-11-10) · [Sandboxed agents](#agents-in-a-sandbox-2026-12-29)
+
 ## Sent and checked (2026-11-10)
 
 - **ws 8.20.0 (`emitErrorAndClose`, `lib/websocket.js`):** JSDoc `@param {Error} The error to emit` omits param name (`err` untyped in TS/scriptc; also `senderOnError` on `master` 8.22.2). Fix: `@param {Error} err The error to emit`. Sent: https://github.com/websockets/ws/pull/2356.

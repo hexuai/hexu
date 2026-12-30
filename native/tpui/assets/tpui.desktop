@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=turbopaseo
+Name=TurboPaseo
 GenericName=AI Agent Workspace
 Comment=Fast native desktop client for the Paseo daemon
 Exec=tpui

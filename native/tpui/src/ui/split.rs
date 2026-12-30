@@ -1856,7 +1856,7 @@ mod tests {
         let (ctx, mut state, _cmd_rx, _br_rx) = unified_split_fixture();
         state.show_left_sidebar = false;
         state.show_right_explorer = true;
-        state.right_explorer_width = 400.0;
+        state.right_explorer_width = 450.0;
         state.explorer.active_tab = ExplorerTab::Cua;
         let right_edge = Pos2::new(820.0, 400.0);
 
