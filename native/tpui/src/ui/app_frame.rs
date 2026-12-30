@@ -172,6 +172,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         };
         if !wizard.show(ui, state) {
             state.setup = Some(wizard);
+            accounts::show_account_dialog(&ctx, state);
         }
         show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0));
         if win2k || winxp {

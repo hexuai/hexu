@@ -28,11 +28,11 @@ pub(super) fn language_of(locale: &str) -> Option<String> {
 
 pub(super) fn show(ui: &mut Ui, p: &Palette, state: &mut AppState, computer: &Computer, advanced: &mut bool) {
     let ConnectionState::Connected(info) = &state.connection else {
-        ui.label(muted(p, "No daemon connected. Finish setup to open connection settings, then choose Voice."));
+        ui.label(muted(p, "Connect this computer to set up dictation, or continue and open Voice later."));
         return;
     };
     if !state.features().speech_settings {
-        ui.label(muted(p, "This daemon needs an update to support speech settings."));
+        ui.label(muted(p, "Update the connected computer to enable dictation."));
         return;
     }
     let host = info.hostname.clone();
@@ -74,7 +74,8 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, state: &mut AppState, computer: &Co
         };
         ui.label(muted(p, format!("These settings save at once on {host}, even if you discard the rest. {place}")));
     } else {
-        *advanced = true;
+        ui.label(muted(p, "Voice settings aren’t ready yet. You can continue and open Voice later."));
+        return;
     }
     if *advanced {
         ui.add_space(24.0);
@@ -175,8 +176,8 @@ fn show_model(
         let detail = match (&models.error, best) {
             (Some(error), _) => error.clone(),
             (None, _) if !models.loaded => "Loading the models".to_owned(),
-            (None, Some(_)) => "The chosen model is not available on this daemon.".to_owned(),
-            (None, None) => "This daemon has no models for dictation.".to_owned(),
+            (None, Some(_)) => "The chosen model is not available on this computer.".to_owned(),
+            (None, None) => "This computer has no models for dictation.".to_owned(),
         };
         setting_row(ui, p, "No model", &detail, |ui| {
             let picks = best.is_some() && !is_locked;
