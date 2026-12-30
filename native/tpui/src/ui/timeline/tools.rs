@@ -97,7 +97,7 @@ pub(super) fn show_reasoning(
             };
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| md.render(ui, &ctx.p.on_card(), style, ctx.cwd));
+                .show(ui, |ui| md.render_with_images(ui, &ctx.p.on_card(), style, ctx.cwd, None, Some(ctx.images())));
         });
     });
     if clicked {

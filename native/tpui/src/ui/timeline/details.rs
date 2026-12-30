@@ -38,6 +38,7 @@ pub(super) fn detail_repeats(detail: &ToolCallDetail, summary: &str) -> bool {
 /// How [`show_tool_detail`] lays out its text.
 #[derive(Clone, Copy)]
 pub struct DetailStyle<'a> {
+    pub images: Option<crate::media::DaemonImages<'a>>,
     pub p: &'a Palette,
     /// Paths inside it are shown relative to it.
     pub cwd: Option<&'a str>,
@@ -63,6 +64,7 @@ impl DetailStyle<'_> {
 
 pub(in crate::ui) fn show_markdown(ui: &mut Ui, p: &Palette, text: &str, style: MdStyle, cwd: Option<&str>) {
     let detail_style = DetailStyle {
+        images: None,
         p,
         cwd,
         font_size: style.font_size,
@@ -470,7 +472,7 @@ mod tests {
             new_string: Some(format!("short\n{}", "x".repeat(200))),
             ..Default::default()
         };
-        let style = DetailStyle { p: &p, cwd: None, font_size: 15.0, code_font_size: 12.0, wrap: false, raw: false };
+        let style = DetailStyle { images: None, p: &p, cwd: None, font_size: 15.0, code_font_size: 12.0, wrap: false, raw: false };
         for scroll in [0.0, 150.0, 1000.0] {
             let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
@@ -503,7 +505,7 @@ mod tests {
         };
         assert_eq!(detail.diff_stats(), (1, 1));
 
-        let style = DetailStyle { p: &p, cwd: None, font_size: 15.0, code_font_size: 12.0, wrap: false, raw: false };
+        let style = DetailStyle { images: None, p: &p, cwd: None, font_size: 15.0, code_font_size: 12.0, wrap: false, raw: false };
         let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
         let mut output = ctx.run_ui(input, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -561,6 +563,7 @@ mod tests {
             ..Default::default()
         };
         let style = DetailStyle {
+            images: None,
             p: &p,
             cwd: None,
             font_size: 15.0,
@@ -656,7 +659,7 @@ mod tests {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
         let p = Palette::for_theme(crate::theme::ThemeKind::Light);
-        let style = DetailStyle { p: &p, cwd: None, font_size: 14.0, code_font_size: 12.0, wrap: true, raw: false };
+        let style = DetailStyle { images: None, p: &p, cwd: None, font_size: 14.0, code_font_size: 12.0, wrap: true, raw: false };
         let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
         let mut drew = false;
         let mut output = ctx.run_ui(input, |ui| {
