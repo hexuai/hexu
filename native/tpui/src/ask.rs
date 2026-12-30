@@ -43,13 +43,15 @@ impl DatabaseCompactMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     PluginRegistry,
+    CheckPluginUpdates,
+    UpdatePlugin { id: String, proposal: Value },
     InstallPlugin(String),
     /// Keep a typed command locally until the plugin answers.
-    Daybreak { agent_id: String, value: bool, command: Option<String> },
+    Daybreak { agent_id: String, value: bool, command: Option<String>, seq: u64 },
     /// The messages waiting for an agent, and every change of them from now on.
     Queue { agent_id: String },
     /// Takes a waiting message back, into the message box if it is to be edited.
-    WithdrawQueued { agent_id: String, message_id: String, edit: bool },
+    WithdrawQueued { agent_id: String, message_id: String, edit: bool, fallback_text: Option<String> },
     /// Sends a waiting message now.
     PromoteQueued { agent_id: String, message_id: String, interrupt: bool },
     Commands(CommandTarget),
@@ -86,11 +88,15 @@ pub enum Ask {
     BugTriageCreateWorkspace { case_id: String, project_id: String, path: String, title: String },
     /// Updates the title of an existing Bug Reports workspace when triage or issue filing refines it.
     BugTriageRenameWorkspace { workspace_id: String, title: String },
+    /// Requests a short-lived ticket to open a multiplexed TCP network tunnel to the daemon.
+    NetworkTunnelTicket,
 }
 
 impl Ask {
     pub fn message(&self, request_id: &str) -> String {
         let mut message = match self {
+            Self::CheckPluginUpdates => json!({"type":"plugin.source.update.preview.request"}),
+            Self::UpdatePlugin { proposal, .. } => json!({"type":"plugin.source.update.apply.request", "proposals":[proposal]}),
             Self::PluginRegistry => json!({"type": "plugin.registry.list.request"}),
             Self::InstallPlugin(source) => json!({"type": "plugin.source.install.request", "source": source}),
             Self::Daybreak { agent_id, value, .. } => {
@@ -227,6 +233,9 @@ impl Ask {
                 "workspaceId": workspace_id,
                 "title": title,
             }),
+            Self::NetworkTunnelTicket => json!({
+                "type": "network.tunnel.create_ticket.request",
+            }),
         };
         message["requestId"] = json!(request_id);
         // The daemon takes an absent field for "not given", and refuses null.
@@ -252,6 +261,15 @@ mod tests {
     fn sent(ask: &Ask) -> Value {
         let text = ask.message("r1");
         serde_json::from_str::<Value>(&text).unwrap()["message"].clone()
+    }
+
+    #[test]
+    fn plugin_updates_round_trip_the_reviewed_target() {
+        let proposal = json!({"id":"tool","expected":{"revision":"1.0.0"},"target":{"version":"1.1.0"}});
+        assert_eq!(sent(&Ask::CheckPluginUpdates),
+            json!({"type":"plugin.source.update.preview.request","requestId":"r1"}));
+        assert_eq!(sent(&Ask::UpdatePlugin {id:"tool".into(), proposal:proposal.clone()}),
+            json!({"type":"plugin.source.update.apply.request","requestId":"r1","proposals":[proposal]}));
     }
 
     #[test]
@@ -409,6 +427,17 @@ mod tests {
                 "requestId": "r1",
                 "workspaceId": "wks_1",
                 "title": "#42 Tab strip jumps",
+            })
+        );
+    }
+
+    #[test]
+    fn network_tunnel_ticket_request_serializes_wire_type() {
+        assert_eq!(
+            sent(&Ask::NetworkTunnelTicket),
+            json!({
+                "type": "network.tunnel.create_ticket.request",
+                "requestId": "r1",
             })
         );
     }

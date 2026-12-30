@@ -31,6 +31,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub plugin_source_installation: bool,
     #[serde(default)]
+    pub plugin_source_updates: bool,
+    #[serde(default)]
     pub plugin_subscriptions: bool,
     #[serde(default)]
     pub provider_switching: bool,
@@ -74,6 +76,12 @@ pub struct ServerFeatures {
     /// Daemon supports `daemon.database.compact.request` maintenance RPC.
     #[serde(default)]
     pub database_compaction: bool,
+    /// Daemon supports `network.tunnel.create_ticket.request` and binary TCP tunneling.
+    #[serde(default)]
+    pub network_tunnel: bool,
+    /// Daemon supports reverse loopback listeners (`ReverseListen`) over network tunnels.
+    #[serde(default)]
+    pub reverse_network_tunnel: bool,
     #[serde(default)]
     pub turbopaseo: u8,
 }
@@ -3392,6 +3400,14 @@ impl CreateAgentParams {
 }
 
 pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> String {
+    build_create_agent_with_key(request_id, params, None)
+}
+
+pub fn build_create_agent_with_key(
+    request_id: &str,
+    params: &CreateAgentParams,
+    idempotency_key: Option<&str>,
+) -> String {
     let mut config = json!({
         "provider": params.provider,
         "cwd": params.cwd,
@@ -3417,6 +3433,9 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
         "config": config,
         "subscribe": true
     });
+    if let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) {
+        msg["idempotencyKey"] = json!(key);
+    }
     if let Some(ref agent_id) = params.agent_id {
         msg["agentId"] = json!(agent_id);
     }
@@ -3488,6 +3507,7 @@ pub struct CreateWorkspaceParams {
     pub source: WorkspaceSource,
     pub title: Option<String>,
     pub agent: Option<CreateAgentParams>,
+    pub idempotency_key: Option<String>,
 }
 
 /// A branch a new worktree can start from.
@@ -3520,6 +3540,14 @@ pub struct GithubRepoItem {
 }
 
 pub fn build_workspace_create(request_id: &str, params: &CreateWorkspaceParams) -> String {
+    build_workspace_create_with_key(request_id, params, params.idempotency_key.as_deref())
+}
+
+pub fn build_workspace_create_with_key(
+    request_id: &str,
+    params: &CreateWorkspaceParams,
+    idempotency_key: Option<&str>,
+) -> String {
     let source = match &params.source {
         WorkspaceSource::Directory { path, project_id } => {
             let mut s = json!({
@@ -3570,6 +3598,9 @@ pub fn build_workspace_create(request_id: &str, params: &CreateWorkspaceParams) 
         "subscribe": true,
         "source": source,
     });
+    if let Some(key) = idempotency_key.filter(|k| !k.trim().is_empty()) {
+        msg["idempotencyKey"] = json!(key);
+    }
     if let Some(title) = params
         .title
         .as_deref()
@@ -3721,21 +3752,47 @@ pub fn build_dictation_stream_cancel(dictation_id: &str) -> String {
 }
 
 pub fn build_set_model(request_id: &str, agent_id: &str, model_id: Option<&str>) -> String {
-    wrap_session(json!({
+    build_set_model_for_provider(request_id, agent_id, model_id, None)
+}
+
+pub fn build_set_model_for_provider(
+    request_id: &str,
+    agent_id: &str,
+    model_id: Option<&str>,
+    expected_provider: Option<&str>,
+) -> String {
+    let mut msg = json!({
         "type": "set_agent_model_request",
         "requestId": request_id,
         "agentId": agent_id,
         "modelId": model_id
-    }))
+    });
+    if let Some(provider) = expected_provider.filter(|p| !p.is_empty()) {
+        msg["expectedProvider"] = json!(provider);
+    }
+    wrap_session(msg)
 }
 
 pub fn build_set_mode(request_id: &str, agent_id: &str, mode_id: &str) -> String {
-    wrap_session(json!({
+    build_set_mode_for_provider(request_id, agent_id, mode_id, None)
+}
+
+pub fn build_set_mode_for_provider(
+    request_id: &str,
+    agent_id: &str,
+    mode_id: &str,
+    expected_provider: Option<&str>,
+) -> String {
+    let mut msg = json!({
         "type": "set_agent_mode_request",
         "requestId": request_id,
         "agentId": agent_id,
         "modeId": mode_id
-    }))
+    });
+    if let Some(provider) = expected_provider.filter(|p| !p.is_empty()) {
+        msg["expectedProvider"] = json!(provider);
+    }
+    wrap_session(msg)
 }
 
 pub fn build_set_thinking(
@@ -3743,12 +3800,25 @@ pub fn build_set_thinking(
     agent_id: &str,
     thinking_option_id: Option<&str>,
 ) -> String {
-    wrap_session(json!({
+    build_set_thinking_for_provider(request_id, agent_id, thinking_option_id, None)
+}
+
+pub fn build_set_thinking_for_provider(
+    request_id: &str,
+    agent_id: &str,
+    thinking_option_id: Option<&str>,
+    expected_provider: Option<&str>,
+) -> String {
+    let mut msg = json!({
         "type": "set_agent_thinking_request",
         "requestId": request_id,
         "agentId": agent_id,
         "thinkingOptionId": thinking_option_id
-    }))
+    });
+    if let Some(provider) = expected_provider.filter(|p| !p.is_empty()) {
+        msg["expectedProvider"] = json!(provider);
+    }
+    wrap_session(msg)
 }
 
 pub fn build_permission_response(

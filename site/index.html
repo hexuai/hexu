@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <title>TurboPaseo: a native Rust desktop for your coding agents</title>
 <meta name="description" content="TPUI is a full native Rust rewrite of the Paseo desktop app, without Electron or a WebView. TurboPaseo pairs it with an experimental daemon that runs without Node.js.">
 <meta name="color-scheme" content="light dark">
@@ -19,7 +19,9 @@
 <link rel="icon" type="image/png" href="images/logo.png">
 <link rel="preload" href="assets/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/tour.css">
 <script src="assets/copy.js" defer></script>
+<script src="assets/tour.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -41,7 +43,9 @@
 <section class="hero wrap">
   <h1>A native Rust desktop for your coding agents</h1>
   <div class="lead">
-    <p><strong>TPUI is a full, fresh native Rust rewrite of the <a href="https://github.com/getpaseo/paseo">Paseo</a> desktop app</strong>, drawn on the GPU with egui and wgpu. It does not wrap Electron or a WebView. Run Claude Code, Codex, OpenCode and other agents side by side, and review what they change.</p>
+    <div><p><strong>TPUI is a full, fresh native Rust rewrite of the <a href="https://github.com/getpaseo/paseo">Paseo</a> desktop app</strong>, drawn on the GPU with egui and wgpu. It does not wrap Electron or a WebView. Run Claude Code, Codex, OpenCode and other agents side by side, and review what they change.</p>
+      <a class="tour-link" href="#tour" hidden><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M9 6.8v10.4l8-5.2z"/></svg>Take the interactive tour</a>
+    </div>
     <div class="get">
       <div class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh</code></pre></div>
       <p>Installs TPUI and the native daemon on Linux x64, and the daemon on macOS. <a href="#install">Windows and other downloads</a></p>
@@ -51,6 +55,24 @@
     {{hero TPUI with agents grouped by project on the left, a running conversation in the middle and its diff on the right}}
     <figcaption>TPUI with demo data, as on all screenshots here</figcaption>
   </figure>
+</section>
+
+<section id="tour" class="wrap" aria-labelledby="tour-title" tabindex="0" hidden>
+  <div class="transport">
+    <h2 id="tour-title">Feature Tour</h2>
+    <button type="button" data-prev aria-label="Previous chapter" title="Previous chapter (Left)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h2v14H5zm14 0L8 12l11 7z"/></svg>
+    </button>
+    <button type="button" data-play aria-label="Play tour" title="Play or pause (Space)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/><path d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg>
+    </button>
+    <button type="button" data-next aria-label="Next chapter" title="Next chapter (Right)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5h2v14h-2zM5 5l11 7-11 7z"/></svg>
+    </button>
+    <div class="track" aria-hidden="true"><div></div></div>
+    <span class="clock"></span>
+  </div>
+  {{tour}}
 </section>
 
 <section class="parts wrap" aria-labelledby="parts">
@@ -147,7 +169,7 @@
 <section class="themes" id="themes" aria-labelledby="themes-title">
   <div class="wrap intro">
     <h2 id="themes-title">Make it look like another desktop</h2>
-    <p>TPUI has light and dark themes, and three that borrow from other systems. Hover over a theme in the palette to preview it. <a href="doc:tpui.md#appearance-and-motion">Appearance and motion</a></p>
+    <p>TPUI has light and dark themes and desktop styles including Windows XP Luna. Hover over a theme in the palette to preview it. <a href="doc:tpui.md#appearance-and-motion">Appearance and motion</a></p>
     {{theme-note}}
   </div>
   {{glass vista-aero | Windows Vista Aero | Dark sapphire glass over teal and emerald aurora ribbons, with diagonal streaks and a hard line of gloss across the controls.}}

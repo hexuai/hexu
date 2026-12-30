@@ -18,7 +18,7 @@ use crate::config::{
 };
 use crate::icons::Icon;
 use crate::mono_font;
-use crate::plugin_aot::{AotPluginStatusView, AotPluginTheme};
+use crate::plugin_aot::{AotPluginHost, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{DaemonRelayStatus, WorktreeSettings};
 use crate::session::{recall, remember};
@@ -272,8 +272,8 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchHit] = &[
     SettingsSearchHit {
         section: SettingsSection::Sidebar,
         title: "Sidebar",
-        subtitle: "Workspace density, sorting, branch names, agents, subagents, CPU use, and nested projects.",
-        keywords: "sidebar density compact comfortable sort workspaces subagents cpu nested projects",
+        subtitle: "Workspace density, sorting, branch names, Manager pin/name, agents, subagents, CPU use, and nested projects.",
+        keywords: "sidebar density compact comfortable sort workspaces manager pinned name subagents cpu nested projects",
         minimum_level: SettingsLevel::Standard,
     },
     SettingsSearchHit {
@@ -436,7 +436,8 @@ fn search_settings(query: &str, level: SettingsLevel) -> Vec<SettingsSearchHit> 
 pub enum PluginAction {
     Browse,
     Install(String),
-    RefreshList,
+    CheckUpdates,
+    Update(String),
     SetEnabled(String, bool),
     Reload(String),
     Remove(String),
@@ -445,6 +446,7 @@ pub enum PluginAction {
     CompileAot(String),
     CompileAllAot,
     OpenAotScreen(String, String),
+    ConfigureComputerUse,
     OpenPage(ActiveView),
     ApplyPluginTheme(AotPluginTheme),
 }
@@ -457,8 +459,7 @@ pub struct PluginsView<'a> {
     pub plugins: &'a [PluginListItem],
     pub catalog: &'a [PluginCatalogEntry],
     pub logs: &'a HashMap<String, Vec<PluginLogEntry>>,
-    pub aot_statuses: &'a [AotPluginStatusView],
-    pub aot_themes: &'a [(String, AotPluginTheme)],
+    pub aot: &'a AotPluginHost,
 }
 
 /// Voice state passed into Settings → Voice (borrows `DaemonConfig` via `DaemonView`).
@@ -479,6 +480,7 @@ pub struct SettingsAction {
     pub connect_host: Option<SavedHost>,
     pub lan_action: Option<LanSettingsAction>,
     pub config_changed: bool,
+    pub manager_name_changed: bool,
     pub restart: bool,
     pub check_updates: bool,
     pub install_tpui_update: bool,
@@ -588,6 +590,93 @@ pub fn open_budgets_section() {
 /// Makes the Experimental section the one the Settings screen opens on.
 pub fn open_experimental_section() {
     remember(SECTION_KEY, SettingsSection::Experimental);
+}
+
+/// Opens the target Settings section and ensures the required settings level is visible.
+pub fn open_section_for_target(target: &str, level: &mut SettingsLevel) -> bool {
+    let lower = target.trim().to_ascii_lowercase();
+    let section = if lower.starts_with("settings.plugin.") || lower == "settings.plugins" {
+        SettingsSection::Plugins
+    } else {
+        match lower.as_str() {
+            "settings.theme"
+            | "settings.terminal_style"
+            | "settings.window_titlebar"
+            | "settings.titlebar"
+            | "settings.zen_mode"
+            | "settings.motion"
+            | "settings.vsync"
+            | "settings.max_fps" => SettingsSection::Appearance,
+            "settings.ui_font_size"
+            | "settings.content_font_size"
+            | "settings.code_font_size"
+            | "settings.terminal_font_size"
+            | "settings.terminal_font"
+            | "settings.mono_font"
+            | "settings.content_width" => SettingsSection::Typography,
+            "settings.density"
+            | "settings.sidebar"
+            | "settings.manager_pinned"
+            | "settings.manager_name" => SettingsSection::Sidebar,
+            "settings.chat" | "settings.send_shortcut" => SettingsSection::Chat,
+            "settings.notifications" => SettingsSection::Notifications,
+            "settings.voice" => SettingsSection::Voice,
+            "settings.agents" => SettingsSection::Agents,
+            "settings.budgets" => SettingsSection::Budgets,
+            "settings.local_daemon" => SettingsSection::LocalDaemon,
+            "settings.git" => SettingsSection::Git,
+            "settings.doctor" => SettingsSection::Doctor,
+            "settings.experimental"
+            | "settings.experimental_aot_plugins"
+            | "settings.experimental_plugin_catalog" => SettingsSection::Experimental,
+            "settings.updates" => SettingsSection::Updates,
+            _ => return false,
+        }
+    };
+    let min_level = section.minimum();
+    if *level < min_level {
+        *level = min_level;
+    }
+    if lower == "settings.mono_font" || lower == "settings.terminal_font" {
+        if *level < SettingsLevel::Standard {
+            *level = SettingsLevel::Standard;
+        }
+    }
+    remember(SECTION_KEY, section);
+    true
+}
+
+fn ping_row<R>(ui: &mut Ui, target: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let inner = ui.scope(body);
+    super::ping::mark(ui, target, inner.response.rect);
+    inner.inner
+}
+
+/// Selects a Settings section by its normalized name for `paseo-manager` UI navigation.
+pub fn open_section_by_name(name: &str) -> bool {
+    let section = match name.trim().to_ascii_lowercase().as_str() {
+        "appearance" | "theme" => SettingsSection::Appearance,
+        "typography" | "fonts" | "text" => SettingsSection::Typography,
+        "chat" | "composer" => SettingsSection::Chat,
+        "notifications" | "alerts" => SettingsSection::Notifications,
+        "better_paseo" | "better-paseo" => SettingsSection::BetterPaseo,
+        "sidebar" => SettingsSection::Sidebar,
+        "agents" | "providers" => SettingsSection::Agents,
+        "voice" | "dictation" => SettingsSection::Voice,
+        "skills" => SettingsSection::Skills,
+        "budgets" => SettingsSection::Budgets,
+        "git" | "worktrees" => SettingsSection::Git,
+        "bug_reports" | "bug-reports" => SettingsSection::BugReports,
+        "plugins" => SettingsSection::Plugins,
+        "connection" | "hosts" => SettingsSection::Connection,
+        "local_daemon" | "local-daemon" | "daemon" => SettingsSection::LocalDaemon,
+        "doctor" => SettingsSection::Doctor,
+        "experimental" | "labs" | "preview" => SettingsSection::Experimental,
+        "updates" => SettingsSection::Updates,
+        _ => return false,
+    };
+    remember(SECTION_KEY, section);
+    true
 }
 
 /// This build, and whether a new one waits.
@@ -882,7 +971,9 @@ fn show_section_body(
     ui.spacing_mut().item_spacing.y = 0.0;
     match section {
         SettingsSection::Appearance => {
-            show_appearance_section(ui, config, p, plugins_view.aot_themes, action)
+            let mut themes = plugins_view.aot.all_themes();
+            themes.retain(|(id, _)| config.uses_compiled_plugin_ui(id));
+            show_appearance_section(ui, config, p, &themes, action)
         }
         SettingsSection::Typography => show_typography_section(ui, config, p, action),
         SettingsSection::Chat => show_chat_section(ui, config, p, action),
@@ -1071,12 +1162,14 @@ fn show_experimental_section(
     p: &Palette,
     action: &mut SettingsAction,
 ) {
-    section_heading(
-        ui,
-        p,
-        "Experimental",
-        "Opt-in features under active development.",
-    );
+    ping_row(ui, "settings.experimental", |ui| {
+        section_heading(
+            ui,
+            p,
+            "Experimental",
+            "Opt-in features under active development.",
+        );
+    });
     notice(
         ui,
         p,
@@ -1126,16 +1219,19 @@ fn show_experimental_section(
             if idx > 0 {
                 row_rule(ui, p);
             }
-            ui.push_id(feature.id, |ui| {
-                let mut is_on = (feature.get)(config);
-                setting_row(ui, p, feature.title, feature.description, |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if toggle_switch(ui, p, &mut is_on, feature.title) {
-                        (feature.set)(config, is_on);
-                        (feature.on_toggle)(is_on, action);
-                        action.config_changed = true;
-                    }
-                    badge(ui, p, Tone::Warning, "Experimental");
+            let target = format!("settings.{}", feature.id);
+            ping_row(ui, &target, |ui| {
+                ui.push_id(feature.id, |ui| {
+                    let mut is_on = (feature.get)(config);
+                    setting_row(ui, p, feature.title, feature.description, |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if toggle_switch(ui, p, &mut is_on, feature.title) {
+                            (feature.set)(config, is_on);
+                            (feature.on_toggle)(is_on, action);
+                            action.config_changed = true;
+                        }
+                        badge(ui, p, Tone::Warning, "Experimental");
+                    });
                 });
             });
         }
@@ -1149,7 +1245,9 @@ fn show_appearance_section(
     plugin_themes: &[(String, AotPluginTheme)],
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Theme", "Auto follows the system appearance.");
+    ping_row(ui, "settings.theme", |ui| {
+        section_heading(ui, p, "Theme", "Auto follows the system appearance.");
+    });
     const GAP: f32 = 12.0;
     let width = ui.available_width();
     let cols = if width >= 460.0 { 3 } else { 2 };
@@ -1220,47 +1318,53 @@ fn show_appearance_section(
                 config.titlebar_style.description()
             };
             let choices = TitlebarStyle::ALL.map(|style| (style, style.label()));
-            setting_row(ui, p, "Window titlebar", detail, |ui| {
-                if let Some(style) = segmented_control(ui, p, &choices, config.titlebar_style)
-                    && style != config.titlebar_style
-                {
-                    config.titlebar_style = style;
-                    action.config_changed = true;
-                }
+            ping_row(ui, "settings.window_titlebar", |ui| {
+                setting_row(ui, p, "Window titlebar", detail, |ui| {
+                    if let Some(style) = segmented_control(ui, p, &choices, config.titlebar_style)
+                        && style != config.titlebar_style
+                    {
+                        config.titlebar_style = style;
+                        action.config_changed = true;
+                    }
+                });
             });
         });
     }
     section_gap(ui);
-    section_heading(
-        ui,
-        p,
-        "Terminal style",
-        "Color scheme for terminal tabs, split panes, and the quick terminal.",
-    );
-    ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-    for row in TerminalTheme::ALL.chunks(cols) {
-        ui.horizontal(|ui| {
-            for (col, &preset) in row.iter().enumerate() {
-                let selected = config.terminal_theme == preset;
-                let card_w = left(col + 1) - left(col) - GAP;
-                let preview = TerminalPalette::resolve(preset, p);
-                if terminal_theme_card(ui, preset, &preview, selected, card_w, p).clicked()
-                    && !selected
-                {
-                    config.terminal_theme = preset;
-                    action.config_changed = true;
+    ping_row(ui, "settings.terminal_style", |ui| {
+        section_heading(
+            ui,
+            p,
+            "Terminal style",
+            "Color scheme for terminal tabs, split panes, and the quick terminal.",
+        );
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        for row in TerminalTheme::ALL.chunks(cols) {
+            ui.horizontal(|ui| {
+                for (col, &preset) in row.iter().enumerate() {
+                    let selected = config.terminal_theme == preset;
+                    let card_w = left(col + 1) - left(col) - GAP;
+                    let preview = TerminalPalette::resolve(preset, p);
+                    if terminal_theme_card(ui, preset, &preview, selected, card_w, p).clicked()
+                        && !selected
+                    {
+                        config.terminal_theme = preset;
+                        action.config_changed = true;
+                    }
                 }
-            }
-        });
-    }
-    ui.spacing_mut().item_spacing = Vec2::ZERO;
+            });
+        }
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+    });
     section_gap(ui);
     section_heading(ui, p, "Calm", "For fewer distractions.");
     card(ui, p, |ui| {
         let title = "Zen mode";
         let detail = "Shades of grey, no animations and no effects. Your theme and motion settings return when you turn it off.";
-        setting_row(ui, p, title, detail, |ui| {
-            action.config_changed |= toggle_switch(ui, p, &mut config.zen_mode, title);
+        ping_row(ui, "settings.zen_mode", |ui| {
+            setting_row(ui, p, title, detail, |ui| {
+                action.config_changed |= toggle_switch(ui, p, &mut config.zen_mode, title);
+            });
         });
     });
     section_gap(ui);
@@ -1274,8 +1378,10 @@ fn show_appearance_section(
         }
         let title = "Animate the interface";
         let detail = "Animate transitions and highlight the message box while an agent works.";
-        setting_row(ui, p, title, detail, |ui| {
-            action.config_changed |= toggle_switch(ui, p, &mut config.animate_interface, title);
+        ping_row(ui, "settings.motion", |ui| {
+            setting_row(ui, p, title, detail, |ui| {
+                action.config_changed |= toggle_switch(ui, p, &mut config.animate_interface, title);
+            });
         });
         if config.settings_level < SettingsLevel::Standard {
             return;
@@ -1292,11 +1398,13 @@ fn show_appearance_section(
     card(ui, p, |ui| {
         let title = "VSync";
         let detail = "Match the refresh rate of the display. Off draws as many frames as possible, which uses more power and may tear.";
-        setting_row(ui, p, title, detail, |ui| {
-            action.config_changed |= toggle_switch(ui, p, &mut config.vsync, title);
+        ping_row(ui, "settings.vsync", |ui| {
+            setting_row(ui, p, title, detail, |ui| {
+                action.config_changed |= toggle_switch(ui, p, &mut config.vsync, title);
+            });
         });
         row_rule(ui, p);
-        action.config_changed |= show_max_fps_rows(ui, p, config);
+        action.config_changed |= ping_row(ui, "settings.max_fps", |ui| show_max_fps_rows(ui, p, config));
     });
 }
 
@@ -1693,45 +1801,53 @@ fn show_typography_section(
     section_heading(ui, p, "Text size", "Interface, conversation, code and terminals scale separately.");
     let mut changed = false;
     card(ui, p, |ui| {
-        changed |= font_size_row(
-            ui,
-            p,
-            "Interface",
-            "Sidebar, tabs, buttons and menus.",
-            &mut config.ui_font_size,
-            UI_FONT_RANGE,
-            DEFAULT_UI_FONT_SIZE,
-        );
+        changed |= ping_row(ui, "settings.ui_font_size", |ui| {
+            font_size_row(
+                ui,
+                p,
+                "Interface",
+                "Sidebar, tabs, buttons and menus.",
+                &mut config.ui_font_size,
+                UI_FONT_RANGE,
+                DEFAULT_UI_FONT_SIZE,
+            )
+        });
         row_rule(ui, p);
-        changed |= font_size_row(
-            ui,
-            p,
-            "Conversation",
-            "Your messages and the replies.",
-            &mut config.content_font_size,
-            CONTENT_FONT_RANGE,
-            DEFAULT_CONTENT_FONT_SIZE,
-        );
+        changed |= ping_row(ui, "settings.content_font_size", |ui| {
+            font_size_row(
+                ui,
+                p,
+                "Conversation",
+                "Your messages and the replies.",
+                &mut config.content_font_size,
+                CONTENT_FONT_RANGE,
+                DEFAULT_CONTENT_FONT_SIZE,
+            )
+        });
         row_rule(ui, p);
-        changed |= font_size_row(
-            ui,
-            p,
-            "Code",
-            "Code blocks, inline code and diffs.",
-            &mut config.code_font_size,
-            CODE_FONT_RANGE,
-            DEFAULT_CODE_FONT_SIZE,
-        );
+        changed |= ping_row(ui, "settings.code_font_size", |ui| {
+            font_size_row(
+                ui,
+                p,
+                "Code",
+                "Code blocks, inline code and diffs.",
+                &mut config.code_font_size,
+                CODE_FONT_RANGE,
+                DEFAULT_CODE_FONT_SIZE,
+            )
+        });
         row_rule(ui, p);
-        changed |= font_size_row(
-            ui,
-            p,
-            "Terminal",
-            "Terminals, including the quick terminal.",
-            &mut config.terminal_font_size,
-            CODE_FONT_RANGE,
-            DEFAULT_TERMINAL_FONT_SIZE,
-        );
+        changed |= ping_row(ui, "settings.terminal_font_size", |ui| {
+            font_size_row(
+                ui,
+                p,
+                "Terminal",
+                "Terminals, including the quick terminal.",
+                &mut config.terminal_font_size,
+                CODE_FONT_RANGE,
+                DEFAULT_TERMINAL_FONT_SIZE,
+            )
+        });
         row_rule(ui, p);
         ui.add_space(4.0);
         ui.label(
@@ -1756,7 +1872,9 @@ fn show_typography_section(
     section_heading(ui, p, "Code font", "Draws code and terminals.");
     card(ui, p, |ui| {
         let about = mono_font_note(ui.ctx(), &config.mono_font);
-        setting_row(ui, p, "Font", about, |ui| changed |= mono_font_select(ui, p, &mut config.mono_font));
+        ping_row(ui, "settings.mono_font", |ui| {
+            setting_row(ui, p, "Font", about, |ui| changed |= mono_font_select(ui, p, &mut config.mono_font));
+        });
         row_rule(ui, p);
         ui.add_space(4.0);
         for (bold, italic, sample) in [
@@ -1775,12 +1893,14 @@ fn show_typography_section(
     section_gap(ui);
     section_heading(ui, p, "Reading width", "Set the conversation width and the maximum width of your messages.");
     card(ui, p, |ui| {
-        setting_row(ui, p, "Conversation width", config.content_width.detail(), |ui| {
-            let choices = ContentWidthPreset::ALL.map(|c| (c, c.label()));
-            if let Some(next) = segmented_control(ui, p, &choices, config.content_width) {
-                config.content_width = next;
-                changed = true;
-            }
+        ping_row(ui, "settings.content_width", |ui| {
+            setting_row(ui, p, "Conversation width", config.content_width.detail(), |ui| {
+                let choices = ContentWidthPreset::ALL.map(|c| (c, c.label()));
+                if let Some(next) = segmented_control(ui, p, &choices, config.content_width) {
+                    config.content_width = next;
+                    changed = true;
+                }
+            });
         });
         row_rule(ui, p);
         let mut percent = f32::from(config.user_bubble_percent);
@@ -2609,12 +2729,14 @@ fn show_sidebar_section(
     let mut changed = false;
     section_heading(ui, p, "Workspaces", "How the workspace list is laid out.");
     card(ui, p, |ui| {
-        setting_row(ui, p, "Density", config.density.description(), |ui| {
-            let choices = DensityPreset::ALL.map(|c| (c, c.label()));
-            if let Some(next) = segmented_control(ui, p, &choices, config.density) {
-                config.density = next;
-                changed = true;
-            }
+        ping_row(ui, "settings.density", |ui| {
+            setting_row(ui, p, "Density", config.density.description(), |ui| {
+                let choices = DensityPreset::ALL.map(|c| (c, c.label()));
+                if let Some(next) = segmented_control(ui, p, &choices, config.density) {
+                    config.density = next;
+                    changed = true;
+                }
+            });
         });
         row_rule(ui, p);
         setting_row(ui, p, "Sort by", "Pinned workspaces stay on top.", |ui| {
@@ -2652,6 +2774,51 @@ fn show_sidebar_section(
                 }
             },
         );
+        row_rule(ui, p);
+        let mgr_hint = format!(
+            "Keep Manager pinned at the top of the left sidebar and side-tab rail. Hold {} anywhere to dictate straight to Manager.",
+            super::manager_dictation::shortcut_label()
+        );
+        ping_row(ui, "settings.manager_pinned", |ui| {
+            setting_row(
+                ui,
+                p,
+                "Pin Manager chat",
+                &mgr_hint,
+                |ui| changed |= toggle_switch(ui, p, &mut config.manager_pinned, "Pin Manager chat"),
+            );
+        });
+        row_rule(ui, p);
+        ping_row(ui, "settings.manager_name", |ui| {
+            setting_row(
+                ui,
+                p,
+                "Manager name",
+                "Custom name for your pinned assistant (default: Manager). Leave blank to reset.",
+                |ui| {
+                    let resp = text_field(
+                        ui,
+                        p,
+                        "settings_manager_name",
+                        &mut config.manager_name,
+                        "Manager",
+                        176.0,
+                        FieldStyle::default(),
+                    );
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::TextInput,
+                            ui.is_enabled(),
+                            "Manager name",
+                        )
+                    });
+                    if resp.changed() {
+                        changed = true;
+                        action.manager_name_changed = true;
+                    }
+                },
+            );
+        });
     });
     if config.settings_level < SettingsLevel::Expert {
         action.config_changed |= changed;

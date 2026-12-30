@@ -599,7 +599,6 @@ impl CuaState {
         match result {
             Err(reason) => {
                 self.action_error = Some(reason);
-                self.custom_socket_dirty = false;
             }
             Ok(value) => {
                 if method == "control" {

@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -12,6 +13,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
 } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -1293,17 +1295,24 @@ function linkBinary(linkPath: string, targetBinary: string, ctx: MigrateContext)
   }
 }
 
+function backupPathEntry(srcPath: string, backupPath: string): void {
+  const stat = safeLstat(srcPath);
+  if (!stat) return;
+  if (stat.isSymbolicLink()) {
+    symlinkSync(readlinkSync(srcPath), backupPath);
+  } else {
+    copyFileSync(srcPath, backupPath);
+  }
+}
+
 function backupAndReplaceLink(linkPath: string, targetBinary: string, ctx: MigrateContext): string {
   const backupPath = nextBackupPath(linkPath);
-  renameSync(linkPath, backupPath);
+  // Create backup first and swap via replaceLink/replaceFile so the launcher is never absent.
+  backupPathEntry(linkPath, backupPath);
   try {
     linkBinary(linkPath, targetBinary, ctx);
   } catch (error) {
-    try {
-      renameSync(backupPath, linkPath);
-    } catch {
-      // Keep original error.
-    }
+    rmSync(backupPath, { force: true });
     throw error;
   }
   return backupPath;
@@ -1851,8 +1860,13 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
               reversible: true,
               apply: () => {
                 const backupPath = nextBackupPath(uiLink);
-                renameSync(uiLink, backupPath);
-                linkUiFiles(ctx);
+                backupPathEntry(uiLink, backupPath);
+                try {
+                  linkUiFiles(ctx);
+                } catch (error) {
+                  rmSync(backupPath, { force: true });
+                  throw error;
+                }
                 return { backupPath, detail: `backed up to ${backupPath} and linked tpui` };
               },
             }
@@ -2510,6 +2524,19 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                 interrupts_daemon: false,
                 reversible: false,
                 apply: () => {
+                  // Re-verify inside the lock that no daemon started between plan and apply.
+                  if (installedBinary) {
+                    try {
+                      const live = ctx.observeDaemonFn(installedBinary, ["--home", ctx.paseoHome]);
+                      if (live.daemon.running && live.daemon.pid !== null) {
+                        fail("conflict", `refusing to remove socket ${full}: daemon PID ${live.daemon.pid} is now running`);
+                      }
+                    } catch (error) {
+                      if (error && typeof error === "object" && "code" in error && (error as { code?: unknown }).code === "conflict") {
+                        throw error;
+                      }
+                    }
+                  }
                   rmSync(full, { force: true });
                   return { backupPath: null, detail: `removed stale socket ${full}` };
                 },
@@ -3091,10 +3118,13 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                   replaceFile(newUnitPath, renderNewSystemdUserUnit(ctx));
                   const reload = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
                   if (reload.status !== 0) {
+                    rmSync(newUnitPath, { force: true });
                     fail("io", `systemctl --user daemon-reload failed: ${reload.stderr.trim()}`);
                   }
                   const enable = ctx.runCommand("systemctl", ["--user", "enable", "paseo.service"]);
                   if (enable.status !== 0) {
+                    rmSync(newUnitPath, { force: true });
+                    ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
                     fail("io", `systemctl --user enable paseo.service failed: ${enable.stderr.trim()}`);
                   }
                   return {

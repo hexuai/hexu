@@ -43,9 +43,14 @@ releases="${TP_GITHUB:-https://github.com}/$REPO/releases"
 tmp_dir="$(mktemp -d)"
 new_tp="$BIN_DIR/.tp.$$"
 new_app=""
+old_app=""
+app_target=""
 disk=""
 cleanup() {
   if [ -n "$disk" ]; then hdiutil detach -quiet -force "$disk" </dev/null || true; fi
+  if [ -n "$old_app" ] && [ -n "$app_target" ] && [ -d "$old_app" ] && [ ! -e "$app_target" ]; then
+    mv "$old_app" "$app_target" || true
+  fi
   rm -rf "$tmp_dir" "$new_tp"
   if [ -n "$new_app" ]; then rm -rf "$new_app"; fi
 }
@@ -117,8 +122,17 @@ install_app() {
     folder="$HOME/Applications"
   fi
   app="$folder/TurboPaseo.app"
+  app_target="$app"
   legacy_app="$folder/TPUI.app"
   mkdir -p "$folder" "$tmp_dir/disk" || return 1
+  if [ ! -e "$app" ]; then
+    for leftover in "$folder"/.TurboPaseo.app.old.*; do
+      if [ -d "$leftover" ]; then
+        mv "$leftover" "$app" || true
+        break
+      fi
+    done
+  fi
   new_app="$folder/.TurboPaseo.app.$$"
   disk="$tmp_dir/disk"
   if ! hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$disk" "$tmp_dir/$image" </dev/null; then
@@ -152,17 +166,21 @@ install_app() {
   new_app=""
   if [ -n "$old_app" ]; then
     rm -rf "$old_app" || true
+    old_app=""
   fi
+  app_target=""
   if [ -d "$legacy_app" ]; then
     rm -rf "$legacy_app" || true
   fi
 
   # Tells tp which release the app is from.
   record="$PREFIX/opt/turbopaseo/tpui-macos.json"
+  record_tmp="$record.$$.tmp"
   path="$(printf '%s' "$app" | sed 's/[\\"]/\\&/g')"
   read -r sum _ <"$tmp_dir/$image.sha256"
   mkdir -p "${record%/*}" &&
-    printf '{"tag":"%s","sha256":"%s","path":"%s"}\n' "$app_tag" "$sum" "$path" >"$record" || return 1
+    printf '{"tag":"%s","sha256":"%s","path":"%s"}\n' "$app_tag" "$sum" "$path" >"$record_tmp" &&
+    mv "$record_tmp" "$record" || { rm -f "$record_tmp"; return 1; }
   printf 'Installed TurboPaseo %s in %s\n' "$app_tag" "$app"
 }
 

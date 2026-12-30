@@ -32,16 +32,18 @@ pub(super) enum Feature {
     ComputerUse,
     VoiceVibe,
     Observability,
+    Manager,
 }
 
 impl Feature {
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::Themes,
         Self::SplitPanes,
         Self::Orchestration,
         Self::ComputerUse,
         Self::VoiceVibe,
         Self::Observability,
+        Self::Manager,
     ];
 
     pub(super) const fn index(self) -> usize {
@@ -52,6 +54,7 @@ impl Feature {
             Self::ComputerUse => 3,
             Self::VoiceVibe => 4,
             Self::Observability => 5,
+            Self::Manager => 6,
         }
     }
 
@@ -69,6 +72,7 @@ impl Feature {
             Self::ComputerUse => Icon::Monitor,
             Self::VoiceVibe => Icon::MicVocal,
             Self::Observability => Icon::Gauge,
+            Self::Manager => Icon::Sparkles,
         }
     }
 
@@ -80,6 +84,7 @@ impl Feature {
             Self::ComputerUse => "Computer Use & Sortie VMs",
             Self::VoiceVibe => "Vibe Mode & local voice",
             Self::Observability => "Observability & native speed",
+            Self::Manager => "Manager assistant",
         }
     }
 
@@ -91,6 +96,7 @@ impl Feature {
             Self::ComputerUse => "Sandboxed desktops & cloud VMs with takeover",
             Self::VoiceVibe => "Hold-Space local STT & ambient Vibe Mode",
             Self::Observability => "Resources, Statistics, diffs & <1 ms UI",
+            Self::Manager => "Pinned chat, radar pings, Sortie & memory",
         }
     }
 
@@ -102,6 +108,7 @@ impl Feature {
             Self::ComputerUse => "Give agents their own isolated desktop or Sortie cloud VM with a live visual preview, scoped controls, and instant one-click takeover.",
             Self::VoiceVibe => "Hold Space for private on-device dictation via transcribe.cpp or sherpa-onnx, or switch to fullscreen Vibe Mode (Ctrl+Shift+J) for hands-free flow.",
             Self::Observability => "Inspect live CPU, GPU, VRAM, and database load in Resources, track usage in Statistics, review syntax-highlighted diffs, and hot-reload the daemon without losing state.",
+            Self::Manager => "A persistent assistant pinned at the top of your left sidebar and side-tab rail. It remembers your preferences, navigates settings with live radar pings, finds past chats, toggles plugins, and helps operate Sortie.",
         }
     }
 
@@ -131,6 +138,11 @@ impl Feature {
             Self::Observability => &[
                 "Real-time Resources (CPU, GPU, VRAM, database) and Statistics token tracking",
                 "Sub-millisecond native UI rendering with zero-interruption daemon hot-reload",
+            ],
+            Self::Manager => &[
+                "Always pinned at the top of the left sidebar and side-tab rail (Shift-click to open beside)",
+                "Hold Cmd+Space (macOS) or Alt+Space (Linux/Windows) anywhere to dictate straight to Manager",
+                "Jumps to settings with live radar pings, finds past chats, toggles plugins, and remembers preferences",
             ],
         }
     }
@@ -607,6 +619,7 @@ fn paint_feature(ui: &mut Ui, p: &Palette, d: &AppConfig, feature: Feature, rect
         Feature::ComputerUse => paint_feature_computer_use(ui, painter, p, rect, animate),
         Feature::VoiceVibe => paint_feature_voice_vibe(ui, painter, p, rect, animate),
         Feature::Observability => paint_feature_observability(painter, p, rect),
+        Feature::Manager => paint_feature_manager(ui, painter, p, rect, animate),
     }
 }
 
@@ -1099,5 +1112,403 @@ fn paint_feature_observability(painter: &Painter, p: &Palette, rect: Rect) {
         }
         let galley = truncated_galley(painter, code, ui_mono(9.0), fg, row_r.width() - 10.0);
         painter.galley(top_left(painter, row_r.left() + 5.0, row_r.center().y, galley.size().y), galley, fg);
+    }
+}
+
+fn paint_feature_manager(ui: &mut Ui, painter: &Painter, p: &Palette, rect: Rect, animate: bool) {
+    let inner = rect.shrink(10.0);
+    painter.rect(inner, 8, p.surface0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+
+    const SCENE_SECS: f64 = 4.0;
+    const TOTAL_SECS: f64 = SCENE_SECS * 4.0;
+    let now = ui.ctx().input(|i| i.time);
+    let start = ui
+        .ctx()
+        .data_mut(|data| *data.get_temp_mut_or(Id::unique("setup_preview_manager_start"), now));
+    let elapsed_f64 = if animate {
+        ui.ctx().request_repaint();
+        (now - start).max(0.0) % TOTAL_SECS
+    } else {
+        1.8
+    };
+    let scene_idx = ((elapsed_f64 / SCENE_SECS).floor() as usize).min(3);
+    let scene_t = (elapsed_f64 - scene_idx as f64 * SCENE_SECS) as f32;
+
+    let footer_h = ui_row(26.0);
+    let body = Rect::from_min_max(
+        inner.min,
+        Pos2::new(inner.right(), (inner.bottom() - footer_h).max(inner.top() + 80.0)),
+    );
+
+    // Mini sticky left sidebar showing Manager pinned at the very top.
+    let side_w = (body.width() * 0.28).clamp(84.0, 118.0).round();
+    let side = Rect::from_min_max(body.min, Pos2::new(body.left() + side_w, body.bottom()));
+    painter.rect_filled(
+        side,
+        CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 },
+        p.surface_sidebar,
+    );
+    painter.vline(side.right(), side.y_range(), Stroke::new(1.0, p.border));
+
+    let mgr_row = Rect::from_min_size(
+        Pos2::new(side.left() + 6.0, side.top() + 8.0),
+        Vec2::new(side.width() - 12.0, ui_row(22.0)),
+    );
+    painter.rect(
+        mgr_row,
+        5,
+        p.surface_sidebar_selected,
+        Stroke::new(1.0, p.accent_bright.gamma_multiply(0.75)),
+        StrokeKind::Inside,
+    );
+    icon(
+        painter,
+        Icon::Sparkles,
+        Pos2::new(mgr_row.left() + 10.0, mgr_row.center().y),
+        10.5,
+        p.accent_bright,
+    );
+    text(
+        painter,
+        mgr_row.left() + 20.0,
+        mgr_row.center().y,
+        mgr_row.width() - 34.0,
+        "Manager",
+        Weight::SemiBold,
+        p.foreground,
+    );
+    icon(
+        painter,
+        Icon::Pin,
+        Pos2::new(mgr_row.right() - 8.0, mgr_row.center().y),
+        9.0,
+        p.foreground_muted,
+    );
+    painter.hline(
+        (side.left() + 6.0)..=(side.right() - 6.0),
+        mgr_row.bottom() + 6.0,
+        Stroke::new(1.0, p.border),
+    );
+    for (idx, name) in ["Inbox", "Tools", "turbopaseo", "sortie-vm"].into_iter().enumerate() {
+        let ry = mgr_row.bottom() + 16.0 + idx as f32 * ui_row(17.0);
+        if ry + 8.0 > side.bottom() {
+            break;
+        }
+        text(
+            painter,
+            side.left() + 10.0,
+            ry,
+            side.width() - 18.0,
+            name,
+            if idx < 2 { Weight::Medium } else { Weight::Regular },
+            p.foreground_muted,
+        );
+    }
+
+    // Right pane: Manager prompt banner + live action demonstration stage.
+    let main = Rect::from_min_max(Pos2::new(side.right() + 8.0, body.top() + 8.0), body.max - Vec2::new(8.0, 6.0));
+    let prompt_h = ui_row(24.0);
+    let prompt_box = Rect::from_min_size(main.min, Vec2::new(main.width(), prompt_h));
+    painter.rect(prompt_box, 6, p.surface2, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
+    icon(
+        painter,
+        Icon::Sparkles,
+        Pos2::new(prompt_box.left() + 11.0, prompt_box.center().y),
+        10.5,
+        p.accent_text(),
+    );
+    let shortcut = crate::ui::manager_dictation::shortcut_label();
+    let prompt_text = match scene_idx {
+        0 => "\"Show me where to configure terminal font size\"".to_owned(),
+        1 => "\"Open the chat about sortie cargo...\"".to_owned(),
+        2 => "\"Enable the Sortie plugin\"".to_owned(),
+        _ => format!("Hold {shortcut} anywhere -> Ask Manager"),
+    };
+    text(
+        painter,
+        prompt_box.left() + 22.0,
+        prompt_box.center().y,
+        prompt_box.width() - 28.0,
+        &prompt_text,
+        Weight::Medium,
+        p.foreground,
+    );
+
+    let stage = Rect::from_min_max(Pos2::new(main.left(), prompt_box.bottom() + 8.0), main.max);
+    painter.rect(stage, 6, p.surface1, Stroke::new(1.0, p.border), StrokeKind::Inside);
+
+    match scene_idx {
+        0 => {
+            // Scene 1: Settings -> Text and layout with live RTS radar ping on Terminal font size.
+            text(
+                painter,
+                stage.left() + 10.0,
+                stage.top() + 13.0,
+                stage.width() - 20.0,
+                "Settings · Text and layout",
+                Weight::SemiBold,
+                p.foreground,
+            );
+            let row_h = ui_row(22.0);
+            let mut target_rect = Rect::NOTHING;
+            for (idx, (label, value, is_target)) in [
+                ("Interface font", "14 px", false),
+                ("Code font", "12 px", false),
+                ("Terminal font size", "13 px", true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let ry = stage.top() + ui_row(26.0) + idx as f32 * (row_h + 5.0);
+                let row = Rect::from_min_size(
+                    Pos2::new(stage.left() + 8.0, ry),
+                    Vec2::new(stage.width() - 16.0, row_h),
+                );
+                painter.rect(
+                    row,
+                    5,
+                    if is_target { p.surface2 } else { p.surface0 },
+                    Stroke::new(1.0, p.border),
+                    StrokeKind::Inside,
+                );
+                text(
+                    painter,
+                    row.left() + 8.0,
+                    row.center().y,
+                    row.width() * 0.56,
+                    label,
+                    if is_target { Weight::SemiBold } else { Weight::Regular },
+                    if is_target { p.foreground } else { p.foreground_muted },
+                );
+                let track_w = (row.width() * 0.24).clamp(32.0, 56.0);
+                let track = Rect::from_min_size(
+                    Pos2::new(row.right() - track_w - 36.0, row.center().y - 1.5),
+                    Vec2::new(track_w, 3.0),
+                );
+                painter.rect_filled(track, 1.5, p.surface3);
+                painter.rect_filled(track.with_max_x(track.left() + track.width() * 0.55), 1.5, p.accent);
+                text(
+                    painter,
+                    row.right() - 30.0,
+                    row.center().y,
+                    28.0,
+                    value,
+                    Weight::Medium,
+                    p.foreground,
+                );
+                if is_target {
+                    target_rect = row;
+                }
+            }
+            if target_rect.is_positive() && (!animate || scene_t >= 0.55) {
+                let ping_t = if animate { (scene_t - 0.55).max(0.0) } else { 0.8 };
+                crate::ui::ping::paint_radar_ping(
+                    painter,
+                    p,
+                    target_rect,
+                    ping_t,
+                    Some("Terminal font size"),
+                    animate,
+                );
+            }
+        }
+        1 => {
+            // Scene 2: Command Center searches past chats and jumps into the match.
+            let opened = animate && scene_t >= 2.8;
+            if !opened {
+                text(
+                    painter,
+                    stage.left() + 10.0,
+                    stage.top() + 13.0,
+                    stage.width() - 20.0,
+                    "Command Center · Conversations",
+                    Weight::SemiBold,
+                    p.foreground,
+                );
+                let query_full = "sortie cargo";
+                let shown_chars = if animate {
+                    ((scene_t / 1.4).clamp(0.0, 1.0) * query_full.len() as f32).round() as usize
+                } else {
+                    query_full.len()
+                };
+                let typed = &query_full[..shown_chars.min(query_full.len())];
+                let search_r = Rect::from_min_size(
+                    Pos2::new(stage.left() + 8.0, stage.top() + ui_row(25.0)),
+                    Vec2::new(stage.width() - 16.0, ui_row(20.0)),
+                );
+                painter.rect(search_r, 5, p.surface0, Stroke::new(1.0, p.accent_bright), StrokeKind::Inside);
+                icon(painter, Icon::Search, Pos2::new(search_r.left() + 10.0, search_r.center().y), 10.0, p.accent_text());
+                text(painter, search_r.left() + 20.0, search_r.center().y, search_r.width() - 26.0, typed, Weight::Medium, p.foreground);
+
+                let hit = Rect::from_min_size(
+                    Pos2::new(stage.left() + 8.0, search_r.bottom() + 8.0),
+                    Vec2::new(stage.width() - 16.0, ui_row(26.0)),
+                );
+                painter.rect(hit, 5, p.surface_sidebar_selected, Stroke::new(1.0, p.accent_bright), StrokeKind::Inside);
+                icon(painter, Icon::MessageSquare, Pos2::new(hit.left() + 10.0, hit.center().y), 10.5, p.accent_text());
+                text(painter, hit.left() + 21.0, hit.center().y - 5.0, hit.width() - 28.0, "Sortie cargo test runner", Weight::SemiBold, p.foreground);
+                text(painter, hit.left() + 21.0, hit.center().y + 6.0, hit.width() - 28.0, "turbopaseo · 2 days ago", Weight::Regular, p.foreground_muted);
+            } else {
+                let header = Rect::from_min_size(
+                    Pos2::new(stage.left() + 8.0, stage.top() + 8.0),
+                    Vec2::new(stage.width() - 16.0, ui_row(22.0)),
+                );
+                painter.rect(header, 5, p.surface2, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
+                icon(painter, Icon::MessageSquare, Pos2::new(header.left() + 10.0, header.center().y), 10.5, p.dot_success);
+                text(painter, header.left() + 21.0, header.center().y, header.width() - 28.0, "Sortie cargo test runner", Weight::SemiBold, p.foreground);
+                text(painter, stage.left() + 10.0, header.bottom() + 14.0, stage.width() - 20.0, "Resumed conversation from 2 days ago.", Weight::Regular, p.foreground_muted);
+                crate::ui::ping::paint_radar_ping(painter, p, header, (scene_t - 2.8).max(0.0), Some("Chat opened"), animate);
+            }
+        }
+        2 => {
+            // Scene 3: Settings -> Plugins where Manager flips Sortie plugin toggle On.
+            text(
+                painter,
+                stage.left() + 10.0,
+                stage.top() + 13.0,
+                stage.width() - 20.0,
+                "Settings · Plugins",
+                Weight::SemiBold,
+                p.foreground,
+            );
+            let card_r = Rect::from_min_size(
+                Pos2::new(stage.left() + 8.0, stage.top() + ui_row(28.0)),
+                Vec2::new(stage.width() - 16.0, ui_row(38.0)),
+            );
+            painter.rect(card_r, 6, p.surface2, Stroke::new(1.0, p.border), StrokeKind::Inside);
+            icon(painter, Icon::Server, Pos2::new(card_r.left() + 14.0, card_r.center().y), 12.0, p.accent_text());
+            text(painter, card_r.left() + 26.0, card_r.center().y - 6.0, card_r.width() - 80.0, "Sortie", Weight::SemiBold, p.foreground);
+            let on = !animate || scene_t >= 1.35;
+            text(
+                painter,
+                card_r.left() + 26.0,
+                card_r.center().y + 7.0,
+                card_r.width() - 80.0,
+                if on { "Enabled · VMs ready" } else { "Disabled" },
+                Weight::Regular,
+                if on { p.status_success } else { p.foreground_muted },
+            );
+
+            // Toggle switch pill on the right edge of the plugin row.
+            let toggle = Rect::from_min_size(
+                Pos2::new(card_r.right() - 36.0, card_r.center().y - 8.0),
+                Vec2::new(28.0, 16.0),
+            );
+            let slide = if animate {
+                ((scene_t - 1.25) / 0.25).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let track_fill = if slide > 0.5 { p.accent } else { p.surface3 };
+            painter.rect_filled(toggle, 8, track_fill);
+            let knob_x = toggle.left() + 8.0 + slide * 12.0;
+            painter.circle_filled(Pos2::new(knob_x, toggle.center().y), 5.5, p.on_accent(p.accent));
+
+            if on {
+                let ping_t = if animate { (scene_t - 1.35).max(0.0) } else { 0.8 };
+                crate::ui::ping::paint_radar_ping(painter, p, card_r, ping_t, Some("Sortie enabled"), animate);
+            }
+        }
+        _ => {
+            // Scene 4: Hold Cmd+Space (macOS) / Alt+Space (Linux & Windows) anywhere -> centered
+            // Manager Dictation prompt with live waveform -> send straight to Manager.
+            let sent = animate && scene_t >= 2.85;
+            let key_label = format!("Hold {shortcut}");
+            let held = !sent && (!animate || scene_t >= 0.35);
+            let key_fill = if held { p.accent } else { p.surface2 };
+            let key_fg = if held { p.on_accent(p.accent) } else { p.foreground_muted };
+            paint_chip(painter, Pos2::new(stage.left() + 8.0, stage.top() + 7.0), &key_label, key_fill, p.accent_bright, key_fg);
+
+            // Centered floating dictation modal inside stage.
+            let modal = Rect::from_center_size(
+                Pos2::new(stage.center().x, stage.center().y + 10.0),
+                Vec2::new((stage.width() - 24.0).max(120.0), (stage.height() - 36.0).clamp(58.0, 92.0)),
+            );
+            painter.rect(
+                modal,
+                8,
+                p.surface0,
+                Stroke::new(1.5, if sent { p.status_success } else { p.accent_bright }),
+                StrokeKind::Inside,
+            );
+            icon(
+                painter,
+                Icon::MicVocal,
+                Pos2::new(modal.left() + 13.0, modal.top() + 13.0),
+                11.0,
+                if sent { p.status_success } else { p.accent_bright },
+            );
+            text(
+                painter,
+                modal.left() + 24.0,
+                modal.top() + 13.0,
+                modal.width() - 32.0,
+                if sent { "Sent to Manager" } else { "Ask Manager · Listening" },
+                Weight::SemiBold,
+                p.foreground,
+            );
+
+            // Animated voice waveform bars inside the modal.
+            let wave_cy = modal.top() + modal.height() * 0.50;
+            let bars: usize = 15;
+            let bar_w = 3.0;
+            let gap = 4.0;
+            let total_w = bars as f32 * bar_w + (bars - 1) as f32 * gap;
+            let start_x = (modal.center().x - total_w * 0.5).round();
+            for i in 0..bars {
+                let norm = (i as f32 / (bars - 1) as f32) * 2.0 - 1.0;
+                let env = (1.0 - norm * norm * 0.8).max(0.2);
+                let amp = if sent {
+                    0.22
+                } else if animate {
+                    0.35 + 0.65 * (scene_t * 5.0 + i as f32 * 0.6).sin().abs()
+                } else {
+                    0.55 + 0.35 * ((i as f32 * 0.9).cos().abs())
+                };
+                let bh = (18.0 * env * amp).max(4.0).round();
+                let bx = start_x + i as f32 * (bar_w + gap);
+                let bar = Rect::from_center_size(Pos2::new(bx + bar_w * 0.5, wave_cy), Vec2::new(bar_w, bh));
+                painter.rect_filled(bar, 1.5, if sent { p.status_success } else { p.accent_bright });
+            }
+
+            let transcript = "\"Pin turbopaseo and open Sortie\"";
+            let shown_len = if animate && !sent {
+                ((scene_t / 2.2).clamp(0.15, 1.0) * transcript.len() as f32).round() as usize
+            } else {
+                transcript.len()
+            };
+            text(
+                painter,
+                modal.left() + 10.0,
+                modal.bottom() - 12.0,
+                modal.width() - 20.0,
+                &transcript[..shown_len.min(transcript.len())],
+                Weight::Regular,
+                p.foreground_muted,
+            );
+            if sent {
+                crate::ui::ping::paint_radar_ping(painter, p, mgr_row, (scene_t - 2.85).max(0.0), None, animate);
+            }
+        }
+    }
+
+    // Bottom 4-step showcase indicator strip.
+    painter.hline(inner.x_range().shrink(1.0), body.bottom(), Stroke::new(1.0, p.border));
+    let fy = body.bottom() + (footer_h - ui_row(18.0)) * 0.5;
+    let mut fx = inner.left() + 8.0;
+    for (idx, chip_label) in [
+        "1 Ping".to_owned(),
+        "2 Find".to_owned(),
+        "3 Plugin".to_owned(),
+        format!("4 {shortcut}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let active_chip = idx == scene_idx;
+        let fill = if active_chip { p.surface2 } else { p.surface0 };
+        let stroke = if active_chip { p.accent_bright } else { p.border };
+        let fg = if active_chip { p.foreground } else { p.foreground_muted };
+        fx += paint_chip(painter, Pos2::new(fx, fy), &chip_label, fill, stroke, fg) + 5.0;
     }
 }

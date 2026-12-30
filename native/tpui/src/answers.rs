@@ -69,6 +69,12 @@ pub struct PresenceReport {
     no_alerts: bool,
 }
 
+impl PresenceReport {
+    pub(crate) fn window_focused(&self) -> bool {
+        self.sent.as_ref().is_none_or(|(sent, _)| sent.focused)
+    }
+}
+
 /// A list in an answer. An entry that cannot be read is left out.
 pub(crate) fn list<T: serde::de::DeserializeOwned>(answer: &Value, key: &str) -> Vec<T> {
     let items = answer.get(key).and_then(Value::as_array);
@@ -82,15 +88,65 @@ impl AppState {
 
     pub(crate) fn take_answer(&mut self, ask: Ask, output: Result<Value, String>) {
         match ask {
+            Ask::CheckPluginUpdates => {
+                if !std::mem::take(&mut self.gallery.checking) {
+                    return;
+                }
+                self.gallery.previews.clear();
+                match output.and_then(|mut reply| match reply.get_mut("plugins").map(Value::take) {
+                    Some(Value::Array(items)) => Ok(items),
+                    _ => Err("Invalid plugin update preview".to_owned()),
+                }) {
+                    Ok(items) => {
+                        for item in items {
+                            if let Some(id) = item["id"].as_str() {
+                                self.gallery.previews.insert(id.to_owned(), item);
+                            }
+                        }
+                    }
+                    Err(error) => self.gallery.error = Some(error),
+                }
+                self.gallery.revision = Default::default();
+                self.changes.pane(crate::pane::Pane::Conversation);
+            }
+            Ask::UpdatePlugin { id, .. } => {
+                if self.gallery.updating.as_ref() != Some(&id) {
+                    return;
+                }
+                self.gallery.updating = None;
+                let result = output.and_then(|reply| {
+                    let item = &reply["plugins"][0];
+                    if item["id"] == id && item["outcome"] == "updated" {
+                        Ok(item["warning"].as_str().map(str::to_owned))
+                    } else {
+                        Err(item["error"].as_str().unwrap_or("Invalid update response").to_owned())
+                    }
+                });
+                match result {
+                    Ok(warning) => {
+                        self.gallery.previews.remove(&id);
+                        self.show_toast(warning.unwrap_or_else(|| format!("Updated {id}")));
+                        self.send_cmd(UiCommand::PluginList);
+                    }
+                    Err(error) => self.gallery.error = Some(format!("Could not update {id}. {error}")),
+                }
+                self.gallery.revision = Default::default();
+                self.changes.pane(crate::pane::Pane::Conversation);
+            }
             Ask::PluginRegistry => {
                 if !std::mem::take(&mut self.gallery.loading) {
                     return;
                 }
-                match output.and_then(|reply| {
-                    serde_json::from_value(reply["index"]["plugins"].clone())
+                match output.and_then(|mut reply| {
+                    let items = reply.pointer_mut("/index/plugins").map(Value::take).unwrap_or_default();
+                    serde_json::from_value(items)
                         .map_err(|error| format!("Invalid plugin directory. {error}"))
                 }) {
-                    Ok(listings) => self.gallery.listings = Some(listings),
+                    Ok(listings) => {
+                        self.gallery.listings = Some(listings);
+                        self.gallery.revision = Default::default();
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                    }
                     Err(error) => self.gallery.error = Some(error),
                 }
             }
@@ -106,6 +162,7 @@ impl AppState {
                     Ok(plugin) => {
                         self.plugins.retain(|item| item.id != plugin.id);
                         self.plugins.push(plugin);
+                        self.gallery.revision = Default::default();
                         self.send_cmd(UiCommand::PluginList);
                         self.show_toast(format!("Installed {source}"));
                     }
@@ -116,15 +173,23 @@ impl AppState {
                     }
                 }
             }
-            Ask::Daybreak { agent_id, command, .. } => match output {
-                Ok(_) => self.show_toast("Daybreak updated"),
-                Err(reason) => {
-                    if let Some(text) = command {
-                        self.restore_draft(&agent_id, crate::state::ComposerDraft { text, ..Default::default() });
-                    }
-                    self.show_toast(reason);
+            Ask::Daybreak { agent_id, command, seq, .. } => {
+                if self.daybreak_in_flight.get(&agent_id) == Some(&seq) {
+                    self.daybreak_in_flight.remove(&agent_id);
+                } else if self.daybreak_in_flight.contains_key(&agent_id) {
+                    // Superseded by a newer toggle request.
+                    return;
                 }
-            },
+                match output {
+                    Ok(_) => self.show_toast("Daybreak updated"),
+                    Err(reason) => {
+                        if let Some(text) = command {
+                            self.restore_draft(&agent_id, crate::state::ComposerDraft { text, ..Default::default() });
+                        }
+                        self.show_toast(reason);
+                    }
+                }
+            }
             Ask::Queue { agent_id } => {
                 if self.selected_agent_id.as_deref() != Some(&agent_id) {
                     return;
@@ -136,23 +201,48 @@ impl AppState {
                     Err(reason) => log::warn!("the message queue could not be read: {reason}"),
                 }
             }
-            Ask::WithdrawQueued { message_id, edit, .. } => {
+            Ask::WithdrawQueued { agent_id, message_id, edit, fallback_text } => {
                 self.queue.busy.retain(|id| *id != message_id);
                 match output {
                     Ok(answer) if answer.get("withdrawn") == Some(&Value::Bool(true)) => {
                         self.queue.items.retain(|item| item.id != message_id);
                         if edit {
-                            self.edit_withdrawn(&answer["item"]);
+                            self.edit_withdrawn(&agent_id, &answer["item"]);
                         }
                     }
                     Ok(_) => self.show_toast("The message is being sent already"),
-                    Err(reason) => self.show_toast(format!("The message stays: {reason}")),
+                    Err(reason) => {
+                        // On connection drop after daemon may have withdrawn, restore fallback text
+                        // into the originating agent's draft so the user never loses it.
+                        if edit && reason == crate::client::CONNECTION_DROPPED
+                            && let Some(text) = fallback_text
+                            && !text.trim().is_empty()
+                        {
+                            self.restore_draft(
+                                &agent_id,
+                                crate::state::ComposerDraft {
+                                    text,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        self.show_toast(format!("The message stays: {reason}"));
+                    }
                 }
             }
             Ask::PromoteQueued { message_id, .. } => {
                 self.queue.busy.retain(|id| *id != message_id);
-                if let Err(reason) = output {
-                    self.show_toast(format!("Message not sent: {reason}"));
+                match output {
+                    Ok(answer) if answer.get("promoted") == Some(&Value::Bool(false)) => {
+                        let reason = answer
+                            .get("reason")
+                            .or_else(|| answer.get("error"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("the message could not be promoted");
+                        self.show_toast(format!("Message not sent: {reason}"));
+                    }
+                    Ok(_) => {}
+                    Err(reason) => self.show_toast(format!("Message not sent: {reason}")),
                 }
             }
             Ask::Commands(target) => match output {
@@ -180,16 +270,45 @@ impl AppState {
                 self.command_center.conversation_search.answer(agent_id, query, generation, output);
             }
             Ask::InspectArchive { removal, workspace_ids } => self.take_inspection(&removal, &workspace_ids, output),
-            Ask::ArchiveWorkspace { .. } => match output {
+            Ask::ArchiveWorkspace { workspace_id, .. } => match output {
                 Ok(answer) => {
-                    if let Some(path) = answer.get("directoryLeftBehind").and_then(Value::as_str) {
-                        let path = home_relative(Path::new(path));
-                        self.show_toast(format!("Workspace archived. Its folder is still there: {path}"));
+                    self.pending_workspace_archives.remove(&workspace_id);
+                    for command in self.arena.close_workspace(&workspace_id) {
+                        self.send_cmd(command);
+                    }
+                    if let Some(left) = answer.get("directoryLeftBehind") {
+                        let (path, reason) = match left {
+                            Value::String(path) => (Some(path.as_str()), None),
+                            Value::Object(map) => (
+                                map.get("path").and_then(Value::as_str),
+                                map.get("reason").and_then(Value::as_str),
+                            ),
+                            _ => (None, None),
+                        };
+                        if let Some(path) = path {
+                            let path = home_relative(Path::new(path));
+                            match reason.filter(|r| !r.is_empty()) {
+                                Some(reason) => self.show_toast(format!(
+                                    "Workspace archived. Its folder is still there ({path}): {reason}"
+                                )),
+                                None => self.show_toast(format!(
+                                    "Workspace archived. Its folder is still there: {path}"
+                                )),
+                            }
+                        }
                     }
                 }
                 Err(reason) => {
-                    self.send_cmd(UiCommand::RefreshAll);
-                    self.show_toast(format!("Workspace not archived: {reason}"));
+                    if self.toast_undo.as_deref() == Some(workspace_id.as_str()) {
+                        self.toast_undo = None;
+                    }
+                    self.restore_failed_workspace_archive(&workspace_id);
+                    if matches!(self.connection, ConnectionState::Connected(_)) {
+                        self.send_cmd(UiCommand::RefreshAll);
+                    }
+                    if !reason.contains("archive was undone") {
+                        self.show_toast(format!("Workspace not archived: {reason}"));
+                    }
                 }
             },
             Ask::UndoArchive { workspace_id } => {
@@ -202,9 +321,12 @@ impl AppState {
                     self.show_toast(format!("Workspace not restored: {reason}"));
                 }
             }
-            Ask::RemoveProject { .. } => {
+            Ask::RemoveProject { project_id, .. } => {
+                self.pending_project_removals.remove(&project_id);
                 // It may have archived some workspaces before it stopped.
-                self.send_cmd(UiCommand::RefreshAll);
+                if matches!(self.connection, ConnectionState::Connected(_)) {
+                    self.send_cmd(UiCommand::RefreshAll);
+                }
                 match output {
                     Ok(_) => self.show_toast("Project removed"),
                     Err(reason) => self.show_toast(format!("Project not removed: {reason}")),
@@ -345,6 +467,20 @@ impl AppState {
                 Ok(_) => log::warn!("bug triage workspace rename declined for {workspace_id}"),
                 Err(reason) => log::warn!("bug triage workspace rename failed for {workspace_id}: {reason}"),
             },
+            Ask::NetworkTunnelTicket => {
+                self.port_forwards.ticket_in_flight = false;
+                let ticket = output.and_then(|reply| {
+                    reply
+                        .get("ticket")
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_owned)
+                        .ok_or_else(|| "Daemon did not return a tunnel ticket".to_owned())
+                });
+                if let Some(handle) = &self.port_forwards.handle {
+                    handle.send(crate::port_forward::PortForwardCommand::TicketResponse(ticket));
+                }
+            }
         }
     }
 
@@ -386,7 +522,12 @@ impl AppState {
         self.stopping_work.clear();
         self.closing_tabs.clear();
         self.cancelling_closed_tabs.clear();
-        self.loss_question = None;
+        self.daybreak_in_flight.clear();
+        self.pending_project_removals.clear();
+        self.toast_undo = None;
+        if self.loss_question.take().is_some_and(|q| q.checking.is_some()) {
+            self.show_toast("The connection dropped before the archive check finished");
+        }
         if self.session_import.is_importing() {
             self.show_toast("The import stopped: the connection dropped");
         }
@@ -422,6 +563,9 @@ impl AppState {
 
     /// Sends a waiting message now.
     pub fn send_queued(&mut self, message_id: &str) {
+        if self.queue.busy.iter().any(|id| id == message_id) {
+            return;
+        }
         self.queue.busy.push(message_id.to_owned());
         self.ask(Ask::PromoteQueued {
             agent_id: self.queue.agent_id.clone(),
@@ -432,34 +576,54 @@ impl AppState {
 
     /// Takes a waiting message back, to edit it in the message box or to drop it.
     pub fn withdraw_queued(&mut self, message_id: &str, edit: bool) {
+        if self.queue.busy.iter().any(|id| id == message_id) {
+            return;
+        }
+        let fallback_text = edit
+            .then(|| {
+                self.queue
+                    .items
+                    .iter()
+                    .find(|item| item.id == message_id)
+                    .map(|item| item.text.clone())
+            })
+            .flatten();
         self.queue.busy.push(message_id.to_owned());
         self.ask(Ask::WithdrawQueued {
             agent_id: self.queue.agent_id.clone(),
             message_id: message_id.to_owned(),
             edit,
+            fallback_text,
         });
     }
 
-    fn edit_withdrawn(&mut self, item: &Value) {
-        let text = item.get("text").and_then(Value::as_str).unwrap_or_default();
-        if !self.composer_text.trim().is_empty() {
-            self.composer_text.insert_str(0, "\n\n");
+    fn edit_withdrawn(&mut self, agent_id: &str, item: &Value) {
+        let text = item.get("text").and_then(Value::as_str).unwrap_or_default().to_owned();
+        if !text.is_empty() {
+            self.restore_draft(
+                agent_id,
+                crate::state::ComposerDraft {
+                    text,
+                    images: Vec::new(),
+                },
+            );
         }
-        self.composer_text.insert_str(0, text);
-        self.focus_composer = true;
-        self.cursor_to_end = true;
+        if self.selected_agent_id.as_deref() == Some(agent_id) {
+            self.focus_composer = true;
+            self.cursor_to_end = true;
+        }
         let setting = |key: &str| {
             let value = item.pointer("/providerSwitch")?.get(key)?.as_str()?;
             Some(value.to_owned())
         };
-        if let (Some(provider), Some(agent_id)) = (setting("provider"), self.selected_agent_id.clone()) {
+        if let Some(provider) = setting("provider") {
             let provider_options = item
                 .pointer("/providerSwitch/providerOptions")
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
             self.staged_switches.insert(
-                agent_id,
+                agent_id.to_owned(),
                 StagedProviderSwitch {
                     provider,
                     model: setting("model"),
@@ -474,9 +638,13 @@ impl AppState {
     /// Drops the row of a message that waits in the queue. It comes back once the agent gets it.
     pub(crate) fn unsend_row(&mut self, agent_id: &str, client_message_id: &str) {
         if let Some(tl) = self.timelines.get_mut(agent_id) {
+            let before = tl.rows.len();
             tl.rows.retain(|row| {
                 !matches!(&row.kind, TimelineRowKind::User { sent: Some(id), .. } if id == client_message_id)
             });
+            if tl.rows.len() != before {
+                tl.rebuild_indices();
+            }
         }
     }
 
@@ -719,7 +887,94 @@ impl AppState {
                 self.open_view(ActiveView::BugReports);
                 self.bug_reports.open_case = Some(id);
             }
+            AlertTarget::Terminal(id) => {
+                self.command_center.open = false;
+                self.alerted.remove(&format!("terminal:{id}"));
+                if let Some(pane_id) = self
+                    .split_layout
+                    .as_ref()
+                    .and_then(|layout| layout.pane_for_terminal(&id))
+                {
+                    self.active_view = ActiveView::Conversation;
+                    self.focus_split_pane(pane_id);
+                } else {
+                    self.quick_terminal.hide();
+                    self.terminal_tabs.selected = Some(id.clone());
+                    self.active_view = ActiveView::Terminal;
+                }
+                self.focus_terminal_tab(&id);
+            }
             AlertTarget::Workspace(_) | AlertTarget::Window => {}
+        }
+    }
+
+    /// Notifies the user when a long-running command (>10s) completes in an unfocused terminal tab.
+    pub(crate) fn notify_terminal_command_finished(
+        &mut self,
+        terminal_id: &str,
+        exit_code: Option<i32>,
+        duration: Duration,
+    ) {
+        if duration < crate::terminal_osc::LONG_COMMAND_THRESHOLD
+            || self.is_terminal_focused(terminal_id)
+        {
+            return;
+        }
+        let failed = exit_code.is_some_and(|c| c != 0);
+        let wanted = match self.config.alert_mode() {
+            AlertMode::Quiet | AlertMode::NeedsInput => false,
+            AlertMode::Standard => {
+                if failed {
+                    self.config.alerts.error
+                } else {
+                    self.config.alerts.finished
+                }
+            }
+        };
+        if !wanted {
+            return;
+        }
+        let term_name = self
+            .terminal_tabs
+            .entries
+            .iter()
+            .find(|t| t.id == terminal_id)
+            .map(|t| {
+                t.title
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&t.name)
+                    .to_owned()
+            })
+            .unwrap_or_else(|| "Terminal".to_owned());
+        let secs = duration.as_secs();
+        let dur_text = if secs >= 60 {
+            format!("{}m {}s", secs / 60, secs % 60)
+        } else {
+            format!("{secs}s")
+        };
+        let (title, body) = match exit_code {
+            Some(0) | None => (
+                format!("{term_name} finished"),
+                format!("Command completed in {dur_text} (exit 0)."),
+            ),
+            Some(code) => (
+                format!("{term_name} failed"),
+                format!("Command failed with exit {code} after {dur_text}."),
+            ),
+        };
+        let alert_id = format!("terminal:{terminal_id}");
+        if alerts::SUPPORTED {
+            self.alerted.insert(alert_id.clone());
+            self.send_cmd(UiCommand::ShowAlert(Alert {
+                id: alert_id,
+                target: AlertTarget::Terminal(terminal_id.to_owned()),
+                title,
+                body,
+                sound: self.config.alerts.sound && !cfg!(test),
+            }));
+        } else {
+            self.show_toast(format!("{title}: {body}"));
         }
     }
 
@@ -821,6 +1076,31 @@ mod tests {
         events.send(DaemonEvent::AgentDelta(Box::new(delta))).unwrap();
         state.drain_daemon_events(&egui::Context::default());
         assert!(state.agents["a1"].matches("review"));
+    }
+
+    #[test]
+    fn plugin_updates_check_identity_and_recover_after_disconnect() {
+        use serde_json::json;
+        let (mut state, mut sent, _events) = state();
+        let target = json!({"kind":"npm","version":"2.0.0"});
+        let proposal = json!({"id":"demo","expected":{"revision":"1.0.0"},"target":target});
+        let reply = json!({"plugins":[{"id":"demo","outcome":"update","target":target,"proposal":proposal}]});
+        state.take_answer(Ask::CheckPluginUpdates, Ok(reply.clone()));
+        assert!(state.gallery.previews.is_empty());
+        state.gallery.checking = true;
+        state.take_answer(Ask::CheckPluginUpdates, Ok(reply));
+        assert_eq!(state.gallery.proposal("demo"), Some(&proposal));
+        assert!(state.gallery.proposal("other").is_none());
+        let update = Ask::UpdatePlugin { id:"demo".into(), proposal };
+        state.gallery.updating = Some("demo".into());
+        state.take_answer(update.clone(), Err("offline".into()));
+        assert!(!state.gallery.busy());
+        assert!(state.gallery.error.as_deref().unwrap().contains("offline"));
+        assert!(state.gallery.proposal("demo").is_some());
+        state.gallery.updating = Some("demo".into());
+        state.take_answer(update, Ok(json!({"plugins":[{"id":"demo","outcome":"updated"}]})));
+        assert!(state.gallery.proposal("demo").is_none());
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginList)));
     }
 
     #[test]
@@ -1164,6 +1444,57 @@ mod tests {
         assert_eq!(
             state.workspaces.get("wks_bug1").and_then(|w| w.title.as_deref()),
             Some("#42 Tab strip jumps")
+        );
+    }
+
+    #[test]
+    fn long_running_unfocused_terminal_notifies_and_suppresses_sound_in_tests() {
+        let (mut state, mut sent, _events) = state();
+        state.terminal_tabs.entries.push(crate::protocol::TerminalInfo {
+            id: "term-build".into(),
+            name: "build".into(),
+            cwd: "/tmp/proj".into(),
+            title: Some("cargo test".into()),
+            is_script: None,
+        });
+        state.active_view = ActiveView::Conversation;
+        state.report_presence(true, false);
+
+        // Short command (<10s) does not notify.
+        state.notify_terminal_command_finished("term-build", Some(0), Duration::from_secs(5));
+        assert!(alerts(&mut sent).is_empty());
+
+        // Long-running command (>10s) in unfocused terminal tab notifies (sound suppressed in tests).
+        state.notify_terminal_command_finished("term-build", Some(2), Duration::from_secs(14));
+        if alerts::SUPPORTED {
+            let [alert] = alerts(&mut sent).try_into().expect("one terminal alert");
+            assert_eq!(alert.id, "terminal:term-build");
+            assert_eq!(alert.target, AlertTarget::Terminal("term-build".into()));
+            assert!(alert.title.contains("cargo test"));
+            assert!(alert.body.contains("exit 2"));
+            assert!(!alert.sound, "sound must be suppressed under cfg!(test)");
+        }
+
+        // Focused terminal tab does not notify.
+        state.active_view = ActiveView::Terminal;
+        state.terminal_tabs.selected = Some("term-build".into());
+        state.notify_terminal_command_finished("term-build", Some(0), Duration::from_secs(20));
+        assert!(alerts(&mut sent).is_empty());
+
+        // Clicking a terminal alert switches to the terminal and clears Done status.
+        state.active_view = ActiveView::Conversation;
+        state.terminal_tabs.selected = None;
+        state
+            .terminal_commands
+            .entry("term-build".into())
+            .or_default()
+            .status = crate::terminal_osc::TerminalCommandStatus::Done;
+        state.open_alert(AlertTarget::Terminal("term-build".into()), None, &egui::Context::default());
+        assert_eq!(state.active_view, ActiveView::Terminal);
+        assert_eq!(state.terminal_tabs.selected.as_deref(), Some("term-build"));
+        assert_eq!(
+            state.terminal_command_status("term-build"),
+            crate::terminal_osc::TerminalCommandStatus::Idle
         );
     }
 }

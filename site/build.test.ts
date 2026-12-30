@@ -2,7 +2,28 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { anchors, benchmarks, copyBadges, docUrl, downloads, themeNote, type Release } from "./build.ts";
+import { anchors, benchmarks, copyBadges, docUrl, downloads, themeNote, validateTour, type Release } from "./build.ts";
+import { tour } from "./tour.ts";
+
+test("every tour stop has a valid duration and every screenshot and guide heading exists", () => {
+  validateTour(tour);
+  expect(new Set(tour.map(chapter => chapter.label)).size).toBe(tour.length);
+  for (const chapter of tour) {
+    expect(chapter.guide).toMatch(/\.md#.+/);
+    for (const step of chapter.steps) {
+      if ("shot" in step) expect(step.alt.trim()).not.toBe("");
+    }
+  }
+});
+
+test("bad tour references and empty stops fail before publishing", () => {
+  const chapter = tour[0];
+  expect(() => validateTour([{ ...chapter, guide: "tpui.md#missing-tour-section" }])).toThrow("no heading");
+  expect(() => validateTour([{ ...chapter, steps: [] }])).toThrow("Empty chapter");
+  const step = { label: "Preview", seconds: 4, shot: "tpui-missing", alt: "Missing screenshot" };
+  expect(() => validateTour([{ ...chapter, steps: [step] }])).toThrow("Missing screenshot");
+  expect(() => validateTour([{ ...chapter, steps: [{ ...step, seconds: 0 }] }])).toThrow("Invalid timing");
+});
 
 const release = (...names: string[]): Release => ({
   tag_name: "v1.0.0",

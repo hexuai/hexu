@@ -11,6 +11,7 @@ import {
   buildLocalMcpServer,
   buildServeArgs,
   discoverCuaDriver,
+  effectiveSocketPath,
   extractJsonObject,
   managedSocketPath,
   parseDoctorOutput,
@@ -775,5 +776,152 @@ describe("private desktop container builder and status mapping", () => {
     expect((await lifecycle.inspect(cfg, { workspaceId: "ws-1" })).state).toBe("stopped");
     expect((await lifecycle.reset(cfg, { workspaceId: "ws-1" })).ok).toBe(true);
     expect(executed.some((c) => c[1] === "rm" && c[2] === "-f")).toBe(true);
+  });
+
+  test("atomicity: revokeAllSessions propagates failures and revokes private desktop sessions", async () => {
+    const dir = makeTempDir();
+    const fakeBin = path.join(dir, "cua-driver");
+    writeFileSync(fakeBin, "#!/bin/sh\n", { mode: 0o755 });
+    const cfg = { ...defaultConfig(), localControlEnabled: true, customBinaryPath: fakeBin };
+
+    const driver = new CuaDriverManager(dir, {
+      platform: "linux",
+      isExecutable: (p) => p === fakeBin,
+      exec: async (_cmd, args) => {
+        if (args[0] === "status") {
+          return { exitCode: 0, stdout: JSON.stringify({ running: true, pid: 1234 }), stderr: "" };
+        }
+        if (args[0] === "revoke") {
+          return { exitCode: 1, stdout: "", stderr: "socket refused" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    const localRevoke = await driver.revokeAllSessions(cfg);
+    expect(localRevoke.ok).toBe(false);
+    expect(localRevoke.error).toContain("socket refused");
+
+    const privateExecs: string[][] = [];
+    const desktop = new PrivateDesktopManager({
+      platform: "linux",
+      exec: async (cmd, args) => {
+        privateExecs.push([cmd, ...args]);
+        if (cmd !== "podman") return { exitCode: 127, stdout: "", stderr: "" };
+        if (args[0] === "--version" || args[0] === "info") {
+          return { exitCode: 0, stdout: "linux", stderr: "" };
+        }
+        if (args[0] === "image" && args[1] === "inspect") {
+          return { exitCode: 0, stdout: "[]", stderr: "" };
+        }
+        if (args[0] === "inspect") {
+          return { exitCode: 0, stdout: "running\n", stderr: "" };
+        }
+        if (args[0] === "exec" && args[2] === "cua-driver" && args[3] === "revoke") {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    const privRevoke = await desktop.revokeAllSessions(cfg, { workspaceId: "ws-1" });
+    expect(privRevoke.ok).toBe(true);
+    expect(privateExecs.some((c) => c[1] === "exec" && c[3] === "cua-driver" && c[4] === "revoke")).toBe(true);
+  });
+
+  test("atomicity: startLocal serializes concurrent starts and honors disable before spawn", async () => {
+    const dir = makeTempDir();
+    const fakeBin = path.join(dir, "cua-driver");
+    writeFileSync(fakeBin, "#!/bin/sh\n", { mode: 0o755 });
+    let localEnabled = true;
+    let spawnCount = 0;
+    let releaseInspect!: () => void;
+    const inspectGate = new Promise<void>((resolve) => {
+      releaseInspect = resolve;
+    });
+    let gatedOnce = false;
+    const cfg = { ...defaultConfig(), localControlEnabled: true, customBinaryPath: fakeBin };
+    const { socketPath } = effectiveSocketPath(cfg, dir, "linux", dir);
+
+    const driver = new CuaDriverManager(dir, {
+      platform: "linux",
+      tempDir: dir,
+      isExecutable: (p) => p === fakeBin,
+      exec: async (_cmd, args) => {
+        if (args[0] === "status") {
+          if (!gatedOnce) {
+            gatedOnce = true;
+            await inspectGate;
+          }
+          return spawnCount > 0
+            ? { exitCode: 0, stdout: JSON.stringify({ running: true, pid: 4242 }), stderr: "" }
+            : { exitCode: 1, stdout: "", stderr: "not running" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+      spawn: (() => {
+        spawnCount += 1;
+        writeFileSync(socketPath, "");
+        return {
+          pid: 4242,
+          exitCode: null,
+          signalCode: null,
+          once: () => {},
+        } as unknown as ReturnType<typeof import("node:child_process").spawn>;
+      }) as never,
+    });
+
+    // Two parallel starts must only spawn once.
+    const p1 = driver.startLocal(cfg);
+    const p2 = driver.startLocal(cfg);
+    releaseInspect();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    expect(spawnCount).toBe(1);
+
+    // Config getter checked inside lifecycle queue refuses spawn after disable.
+    localEnabled = false;
+    const disabled = await driver.startLocal(async () => ({ ...cfg, localControlEnabled: localEnabled }));
+    expect(disabled.ok).toBe(false);
+    expect(spawnCount).toBe(1);
+  });
+
+  test("atomicity: PrivateDesktopManager refuses reusing a stopped container whose mount settings changed", async () => {
+    const cfg = {
+      ...defaultConfig(),
+      privateDesktopShareWorkspace: "ro" as const,
+      privateDesktopImage: "img:v2",
+    };
+    const desktop = new PrivateDesktopManager({
+      platform: "linux",
+      exec: async (cmd, args) => {
+        if (cmd !== "podman") return { exitCode: 127, stdout: "", stderr: "" };
+        if (args[0] === "--version" || args[0] === "info") {
+          return { exitCode: 0, stdout: "linux", stderr: "" };
+        }
+        if (args[0] === "image" && args[1] === "inspect") {
+          return { exitCode: 0, stdout: "[]", stderr: "" };
+        }
+        if (args[0] === "inspect" && args[2] === "{{.State.Status}}") {
+          return { exitCode: 0, stdout: "exited\n", stderr: "" };
+        }
+        if (args[0] === "inspect") {
+          // Recorded container had rw share and older image.
+          return { exitCode: 0, stdout: "img:v1|rw|/repo\n", stderr: "" };
+        }
+        throw new Error(`unexpected start/run: ${args.join(" ")}`);
+      },
+    });
+    const res = await desktop.start(cfg, { workspaceId: "ws-1", workspaceCwd: "/repo" });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain("Reset the desktop");
+  });
+
+  test("atomicity: CuaStore quarantines corrupt state file and recovers cleanly", async () => {
+    const dir = makeTempDir();
+    writeFileSync(path.join(dir, "cua-state.json"), "{broken json");
+    const store = new CuaStore(dir);
+    const loaded = await store.load();
+    expect(loaded.version).toBe(1);
+    expect(loaded.config.defaultTarget).toBe("off");
   });
 });

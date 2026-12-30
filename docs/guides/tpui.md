@@ -155,12 +155,17 @@ First scan reads all transcripts + Paseo history (minutes); open TPUI refreshes 
 
 ## Plugins and YOLO mode
 
+**Settings → Plugins** counts installed and enabled daemon plugins and known updates. **All** also shows built-in pages and directory entries loaded through **Discover**. Search by name, ID, description, source, author or category.
+
+- Select a card to inspect its source, preview, capabilities, UI choice and diagnostics. Select the preview to enlarge it. Use the arrow keys to switch screenshots and Escape to close. Without a screenshot, the preview illustrates the interface with sample data.
+- A daemon plugin’s switch controls the plugin on the host. Open its details to restart it or read its log. A standalone page’s switch controls its visibility in this app. Use **Remove** and confirm to uninstall a plugin. Required plugins stay enabled and installed.
+- In **Discover**, select **Install** and review the source. Choose **Trust and install** only if you trust the plugin to run with the daemon’s permissions.
+- Choose **Check for updates** on supported daemons. **Updates** lists available changes. **Update** applies the revision proposed by the daemon. Local checkouts stay under your control. Bundled plugins update with TurboPaseo.
+
 - **YOLO mode** (sidebar; hide in **Settings → Plugins**): auto-approve 15 min, 30 min, 1 h, or **Until turned off** (timer, **Add 15 min**, **Keep on**); `/yolo`, `/yolo off`, `/yolo log`. Shows if the daemon's `paseo-yolo` is on and can turn it off; for its UI open row → **Plugin UI** → **Turn on** (compile if prompted).
-- **Settings → Plugins → Browse:** search registry (name/author/category) → **Install**, review → **Trust and install** (runs with daemon permissions).
 - **Aliases** (`paseo-alias`): lists slash commands (search at >=6); appears after save, keeping form text+error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
 - **Daybreak / nested:** `paseo-daybreak` adds Codex **Daybreak** on New workspace (even with **Plugin UI**; other compiled-plugin composer items show in chats only). `nested-workspaces` is web-only (TPUI nests natively).
 - **Subscriptions** (`paseo-subscriptions`): accounts/limits, **Add account** (Claude, Codex, Grok Build, Antigravity, Muse Code), re-auth/rename/remove/confirmed banked reset; API keys, Azure/Bedrock/Vertex, proxies, shared session folders, and order stay on plugin page.
-- **Settings → Plugins** lists plugins (failed first with errors) and slot diagrams; click inspects slots, switches UI, opens page/log, restarts, removes.
 - **Settings → Experimental** (visible at `Simple` level, Settings search, or `Ctrl+K` **Open Experimental settings**) surfaces opt-in preview toggles (**Porffor AOT compiled plugins**, **Official daemon plugin catalog**) with immediate persistence and **Reset all experimental features** when any flag is enabled.
 
 ## Bug reports

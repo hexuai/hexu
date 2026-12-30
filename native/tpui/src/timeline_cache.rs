@@ -27,7 +27,6 @@ use rusqlite::{
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -800,35 +799,28 @@ fn write_blob_file(
 ) -> std::io::Result<()> {
     if !*blobs_dir_ready {
         std::fs::create_dir_all(blobs_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(blobs_dir, std::fs::Permissions::from_mode(0o700));
+        }
         *blobs_dir_ready = true;
     }
     let final_path = blobs_dir.join(file_name);
-    let tmp_path = blobs_dir.join(format!("{file_name}.tmp"));
     let write_once = || -> std::io::Result<()> {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp_path)?;
-        file.write_all(bytes)?;
-        drop(file);
-        std::fs::rename(&tmp_path, &final_path)
+        let temporary = crate::session::write_beside(&final_path, bytes, 0o600)?;
+        std::fs::rename(&temporary, &final_path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })
     };
-    let res = match write_once() {
+    match write_once() {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             std::fs::create_dir_all(blobs_dir)?;
             *blobs_dir_ready = true;
             write_once()
         }
         other => other,
-    };
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
     }
-    res
 }
 
 fn clone_capped_str(s: &str) -> String {
@@ -2108,15 +2100,28 @@ fn decode_text_chunks(chunks: &[String]) -> String {
 // ---------------------------------------------------------------------------
 
 fn open_cache_conn(path: &Path) -> rusqlite::Result<Connection> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    // Pre-create with mode 0600 before SQLite opens it so private conversation
+    // history is never exposed with default umask (0644).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true).mode(0o600);
+        let _ = opts.open(path);
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
     conn.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
     Ok(conn)
 }

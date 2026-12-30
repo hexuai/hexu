@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parse } from "./cli.ts";
-import { BUNDLED_MARKER, SEEDED_STATE_FILE, syncBundledPlugins } from "./plugins.ts";
+import { BUNDLED_MARKER, SEEDED_STATE_FILE, detectSortieBinary, syncBundledPlugins } from "./plugins.ts";
 import { stageBundledPlugins } from "../scripts/stage-bundled-plugins.ts";
 
 const tempRoots: string[] = [];
@@ -65,7 +66,12 @@ describe("syncBundledPlugins", () => {
       "assets/icon.png": "png-bytes",
     });
 
-    const first = syncBundledPlugins({ releaseDir, paseoHome, tag: "v0.23.0-tp-7" });
+    const first = syncBundledPlugins({
+      releaseDir,
+      paseoHome,
+      tag: "v0.23.0-tp-7",
+      hasSortieBinary: () => true,
+    });
     expect(first).toEqual({
       seeded: ["paseo-alias", "sortie"],
       updated: [],
@@ -348,6 +354,29 @@ describe("stageBundledPlugins", () => {
 
     expect(() => stageBundledPlugins(src, dest)).toThrow(/git submodule update --init/);
   });
+
+  test("stages repository bundled plugins including paseo-manager without test files and seeds enabled by default", () => {
+    const root = makeRoot();
+    const releaseDir = join(root, "release-repo");
+    const dest = join(releaseDir, "plugins");
+    const paseoHome = join(root, "paseo-home-repo");
+    const repoPluginsDir = resolve(import.meta.dir, "..", "plugins");
+    const staged = stageBundledPlugins(repoPluginsDir, dest);
+
+    expect(staged).toContain("paseo-manager");
+    expect(staged).toContain("sortie");
+    expect(staged).toContain("cua-driver");
+    expect(existsSync(join(dest, "paseo-manager", "paseo-plugin.json"))).toBe(true);
+    expect(existsSync(join(dest, "paseo-manager", "index.server.ts"))).toBe(true);
+    expect(existsSync(join(dest, "paseo-manager", "server", "store.ts"))).toBe(true);
+    expect(existsSync(join(dest, "paseo-manager", "server", "manager.test.ts"))).toBe(false);
+
+    const synced = syncBundledPlugins({ releaseDir, paseoHome, tag: "v0.23.0-tp-manager" });
+    expect(synced.seeded).toContain("paseo-manager");
+    const cfg = JSON.parse(readFileSync(join(paseoHome, "config.json"), "utf8"));
+    expect(cfg.pluginsEnabled).toBe(true);
+    expect(cfg.plugins["paseo-manager"].enabled).toBe(true);
+  }, 15_000);
 });
 
 describe("tp plugins sync CLI parsing", () => {
@@ -371,5 +400,151 @@ describe("tp plugins sync CLI parsing", () => {
       },
       words: [],
     });
+  });
+
+  test("recovers an interrupted swap (.id.old.*) instead of misclassifying the plugin as user-removed", () => {
+    const root = makeRoot();
+    const releaseV1 = join(root, "release-v1");
+    const releaseV2 = join(root, "release-v2");
+    const paseoHome = join(root, "paseo-home");
+
+    writePlugin(join(releaseV1, "plugins"), "sortie", { "index.server.ts": "export default 1;\n" });
+    writePlugin(join(releaseV2, "plugins"), "sortie", { "index.server.ts": "export default 2;\n" });
+
+    syncBundledPlugins({ releaseDir: releaseV1, paseoHome, tag: "v1" });
+
+    // Simulate a crash mid-swap: target was moved to .sortie.old.12345 and stage was left behind.
+    const targetDir = join(paseoHome, "plugins", "sortie");
+    const backupDir = join(paseoHome, "plugins", ".sortie.old.12345");
+    const stageDir = join(paseoHome, "plugins", ".sortie.stage.12345");
+    require("node:fs").renameSync(targetDir, backupDir);
+    mkdirSync(stageDir, { recursive: true });
+    writeFileSync(join(stageDir, "partial.txt"), "half");
+
+    const recovered = syncBundledPlugins({ releaseDir: releaseV2, paseoHome, tag: "v2" });
+    expect(recovered.skippedRemoved).toEqual([]);
+    expect(recovered.updated).toEqual(["sortie"]);
+    expect(readFileSync(join(targetDir, "index.server.ts"), "utf8")).toBe("export default 2;\n");
+    expect(existsSync(backupDir)).toBe(false);
+    expect(existsSync(stageDir)).toBe(false);
+  });
+
+  test("does not mark plugin as seeded if writing config.json fails", () => {
+    if (process.platform === "win32") return;
+    const root = makeRoot();
+    const releaseV1 = join(root, "release-v1");
+    const paseoHome = join(root, "paseo-home");
+    writePlugin(join(releaseV1, "plugins"), "sortie", { "index.server.ts": "export default 1;\n" });
+
+    // Place a directory at config.json so renameSync onto config.json fails.
+    mkdirSync(join(paseoHome, "config.json"), { recursive: true });
+    // Read-only parse fails first with warning; instead test an existing config lock held by current PID.
+    rmSync(join(paseoHome, "config.json"), { recursive: true, force: true });
+    writeFileSync(join(paseoHome, ".turbopaseo-config.lock"), `${process.pid}\nheld\n`);
+
+    expect(() => syncBundledPlugins({ releaseDir: releaseV1, paseoHome, tag: "v1" })).toThrow(/another tp/);
+    // Seeded state must NOT have been written before config.json succeeded.
+    expect(existsSync(join(paseoHome, "plugins", SEEDED_STATE_FILE))).toBe(false);
+
+    rmSync(join(paseoHome, ".turbopaseo-config.lock"), { force: true });
+    const retry = syncBundledPlugins({ releaseDir: releaseV1, paseoHome, tag: "v1" });
+    expect(retry.skippedRemoved).toEqual([]);
+    expect(existsSync(join(paseoHome, "config.json"))).toBe(true);
+    expect(existsSync(join(paseoHome, "plugins", SEEDED_STATE_FILE))).toBe(true);
+  });
+
+  test("auto-enables bundled sortie only when the sortie binary is found and preserves user overrides", () => {
+    const root = makeRoot();
+    const releaseV1 = join(root, "release-v1");
+    const releaseV2 = join(root, "release-v2");
+    writePlugin(join(releaseV1, "plugins"), "sortie", { "index.server.ts": "export default 1;\n" });
+    writePlugin(join(releaseV1, "plugins"), "paseo-alias", { "index.server.ts": "export default 1;\n" });
+    writePlugin(join(releaseV2, "plugins"), "sortie", { "index.server.ts": "export default 2;\n" });
+
+    // 1. Binary absent: sortie starts disabled while other bundled plugins start enabled.
+    const homeAbsent = join(root, "home-absent");
+    syncBundledPlugins({
+      releaseDir: releaseV1,
+      paseoHome: homeAbsent,
+      tag: "v1",
+      hasSortieBinary: () => false,
+    });
+    const cfgAbsent = JSON.parse(readFileSync(join(homeAbsent, "config.json"), "utf8"));
+    expect(cfgAbsent.plugins["sortie"].enabled).toBe(false);
+    expect(cfgAbsent.plugins["paseo-alias"].enabled).toBe(true);
+
+    // User manually enables sortie; updating to v2 must preserve enabled: true even when binary is absent.
+    cfgAbsent.plugins["sortie"].enabled = true;
+    writeFileSync(join(homeAbsent, "config.json"), `${JSON.stringify(cfgAbsent, null, 2)}\n`);
+    syncBundledPlugins({
+      releaseDir: releaseV2,
+      paseoHome: homeAbsent,
+      tag: "v2",
+      hasSortieBinary: () => false,
+    });
+    const cfgAbsentAfter = JSON.parse(readFileSync(join(homeAbsent, "config.json"), "utf8"));
+    expect(cfgAbsentAfter.plugins["sortie"].enabled).toBe(true);
+
+    // 2. Binary present: sortie starts enabled; user disabling it is preserved across updates.
+    const homePresent = join(root, "home-present");
+    syncBundledPlugins({
+      releaseDir: releaseV1,
+      paseoHome: homePresent,
+      tag: "v1",
+      hasSortieBinary: () => true,
+    });
+    const cfgPresent = JSON.parse(readFileSync(join(homePresent, "config.json"), "utf8"));
+    expect(cfgPresent.plugins["sortie"].enabled).toBe(true);
+
+    cfgPresent.plugins["sortie"].enabled = false;
+    writeFileSync(join(homePresent, "config.json"), `${JSON.stringify(cfgPresent, null, 2)}\n`);
+    syncBundledPlugins({
+      releaseDir: releaseV2,
+      paseoHome: homePresent,
+      tag: "v2",
+      hasSortieBinary: () => true,
+    });
+    const cfgPresentAfter = JSON.parse(readFileSync(join(homePresent, "config.json"), "utf8"));
+    expect(cfgPresentAfter.plugins["sortie"].enabled).toBe(false);
+  });
+
+  test("detectSortieBinary checks PATH and standard ~/.local/bin locations", () => {
+    const root = makeRoot();
+    const emptyBin = join(root, "empty-bin");
+    const pathBin = join(root, "path-bin");
+    const fakeHome = join(root, "fake-home");
+    const localBin = join(fakeHome, ".local", "bin");
+    mkdirSync(emptyBin, { recursive: true });
+    mkdirSync(pathBin, { recursive: true });
+    mkdirSync(localBin, { recursive: true });
+
+    // Negative check on Windows and POSIX (with isolated system dirs).
+    expect(detectSortieBinary({ PATH: emptyBin }, fakeHome, "win32")).toBe(false);
+    expect(detectSortieBinary({ PATH: emptyBin }, fakeHome, "linux", [])).toBe(false);
+
+    // Windows executable on PATH is detected.
+    writeFileSync(join(pathBin, "sortie.exe"), "MZ");
+    expect(detectSortieBinary({ PATH: pathBin }, fakeHome, "win32")).toBe(true);
+
+    if (process.platform !== "win32") {
+      // Directory named sortie must not count as a binary.
+      mkdirSync(join(pathBin, "sortie"), { recursive: true });
+      expect(detectSortieBinary({ PATH: pathBin }, fakeHome, "linux", [])).toBe(false);
+      rmSync(join(pathBin, "sortie"), { recursive: true, force: true });
+
+      // Non-executable file in ~/.local/bin must not count on POSIX; making it executable enables detection.
+      const binPath = join(localBin, "sortie");
+      writeFileSync(binPath, "#!/bin/sh\n");
+      chmodSync(binPath, 0o644);
+      expect(detectSortieBinary({ PATH: emptyBin }, fakeHome, "linux", [])).toBe(false);
+
+      const binOnPath = join(pathBin, "sortie");
+      writeFileSync(binOnPath, "#!/bin/sh\n");
+      chmodSync(binOnPath, 0o755);
+      expect(detectSortieBinary({ PATH: pathBin }, fakeHome, "linux", [])).toBe(true);
+
+      chmodSync(binPath, 0o755);
+      expect(detectSortieBinary({ PATH: emptyBin }, fakeHome, "linux", [])).toBe(true);
+    }
   });
 });

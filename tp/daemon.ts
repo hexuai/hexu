@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { note, warn } from "./cli.ts";
 import { fail } from "./errors.ts";
-import { daemonConfig } from "./diagnostics.ts";
+import { daemonConfig, processExecutable } from "./diagnostics.ts";
 import { bytes, cores, MOUNTS, read, savedConfig, SETTINGS } from "./settings.ts";
 import type { Config } from "./settings.ts";
 import { windowsAgentEnv } from "./windows-agents.ts";
@@ -523,7 +523,16 @@ export function reload(
   };
 }
 
-export function restart(binary: string, home: string[], check: (target: Reply) => void): Daemon {
+export interface RestartOptions {
+  previousBinary?: string;
+}
+
+export function restart(
+  binary: string,
+  home: string[],
+  check: (target: Reply) => void,
+  options: RestartOptions = {},
+): Daemon {
   const target = paseo([], binary, ["status", ...home]);
   check(target);
   const { pid } = target;
@@ -533,29 +542,73 @@ export function restart(binary: string, home: string[], check: (target: Reply) =
     }
     parent = Number(/^PPid:\s+(\d+)/m.exec(read(`/proc/${parent}/status`) ?? "")?.[1] ?? 0);
   }
+  const detectedExe = pid !== null ? processExecutable(pid) : null;
+  const previousBinary =
+    options.previousBinary && existsSync(options.previousBinary)
+      ? options.previousBinary
+      : detectedExe && existsSync(detectedExe)
+        ? detectedExe
+        : undefined;
   const sandbox = sandboxFor(savedConfig(), home);
-  if (pid !== null) {
-    if (process.platform !== "win32") {
-      note("saving daemon state and leaving active agents and terminals running");
-      const keepBoth = runPaseo([], binary, ["stop", "--keep-terminals", "--keep-agents", "--timeout", "120", ...home]);
-      if (keepBoth.status !== 0) {
-        const detail = `${keepBoth.stderr ?? ""}\n${keepBoth.stdout ?? ""}`.trim();
-        if (isKeepAgentsUnsupported(detail)) {
-          warn("running daemon predates agent survival across supervisor restart; keeping terminals only");
-          paseo([], binary, ["stop", "--keep-terminals", "--timeout", "120", ...home]);
-        } else {
-          if (keepBoth.stderr) process.stderr.write(keepBoth.stderr);
-          fail("daemon", `paseo-tp daemon stop failed${detail ? `: ${detail}` : ""}`, "see: paseo-tp daemon status");
+  let stoppedOld = false;
+  try {
+    if (pid !== null) {
+      if (process.platform !== "win32") {
+        note("saving daemon state and leaving active agents and terminals running");
+        const keepBoth = runPaseo([], binary, ["stop", "--keep-terminals", "--keep-agents", "--timeout", "120", ...home]);
+        if (keepBoth.status !== 0) {
+          const detail = `${keepBoth.stderr ?? ""}\n${keepBoth.stdout ?? ""}`.trim();
+          if (isKeepAgentsUnsupported(detail)) {
+            warn("running daemon predates agent survival across supervisor restart; keeping terminals only");
+            paseo([], binary, ["stop", "--keep-terminals", "--timeout", "120", ...home]);
+          } else {
+            if (keepBoth.stderr) process.stderr.write(keepBoth.stderr);
+            fail("daemon", `paseo-tp daemon stop failed${detail ? `: ${detail}` : ""}`, "see: paseo-tp daemon status");
+          }
+        }
+      } else {
+        note("saving daemon state and leaving terminals running");
+        paseo([], binary, ["stop", "--keep-terminals", "--timeout", "120", ...home]);
+      }
+      stoppedOld = true;
+    }
+
+    const startAndVerify = (bin: string): Daemon => {
+      const replacement = launch(bin, home, sandbox);
+      if (replacement.pid === null || replacement.pid === pid || !replacement.listen) {
+        fail("daemon", "replacement daemon readiness was not confirmed", "check: tp status");
+      }
+      return daemonFromReply(replacement);
+    };
+
+    try {
+      return startAndVerify(binary);
+    } catch (launchError) {
+      if (stoppedOld && previousBinary !== undefined && previousBinary !== binary) {
+        warn("replacement daemon failed to start; restoring the previous daemon binary");
+        try {
+          const recovered = launch(previousBinary, home, sandbox);
+          if (recovered.pid !== null && recovered.listen) {
+            const detail = launchError instanceof Error ? launchError.message : String(launchError);
+            fail(
+              "daemon",
+              `replacement daemon failed (${detail}); restored previous daemon PID ${recovered.pid}`,
+              "check: tp status and tp logs",
+            );
+          }
+        } catch (recoveryError) {
+          const launchDetail = launchError instanceof Error ? launchError.message : String(launchError);
+          const recoveryDetail = recoveryError instanceof Error ? recoveryError.message : String(recoveryError);
+          fail(
+            "daemon",
+            `replacement daemon failed (${launchDetail}) and restoring previous daemon also failed (${recoveryDetail})`,
+            "start manually with: tp start",
+          );
         }
       }
-    } else {
-      note("saving daemon state and leaving terminals running");
-      paseo([], binary, ["stop", "--keep-terminals", "--timeout", "120", ...home]);
+      throw launchError;
     }
+  } finally {
+    if (process.platform === "linux") removeEmptyGroups();
   }
-  const replacement = launch(binary, home, sandbox);
-  if (replacement.pid === null || replacement.pid === pid || !replacement.listen) {
-    fail("daemon", "replacement daemon readiness was not confirmed", "check: tp status");
-  }
-  return daemonFromReply(replacement);
 }
