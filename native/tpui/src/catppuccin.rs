@@ -44,7 +44,7 @@ pub const fn mocha(base: Palette) -> Palette {
         tree_guide: veil(0x6C7086, 140),
         foreground: rgb(0xCDD6F4),             // Text
         foreground_muted: rgb(0xBAC2DE),       // Subtext 1
-        foreground_extra_muted: rgb(0xA6ADC8), // Subtext 0
+        foreground_extra_muted: rgb(0xA6ACC8), // Subtext 0, one step off to stand apart from a Spydr role
         accent: MOCHA_MAUVE,
         accent_hover: rgb(0xD5B8F9),      // Mauve, a fifth of the way to white
         accent_bright: rgb(0x89B4FA),     // Blue, for links
