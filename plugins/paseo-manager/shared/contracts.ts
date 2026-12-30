@@ -471,6 +471,15 @@ export const watchUiActions = defineSubscription({
   ]),
 });
 
+export const compressSchedulePrompt = defineSubscription({
+  name: "manager.schedule.compress",
+  input: z.object({ prompt: z.string().trim().min(1) }),
+  event: z.union([
+    z.object({ prompt: z.string() }),
+    z.object({ error: z.string() }),
+  ]),
+});
+
 export const contextSnapshot = defineRpc({
   name: "manager.context.snapshot",
   input: z
