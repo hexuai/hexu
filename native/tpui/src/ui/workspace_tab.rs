@@ -123,6 +123,7 @@ impl Rail {
         row.spacing_mut().scroll.fade.strength = 0.0;
         let shown = egui::ScrollArea::horizontal()
             .id_salt(id_salt)
+            .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut row, |ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
@@ -209,12 +210,33 @@ impl Tab<'_> {
             Sense::click()
         };
         let tab = ui.interact(rect, id, sense);
-        if let Some(content) = &self.split_content
-            && tab.is_pointer_button_down_on()
-            && ui.input(|i| i.pointer.primary_pressed())
-            && let Some(pos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
-        {
-            tab_drag::begin_content_press(ui.ctx(), state, content.clone(), pos, pos - rect.min);
+        let close_rect =
+            Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(20.0));
+        if let Some(content) = &self.split_content {
+            if tab.is_pointer_button_down_on()
+                && ui.input(|i| i.pointer.primary_pressed())
+                && let Some(pos) =
+                    ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+                && !close_rect.contains(pos)
+            {
+                tab_drag::begin_content_press(ui.ctx(), state, content.clone(), pos, pos - rect.min);
+            } else if tab.drag_started_by(egui::PointerButton::Primary)
+                && !tab_drag::is_tracking(ui.ctx())
+                && let Some(origin) = ui.input(|i| {
+                    i.pointer
+                        .press_origin()
+                        .or_else(|| i.pointer.interact_pos())
+                })
+                && !close_rect.contains(origin)
+            {
+                tab_drag::begin_content_press(
+                    ui.ctx(),
+                    state,
+                    content.clone(),
+                    origin,
+                    origin - rect.min,
+                );
+            }
         }
         tab.widget_info(|| {
             WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), self.selected, self.title)

@@ -353,10 +353,30 @@ fn show_session_in_slot(
         ui.scope_id().with(("terminal", slot, &id)),
         Sense::click_and_drag(),
     );
+    let dragging_tab = crate::ui::tab_drag::is_active(ui.ctx());
     let first_frame = dock.focus != Some(response.id);
     dock.focus = Some(response.id);
-    let pressed = response.clicked() || response.drag_started();
-    if (first_frame && auto_focus) || pressed {
+    let pressed = !dragging_tab && (response.clicked() || response.drag_started());
+    let pressed_down = !dragging_tab
+        && response.is_pointer_button_down_on()
+        && ui.input(|i| i.pointer.primary_pressed());
+    if matches!(slot, TerminalSlot::SplitPane(_)) {
+        if !auto_focus {
+            dock.was_active = false;
+            if response.has_focus() {
+                ui.memory_mut(|m| m.surrender_focus(response.id));
+            }
+        } else {
+            let became_active = !dock.was_active;
+            dock.was_active = true;
+            if (first_frame || became_active || pressed || pressed_down)
+                && !dragging_tab
+                && !egui::Popup::is_any_open(ui.ctx())
+            {
+                response.request_focus();
+            }
+        }
+    } else if (first_frame && auto_focus) || pressed || pressed_down {
         response.request_focus();
     }
     // The shell takes the size and colours of the device that someone uses last. A window that only
@@ -400,6 +420,9 @@ fn show_session_in_slot(
     let pointer = grid.pointer();
     // As in other terminals, Shift takes the mouse back from the program.
     let to_program = dock.ready && pointer == Pointer::Program && mods & 1 == 0;
+    if matches!(slot, TerminalSlot::SplitPane(_)) && to_program && !dragging_tab {
+        crate::pane::scrub(area);
+    }
     let (last_col, last_row) = (grid.cols - 1, grid.rows - 1);
     let cell_at = |position: Pos2| {
         let offset = position - area.min;
@@ -408,7 +431,7 @@ fn show_session_in_slot(
             ((offset.y / metrics.row_height) as u16).min(last_row),
         )
     };
-    if response.hovered() {
+    if response.hovered() && !dragging_tab {
         use egui::MouseWheelUnit::{Line, Page, Point};
         dock.wheel_remainder += ui.input(|input| {
             input
@@ -449,23 +472,26 @@ fn show_session_in_slot(
             dock.wheel_remainder -= lines as f32;
         }
     }
-    if to_program || dock.mouse_button.is_some() {
-        send_mouse(ui, dock, &response, cell_at, mods, &mut output);
-    } else if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    if !dragging_tab {
+        if to_program || dock.mouse_button.is_some() {
+            send_mouse(ui, dock, &response, cell_at, mods, &mut output);
+        } else if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
     }
     let Some(grid) = &mut dock.grid else { return };
-    if to_program {
+    if dragging_tab || to_program {
         dock.anchor = None;
     } else if response.drag_started() {
         dock.anchor = ui.input(|input| input.pointer.press_origin()).map(cell_at);
     }
     let tip = response.interact_pointer_pos().map(cell_at);
-    if (response.dragged() || response.drag_stopped())
+    if !dragging_tab
+        && (response.dragged() || response.drag_stopped())
         && let (Some(anchor), Some(tip)) = (dock.anchor, tip)
     {
         grid.select(anchor, tip);
-    } else if response.clicked() {
+    } else if !dragging_tab && response.clicked() {
         grid.clear_selection();
     }
 
@@ -1333,26 +1359,38 @@ pub fn rail(ui: &Ui, state: &AppState, available: f32, others: impl FnOnce() -> 
 }
 
 pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {
-    let workspace = state.terminal_tabs.workspace.clone();
-    let split_panes: Vec<(u64, String)> = state
-        .split_layout
-        .as_ref()
-        .map(|layout| {
-            layout
-                .pane_ids()
-                .into_iter()
-                .enumerate()
-                .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
-                .collect()
-        })
-        .unwrap_or_default();
-    let entries = visible_tabs(state).map(|terminal| {
-        let split_pane_id = state
+    let workspace = state
+        .terminal_tabs
+        .workspace
+        .clone()
+        .or_else(|| state.selected_workspace_id.clone());
+    let split_visible = state.is_split_visible();
+    let split_panes: Vec<(u64, String)> = if split_visible {
+        state
             .split_layout
             .as_ref()
-            .and_then(|layout| layout.pane_for_terminal(&terminal.id));
-        let active_in_split = state.active_view == ActiveView::Conversation
-            && split_pane_id.is_some()
+            .map(|layout| {
+                layout
+                    .pane_ids()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let entries = visible_tabs(state).map(|terminal| {
+        let split_pane_id = if split_visible {
+            state
+                .split_layout
+                .as_ref()
+                .and_then(|layout| layout.pane_for_terminal(&terminal.id))
+        } else {
+            None
+        };
+        let active_in_split = split_pane_id.is_some()
             && state
                 .split_layout
                 .as_ref()
@@ -1392,7 +1430,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         }
         Some((terminal_id, Action::Rename(title))) => state.ask(Ask::RenameTerminal { terminal_id, title }),
         Some((id, Action::Select)) => {
-            if state.active_view == ActiveView::Conversation
+            if state.is_split_visible()
                 && let Some(pane_id) = state
                     .split_layout
                     .as_ref()
@@ -1410,7 +1448,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         }
         Some((id, Action::Split(axis))) => {
             let content = PaneContent::terminal(Some(id), workspace);
-            state.open_content_in_split(content, axis);
+            state.split_content_tab(content, axis);
         }
         Some((id, Action::OpenInSplit)) => {
             let content = PaneContent::terminal(Some(id), workspace);

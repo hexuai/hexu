@@ -15,7 +15,7 @@ use crate::state::{
     ActiveView, AgentEntry, AppState, TimelineRowKind, format_compact_count, model_name,
     plural, provider_name, relative_time,
 };
-use crate::tabs_layout::{SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
+use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
 use crate::theme::{Palette, ui_font, ui_px, ui_row};
 use crate::ui::composer::{latest_todos, usage_tone};
 use crate::ui::fit::{self, FitPanel};
@@ -75,6 +75,8 @@ enum Action {
     Archive(String),
     CopyDirectory(String),
     SplitWith(String, SplitAxis),
+    OpenInSplit(String),
+    MoveToPane(String, u64),
     CloseSplitPane(u64),
     ShowOnly(String),
     ToggleBroadcast(String),
@@ -2212,11 +2214,13 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
             state.show_toast("Copied directory");
         }
         Some(Action::SplitWith(id, axis)) => {
-            if state.selected_agent_id.as_deref() == Some(id.as_str()) {
-                state.split_active(axis, None);
-            } else {
-                state.split_active(axis, Some(id));
-            }
+            state.split_content_tab(PaneContent::agent(id), axis);
+        }
+        Some(Action::OpenInSplit(id)) => {
+            state.open_content_in_split(PaneContent::agent(id), SplitAxis::Horizontal);
+        }
+        Some(Action::MoveToPane(id, pane_id)) => {
+            state.set_split_pane_content(pane_id, PaneContent::agent(id));
         }
         Some(Action::CloseSplitPane(pane_id)) => {
             state.close_split_pane(pane_id);
@@ -2818,6 +2822,25 @@ fn show_tab(
             action = Some(Action::Select(id.to_owned()));
         }
         ui.data_mut(|data| data.insert_temp(selected_by_press(), selects.then(|| id.to_owned())));
+    } else if resp.drag_started_by(egui::PointerButton::Primary)
+        && !tab_drag::is_tracking(ui.ctx())
+        && let Some(origin) = ui.input(|i| {
+            i.pointer
+                .press_origin()
+                .or_else(|| i.pointer.interact_pos())
+        })
+        && !close_rect.contains(origin)
+    {
+        tab_drag::begin_tab_press(
+            ui.ctx(),
+            state,
+            id.to_owned(),
+            origin,
+            Vec2::new(
+                (origin.x - rect.left()).clamp(0.0, tab.width),
+                (origin.y - rect.top()).clamp(0.0, tab.height),
+            ),
+        );
     }
     let reveal_pin = ui.data_mut(|data| {
         let key = Id::unique("reveal_pinned_tab");
@@ -3007,11 +3030,32 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     if row(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\"), false) {
         action = Some(Action::SplitWith(id.clone(), SplitAxis::Vertical));
     }
-    if let Some(pane_id) = state
-        .split_layout
-        .as_ref()
-        .and_then(|l| l.pane_for_agent(&id))
+    let split_visible = state.is_split_visible();
+    let pane_id = if split_visible {
+        state
+            .split_layout
+            .as_ref()
+            .and_then(|l| l.pane_for_agent(&id))
+    } else {
+        None
+    };
+    if pane_id.is_none() && row(ui, Icon::LayoutGrid, "Open in split", "", false) {
+        action = Some(Action::OpenInSplit(id.clone()));
+    }
+    if split_visible
+        && let Some(layout) = &state.split_layout
     {
+        for (i, pid) in layout.pane_ids().into_iter().enumerate() {
+            if Some(pid) == pane_id {
+                continue;
+            }
+            let label = format!("Move to pane {}", i + 1);
+            if row(ui, Icon::ArrowLeftRight, &label, "", false) {
+                action = Some(Action::MoveToPane(id.clone(), pid));
+            }
+        }
+    }
+    if let Some(pane_id) = pane_id {
         if row(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\"), false) {
             action = Some(Action::ShowOnly(id.clone()));
         }

@@ -2302,6 +2302,45 @@ fn take_switcher_key(input: &mut egui::InputState, modifiers: Modifiers) -> bool
 
 fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     if state.terminal_has_focus(ctx) {
+        // Handle split shortcuts even while a terminal owns keyboard focus, leaving standard
+        // shell chords (Ctrl+C, Ctrl+D, Ctrl+W, Ctrl+K, Ctrl+[, etc.) untouched.
+        let modal_open = state.command_center.open
+            || state.add_project.open
+            || state.yolo_confirm_open
+            || state.detach_confirm_agent.is_some()
+            || state.loss_question.is_some()
+            || state.account_dialog.is_some()
+            || bug_reports::is_question_open(state)
+            || browser::is_dialog_open(state)
+            || explorer::is_diff_open(state)
+            || media::is_lightbox_open(ctx)
+            || mermaid::is_fullscreen_open(ctx)
+            || crate::markdown::is_file_preview_open(ctx)
+            || crate::plugin_aot::is_dialog_open(ctx)
+            || stroll::is_open(ctx)
+            || egui::Popup::is_any_open(ctx);
+        if !modal_open && state.quick_terminal.open_id().is_none() {
+            ctx.input_mut(|i| {
+                let split_visible = state.is_split_visible();
+                if split_visible
+                    && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Backslash)
+                {
+                    state.unsplit_all(None);
+                } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash)
+                    || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Pipe)
+                {
+                    state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+                } else if i.consume_key(Modifiers::COMMAND, Key::Backslash) {
+                    state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
+                } else if split_visible
+                    && (i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
+                        || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::W))
+                    && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
+                {
+                    state.close_split_pane(pane);
+                }
+            });
+        }
         return;
     }
     let editing = ctx.text_edit_focused();
@@ -2470,7 +2509,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         {
             tabs::step_tab(state, 1);
         }
-        if state.is_split() && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Backslash) {
+        if state.is_split_visible() && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Backslash) {
             state.unsplit_all(None);
         } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash)
             // Shift makes a `|` of it on a keyboard.
@@ -2480,10 +2519,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         } else if i.consume_key(Modifiers::COMMAND, Key::Backslash) {
             state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
         }
-        if state.is_split() && i.consume_key(Modifiers::COMMAND, Key::CloseBracket) {
+        if state.is_split_visible() && i.consume_key(Modifiers::COMMAND, Key::CloseBracket) {
             state.focus_next_split_pane(1);
         }
-        if state.is_split() && i.consume_key(Modifiers::COMMAND, Key::OpenBracket) {
+        if state.is_split_visible() && i.consume_key(Modifiers::COMMAND, Key::OpenBracket) {
             state.focus_next_split_pane(-1);
         }
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
@@ -2511,7 +2550,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             let ws = state.selected_workspace_id.clone();
             state.open_new_agent_in_workspace(ws);
         }
-        if state.is_split()
+        if state.is_split_visible()
             && (i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
                 || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::W))
             && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)

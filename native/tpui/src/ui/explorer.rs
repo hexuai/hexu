@@ -110,7 +110,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         TabAction::Refresh => state.refresh_explorer_for_selected(),
         TabAction::SplitCua(axis) => {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
-            state.open_content_in_split(content, axis);
+            state.split_content_tab(content, axis);
         }
         TabAction::OpenCuaInSplit => {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
@@ -266,18 +266,29 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                 ExplorerTab::Cua => "CUA computer use",
                 _ => label,
             };
+            let draggable = tab == ExplorerTab::Cua && state.cua_available();
             let response = if icons {
-                IconButton::new(icon, tip).active(active).show(ui, p)
+                let button = IconButton::new(icon, tip).active(active);
+                if draggable {
+                    button.show_draggable(ui, p)
+                } else {
+                    button.show(ui, p)
+                }
             } else {
                 let count = if extra > 0 && compact { 0 } else { count };
-                let button = tab_button(ui, p, &pill, label, count, active, compact);
+                let sense = if draggable {
+                    Sense::click_and_drag()
+                } else {
+                    Sense::click()
+                };
+                let button = tab_button(ui, p, &pill, label, count, active, compact, sense);
                 if matches!(tab, ExplorerTab::Subagents | ExplorerTab::Board | ExplorerTab::Cua) {
                     tooltip(button, p, tip, None)
                 } else {
                     button
                 }
             };
-            if tab == ExplorerTab::Cua && state.cua_available() {
+            if draggable {
                 if response.is_pointer_button_down_on()
                     && ui.input(|i| i.pointer.primary_pressed())
                     && let Some(pos) =
@@ -291,24 +302,49 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                         pos,
                         pos - response.rect.min,
                     );
-                }
-                let cua_pane = state
-                    .split_layout
-                    .as_ref()
-                    .and_then(|layout| layout.pane_for_cua());
-                let other_panes: Vec<(u64, String)> = state
-                    .split_layout
-                    .as_ref()
-                    .map(|layout| {
-                        layout
-                            .pane_ids()
-                            .into_iter()
-                            .enumerate()
-                            .filter(|(_, pid)| Some(*pid) != cua_pane)
-                            .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
-                            .collect()
+                } else if response.drag_started_by(egui::PointerButton::Primary)
+                    && !tab_drag::is_tracking(ui.ctx())
+                    && let Some(origin) = ui.input(|i| {
+                        i.pointer
+                            .press_origin()
+                            .or_else(|| i.pointer.interact_pos())
                     })
-                    .unwrap_or_default();
+                {
+                    let content = PaneContent::cua(state.selected_workspace_id.clone());
+                    tab_drag::begin_content_press(
+                        ui.ctx(),
+                        state,
+                        content,
+                        origin,
+                        origin - response.rect.min,
+                    );
+                }
+                let split_visible = state.is_split_visible();
+                let cua_pane = if split_visible {
+                    state
+                        .split_layout
+                        .as_ref()
+                        .and_then(|layout| layout.pane_for_cua())
+                } else {
+                    None
+                };
+                let other_panes: Vec<(u64, String)> = if split_visible {
+                    state
+                        .split_layout
+                        .as_ref()
+                        .map(|layout| {
+                            layout
+                                .pane_ids()
+                                .into_iter()
+                                .enumerate()
+                                .filter(|(_, pid)| Some(*pid) != cua_pane)
+                                .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 context_menu(&response, |ui| {
                     let row = |ui: &mut Ui, icon: Icon, label: &str| {
                         menu_row(
@@ -364,6 +400,16 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             {
                 action = TabAction::Refresh;
             }
+            let cua_in_split = state.is_split_visible() && state.is_split_showing_cua();
+            if state.explorer.active_tab == ExplorerTab::Cua
+                && state.cua_available()
+                && !cua_in_split
+                && IconButton::new(Icon::Columns2, "Open CUA in split pane")
+                    .show(ui, p)
+                    .clicked()
+            {
+                action = TabAction::OpenCuaInSplit;
+            }
         });
     });
     action
@@ -401,6 +447,7 @@ fn tab_button(
     count: usize,
     active: bool,
     compact: bool,
+    sense: Sense,
 ) -> Response {
     let font = ui_font(Weight::Medium, 13.0);
     let label_galley =
@@ -418,7 +465,7 @@ fn tab_button(
     let label_w = label_galley.size().x;
     let count_w = count_galley.as_ref().map_or(0.0, |g| g.size().x + gap);
     let size = Vec2::new((label_w + count_w + pad * 2.0).ceil(), CONTROL_HEIGHT);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
     let hovered = resp.hovered() || resp.has_focus();
     if p.win2k {
         crate::win2k::paint_tab(ui.painter(), rect, active);

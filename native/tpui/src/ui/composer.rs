@@ -17,7 +17,7 @@ use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::{composer_light, frame_stats, overview, pull_request, queue, tab_drag};
 use crate::ui::completions::{Completions, session_reference};
-use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
+use crate::ui::subagents::{Link, Mark, draggable_pill, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
     CONTROL_HEIGHT, IconButton, MENU_SEPARATOR_HEIGHT, MenuRow, paint_win2k_icon, menu_row_height, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, context_menu, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
@@ -600,7 +600,19 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         Some(PillAction::Cua) => state.open_cua_explorer(),
         Some(PillAction::SplitCua(axis)) => {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
-            state.open_content_in_split(content, axis);
+            state.split_content_tab(content, axis);
+        }
+        Some(PillAction::OpenCuaInSplit) => {
+            let content = PaneContent::cua(state.selected_workspace_id.clone());
+            state.open_content_in_split(content, SplitAxis::Horizontal);
+        }
+        Some(PillAction::MoveCuaToPane(pane_id)) => {
+            let content = PaneContent::cua(state.selected_workspace_id.clone());
+            state.set_split_pane_content(pane_id, content);
+        }
+        Some(PillAction::ShowOnlyCua) => {
+            let content = PaneContent::cua(state.selected_workspace_id.clone());
+            state.unsplit_to_content(Some(content));
         }
         Some(PillAction::CloseCuaPane(pane_id)) => state.close_split_pane(pane_id),
         Some(PillAction::ListBackgroundWork) => state.list_background_work(&agent_id),
@@ -788,6 +800,9 @@ enum PillAction {
     Sortie,
     Cua,
     SplitCua(SplitAxis),
+    OpenCuaInSplit,
+    MoveCuaToPane(u64),
+    ShowOnlyCua,
     CloseCuaPane(u64),
     ListBackgroundWork,
     StopBackgroundWork(BackgroundWorkItem),
@@ -1415,15 +1430,37 @@ fn show_status_pills(
         }
     }
     if state.cua_available() {
-        let cua_pane = state
-            .split_layout
-            .as_ref()
-            .and_then(|layout| layout.pane_for_cua());
+        let split_visible = state.is_split_visible();
+        let cua_pane = if split_visible {
+            state
+                .split_layout
+                .as_ref()
+                .and_then(|layout| layout.pane_for_cua())
+        } else {
+            None
+        };
+        let other_panes: Vec<(u64, String)> = if split_visible {
+            state
+                .split_layout
+                .as_ref()
+                .map(|layout| {
+                    layout
+                        .pane_ids()
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(_, pid)| Some(*pid) != cua_pane)
+                        .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let open = (state.show_right_explorer && !state.focus_mode
             && state.explorer.active_tab == ExplorerTab::Cua)
             || cua_pane.is_some();
         let text = crate::ui::cua::cua_pane_title(state);
-        let resp = pill(ui, state, p, &[(Mark::Icon(Icon::Monitor), text)], open);
+        let resp = draggable_pill(ui, state, p, &[(Mark::Icon(Icon::Monitor), text)], open);
         let label = "Open CUA computer-use panel (drag or right-click to split)";
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
         if resp.is_pointer_button_down_on()
@@ -1433,6 +1470,16 @@ fn show_status_pills(
         {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
             tab_drag::begin_content_press(ui.ctx(), state, content, pos, pos - resp.rect.min);
+        } else if resp.drag_started_by(egui::PointerButton::Primary)
+            && !tab_drag::is_tracking(ui.ctx())
+            && let Some(origin) = ui.input(|i| {
+                i.pointer
+                    .press_origin()
+                    .or_else(|| i.pointer.interact_pos())
+            })
+        {
+            let content = PaneContent::cua(state.selected_workspace_id.clone());
+            tab_drag::begin_content_press(ui.ctx(), state, content, origin, origin - resp.rect.min);
         }
         context_menu(&resp, |ui| {
             let row = |ui: &mut Ui, icon: Icon, label: &str| {
@@ -1454,10 +1501,19 @@ fn show_status_pills(
                 action = Some(PillAction::SplitCua(SplitAxis::Vertical));
             }
             if cua_pane.is_none() && row(ui, Icon::LayoutGrid, "Open in split") {
-                action = Some(PillAction::SplitCua(SplitAxis::Horizontal));
+                action = Some(PillAction::OpenCuaInSplit);
+            }
+            for (pane_id, pane_label) in &other_panes {
+                let label = format!("Move to {pane_label}");
+                if row(ui, Icon::ArrowLeftRight, &label) {
+                    action = Some(PillAction::MoveCuaToPane(*pane_id));
+                }
             }
             if let Some(pane_id) = cua_pane {
                 menu_separator(ui, p);
+                if row(ui, Icon::SquareMinus, "Show only this pane") {
+                    action = Some(PillAction::ShowOnlyCua);
+                }
                 if row(ui, Icon::X, "Close split pane") {
                     action = Some(PillAction::CloseCuaPane(pane_id));
                 }
