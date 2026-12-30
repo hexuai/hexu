@@ -1,0 +1,488 @@
+#[cfg(test)]
+mod tests;
+
+use super::events::emit;
+use super::snapshot::{CachedAgentRow, CachedWorkspaceRow};
+use super::{ArchiveTarget, DaemonEvent, Presence, TerminalSlot, next_req_id, now_millis};
+use crate::ask::Ask;
+use crate::band::Band;
+use crate::diff_stream::DiffRead;
+use crate::protocol::{
+    DiffCompare, ProviderControlsKey, build_archive_agent, build_archive_provider_subagents,
+    build_plugin_rpc_subscribe, build_release_subscription, build_subscribe_diff,
+    build_terminal_heartbeat, build_unwatch_terminals,
+};
+use crossbeam_channel::Sender;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+#[derive(Clone, Debug)]
+pub(super) enum ScheduleRequest {
+    List,
+    Logs(String),
+    Action(String),
+    Save,
+}
+
+impl ScheduleRequest {
+    /// The answer when none can come any more. A new connection asks for the list again.
+    pub(super) fn failed(self, reason: &str) -> Option<DaemonEvent> {
+        let reason = reason.to_owned();
+        Some(match self {
+            Self::List => return None,
+            Self::Logs(schedule_id) => DaemonEvent::ScheduleLogsFailed { schedule_id, reason },
+            Self::Action(schedule_id) => DaemonEvent::ScheduleActionFailed { schedule_id, reason },
+            Self::Save => DaemonEvent::ScheduleSaved(Err(reason)),
+        })
+    }
+}
+
+/// Pending `plugin.rpc.invoke` request metadata.
+pub(super) struct PluginRpcRequest {
+    pub(super) plugin_id: String,
+    pub(super) method: String,
+    pub(super) refresh_usage: bool,
+}
+
+pub(super) fn is_subscriptions_usage_refresh(plugin_id: &str, method: &str, input: &Value) -> bool {
+    plugin_id == "paseo-subscriptions"
+        && method == "subscriptions.state"
+        && input.get("refreshUsage").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// In-flight connection requests.
+#[derive(Default)]
+pub(super) struct Requests {
+    /// `clientSentAt` of the newest ping, and when it left.
+    pub(super) ping: Option<(u64, Instant)>,
+    pub(super) asks: HashMap<String, Ask>,
+    pub(super) detaches: HashMap<String, (String, tokio::time::Instant)>,
+    pub(super) archives: HashMap<String, (ArchiveTarget, tokio::time::Instant)>,
+    /// Plugin and method by request.
+    pub(super) plugin_rpcs: HashMap<String, PluginRpcRequest>,
+    /// Plugin, method and number of a compiled plugin's request, by request.
+    pub(super) plugin_calls: HashMap<String, (String, String, u64)>,
+    /// Plugin and subscription by request, or nothing once the plugin gave it up.
+    pub(super) plugin_subs: HashMap<String, Option<(String, u64)>>,
+    /// Plugin and subscription by the daemon's name for it.
+    pub(super) plugin_streams: HashMap<String, (String, u64)>,
+    pub(super) board: Option<BoardWatch>,
+    pub(super) cua: Option<BoardWatch>,
+    pub(super) manager: Option<BoardWatch>,
+    /// Agent by request.
+    pub(super) timelines: HashMap<String, String>,
+    /// Agent by request, for the agent graph.
+    pub(super) history_reads: HashMap<String, String>,
+    /// Daemon upload path by request, for remote timeline image previews.
+    pub(super) image_reads: HashMap<String, String>,
+    /// Remaining archived-agent pages to fetch.
+    pub(super) archive_pages: usize,
+    /// The same for pages that are only asked for when they have agents active after this.
+    pub(super) new_archive_pages: usize,
+    pub(super) archive_since: Option<i64>,
+    /// Schedule operation by request.
+    pub(super) schedules: HashMap<String, ScheduleRequest>,
+    /// Folder and text of a branch search by request.
+    pub(super) branch_queries: HashMap<String, (String, String)>,
+    /// Text of a folder search by request.
+    pub(super) dir_queries: HashMap<String, String>,
+    /// Text of a GitHub search by request.
+    pub(super) github_queries: HashMap<String, String>,
+    /// The daemon adds a subscription each time, and sends everything once for each of them.
+    pub(super) timeline_subscription: Option<String>,
+    pub(super) agent_subscription: Option<String>,
+    pub(super) workspace_subscription: Option<String>,
+    pub(super) event_subscription: Option<String>,
+    pub(super) queue_subscription: Option<String>,
+    pub(super) browser_host_subscription: Option<String>,
+    pub(super) lan_discovery_subscription: Option<String>,
+    pub(super) lan_pairing_subscription: Option<String>,
+    pub(super) lan_pairing_starts: HashMap<String, ()>,
+    pub(super) lan_pairing_submits: HashMap<String, String>,
+    pub(super) pinned_daemon_public_key_b64: Option<String>,
+    pub(super) checkout_status_requests: HashMap<String, String>,
+    pub(super) diff: Option<DiffRead>,
+    /// At most one for the terminal tabs and one for the Quick Terminal.
+    pub(super) observed: Vec<TerminalObservation>,
+    /// True once the daemon answered at least one ping on this connection.
+    pub(super) seen_pong: bool,
+    pub(super) terminals: Option<TerminalsWatch>,
+    pub(super) terminal_create: HashMap<String, (String, Option<crate::protocol::QuickTerminalTarget>)>,
+    pub(super) turbopaseo_version: u8,
+    pub(super) pending_shm_path: Option<String>,
+    pub(super) pending_shm_fd_pass: bool,
+    pub(super) resume_epoch: Option<String>,
+    pub(super) resume_seq: u64,
+    pub(super) had_agents_snapshot: bool,
+    pub(super) had_workspaces_snapshot: bool,
+    /// Non-journaled bootstrap replies already received on this host connection.
+    pub(super) aux_bootstrap_done: u8,
+    pub(super) cached_agents: Vec<CachedAgentRow>,
+    pub(super) cached_workspaces: Vec<CachedWorkspaceRow>,
+    /// Project icon revisions already loaded into the UI (`project_id` -> revision key).
+    pub(super) project_icon_revisions: HashMap<String, String>,
+    /// In-flight project icon fetches (`project_id` -> expected revision key).
+    pub(super) pending_project_icon_revisions: HashMap<String, String>,
+
+    /// Desktop notifications are off. Outlives the connection, like the next three.
+    pub(super) no_alerts: bool,
+    pub(super) band: Option<Arc<Band>>,
+    pub(super) presence: Presence,
+    /// Last local user activity (ms).
+    pub(super) active_at: u64,
+    pub(super) browser_host: Option<crate::browser::BrowserHandle>,
+    pub(super) browser_reply_tx: Option<mpsc::UnboundedSender<String>>,
+    pub(super) active_workspace_id: Option<String>,
+    /// Messages without an answer, oldest first. They outlive the connection: the daemon delivers a
+    /// message ID once, so sending one again is safe, ONLY after `server_info` confirms the same
+    /// `server_id` (never across a host switch or before handshake auth).
+    pub(super) messages: Vec<UnansweredMessage>,
+    /// Promptless provider switches (`request_id` -> local id); failed on disconnect, never resent.
+    pub(super) immediate_switches: HashMap<String, String>,
+    /// In-flight agent control requests (`set_agent_model`/`mode`/`thinking`/`feature`/`config.apply`), failed on disconnect.
+    pub(super) control_requests: HashSet<String>,
+    /// In-flight `provider.controls.list.request` / `list_provider_features_request` keyed by `requestId`.
+    pub(super) provider_controls_requests: HashMap<String, ProviderControlsKey>,
+    /// In-flight permission responses (`permission_request_id` -> `agent_id`), failed on disconnect.
+    pub(super) permission_responses: HashMap<String, String>,
+    /// In-flight workspace pin mutations (`request_id` -> `(workspace_id, pinned)`).
+    pub(super) workspace_pins: HashMap<String, (String, bool)>,
+    /// In-flight agent cancel requests (`request_id` -> `agent_id`).
+    pub(super) cancels: HashMap<String, String>,
+    /// In-flight `SetDaemonConfig` requests (`request_id`).
+    pub(super) daemon_config_sets: HashSet<String>,
+    /// Server ID authenticated on the current/last connection.
+    pub(super) connected_server_id: Option<String>,
+    /// Set when any optimistic/tracked mutation dropped during disconnect so reconnect fetches full lists
+    /// instead of relying solely on TP3 delta-resume.
+    pub(super) needs_full_refresh_on_reconnect: bool,
+}
+
+pub(super) struct UnansweredMessage {
+    pub(super) request_id: String,
+    pub(super) client_message_id: String,
+    pub(super) payload: String,
+    pub(super) is_switch: bool,
+    pub(super) server_id: Option<String>,
+}
+
+pub(super) struct BoardWatch {
+    pub(super) watch: u64,
+    pub(super) request_id: String,
+    pub(super) subscription_id: Option<String>,
+}
+
+/// The subscription to a workspace's list of terminals.
+pub(super) struct TerminalsWatch {
+    pub(super) request_id: String,
+    pub(super) cwd: String,
+    pub(super) workspace: Option<String>,
+    /// The first list is here.
+    pub(super) answered: bool,
+    /// Daemons before 0.8 give none.
+    pub(super) subscription_id: Option<String>,
+}
+
+impl TerminalsWatch {
+    /// Nothing to end before the first list: [`Requests::watched`] does it when that comes.
+    pub(super) fn release(&self) -> Option<String> {
+        if let Some(id) = &self.subscription_id {
+            return Some(build_release_subscription(&next_req_id("unsub"), id));
+        }
+        self.answered.then(|| build_unwatch_terminals(&self.cwd, self.workspace.as_deref()))
+    }
+}
+
+pub(super) struct TerminalObservation {
+    pub(super) slot: TerminalSlot,
+    pub(super) terminal_id: String,
+    pub(super) request_id: String,
+    pub(super) generation: u64,
+    pub(super) subscription: Option<(u8, Option<String>)>,
+}
+
+impl TerminalObservation {
+    pub(super) fn release(&self) -> Option<String> {
+        let (_, id) = self.subscription.as_ref()?;
+        Some(match id {
+            Some(id) => build_release_subscription(&next_req_id("unsub"), id),
+            None => crate::protocol::build_unsubscribe_terminal(&self.terminal_id),
+        })
+    }
+}
+
+impl Requests {
+    /// The wall clock counts whole milliseconds, so it only times answers to older pings.
+    pub(super) fn round_trip(&self, client_sent_at: u64) -> Duration {
+        match self.ping {
+            Some((sent_at, left)) if sent_at == client_sent_at => left.elapsed(),
+            _ => Duration::from_millis(now_millis().saturating_sub(client_sent_at)),
+        }
+    }
+
+    /// Forgets a compiled plugin's subscription. Returns the message that ends it on the daemon.
+    pub(super) fn release_plugin_sub(&mut self, plugin_id: &str, sub: u64) -> Option<String> {
+        let is_it = |(plugin, id): &(String, u64)| *id == sub && plugin == plugin_id;
+        for asked in self.plugin_subs.values_mut() {
+            // The answer names the subscription to end.
+            asked.take_if(|asked| is_it(asked));
+        }
+        let stream = self.plugin_streams.iter().find(|(_, open)| is_it(open))?.0.clone();
+        self.plugin_streams.remove(&stream);
+        Some(build_release_subscription(&next_req_id("release"), &stream))
+    }
+
+    pub(super) fn watch_board(&mut self, next: Option<(u64, String)>) -> Vec<String> {
+        let mut messages = Vec::new();
+        if let Some(id) = self.board.take().and_then(|b| b.subscription_id) {
+            messages.push(build_release_subscription(&next_req_id("unsub"), &id));
+        }
+        if let Some((watch, workspace)) = next {
+            let request_id = next_req_id("board");
+            messages.push(build_plugin_rpc_subscribe(
+                &request_id, crate::board::PLUGIN, "watch", json!({ "workspaceId": workspace }),
+            ));
+            self.board = Some(BoardWatch { watch, request_id, subscription_id: None });
+        }
+        messages
+    }
+
+    pub(super) fn watch_cua(&mut self, next: Option<(u64, crate::cua::CuaWatchTarget)>) -> Vec<String> {
+        let mut messages = Vec::new();
+        if let Some(id) = self.cua.take().and_then(|c| c.subscription_id) {
+            messages.push(build_release_subscription(&next_req_id("unsub"), &id));
+        }
+        if let Some((watch, target)) = next {
+            let request_id = next_req_id("cua");
+            let mut input = serde_json::Map::new();
+            if let Some(ws) = target.workspace_id {
+                input.insert("workspaceId".into(), Value::String(ws));
+            }
+            if let Some(agent) = target.agent_id {
+                input.insert("agentId".into(), Value::String(agent));
+            }
+            messages.push(build_plugin_rpc_subscribe(
+                &request_id,
+                crate::cua::PLUGIN,
+                "watch",
+                Value::Object(input),
+            ));
+            self.cua = Some(BoardWatch { watch, request_id, subscription_id: None });
+        }
+        messages
+    }
+
+    pub(super) fn watch_manager(&mut self, next: Option<u64>) -> Vec<String> {
+        let mut messages = Vec::new();
+        if let Some(id) = self.manager.take().and_then(|m| m.subscription_id) {
+            messages.push(build_release_subscription(&next_req_id("unsub"), &id));
+        }
+        if let Some(watch) = next {
+            let request_id = next_req_id("manager");
+            messages.push(build_plugin_rpc_subscribe(
+                &request_id,
+                crate::manager::PLUGIN,
+                "manager.ui.actions.watch",
+                json!({}),
+            ));
+            self.manager = Some(BoardWatch { watch, request_id, subscription_id: None });
+        }
+        messages
+    }
+
+    /// The generation of the dock that takes the output in `slot`.
+    pub(super) fn terminal_in(&self, slot: u8) -> Option<u64> {
+        let takes = |seen: &&TerminalObservation| seen.subscription.as_ref().is_some_and(|(own, _)| *own == slot);
+        self.observed.iter().find(takes).map(|seen| seen.generation)
+    }
+
+    pub(super) fn forget_requests(&mut self) {
+        *self = Self {
+            messages: std::mem::take(&mut self.messages),
+            connected_server_id: self.connected_server_id.clone(),
+            needs_full_refresh_on_reconnect: self.needs_full_refresh_on_reconnect,
+            no_alerts: self.no_alerts,
+            band: self.band.take(),
+            presence: std::mem::take(&mut self.presence),
+            active_at: self.active_at,
+            browser_host: self.browser_host.clone(),
+            browser_reply_tx: self.browser_reply_tx.clone(),
+            active_workspace_id: self.active_workspace_id.clone(),
+            resume_epoch: self.resume_epoch.clone(),
+            resume_seq: self.resume_seq,
+            had_agents_snapshot: self.had_agents_snapshot,
+            had_workspaces_snapshot: self.had_workspaces_snapshot,
+            aux_bootstrap_done: self.aux_bootstrap_done,
+            cached_agents: std::mem::take(&mut self.cached_agents),
+            cached_workspaces: std::mem::take(&mut self.cached_workspaces),
+            project_icon_revisions: std::mem::take(&mut self.project_icon_revisions),
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn has_directory_bootstrap(&self) -> bool {
+        self.had_agents_snapshot && self.had_workspaces_snapshot
+    }
+
+    pub(super) fn reset_for_host_switch(&mut self, host_changed: bool) {
+        self.resume_epoch = None;
+        self.resume_seq = 0;
+        self.had_agents_snapshot = false;
+        self.had_workspaces_snapshot = false;
+        self.aux_bootstrap_done = 0;
+        self.cached_agents.clear();
+        self.cached_workspaces.clear();
+        self.project_icon_revisions.clear();
+        self.pending_project_icon_revisions.clear();
+        if host_changed {
+            // Never resend Host A's unanswered prompts/images to Host B.
+            self.messages.clear();
+            self.connected_server_id = None;
+            self.needs_full_refresh_on_reconnect = false;
+        }
+    }
+
+    pub(super) fn archive(&mut self, target: ArchiveTarget) -> String {
+        let request_id = next_req_id("archive");
+        let payload = match &target {
+            ArchiveTarget::Agent(id) => build_archive_agent(&request_id, id),
+            ArchiveTarget::ProviderSubagent {
+                parent_agent_id,
+                subagent_id,
+            } => build_archive_provider_subagents(
+                &request_id,
+                parent_agent_id,
+                std::slice::from_ref(subagent_id),
+            ),
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        self.archives.insert(request_id, (target, deadline));
+        payload
+    }
+
+    pub(super) fn answer_archive(
+        &mut self,
+        request_id: Option<&str>,
+        result: Result<(), String>,
+        tx: &Sender<DaemonEvent>,
+        ctx: &egui::Context,
+    ) -> bool {
+        let Some((target, _)) = request_id.and_then(|id| self.archives.remove(id)) else {
+            return false;
+        };
+        emit(tx, ctx, DaemonEvent::ArchiveAnswered { target, result });
+        true
+    }
+
+    /// Whether a list is from the current watch, and else the message that ends the old one.
+    pub(super) fn watched(&mut self, payload: &Value) -> Result<(), Option<String>> {
+        let text = |key: &str| payload.get(key).and_then(Value::as_str);
+        let (request, id) = (text("requestId"), text("subscriptionId"));
+        if let Some(watch) = &mut self.terminals {
+            if request == Some(watch.request_id.as_str()) {
+                watch.answered = true;
+                watch.subscription_id = id.map(str::to_owned);
+                return Ok(());
+            }
+            let current = watch.subscription_id.as_deref() == id;
+            if request.is_none() && watch.answered && current && text("cwd") == Some(&watch.cwd) {
+                return Ok(());
+            }
+        }
+        // Only the first list names its request.
+        Err(request.and_then(|_| match id {
+            Some(id) => Some(build_release_subscription(&next_req_id("unsub"), id)),
+            None => Some(build_unwatch_terminals(text("cwd")?, text("workspaceId"))),
+        }))
+    }
+
+    /// Someone who works in another window is still at the desk.
+    pub(super) fn heartbeat_fields(&self) -> (Option<&str>, bool, u64) {
+        let at_desk = crate::wayland_dnd::session_is_active() == Some(true);
+        let active_at = if at_desk { now_millis() } else { self.active_at };
+        let Presence { agent_id, focused, .. } = &self.presence;
+        (agent_id.as_deref(), *focused, active_at)
+    }
+
+    pub(super) fn heartbeat(&self) -> String {
+        let (agent_id, focused, active_at) = self.heartbeat_fields();
+        let active_at = jiff::Timestamp::from_millisecond(active_at as i64).unwrap_or_default();
+        let terminal_id = self.presence.terminal_id.as_deref();
+        build_terminal_heartbeat(agent_id, terminal_id, focused, &active_at.to_string())
+    }
+
+    /// Takes the message that `request_id` sent.
+    pub(super) fn answered(&mut self, request_id: Option<&str>) -> Option<(String, bool)> {
+        if let Some(at) = self.messages.iter().position(|m| Some(m.request_id.as_str()) == request_id) {
+            let msg = self.messages.remove(at);
+            return Some((msg.client_message_id, msg.is_switch));
+        }
+        let id = request_id.and_then(|id| self.immediate_switches.remove(id))?;
+        Some((id, true))
+    }
+
+    /// Messages switching diff subscription to `(cwd, compare, ignore_whitespace)` (empty if unchanged and `!force`).
+    pub(super) fn read_diff(
+        &mut self,
+        cwd: String,
+        compare: DiffCompare,
+        ignore_whitespace: bool,
+        force: bool,
+        epoch: u64,
+    ) -> Vec<String> {
+        let same = |read: &DiffRead| {
+            read.cwd == cwd && read.compare == compare && read.ignore_whitespace == ignore_whitespace
+        };
+        if !force
+            && let Some(read) = self.diff.as_mut()
+            && same(read)
+        {
+            read.epoch = epoch;
+            return Vec::new();
+        }
+        let request_id = next_req_id("diff");
+        let start = build_subscribe_diff(&request_id, &cwd, &compare, ignore_whitespace);
+        let previous = self
+            .diff
+            .replace(DiffRead::new(request_id, cwd, compare, ignore_whitespace, epoch));
+        let stop = previous.and_then(|read| read.release(&next_req_id("unsub")));
+        stop.into_iter().chain([start]).collect()
+    }
+
+    pub(super) fn release_diff(&mut self) -> Option<String> {
+        self.diff
+            .take()
+            .and_then(|read| read.release(&next_req_id("unsub")))
+    }
+
+    pub(super) fn is_diff(&self, request_id: Option<&str>) -> bool {
+        self.diff.as_ref().is_some_and(|read| Some(read.request_id.as_str()) == request_id)
+    }
+
+    pub(super) fn fail_diff(&mut self, tx: &Sender<DaemonEvent>, ctx: &egui::Context, error: String) {
+        if let Some(DiffRead { cwd, compare, epoch, .. }) = self.diff.take() {
+            let (files, error) = (Vec::new(), Some(error));
+            emit(
+                tx,
+                ctx,
+                DaemonEvent::DiffLoaded { cwd, compare, epoch, files, error, complete: true },
+            );
+        }
+    }
+}
+
+/// Notes the subscription a response opened. Returns the message that ends the one before it.
+pub(super) fn replace_subscription(current: &mut Option<String>, payload: &Value) -> Option<Vec<String>> {
+    let id = payload.get("subscriptionId").and_then(Value::as_str)?;
+    let previous = current.replace(id.to_owned()).filter(|old| old != id)?;
+    Some(vec![build_release_subscription(&next_req_id("unsub"), &previous)])
+}
+
+pub(super) fn replace_subscription_id(current: &mut Option<String>, id: Option<&str>) -> Option<Vec<String>> {
+    let id = id?;
+    let previous = current.replace(id.to_owned()).filter(|old| old != id)?;
+    Some(vec![build_release_subscription(&next_req_id("unsub"), &previous)])
+}
