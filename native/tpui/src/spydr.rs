@@ -273,6 +273,10 @@ impl Task {
         self.failed_chat = None;
         self.ended = None;
     }
+
+    pub fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
+    }
 }
 
 /// Unix seconds (stable across restarts).
@@ -477,6 +481,11 @@ impl Spydr {
         self.saved.calls.iter().filter(move |call| call.task == id)
     }
 
+    /// All active and queued calls across every Spydr run.
+    pub fn all_calls(&self) -> &[Call] {
+        &self.saved.calls
+    }
+
     /// What happened, the oldest first.
     pub const fn log(&self) -> &VecDeque<Event> {
         &self.saved.log
@@ -573,6 +582,22 @@ impl Spydr {
             task.paused = paused;
             self.touch();
         }
+    }
+
+    /// Pauses `id` and cancels any active or queued agents in its subtree while keeping completed work.
+    pub fn stop(&mut self, id: TaskId) -> usize {
+        if !self.saved.tasks.contains_key(&id) {
+            return 0;
+        }
+        if let Some(task) = self.task(id) {
+            task.paused = true;
+        }
+        let before = self.saved.calls.len();
+        for task_id in self.subtree(id) {
+            self.drop_calls(task_id);
+        }
+        self.touch();
+        before.saturating_sub(self.saved.calls.len())
     }
 
     /// Does what failed in the run of `id` again and keeps what is closed.
