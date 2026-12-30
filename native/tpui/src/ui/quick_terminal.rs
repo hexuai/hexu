@@ -5,8 +5,9 @@ use crate::protocol::{QUICK_TERMINAL_NAME, QuickTerminalTarget, TerminalInfo};
 use crate::state::{AppState, ConnectionState, TerminalDock};
 use std::collections::{HashMap, HashSet};
 
-/// How long it takes all the way down or up, in seconds. It moves at one speed, as in Quake.
-const SLIDE_TIME: f64 = 0.2;
+/// How long it takes all the way down or up, in seconds. Moves at one linear speed like classic
+/// Quake (`scr_conspeed 300`).
+const SLIDE_TIME: f64 = 0.55;
 /// How much of the page it covers.
 #[cfg(tpui_ghostty)]
 const HEIGHT: f32 = 0.55;
@@ -505,7 +506,7 @@ mod tests {
         }
 
         fn rest(&mut self) {
-            for _ in 0..20 {
+            for _ in 0..45 {
                 self.frame(Vec::new());
             }
         }
@@ -531,12 +532,12 @@ mod tests {
         let mut window = Window::new();
         window.state.palette = Palette::for_theme(ThemeKind::Light);
         let first = window.toggle();
-        let down: Vec<_> = first.into_iter().chain((0..20).filter_map(|_| window.frame(Vec::new()))).collect();
+        let down: Vec<_> = first.into_iter().chain((0..45).filter_map(|_| window.frame(Vec::new()))).collect();
         let (all, fill) = *down.last().expect("it is open");
         assert!(fill.a() < 255 && fill.r() < 60, "{fill:?} stands out from a white page, which shows through");
         let heights: Vec<f32> = down.iter().map(|(rect, _)| rect.height()).collect();
         let moving = heights.iter().filter(|height| **height < all.height()).count();
-        assert!((10..=13).contains(&moving), "{heights:?}");
+        assert!((31..=35).contains(&moving), "{heights:?}");
         let step = all.height() / (SLIDE_TIME * 60.0) as f32;
         for pair in heights[..moving].windows(2) {
             assert!((pair[1] - pair[0] - step).abs() <= 1.0, "{heights:?}");
