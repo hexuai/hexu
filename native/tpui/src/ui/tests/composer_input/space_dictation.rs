@@ -1,0 +1,401 @@
+use super::{press_with, raw_input, render_app, space_hold_input, test_ctx_and_state};
+use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
+use crate::config::SendBehavior;
+use crate::protocol::AgentSnapshot;
+use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState};
+use egui::{ColorImage, Event, Key, Modifiers};
+
+const CHAT: &str = "agent-0";
+const OTHER: &str = "other";
+const TRANSCRIPT: &str = "Read the test results";
+
+struct Fixture {
+    ctx: egui::Context,
+    state: AppState,
+    events: crossbeam_channel::Sender<DaemonEvent>,
+    commands: tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let (ctx, mut state) = test_ctx_and_state();
+        let (cmd_tx, commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+        state.connection = ConnectionState::Connected(Default::default());
+        state.config.space_hold_dictation_delay_ms = 0;
+        Self {
+            ctx,
+            state,
+            events,
+            commands,
+        }
+    }
+
+    fn frame(&mut self, input: egui::RawInput) {
+        self.ctx
+            .run_ui(input, |ui| render_app(ui, &mut self.state))
+            .drop_without_applying_deltas();
+    }
+
+    fn hold(&mut self) {
+        self.state.focus_composer = true;
+        self.frame(space_hold_input(1.0, None));
+        self.frame(space_hold_input(1.1, Some(true)));
+    }
+
+    fn record_audio(&mut self) -> String {
+        assert!(self.state.dictation.is_recording());
+        let id = self.state.dictation.stream_id().unwrap().to_owned();
+        let actions = self.state.dictation.on_ack(&id, -1);
+        self.state.apply_dictation_actions(&self.ctx, actions);
+        let audio = crate::dictation::analyze_pcm16_frame(&[0; 1280]);
+        let actions = self.state.dictation.ingest_frame(audio, true);
+        self.state.apply_dictation_actions(&self.ctx, actions);
+        id
+    }
+
+    fn release(&mut self) -> String {
+        self.hold();
+        let id = self.record_audio();
+        self.frame(space_hold_input(1.2, Some(false)));
+        assert!(self.state.dictation.is_transcribing());
+        self.assert_no_send();
+        id
+    }
+
+    fn final_transcript(&mut self, id: String, text: &str, input: Vec<Event>) {
+        self.events
+            .send(DaemonEvent::DictationFinal {
+                dictation_id: id,
+                text: text.into(),
+            })
+            .unwrap();
+        self.frame(raw_input(input));
+    }
+
+    fn switch_tab(&mut self) {
+        let snapshot = AgentSnapshot {
+            id: OTHER.into(),
+            status: "idle".into(),
+            ..Default::default()
+        };
+        self.state
+            .agents
+            .insert(OTHER.into(), AgentEntry::from_snapshot(snapshot, None));
+        self.state.rebuild_sorted_agents();
+        self.state.select_agent(OTHER.into());
+    }
+
+    fn messages(&mut self) -> Vec<UiCommand> {
+        std::iter::from_fn(|| self.commands.try_recv().ok())
+            .filter(|cmd| {
+                matches!(
+                    cmd,
+                    UiCommand::SendMessage { .. }
+                        | UiCommand::SwitchProvider(_)
+                        | UiCommand::CreateAgent(_)
+                        | UiCommand::CreateWorkspace(_)
+                )
+            })
+            .collect()
+    }
+
+    fn assert_no_send(&mut self) {
+        let messages = self.messages();
+        assert!(
+            messages.is_empty(),
+            "unexpected message commands: {messages:?}"
+        );
+    }
+
+    fn assert_sent(&mut self, behavior: &str) -> String {
+        let messages = self.messages();
+        let [
+            UiCommand::SendMessage {
+                agent_id,
+                text,
+                active_turn_behavior,
+                images,
+                client_message_id,
+            },
+        ] = messages.as_slice()
+        else {
+            panic!("expected one message, got {messages:?}");
+        };
+        assert_eq!(agent_id, CHAT);
+        assert_eq!(text, TRANSCRIPT);
+        assert_eq!(active_turn_behavior, behavior);
+        assert!(images.is_empty());
+        client_message_id.clone()
+    }
+}
+
+#[test]
+fn space_dictation_sends_to_chat_on_final() {
+    let mut f = Fixture::new();
+    f.state.agents.get_mut(CHAT).unwrap().snapshot.status = "idle".into();
+    f.state.config.send_behavior = SendBehavior::Steer;
+    let id = f.release();
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_sent("steer");
+    assert!(f.state.composer_text.is_empty());
+}
+
+#[test]
+fn space_dictation_uses_the_original_chat_after_switching_tabs() {
+    let mut f = Fixture::new();
+    f.state.config.send_behavior = SendBehavior::Steer;
+    let id = f.release();
+    f.switch_tab();
+    f.state.composer_text = "Draft for the other chat".into();
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_sent("steer");
+    assert_eq!(f.state.selected_agent_id.as_deref(), Some(OTHER));
+    assert_eq!(f.state.composer_text, "Draft for the other chat");
+}
+
+#[test]
+fn space_dictation_uses_the_same_behavior_as_enter_while_the_chat_is_working() {
+    for (behavior, wire_behavior) in [
+        (SendBehavior::Queue, "queue"),
+        (SendBehavior::Steer, "steer"),
+    ] {
+        let mut f = Fixture::new();
+        assert!(f.state.agents[CHAT].snapshot.is_running());
+        f.state.config.send_behavior = behavior;
+        let id = f.release();
+        f.final_transcript(id, TRANSCRIPT, vec![]);
+        f.assert_sent(wire_behavior);
+
+        f.state.composer_text = TRANSCRIPT.into();
+        f.state.focus_composer = true;
+        f.frame(raw_input(vec![]));
+        f.frame(raw_input(press_with(Key::Enter, Modifiers::NONE)));
+        f.assert_sent(wire_behavior);
+    }
+}
+
+#[test]
+fn space_dictation_empty_final_sends_nothing() {
+    let mut f = Fixture::new();
+    let id = f.release();
+    f.final_transcript(id, "  \n", vec![]);
+    f.assert_no_send();
+    assert!(f.state.composer_text.is_empty());
+    assert!(f.state.space_dictation.is_none());
+}
+
+#[test]
+fn space_dictation_error_keeps_any_partial_as_a_draft() {
+    for partial in ["", "Read the test"] {
+        let mut f = Fixture::new();
+        let id = f.release();
+        f.state.dictation.on_partial(&id, partial.into());
+        f.events
+            .send(DaemonEvent::DictationError {
+                dictation_id: id,
+                error: "Transcription failed".into(),
+                retryable: false,
+            })
+            .unwrap();
+        f.frame(raw_input(vec![]));
+        f.assert_no_send();
+        assert_eq!(f.state.composer_text, partial);
+        assert!(f.state.space_dictation.is_none());
+    }
+}
+
+#[test]
+fn space_dictation_appends_after_text_typed_on_the_final_frame() {
+    let mut f = Fixture::new();
+    let id = f.release();
+    f.final_transcript(id, TRANSCRIPT, vec![Event::Text("Already typed.".into())]);
+    f.assert_no_send();
+    assert_eq!(
+        f.state.composer_text,
+        format!("Already typed. {TRANSCRIPT}")
+    );
+}
+
+#[test]
+fn space_dictation_keeps_an_attachment_added_on_the_final_frame() {
+    let mut f = Fixture::new();
+    let id = f.release();
+    let image = ColorImage::filled([2, 1], f.state.palette.foreground);
+    f.final_transcript(id, TRANSCRIPT, vec![Event::PasteImage(image.into())]);
+    f.assert_no_send();
+    assert_eq!(f.state.composer_text, TRANSCRIPT);
+    assert_eq!(f.state.pasted_images.len(), 1);
+}
+
+#[test]
+fn space_dictation_refuses_to_start_with_an_attachment() {
+    let mut f = Fixture::new();
+    let image = ColorImage::filled([2, 1], f.state.palette.foreground);
+    f.state
+        .pasted_images
+        .push(crate::clipboard::pasted_image_from_color_image(1, &image).unwrap());
+    f.hold();
+    assert!(!f.state.dictation.is_recording());
+    assert!(f.state.space_hold.is_none());
+}
+
+#[test]
+fn space_dictation_updates_the_original_draft_if_it_became_dirty() {
+    let mut f = Fixture::new();
+    let id = f.release();
+    f.state.composer_text = "Draft written before switching.".into();
+    f.switch_tab();
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert!(f.state.composer_text.is_empty());
+    f.state.select_agent(CHAT.into());
+    assert_eq!(
+        f.state.composer_text,
+        format!("Draft written before switching. {TRANSCRIPT}")
+    );
+}
+
+#[test]
+fn space_dictation_keeps_the_text_if_the_original_chat_disappears() {
+    let mut f = Fixture::new();
+    let id = f.release();
+    f.switch_tab();
+    f.state.agents.remove(CHAT);
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert_eq!(f.state.composer_text, TRANSCRIPT);
+}
+
+#[test]
+fn space_dictation_keeps_a_closed_tabs_draft() {
+    let mut f = Fixture::new();
+    let id = f.release();
+    f.switch_tab();
+    f.state.close_tab(CHAT);
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert!(f.state.composer_text.is_empty());
+    f.state.select_agent(CHAT.into());
+    assert_eq!(f.state.composer_text, TRANSCRIPT);
+}
+
+#[test]
+fn space_dictation_restores_the_original_draft_when_the_daemon_rejects_the_send() {
+    let mut f = Fixture::new();
+    f.state.config.send_behavior = SendBehavior::Steer;
+    let id = f.release();
+    f.switch_tab();
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    let id = f.assert_sent("steer");
+    f.events
+        .send(DaemonEvent::MessageAnswered {
+            client_message_id: id,
+            queued: false,
+            error: Some("Busy".into()),
+        })
+        .unwrap();
+    f.frame(raw_input(vec![]));
+    assert!(f.state.composer_text.is_empty());
+    f.state.select_agent(CHAT.into());
+    assert_eq!(f.state.composer_text, TRANSCRIPT);
+}
+
+#[test]
+fn space_dictation_keeps_a_draft_if_the_command_channel_closes() {
+    let mut f = Fixture::new();
+    let id = f.release();
+    f.commands.close();
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert_eq!(f.state.composer_text, TRANSCRIPT);
+}
+
+#[test]
+fn space_dictation_on_new_workspace_only_inserts() {
+    for switch in [false, true] {
+        let mut f = Fixture::new();
+        f.state.open_new_agent_in_workspace(None);
+        f.hold();
+        assert_eq!(
+            f.state.space_dictation_hint(),
+            Some("Release Space to insert")
+        );
+        let id = f.record_audio();
+        f.frame(space_hold_input(1.2, Some(false)));
+        if switch {
+            f.state.select_agent(CHAT.into());
+        }
+        f.final_transcript(id, TRANSCRIPT, vec![]);
+        f.assert_no_send();
+        assert_eq!(f.state.new_workspace.prompt, TRANSCRIPT);
+        assert!(f.state.composer_text.is_empty());
+        assert_eq!(
+            f.state.active_view,
+            if switch {
+                ActiveView::Conversation
+            } else {
+                ActiveView::NewWorkspace
+            }
+        );
+    }
+}
+
+#[test]
+fn space_dictation_review_setting_changes_the_hint_and_keeps_a_draft() {
+    let mut f = Fixture::new();
+    f.hold();
+    assert_eq!(
+        f.state.space_dictation_hint(),
+        Some("Release Space to send")
+    );
+    f.state.config.review_manager_dictation_before_send = true;
+    assert_eq!(
+        f.state.space_dictation_hint(),
+        Some("Release Space to insert")
+    );
+    let id = f.record_audio();
+    f.frame(space_hold_input(1.2, Some(false)));
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert_eq!(f.state.composer_text, TRANSCRIPT);
+}
+
+#[test]
+fn space_dictation_escape_wins_over_a_final_on_the_same_frame() {
+    let mut f = Fixture::new();
+    let id = f.release();
+    f.final_transcript(id, TRANSCRIPT, press_with(Key::Escape, Modifiers::NONE));
+    f.assert_no_send();
+    assert!(f.state.composer_text.is_empty());
+    assert!(!f.state.dictation.is_active());
+}
+
+#[test]
+fn space_dictation_escape_cancels_before_release() {
+    let mut f = Fixture::new();
+    f.hold();
+    let id = f.record_audio();
+    let mut input = space_hold_input(1.2, Some(false));
+    input
+        .events
+        .extend(press_with(Key::Escape, Modifiers::NONE));
+    f.frame(input);
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert!(f.state.composer_text.is_empty());
+}
+
+#[test]
+fn toggle_dictation_shortcut_only_inserts_even_with_review_off() {
+    let mut f = Fixture::new();
+    assert!(!f.state.config.review_manager_dictation_before_send);
+    f.frame(raw_input(press_with(Key::D, Modifiers::COMMAND)));
+    let id = f.record_audio();
+    f.frame(raw_input(press_with(Key::D, Modifiers::COMMAND)));
+    assert!(f.state.dictation.is_transcribing());
+    f.final_transcript(id, TRANSCRIPT, vec![]);
+    f.assert_no_send();
+    assert_eq!(f.state.composer_text, TRANSCRIPT);
+}

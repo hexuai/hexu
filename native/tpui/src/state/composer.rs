@@ -296,25 +296,46 @@ impl AppState {
         if targets.is_empty() {
             return;
         }
-        let raw_trimmed = self.composer_text.trim().to_owned();
-        if !raw_trimmed.is_empty() {
-            for target_id in &targets {
-                let hist = self.sent_history.entry(target_id.clone()).or_default();
-                if hist.last().map(String::as_str) != Some(raw_trimmed.as_str()) {
-                    hist.push(raw_trimmed.clone());
-                }
-            }
-        }
         let draft = ComposerDraft {
             text: std::mem::take(&mut self.composer_text),
-            images: self.pasted_images.clone(),
+            images: std::mem::take(&mut self.pasted_images),
         };
         self.history_cursor = None;
         self.history_saved_draft.clear();
-        let images: Vec<(String, String)> = self
-            .pasted_images
-            .drain(..)
-            .map(|im| (im.base64_png, "image/png".to_owned()))
+        self.send_composer_draft(targets, text, draft, behavior);
+    }
+
+    pub(super) fn send_dictation_to_chat(&mut self, agent_id: String, draft: ComposerDraft) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.restore_draft(&agent_id, draft);
+            self.show_toast(Toast::warning(NOT_CONNECTED).detail("Your message is kept as a draft"));
+            return;
+        }
+        if self.selected_agent_id.as_deref() == Some(&agent_id) {
+            self.history_cursor = None;
+            self.history_saved_draft.clear();
+        }
+        self.send_composer_draft(vec![agent_id], draft.text.clone(), draft, self.config.send_behavior);
+    }
+
+    fn send_composer_draft(
+        &mut self,
+        targets: Vec<String>,
+        text: String,
+        draft: ComposerDraft,
+        behavior: SendBehavior,
+    ) {
+        let raw_trimmed = draft.text.trim();
+        if !raw_trimmed.is_empty() {
+            for target_id in &targets {
+                let hist = self.sent_history.entry(target_id.clone()).or_default();
+                if hist.last().map(String::as_str) != Some(raw_trimmed) {
+                    hist.push(raw_trimmed.to_owned());
+                }
+            }
+        }
+        let images: Vec<(String, String)> = draft.images.iter()
+            .map(|im| (im.base64_png.clone(), "image/png".to_owned()))
             .collect();
         let multi_count = targets.len();
         for target_id in targets {
@@ -342,7 +363,6 @@ impl AppState {
     ) {
         let client_message_id = format!("ui-msg-{}", self.client_msg_seq);
         self.client_msg_seq += 1;
-        self.track_manager_prompt(&agent_id, &client_message_id);
         let staged_switch = self.staged_switches.remove(&agent_id).filter(|sw| {
             self.agents
                 .get(&agent_id)
@@ -362,13 +382,52 @@ impl AppState {
         } else {
             None
         };
+        let command = if let Some(sw) = &staged_switch {
+            UiCommand::SwitchProvider(SwitchProviderParams {
+                agent_id: agent_id.clone(),
+                provider: sw.provider.clone(),
+                model: sw.model.clone(),
+                mode_id: sw.mode_id.clone(),
+                thinking_option_id: sw.thinking_option_id.clone(),
+                provider_options: sw.provider_options.clone(),
+                text: Some(text.clone()),
+                client_message_id: client_message_id.clone(),
+                images,
+                queue_if_running: queue_switch,
+            })
+        } else {
+            let active_turn_behavior = match behavior {
+                SendBehavior::Steer => "steer",
+                SendBehavior::Queue => "queue",
+                SendBehavior::Interrupt => "interrupt",
+            }
+            .to_owned();
+
+            UiCommand::SendMessage {
+                agent_id: agent_id.clone(),
+                text: text.clone(),
+                client_message_id: client_message_id.clone(),
+                active_turn_behavior,
+                images,
+            }
+        };
+        if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(command).is_ok()) {
+            if let Some(switch) = staged_switch {
+                self.staged_switches.insert(agent_id.clone(), switch);
+            }
+            self.restore_draft(&agent_id, draft);
+            self.show_toast(Toast::failed("Message not sent").detail(NOT_CONNECTED));
+            return;
+        }
+
+        self.track_manager_prompt(&agent_id, &client_message_id);
         let user_images: Vec<UserImage> = draft.images.iter().map(UserImage::from_pasted).collect();
         self.unanswered.insert(
             client_message_id.clone(),
             UnansweredEntry {
                 agent_id: agent_id.clone(),
                 draft,
-                provider_switch: staged_switch.clone(),
+                provider_switch: staged_switch,
                 previous_status,
             },
         );
@@ -380,16 +439,17 @@ impl AppState {
         tl.push_row(
             &jiff::Timestamp::now().to_string(),
             TimelineRowKind::User {
-                text: text.clone(),
+                text,
                 images: user_images,
-                sent: Some(client_message_id.clone()),
+                sent: Some(client_message_id),
             },
             None,
         );
         tl.go_to_end();
         crate::motion::message_sent(&agent_id);
-        // It is in the conversation of the main agent.
-        self.viewing_provider_subagent = None;
+        if self.selected_agent_id.as_deref() == Some(&agent_id) {
+            self.viewing_provider_subagent = None;
+        }
 
         if !queue_switch
             && let Some(entry) = self.agents.get_mut(&agent_id)
@@ -398,36 +458,6 @@ impl AppState {
             if !self.running_agent_ids.iter().any(|existing| existing == &agent_id) {
                 self.running_agent_ids.push(agent_id.clone());
             }
-        }
-
-        if let Some(sw) = staged_switch {
-            self.send_cmd(UiCommand::SwitchProvider(SwitchProviderParams {
-                agent_id,
-                provider: sw.provider,
-                model: sw.model,
-                mode_id: sw.mode_id,
-                thinking_option_id: sw.thinking_option_id,
-                provider_options: sw.provider_options,
-                text: Some(text),
-                client_message_id,
-                images,
-                queue_if_running: queue_switch,
-            }));
-        } else {
-            let active_turn_behavior = match behavior {
-                SendBehavior::Steer => "steer",
-                SendBehavior::Queue => "queue",
-                SendBehavior::Interrupt => "interrupt",
-            }
-            .to_owned();
-
-            self.send_cmd(UiCommand::SendMessage {
-                agent_id,
-                text,
-                client_message_id,
-                active_turn_behavior,
-                images,
-            });
         }
     }
 

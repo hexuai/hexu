@@ -523,6 +523,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         state.finish_dictation(ui.ctx());
     } else if let Some(behavior) = trigger_send
         && !state.dictation.is_transcribing()
+        && !state.has_space_transcript()
     {
         let has_text = !state.composer_text.trim().is_empty() && !state.composer_text.trim_start().starts_with('/');
         state.send_composer_message_as(behavior);

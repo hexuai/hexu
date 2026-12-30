@@ -2616,11 +2616,11 @@ impl AppState {
                 }
                 DaemonEvent::DictationFinal { dictation_id, text } => {
                     if self.dictation.stream_id() == Some(&dictation_id) {
-                        if let Some(act) = self.dictation.on_final(&dictation_id, text) {
-                            self.apply_dictation_actions(ctx, vec![act]);
-                        } else {
+                        let action = self.dictation.on_final(&dictation_id, text);
+                        if action.is_none() {
                             self.manager.dictation.auto_send_on_final = false;
                         }
+                        self.apply_dictation_actions(ctx, action.into_iter().collect());
                     }
                 }
                 DaemonEvent::DictationError {
@@ -2630,9 +2630,8 @@ impl AppState {
                 } => {
                     if self.dictation.stream_id() == Some(&dictation_id) {
                         self.manager.dictation.auto_send_on_final = false;
-                        if let Some(act) = self.dictation.on_error(&dictation_id, error.clone(), retryable) {
-                            self.apply_dictation_actions(ctx, vec![act]);
-                        }
+                        let action = self.dictation.on_error(&dictation_id, error.clone(), retryable);
+                        self.apply_dictation_actions(ctx, action.into_iter().collect());
                     }
                     if !self.vibe.active {
                         self.show_toast(Toast::failed("Dictation stopped").detail(error));

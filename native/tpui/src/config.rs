@@ -1239,6 +1239,7 @@ pub struct AppConfig {
     /// mute state when recording ends.
     #[serde(default = "default_true")]
     pub mute_output_while_dictating: bool,
+    /// Keeps Manager Ctrl+Space and chat hold-Space transcripts as drafts.
     #[serde(default)]
     pub review_manager_dictation_before_send: bool,
     pub auto_expand_reasoning: bool,
@@ -3057,7 +3058,7 @@ mod tests {
     }
 
     #[test]
-    fn manager_dictation_review_defaults_off_and_persists_when_enabled() {
+    fn dictation_review_defaults_off_and_preserves_the_serialized_key() {
         let defaults: AppConfig = serde_json::from_str("{}").unwrap();
         assert!(!defaults.review_manager_dictation_before_send);
 
