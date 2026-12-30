@@ -3494,6 +3494,10 @@ fn show_connection_section(
     });
 }
 
+pub(crate) fn use_ugit_patch(enabled: bool) -> Value {
+    json!({ "git": { "useUgit": enabled } })
+}
+
 fn show_git_section(
     ui: &mut Ui,
     p: &Palette,
@@ -3519,7 +3523,7 @@ fn show_git_section(
         setting_row(ui, p, "Use ugit", subtitle, |ui| {
             ui.add_enabled_ui(offered && !saving, |ui| {
                 if toggle_switch(ui, p, use_ugit, "Use ugit") {
-                    action.daemon_patch = Some(json!({ "git": { "useUgit": *use_ugit } }));
+                    action.daemon_patch = Some(use_ugit_patch(*use_ugit));
                 }
             });
         });

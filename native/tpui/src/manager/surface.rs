@@ -83,13 +83,14 @@ impl AppState {
                 "ports" => self.manager_ports(ctx, action, p),
                 "views" => self.manager_views(ctx, action, p, &request.id),
                 "system" => self.manager_system(ctx, action, p),
+                "settings" => self.manager_settings(ctx, action, p, &request.id),
                 "microvm" => self.manager_microvm(ctx, action, p, &request.id),
                 "subscriptions" => self.manager_accounts(action, p, &request.id),
                 _ => Err("Unknown Manager domain."),
             }
         };
         let applied = result.is_ok();
-        if applied
+        if applied && domain != "settings"
             && !matches!(
                 action,
                 "list"
