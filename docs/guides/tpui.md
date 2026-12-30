@@ -351,7 +351,7 @@ See [bundled plugins](daemon.md#bundled-plugins) for installation and [Manager](
 - **Aliases** (`paseo-alias`): lists slash commands (search at >=6); appears after save, keeping form text+error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
 - **Daybreak** appears in **New workspace** and in the composer’s **Mode** menu when `paseo-daybreak` is active for a supported provider. Toggle it for eligible chats. Hover over the info icon beside **Daybreak unavailable** to check the session’s hardware-key sign-in or model eligibility.
 - TPUI nests workspaces directly. The `nested-workspaces` plugin is web-only.
-- **Settings → Experimental** offers **Porffor AOT compiled plugins** and **Official daemon plugin catalog** at the [Experimental level](#find-a-setting). Changes save immediately. **Reset all experimental features** clears enabled previews.
+- **Settings → Experimental** offers **Porffor AOT compiled plugins** and **Official daemon plugin catalog** at the [Experimental level](#find-a-setting). Changes save immediately. **Turn all off** disables every preview.
 
 ### Subscriptions
 

@@ -203,7 +203,7 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     ExperimentalFeature {
         id: "experimental_aot_plugins",
         title: "Porffor AOT compiled plugins",
-        description: "Compiles plugin client code to native shared libraries with Porffor and loads them at runtime.",
+        description: "Compile the client code of plugins to native libraries with Porffor and load them at runtime.",
         get: |config| config.experimental_aot_plugins,
         set: |config, enabled| config.experimental_aot_plugins = enabled,
         on_toggle: |_, _| {},
@@ -211,7 +211,7 @@ const EXPERIMENTAL_FEATURES: &[ExperimentalFeature] = &[
     ExperimentalFeature {
         id: "experimental_plugin_catalog",
         title: "Official daemon plugin catalog",
-        description: "Fetches and lists client plugin bundles reported by the connected daemon.",
+        description: "List the client plugin bundles of the connected daemon.",
         get: |config| config.experimental_plugin_catalog,
         set: |config, enabled| config.experimental_plugin_catalog = enabled,
         on_toggle: |enabled, action| {
@@ -1039,57 +1039,9 @@ fn show_experimental_section(
     action: &mut SettingsAction,
 ) {
     ping_row(ui, "settings.experimental", |ui| {
-        section_heading(
-            ui,
-            p,
-            "Experimental",
-            "Opt-in features under active development.",
-        );
+        let detail = "Opt-in features under active development. They can change, have rough edges or be removed.";
+        group_heading(ui, p, Icon::Sparkles, "Experimental", detail);
     });
-    notice(
-        ui,
-        p,
-        Icon::TriangleAlert,
-        Tone::Warning,
-        "Experimental features are under active development and may change, have rough edges, or be removed.",
-    );
-    ui.add_space(16.0);
-
-    let enabled = enabled_experimental_count(config);
-    let total = EXPERIMENTAL_FEATURES.len();
-    card(ui, p, |ui| {
-        let (title, detail, dot_color) = if enabled > 0 {
-            (
-                format!("{enabled} of {total} enabled"),
-                "Changes apply immediately and are saved to your local settings.",
-                p.dot_warning,
-            )
-        } else {
-            (
-                format!("0 of {total} enabled"),
-                "All experimental features are currently turned off.",
-                p.foreground_muted,
-            )
-        };
-        status_row(ui, p, (&title, detail, dot_color), |ui| {
-            if enabled > 0
-                && TextButton::new(ButtonKind::Secondary, "Reset all experimental features")
-                    .icon(Icon::RotateCcw)
-                    .show(ui, p)
-                    .clicked()
-            {
-                reset_experimental_features(config, action);
-            }
-        });
-    });
-
-    section_gap(ui);
-    section_heading(
-        ui,
-        p,
-        "Features",
-        "Enable individual previews below. Disabling a feature reverts to standard behavior.",
-    );
     card(ui, p, |ui| {
         for (idx, feature) in EXPERIMENTAL_FEATURES.iter().enumerate() {
             if idx > 0 {
@@ -1100,13 +1052,11 @@ fn show_experimental_section(
                 ui.push_id(feature.id, |ui| {
                     let mut is_on = (feature.get)(config);
                     let rect = setting_row_with(ui, p, (feature.title, feature.description, p.foreground_muted), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
                         if toggle_switch(ui, p, &mut is_on, feature.title) {
                             (feature.set)(config, is_on);
                             (feature.on_toggle)(is_on, action);
                             action.config_changed = true;
                         }
-                        badge(ui, p, Tone::Warning, "Experimental");
                     });
                     if feature.id == "microvm" {
                         search::highlight(ui, p, feature.title, rect);
@@ -1118,6 +1068,13 @@ fn show_experimental_section(
             });
         }
     });
+    if enabled_experimental_count(config) > 0 {
+        ui.add_space(12.0);
+        let button = TextButton::new(ButtonKind::Secondary, "Turn all off").icon(Icon::RotateCcw);
+        if button.show(ui, p).clicked() {
+            reset_experimental_features(config, action);
+        }
+    }
 }
 
 fn show_appearance_section(
@@ -3984,13 +3941,12 @@ mod tests {
         };
 
         let (_, controls, texts) = run_frame(&ctx, &mut config, &mut time, Vec::new());
-        assert!(texts.iter().any(|t| t.contains("Experimental features are under active development")));
+        assert!(texts.iter().any(|t| t.starts_with("Opt-in features under active development")));
         assert!(texts.iter().any(|t| t == "Experimental"));
-        assert!(texts.iter().any(|t| t == "0 of 3 enabled"));
         assert!(
             !controls
                 .iter()
-                .any(|(name, _)| name == "Reset all experimental features"),
+                .any(|(name, _)| name == "Turn all off"),
             "Reset button should be hidden when no experimental features are enabled"
         );
         let initial_fp = experimental_state_fingerprint(&config);
@@ -4002,10 +3958,9 @@ mod tests {
         assert!(action.config_changed);
         assert!(config.experimental_aot_plugins);
         assert_ne!(experimental_state_fingerprint(&config), initial_fp);
-        assert!(texts.iter().any(|t| t == "1 of 3 enabled"));
         assert!(controls
             .iter()
-            .any(|(name, _)| name == "Reset all experimental features"));
+            .any(|(name, _)| name == "Turn all off"));
 
         // Toggle Official daemon plugin catalog on and verify FetchCatalog side effect.
         let (action, controls, texts) = click(
@@ -4018,11 +3973,9 @@ mod tests {
         assert!(action.config_changed);
         assert!(config.experimental_plugin_catalog);
         assert!(matches!(action.plugin_action, Some(PluginAction::FetchCatalog)));
-        assert!(texts.iter().any(|t| t == "2 of 3 enabled"));
 
         let (action, controls, texts) = click(&ctx, &mut config, &mut time, &controls, "Run agents in microVMs");
         assert!(action.config_changed && config.microvm.enabled);
-        assert!(texts.iter().any(|t| t == "3 of 3 enabled"));
         assert!(texts.iter().any(|t| t == "Workspace"));
         assert!(texts.iter().any(|t| t == "Network"));
         assert!(controls.iter().any(|(name, _)| name == "Check again"));
@@ -4040,7 +3993,7 @@ mod tests {
             &mut config,
             &mut time,
             &controls,
-            "Reset all experimental features",
+            "Turn all off",
         );
         assert!(action.config_changed);
         assert!(!config.experimental_aot_plugins);
@@ -4048,10 +4001,9 @@ mod tests {
         assert!(!config.microvm.enabled);
         assert_eq!(enabled_experimental_count(&config), 0);
         assert_eq!(experimental_state_fingerprint(&config), 0);
-        assert!(texts.iter().any(|t| t == "0 of 3 enabled"));
         assert!(!controls
             .iter()
-            .any(|(name, _)| name == "Reset all experimental features"));
+            .any(|(name, _)| name == "Turn all off"));
     }
 
     #[test]
