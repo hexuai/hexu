@@ -141,13 +141,13 @@ impl StartupPreload {
     fn spawn(daemon_url: String, config: &AppConfig, theme: ThemeKind) -> Self {
         let ui_font_size = config.ui_font_size;
         let mono_font = config.mono_font.clone();
-        let win2k = theme == ThemeKind::Windows2000;
+        let is_classic = theme.has_classic_font();
         let (fonts_tx, fonts_rx) = crossbeam_channel::bounded(1);
         let _ = std::thread::Builder::new()
             .name("tpui-init-fonts".into())
             .spawn(move || {
                 perf::lower_worker_thread_priority();
-                let mut fonts = theme::fonts_of(win2k);
+                let mut fonts = theme::fonts_of(is_classic);
                 mono_font::add_to(&mut fonts, &mono_font);
                 let _ = fonts_tx.send(fonts);
             });
@@ -251,7 +251,7 @@ impl PaseoApp {
             fonts
         });
         startup_perf::mark("after_font_definitions");
-        if theme_kind == ThemeKind::Windows2000 {
+        if theme_kind.has_classic_font() {
             win2k::text_rendering(&text_rendering).apply_to(&mut fonts);
         } else {
             text_rendering.apply_to(&mut fonts);

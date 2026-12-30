@@ -196,6 +196,11 @@ impl ThemeKind {
         }
     }
 
+    /// Whether the interface is set in the font of old Windows versions, see [`fonts_of`].
+    pub const fn has_classic_font(self) -> bool {
+        matches!(self, Self::Windows2000 | Self::WinXp)
+    }
+
     /// Swatch color, matching `theme.ts` for Paseo themes.
     pub const fn swatch(self) -> Color32 {
         match self {
@@ -718,6 +723,11 @@ impl Palette {
         } else {
             self.accent_bright
         }
+    }
+
+    /// Whether the interface is set in the font of old Windows versions, see [`fonts_of`].
+    pub const fn has_classic_font(&self) -> bool {
+        self.win2k || self.winxp
     }
 
     /// Whether buttons and thin marks have different hues, as the amber and blue of Afterburner.
@@ -1381,9 +1391,9 @@ pub fn apply_theme_resolved(
     apply_palette(ctx, kind.name(), p, text_rendering);
 }
 
-/// The interface fonts of the Windows 2000 theme or of the others.
-pub fn fonts_of(win2k: bool) -> egui::FontDefinitions {
-    if win2k { win2k::fonts() } else { fastframe_fonts::FontSetup::default().definitions() }
+/// The interface fonts of the Windows 2000 and Windows XP themes or of the others.
+pub fn fonts_of(is_classic: bool) -> egui::FontDefinitions {
+    if is_classic { win2k::fonts() } else { fastframe_fonts::FontSetup::default().definitions() }
 }
 
 /// Applies an arbitrary resolved `Palette` (built-in or plugin-contributed) to the egui context.
@@ -1394,7 +1404,7 @@ pub fn apply_palette(
     text_rendering: &fastframe_text::TextRendering,
 ) {
     let rendering =
-        if p.win2k { win2k::text_rendering(text_rendering) } else { *text_rendering };
+        if p.has_classic_font() { win2k::text_rendering(text_rendering) } else { *text_rendering };
     // Sync fastframe-ui look + theme appearance.
     let ff_theme = fastframe_ui::Theme::new(
         name,

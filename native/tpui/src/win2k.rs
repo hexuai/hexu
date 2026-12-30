@@ -1264,7 +1264,7 @@ fn split_ligatures(font: &mut [u8]) -> Option<()> {
     Some(())
 }
 
-/// The interface fonts of this theme: Tahoma in front of those of the other themes.
+/// The interface fonts of this theme and of Windows XP: Tahoma in front of those of the other themes.
 pub fn fonts() -> FontDefinitions {
     use fastframe_fonts::Weight;
     let mut fonts = fastframe_fonts::FontSetup::default().definitions();

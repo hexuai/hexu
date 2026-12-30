@@ -402,7 +402,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if titlebar::sync(&ctx, state) {
         state.changes.everything();
     }
-    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, win2k) {
+    let is_classic = state.palette.has_classic_font();
+    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, is_classic) {
         state.changes.everything();
         ctx.request_repaint();
     }
