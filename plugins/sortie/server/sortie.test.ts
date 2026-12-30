@@ -232,7 +232,7 @@ test("opens explicit Sortie session commands in a workspace terminal", async () 
   const create = async (options: { command: string; args: string[] }) => {
     calls.push(options);
   };
-  for (const action of ["attach", "follow", "stop", "resume"] as const) {
+  for (const action of ["attach", "shell", "sync", "follow", "stop", "resume"] as const) {
     expect(
       (await openSortieTerminal({ ...input, action }, create)).error
     ).toBeNull();
@@ -250,6 +250,8 @@ test("opens explicit Sortie session commands in a workspace terminal", async () 
   ).toBeNull();
   expect(calls.map(({ command, args }) => [command, ...args])).toEqual([
     ["sortie", "attach", id],
+    ["sortie", "ssh", id],
+    ["sortie", "sync", id, ".", "~/sortie-sync"],
     ["sortie", "logs", "--follow=true", "--tail=100", id],
     ["sortie", "stop", id],
     ["sortie", "resume", id],
@@ -260,7 +262,7 @@ test("opens explicit Sortie session commands in a workspace terminal", async () 
   expect(
     (await openSortieTerminal({ ...input, action: "stop" }, create)).error
   ).not.toBeNull();
-  expect(calls).toHaveLength(5);
+  expect(calls).toHaveLength(7);
 });
 
 test("passes only a built-in profile name and supported backend to a detached launch", async () => {

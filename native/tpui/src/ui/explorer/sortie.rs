@@ -2,8 +2,16 @@ use crate::icons::Icon;
 use crate::plugin_aot::{AotLoadStatus, render_plugin_ui_tree};
 use crate::state::{AppState, ConnectionState};
 use crate::theme::Palette;
-use crate::ui::widgets::empty_state;
+use crate::ui::widgets::{ButtonKind, TextButton, empty_state};
 use egui::Ui;
+
+fn setup(ui: &mut Ui, state: &mut AppState, p: &Palette, title: &str, detail: &str) {
+    let action = TextButton::new(ButtonKind::Primary, "Plugin settings");
+    if empty_state(ui, p, Icon::Server, title, detail, Some(action)) {
+        crate::ui::settings::open_plugins_section();
+        state.open_view(crate::state::ActiveView::Settings);
+    }
+}
 
 pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let message = if state.explorer_workspace_id().is_none() {
@@ -11,9 +19,9 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     } else if !matches!(state.connection, ConnectionState::Connected(_)) {
         Some(("Not connected", "Reconnect to see sessions on its Sortie host."))
     } else if !state.has_plugin("sortie") {
-        Some(("Sortie plugin unavailable", "Install and enable Sortie on the workspace’s daemon."))
+        return setup(ui, state, p, "Set up Sortie", "Install and enable Sortie on the workspace’s daemon.");
     } else if !state.lists_compiled("sortie") {
-        Some(("Sortie UI disabled", "Enable the Sortie UI and Run compiled plugins in Settings → Plugins."))
+        return setup(ui, state, p, "Enable Sortie", "Turn on Run compiled plugins and enable the Sortie UI.");
     } else if state.sortie_explorer_workspace().is_none() {
         Some(("Sortie sessions", "Return to the workspace conversation to use Sortie here."))
     } else {
@@ -36,13 +44,13 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             return;
         }
         AotLoadStatus::Idle => {
-            empty_state(ui, p, Icon::Server, "Sortie UI is not compiled",
-                "Compile Sortie in Settings → Plugins.", None);
+            setup(ui, state, p, "Set up Sortie",
+                "Compile Sortie to manage machines for this branch.");
             return;
         }
         AotLoadStatus::Loaded if screen.is_some_and(|s| !s.workspace_scoped) => {
-            empty_state(ui, p, Icon::Server, "Update and recompile Sortie",
-                "Install the latest Sortie plugin and recompile it in Settings → Plugins.", None);
+            setup(ui, state, p, "Update and recompile Sortie",
+                "Install the latest Sortie plugin and recompile it.");
             return;
         }
         AotLoadStatus::Loaded => {}
