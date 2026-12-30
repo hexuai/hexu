@@ -2,8 +2,8 @@
 mod tests;
 
 use super::agents::{
-    note_quota_stop, note_status, timeline_ended_with_quota_stop, timeline_item_clears_quota_stop,
-    timeline_item_quota_stop_at,
+    CachedProviderControls, note_quota_stop, note_status, timeline_ended_with_quota_stop,
+    timeline_item_clears_quota_stop, timeline_item_quota_stop_at,
 };
 use super::index::waiting_background_work;
 use super::plugins::SUBSCRIPTIONS_INTERVAL;
@@ -18,7 +18,7 @@ use crate::client::{ArchiveTarget, DaemonEvent, TerminalSlot, UiCommand, shown_a
 use crate::compaction;
 use crate::diff_cache::with_explorer_state;
 use crate::display::plural;
-use crate::protocol::{ParsedDiffFile, TimelineItem};
+use crate::protocol::{ParsedDiffFile, TimelineItem, reconcile_provider_options};
 use crate::tabs_layout::PaneContent;
 use crate::ui::explorer;
 use serde_json::json;
@@ -253,11 +253,14 @@ impl AppState {
                     }
                     self.provider_subagent_listed.clear();
                     self.provider_subagent_rate_limit_checked.clear();
+                    self.provider_controls_in_flight.clear();
+                    self.fetched_agent_controls.clear();
                     self.subscribe_timelines();
                     let mut fetched = Vec::new();
                     if let Some(id) = self.selected_agent_id.clone() {
                         self.fetch_timeline(&id);
                         self.ensure_provider_subagents_listed(&id);
+                        self.ensure_agent_controls_loaded(&id);
                         fetched.push(id);
                     }
                     for id in self.split_visible_agents() {
@@ -335,6 +338,8 @@ impl AppState {
                     self.quick_terminal.disconnect();
                     self.yolo_approved.clear();
                     self.in_flight_switches.clear();
+                    self.provider_controls_in_flight.clear();
+                    self.fetched_agent_controls.clear();
 
                     self.cleanup.provider_failed += self.cleanup.provider_pending.len();
                     self.cleanup.provider_pending.clear();
@@ -718,10 +723,54 @@ impl AppState {
                         self.new_workspace.provider = first_enabled.provider.clone();
                         self.new_workspace.model = None;
                         self.new_workspace.thinking_option_id = None;
+                        self.new_workspace.provider_options.clear();
                         self.new_workspace.subscription_account_id = None;
                     }
                     self.providers = list;
+                    self.provider_controls_cache.clear();
+                    self.provider_controls_order.clear();
+                    self.provider_controls_in_flight.clear();
                     self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::ProviderControlsLoaded {
+                    key,
+                    controls,
+                    options,
+                    error,
+                } => {
+                    self.provider_controls_in_flight.remove(&key);
+                    let previous = self
+                        .provider_controls_cache
+                        .get(&key)
+                        .map(|c| c.controls.clone())
+                        .unwrap_or_default();
+                    let entry = CachedProviderControls {
+                        controls: controls.clone(),
+                        default_options: options,
+                        error: error.clone(),
+                    };
+                    self.insert_provider_controls_cache(key.clone(), entry);
+                    if error.is_none() {
+                        if self.new_workspace_controls_key() == key {
+                            reconcile_provider_options(
+                                &previous,
+                                &controls,
+                                &mut self.new_workspace.provider_options,
+                            );
+                        }
+                        let matching_switches: Vec<String> = self
+                            .staged_switches
+                            .keys()
+                            .filter(|aid| self.staged_switch_controls_key(aid).as_ref() == Some(&key))
+                            .cloned()
+                            .collect();
+                        for aid in matching_switches {
+                            if let Some(sw) = self.staged_switches.get_mut(&aid) {
+                                reconcile_provider_options(&previous, &controls, &mut sw.provider_options);
+                            }
+                        }
+                    }
+                    self.changes.pane(crate::pane::Pane::Composer);
                 }
                 DaemonEvent::WorkspacesSnapshot {
                     workspaces,
@@ -822,19 +871,27 @@ impl AppState {
                     budget_snapshot = budgets_enabled;
                     self.spydr.on_listed();
                     self.bug_reports.on_listed();
-                    self.agents.clear();
+                    let previous_agents = std::mem::take(&mut self.agents);
                     // What the contexts did while disconnected is unknown.
                     self.compacting = compaction::Compacting::default();
                     if let ConnectionState::Connected(info) = &self.connection {
                         self.compacting.read(&info.server_id, ctx);
                     }
-                    for (snap, proj) in list {
+                    for (mut snap, proj) in list {
                         if snap.archived_at.is_some() {
                             continue;
+                        }
+                        if let Some(prev) = previous_agents.get(&snap.id) {
+                            snap.preserve_option_controls_from(&prev.snapshot);
+                        } else {
+                            snap.normalize_option_controls();
                         }
                         self.compacting.observe(&snap);
                         let entry = self.agent_entry(snap, proj);
                         self.agents.insert(entry.snapshot.id.clone(), entry);
+                    }
+                    if let Some(selected_id) = self.selected_agent_id.clone() {
+                        self.ensure_agent_controls_loaded(&selected_id);
                     }
                     if self.yolo_mode {
                         let live: HashSet<(String, String)> = self
@@ -930,6 +987,7 @@ impl AppState {
                         let was_waiting = waiting_background_work(&entry.snapshot);
                         let before = entry.snapshot.agent_status();
                         let prev_provider = delta.provider.is_some().then(|| entry.snapshot.provider.clone());
+                        let prev_model = delta.model.is_some().then(|| entry.snapshot.model.clone());
                         if let Some(proj) = delta.project.take() {
                             entry.project = Some(proj);
                         }
@@ -944,6 +1002,12 @@ impl AppState {
                         let now_running = entry.snapshot.is_running();
                         let now_waiting = waiting_background_work(&entry.snapshot);
                         let provider_changed = prev_provider.is_some_and(|p| p != entry.snapshot.provider);
+                        let model_changed = prev_model.is_some_and(|m| m != entry.snapshot.model);
+                        if provider_changed || model_changed {
+                            entry.snapshot.controls = None;
+                            entry.snapshot.options = None;
+                            entry.snapshot.features = None;
+                        }
                         if provider_changed || (!was_running && now_running) {
                             entry.snapshot.rate_limit_notice_at = None;
                         }
@@ -958,6 +1022,13 @@ impl AppState {
                                 was_waiting != now_waiting,
                                 was_running != now_running,
                             ));
+                        }
+                        if provider_changed || model_changed {
+                            let id = entry.snapshot.id.clone();
+                            self.fetched_agent_controls.remove(&id);
+                            if self.selected_agent_id.as_deref() == Some(id.as_str()) {
+                                self.ensure_agent_controls_loaded(&id);
+                            }
                         }
                     } else {
                         let proj = delta.project.take();
@@ -1009,8 +1080,11 @@ impl AppState {
                             let existing_proj =
                                 proj.or_else(|| self.agents.get(&snap.id).and_then(|a| a.project.clone()));
                             let mut schedule_signal = None;
+                            let mut runtime_changed = false;
                             if let Some(before) = self.agents.get(&snap.id) {
                                 let previous = &before.snapshot;
+                                runtime_changed = snap.provider != previous.provider || snap.model != previous.model;
+                                snap.preserve_option_controls_from(previous);
                                 let was_running = previous.is_running();
                                 let was_waiting = waiting_background_work(previous);
                                 let now_running = snap.is_running();
@@ -1028,7 +1102,11 @@ impl AppState {
                                         was_running != now_running,
                                     ));
                                 }
+                            } else {
+                                snap.normalize_option_controls();
                             }
+                            let needs_controls = snap.controls.is_none();
+                            let snap_id = snap.id.clone();
                             let mut entry = self.agent_entry(snap, existing_proj);
                             let id = entry.snapshot.id.clone();
                             // Do not re-show permission cards whose response is currently in flight.
@@ -1040,6 +1118,12 @@ impl AppState {
                                 });
                             }
                             self.agents.insert(id.clone(), entry);
+                            if runtime_changed {
+                                self.fetched_agent_controls.remove(&snap_id);
+                            }
+                            if needs_controls && self.selected_agent_id.as_deref() == Some(snap_id.as_str()) {
+                                self.ensure_agent_controls_loaded(&snap_id);
+                            }
                             if let Some((aid, waiting_changed, running_changed)) = schedule_signal {
                                 self.maybe_refresh_schedules_for_agent(
                                     &aid,
@@ -1928,7 +2012,7 @@ impl AppState {
                         }
                     }
                     self.graph.invalidate_projects();
-                    self.sidebar_tree.mark_dirty();
+                    self.projects_changed();
                 }
                 DaemonEvent::ProjectUpsert(prj) => {
                     let pid = prj.project_id.clone();
@@ -1947,7 +2031,7 @@ impl AppState {
                         }
                     }
                     self.graph.invalidate_projects();
-                    self.sidebar_tree.mark_dirty();
+                    self.projects_changed();
                 }
                 DaemonEvent::ProjectRemoved(project_id) => {
                     self.projects.remove(&project_id);
@@ -1958,7 +2042,7 @@ impl AppState {
                     }
                     self.project_icon_colors.remove(&project_id);
                     self.graph.invalidate_projects();
-                    self.sidebar_tree.mark_dirty();
+                    self.projects_changed();
                 }
                 DaemonEvent::ProjectIconLoaded {
                     project_id,

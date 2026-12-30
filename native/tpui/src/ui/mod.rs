@@ -64,6 +64,7 @@ pub mod tabs;
 mod terminal;
 pub(crate) mod quick_terminal;
 pub mod workspace_map;
+mod workspace_picker;
 mod workspace_tab;
 pub mod timeline;
 pub mod titlebar;
