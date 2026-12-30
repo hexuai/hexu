@@ -30,7 +30,7 @@ pub(super) fn render_extras(ui: &mut Ui, p: &Palette, extras: &[Extra], root: Op
                 if file.kind() == AttachmentKind::Image
                     && let Some(root) = root
                 {
-                    match thumbnail_path(ui, root, file).get() {
+                    match thumbnail_path(ui.ctx(), root, file).get() {
                         Some(Ok(path)) => {
                             crate::media::show_board_thumbnail(ui, p, path, &file.name)
                         }
@@ -108,8 +108,7 @@ pub(super) fn attachment_chip(ui: &mut Ui, p: &Palette, file: &Attachment, root:
 type ResolvedPath = Arc<OnceLock<Result<PathBuf, String>>>;
 type PreviewPaths = VecDeque<((String, Attachment), ResolvedPath)>;
 
-fn thumbnail_path(ui: &Ui, root: &str, file: &Attachment) -> ResolvedPath {
-    let ctx = ui.ctx();
+fn thumbnail_path(ctx: &egui::Context, root: &str, file: &Attachment) -> ResolvedPath {
     let id = Id::unique("board preview paths");
     let (result, start) = ctx.data_mut(|data| {
         let paths = data.get_temp_mut_or_default::<PreviewPaths>(id);
@@ -296,12 +295,10 @@ mod tests {
     fn board_thumbnail_path_cache_reuses_the_same_resolution() {
         let file = Attachment::stage("/unused", "image.png", b"test").unwrap();
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let first = thumbnail_path(ui, "/unused/workspace-a", &file);
-            let hit = thumbnail_path(ui, "/unused/workspace-a", &file);
-            let other_workspace = thumbnail_path(ui, "/unused/workspace-b", &file);
-            assert!(Arc::ptr_eq(&first, &hit));
-            assert!(!Arc::ptr_eq(&first, &other_workspace));
-        });
+        let first = thumbnail_path(&ctx, "/unused/workspace-a", &file);
+        let hit = thumbnail_path(&ctx, "/unused/workspace-a", &file);
+        let other_workspace = thumbnail_path(&ctx, "/unused/workspace-b", &file);
+        assert!(Arc::ptr_eq(&first, &hit));
+        assert!(!Arc::ptr_eq(&first, &other_workspace));
     }
 }
