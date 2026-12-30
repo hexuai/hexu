@@ -59,8 +59,19 @@ Test side by side: `PASEO_LISTEN=127.0.0.1:6770 tp start --home ~/.paseo-native`
 - `tp start | stop | restart` (`--force` for foreign daemon on stop/restart); `tp config [get|set|unset]`; `tp remove` (deletes release and links; `~/.paseo` & `tp` stay).
 - `tp doctor` (checks install, launchers, daemon target); `tp migrate` (`--include-daemon` + confirm to stop/restart); `tp logs -n 50 -f` (shows last 50 lines and follows).
 - `tp releases` (lists active release and rollback target); `tp rollback [tag]` (switches to previous or named release); `tp prune [--dry-run]` (Linux: deletes eligible old releases; preview with `--dry-run`); `tp plugins sync`.
+- `tp ssh <host> [--bootstrap] [--port <port>] [--remote-port <port>] [--no-open] [--config <path>]` (connects to a remote daemon via `~/.ssh/config` without manual relay pairing); `tp ssh --list [--json]` (lists non-wildcard `Host` aliases from `~/.ssh/config`).
 
-`doctor`, `migrate`, `logs`, `plugins sync`, and lifecycle accept `--home` (default `PASEO_HOME`/`~/.paseo`). `tp` warns about and leaves a foreign `bin/paseo` alone (use `paseo-tp`), refuses to replace a foreign `bin/paseo-tp`, and both command names survive rollback. On `tp` <=v0.22.4-13 run `tp update` twice (1st updates `tp`). Run `tp restart` after `update`/`install`/`rollback` (old release files stay for running daemons).
+`doctor`, `migrate`, `logs`, `plugins sync`, `ssh`, and lifecycle accept `--home` (default `PASEO_HOME`/`~/.paseo`). `tp` warns about and leaves a foreign `bin/paseo` alone (use `paseo-tp`), refuses to replace a foreign `bin/paseo-tp`, and both command names survive rollback. On `tp` <=v0.22.4-13 run `tp update` twice (1st updates `tp`). Run `tp restart` after `update`/`install`/`rollback` (old release files stay for running daemons).
+
+## Connect over SSH (`tp ssh`)
+
+`tp ssh <host>` connects to a remote Paseo daemon using your existing `ssh` client and `~/.ssh/config` (`Host` aliases, `User`, `Port`, `IdentityFile`, `ProxyJump`, `Include`, and the SSH agent) without manual relay pairing.
+
+1. **List configured SSH aliases:** run `tp ssh --list` (or `tp ssh --list --json`). Wildcard and negated `Host` patterns (`*`, `?`, `!`) are skipped while inherited defaults apply with OpenSSH first-match-wins order.
+2. **Connect to a remote host:** run `tp ssh <host>`. `tp` checks whether `paseo-tp` is installed and running on the remote host, opens (or reuses) a persistent background `ssh -f -N -L` tunnel on a deterministic local port (`16767`..`17766`, override with `--port`), registers the forwarded endpoint in `<PASEO_HOME>/hosts.json` for TPUI discovery, and launches `tpui --url ws://127.0.0.1:<port>/ws` in interactive TTY runs (pass `--no-open` to skip launching `tpui`).
+3. **Install or start remotely:** pass `--bootstrap` (`tp ssh <host> --bootstrap`) to install TurboPaseo on the remote host if missing and start its daemon before establishing the tunnel.
+
+Use `--remote-port <port>` to override auto-detected remote daemon ports, `--config <path>` (or `TP_SSH_CONFIG`) to read an alternate SSH config file, and `--json` for structured output. Non-interactive and `--json` runs pass `-o BatchMode=yes` to `ssh` and never prompt.
 
 ## Memory and CPU limits
 

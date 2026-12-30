@@ -95,6 +95,55 @@ fn now_millis() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// Maximum time without any inbound frame from a previously responsive daemon before
+/// treating the connection as blackholed (e.g. Wi-Fi <-> hotspot IP change) and reconnecting.
+const STALE_PEER_TIMEOUT: Duration = Duration::from_secs(6);
+/// After detecting a system sleep/wake clock jump, wait at most this long for the probe pong
+/// before tearing down the half-open socket and reconnecting immediately.
+const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Wall-clock vs monotonic-clock divergence or tick pause threshold indicating system suspend.
+const SLEEP_WAKE_JUMP_MS: u64 = 4_000;
+const SLEEP_WAKE_TICK_GAP: Duration = Duration::from_secs(5);
+
+/// Detects a system sleep/wake transition from either wall-clock advance relative to monotonic
+/// time (Linux `CLOCK_MONOTONIC` pauses during suspend) or a large monotonic gap between 1s ticks.
+fn detect_sleep_wake_jump(
+    last_mono: Instant,
+    now_mono: Instant,
+    last_wall_ms: u64,
+    now_wall_ms: u64,
+) -> bool {
+    let mono_elapsed = now_mono.saturating_duration_since(last_mono);
+    if mono_elapsed >= SLEEP_WAKE_TICK_GAP {
+        return true;
+    }
+    let wall_elapsed_ms = now_wall_ms.saturating_sub(last_wall_ms);
+    let mono_ms = mono_elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
+    wall_elapsed_ms > mono_ms.saturating_add(SLEEP_WAKE_JUMP_MS)
+}
+
+/// Checks whether a previously responsive daemon socket has stalled (IP roam or sleep/wake).
+fn detect_connection_stall(
+    seen_pong: bool,
+    last_inbound_at: Instant,
+    wake_probe: Option<(Instant, Instant)>,
+    now: Instant,
+) -> Option<&'static str> {
+    if !seen_pong {
+        return None;
+    }
+    if let Some((wake_at, deadline)) = wake_probe
+        && now >= deadline
+        && last_inbound_at < wake_at
+    {
+        return Some("Connection lost after wake from sleep");
+    }
+    if now.saturating_duration_since(last_inbound_at) >= STALE_PEER_TIMEOUT {
+        return Some("Connection stalled (network changed or peer unreachable)");
+    }
+    None
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Presence {
     /// The agent on screen.
@@ -265,7 +314,15 @@ pub enum UiCommand {
     },
     CloseTerminal { terminal_id: String },
     /// Follows a terminal in place of the one that the same dock followed before.
-    ObserveTerminal { slot: TerminalSlot, terminal_id: Option<String>, generation: u64, rows: u16, cols: u16 },
+    ObserveTerminal {
+        slot: TerminalSlot,
+        terminal_id: Option<String>,
+        generation: u64,
+        rows: u16,
+        cols: u16,
+        /// Optional `(stream_epoch, byte_offset)` cursor for zero-drop reconnect resume.
+        resume: Option<(String, u64)>,
+    },
     ResizeTerminal { terminal_id: String, rows: u16, cols: u16, claim: bool },
     ColorTerminal { terminal_id: String, colors: crate::protocol::TerminalColors, claim: bool },
     SendTerminalInput {
@@ -553,6 +610,8 @@ struct Requests {
     diff: Option<DiffRead>,
     /// At most one for the terminal tabs and one for the Quick Terminal.
     observed: Vec<TerminalObservation>,
+    /// True once the daemon answered at least one ping on this connection.
+    seen_pong: bool,
     terminals: Option<TerminalsWatch>,
     terminal_create: HashMap<String, (String, Option<crate::protocol::QuickTerminalTarget>)>,
     turbopaseo_version: u8,
@@ -1397,6 +1456,11 @@ pub enum DaemonEvent {
     TerminalCreated { cwd: String, quick: Option<crate::protocol::QuickTerminalTarget>, result: Result<TerminalInfo, String> },
     TerminalClosed { terminal_id: String, success: bool },
     TerminalFrame { generation: u64, frame: crate::protocol::TerminalFrame },
+    TerminalResumed {
+        generation: u64,
+        stream_epoch: Option<String>,
+        stream_offset: Option<u64>,
+    },
     TerminalEnded { generation: u64, error: Option<String> },
     PluginsListed(Vec<PluginListItem>),
     PluginCatalogLoaded(Vec<PluginCatalogEntry>),
@@ -2031,6 +2095,10 @@ async fn run_client_loop(
                 let mut rx_scratch: Vec<u8> = Vec::with_capacity(16384);
                 let mut cmd_burst: Vec<UiCommand> = Vec::with_capacity(16);
                 let mut pending_ops: Vec<TpC2sOp> = Vec::with_capacity(16);
+                let mut last_inbound_at = Instant::now();
+                let mut last_tick_mono = Instant::now();
+                let mut last_tick_wall_ms = now_millis();
+                let mut wake_probe: Option<(Instant, Instant)> = None;
 
                 loop {
                     tokio::select! {
@@ -2543,15 +2611,19 @@ async fn run_client_loop(
                                     requests.branch_queries.insert(req_id, (cwd, query));
                                     pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
-                                UiCommand::ObserveTerminal { slot, terminal_id, generation, rows, cols } => {
+                                UiCommand::ObserveTerminal { slot, terminal_id, generation, rows, cols, resume } => {
                                     let old = requests.observed.iter().position(|old| old.slot == slot);
                                     if let Some(release) = old.and_then(|at| requests.observed.swap_remove(at).release()) {
                                         pending_ops.push(TpC2sOp::RawJson(release));
                                     }
                                     if let Some(terminal_id) = terminal_id {
                                         let request_id = next_req_id("terminal");
-                                        let message = crate::protocol::build_subscribe_terminal(
-                                            &request_id, &terminal_id, rows, cols,
+                                        let message = crate::protocol::build_subscribe_terminal_with_resume(
+                                            &request_id,
+                                            &terminal_id,
+                                            rows,
+                                            cols,
+                                            resume.as_ref().map(|(e, o)| (e.as_str(), *o)),
                                         );
                                         requests.observed.push(TerminalObservation {
                                             slot, terminal_id, request_id, generation, subscription: None,
@@ -2628,6 +2700,17 @@ async fn run_client_loop(
                         }
                         maybe_msg = socket.next_into(&mut rx_scratch) => {
                             use crate::daemon_socket::InboundMsg;
+                            if matches!(
+                                maybe_msg,
+                                Some(Ok(
+                                    InboundMsg::ScratchText
+                                        | InboundMsg::ScratchBinary
+                                        | InboundMsg::Ws(Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))
+                                ))
+                            ) {
+                                last_inbound_at = Instant::now();
+                                wake_probe = None;
+                            }
                             match maybe_msg {
                                 Some(Ok(InboundMsg::ScratchText)) => {
                                     let Ok(text) = std::str::from_utf8(&rx_scratch) else {
@@ -2786,9 +2869,28 @@ async fn run_client_loop(
                             }
                         }
                         _ = latency_interval.tick() => {
+                            let now_mono = Instant::now();
+                            let now_wall = now_millis();
+                            if detect_sleep_wake_jump(last_tick_mono, now_mono, last_tick_wall_ms, now_wall) {
+                                log::info!("detected system sleep/wake jump; probing daemon connection");
+                                wake_probe = Some((now_mono, now_mono + WAKE_PROBE_TIMEOUT));
+                            }
+                            last_tick_mono = now_mono;
+                            last_tick_wall_ms = now_wall;
+                            if let Some(reason) = detect_connection_stall(
+                                requests.seen_pong,
+                                last_inbound_at,
+                                wake_probe,
+                                now_mono,
+                            ) {
+                                log::warn!("daemon connection stalled: {reason}");
+                                backoff = Duration::from_millis(250);
+                                emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason: reason.into() });
+                                break;
+                            }
                             let ping_req = next_req_id("ping");
-                            let sent_at = now_millis();
-                            requests.ping = Some((sent_at, Instant::now()));
+                            let sent_at = now_wall;
+                            requests.ping = Some((sent_at, now_mono));
                             let sent = if let Some(tp) = socket.tp_mut() {
                                 let bytes = tp.encode_ping(&ping_req, sent_at);
                                 socket.send(Message::Binary(bytes.into())).await
@@ -3388,6 +3490,7 @@ fn handle_inbound_tp_ref(
 ) -> Option<Vec<String>> {
     match msg {
         TpInboundRef::Pong { client_sent_at, .. } => {
+            requests.seen_pong = true;
             batch.push(DaemonEvent::Rtt(requests.round_trip(client_sent_at)));
             None
         }
@@ -3505,6 +3608,7 @@ fn handle_inbound_tp_message(
 ) -> Option<Vec<String>> {
     match msg {
         TpInboundMessage::Pong { client_sent_at, .. } => {
+            requests.seen_pong = true;
             emit(tx, ctx, DaemonEvent::Rtt(requests.round_trip(client_sent_at)));
             None
         }
@@ -4465,6 +4569,7 @@ fn handle_inbound_session_value(
             }
         }
         "pong" => {
+            requests.seen_pong = true;
             if let Some(sent) = payload.get("clientSentAt").and_then(Value::as_u64) {
                 emit(tx, ctx, DaemonEvent::Rtt(requests.round_trip(sent)));
             }
@@ -5229,9 +5334,28 @@ fn handle_inbound_session_value(
             let id = payload.get("subscriptionId").and_then(Value::as_str);
             let request = payload.get("requestId").and_then(Value::as_str);
             let slot = payload.get("slot").and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok());
+            let resumed = payload.get("resumed").and_then(Value::as_bool).unwrap_or(false);
+            let stream_epoch = payload
+                .get("streamEpoch")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let stream_offset = payload.get("streamOffset").and_then(Value::as_u64);
             if let Some(at) = requests.observed.iter().position(|seen| request == Some(seen.request_id.as_str())) {
                 if let Some(slot) = slot {
+                    let generation = requests.observed[at].generation;
                     requests.observed[at].subscription = Some((slot, id.map(str::to_owned)));
+                    if resumed {
+                        emit(
+                            tx,
+                            ctx,
+                            DaemonEvent::TerminalResumed {
+                                generation,
+                                stream_epoch,
+                                stream_offset,
+                            },
+                        );
+                    }
                 } else {
                     let generation = requests.observed.swap_remove(at).generation;
                     let error = payload.get("error").and_then(Value::as_str)
@@ -7917,5 +8041,63 @@ mod tests {
                 notice: None,
             }) if request_id == "model-ctrl-3"
         ));
+    }
+
+    #[test]
+    fn subscribe_terminal_response_emits_terminal_resumed_and_detects_roaming_stalls() {
+        let mut requests = Requests::default();
+        requests.observed.push(TerminalObservation {
+            slot: TerminalSlot::Main,
+            terminal_id: "t-roam".into(),
+            request_id: "req-roam".into(),
+            generation: 42,
+            subscription: None,
+        });
+        let (events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "subscribe_terminal_response",
+                "payload": {
+                    "requestId": "req-roam",
+                    "terminalId": "t-roam",
+                    "slot": 2,
+                    "subscriptionId": "sub-2",
+                    "error": null,
+                    "resumed": true,
+                    "streamEpoch": "ep-42",
+                    "streamOffset": 1234
+                }
+            }),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::TerminalResumed {
+                generation: 42,
+                stream_epoch: Some(ep),
+                stream_offset: Some(1234),
+            }] if ep == "ep-42"
+        ));
+        assert_eq!(requests.terminal_in(2), Some(42));
+
+        // Sleep/wake detection: wall-clock jump vs monotonic clock and large monotonic tick gap.
+        let t0 = Instant::now();
+        assert!(!detect_sleep_wake_jump(t0, t0 + Duration::from_secs(1), 10_000, 11_000));
+        assert!(detect_sleep_wake_jump(t0, t0 + Duration::from_secs(1), 10_000, 20_000));
+        assert!(detect_sleep_wake_jump(t0, t0 + Duration::from_secs(6), 10_000, 16_000));
+
+        // Stall detection: inactive before first pong; triggers after STALE_PEER_TIMEOUT or wake probe expiry.
+        assert_eq!(detect_connection_stall(false, t0, None, t0 + Duration::from_secs(20)), None);
+        assert_eq!(detect_connection_stall(true, t0, None, t0 + Duration::from_secs(5)), None);
+        assert!(detect_connection_stall(true, t0, None, t0 + Duration::from_secs(6)).is_some());
+
+        let wake_at = t0 + Duration::from_secs(2);
+        let deadline = wake_at + WAKE_PROBE_TIMEOUT;
+        assert_eq!(detect_connection_stall(true, t0, Some((wake_at, deadline)), wake_at + Duration::from_secs(1)), None);
+        assert!(detect_connection_stall(true, t0, Some((wake_at, deadline)), deadline).is_some());
+        // Fresh inbound frame after wake clears stall.
+        assert_eq!(
+            detect_connection_stall(true, wake_at + Duration::from_millis(200), Some((wake_at, deadline)), deadline),
+            None
+        );
     }
 }
