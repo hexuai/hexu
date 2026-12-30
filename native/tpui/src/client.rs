@@ -8,20 +8,21 @@ use crate::display::{error_text, parse_iso_secs};
 use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
-    AgentMetric, AgentPermissionRequest, AgentSnapshot, AttentionReason, BackgroundWorkItem,
-    BranchItem, CheckoutStatus, CreateAgentParams, CreateWorkspaceParams, DaemonConfig,
-    DaemonStatus, DiffCompare, DiffHunk, FileEntry, GithubRepoItem, LanDiscoveredPeer,
-    LanPairingIncoming, LanPairingResult, LanPairingStarted, LocalSpeechModel, ParsedDiffFile,
-    PermissionAnswer, PluginNotification, ProjectDescriptor, ProjectPlacement,
-    ProviderSnapshotEntry, ProviderSubagentDescriptor, ScheduleRun, ScheduleSummary, ServerInfo,
-    SwitchProviderParams, TerminalInfo, TimelineCursor, TimelineEntryPayload, TimelineItem,
-    WorkspaceDescriptor, build_access_policy_set_relay_auth, build_archive_agent,
-    build_archive_provider_subagents, build_branch_suggestions, build_browser_automation_response,
-    build_browser_host_register, build_cancel_agent, build_checkout_status, build_clear_attention,
-    build_create_agent, build_daemon_get_pairing_offer, build_daemon_get_status,
-    build_daemon_relay_set, build_delete_agent, build_dictation_stream_cancel,
-    build_dictation_stream_chunk, build_dictation_stream_finish, build_dictation_stream_start,
-    build_directory_suggestions, build_fetch_agents, build_fetch_archived_agents,
+    AgentFeature, AgentMetric, AgentOptionControl, AgentPermissionRequest, AgentSnapshot,
+    AttentionReason, BackgroundWorkItem, BranchItem, CheckoutStatus, CreateAgentParams,
+    CreateWorkspaceParams, DaemonConfig, DaemonStatus, DiffCompare, DiffHunk, FileEntry,
+    GithubRepoItem, LanDiscoveredPeer, LanPairingIncoming, LanPairingResult, LanPairingStarted,
+    LocalSpeechModel, ParsedDiffFile, PermissionAnswer, PluginNotification, ProjectDescriptor,
+    ProjectPlacement, ProviderControlsKey, ProviderSnapshotEntry, ProviderSubagentDescriptor,
+    ScheduleRun, ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
+    TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_access_policy_set_relay_auth,
+    build_apply_agent_options_for_provider, build_archive_agent, build_archive_provider_subagents,
+    build_branch_suggestions, build_browser_automation_response, build_browser_host_register,
+    build_cancel_agent, build_checkout_status, build_clear_attention, build_create_agent,
+    build_daemon_get_pairing_offer, build_daemon_get_status, build_daemon_relay_set,
+    build_delete_agent, build_dictation_stream_cancel, build_dictation_stream_chunk,
+    build_dictation_stream_finish, build_dictation_stream_start, build_directory_suggestions,
+    build_fetch_agent, build_fetch_agents, build_fetch_archived_agents,
     build_fetch_provider_subagent_timeline, build_fetch_workspaces, build_file_explorer_list,
     build_file_explorer_read, build_file_explorer_read_image, build_get_daemon_config,
     build_get_providers_snapshot, build_github_search_repositories, build_hello_proof,
@@ -32,15 +33,15 @@ use crate::protocol::{
     build_plugin_logs_get, build_plugin_reload, build_plugin_remove, build_plugin_rpc_invoke,
     build_plugin_rpc_subscribe, build_project_add, build_project_create_directory,
     build_project_github_clone, build_project_icon_get, build_project_list,
-    build_release_subscription, build_resources_snapshot_request, build_schedule_delete,
-    build_schedule_list, build_schedule_logs, build_schedule_pause, build_schedule_resume,
-    build_schedule_run_once, build_schedule_save, build_send_message, build_session_ping,
-    build_set_daemon_config, build_set_event_subscriptions, build_set_mode_for_provider,
-    build_set_model_for_provider, build_set_thinking_for_provider, build_set_workspace_pin,
-    build_speech_local_models_delete, build_speech_local_models_download,
-    build_speech_local_models_list, build_subscribe_diff, build_subscribe_timeline,
-    build_switch_provider, build_terminal_heartbeat, build_terminal_input,
-    build_unwatch_terminals, build_workspace_create,
+    build_provider_controls_list, build_release_subscription, build_resources_snapshot_request,
+    build_schedule_delete, build_schedule_list, build_schedule_logs, build_schedule_pause,
+    build_schedule_resume, build_schedule_run_once, build_schedule_save, build_send_message,
+    build_session_ping, build_set_agent_feature_for_provider, build_set_daemon_config,
+    build_set_event_subscriptions, build_set_mode_for_provider, build_set_model_for_provider,
+    build_set_thinking_for_provider, build_set_workspace_pin, build_speech_local_models_delete,
+    build_speech_local_models_download, build_speech_local_models_list, build_subscribe_diff,
+    build_subscribe_timeline, build_switch_provider, build_terminal_heartbeat, build_terminal_input,
+    build_unwatch_terminals, build_workspace_create, controls_from_features, options_from_features,
 };
 use crate::turbopaseo::{
     AgentFastDelta, AgentSnapshotOrDelta, TpC2sOp, TpInboundMessage, TpInboundRef, TpStreamEvent,
@@ -226,6 +227,22 @@ pub enum UiCommand {
         agent_id: String,
         thinking_option_id: Option<String>,
         expected_provider: Option<String>,
+    },
+    SetOption {
+        request_id: String,
+        agent_id: String,
+        key: String,
+        value: Value,
+        expected_provider: Option<String>,
+        use_config_apply: bool,
+    },
+    FetchAgent {
+        agent_id: String,
+    },
+    ListProviderControls {
+        key: ProviderControlsKey,
+        provider_options: serde_json::Map<String, Value>,
+        legacy: bool,
     },
     RespondPermission {
         agent_id: String,
@@ -592,8 +609,10 @@ struct Requests {
     messages: Vec<UnansweredMessage>,
     /// Promptless provider switches (`request_id` -> local id); failed on disconnect, never resent.
     immediate_switches: HashMap<String, String>,
-    /// In-flight agent control requests (`set_agent_model`/`mode`/`thinking`), failed on disconnect.
+    /// In-flight agent control requests (`set_agent_model`/`mode`/`thinking`/`feature`/`config.apply`), failed on disconnect.
     control_requests: HashSet<String>,
+    /// In-flight `provider.controls.list.request` / `list_provider_features_request` keyed by `requestId`.
+    provider_controls_requests: HashMap<String, ProviderControlsKey>,
     /// In-flight permission responses (`permission_request_id` -> `agent_id`), failed on disconnect.
     permission_responses: HashMap<String, String>,
     /// In-flight workspace pin mutations (`request_id` -> `(workspace_id, pinned)`).
@@ -1305,6 +1324,12 @@ pub enum DaemonEvent {
     HostResourcesSnapshot(Value),
     HostResourcesUnsupported(String),
     ProvidersSnapshot(Vec<ProviderSnapshotEntry>),
+    ProviderControlsLoaded {
+        key: ProviderControlsKey,
+        controls: Vec<AgentOptionControl>,
+        options: serde_json::Map<String, Value>,
+        error: Option<String>,
+    },
     AgentsSnapshot(Vec<(AgentSnapshot, Option<ProjectPlacement>)>),
     AgentUpsert(AgentSnapshot, Option<ProjectPlacement>),
     AgentFastDelta(crate::turbopaseo::AgentFastDelta),
@@ -2552,6 +2577,56 @@ async fn run_client_loop(
                                         });
                                     }
                                 }
+                                UiCommand::SetOption {
+                                    request_id,
+                                    agent_id,
+                                    key,
+                                    value,
+                                    expected_provider,
+                                    use_config_apply,
+                                } => {
+                                    requests.control_requests.insert(request_id.clone());
+                                    let msg = if use_config_apply {
+                                        build_apply_agent_options_for_provider(
+                                            &request_id,
+                                            &agent_id,
+                                            &key,
+                                            &value,
+                                            expected_provider.as_deref(),
+                                        )
+                                    } else {
+                                        build_set_agent_feature_for_provider(
+                                            &request_id,
+                                            &agent_id,
+                                            &key,
+                                            &value,
+                                            expected_provider.as_deref(),
+                                        )
+                                    };
+                                    pending_ops.push(TpC2sOp::RawJson(msg));
+                                }
+                                UiCommand::FetchAgent { agent_id } => {
+                                    let request_id = next_req_id("agent");
+                                    pending_ops.push(TpC2sOp::RawJson(build_fetch_agent(
+                                        &request_id,
+                                        &agent_id,
+                                    )));
+                                }
+                                UiCommand::ListProviderControls {
+                                    key,
+                                    provider_options,
+                                    legacy,
+                                } => {
+                                    let request_id = next_req_id("ctrls");
+                                    let msg = build_provider_controls_list(
+                                        &request_id,
+                                        &key,
+                                        &provider_options,
+                                        legacy,
+                                    );
+                                    requests.provider_controls_requests.insert(request_id, key);
+                                    pending_ops.push(TpC2sOp::RawJson(msg));
+                                }
                                 UiCommand::SetWorkspacePin { workspace_id, pinned } => {
                                     let request_id = next_req_id("pin_ws");
                                     requests.workspace_pins.insert(
@@ -3160,6 +3235,14 @@ async fn run_client_loop(
                         notice: None,
                     });
                 }
+                for (_, key) in requests.provider_controls_requests.drain() {
+                    emit(&event_tx, &egui_ctx, DaemonEvent::ProviderControlsLoaded {
+                        key,
+                        controls: Vec::new(),
+                        options: serde_json::Map::new(),
+                        error: Some(CONNECTION_DROPPED.into()),
+                    });
+                }
                 for (_, request) in requests.schedules.drain() {
                     if let Some(answer) = request.failed(CONNECTION_DROPPED) {
                         emit(&event_tx, &egui_ctx, answer);
@@ -3335,10 +3418,17 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
         }
         UiCommand::SetModel { request_id, .. }
         | UiCommand::SetMode { request_id, .. }
-        | UiCommand::SetThinking { request_id, .. } => DaemonEvent::AgentControlAnswered {
+        | UiCommand::SetThinking { request_id, .. }
+        | UiCommand::SetOption { request_id, .. } => DaemonEvent::AgentControlAnswered {
             request_id,
             error: Some(error()),
             notice: None,
+        },
+        UiCommand::ListProviderControls { key, .. } => DaemonEvent::ProviderControlsLoaded {
+            key,
+            controls: Vec::new(),
+            options: serde_json::Map::new(),
+            error: Some(error()),
         },
         UiCommand::CancelAgent { agent_id } => DaemonEvent::CancelAgentFailed {
             agent_id,
@@ -3379,6 +3469,7 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
         | UiCommand::FetchHostResources { .. }
         | UiCommand::ListProviderSubagents { .. }
         | UiCommand::FetchProviderSubagentTimeline { .. }
+        | UiCommand::FetchAgent { .. }
         | UiCommand::ListFiles { .. }
         | UiCommand::FetchDiff { .. }
         | UiCommand::FetchCheckoutStatus { .. }
@@ -3514,6 +3605,41 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             &agent_id,
             thinking_option_id.as_deref(),
             expected_provider.as_deref(),
+        )),
+        UiCommand::SetOption {
+            request_id,
+            agent_id,
+            key,
+            value,
+            expected_provider,
+            use_config_apply,
+        } => Some(if use_config_apply {
+            build_apply_agent_options_for_provider(
+                &request_id,
+                &agent_id,
+                &key,
+                &value,
+                expected_provider.as_deref(),
+            )
+        } else {
+            build_set_agent_feature_for_provider(
+                &request_id,
+                &agent_id,
+                &key,
+                &value,
+                expected_provider.as_deref(),
+            )
+        }),
+        UiCommand::FetchAgent { agent_id } => Some(build_fetch_agent(&next_req_id("agent"), &agent_id)),
+        UiCommand::ListProviderControls {
+            key,
+            provider_options,
+            legacy,
+        } => Some(build_provider_controls_list(
+            &next_req_id("ctrls"),
+            &key,
+            &provider_options,
+            legacy,
         )),
         UiCommand::RespondPermission {
             agent_id,
@@ -4542,7 +4668,7 @@ fn handle_inbound_session_value(
             if let Some(installed) = payload.get("installed").and_then(Value::as_array) {
                 emit(tx, ctx, DaemonEvent::AgentSkillsReconciled { installed: installed.len() });
             } else {
-                emit(tx, ctx, DaemonEvent::ErrorBanner("Invalid Paseo skills response".into()));
+                emit(tx, ctx, DaemonEvent::ErrorBanner("Invalid built-in skills response".into()));
             }
         }
         "get_daemon_config_response" | "set_daemon_config_response" => {
@@ -5053,7 +5179,10 @@ fn handle_inbound_session_value(
             }
         }
         "fetch_agents_response" => {
-            if let Some(list) = directory_entries(payload) {
+            if let Some(mut list) = directory_entries(payload) {
+                for (agent, _) in &mut list {
+                    agent.normalize_option_controls();
+                }
                 requests.had_agents_snapshot = true;
                 if let Some(band) = &requests.band {
                     for (agent, _) in &list {
@@ -5063,6 +5192,76 @@ fn handle_inbound_session_value(
                 emit(tx, ctx, DaemonEvent::AgentsSnapshot(list));
             }
             return replace_subscription(&mut requests.agent_subscription, payload);
+        }
+        "fetch_agent_response" => {
+            if let Some(agent_val) = payload.get("agent").filter(|v| !v.is_null())
+                && let Ok(mut agent) = serde_json::from_value::<AgentSnapshot>(agent_val.clone())
+            {
+                agent.normalize_option_controls();
+                if agent.controls.is_none() {
+                    // Full JSON response from the daemon with no controls/features means 0 controls.
+                    agent.controls = Some(Vec::new());
+                }
+                let project = payload
+                    .get("project")
+                    .and_then(|p| serde_json::from_value::<ProjectPlacement>(p.clone()).ok());
+                emit(tx, ctx, DaemonEvent::AgentUpsert(agent, project));
+            }
+        }
+        "provider.controls.list.response" => {
+            let request_id = payload.get("requestId").and_then(Value::as_str);
+            if let Some(key) = request_id.and_then(|id| requests.provider_controls_requests.remove(id))
+            {
+                let controls = payload
+                    .get("controls")
+                    .and_then(readable::<AgentOptionControl>)
+                    .unwrap_or_default();
+                let options = payload
+                    .get("options")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let error = payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::ProviderControlsLoaded {
+                        key,
+                        controls,
+                        options,
+                        error,
+                    },
+                );
+            }
+        }
+        "list_provider_features_response" => {
+            let request_id = payload.get("requestId").and_then(Value::as_str);
+            if let Some(key) = request_id.and_then(|id| requests.provider_controls_requests.remove(id))
+            {
+                let features = payload
+                    .get("features")
+                    .and_then(readable::<AgentFeature>)
+                    .unwrap_or_default();
+                let controls = controls_from_features(&features);
+                let options = options_from_features(&features);
+                let error = payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::ProviderControlsLoaded {
+                        key,
+                        controls,
+                        options,
+                        error,
+                    },
+                );
+            }
         }
         "fetch_agent_history_response" => {
             let mut list = directory_entries(payload)?;
@@ -5085,8 +5284,9 @@ fn handle_inbound_session_value(
             let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
             if kind == "upsert" {
                 if let Some(agent_val) = payload.get("agent")
-                    && let Ok(agent) = serde_json::from_value::<AgentSnapshot>(agent_val.clone())
+                    && let Ok(mut agent) = serde_json::from_value::<AgentSnapshot>(agent_val.clone())
                 {
+                    agent.normalize_option_controls();
                     let project = payload
                         .get("project")
                         .and_then(|p| serde_json::from_value::<ProjectPlacement>(p.clone()).ok());
@@ -5110,14 +5310,19 @@ fn handle_inbound_session_value(
         }
         "agent_status" => {
             if let Some(info_val) = payload.get("info")
-                && let Ok(agent) = serde_json::from_value::<AgentSnapshot>(info_val.clone())
+                && let Ok(mut agent) = serde_json::from_value::<AgentSnapshot>(info_val.clone())
             {
+                agent.normalize_option_controls();
                 emit(tx, ctx, DaemonEvent::AgentUpsert(agent, None));
             }
         }
         "agent.create.response" => {
             let agent = payload.get("agent")
-                .and_then(|agent| AgentSnapshot::deserialize(agent).ok());
+                .and_then(|agent| AgentSnapshot::deserialize(agent).ok())
+                .map(|mut agent| {
+                    agent.normalize_option_controls();
+                    agent
+                });
             let error = payload.get("error").and_then(Value::as_str).map(ToOwned::to_owned);
             let req_id = payload.get("requestId").and_then(Value::as_str);
             if let Some(request_id) = req_id.filter(|id| id.starts_with("arena-")) {
@@ -5823,7 +6028,9 @@ fn handle_inbound_session_value(
         }
         "set_agent_model_response"
         | "set_agent_mode_response"
-        | "set_agent_thinking_response" => {
+        | "set_agent_thinking_response"
+        | "set_agent_feature_response"
+        | "agent.config.apply.response" => {
             let request_id = payload.get("requestId").and_then(Value::as_str);
             if let Some(request_id) = request_id
                 && requests.control_requests.remove(request_id)
@@ -5865,7 +6072,10 @@ fn handle_inbound_session_value(
                 .get("agent")
                 .filter(|v| !v.is_null())
                 .and_then(|v| serde_json::from_value::<AgentSnapshot>(v.clone()).ok())
-                .map(|snap| emit(tx, ctx, DaemonEvent::AgentUpsert(snap, None)))
+                .map(|mut snap| {
+                    snap.normalize_option_controls();
+                    emit(tx, ctx, DaemonEvent::AgentUpsert(snap, None));
+                })
                 .is_some();
             let request_id = payload.get("requestId").and_then(Value::as_str);
             if let Some((client_message_id, _)) = requests.answered(request_id) {
@@ -5918,6 +6128,17 @@ fn handle_inbound_session_value(
                         request_id: request_id.to_owned(),
                         error: Some(reason),
                         notice: None,
+                    },
+                );
+            } else if let Some(key) = req_id.and_then(|id| requests.provider_controls_requests.remove(id)) {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::ProviderControlsLoaded {
+                        key,
+                        controls: Vec::new(),
+                        options: serde_json::Map::new(),
+                        error: Some(reason),
                     },
                 );
             } else if let Some((client_message_id, is_switch)) = requests.answered(req_id) {

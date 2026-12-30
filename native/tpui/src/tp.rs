@@ -80,7 +80,9 @@ impl Report {
 #[serde(default)]
 pub struct UpdateCheck {
     pub tag: String,
+    pub tpui_tag: Option<String>,
     pub current_tag: Option<String>,
+    pub current_tpui_tag: Option<String>,
     pub tp_version: Option<String>,
     pub tp_update_available: bool,
     pub paseo_update_available: bool,
@@ -88,11 +90,22 @@ pub struct UpdateCheck {
     pub update_available: bool,
 }
 
+impl UpdateCheck {
+    /// Release tag for `tpui`, falling back to `tag` for older `tp` binaries.
+    pub fn effective_tpui_tag(&self) -> &str {
+        self.tpui_tag
+            .as_deref()
+            .filter(|tag| !tag.is_empty())
+            .unwrap_or(&self.tag)
+    }
+}
+
 /// Result of running `tp update --json` or `tp install --json`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct UpdateOutcome {
     pub tag: String,
+    pub tpui_tag: Option<String>,
     pub tp_changed: bool,
     pub paseo_changed: bool,
     pub tpui_changed: bool,
@@ -992,7 +1005,9 @@ fn fallback_update_check(local: &Local, latest: &str) -> UpdateCheck {
         || current.as_deref().is_none_or(|tag| crate::releases::is_newer(latest, tag));
     UpdateCheck {
         tag: latest.to_owned(),
+        tpui_tag: None,
         current_tag: current,
+        current_tpui_tag: None,
         tp_version: None,
         tp_update_available: paseo_update,
         paseo_update_available: paseo_update,

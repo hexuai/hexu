@@ -892,6 +892,7 @@ impl Spydr {
                     model: choice.model.clone(),
                     mode_id: None,
                     thinking_option_id: None,
+                    provider_options: serde_json::Map::new(),
                     subscription_account_id: None,
                     daybreak: None,
                     initial_prompt: Some(call.input.clone()),

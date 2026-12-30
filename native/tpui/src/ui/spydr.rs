@@ -1042,7 +1042,7 @@ impl Page<'_> {
         let is_wide = half < width;
         let place = |ui: &mut Ui, draft: &mut Draft| {
             label(ui, "Workspace");
-            self.workspace_select(ui, draft, half);
+            super::workspace_picker::show(ui, self.state, &p, "spydr_workspace", half, &mut draft.workspace, None);
         };
         let levels = |ui: &mut Ui, draft: &mut Draft| {
             label(ui, "Depth of the web");
@@ -1143,40 +1143,6 @@ impl Page<'_> {
             Some("Choose an available provider and model. Each role can have its own in the settings.")
         } else {
             None
-        }
-    }
-
-    fn workspace_select(&self, ui: &mut Ui, draft: &mut Draft, width: f32) {
-        let (state, p) = (self.state, &self.p);
-        let chosen = draft.workspace.as_ref().and_then(|id| state.workspaces.get(id));
-        let workspace_label = |ws: &crate::protocol::WorkspaceDescriptor| {
-            format!("{} · {}", ws.effective_project_name(), ws.display_name())
-        };
-        let text = chosen.map(workspace_label);
-        let style = SelectStyle { width: Some(width), ..Default::default() };
-        let mut picked = None;
-        let text = text.as_deref().unwrap_or("Choose a workspace");
-        select(ui, p, "spydr_workspace", text, style, |ui| {
-            let mut is_empty = true;
-            for id in &state.sorted_workspace_ids {
-                let workspace = state.workspaces.get(id).filter(|workspace| !workspace.directory().is_empty());
-                let Some(workspace) = workspace else { continue };
-                is_empty = false;
-                let row = MenuRow {
-                    label: &workspace_label(workspace),
-                    selected: draft.workspace.as_ref() == Some(id),
-                    ..Default::default()
-                };
-                if menu_row(ui, p, row).clicked() {
-                    picked = Some(id.clone());
-                }
-            }
-            if is_empty {
-                menu_message(ui, p, "No workspaces");
-            }
-        });
-        if picked.is_some() {
-            draft.workspace = picked;
         }
     }
 

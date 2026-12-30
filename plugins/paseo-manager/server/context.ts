@@ -2,6 +2,7 @@ import { arch, freemem, hostname, loadavg, platform, totalmem, uptime } from "no
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerHost } from "@getpaseo/plugin/server";
 import type { UiBridge } from "./actions";
+import { extractParentAgentId } from "./agent-ops";
 import { listSortieSessions, type CommandRunner } from "./sortie-bridge";
 import type { ManagerStore } from "./store";
 
@@ -113,11 +114,12 @@ export async function buildContextSnapshot(
     const a = raw as Record<string, unknown>;
     const pendingPermissions = Array.isArray(a.pendingPermissions) ? a.pendingPermissions.length : 0;
     const bgWork = a.backgroundWork as { count?: number } | undefined;
+    const parentAgentId = extractParentAgentId(a);
     return {
       id: a.id ?? "",
       workspaceId: a.workspaceId ?? null,
-      parentAgentId: a.parentAgentId ?? null,
-      isSubagent: Boolean(a.parentAgentId),
+      parentAgentId,
+      isSubagent: Boolean(parentAgentId),
       title: a.title ?? null,
       provider: a.provider ?? "",
       model: a.model ?? null,

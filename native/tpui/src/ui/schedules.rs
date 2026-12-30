@@ -714,7 +714,7 @@ fn save_fields(draft: &ScheduleDraft, old: Option<&ScheduleSummary>) -> Result<V
         fields["name"] = if name.is_empty() { Value::Null } else { json!(name) };
     } else {
         if draft.cwd.is_empty() || draft.provider.is_empty() {
-            return Err("Pick a project and an assistant".to_owned());
+            return Err("Pick a workspace and an assistant".to_owned());
         }
         if !name.is_empty() {
             fields["name"] = json!(name);
@@ -1001,7 +1001,7 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
     state.schedules.editor = Some(draft);
 }
 
-/// Project and provider pickers for a new schedule.
+/// Workspace and provider pickers for a new schedule.
 fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleDraft) {
     let width = ((ui.available_width() - 8.0) * 0.5).floor().min(220.0);
     let style = |icon, brand| SelectStyle {
@@ -1012,10 +1012,6 @@ fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleD
         menu_width: 260.0,
         ..Default::default()
     };
-    let mut projects: Vec<_> = state.projects.values().collect();
-    projects.sort_by_key(|project| project.effective_name());
-    let chosen = projects.iter().find(|project| project.project_root_path == draft.cwd);
-    let project_label = chosen.map_or("Project folder", |project| project.effective_name());
     let provider_label = if draft.provider.is_empty() {
         "Assistant".to_owned()
     } else {
@@ -1023,18 +1019,7 @@ fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleD
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        select(ui, p, "schedule_project", project_label, style(Icon::Folder, None), |ui| {
-            for project in &projects {
-                let row = MenuRow {
-                    label: project.effective_name(),
-                    selected: project.project_root_path == draft.cwd,
-                    ..Default::default()
-                };
-                if menu_row(ui, p, row).clicked() {
-                    draft.cwd.clone_from(&project.project_root_path);
-                }
-            }
-        });
+        super::workspace_picker::directory(ui, state, p, "schedule_project", width, &mut draft.cwd);
         let icon = Icon::for_provider(&draft.provider);
         let brand = BrandIcon::for_provider(&draft.provider);
         select(ui, p, "schedule_provider", &provider_label, style(icon, brand), |ui| {

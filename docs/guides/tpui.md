@@ -47,7 +47,7 @@ The wizard shows commands for missing dependencies. It leaves installation to yo
 
 In **Settings**, press **Ctrl+F** (**Cmd+F** on macOS) to search all levels. Use the up and down arrows to select a result. **Enter** opens the group and **Esc** clears the search.
 
-**Standard** is the default. **Simple** shows everyday controls and **Expert** shows all sections. Choosing a result marked **Switch to Standard** or **Switch to Expert** changes the saved level. Lowering the level keeps hidden values.
+**Standard** is the default. **Simple** shows everyday controls, **Expert** shows all stable sections, and **Experimental** adds opt-in preview features. Choosing a result marked **Switch to Standard**, **Switch to Expert**, or **Switch to Experimental** changes the saved level. Lowering the level keeps hidden values.
 
 Select a sample in **Text and layout** to focus its size slider. Adjust it with the arrow keys. **Appearance** and **Sidebar** share the same density setting. The **Chat** preview uses the reading width from **Text and layout** and the agent steps from **Better Paseo**.
 
@@ -128,6 +128,12 @@ Filter the sidebar to open a workspace directly, or use Map and Sweep to review 
 - **Tools → Map** tiles workspaces by project (oldest first, type to search); **Tools → Sweep** triages >=1-week quiet (`K` keep 90 d, `S` snooze 1 w, `A` archive, `O` open).
 - Keys: `Ctrl+1..9` open first 9 (hold Ctrl for numbers); `Alt+Left/Right` & mouse side buttons (`Ctrl+Cmd+arrow` macOS) visit history; `Alt+Q` cycles last 8 (`Q` steps, release opens).
 - Palette **Conversations** drops filler words ("the one where") and searches the 2 longest terms (daemon exact-phrase match).
+
+### Choosing a workspace
+
+In Spydr and new schedules, the picker lists pinned workspaces first, then groups the rest by project in sidebar order. Agent arena uses the same picker when opened outside a workspace. New schedules also offer project folders without a workspace.
+
+Type part of a workspace name, project, branch or path to filter the list. Use Up and Down to move between matches. Press Enter to choose a destination or Escape to keep the current one.
 
 ### Importing sessions
 
@@ -210,6 +216,7 @@ See [bundled plugins](daemon.md#bundled-plugins) for installation and [Manager](
 - **Aliases** (`paseo-alias`): lists slash commands (search at >=6); appears after save, keeping form text+error on failure/conflict; `/alias add <name> <text>`, `remove <name>`, `list`.
 - **Daybreak / nested:** `paseo-daybreak` adds Codex **Daybreak** on New workspace (even with **Plugin UI**; other compiled-plugin composer items show in chats only). `nested-workspaces` is web-only (TPUI nests natively).
 - **Subscriptions** (`paseo-subscriptions`): accounts/limits, **Add account** (Claude, Codex, Grok Build, Antigravity, Muse Code), re-auth/rename/remove/confirmed banked reset; API keys, Azure/Bedrock/Vertex, proxies, shared session folders, and order stay on plugin page.
+- **Settings → Experimental** (unlocked by the 4th **Settings level**, **Experimental**, after `Simple`/`Standard`/`Expert`; also discoverable via Settings search or `Ctrl+K` **Open Experimental settings**, which switches the level to **Experimental**) surfaces opt-in preview toggles (**Porffor AOT compiled plugins**, **Official daemon plugin catalog**) with immediate persistence and **Reset all experimental features** when any flag is enabled.
 
 ## Bug reports
 
