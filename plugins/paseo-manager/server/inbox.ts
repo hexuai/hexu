@@ -506,6 +506,7 @@ export async function inboxActionHandler(
     openBeside?: boolean;
     includeRunning?: boolean;
     dryRun?: boolean;
+    confirm?: boolean;
     requestId?: string;
     behavior?: "allow" | "deny";
     selectedActionId?: string;
@@ -1136,11 +1137,11 @@ export async function inboxActionHandler(
 
     const scope = resolvedWs ? ` in workspace "${resolvedWs.displayLabel}"` : " in Inbox";
 
-    if (dryRun) {
+    if (dryRun || (targets.length > 0 && input.confirm !== true)) {
       return {
-        ok: true,
+        ok: dryRun,
         action,
-        dryRun: true,
+        dryRun,
         workspace: resolvedWs,
         ambiguousWorkspaces: [],
         ambiguousItems: [],
@@ -1152,7 +1153,7 @@ export async function inboxActionHandler(
         skipped,
         summary,
         dispatchedToUi: false,
-        message:
+        message: !dryRun ? "Use confirm: true to archive these items." :
           targets.length > 0
             ? `Dry run: would archive ${targets.length} finished inbox item${targets.length === 1 ? "" : "s"}${scope}.`
             : `Dry run: no finished inbox items to archive${scope}.`,
@@ -1206,6 +1207,7 @@ export async function inboxActionHandler(
     if (fallbackIds.length > 0) {
       await bridge.enqueueAction("inbox_action", {
         action: "archive_finished",
+        confirm: true,
         agentIds: fallbackIds,
         workspaceId: resolvedWs?.id ?? null,
         alreadyExecuted: false,
@@ -1214,6 +1216,7 @@ export async function inboxActionHandler(
     } else if (succeeded.length > 0) {
       await bridge.enqueueAction("inbox_action", {
         action: "archive_finished",
+        confirm: true,
         agentIds: succeeded.map((s) => s.agentId),
         workspaceId: resolvedWs?.id ?? null,
         alreadyExecuted: true,
@@ -1443,11 +1446,11 @@ export async function inboxActionHandler(
     };
   }
 
-  if (dryRun) {
+  if (dryRun || input.confirm !== true) {
     return {
-      ok: true,
+      ok: dryRun,
       action,
-      dryRun: true,
+      dryRun,
       workspace: resolvedWs,
       ambiguousWorkspaces: [],
       ambiguousItems: [],
@@ -1459,7 +1462,7 @@ export async function inboxActionHandler(
       skipped: [],
       summary,
       dispatchedToUi: false,
-      message: `Dry run: would send "${behavior}" for request "${targetPerm.title ?? targetPerm.id}" on "${targetItem.title ?? targetItem.agentId}".`,
+      message: !dryRun ? "Use confirm: true to send the response." : `Dry run: would send "${behavior}" for request "${targetPerm.title ?? targetPerm.id}" on "${targetItem.title ?? targetItem.agentId}".`,
     };
   }
 
@@ -1512,6 +1515,7 @@ export async function inboxActionHandler(
     }
     await bridge.enqueueAction("inbox_action", {
       action: "respond_permission",
+      confirm: true,
       agentId: targetItem.agentId,
       requestId: targetPerm.id,
       alreadyExecuted: true,
@@ -1520,6 +1524,7 @@ export async function inboxActionHandler(
   } else {
     await bridge.enqueueAction("inbox_action", {
       action: "respond_permission",
+      confirm: true,
       agentId: targetItem.agentId,
       requestId: targetPerm.id,
       behavior,

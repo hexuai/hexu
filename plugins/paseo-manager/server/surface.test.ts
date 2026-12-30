@@ -1,0 +1,444 @@
+import { describe, expect, test } from "bun:test";
+import type { PaseoApi } from "@getpaseo/client";
+import { z } from "zod";
+import {
+  browserAction,
+  layoutAction,
+  scheduleAction,
+  subscriptionsAction,
+  systemAction,
+  terminalAction,
+  viewsAction,
+} from "../shared/contracts";
+import { UiBridge } from "./actions";
+import { dispatchUi } from "./guards";
+import { scheduleActionHandler } from "./schedules";
+import { surfaceTools } from "./surface";
+import { subscriptions, system } from "./system";
+import { terminals } from "./terminals";
+import { browser, layout, views } from "./views";
+import { runSortieAction } from "./sortie-bridge";
+
+function setup() {
+  const bridge = new UiBridge();
+  const writes: unknown[] = [];
+  const events: Array<Record<string, unknown>> = [];
+  const controller = new AbortController();
+  const unsubscribe = bridge.subscribe({
+    signal: controller.signal,
+    replies: true,
+    push: async (event) => {
+      if (event.type !== "action") return;
+      const { id, payload } = event.action;
+      events.push(payload);
+      bridge.requests.reply(id, { ok: true, message: "ok", data: { ...payload } });
+    },
+  });
+  const ws = { id: "w", name: "library", workspaceDirectory: "/work" };
+  const agent = { id: "a", title: "Monitor deployment", workspaceId: "w", status: "idle" };
+  const entries = [{ id: "t", workspaceId: "w", name: "shell", cwd: "/work" }];
+  const api = {
+    workspaces: { list: async () => ({ entries: [ws, { ...ws, id: "w2", name: "other" }] }) },
+    agents: { list: async () => ({ entries: [{ agent, project: null }] }) },
+    terminals: {
+      list: async () => ({ entries }),
+      create: async (args: unknown) => {
+        writes.push(args);
+        return { id: "new" };
+      },
+      ref: () => ({
+        write: (input: string) => {
+          writes.push(input);
+          return input.length;
+        },
+        capture: async (args: unknown) => {
+          expect(args).toEqual({ start: -2, stripAnsi: true });
+          return { lines: ["old", "x", "y"], totalLines: 3 };
+        },
+        kill: async () => writes.push("kill"),
+      }),
+    },
+    schedules: {
+      list: async () => [
+        {
+          id: "s",
+          name: "Daily",
+          target: {
+            type: "new-agent",
+            config: { provider: "test", cwd: "/work", mcpServers: { secret: "hidden" } },
+          },
+        },
+        { id: "h", name: "Daily check", target: { type: "agent", agentId: "a" } },
+      ],
+      create: async (args: unknown) => {
+        writes.push(args);
+        return { id: "created", name: null };
+      },
+      update: async (id: string, patch: unknown) => writes.push({ id, patch }),
+      delete: async (id: string) => writes.push(id),
+      runOnce: async (id: string) => writes.push(id),
+    },
+    hosts: {
+      list: async () => ({
+        self: { serverId: "here", label: "Local" },
+        hosts: [
+          {
+            serverId: "there",
+            label: "Other",
+            status: "online",
+            version: "1",
+            metadata: { secret: "hidden" },
+          },
+        ],
+      }),
+    },
+    config: {
+      get: async () => ({
+        config: {
+          pluginsEnabled: true,
+          plugins: { sample: { enabled: true, source: "local", token: "hidden" } },
+        },
+      }),
+    },
+  } as unknown as PaseoApi;
+  return { api, writes, events, bridge, controller, unsubscribe };
+}
+
+describe("Manager live requests", () => {
+  test("one matching reply, no replay and no broadcast", async () => {
+    const { bridge, unsubscribe } = setup();
+    expect((await bridge.request("views", { action: "cases" })).ok).toBe(true);
+    expect(bridge.pollActions()).toEqual([]);
+    unsubscribe();
+    expect((await bridge.request("views", {})).ok).toBe(false);
+    const sub = new AbortController();
+    let requestId = "";
+    const stop = bridge.subscribe({
+      signal: sub.signal,
+      replies: true,
+      push: async (e) => {
+        if (e.type === "action") requestId = e.action.id;
+      },
+    });
+    const pending = bridge.request("browser", { action: "list" });
+    await Promise.resolve();
+    expect(requestId).not.toBe("");
+    expect(bridge.requests.reply("wrong", { ok: true, message: "wrong" })).toBe(false);
+    sub.abort();
+    expect((await pending).ok).toBe(false);
+    expect(bridge.requests.reply(requestId, { ok: true, message: "late" })).toBe(false);
+    stop();
+  });
+  test("unsubscribe cancels before the push microtask", async () => {
+    const { bridge, events, unsubscribe } = setup();
+    const pending = bridge.request("ports", { action: "stop_forward", confirm: true });
+    unsubscribe();
+    expect((await pending).ok).toBe(false);
+    expect(events).toHaveLength(0);
+  });
+  test("ambiguous windows fail closed", async () => {
+    const { bridge, events } = setup();
+    bridge.subscribe({
+      signal: new AbortController().signal,
+      replies: true,
+      push: async () => {
+        throw Error("unexpected");
+      },
+    });
+    expect((await bridge.request("views", { action: "board_post" })).ok).toBe(false);
+    expect(events).toHaveLength(0);
+  });
+  test("the dedicated channel cannot be injected through the generic UI tool", async () => {
+    const { bridge } = setup();
+    await expect(dispatchUi(bridge, { kind: "surface", confirm: true })).rejects.toThrow("typed");
+    for (const kind of [
+      "port_forward",
+      "archive_agents",
+      "cancel_agents",
+      "archive_workspace",
+      "close_tab",
+      "schedule_action",
+      "inbox_action",
+      "spydr_action",
+      "cua_action",
+    ] as const) {
+      const action =
+        kind === "inbox_action"
+          ? "archive_finished"
+          : kind === "spydr_action"
+            ? "stop_run"
+            : "delete";
+      expect(await dispatchUi(bridge, { kind, payload: { action } })).toMatchObject({
+        queued: false,
+        requiresConfirmation: true,
+      });
+      expect(
+        await dispatchUi(bridge, { kind, payload: { action, confirm: true }, dryRun: true }),
+      ).toMatchObject({ queued: false });
+    }
+    expect(bridge.pendingCount()).toBe(0);
+  });
+  test("tool inputs are shared with RPCs and convert to JSON schema", () => {
+    const tools = surfaceTools(new UiBridge());
+    for (const contract of [
+      terminalAction,
+      layoutAction,
+      browserAction,
+      systemAction,
+      subscriptionsAction,
+      viewsAction,
+    ]) {
+      const name = contract.name.replaceAll(".", "_").replace("terminals", "terminal");
+      const tool = tools.find((t) => t.name === name)!;
+      expect(tool.input).toBe(contract.input);
+      expect(z.toJSONSchema(tool.input, { target: "draft-7", io: "input" }).type).toBe("object");
+    }
+  });
+});
+
+describe("terminals and forwarding", () => {
+  test("scopes focus, creates a shell and bounds capture", async () => {
+    const { bridge, api, writes, events } = setup();
+    await terminals(api, bridge, { action: "focus", terminalId: "t", workspace: "lib" });
+    expect(events[0]).toMatchObject({ domain: "terminal", workspaceId: "w", terminalId: "t" });
+    await expect(
+      terminals(api, bridge, { action: "focus", terminalId: "t", workspaceId: "w2" }),
+    ).rejects.toThrow("terminalId");
+    const created = await terminals(api, bridge, { action: "create", workspaceId: "w" });
+    expect(created.data?.terminalId).toBe("new");
+    expect(writes[0]).toMatchObject({ workspaceId: "w" });
+    const capture = await terminals(api, bridge, { action: "capture", lines: 2, terminalId: "t" });
+    expect(capture.data?.lines).toEqual(["x", "y"]);
+  });
+  test("commands, literal input and kill require explicit confirmation", async () => {
+    const { bridge, api, writes, events } = setup();
+    for (const action of ["send", "run", "close"] as const) {
+      const args = { action, terminalId: "t", input: " raw ", command: "pwd" };
+      expect((await terminals(api, bridge, args)).requiresConfirmation).toBe(true);
+      await terminals(api, bridge, { ...args, dryRun: true, confirm: true });
+    }
+    expect(writes).toEqual([]);
+    await terminals(api, bridge, {
+      action: "send",
+      input: " raw ",
+      terminalId: "t",
+      confirm: true,
+    });
+    await terminals(api, bridge, { action: "run", command: "pwd", terminalId: "t", confirm: true });
+    await terminals(api, bridge, { action: "close", terminalId: "t", confirm: true });
+    expect(writes).toEqual([" raw ", "pwd\r", "kill"]);
+    expect(events).toEqual([]);
+  });
+  test("rejects invalid ports and guards both directions and stop", async () => {
+    const { bridge, api, events } = setup();
+    for (const remotePort of [0, -1, 65536, 1.5])
+      expect(terminalAction.input.safeParse({ action: "forward", remotePort }).success).toBe(false);
+    for (const action of ["forward", "reverse", "stop_forward"] as const) {
+      const args = { action, remotePort: 1234, localPort: 4321, forwardId: 2 };
+      expect((await terminals(api, bridge, args)).requiresConfirmation).toBe(true);
+      await terminals(api, bridge, { ...args, dryRun: true, confirm: true });
+      await terminals(api, bridge, { ...args, confirm: true });
+    }
+    expect(events.map((e) => e.action)).toEqual(["forward", "reverse", "stop_forward"]);
+  });
+});
+
+describe("schedules and heartbeats", () => {
+  test("resolves names, creates either typed target and refreshes only after writes", async () => {
+    const { api, bridge, writes } = setup();
+    const args = {
+      action: "create" as const,
+      workspace: "lib",
+      prompt: "Check results",
+      cron: "0 8 * * *",
+      timezone: "UTC",
+    };
+    expect(
+      (await scheduleActionHandler(api, bridge, { ...args, agent: "monitor" }))
+        .requiresConfirmation,
+    ).toBe(true);
+    const dry = await scheduleActionHandler(api, bridge, {
+      ...args,
+      provider: "test",
+      dryRun: true,
+      confirm: true,
+    });
+    expect(dry.target).toMatchObject({
+      type: "new-agent",
+      config: { cwd: "/work", provider: "test" },
+    });
+    expect(bridge.pendingCount()).toBe(0);
+    await scheduleActionHandler(api, bridge, { ...args, agent: "monitor", confirm: true });
+    await scheduleActionHandler(api, bridge, { ...args, provider: "test", confirm: true });
+    expect(writes[0]).toMatchObject({
+      target: { type: "agent", agentId: "a" },
+      cadence: { type: "cron", expression: args.cron, timezone: "UTC" },
+    });
+    expect(writes[1]).toMatchObject({ target: dry.target });
+    expect(bridge.pendingCount()).toBe(2);
+  });
+  test("summarizes safely, updates a heartbeat and rejects ambiguous or stale selectors", async () => {
+    const { api, bridge, writes } = setup();
+    const list = await scheduleActionHandler(api, bridge, { action: "list" });
+    expect(scheduleAction.output.parse(list).schedules).toHaveLength(2);
+    expect(
+      (await scheduleActionHandler(api, bridge, { action: "list", workspace: "lib" })).schedules,
+    ).toHaveLength(2);
+    expect(
+      (
+        await scheduleActionHandler(api, bridge, {
+          action: "delete",
+          workspace: "other",
+          scheduleId: "h",
+          confirm: true,
+        })
+      ).ok,
+    ).toBe(false);
+    expect(JSON.stringify(list)).not.toContain("hidden");
+    expect(
+      (await scheduleActionHandler(api, bridge, { action: "delete", query: "dai", confirm: true }))
+        .ambiguousSchedules,
+    ).toHaveLength(2);
+    expect(
+      (
+        await scheduleActionHandler(api, bridge, {
+          action: "delete",
+          scheduleId: "gone",
+          query: "Daily",
+          confirm: true,
+        })
+      ).ok,
+    ).toBe(false);
+    for (const action of ["delete", "run_once", "update"] as const) {
+      const args = { action, scheduleId: "h", prompt: "Review" };
+      expect((await scheduleActionHandler(api, bridge, args)).requiresConfirmation).toBe(true);
+      await scheduleActionHandler(api, bridge, { ...args, dryRun: true, confirm: true });
+    }
+    expect(writes).toEqual([]);
+    await scheduleActionHandler(api, bridge, {
+      action: "update",
+      scheduleId: "h",
+      agent: "deployment",
+      prompt: "Review",
+      maxRuns: null,
+      confirm: true,
+    });
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ id: "h", patch: { prompt: "Review", maxRuns: null } });
+  });
+});
+
+describe("views, diagnostics and subscriptions", () => {
+  test("rejects unsafe URLs, file traversal and destructive changes before dispatch", async () => {
+    const { api, bridge, events } = setup();
+    for (const url of [
+      "file:///a",
+      "javascript:bad",
+      "https://user:pass@test",
+      "https://a\nb",
+      "data:,x",
+    ]) {
+      expect(() => browser(api, bridge, { action: "open", url })).toThrow();
+    }
+    for (const path of ["../other", "/etc/file", "src\\..\\other", "C:/x"]) {
+      expect(() => views(api, bridge, { action: "open_file", path })).toThrow();
+    }
+    expect(
+      (await layout(api, bridge, { action: "close_tab", agentId: "a" })).requiresConfirmation,
+    ).toBe(true);
+    expect(
+      (await browser(api, bridge, { action: "close", browserId: "b" })).requiresConfirmation,
+    ).toBe(true);
+    for (const action of ["board_post", "archive", "arena_launch"] as const) {
+      const args = { action, workspace: "lib", prompt: "compare", text: "post" };
+      expect((await views(api, bridge, args)).requiresConfirmation).toBe(true);
+      await views(api, bridge, { ...args, confirm: true, dryRun: true });
+    }
+    expect(events).toEqual([]);
+    await views(api, bridge, {
+      action: "open_file",
+      workspace: "lib",
+      path: "src/test.ts",
+      line: 4,
+    });
+    expect(events[0]).toMatchObject({ workspaceId: "w", path: "src/test.ts", line: 4 });
+  });
+  test("strips host, plugin, subscription and route credentials", async () => {
+    const { api, bridge, unsubscribe } = setup();
+    for (const action of ["plugins", "diagnostics"] as const)
+      expect(JSON.stringify(await system(api, bridge, { action }))).not.toContain("hidden");
+    unsubscribe();
+    bridge.subscribe({
+      replies: true,
+      signal: new AbortController().signal,
+      push: async (event) => {
+        if (event.type !== "action") return;
+        bridge.requests.reply(event.action.id, {
+          ok: true,
+          message: "hidden",
+          data: {
+            accounts: [
+              {
+                id: "x",
+                family: "f",
+                label: "Work",
+                plan: null,
+                status: "ready",
+                disabled: false,
+                isDefault: true,
+                limitedUntil: null,
+                ceilingHit: false,
+                spent: null,
+                priority: null,
+                weight: null,
+                agentCount: 1,
+                token: "hidden",
+                api: { key: "hidden" },
+                windows: [{ label: "week", usedPercent: 42, resetsAt: null, secret: "hidden" }],
+              },
+            ],
+            autoSwitch: true,
+            strategy: "balanced",
+            agents: [
+              {
+                agentId: "a",
+                accountId: "x",
+                pendingAccountId: null,
+                pinned: false,
+                password: "hidden",
+              },
+            ],
+            secret: "hidden",
+          },
+        });
+      },
+    });
+    const result = await subscriptions(api, bridge, { action: "usage" });
+    expect(JSON.stringify(result)).not.toContain("hidden");
+    expect(result.data?.accounts).toMatchObject([{ windows: [{ usedPercent: 42 }] }]);
+    expect(
+      (await subscriptions(api, bridge, { action: "switch", accountId: "x", agent: "monitor" }))
+        .requiresConfirmation,
+    ).toBe(true);
+  });
+  test("a confirmed Sortie release preview never starts a terminal", async () => {
+    const result = await runSortieAction(
+      {
+        action: "release",
+        workspaceId: "w",
+        profile: "shell",
+        backend: "ssh",
+        sessionId: "20261230-123456",
+        confirm: true,
+        confirmation: "20261230-123456",
+        dryRun: true,
+      },
+      {
+        createTerminal: async () => {
+          throw Error("unexpected write");
+        },
+      },
+    );
+    expect(result.ok).toBe(true);
+  });
+});

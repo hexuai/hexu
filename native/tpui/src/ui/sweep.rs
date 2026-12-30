@@ -140,6 +140,27 @@ fn refresh(state: &mut AppState) {
     }
 }
 
+pub(crate) fn decide(state: &mut AppState, id: &str, decision: &str) -> bool {
+    let action = match decision {
+        "keep" => Action::Keep,
+        "snooze" => Action::Snooze,
+        "archive" => Action::Archive,
+        "open_workspace" => Action::Open,
+        _ => return false,
+    };
+    if state.sweep.confirming.is_some() || state.loss_question.is_some() {
+        return false;
+    }
+    state.sweep.filter = Filter::All;
+    refresh(state);
+    let Some(at) = state.sweep.queue.iter().position(|item| item.0 == id) else {
+        return false;
+    };
+    state.sweep.at = at;
+    apply(state, action);
+    true
+}
+
 fn apply(state: &mut AppState, action: Action) {
     let sweep = &mut state.sweep;
     match action {

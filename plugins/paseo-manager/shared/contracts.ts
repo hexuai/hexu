@@ -1,3 +1,5 @@
+import { scheduleInput } from "./surface";
+export * from "./surface";
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
@@ -206,7 +208,7 @@ export const uiStateSnapshotSchema = z.object({
 });
 export type UiStateSnapshot = z.infer<typeof uiStateSnapshotSchema>;
 
-export const uiActionKindSchema = z.enum([
+export const publicUiActionKindSchema = z.enum([
   "open_settings",
   "open_view",
   "open_command_center",
@@ -257,6 +259,7 @@ export const uiActionKindSchema = z.enum([
   "set_manager_name",
   "show_toast",
 ]);
+export const uiActionKindSchema = z.enum([...publicUiActionKindSchema.options, "surface"]);
 export type UiActionKind = z.infer<typeof uiActionKindSchema>;
 
 export const uiActionSchema = z.object({
@@ -297,7 +300,7 @@ export const ensureAgent = defineRpc({
       workspaceId: z.string().optional(),
       forceNew: z.boolean().optional(),
     })
-    .default({}),
+    .prefault({}),
   output: z.object({
     name: z.string().default(DEFAULT_MANAGER_NAME),
     agentId: z.string(),
@@ -357,7 +360,7 @@ export const memoryRecall = defineRpc({
       tags: z.array(z.string().max(60)).max(12).optional(),
       limit: z.number().int().min(1).max(50).default(10),
     })
-    .default({}),
+    .prefault({}),
   output: z.object({
     matches: z.array(memoryMatchSchema),
     totalCount: z.number().int().min(0),
@@ -371,7 +374,7 @@ export const memoryList = defineRpc({
       category: memoryCategorySchema.optional(),
       limit: z.number().int().min(1).max(200).default(50),
     })
-    .default({}),
+    .prefault({}),
   output: z.object({
     entries: z.array(memoryEntrySchema),
     totalCount: z.number().int().min(0),
@@ -381,9 +384,13 @@ export const memoryList = defineRpc({
 export const memoryForget = defineRpc({
   name: "manager.memory.forget",
   input: z.object({
+    confirm: z.boolean().optional(),
+    dryRun: z.boolean().optional(),
     key: z.string().min(1).max(160),
   }),
   output: z.object({
+    requiresConfirmation: z.boolean().optional(),
+    dryRun: z.boolean().optional(),
     removed: z.boolean(),
     key: z.string(),
     totalCount: z.number().int().min(0),
@@ -402,10 +409,14 @@ export const updateUiState = defineRpc({
 export const queueUiAction = defineRpc({
   name: "manager.ui.action",
   input: z.object({
-    kind: uiActionKindSchema,
+    confirm: z.boolean().optional(),
+    dryRun: z.boolean().optional(),
+    kind: publicUiActionKindSchema,
     payload: z.record(z.string(), z.unknown()).default({}),
   }),
   output: z.object({
+    requiresConfirmation: z.boolean().optional(),
+    dryRun: z.boolean().optional(),
     queued: z.boolean(),
     deliveredToSubscribers: z.number().int().min(0),
     action: uiActionSchema,
@@ -419,7 +430,7 @@ export const pollUiActions = defineRpc({
       afterId: z.string().optional(),
       ackIds: z.array(z.string()).optional(),
     })
-    .default({}),
+    .prefault({}),
   output: z.object({
     actions: z.array(uiActionSchema),
     status: managerStatusSchema,
@@ -428,7 +439,7 @@ export const pollUiActions = defineRpc({
 
 export const watchUiActions = defineSubscription({
   name: "manager.ui.actions.watch",
-  input: z.object({}).default({}),
+  input: z.object({ replies: z.boolean().optional() }).default({}),
   event: z.discriminatedUnion("type", [
     z.object({
       type: z.literal("status"),
@@ -452,7 +463,7 @@ export const contextSnapshot = defineRpc({
       includeSpydr: z.boolean().default(true),
       memoryLimit: z.number().int().min(0).max(30).default(12),
     })
-    .default({}),
+    .prefault({}),
   output: z.record(z.string(), z.unknown()),
 });
 
@@ -479,7 +490,7 @@ export const settingsGuide = defineRpc({
       category: z.string().max(80).optional(),
       limit: z.number().int().min(1).max(60).default(15),
     })
-    .default({}),
+    .prefault({}),
   output: z.object({
     entries: z.array(settingsGuideEntrySchema),
     totalCatalogSize: z.number().int().min(0),
@@ -491,6 +502,7 @@ export const setPluginEnabled = defineRpc({
   input: z.object({
     pluginId: z.string().min(1).max(120),
     enabled: z.boolean(),
+    dryRun: z.boolean().optional(),
     confirm: z.boolean().default(false),
     navigateAndPing: z.boolean().default(false),
   }),
@@ -530,7 +542,7 @@ export const agentsSearch = defineRpc({
       openTopMatch: z.boolean().default(false),
       openBeside: z.boolean().default(false),
     })
-    .default({}),
+    .prefault({}),
   output: z.object({
     matches: z.array(agentSearchMatchSchema),
     totalScanned: z.number().int().min(0),
@@ -557,7 +569,7 @@ export const sortieSessions = defineRpc({
     .object({
       workspaceId: z.string().optional(),
     })
-    .default({}),
+    .prefault({}),
   output: z.object({
     available: z.boolean(),
     sessions: z.array(sortieSessionSchema),
@@ -595,6 +607,7 @@ export const sortieAction = defineRpc({
     sessionId: z.string().default(""),
     profile: z.string().default("shell"),
     backend: z.enum(["grok", "runpod", "ssh", "provider"]).default("grok"),
+    dryRun: z.boolean().optional(),
     confirm: z.boolean().default(false),
     confirmation: z.string().default(""),
   }),
@@ -666,9 +679,10 @@ export const agentsDetach = defineRpc({
       workspace: z.string().max(300).optional(),
       workspaceId: z.string().optional(),
       parentAgentId: z.string().optional(),
+      confirm: z.boolean().optional(),
       dryRun: z.boolean().default(false),
     })
-    .default({}),
+    .prefault({}),
   output: bulkAgentOpResultSchema,
 });
 
@@ -687,6 +701,7 @@ export const agentsBulkAction = defineRpc({
     query: z.string().max(300).optional(),
     onlySubagents: z.boolean().default(false),
     includeRunning: z.boolean().default(false),
+    confirm: z.boolean().optional(),
     dryRun: z.boolean().default(false),
   }),
   output: bulkAgentOpResultSchema,
@@ -751,6 +766,7 @@ export const agentManage = defineRpc({
     title: z.string().max(160).optional(),
     openBeside: z.boolean().default(false),
     includeRunning: z.boolean().default(false),
+    confirm: z.boolean().optional(),
     dryRun: z.boolean().default(false),
   }),
   output: z.object({
@@ -764,27 +780,20 @@ export const agentManage = defineRpc({
   }),
 });
 
-export const scheduleActionKindSchema = z.enum([
-  "pause",
-  "resume",
-  "run_once",
-  "delete",
-]);
+export const scheduleActionKindSchema = scheduleInput.shape.action;
 export type ScheduleActionKind = z.infer<typeof scheduleActionKindSchema>;
 
 export const scheduleAction = defineRpc({
   name: "manager.schedules.action",
-  input: z.object({
-    action: scheduleActionKindSchema,
-    scheduleId: z.string().optional(),
-    query: z.string().max(200).optional(),
-    confirm: z.boolean().default(false),
-  }),
+  input: scheduleInput,
   output: z.object({
     ok: z.boolean(),
     action: scheduleActionKindSchema,
     scheduleId: z.string().nullable(),
     scheduleName: z.string().nullable(),
+    dryRun: z.boolean().optional(),
+    schedules: z.array(z.record(z.string(), z.unknown())).optional(),
+    target: z.record(z.string(), z.unknown()).optional(),
     requiresConfirmation: z.boolean().default(false),
     ambiguousSchedules: z
       .array(z.object({ id: z.string(), name: z.string(), status: z.string().nullable() }))
@@ -866,7 +875,7 @@ export const inboxList = defineRpc({
       includeSubagents: z.boolean().default(true),
       limit: z.number().int().min(1).max(200).default(50),
     })
-    .default({}),
+    .prefault({}),
   output: z.object({
     ok: z.boolean(),
     workspace: workspaceCandidateSchema.nullable(),
@@ -907,6 +916,7 @@ export const inboxAction = defineRpc({
     all: z.boolean().default(false),
     openBeside: z.boolean().default(false),
     includeRunning: z.boolean().default(false),
+    confirm: z.boolean().optional(),
     dryRun: z.boolean().default(false),
     requestId: z.string().optional(),
     behavior: z.enum(["allow", "deny"]).optional(),
@@ -971,7 +981,7 @@ export const spydrList = defineRpc({
       includeTasks: z.boolean().default(true),
       limit: z.number().int().min(1).max(50).default(20),
     })
-    .default({}),
+    .prefault({}),
   output: z.object({
     ok: z.boolean(),
     uiConnected: z.boolean(),
