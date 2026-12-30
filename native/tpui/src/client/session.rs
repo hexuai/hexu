@@ -6,7 +6,7 @@ use super::bootstrap::{
     append_missing_aux_bootstrap, plan_project_icon_fetches, plugin_bootstrap,
     project_icon_color,
 };
-use super::events::{emit, emit_timeline_result, emit_turn_metrics, emit_uploaded_image_result};
+use super::events::{emit, emit_timeline_result, emit_turn_end, emit_uploaded_image_result};
 use super::inbound::readable;
 use super::requests::{Requests, ScheduleRequest, replace_subscription};
 use super::streams::diff_opened;
@@ -1314,7 +1314,7 @@ pub(super) fn handle_inbound_session_value(
                             emit(tx, ctx, DaemonEvent::TimelineStreamItem { agent_id, live });
                         }
                     }
-                    "turn_completed" => emit_turn_metrics(tx, ctx, agent_id, timestamp, event),
+                    "turn_completed" | "turn_failed" | "turn_canceled" => emit_turn_end(tx, ctx, agent_id, timestamp, event),
                     "permission_requested" => {
                         if let Some(req_val) = event.get("request")
                             && let Ok(req) =

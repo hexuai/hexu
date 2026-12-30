@@ -809,12 +809,24 @@ impl AppState {
         });
     }
 
-    fn desktop_alert(&self, mut alert: Alert) {
+    pub(crate) fn desktop_alert(&self, mut alert: Alert) {
         if self.config.alerts.hide_previews {
             alert.title = "TurboPaseo".into();
             alert.body = "Open the app to see details.".into();
         }
         self.send_cmd(UiCommand::ShowAlert(alert));
+    }
+
+    pub(crate) fn wants_agent_alert(&self, reason: AttentionReason) -> bool {
+        match self.config.alert_mode() {
+            AlertMode::Quiet => false,
+            AlertMode::NeedsInput => reason == AttentionReason::Permission,
+            AlertMode::Standard => match reason {
+                AttentionReason::Finished => self.config.alerts.finished,
+                AttentionReason::Error => self.config.alerts.error,
+                AttentionReason::Permission => self.config.alerts.permission,
+            },
+        }
     }
 
     /// Tells the user on the desktop that an agent wants them.
@@ -823,15 +835,8 @@ impl AppState {
         if reason != AttentionReason::Permission && self.spydr.owns(&agent_id) {
             return;
         }
-        let wanted = match self.config.alert_mode() {
-            AlertMode::Quiet => false,
-            AlertMode::NeedsInput => reason == AttentionReason::Permission,
-            AlertMode::Standard => match reason {
-                AttentionReason::Finished => self.config.alerts.finished,
-                AttentionReason::Error => self.config.alerts.error,
-                AttentionReason::Permission => self.config.alerts.permission,
-            },
-        };
+        let wanted = self.wants_agent_alert(reason);
+
         let Some(entry) = self.agents.get(&agent_id).filter(|_| wanted && alerts::SUPPORTED) else {
             return;
         };
@@ -908,6 +913,13 @@ impl AppState {
                 self.alerted.remove(&id);
                 if self.agents.contains_key(&id) {
                     self.command_center.open = false;
+                    self.select_agent(id);
+                }
+            }
+            AlertTarget::ManagerNotice(id) => {
+                if let Some(target) = self.take_manager_desktop_notice(&id) {
+                    self.open_manager_notice(target);
+                } else if self.agents.contains_key(&id) {
                     self.select_agent(id);
                 }
             }

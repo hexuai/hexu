@@ -349,3 +349,275 @@ fn reconnect_keeps_unanswered_messages_only_for_the_same_host() {
     assert!(state.unanswered.is_empty());
     assert_eq!(state.drafts["a"].text, "first\n\nsecond\n\nnew text");
 }
+
+mod manager_toasts {
+    use super::*;
+    use crate::client::{LiveItem, TurnOutcome};
+    use crate::config::{AlertMode, SendBehavior};
+    use crate::protocol::TimelineItem;
+    use crate::state::{ActiveView, ComposerDraft};
+    use crate::tabs_layout::{SplitAxis, SplitLayout};
+    use crate::toast::Kind;
+
+    const MANAGER: &str = "manager";
+
+    struct Harness {
+        ctx: egui::Context,
+        state: AppState,
+        commands: tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+        events: crossbeam_channel::Sender<DaemonEvent>,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let (mut state, commands, events) = atomicity_harness();
+            state.config.manager_pinned = true;
+            state.config.manager_name = "Office".into();
+            state.manager.agent_id = Some(MANAGER.into());
+            for id in [MANAGER, "other"] {
+                let agent = state.agent_entry(atomicity_agent(id, None), None);
+                state.agents.insert(id.into(), agent);
+            }
+            state.active_view = ActiveView::Settings;
+            Self {
+                ctx: egui::Context::default(),
+                state,
+                commands,
+                events,
+            }
+        }
+
+        fn events(&mut self, events: Vec<DaemonEvent>) {
+            self.events.send(DaemonEvent::Batch(events)).unwrap();
+            self.state.drain_daemon_events(&self.ctx);
+        }
+
+        fn submit(&mut self) -> String {
+            self.state.dispatch_message_to_agent(
+                MANAGER.into(),
+                "Refresh the report".into(),
+                Vec::new(),
+                ComposerDraft::default(),
+                SendBehavior::Queue,
+            );
+            std::iter::from_fn(|| self.commands.try_recv().ok())
+                .find_map(|command| match command {
+                    UiCommand::SendMessage {
+                        client_message_id, ..
+                    } => Some(client_message_id),
+                    _ => None,
+                })
+                .unwrap()
+        }
+
+        fn manual_toast(&mut self) {
+            assert!(self.state.apply_manager_action(
+                &self.ctx,
+                &crate::manager::ManagerUiAction {
+                    id: "manual".into(),
+                    kind: "show_toast".into(),
+                    payload: serde_json::json!({ "message": "Report updated!" }),
+                }
+            ));
+        }
+    }
+
+    fn timeline(item: TimelineItem) -> DaemonEvent {
+        DaemonEvent::TimelineStreamItem {
+            agent_id: MANAGER.into(),
+            live: LiveItem::new(item, "2026-12-30T05:00:00Z".into(), None),
+        }
+    }
+
+    fn user(id: String) -> DaemonEvent {
+        timeline(TimelineItem::UserMessage {
+            text: "Refresh the report".into(),
+            message_id: None,
+            client_message_id: Some(id),
+            images: Vec::new(),
+        })
+    }
+
+    fn reply(text: &str) -> DaemonEvent {
+        timeline(TimelineItem::AssistantMessage {
+            text: text.into(),
+            message_id: Some("reply-id".into()),
+        })
+    }
+
+    fn end(outcome: TurnOutcome) -> DaemonEvent {
+        DaemonEvent::TurnEnded {
+            agent_id: MANAGER.into(),
+            outcome,
+        }
+    }
+
+    fn request(id: &str, kind: &str) -> DaemonEvent {
+        DaemonEvent::PermissionRequested {
+            agent_id: MANAGER.into(),
+            request: serde_json::from_value(serde_json::json!({ "id": id, "kind": kind })).unwrap(),
+        }
+    }
+
+    #[test]
+    fn manager_toast_uses_delivered_prompt_and_streamed_first_sentence() {
+        let mut app = Harness::new();
+        let id = app.submit();
+        // An acknowledgement can arrive while the user message is still queued.
+        app.events(vec![
+            DaemonEvent::MessageAnswered {
+                client_message_id: id.clone(),
+                queued: true,
+                error: None,
+            },
+            reply("A background turn finished."),
+            end(TurnOutcome::Completed),
+        ]);
+        assert!(app.state.toast.is_none());
+        app.events(vec![
+            user(id),
+            reply("The report is "),
+            reply("ready. It covers all regions."),
+            end(TurnOutcome::Completed),
+        ]);
+        let toast = app.state.toast.unwrap();
+        assert_eq!(toast.kind, Kind::Done);
+        assert_eq!(toast.title, "Office replied");
+        assert_eq!(toast.detail, "The report is ready");
+        assert_eq!(toast.open_manager.unwrap().agent_id, MANAGER);
+    }
+
+    #[test]
+    fn manager_toast_checks_the_active_chat_and_visible_split_panes() {
+        for (split, hidden) in [(false, false), (true, false), (true, true)] {
+            let mut app = Harness::new();
+            if split {
+                let layout = SplitLayout::from_agents(
+                    &[MANAGER.into(), "other".into()],
+                    SplitAxis::Horizontal,
+                )
+                .unwrap();
+                app.state.split_layout = Some(layout);
+                app.state.select_agent("other".into());
+                if hidden {
+                    let layout = app.state.split_layout.as_mut().unwrap();
+                    layout.maximized_pane = Some(layout.active_pane);
+                }
+            } else {
+                app.state.select_agent(MANAGER.into());
+            }
+            let id = app.submit();
+            app.events(vec![user(id), reply("Done."), end(TurnOutcome::Completed)]);
+            assert_eq!(app.state.toast.is_some(), hidden);
+        }
+    }
+
+    #[test]
+    fn manager_toast_reports_non_user_errors_and_permission_prompts() {
+        let mut app = Harness::new();
+        app.events(vec![
+            user("another-agent".into()),
+            timeline(TimelineItem::Notification {
+                level: "info".into(),
+                message: "New board post".into(),
+            }),
+            reply("Checked the board."),
+            end(TurnOutcome::Completed),
+        ]);
+        assert!(app.state.toast.is_none());
+        app.events(vec![request("approval", "tool")]);
+        let toast = app.state.toast.take().unwrap();
+        assert_eq!(
+            (toast.kind, toast.title.as_str()),
+            (Kind::Warning, "Office needs your approval")
+        );
+        assert!(toast.open_manager.is_some());
+        app.events(vec![request("approval", "tool")]);
+        assert!(app.state.toast.is_none());
+        app.events(vec![request("question", "question")]);
+        assert_eq!(
+            app.state.toast.take().unwrap().title,
+            "Office needs your answer"
+        );
+        app.events(vec![end(TurnOutcome::Failed(
+            "The report service timed out.".into(),
+        ))]);
+        let toast = app.state.toast.unwrap();
+        assert_eq!(
+            (toast.kind, toast.title.as_str()),
+            (Kind::Failed, "Office stopped with an error")
+        );
+        assert_eq!(toast.detail, "The report service timed out");
+        assert!(toast.open_manager.is_some());
+    }
+
+    #[test]
+    fn manager_toast_reports_a_failed_agent_status_once() {
+        let mut app = Harness::new();
+        let mut failed = atomicity_agent(MANAGER, None);
+        failed.status = "error".into();
+        failed.last_error = Some("Connection refused.".into());
+        app.events(vec![DaemonEvent::AgentUpsert(failed, None)]);
+        let toast = app.state.toast.clone().unwrap();
+        assert_eq!(
+            (toast.kind, toast.detail.as_str()),
+            (Kind::Failed, "Connection refused")
+        );
+        app.events(vec![end(TurnOutcome::Failed("Connection refused.".into()))]);
+        assert_eq!(app.state.toast, Some(toast));
+    }
+
+    #[test]
+    fn manager_toast_suppresses_manual_toasts_on_both_sides_of_completion() {
+        let mut app = Harness::new();
+        let id = app.submit();
+        app.events(vec![user(id), reply("The report is ready.")]);
+        app.manual_toast();
+        assert!(app.state.toast.is_none());
+        app.events(vec![end(TurnOutcome::Completed)]);
+        let automatic = app.state.toast.clone();
+        app.manual_toast();
+        assert_eq!(app.state.toast, automatic);
+        assert_eq!(app.state.toast.unwrap().kind, Kind::Done);
+    }
+
+    #[test]
+    fn manager_toast_background_routes_through_alert_preferences() {
+        let mut app = Harness::new();
+        app.state.config.set_alert_mode(AlertMode::NeedsInput);
+        app.state.config.alerts.hide_previews = true;
+        let ctx = app.ctx.clone();
+        let input = egui::RawInput {
+            focused: false,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |_| {
+            let id = app.submit();
+            app.events(vec![
+                user(id),
+                reply("Private reply."),
+                end(TurnOutcome::Completed),
+            ]);
+            assert!(
+                !std::iter::from_fn(|| app.commands.try_recv().ok())
+                    .any(|cmd| matches!(cmd, UiCommand::ShowAlert(_)))
+            );
+            app.events(vec![request("approval", "tool")]);
+        });
+        out.drop_without_applying_deltas();
+        assert!(app.state.toast.is_none());
+        let alert = std::iter::from_fn(|| app.commands.try_recv().ok())
+            .find_map(|cmd| match cmd {
+                UiCommand::ShowAlert(alert) => Some(alert),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            alert.target,
+            crate::alerts::AlertTarget::ManagerNotice(MANAGER.into())
+        );
+        assert_eq!(alert.id, MANAGER);
+        assert_eq!(alert.title, "TurboPaseo");
+        assert_eq!(alert.body, "Open the app to see details.");
+    }
+}

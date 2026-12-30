@@ -7,6 +7,8 @@ mod resources;
 mod settings;
 mod surface;
 mod microvm;
+mod notices;
+pub(crate) use notices::ManagerNoticeTarget;
 
 use crate::arena::ModelChoice;
 use crate::ask::RenameTarget;
@@ -524,6 +526,7 @@ pub struct ManagerState {
     pub rename_draft: String,
     pub rename_focus: bool,
     pub memory: ManagerMemoryState,
+    notices: notices::Notices,
 }
 
 impl ManagerState {
@@ -538,6 +541,7 @@ impl ManagerState {
     }
 
     pub fn disconnect(&mut self) {
+        self.notices = Default::default();
         self.reset_bundle();
         self.watched = false;
         self.last_ui_digest = None;
@@ -1505,6 +1509,8 @@ impl AppState {
     fn set_manager_agent_id(&mut self, agent_id: Option<String>) {
         if self.manager.agent_id != agent_id {
             self.manager.agent_id = agent_id;
+            self.manager.notices = Default::default();
+            self.subscribe_timelines();
             if self.config.manager_pinned {
                 self.refresh_manager_placement();
             }
@@ -1527,6 +1533,8 @@ impl AppState {
             return;
         }
         self.config.manager_pinned = pinned;
+        self.manager.notices = Default::default();
+        self.subscribe_timelines();
         self.config.save();
         self.refresh_manager_placement();
         if self.manager_available() {
@@ -1686,6 +1694,7 @@ impl AppState {
             "tpui-mgr-{}-{seq}",
             jiff::Timestamp::now().as_millisecond().unsigned_abs()
         );
+        self.track_manager_prompt(&agent_id, &client_message_id);
         self.send_cmd(UiCommand::SendMessage {
             agent_id,
             text,
@@ -3513,7 +3522,7 @@ impl AppState {
                     return false;
                 };
                 if !message.trim().is_empty() {
-                    self.show_toast(message.trim());
+                    self.manager_manual_toast(message.trim());
                     return true;
                 }
                 false

@@ -77,6 +77,32 @@ pub(super) fn emit_turn_metrics(
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum TurnOutcome {
+    Completed,
+    Failed(String),
+    Canceled,
+}
+
+pub(super) fn emit_turn_end(
+    tx: &Sender<DaemonEvent>,
+    ctx: &egui::Context,
+    agent_id: String,
+    timestamp: String,
+    event: &Value,
+) {
+    let outcome = match event.get("type").and_then(Value::as_str) {
+        Some("turn_completed") => TurnOutcome::Completed,
+        Some("turn_failed") => TurnOutcome::Failed(event["error"].as_str().unwrap_or_default().to_owned()),
+        Some("turn_canceled") => TurnOutcome::Canceled,
+        _ => return,
+    };
+    if matches!(outcome, TurnOutcome::Completed) {
+        emit_turn_metrics(tx, ctx, agent_id.clone(), timestamp, event);
+    }
+    emit(tx, ctx, DaemonEvent::TurnEnded { agent_id, outcome });
+}
+
 /// What happened to a compiled plugin's subscription.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PluginNews {
@@ -218,6 +244,10 @@ pub enum DaemonEvent {
         list: Vec<(AgentSnapshot, Option<ProjectPlacement>)>,
         /// No further page follows.
         is_last: bool,
+    },
+    TurnEnded {
+        agent_id: String,
+        outcome: TurnOutcome,
     },
     TimelineStreamItem {
         agent_id: String,

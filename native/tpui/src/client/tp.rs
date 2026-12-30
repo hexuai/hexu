@@ -1,11 +1,11 @@
 use super::bootstrap::plan_project_icon_fetches;
-use super::events::{emit, emit_timeline_result, emit_turn_metrics, emit_uploaded_image_result};
+use super::events::{emit, emit_timeline_result, emit_turn_end, emit_uploaded_image_result};
 use super::inbound::handle_inbound_value;
 use super::requests::{Requests, replace_subscription_id};
 use super::session::handle_inbound_session_value;
 use super::snapshot::{CachedAgentRow, CachedWorkspaceRow};
 use super::streams::handle_inbound_frame;
-use super::{DaemonEvent, LiveItem, TimelinePage};
+use super::{DaemonEvent, LiveItem, TimelinePage, TurnOutcome};
 use crate::agent_graph::HistoryRead;
 use crate::protocol::{TimelineCursor, TimelineItem};
 use crate::turbopaseo::{
@@ -207,11 +207,7 @@ pub(super) fn handle_inbound_tp_message(
                 TpStreamEvent::PermissionResolved(request_id) => {
                     emit(tx, ctx, DaemonEvent::PermissionResolved { agent_id, request_id });
                 }
-                TpStreamEvent::Other(event) => {
-                    if event.get("type").and_then(Value::as_str) == Some("turn_completed") {
-                        emit_turn_metrics(tx, ctx, agent_id, timestamp, &event);
-                    }
-                }
+                TpStreamEvent::Other(event) => emit_turn_end(tx, ctx, agent_id, timestamp, &event),
             }
             None
         }
@@ -237,6 +233,7 @@ pub(super) fn handle_inbound_tp_message(
             turn_id,
             turn_metrics,
         } => {
+            let agent_id = agent_id.as_ref().to_owned();
             if !turn_metrics.is_empty() {
                 let mut live = LiveItem::new(TimelineItem::Other, timestamp.to_iso_string(), None);
                 live.turn_id = turn_id;
@@ -245,11 +242,12 @@ pub(super) fn handle_inbound_tp_message(
                     tx,
                     ctx,
                     DaemonEvent::TimelineStreamItem {
-                        agent_id: agent_id.as_ref().to_owned(),
+                        agent_id: agent_id.clone(),
                         live,
                     },
                 );
             }
+            emit(tx, ctx, DaemonEvent::TurnEnded { agent_id, outcome: TurnOutcome::Completed });
             None
         }
         TpInboundMessage::JournalSync(seq) => {
