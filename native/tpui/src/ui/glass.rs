@@ -1722,11 +1722,13 @@ mod tests {
     }
 
     #[test]
-    fn zen_glass_shader_validates() {
+    fn zen_glass_and_mesh_shaders_validate() {
         use wgpu::naga::{front::wgsl, valid::{Capabilities, ValidationFlags, Validator}};
 
-        let module = wgsl::parse_str(include_str!("glass.wgsl")).unwrap();
-        Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+        for shader in [include_str!("glass.wgsl"), include_str!("../../vendor/egui-wgpu/src/egui.wgsl")] {
+            let module = wgsl::parse_str(shader).unwrap();
+            Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+        }
     }
 
     #[test]
